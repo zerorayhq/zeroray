@@ -258,37 +258,51 @@ func lockKey(id string) int32 {
 }
 
 // export runs the delivery loop of one destination while this replica
-// holds its advisory lock. The lock is a session lock on one pooled
-// connection; delivery reads and moves the cursor on that connection and
-// re-checks the lock before every send, so a replica whose lock session
-// ended stops before writing (ADR-0037 item 5).
+// holds its advisory lock. The lock is a session lock on a dedicated
+// connection opened with the pool's settings but outside the pool, so a
+// destination that sits idle or retries an unreachable receiver holds no
+// pool connection and cannot starve the rest of the control plane.
+// Delivery reads and moves the cursor on that connection and re-checks the
+// lock before every send, so a replica whose lock session ended stops
+// before writing (ADR-0037 item 5). Event reads and failure bookkeeping
+// borrow a pool connection only for the statement.
 func (s *Service) export(ctx context.Context, d destination) {
 	for ctx.Err() == nil {
-		conn, err := s.d.Pool.Acquire(ctx)
+		conn, err := s.lockSession(ctx)
 		if err != nil {
 			s.pause(ctx, s.d.PollInterval)
 			continue
 		}
 		var got bool
 		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1, $2)`, exportLockKey, lockKey(d.ID)).Scan(&got); err != nil || !got {
-			conn.Release()
+			closeSession(ctx, conn)
 			s.pause(ctx, 5*time.Second) // another replica exports this destination
 			continue
 		}
 		s.deliver(ctx, d, conn)
-		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout)
-		if _, err := conn.Exec(uctx, `SELECT pg_advisory_unlock($1, $2)`, exportLockKey, lockKey(d.ID)); err != nil {
-			// Closing the session releases its locks; the pool drops the
-			// closed connection.
-			_ = conn.Conn().Close(uctx)
-		}
-		cancel()
-		conn.Release()
+		// Ending the session releases its advisory locks.
+		closeSession(ctx, conn)
 		// deliver returns when the lock session failed, the cursor row is
 		// missing or another writer moved the cursor; wait before trying
 		// again instead of spinning.
 		s.pause(ctx, s.d.PollInterval)
 	}
+}
+
+// lockSession opens the connection for the export lock with the pool's
+// connection settings. It is not taken from the pool and does not count
+// against the pool's MaxConns.
+func (s *Service) lockSession(ctx context.Context) (*pgx.Conn, error) {
+	cctx, cancel := context.WithTimeout(ctx, dialTimeout)
+	defer cancel()
+	return pgx.ConnectConfig(cctx, s.d.Pool.Config().ConnConfig)
+}
+
+// closeSession ends a lock session, which releases every lock it holds.
+func closeSession(ctx context.Context, conn *pgx.Conn) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout)
+	defer cancel()
+	_ = conn.Close(cctx)
 }
 
 // lockQuerier runs the cursor statements on the lock session.
