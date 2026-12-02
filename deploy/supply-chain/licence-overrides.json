@@ -1,5 +1,9 @@
 {
   "_comment": "Licences for components whose SBOM entry has none (NOASSERTION), applied by notices.py (ADR-0066). Key: the package URL without qualifiers, with @version for one version or without it for every version. Each entry needs the SPDX licence expression read from the component's own licence files and a reason. Add an entry only after reading the licence of that exact version; a Go module without a licence and without an entry fails the release.",
+  "pkg:golang/github.com/AndreasBriese/bbloom@v0.0.0-20190825152654-46b345b51c96": {
+    "license": "MIT AND CC0-1.0",
+    "reason": "Linked into step-ca 0.30.2 (acme-ca image). Its single LICENSE file combines the MIT licence of bbloom.go and the CC0 public-domain dedication of sipHash.go, which Syft cannot classify (LicenseRef-6dd1cec8...). Read from the module zip on 2026-12-02."
+  },
   "pkg:golang/github.com/zerorayhq/zeroray": {
     "license": "AGPL-3.0-only",
     "reason": "The project's own main module (LICENSE at the repository root). A binary built from a commit without a published tag carries a version the module proxy cannot serve."

@@ -161,7 +161,7 @@ class GoModuleLicenceTest(unittest.TestCase):
                          "pkg:golang/github.com/hashicorp/go-multierror@v1.1.1")])
         code, text, err = self.run_main(d)
         self.assertEqual(code, 1, "an unresolved Go module could be copyleft, so the step must fail")
-        self.assertIn("github.com/hashicorp/go-multierror v1.1.1 has no licence", err)
+        self.assertIn("github.com/hashicorp/go-multierror v1.1.1 has no recognised licence", err)
         self.assertIn("FAIL", err)
         section = text.split("## Components without a detected licence", 1)[1]
         self.assertIn("| github.com/hashicorp/go-multierror | v1.1.1 | "
@@ -171,8 +171,40 @@ class GoModuleLicenceTest(unittest.TestCase):
         d = self.write([("libfoo1", "1.0-1", "NOASSERTION", "pkg:deb/debian/libfoo1@1.0-1?distro=debian-13")])
         code, text, err = self.run_main(d)
         self.assertEqual(code, 0)
-        self.assertIn("WARNING: acme-ca: libfoo1 1.0-1 has no licence", err)
+        self.assertIn("WARNING: acme-ca: libfoo1 1.0-1 has no recognised licence", err)
         self.assertIn("| libfoo1 | 1.0-1 | https://snapshot.debian.org/package/libfoo1/1.0-1/ | acme-ca |", text)
+
+    def test_go_module_with_only_licence_refs_fails_FR_CRT_03(self):
+        # Syft writes LicenseRef-<hash> for a licence file it cannot classify:
+        # that could hide a copyleft licence, so it counts as unresolved.
+        refs = "LicenseRef-0406cb3e AND LicenseRef-e66a6197"
+        d = self.write([("example.com/odd", "v1.0.0", refs, "pkg:golang/example.com/odd@v1.0.0"),
+                        ("example.com/one", "v2.0.0", "(LicenseRef-aa)", "pkg:golang/example.com/one@v2.0.0"),
+                        ("example.com/mixed", "v1.0.0", "AGPL-3.0-only AND LicenseRef-fea4f277",
+                         "pkg:golang/example.com/mixed@v1.0.0"),
+                        ("example.com/mit", "v1.0.0", "MIT OR LicenseRef-bb", "pkg:golang/example.com/mit@v1.0.0"),
+                        ("tzdata", "2025b-4", "LicenseRef-public-domain", "pkg:deb/debian/tzdata@2025b-4?distro=debian-13")])
+        code, text, err = self.run_main(d)
+        self.assertEqual(code, 1)
+        self.assertIn("example.com/odd v1.0.0 has no recognised licence", err)
+        self.assertIn("example.com/one v2.0.0 has no recognised licence", err)
+        for ok in ("example.com/mixed", "example.com/mit", "tzdata"):
+            self.assertNotIn(ok, err, "a classified term, or a non-Go package, is resolved")
+        copyleft, unknown = text.split("## Copyleft components and their source", 1)[1].split(
+            "## Components without a detected licence", 1)
+        self.assertIn("| example.com/odd | v1.0.0 | https://proxy.golang.org/example.com/odd/@v/v1.0.0.zip | acme-ca |", unknown)
+        self.assertIn("| example.com/mixed | v1.0.0 | AGPL-3.0-only AND LicenseRef-fea4f277 |", copyleft)
+        self.assertNotIn("example.com/odd", copyleft)
+        self.assertNotIn("tzdata", unknown)
+
+    def test_override_covers_go_module_with_only_licence_refs_FR_CRT_03(self):
+        pkg = {"licenseConcluded": "LicenseRef-0406cb3e", "externalRefs": [
+            {"referenceType": "purl", "referenceLocator": "pkg:golang/example.com/odd@v1.0.0"}]}
+        overrides = {"pkg:golang/example.com/odd@v1.0.0": {"license": "BSD-2-Clause", "reason": "read LICENSE"}}
+        self.assertEqual(notices.licence_of(pkg, overrides), "BSD-2-Clause")
+        images = {"registry.test/x/ray@sha256:aa": {("example.com/odd", "v1.0.0"): pkg}}
+        self.assertEqual(notices.unresolved(images, overrides), [])
+        self.assertEqual(len(notices.unresolved(images, {})), 1)
 
     def test_github_actions_annotations_FR_CRT_03(self):
         images = {"registry.test/x/ray@sha256:aa": {
@@ -181,7 +213,7 @@ class GoModuleLicenceTest(unittest.TestCase):
         err = io.StringIO()
         with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
             self.assertEqual(notices.report_unresolved(images, {}, err), 1)
-        self.assertTrue(err.getvalue().startswith("::error::ray: example.com/m v1.0.0 has no licence"))
+        self.assertTrue(err.getvalue().startswith("::error::ray: example.com/m v1.0.0 has no recognised licence"))
 
     def test_overrides_FR_CRT_03(self):
         def pkg(purl):
@@ -206,6 +238,10 @@ class GoModuleLicenceTest(unittest.TestCase):
         with open(bad, "w", encoding="utf-8") as fh:
             json.dump({"pkg:golang/example.com/m": {"license": "MIT"}}, fh)
         with self.assertRaises(ValueError):
+            notices.load_overrides(bad)
+        with open(bad, "w", encoding="utf-8") as fh:
+            json.dump({"pkg:golang/example.com/m": "MIT"}, fh)
+        with self.assertRaisesRegex(ValueError, r"o\.json: entry 'pkg:golang/example.com/m'"):
             notices.load_overrides(bad)
 
     def test_sbom_script_enables_go_licence_search_FR_CRT_03(self):

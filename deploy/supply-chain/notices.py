@@ -12,7 +12,8 @@ library only, so it runs in the CI image as it is.
 Components without a licence (NOASSERTION) cannot be classified, so a
 copyleft component could be missing from the source section (ADR-0066):
 
-- a Go module without a licence fails the run (exit 1). sbom.sh lets Syft
+- a Go module without a licence, or with only LicenseRef-* terms (licence
+  files Syft could not classify), fails the run (exit 1). sbom.sh lets Syft
   read Go module licences from the module cache and the Go module proxy, so
   every published module resolves; a gap means the lookup failed or the
   module has no licence file, and a maintainer adds a reviewed entry to
@@ -104,15 +105,41 @@ def source_location(pkg):
     return "upstream project of the package (no location in the SBOM)"
 
 
-def licence_of(pkg, overrides=None):
+# Terms of an SPDX licence expression, without operators and parentheses.
+EXPRESSION_TERM = re.compile(r"[^\s()]+")
+EXPRESSION_OPERATORS = {"AND", "OR", "WITH"}
+
+
+def only_licence_refs(lic):
+    """True when every term of the expression is a LicenseRef-*: for a Go
+    module that is what Syft writes for a licence file it cannot classify."""
+    terms = [t for t in EXPRESSION_TERM.findall(lic) if t.upper() not in EXPRESSION_OPERATORS]
+    return bool(terms) and all(t.startswith("LicenseRef-") for t in terms)
+
+
+def scanned_licence(pkg):
     for key in ("licenseDeclared", "licenseConcluded"):
         v = pkg.get(key, "")
         if v and v not in ("NOASSERTION", "NONE"):
             return v
-    entry = override_for(pkg, overrides or {})
-    if entry:
-        return entry["license"]
     return "NOASSERTION"
+
+
+def is_unresolved(pkg, lic):
+    """No usable licence: NOASSERTION, or a Go module whose licence consists
+    of unclassified licence files only (ADR-0066)."""
+    return lic == "NOASSERTION" or (is_go_module(pkg) and only_licence_refs(lic))
+
+
+def licence_of(pkg, overrides=None):
+    """The SBOM's licence; a reviewed override only where the SBOM has none
+    usable (is_unresolved)."""
+    lic = scanned_licence(pkg)
+    if is_unresolved(pkg, lic):
+        entry = override_for(pkg, overrides or {})
+        if entry:
+            return entry["license"]
+    return lic
 
 
 def purl_key(pkg):
@@ -140,7 +167,7 @@ def load_overrides(path):
     for k, v in data.items():
         if k.startswith("_"):
             continue
-        if not k.startswith("pkg:") or not v.get("license") or not v.get("reason"):
+        if not k.startswith("pkg:") or not isinstance(v, dict) or not v.get("license") or not v.get("reason"):
             raise ValueError(f"{path}: entry {k!r} needs a purl key, a license and a reason")
         out[k] = v
     return out
@@ -156,7 +183,7 @@ def unresolved(images, overrides=None):
     for image in sorted(images):
         for (name, version) in sorted(images[image]):
             pkg = images[image][(name, version)]
-            if licence_of(pkg, overrides) == "NOASSERTION":
+            if is_unresolved(pkg, licence_of(pkg, overrides)):
                 out.append((image, name, version, is_go_module(pkg)))
     return out
 
@@ -208,10 +235,10 @@ def render(images, extra=None, overrides=None):
             pkg = pkgs[(name, version)]
             lic = licence_of(pkg, overrides)
             out.append(f"| {name} | {version} | {lic} |")
-            if COPYLEFT.search(lic):
-                copyleft.setdefault((name, version, lic), (source_location(pkg), set()))[1].add(image)
-            elif lic == "NOASSERTION":
+            if is_unresolved(pkg, lic):
                 unknown.setdefault((name, version), (source_location(pkg), set()))[1].add(image)
+            elif COPYLEFT.search(lic):
+                copyleft.setdefault((name, version, lic), (source_location(pkg), set()))[1].add(image)
         built = extra.get(image_short(image), [])
         if built:
             out += ["", "Built from source inside the base image (not visible to the SBOM scan):", "",
@@ -252,7 +279,7 @@ def report_unresolved(images, overrides, stream=None):
     gaps = unresolved(images, overrides)
     for image, name, version, go in gaps:
         level = "error" if go else "warning"
-        msg = f"{image_short(image)}: {name} {version} has no licence in the SBOM"
+        msg = f"{image_short(image)}: {name} {version} has no recognised licence in the SBOM"
         if go:
             msg += " (Go module: the Syft module licence lookup failed; see licence-overrides.json)"
         print(f"::{level}::{msg}" if annotate else f"notices: {level.upper()}: {msg}", file=stream)

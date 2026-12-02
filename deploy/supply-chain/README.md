@@ -30,7 +30,7 @@ Go module licences: Syft lists the modules of every Go binary from its build inf
 `SYFT_GOLANG_SEARCH_LOCAL_MOD_CACHE_LICENSES` and `SYFT_GOLANG_SEARCH_REMOTE_LICENSES` to `true` and points Syft at
 `go env GOMODCACHE`, so it reads each module's licence files from the module cache or downloads the module from
 `GOPROXY` (default `https://proxy.golang.org`). The release job has network access, so this also covers the step-ca
-binaries of the ACME CA image. If a module still has no licence, `notices.py` writes the notice, lists the module under
+binaries of the ACME CA image. If a module still has no licence, or only unclassified `LicenseRef-*` terms, `notices.py` writes the notice, lists the module under
 "Components without a detected licence", and exits 1; re-run the release job (a transient proxy error) or add a reviewed
 entry to `licence-overrides.json`. For an offline run set `SYFT_GOLANG_SEARCH_REMOTE_LICENSES=false` and expect the gaps.
 
