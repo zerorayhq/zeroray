@@ -2,7 +2,7 @@
 // helper starts the sign-in at the portal API (auth/start, with the
 // identity provider the policy names when the fixture has it), as the Go
 // harness does, instead of racing the login page's own forward to a single
-// provider (MR !291). Then it completes the identity provider pages:
+// provider. Then it completes the identity provider pages:
 // password, TOTP enrollment on the first login (the realm's CONFIGURE_TOTP
 // required action) and the TOTP code. Fields are found by their form names
 // (username, password, totp, totpSecret, otp), as in the Go harness. It
