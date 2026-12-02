@@ -163,7 +163,7 @@ func (s *System) StartRay(_ context.Context, token, name string) (func(), error)
 	cmd.Stdout, cmd.Stderr = out, out
 	// The ray dies with the test binary, even when a timeout or a
 	// kill skips the cleanups.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	setParentDeathSignal(cmd)
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
