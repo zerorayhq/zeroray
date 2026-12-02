@@ -580,7 +580,7 @@ export const roMD: Record<MessageKey, string> = {
   "policy.hint.timeTo": "HH:MM sau 24:00. Un interval care se termină înainte să înceapă trece de miezul nopții.",
   "policy.hint.countries": "Coduri ISO 3166-1 alpha-2, de exemplu MD sau DE, câte unul pe rând. Locațiile necunoscute nu se potrivesc niciodată.",
   "policy.hint.ranges": "Intervale IPv4 sau IPv6, de exemplu 10.20.0.0/16, câte unul pe rând.",
-  "policy.hint.mfa": "Se potrivește când autentificarea conține una dintre metode sau niveluri. Completați cel puțin o listă.",
+  "policy.hint.mfa": "Se potrivește când autentificarea conține una dintre metode sau niveluri. Completați cel puțin o listă. Valori amr uzuale: otp (cod unic), hwk (cheie de securitate).",
   "policy.family.chrome": "Chrome",
   "policy.family.firefox": "Firefox",
   "policy.family.edge": "Edge",
