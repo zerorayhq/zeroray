@@ -1,0 +1,481 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ZeroRay – self-hosted browser access for staff and suppliers</title>
+  <meta name="description" content="Open-source, self-hosted zero-trust access. Give staff and external suppliers browser access to web apps, RDP, SSH and VNC, with per-app policies and every session recorded. No VPN, no client, no inbound firewall rules.">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#01042a">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="ZeroRay – self-hosted browser access for staff and suppliers">
+  <meta property="og:description" content="Web apps, RDP, SSH and VNC in the browser. Per-app policies, your identity provider, every session recorded. Open source, self-hosted.">
+  <meta property="og:image" content="assets/social-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <!-- Translations live in /de/ and /cs/ when they exist; add the matching hreflang links then. -->
+  <link rel="icon" href="assets/favicon.ico" sizes="any">
+  <link rel="icon" href="assets/zeroray-mark-navy.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="assets/site.css">
+  <script src="assets/config.js"></script>
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="./" aria-label="ZeroRay home"><img src="assets/zeroray-logo-white.svg" alt="ZeroRay" width="115" height="30"></a>
+    <nav class="nav" aria-label="Main">
+      <a href="#use-case">Use case</a>
+      <a href="#how">How it works</a>
+      <a href="#features">Features</a>
+      <a href="#pricing">Pricing</a>
+      <a href="security.html">Security</a>
+      <a class="nav-gh" href="https://github.com/zerorayhq/zeroray">GitHub</a>
+      <a class="btn btn-primary btn-sm" href="#install">Try it</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+<section class="hero" aria-labelledby="hero-title">
+  <div class="wrap hero-grid">
+    <div>
+      <div class="eyebrow">
+        <span class="tag">Open source · AGPL-3.0</span>
+        <span class="tag">Self-hosted</span>
+        <a class="tag" href="security.html">AI-generated · pre-1.0 · not yet audited</a>
+      </div>
+      <h1 id="hero-title">Let suppliers in. <span class="beam">Keep your network closed.</span></h1>
+      <p class="lede">ZeroRay gives staff and external suppliers browser access to exactly the internal systems they need: web apps, remote desktop, SSH and VNC. Every session is checked against a policy and recorded. No VPN, no client, no inbound firewall rules, and it all runs on your own servers.</p>
+      <div class="hero-cta">
+        <a class="btn btn-primary" href="#install">Install it on one server</a>
+        <a class="btn btn-ghost" href="#contact" data-contact="pilot">Talk to us about a pilot</a>
+      </div>
+      <div class="install" id="install" role="group" aria-label="One-line installer">
+        <code id="install-cmd" data-text="curl -fsSL https://raw.githubusercontent.com/zerorayhq/zeroray/main/deploy/single-node/get.sh | sudo DOMAIN=zeroray.example.com bash"><span class="p">$ </span>curl -fsSL https://raw.githubusercontent.com/zerorayhq/zeroray/main/deploy/single-node/get.sh | sudo DOMAIN=zeroray.example.com bash</code>
+        <button class="copy" type="button" data-copy="install-cmd" hidden>Copy</button>
+      </div>
+      <p class="install-note">One Ubuntu 22.04 or 24.04 server, 4 vCPU, 8 GB RAM, a wildcard DNS record. The script takes 5 to 15 minutes and sets up a complete evaluation environment. <a href="https://github.com/zerorayhq/zeroray/blob/main/deploy/single-node/README.md">Read the guide first</a>.</p>
+    </div>
+  </div>
+  <figure class="demo wrap" style="padding:0">
+    <div class="demo-bar" aria-hidden="true"><span></span><span></span><span></span></div>
+    <video data-demo autoplay muted loop playsinline preload="metadata" poster="assets/demo-poster.jpg" width="960" height="570" aria-label="Signing in to the ZeroRay portal, opening an internal web app and an SSH session in the browser">
+      <source src="assets/demo.webm" type="video/webm">
+      <source src="assets/demo.mp4" type="video/mp4">
+    </video>
+    <figcaption class="sr-only">Demo: a user signs in to the ZeroRay portal, opens an internal web application and then an SSH session, all in the browser.</figcaption>
+  </figure>
+</section>
+
+<div class="honesty" role="note">
+  <div class="wrap">
+    <strong>Straight talk:</strong>
+    <span>ZeroRay was written by AI coding agents under one maintainer's direction. It is pre-1.0 and has not had an independent security audit.</span>
+    <a href="security.html">What that means for you</a>
+  </div>
+</div>
+
+<section id="use-case" aria-labelledby="uc-title">
+  <div class="wrap">
+    <div class="usecase">
+      <div>
+        <span class="kicker">The use case</span>
+        <h2 id="uc-title">A contractor needs one application. Not your whole network.</h2>
+        <p>A VPN account hands an outsider a network address inside your perimeter, a client to install and support, and very little record of what happened. ZeroRay turns that around: the supplier gets a link, signs in through your identity provider with multi-factor authentication, and sees only the applications you published to them, in the browser.</p>
+        <p>You decide the conditions, and you can play back every remote session afterwards. The data, the recordings and the keys stay on your servers.</p>
+      </div>
+      <ol class="steps">
+        <li><strong>Put the supplier's people in a group</strong><span>in Keycloak or Microsoft Entra ID, with the second factor you require, including security keys.</span></li>
+        <li><strong>Publish one application to that group</strong><span>a web app, a Windows server over RDP, a Linux host over SSH, a machine panel over VNC.</span></li>
+        <li><strong>Set the conditions</strong><span>country, IP range, time window, browser, or a call to your own risk or EDR system.</span></li>
+        <li><strong>They work in the browser</strong><span>nothing to install, nothing routed into your network.</span></li>
+        <li><strong>You keep the evidence</strong><span>session recordings to replay, and a tamper-evident audit log for your SIEM.</span></li>
+      </ol>
+    </div>
+
+    <div class="audiences">
+      <div class="audience">
+        <h3>Organisations under NIS2 or DORA</h3>
+        <p>Controlled, logged access for staff and third parties helps you meet your access-control and logging duties, on infrastructure you operate yourself.</p>
+      </div>
+      <div class="audience">
+        <h3>Managed service providers</h3>
+        <p>Reach customer systems through a ray that dials out from their network, so no customer has to open a port for you, and hand them the recordings.</p>
+      </div>
+      <div class="audience">
+        <h3>Industrial operators</h3>
+        <p>Let a machine vendor reach one engineering workstation or panel over RDP or VNC, recorded, without a VPN into the plant network.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="how" class="alt" aria-labelledby="how-title">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="kicker">How it works</span>
+      <h2 id="how-title">Every connection points outward, toward the DMZ.</h2>
+      <p>Three components, each in its own network zone. The internet-facing data plane never connects into your networks: the control plane and the rays connect out to it.</p>
+    </div>
+
+    <div class="arch" role="img" aria-label="Architecture: the browser connects over HTTPS to the data plane in the DMZ. The control plane in the management network and the ray in the internal network both open outbound mutual-TLS connections to the data plane. The ray forwards traffic to web apps and to RDP, VNC and SSH hosts.">
+      <svg class="arch-wide" viewBox="0 0 960 380" aria-hidden="true" focusable="false" font-family="ui-sans-serif, system-ui, sans-serif">
+        <defs>
+          <linearGradient id="beamH" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#00F0FF"/><stop offset=".5" stop-color="#6A7CFE"/><stop offset="1" stop-color="#C400F5"/></linearGradient>
+          <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#00F0FF"/></marker>
+        </defs>
+        <!-- zones -->
+        <text x="40" y="44" fill="#8a93cf" font-size="13" font-weight="700" letter-spacing="1.5">INTERNET</text>
+        <rect x="232" y="20" width="236" height="340" rx="16" fill="#0a1040" stroke="#2a3380" stroke-dasharray="5 5"/>
+        <text x="252" y="44" fill="#8a93cf" font-size="13" font-weight="700" letter-spacing="1.5">DMZ</text>
+        <rect x="520" y="20" width="420" height="160" rx="16" fill="#0a1040" stroke="#2a3380" stroke-dasharray="5 5"/>
+        <text x="540" y="44" fill="#8a93cf" font-size="13" font-weight="700" letter-spacing="1.5">MANAGEMENT NETWORK</text>
+        <rect x="520" y="200" width="420" height="160" rx="16" fill="#0a1040" stroke="#2a3380" stroke-dasharray="5 5"/>
+        <text x="540" y="224" fill="#8a93cf" font-size="13" font-weight="700" letter-spacing="1.5">INTERNAL NETWORK</text>
+        <!-- browser -->
+        <rect x="30" y="155" width="160" height="70" rx="12" fill="#141c5c" stroke="#3a4499"/>
+        <text x="110" y="187" text-anchor="middle" fill="#fff" font-size="17" font-weight="700">Browser</text>
+        <text x="110" y="207" text-anchor="middle" fill="#a6acd4" font-size="13">staff or supplier</text>
+        <!-- data plane -->
+        <rect x="262" y="140" width="176" height="100" rx="14" fill="#01042A" stroke="url(#beamH)" stroke-width="2.5"/>
+        <text x="350" y="182" text-anchor="middle" fill="#fff" font-size="18" font-weight="800">Data plane</text>
+        <text x="350" y="203" text-anchor="middle" fill="#a6acd4" font-size="13">TLS, enforcement,</text>
+        <text x="350" y="220" text-anchor="middle" fill="#a6acd4" font-size="13">joins user and ray</text>
+        <!-- control plane -->
+        <rect x="545" y="62" width="190" height="96" rx="14" fill="#141c5c" stroke="#6A7CFE" stroke-width="2"/>
+        <text x="640" y="100" text-anchor="middle" fill="#fff" font-size="18" font-weight="800">Control plane</text>
+        <text x="640" y="121" text-anchor="middle" fill="#a6acd4" font-size="13">policy, identity, audit,</text>
+        <text x="640" y="138" text-anchor="middle" fill="#a6acd4" font-size="13">admin UI</text>
+        <rect x="770" y="62" width="150" height="40" rx="10" fill="#0e1550" stroke="#3a4499"/>
+        <text x="845" y="87" text-anchor="middle" fill="#d9ddff" font-size="14">Identity provider</text>
+        <rect x="770" y="118" width="150" height="40" rx="10" fill="#0e1550" stroke="#3a4499"/>
+        <text x="845" y="143" text-anchor="middle" fill="#d9ddff" font-size="14">PostgreSQL</text>
+        <line x1="735" y1="100" x2="770" y2="82" stroke="#3a4499" stroke-width="2"/>
+        <line x1="735" y1="120" x2="770" y2="138" stroke="#3a4499" stroke-width="2"/>
+        <!-- ray -->
+        <rect x="545" y="242" width="190" height="96" rx="14" fill="#141c5c" stroke="#C400F5" stroke-width="2"/>
+        <text x="640" y="280" text-anchor="middle" fill="#fff" font-size="18" font-weight="800">Ray</text>
+        <text x="640" y="301" text-anchor="middle" fill="#a6acd4" font-size="13">next to your apps,</text>
+        <text x="640" y="318" text-anchor="middle" fill="#a6acd4" font-size="13">remote-desktop gateway</text>
+        <rect x="770" y="242" width="150" height="40" rx="10" fill="#0e1550" stroke="#3a4499"/>
+        <text x="845" y="267" text-anchor="middle" fill="#d9ddff" font-size="14">Web apps</text>
+        <rect x="770" y="298" width="150" height="40" rx="10" fill="#0e1550" stroke="#3a4499"/>
+        <text x="845" y="323" text-anchor="middle" fill="#d9ddff" font-size="14">RDP · SSH · VNC</text>
+        <line x1="735" y1="280" x2="768" y2="262" stroke="#C400F5" stroke-width="2" marker-end="url(#ah)"/>
+        <line x1="735" y1="300" x2="768" y2="318" stroke="#C400F5" stroke-width="2" marker-end="url(#ah)"/>
+        <!-- flows -->
+        <line x1="190" y1="190" x2="258" y2="190" stroke="#00F0FF" stroke-width="2.5" marker-end="url(#ah)"/>
+        <text x="224" y="178" text-anchor="middle" fill="#00F0FF" font-size="12" font-weight="700">HTTPS</text>
+        <path d="M545 110 C 500 110, 480 160, 442 170" fill="none" stroke="#00F0FF" stroke-width="2.5" marker-end="url(#ah)"/>
+        <path d="M545 290 C 500 290, 480 220, 442 212" fill="none" stroke="#00F0FF" stroke-width="2.5" marker-end="url(#ah)"/>
+        <text x="482" y="126" text-anchor="middle" fill="#00F0FF" font-size="12" font-weight="700">outbound mTLS</text>
+        <text x="482" y="268" text-anchor="middle" fill="#00F0FF" font-size="12" font-weight="700">outbound mTLS</text>
+      </svg>
+      <svg class="arch-narrow" viewBox="0 0 360 480" aria-hidden="true" focusable="false" font-family="ui-sans-serif, system-ui, sans-serif">
+        <defs>
+          <linearGradient id="beamV" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#00F0FF"/><stop offset=".5" stop-color="#6A7CFE"/><stop offset="1" stop-color="#C400F5"/></linearGradient>
+          <marker id="ahv" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#00F0FF"/></marker>
+        </defs>
+        <rect x="105" y="8" width="150" height="54" rx="12" fill="#141c5c" stroke="#3a4499"/>
+        <text x="180" y="32" text-anchor="middle" fill="#fff" font-size="16" font-weight="700">Browser</text>
+        <text x="180" y="50" text-anchor="middle" fill="#a6acd4" font-size="12">staff or supplier</text>
+        <line x1="180" y1="62" x2="180" y2="113" stroke="#00F0FF" stroke-width="2.5" marker-end="url(#ahv)"/>
+        <text x="190" y="92" fill="#00F0FF" font-size="11" font-weight="700">HTTPS</text>
+        <rect x="8" y="98" width="344" height="110" rx="14" fill="#0a1040" stroke="#2a3380" stroke-dasharray="5 5"/>
+        <text x="20" y="118" fill="#8a93cf" font-size="11" font-weight="700" letter-spacing="1.2">DMZ</text>
+        <rect x="95" y="118" width="170" height="68" rx="12" fill="#01042A" stroke="url(#beamV)" stroke-width="2.5"/>
+        <text x="180" y="146" text-anchor="middle" fill="#fff" font-size="16" font-weight="800">Data plane</text>
+        <text x="180" y="166" text-anchor="middle" fill="#a6acd4" font-size="12">TLS, enforcement</text>
+        <rect x="8" y="250" width="168" height="222" rx="14" fill="#0a1040" stroke="#2a3380" stroke-dasharray="5 5"/>
+        <text x="18" y="466" fill="#8a93cf" font-size="10.5" font-weight="700" letter-spacing="1">MANAGEMENT</text>
+        <rect x="184" y="250" width="168" height="222" rx="14" fill="#0a1040" stroke="#2a3380" stroke-dasharray="5 5"/>
+        <text x="194" y="466" fill="#8a93cf" font-size="10.5" font-weight="700" letter-spacing="1">INTERNAL</text>
+        <rect x="20" y="280" width="144" height="58" rx="12" fill="#141c5c" stroke="#6A7CFE" stroke-width="2"/>
+        <text x="92" y="305" text-anchor="middle" fill="#fff" font-size="15" font-weight="800">Control plane</text>
+        <text x="92" y="324" text-anchor="middle" fill="#a6acd4" font-size="11">policy, audit, admin</text>
+        <rect x="20" y="356" width="144" height="40" rx="10" fill="#0e1550" stroke="#3a4499"/>
+        <text x="92" y="381" text-anchor="middle" fill="#d9ddff" font-size="13">Identity provider</text>
+        <rect x="20" y="406" width="144" height="40" rx="10" fill="#0e1550" stroke="#3a4499"/>
+        <text x="92" y="431" text-anchor="middle" fill="#d9ddff" font-size="13">PostgreSQL</text>
+        <rect x="196" y="280" width="144" height="58" rx="12" fill="#141c5c" stroke="#C400F5" stroke-width="2"/>
+        <text x="268" y="305" text-anchor="middle" fill="#fff" font-size="15" font-weight="800">Ray</text>
+        <text x="268" y="324" text-anchor="middle" fill="#a6acd4" font-size="11">next to your apps</text>
+        <rect x="196" y="356" width="144" height="40" rx="10" fill="#0e1550" stroke="#3a4499"/>
+        <text x="268" y="381" text-anchor="middle" fill="#d9ddff" font-size="13">Web apps</text>
+        <rect x="196" y="406" width="144" height="40" rx="10" fill="#0e1550" stroke="#3a4499"/>
+        <text x="268" y="431" text-anchor="middle" fill="#d9ddff" font-size="13">RDP · SSH · VNC</text>
+        <line x1="268" y1="338" x2="268" y2="353" stroke="#C400F5" stroke-width="2" marker-end="url(#ahv)"/>
+        <path d="M92 280 L 92 228 L 140 228 L 140 190" fill="none" stroke="#00F0FF" stroke-width="2.5" marker-end="url(#ahv)"/>
+        <path d="M268 280 L 268 228 L 220 228 L 220 190" fill="none" stroke="#00F0FF" stroke-width="2.5" marker-end="url(#ahv)"/>
+        <text x="180" y="245" text-anchor="middle" fill="#00F0FF" font-size="11" font-weight="700">outbound mTLS</text>
+      </svg>
+    </div>
+
+    <div class="arch-legend">
+      <div>
+        <h3><span class="dot" style="background:#6A7CFE"></span>Control plane</h3>
+        <p>Runs in your management network. Holds configuration, talks to your identity provider, decides policy, writes the audit log and serves the admin UI.</p>
+      </div>
+      <div>
+        <h3><span class="dot" style="background:linear-gradient(90deg,#00F0FF,#C400F5)"></span>Data plane</h3>
+        <p>The only internet-facing part. Terminates TLS, enforces each decision and joins the user's connection to the right ray. Run several for high availability.</p>
+      </div>
+      <div>
+        <h3><span class="dot" style="background:#C400F5"></span>Ray</h3>
+        <p>A small agent next to your applications. It dials out to the data plane, so your internal network accepts no inbound connections, and it runs the remote-desktop gateway.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="features" aria-labelledby="features-title">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="kicker">Features</span>
+      <h2 id="features-title">Access, policy, identity and evidence in one product.</h2>
+      <p>The full feature set is in the free, open-source edition. Nothing on this list is held back for a paid tier.</p>
+    </div>
+    <div class="features">
+      <div class="feature">
+        <div class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 8h18M8 21h8"/></svg></div>
+        <h3>Clientless, in the browser</h3>
+        <p>Web applications are reverse-proxied. RDP, VNC, SSH and telnet run in an HTML5 client. Users install nothing.</p>
+      </div>
+      <div class="feature">
+        <div class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 8l5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></div>
+        <h3>No inbound firewall rules</h3>
+        <p>Rays and the control plane connect out to the data plane. Your internal and management networks stay closed.</p>
+      </div>
+      <div class="feature">
+        <div class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h6"/><circle cx="18" cy="16" r="3"/></svg></div>
+        <h3>A policy for every application</h3>
+        <p>Combine user, group, browser and version, operating system, country, IP range, date and time, and a webhook to your EDR. Rules nest, are re-checked during the session, and anything not explicitly allowed is denied.</p>
+      </div>
+      <div class="feature">
+        <div class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></div>
+        <h3>Your identity provider</h3>
+        <p>OpenID Connect with Keycloak or Microsoft Entra ID, several at once. Multi-factor authentication, including security keys, comes from the provider you already run.</p>
+      </div>
+      <div class="feature">
+        <div class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z"/></svg></div>
+        <h3>Session recording and replay</h3>
+        <p>Remote sessions can be recorded and played back in the admin UI, with a retention period you set.</p>
+      </div>
+      <div class="feature">
+        <div class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7h6M9 12h6M9 17h3"/><rect x="4" y="3" width="16" height="18" rx="2"/></svg></div>
+        <h3>An audit log you can verify</h3>
+        <p>Every access and every admin change goes into a hash-chained log with signed checkpoints, exported to your SIEM as CEF or syslog.</p>
+      </div>
+      <div class="feature">
+        <div class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></div>
+        <h3>Built for availability</h3>
+        <p>Active-active data planes and groups of rays. Prometheus metrics, a Zabbix template, backup and restore.</p>
+      </div>
+      <div class="feature">
+        <div class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></div>
+        <h3>Certificates handled</h3>
+        <p>A built-in CA for mutual TLS between components, with keys in a PKCS#11 module if you want, and ACME for application certificates.</p>
+      </div>
+      <div class="feature">
+        <div class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></div>
+        <h3>Seven languages</h3>
+        <p>Portal and admin UI in English, German, Italian, Czech, Russian, Bulgarian and Romanian.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="compare" class="alt" aria-labelledby="compare-title">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="kicker">Why not build it yourself?</span>
+      <h2 id="compare-title">You could assemble this. Then you would run it.</h2>
+      <p>A common do-it-yourself setup combines Apache Guacamole for remote desktop, a reverse proxy for web apps and a VPN to reach the internal network. Each part is good at its job. ZeroRay puts the whole path behind one policy, one identity and one audit trail.</p>
+    </div>
+    <div class="table-wrap">
+      <table class="compare">
+        <caption class="sr-only">ZeroRay compared with a do-it-yourself combination of Apache Guacamole, a reverse proxy and a VPN</caption>
+        <thead>
+          <tr><th scope="col">What you need</th><th scope="col">Guacamole + reverse proxy + VPN</th><th scope="col" class="zr">ZeroRay</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">Web apps and remote desktop in the browser</th><td class="part">Two products, two configurations</td><td class="zr yes">One portal for both</td></tr>
+          <tr><th scope="row">Reaching the internal network</th><td class="part">A VPN tunnel or open inbound ports</td><td class="zr yes">Rays dial out; no inbound rules</td></tr>
+          <tr><th scope="row">Login and multi-factor authentication</th><td class="part">Set up separately in each component</td><td class="zr yes">One OIDC integration for everything</td></tr>
+          <tr><th scope="row">Conditions per application</th><td class="part">Proxy rules, VPN groups and connection permissions kept in sync by hand</td><td class="zr yes">One policy tree per app, re-checked during the session</td></tr>
+          <tr><th scope="row">Session recording</th><td class="part">Available for remote desktop; storage and replay up to you</td><td class="zr yes">Recorded, stored and replayed in the admin UI</td></tr>
+          <tr><th scope="row">Audit trail</th><td class="part">Separate logs in each tool</td><td class="zr yes">One hash-chained log with signed checkpoints</td></tr>
+          <tr><th scope="row">Upgrades</th><td class="part">Three release cycles to follow</td><td class="zr yes">One Helm chart, one release</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="fine">ZeroRay itself uses components of Apache Guacamole for RDP, VNC, SSH and telnet: guacd inside the ray and its JavaScript library in the browser client. Apache Guacamole is a trademark of the Apache Software Foundation; ZeroRay is not affiliated with or endorsed by it.</p>
+  </div>
+</section>
+
+<section id="pricing" aria-labelledby="pricing-title">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="kicker">Pricing</span>
+      <h2 id="pricing-title">Free to run. Pay when you want someone on call.</h2>
+      <p>The product is the same in every plan. Paid plans add support, a commercial licence and a named person to talk to.</p>
+    </div>
+    <div class="provisional" role="note"><span aria-hidden="true">⚠</span><span><strong>Provisional prices.</strong> These are working prices, not yet a binding offer. Prices exclude VAT.</span></div>
+    <div class="plans">
+      <div class="plan">
+        <h3>Community</h3>
+        <p class="who">Self-starters, home labs, evaluations and anyone happy with community help.</p>
+        <p class="price">€0</p>
+        <p class="price-note">AGPL-3.0, forever</p>
+        <p class="price-alt">Free</p>
+        <ul>
+          <li>The full product, no feature limits</li>
+          <li>Single-server installer and Helm chart</li>
+          <li>Community help on GitHub</li>
+          <li>Public specification and decision records</li>
+        </ul>
+        <a class="btn btn-outline" href="https://github.com/zerorayhq/zeroray">Get it on GitHub</a>
+      </div>
+      <div class="plan featured">
+        <h3>Business</h3>
+        <p class="who">Organisations that run ZeroRay in production and want help when it matters.</p>
+        <p class="price">€4 <small>per user / month</small></p>
+        <p class="price-note">minimum €2,400 per year</p>
+        <p class="price-alt">Ask for a quote</p>
+        <ul>
+          <li>Support by e-mail</li>
+          <li>Help with upgrades</li>
+          <li>Long-term support builds</li>
+          <li>Everything in Community</li>
+        </ul>
+        <a class="btn btn-accent" href="https://github.com/zerorayhq/zeroray/discussions" data-contact="sales">Talk to us</a>
+      </div>
+      <div class="plan">
+        <h3>Enterprise</h3>
+        <p class="who">Organisations that need a commercial licence or a faster response.</p>
+        <p class="price">€9 <small>per user / month</small></p>
+        <p class="price-note">minimum €12,000 per year</p>
+        <p class="price-alt">Ask for a quote</p>
+        <ul>
+          <li>Commercial licence instead of AGPL obligations</li>
+          <li>4-hour response for critical issues</li>
+          <li>Enterprise features as they ship</li>
+          <li>Everything in Business</li>
+        </ul>
+        <a class="btn btn-outline" href="https://github.com/zerorayhq/zeroray/discussions" data-contact="sales">Talk to us</a>
+      </div>
+    </div>
+    <div class="pilot">
+      <div>
+        <h3>Guided pilot, four weeks</h3>
+        <p>We set ZeroRay up with you in your environment for one real use case, connect your identity provider and agree on what success looks like.<span class="price-note" style="color:#c9cff5"> The fee is credited against your first year of Business or Enterprise.</span></p>
+      </div>
+      <div>
+        <p class="price">€3,000</p>
+        <a class="btn btn-primary" href="https://github.com/zerorayhq/zeroray/discussions" data-contact="pilot">Start a pilot</a>
+      </div>
+    </div>
+    <p class="fine">There is no hosted ZeroRay service. You run it, and your data, recordings and keys stay with you.</p>
+  </div>
+</section>
+
+<section id="faq" class="alt" aria-labelledby="faq-title">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="kicker">Questions</span>
+      <h2 id="faq-title">Before you ask.</h2>
+    </div>
+    <div class="faq">
+      <details>
+        <summary>Is the free version really the full product?</summary>
+        <p>Yes. Everything on this page is in the open-source edition under AGPL-3.0. Paid plans are about support, response times and a commercial licence, not unlocking features.</p>
+      </details>
+      <details>
+        <summary>Do I have to publish my changes under AGPL?</summary>
+        <p>Only if you modify ZeroRay and offer the modified version to users over a network; then they are entitled to your modified source. Running it unmodified for your own organisation creates no such obligation. If that condition does not work for you, the Enterprise plan includes a commercial licence.</p>
+      </details>
+      <details>
+        <summary>Who wrote ZeroRay?</summary>
+        <p>AI coding agents, working from a specification and directed, reviewed and paid for by one maintainer. The specification, more than fifty architecture decision records and the instructions the agents follow are all in the repository, so you can see how it was built.</p>
+      </details>
+      <details>
+        <summary>Is it ready for production?</summary>
+        <p>Not without your own judgement. ZeroRay is pre-1.0, has not had an independent security audit and has not yet run in production anywhere. The feature set is implemented and covered by unit, contract, end-to-end and browser tests. A guided pilot is the safest way to find out whether it fits. See the <a href="security.html">security page</a>.</p>
+      </details>
+      <details>
+        <summary>Does ZeroRay make us NIS2 or DORA compliant?</summary>
+        <p>No product does that on its own. ZeroRay helps you meet the access-control and logging duties those rules contain: controlled access for staff and suppliers, multi-factor authentication through your identity provider, recordings and a verifiable audit log. It holds no certification.</p>
+      </details>
+      <details>
+        <summary>Can you host it for us?</summary>
+        <p>No. ZeroRay is self-hosted only. It runs on Kubernetes, with separate management and DMZ clusters for production, or on a single Ubuntu server for evaluation.</p>
+      </details>
+      <details>
+        <summary>What does the remote-desktop part use?</summary>
+        <p>The ray runs guacd from Apache Guacamole to speak RDP, VNC, SSH and telnet, and the HTML5 remote client builds on Guacamole's JavaScript library. The portal, policy, identity, tunnel, recording and audit are ZeroRay's own.</p>
+      </details>
+    </div>
+  </div>
+</section>
+
+<section class="cta" id="contact" aria-labelledby="cta-title">
+  <div class="wrap">
+    <h2 id="cta-title">See it with your own systems.</h2>
+    <p>Install it on one server this afternoon, or let us run a four-week pilot with you on a real supplier-access case.</p>
+    <div class="hero-cta">
+      <a class="btn btn-primary" href="#install">Install it on one server</a>
+      <a class="btn btn-ghost" href="https://github.com/zerorayhq/zeroray/discussions" data-contact="pilot">Talk to us about a pilot</a>
+    </div>
+    <p style="font-size:.95rem;margin-top:20px">Contact: <span data-contact-address>GitHub Discussions</span></p>
+  </div>
+</section>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <img src="assets/zeroray-logo-white.svg" alt="ZeroRay" width="107" height="28">
+        <p>Self-hosted, clientless zero-trust access. Open source under AGPL-3.0. Written by AI agents, steered by a human.</p>
+      </div>
+      <div>
+        <h3>Product</h3>
+        <ul>
+          <li><a href="#how">How it works</a></li>
+          <li><a href="#features">Features</a></li>
+          <li><a href="#pricing">Pricing</a></li>
+          <li><a href="security.html">Security</a></li>
+        </ul>
+      </div>
+      <div>
+        <h3>Docs</h3>
+        <ul>
+          <li><a href="https://github.com/zerorayhq/zeroray/blob/main/deploy/single-node/README.md">Single-server install</a></li>
+          <li><a href="https://github.com/zerorayhq/zeroray/blob/main/docs/operations/install.md">Production install</a></li>
+          <li><a href="https://github.com/zerorayhq/zeroray/blob/main/docs/manuals/admin-guide.md">Admin guide</a></li>
+          <li><a href="https://github.com/zerorayhq/zeroray/blob/main/docs/spec/zeroray-specification.md">Specification</a></li>
+        </ul>
+      </div>
+      <div>
+        <h3>Project</h3>
+        <ul>
+          <li><a href="https://github.com/zerorayhq/zeroray">GitHub</a></li>
+          <li><a href="https://github.com/zerorayhq/zeroray/releases">Releases</a></li>
+          <li><a href="https://github.com/zerorayhq/zeroray/discussions">Discussions</a></li>
+          <li><a href="https://github.com/zerorayhq/zeroray/blob/main/LICENSE">License</a></li>
+        </ul>
+      </div>
+    </div>
+    <div class="footer-bottom">
+      <span>This site sets no cookies and loads nothing from third parties.</span>
+      <span>ZeroRay is pre-1.0 and has not been independently audited.</span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Security – ZeroRay</title>
+  <meta name="description" content="What you should know before you trust ZeroRay: it is AI-generated, pre-1.0 and not independently audited. How it is built, what is tested, and how to report a vulnerability.">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#01042a">
+  <meta property="og:title" content="Security – ZeroRay">
+  <meta property="og:image" content="assets/social-preview.png">
+  <link rel="icon" href="assets/favicon.ico" sizes="any">
+  <link rel="icon" href="assets/zeroray-mark-navy.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="assets/site.css">
+  <script src="assets/config.js"></script>
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="./" aria-label="ZeroRay home"><img src="assets/zeroray-logo-white.svg" alt="ZeroRay" width="115" height="30"></a>
+    <nav class="nav" aria-label="Main">
+      <a href="./#use-case">Use case</a>
+      <a href="./#how">How it works</a>
+      <a href="./#features">Features</a>
+      <a href="./#pricing">Pricing</a>
+      <a href="security.html" aria-current="page">Security</a>
+      <a class="nav-gh" href="https://github.com/zerorayhq/zeroray">GitHub</a>
+      <a class="btn btn-primary btn-sm" href="./#install">Try it</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <div class="page-hero">
+    <div class="wrap">
+      <span class="kicker" style="color:#8f9cff">Security</span>
+      <h1>Read this before you trust us with your front door.</h1>
+      <p>ZeroRay is an access gateway. If it fails, an attacker gets in. So here is exactly what it is, what it is not yet, and how to tell us when you find a problem.</p>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <div class="prose">
+      <div class="callout warn" role="note">
+        <strong>In one sentence:</strong> ZeroRay was written by AI coding agents, is pre-1.0, has not had an independent security audit and has not yet run in production anywhere. Evaluate it, pilot it, read the code, and decide for yourself.
+      </div>
+
+      <h2>How ZeroRay was built</h2>
+      <p>One maintainer wrote a specification and directed a team of AI coding agents, one per workstream, plus a coordinating agent and an independent reviewing agent. The agents wrote the code, tests and documentation; the maintainer directed, reviewed and decided.</p>
+      <p>Everything that shaped the result is public:</p>
+      <ul>
+        <li>the <a href="https://github.com/zerorayhq/zeroray/blob/main/docs/spec/zeroray-specification.md">specification</a> with its numbered requirements and interface contracts,</li>
+        <li>the <a href="https://github.com/zerorayhq/zeroray/tree/main/docs/adr">architecture decision records</a>,</li>
+        <li>the <a href="https://github.com/zerorayhq/zeroray/blob/main/docs/security/threat-model.md">threat model</a> with trust boundaries and mitigations,</li>
+        <li>the <a href="https://github.com/zerorayhq/zeroray/tree/main/.claude/agents">instructions the agents work from</a>.</li>
+      </ul>
+      <p>The feature set is inspired by publicly available information about other access-gateway products. The design and the code are original.</p>
+
+      <h2>What is tested</h2>
+      <ul>
+        <li>Unit and contract tests on every pull request, with PostgreSQL and PKCS#11 tests against SoftHSM2.</li>
+        <li>End-to-end tests on a fresh Kubernetes cluster, including browser flows in Chromium.</li>
+        <li>Tests name the requirement they cover, and a traceability report shows which requirements have a passing test.</li>
+      </ul>
+      <p>Tests show that the specified behaviour works. They do not prove the absence of vulnerabilities, which is why an independent audit is still needed.</p>
+
+      <h2>How it is designed to fail safely</h2>
+      <ul>
+        <li><strong>Default deny.</strong> An application without an allowing policy is unreachable and invisible. Anything that is not an explicit allow is a deny, and webhook errors and timeouts deny by default.</li>
+        <li><strong>No inbound paths.</strong> The data plane in the DMZ never connects into the management or internal networks; the control plane and the rays connect out to it.</li>
+        <li><strong>Mutual TLS between components</strong>, issued by a built-in certificate authority whose keys can live in a PKCS#11 module.</li>
+        <li><strong>Tamper-evident audit.</strong> The audit log is hash-chained with signed checkpoints, so deleted or altered entries are detectable.</li>
+        <li><strong>Separation for production.</strong> The single-server install is for evaluation; production uses separate management and DMZ clusters.</li>
+      </ul>
+
+      <h2>What ZeroRay does not claim</h2>
+      <ul>
+        <li>No certification of any kind.</li>
+        <li>No claim that using it makes you compliant with NIS2, DORA or any other regulation. It can help with access-control and logging duties; your obligations remain yours.</li>
+        <li>No hosted service, so no one but you holds your data, recordings or keys.</li>
+      </ul>
+
+      <h2>Reporting a vulnerability</h2>
+      <p>Please <strong>do not open a public issue</strong>. Report privately through GitHub: <a href="https://github.com/zerorayhq/zeroray/security/advisories/new">Report a vulnerability</a>. Include what you found, the affected version or commit, how to reproduce it and what an attacker gains.</p>
+      <p>What to expect:</p>
+      <ul>
+        <li>an acknowledgement within 3 working days,</li>
+        <li>an assessment and a plan within 14 days,</li>
+        <li>a fix and a published advisory, crediting you if you wish, coordinated with you before disclosure.</li>
+      </ul>
+      <p>ZeroRay is maintained by one person, so these are targets, not guarantees. Until version 1.0 only the latest release receives security fixes. The full policy is in <a href="https://github.com/zerorayhq/zeroray/blob/main/SECURITY.md">SECURITY.md</a>.</p>
+
+      <h2>Want to fund an audit?</h2>
+      <p>An independent security audit is the next big step for ZeroRay. If your organisation would like to sponsor or co-fund one, <a href="https://github.com/zerorayhq/zeroray/discussions" data-contact="security">get in touch</a>.</p>
+    </div>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-bottom" style="margin-top:0;border-top:0;padding-top:0">
+      <a href="./"><img src="assets/zeroray-logo-white.svg" alt="ZeroRay home" width="92" height="24"></a>
+      <span>This site sets no cookies and loads nothing from third parties.</span>
+      <span><a href="https://github.com/zerorayhq/zeroray">GitHub</a> · <a href="https://github.com/zerorayhq/zeroray/blob/main/LICENSE">AGPL-3.0</a></span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>
