@@ -333,8 +333,8 @@
       "enum": ["http", "rdp", "vnc", "ssh", "telnet"]
     },
     "deny_reason": {
-      "description": "Deny reason category, shared with the Edge API Authorize result.",
-      "enum": ["policy_denied", "pending", "no_policy", "policy_invalid", "application_disabled", "context_changed", "error"]
+      "description": "Deny reason category, shared with the Edge API Authorize result. second_factor_required (FR-IDN-04) is a refinement of policy_denied; consumers that do not know a value treat it as policy_denied.",
+      "enum": ["policy_denied", "pending", "no_policy", "policy_invalid", "application_disabled", "context_changed", "error", "second_factor_required"]
     },
     "revocation_reason": {
       "description": "Why grants were revoked; equal to the Edge API RevocationReason values without the prefix, lowercased.",
