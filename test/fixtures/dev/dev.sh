@@ -250,17 +250,26 @@ cmd_up() {
 # users enroll TOTP through CONFIGURE_TOTP. In the dev realm, users with the
 # realm role zeroray-totp set up TOTP instead of a security key;
 # DEV_TOTP_USERS (comma-separated usernames) grants it, for example to run
-# an automated login against make dev. Idempotent; runs on every make dev.
+# an automated login against make dev; a rerun without a user does not
+# revoke the role (remove it in the admin console). Password grants are
+# refused, as in install.sh. Idempotent; runs on every make dev. The admin
+# CLI logs in with the container's own KC_BOOTSTRAP_ADMIN_PASSWORD.
 configure_realm_mfa() {
   ensure_credentials
   log "configuring the second factor of realm $REALM: security key by default, TOTP as the alternative"
-  "$CLI" exec -i -e REALM="$REALM" -e KC_PASSWORD="$KEYCLOAK_ADMIN_PASSWORD" -e TOTP_USERS="${DEV_TOTP_USERS:-}" \
+  "$CLI" exec -i -e REALM="$REALM" -e TOTP_USERS="${DEV_TOTP_USERS:-}" \
     "$P-keycloak" /bin/bash -e >"$STATE/keycloak-realm.log" 2>&1 <<'SH' \
     || { tail -n 20 "$STATE/keycloak-realm.log" >&2; die "could not configure the second factor of realm $REALM (output above and in bin/dev/keycloak-realm.log)"; }
 c=$(mktemp); trap 'rm -f "$c"' EXIT
 k() { /opt/keycloak/bin/kcadm.sh "$@" --config "$c"; }
-k config credentials --server http://127.0.0.1:8080 --realm master --user admin --password "$KC_PASSWORD"
+k config credentials --server http://127.0.0.1:8080 --realm master \
+  --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD"
 R="-r $REALM"
+# A misspelled DEV_TOTP_USERS entry stops here, before anything changes.
+for u in ${TOTP_USERS//,/ }; do
+  [[ -n "$(k get users $R -q username="$u" -q exact=true --fields id --format csv --noquotes)" ]] \
+    || { echo "DEV_TOTP_USERS: realm $REALM has no user \"$u\"" >&2; exit 1; }
+done
 # Enrolment is driven by the browser flow (setup subflow below), not by
 # default required actions: a default action is set only on user creation,
 # while the flow also catches a user who has removed every second factor.
@@ -336,6 +345,21 @@ k update "realms/$REALM" -s webAuthnPolicyRpEntityName="ZeroRay" -s webAuthnPoli
 for u in ${TOTP_USERS//,/ }; do
   k add-roles $R --uusername "$u" --rolename zeroray-totp
 done
+# The direct grant (password grant) bypasses the browser flow: with a public
+# client such as admin-cli a password alone yields a token, and with
+# manage-account that token can delete the user's security key. Nothing
+# uses it in this realm (the admin CLI logs in to the master realm), so the
+# realm's direct grant flow only denies access and no client allows direct
+# access grants.
+DG="zeroray direct grant denied"
+k get "authentication/flows/zeroray%20direct%20grant%20denied/executions" $R >/dev/null 2>&1 \
+  || k create authentication/flows $R -s alias="$DG" -s providerId=basic-flow -s topLevel=true -s builtIn=false \
+       -s description="Password grants are refused; users log in through the browser with a second factor." >/dev/null
+step "authentication/flows/zeroray%20direct%20grant%20denied/executions" deny-access-authenticator 0
+k update "realms/$REALM" -s directGrantFlow="$DG"
+for cid in $(k get clients $R --fields id,directAccessGrantsEnabled --format csv --noquotes | grep ',true$' | cut -d, -f1); do
+  k update "clients/$cid" $R -s directAccessGrantsEnabled=false
+done
 # The imported users carry CONFIGURE_TOTP. Users without a second factor
 # lose that pending action once, so the setup subflow picks the factor at
 # their next login; the realm attribute records that it was done.
@@ -360,8 +384,11 @@ SH
 check_realm() {
   ensure_credentials
   local kc="$P-keycloak" cfg=/tmp/zeroray-dev-kcadm.config
-  "$CLI" exec "$kc" /opt/keycloak/bin/kcadm.sh config credentials --config "$cfg" --server http://127.0.0.1:8080 \
-    --realm master --user admin --password "$KEYCLOAK_ADMIN_PASSWORD" >/dev/null 2>&1 \
+  # The password stays inside the container (its KC_BOOTSTRAP_ADMIN_PASSWORD).
+  # shellcheck disable=SC2016 # expanded inside the container
+  "$CLI" exec -e CFG="$cfg" "$kc" /bin/sh -c '/opt/keycloak/bin/kcadm.sh config credentials --config "$CFG" \
+    --server http://127.0.0.1:8080 --realm master \
+    --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD"' >/dev/null 2>&1 \
     || die "cannot log in to Keycloak's admin CLI"
   KC_CLI="$CLI" KC_CONTAINER="$kc" KC_CONFIG="$cfg" KC_REALM="$REALM" python3 - <<'PY'
 import json, os, subprocess, sys
@@ -416,6 +443,9 @@ elif config(otp).get("default.reference.value") != "otp":
     problems.append("second step: TOTP does not set amr otp")
 if key and otp and key["index"] > otp["index"]:
     problems.append("second step: TOTP comes before the security key")
+otpflow = next((e for e in children("zeroray browser forms") if e.get("displayName") == "zeroray browser otp"), None)
+if not otpflow or otpflow["requirement"] != "CONDITIONAL":
+    problems.append("second step subflow (zeroray browser otp) is not conditional")
 setup = next((e for e in children("zeroray browser forms") if e.get("displayName") == "zeroray browser second factor setup"), None)
 if not setup or setup["requirement"] != "CONDITIONAL":
     problems.append("second factor setup subflow missing from the browser flow")
@@ -428,13 +458,22 @@ for flow, provider, negate in (("zeroray second factor setup default", "webauthn
     if c.get("condUserRole") != "zeroray-totp" or c.get("negate") != negate:
         problems.append(f"{flow}: role condition on zeroray-totp missing")
 
+realm = get(f"realms/{os.environ['KC_REALM']}")
+if realm.get("webAuthnPolicyAuthenticatorAttachment") != "cross-platform" or \
+        realm.get("webAuthnPolicyUserVerificationRequirement") != "discouraged":
+    problems.append("WebAuthn policy is not cross-platform with user verification discouraged")
+if realm.get("directGrantFlow") != "zeroray direct grant denied":
+    problems.append("password grants are not denied (direct grant flow)")
+if any(c.get("directAccessGrantsEnabled") for c in get("clients", "--fields", "clientId,directAccessGrantsEnabled") or []):
+    problems.append("a client allows direct access grants")
+
 if problems:
     print("realm check failed: " + "; ".join(problems), file=sys.stderr)
     sys.exit(1)
 totp_users = sorted(u["username"] for u in get("roles/zeroray-totp/users", "--fields", "username") or [])
 print(f"realm check passed: users {sorted(u['username'] for u in users)}, "
       f"groups {sorted(g['name'] for g in groups)}, second factor required: security key (amr hwk) by default, "
-      f"TOTP (amr otp) as the alternative; TOTP instead of a key for {totp_users or 'nobody'} (role zeroray-totp)",
+      f"TOTP (amr otp) as the alternative, password grants denied; TOTP instead of a key for {totp_users or 'nobody'} (role zeroray-totp)",
       file=sys.stderr)
 PY
 }

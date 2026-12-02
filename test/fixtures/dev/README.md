@@ -35,7 +35,12 @@ The skeleton binaries have no API listeners yet; the workstreams add them.
 | `make dev-down` | Removes the containers and the network. `DEV_PURGE=1 make dev-down` also deletes `bin/dev`. |
 
 `DEV_SKIP_BUILD=1` reuses existing `zeroray-dev/*:dev` images instead of building them. `DEV_TOTP_USERS=bob,carol`
-gives those users the role `zeroray-totp`, so they set up TOTP instead of a security key (see below).
+gives those users the role `zeroray-totp`, so they set up TOTP instead of a security key (see below). A name
+that is not a realm user stops `make dev` with an error naming it. A later run without the user does not revoke
+the role; remove it in the admin console (*Users > user > Role mapping*).
+
+An environment started from an older main (realm with TOTP only) fails `make dev-check` until `make dev` runs
+again, which adds the security key to the running Keycloak.
 
 ## Credentials
 
@@ -62,7 +67,10 @@ same way as `deploy/single-node/install.sh` with its default `SECOND_FACTOR=weba
   required actions, so a user who deletes every second factor has to set one up again at the next login.
   The imported users' pending `CONFIGURE_TOTP` is removed once, on the first configuration.
 - The login that registers the factor reports `amr` `["pwd"]` only; the factor counts from the next login.
-  The configuration step adds about a minute to `make dev` (one admin CLI call per change).
+  The configuration step adds one to two minutes to `make dev` (one admin CLI call per change).
+- Password grants (direct access grants) are refused in the realm, as in `deploy/single-node/install.sh`:
+  they would bypass the second factor. Tools log in through the browser flow; the admin CLI uses the master
+  realm.
 
 Automated logins cannot use a security key, so they need TOTP: give their users the role `zeroray-totp`
 (`DEV_TOTP_USERS`). The realm file `test/fixtures/keycloak/realm-zeroray-dev.json.tmpl` itself stays
