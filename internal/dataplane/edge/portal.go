@@ -565,7 +565,10 @@ func (e *Edge) listApplications(w http.ResponseWriter, r *http.Request, cfg *Con
 
 func denyReason(r edgev1.DenyReason) string {
 	switch r {
-	case edgev1.DenyReason_DENY_REASON_POLICY_DENIED:
+	case edgev1.DenyReason_DENY_REASON_POLICY_DENIED,
+		// A refinement of policy_denied (FR-IDN-04); shown as policy_denied
+		// until the portal offers the fresh second-factor login (#90).
+		edgev1.DenyReason_DENY_REASON_SECOND_FACTOR_REQUIRED:
 		return "policy_denied"
 	case edgev1.DenyReason_DENY_REASON_PENDING:
 		return "pending"

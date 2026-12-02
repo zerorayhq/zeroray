@@ -9,7 +9,10 @@ export type Me = Schemas["Me"];
 export type PortalApplication = Schemas["PortalApplication"];
 export type LaunchResult = Schemas["LaunchResult"];
 export type RemoteLaunch = NonNullable<LaunchResult["remote"]>;
-export type DenyReason = NonNullable<Schemas["AccessProblem"]["reason"]>;
+// second_factor_required (FR-IDN-04, #100) is a refinement of policy_denied;
+// until the portal offers the fresh second-factor login (#90) it is shown as
+// policy_denied, as the contract asks of consumers that do not handle it.
+export type DenyReason = Exclude<NonNullable<Schemas["AccessProblem"]["reason"]>, "second_factor_required">;
 
 export const apiBase = "/api/portal/v1";
 
@@ -25,6 +28,12 @@ export const denyReasons: readonly DenyReason[] = [
 
 export function isDenyReason(value: string | null | undefined): value is DenyReason {
   return denyReasons.includes(value as DenyReason);
+}
+
+/** Maps a contract deny reason to one the portal shows; unknown values are dropped. */
+export function toDenyReason(value: string | null | undefined): DenyReason | undefined {
+  if (value === "second_factor_required") return "policy_denied";
+  return isDenyReason(value) ? value : undefined;
 }
 
 /** A failed Portal API call. status 0 means the server was not reached. */
@@ -80,7 +89,7 @@ function toError(response: Response, body: unknown): ApiError {
   return new ApiError({
     status: response.status,
     code: problem.code,
-    reason: isDenyReason(problem.reason) ? problem.reason : undefined,
+    reason: toDenyReason(problem.reason),
     requestId: problem.request_id,
     retryAfterSeconds: problem.retry_after_seconds ?? (Number.isFinite(header) && header > 0 ? header : undefined),
   });

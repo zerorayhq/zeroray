@@ -6,10 +6,7 @@ updates:
     groups:
       go-minor-and-patch:
         update-types: [minor, patch]
-    ignore:
-      # Pre-releases (for example protobuf release candidates) are not taken.
-      - dependency-name: google.golang.org/protobuf
-        versions: ["*-rc*"]
+    # Pre-releases are not proposed while the current version is a release.
   - package-ecosystem: github-actions
     directory: /
     schedule: {interval: weekly}
