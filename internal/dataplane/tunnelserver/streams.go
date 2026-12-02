@@ -127,6 +127,14 @@ func (t *tunnel) openStream(ctx context.Context, open *tunnelv1.StreamOpen) (net
 			t.localOpen.Add(-1)
 		}
 	}()
+	// Recorded before StreamOpen is written: the ray's report travels
+	// on the control stream and can overtake the StreamAccept.
+	forget := t.expectHostKeyReport(open)
+	defer func() {
+		if !ok {
+			forget()
+		}
+	}()
 	st, err := t.session.OpenStream()
 	if err != nil {
 		return nil, nil, err

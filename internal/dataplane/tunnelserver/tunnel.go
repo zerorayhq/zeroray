@@ -46,6 +46,8 @@ type tunnel struct {
 	draining   bool
 	configRev  uint64 // revision announced in Hello or last queued by sendConfig
 	revokeSent bool
+	// firstUse tracks first-use SSH streams for SshHostKeyReport (ADR-0050).
+	firstUse firstUseStreams
 
 	localOpen     atomic.Int64
 	configPending atomic.Int32 // configuration updates not yet written
@@ -380,6 +382,8 @@ func (t *tunnel) readLoop() {
 			for _, a := range msg.Events.GetAudit() {
 				t.s.relayEvent(&edgev1.TelemetryEvent{RelayedFromRayId: t.rayID, Event: &edgev1.TelemetryEvent_Audit{Audit: a}})
 			}
+		case *tunnelv1.ControlMessage_SshHostKeyReport:
+			t.relayHostKeyReport(msg.SshHostKeyReport)
 		case *tunnelv1.ControlMessage_Close:
 			t.close(tunnelv1.CloseCode_CLOSE_CODE_UNSPECIFIED, "")
 			return

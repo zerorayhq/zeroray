@@ -29,11 +29,26 @@ match the Compose file in `deploy/ray/` (agreed with WS12 on #38):
 2. It opens its tunnels to the endpoints returned at enrollment, receives its signed configuration and the
    revocation list, and reports health and target probes every 10 seconds.
 3. From two thirds of the certificate lifetime it renews through `/enroll/v1/renew`; established streams
-   continue on the old certificate. The renewed certificate must chain to the CA from enrollment.
+   continue on the old certificate. The renewed certificate must chain to the CA from enrollment. After a
+   renewal the tunnels are rotated make-before-break: each slot opens a tunnel with the new certificate, then
+   the old tunnel gets `Drain` and closes once its last stream ended (at the latest at the old certificate's
+   expiry). Signed reports (`SshHostKeyReport`) are not sent on a tunnel that still carries a superseded
+   certificate.
 4. Remote streams (`STREAM_TYPE_REMOTE`, RDP, VNC, SSH and telnet applications) pass the same grant and
    allow-list checks; then WS6's gateway (`internal/ray/remote`) verifies the signed connection
    parameters, opens stored credentials and runs the guacd session. Revoking the session or the ray,
    or removing the application from the group, ends the session (ADR-0029).
+   For SSH applications the ray first runs its own SSH key exchange with the target (ADR-0050), offering
+   host key algorithms in guacd's libssh2 order (ECDSA, Ed25519, RSA), so it learns the key guacd will check:
+   - With a pinned key in the signed parameters, a different key is refused with
+     `STREAM_REJECT_CODE_HOST_KEY_MISMATCH` and audited as `system.host_key_mismatch`
+     (`detected_by: ray_refusal`). A correct pin of a type guacd would not negotiate (for example RSA
+     on a target that also has an Ed25519 key) is refused with the same code and a message naming the type to
+     pin, without a mismatch event.
+   - Without a pinned key (first use), the learned key goes to guacd as `host-key`, and after `StreamAccept`
+     the ray sends one `SshHostKeyReport` on that tunnel, signed with the key of the client certificate the
+     tunnel presented. The data plane relays it only for a remote stream it opened on that tunnel for the same
+     application and grant; the control plane pins the first valid report.
 5. Degraded grace (ADR-0042, NFR-HA-02): a grant past its expiry is still accepted for its signed `dgr`
    seconds only while the newest signed configuration the ray holds was issued at or before the
    grant's expiry, that is while the control plane has not been heard from since. The control plane re-signs
