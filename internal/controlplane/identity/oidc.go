@@ -143,6 +143,9 @@ type idClaims struct {
 	ACR         string
 	// TenantID is the Entra ID tid claim.
 	TenantID string
+	// LoginHint is the Entra ID optional login_hint claim, an opaque value
+	// that logout passes as logout_hint (ADR-0062).
+	LoginHint string
 	// GroupsPresent is false when the groups claim is missing, which differs
 	// from an empty list only for diagnostics.
 	GroupsPresent bool
@@ -187,6 +190,7 @@ func parseClaims(raw map[string]json.RawMessage, m claimMapping) idClaims {
 	c.AMR, _ = strs("amr")
 	c.ACR = str("acr")
 	c.TenantID = str("tid")
+	c.LoginHint = str("login_hint")
 	if b, ok := raw["_claim_names"]; ok {
 		var names map[string]string
 		if json.Unmarshal(b, &names) == nil {

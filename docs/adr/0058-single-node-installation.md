@@ -106,7 +106,10 @@ browsers reach a single node with publicly trusted certificates before the contr
    it. `Condition - credential` needs Keycloak 26.4 or later (bundled: 26.8.2). TOTP stays one setting away
    (`SECOND_FACTOR=totp`). The WebAuthn policy asks for an external authenticator (`cross-platform`, so macOS does
    not save a platform passkey instead) and a touch without the key's PIN (user verification `discouraged`: the
-   password is the first factor). The realm gets the `delete_credential` required action, so users can remove
+   password is the first factor). Each login step may take 15 minutes (`accessCodeLifespanUserAction`, Keycloak's
+   default is 5): a first login sets a new password and registers a key. The chart's `controlplane.identity.loginTTL`
+   (default 30 minutes, the control plane's own default is 10) bounds the whole sign-in, so the longer Keycloak steps
+   are not cut off by the control plane's login transaction. The realm gets the `delete_credential` required action, so users can remove
    credentials in the account console, and every user gets the realm's default roles, which the imported test
    users lack (the account console needs `view-profile` and `manage-account`). A WebAuthn login yields `amr`
    `["pwd","hwk"]` (FR-IDN-04): policy MFA rules on such an installation must accept `hwk` (and `otp` while users

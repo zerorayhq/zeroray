@@ -1,0 +1,84 @@
+area: recordings
+title: Session recording
+owner: { ws: 6, agent: remote-access-engineer }
+features:
+  - id: recordings.notice-and-indicator
+    title: A recorded session shows a notice before it starts and an indicator while it runs
+    requirements: [FR-REC-02, FR-ACC-08]
+    owner: { ws: 8, agent: portal-ui-engineer }
+    status: active
+    level: smoke
+    roles: [user-allowed]
+    needs: [recording]
+    covers: {}
+    given: The profile names an existing remote application with recording on or required.
+    steps:
+      - The allowed user launches the recorded application from the portal.
+      - The user accepts the recording notice.
+    expect:
+      - The notice text is shown before the session starts and the recording indicator is visible while it runs.
+    spec: scenarios/recordings/notice-and-indicator.spec.ts
+
+  - id: recordings.find-and-replay
+    title: An Auditor finds a recording by user and application and replays it
+    requirements: [FR-REC-04, FR-REC-03, FR-ACC-08]
+    owner: { ws: 7, agent: admin-ui-engineer }
+    status: active
+    level: smoke
+    roles: [user-allowed, auditor]
+    needs: [recording]
+    covers:
+      pages: [/recordings]
+      operations: [listRecordings, getRecording, startRecordingReplay, replayRecording, exportRecording]
+    steps:
+      - The allowed user opens the recorded application and closes the session after the first drawing.
+      - The Auditor filters Recordings by the user and the application and opens the new recording.
+      - The Auditor replays it.
+      - The Auditor exports it.
+    expect:
+      - The recording is complete with its integrity verified, the player draws, and the replay and the export are audited.
+    spec: scenarios/recordings/find-and-replay.spec.ts
+
+  - id: recordings.policy-admin-refused
+    title: A Policy Administrator cannot see recordings
+    requirements: [FR-REC-04, FR-ADM-02]
+    status: active
+    level: smoke
+    roles: [policy-admin]
+    covers: {}
+    steps:
+      - Policy Administrator opens Recordings by its address.
+    expect:
+      - The permission page is shown and the Admin API refuses the list with 403.
+    spec: scenarios/recordings/policy-admin-refused.spec.ts
+
+  - id: recordings.delete-audited
+    title: Deleting a recording is audited
+    requirements: [FR-REC-03]
+    status: active
+    level: full
+    roles: [user-allowed, system-admin]
+    needs: [recording]
+    covers:
+      operations: [deleteRecording]
+    steps:
+      - The allowed user opens the recorded application and closes the session after the first drawing.
+      - System Administrator deletes the new recording of this run.
+    expect:
+      - The recording is gone and its deletion is audited.
+    spec: scenarios/recordings/delete-audited.spec.ts
+
+  - id: recordings.required-mode
+    title: In mode required a session that cannot be recorded does not start
+    requirements: [FR-REC-01]
+    status: planned
+    level: full
+    roles: [system-admin, user-allowed]
+    needs: [kit-ray, remote-targets]
+    covers: {}
+    steps:
+      - System Administrator publishes the kit's SSH target with recording required, and the tour makes recording storage unavailable.
+      - The allowed user launches it.
+    expect:
+      - The session does not start and the user sees why; with storage back it starts.
+    note: Needs a way to break recording storage that only affects the tour (k3d profile).

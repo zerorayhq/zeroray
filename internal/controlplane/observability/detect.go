@@ -74,6 +74,9 @@ func (s *Service) DetectInterval() time.Duration { return s.th.DetectInterval }
 func (s *Service) DetectOnce(ctx context.Context) error {
 	now := s.now()
 	s.det.resetIfStale(now, 2*s.th.DetectInterval)
+	if err := s.expireReplicas(ctx, now); err != nil {
+		return fmt.Errorf("observability: expire replicas: %w", err)
+	}
 	comps, err := s.loadComponents(ctx, now)
 	if err != nil {
 		return fmt.Errorf("observability: load components: %w", err)

@@ -32,7 +32,7 @@ test.describe('flow B', () => {
     const portalHost = new URL(s.fixture.portal_url).hostname;
 
     await page.goto(s.fixture.portal_url + '/');
-    await completeIdpLogin(page, s.allowed, totp, portalHost);
+    await completeIdpLogin(page, s.allowed, totp, portalHost, s.fixture.idp_id);
 
     const failures: string[] = [];
     for (const app of remoteApps) {
@@ -50,7 +50,7 @@ test.describe('flow B', () => {
     const portalHost = new URL(s.fixture.portal_url).hostname;
 
     await page.goto(s.fixture.portal_url + '/');
-    await completeIdpLogin(page, s.denied, totp, portalHost);
+    await completeIdpLogin(page, s.denied, totp, portalHost, s.fixture.idp_id);
     const me = await page.request.get(s.fixture.portal_url + '/api/portal/v1/me');
     expect(me.status()).toBe(200);
     const { csrf_token } = (await me.json()) as { csrf_token: string };

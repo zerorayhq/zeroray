@@ -37,7 +37,9 @@ the security headers, or how the application host pages are rendered.
    (WS12 image build, WS0 CI).
 6. **Portal error page.** When the identity provider callback fails, the data plane redirects to
    `/error?code=<code>&request_id=<id>` on the portal host. The portal shows a specific message for the codes
-   `login_failed`, `idp_error`, `invalid_state`, `ticket_expired`, `ticket_invalid` and `rate_limited`, and a
+   `login_failed`, `login_expired` (the callback came without the login cookie, which lives as long as the login
+   transaction: the sign-in took too long; the page offers to sign in again), `idp_error`, `invalid_state`,
+   `ticket_expired`, `ticket_invalid` and `rate_limited`, and a
    generic one with the code for any other code matching `^[a-z][a-z0-9_]*$`.
 
 ## Consequences

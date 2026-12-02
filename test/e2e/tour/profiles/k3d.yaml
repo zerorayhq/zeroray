@@ -1,0 +1,18 @@
+# The k3d end-to-end environment (deploy/ci/k3d-install.sh): bundled
+# Keycloak (realm zeroray-dev) and sample targets behind k3d's load
+# balancer; *.localhost resolves to 127.0.0.1, the admin API is
+# port-forwarded to localhost:18444. Self-signed certificates: pass the
+# install's CA with UXT_CA_FILE (ca-bundle.crt of the e2e env dir) or set
+# UXT_TLS_INSECURE=1. Disposable, so level full is allowed.
+name: k3d
+kind: k3d
+portal_url: https://portal.zeroray.localhost
+admin_url: https://localhost:18444
+idp_issuer: http://keycloak.zeroray.localhost:8080/realms/zeroray-dev
+mutable: true
+tls_insecure: true
+capabilities: [app-routing, remote-targets]
+siem_sink: none
+webhook_stub: none
+browsers: [chrome]
+existing_apps: []
