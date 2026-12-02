@@ -1,0 +1,231 @@
+# Feature tour (WS13, ADR-0061)
+
+The feature tour walks every user-visible feature of an **existing
+installation** the way its users do: an end user signs in with a security
+key or a one-time code, opens applications, is refused where the policy says
+so; administrators of each role work in the admin UI. Each feature ends with
+pass, fail, not run, not implemented, not applicable or quarantined, with
+evidence, and failures are written in a form agents can triage.
+
+It runs against any installation: a single-node install, the k3d
+environment of CI, a release pipeline's environment. What the installation is
+and offers comes from a **profile**, the test accounts from a **secrets
+file**. Nothing about a particular installation is in the scenarios.
+
+| Path | Content |
+| --- | --- |
+| `catalogue/<area>.yaml` | The features: one entry per user-visible feature, in plain language, with requirement IDs, roles, capabilities and the product surface it covers (`schema/catalogue.schema.json`) |
+| `catalogue/data/*.yaml` | Data tables of data-driven features (for example the policy dry-run cases) |
+| `catalogue/excluded.yaml` | V1 requirements no tour feature can cover, each with a reason |
+| `scenarios/<area>/<feature>.spec.ts` | One Playwright spec per active feature |
+| `framework/` | Profile and secrets, sign-in at the identity provider, sessions, Admin and portal API clients, start-up probe, run scoping and sweeper, reporter |
+| `profiles/*.yaml` | Install profiles (`schema/profile.schema.json`) |
+| `coverage/`, `../cmd/tourcoverage/` | The tour-coverage guard (Go) |
+| `bin/tour.mjs` | Command line |
+
+## Running
+
+```sh
+cd test/e2e/tour
+npm ci
+npx playwright install chromium        # once; plus msedge, firefox, webkit if used
+UXT_SECRETS_FILE=~/secrets/tour.yaml npm run tour -- run --profile my-install.yaml   # a copy of profiles/example.yaml
+```
+
+| Option | Variable | Meaning |
+| --- | --- | --- |
+| `--profile <name\|file>` | `UXT_PROFILE` | A name under `profiles/` or a path to a profile file |
+| `--secrets <file>` | `UXT_SECRETS_FILE` | Accounts by role (JSON or YAML, `schema/secrets.schema.json`); keep it outside the repository |
+| `--level smoke\|full` | `UXT_LEVEL` | `smoke` (default, also for mutable profiles) reads and signs in only; `full` also creates and deletes run-scoped data and is refused unless the profile says `mutable: true` |
+| `--only <ids>` | `UXT_ONLY` | Comma-separated feature IDs |
+| `--area <area>` | `UXT_AREA` | One catalogue area |
+| `--browsers <list>` | `UXT_BROWSERS` | `chrome`, `edge`, `firefox`, `webkit`; default the profile's, else `chrome` |
+| `--evidence failures\|full` | `UXT_EVIDENCE` | Traces and videos of failures only (default) or of every feature |
+| `--include-quarantined` | `UXT_INCLUDE_QUARANTINED=1` | Also run quarantined features |
+| `--output <dir>` | `UXT_OUTPUT_DIR` | Results directory, default `tour-results/` |
+| | `UXT_STATE_DIR` | Run state outside the repository (TOTP secrets, registered security keys, cached sessions); default `bin/tour/state` of the repository (ignored by git) |
+| | `UXT_LOGS_CMD` | Optional shell command that prints component logs for `UXT_FROM`..`UXT_TO` (ISO times); its masked output is attached to each failure |
+| | `UXT_RUN_ID` | Fixed run ID instead of a new one |
+| | `UXT_SWEEP=off` | Skip removing stale run-scoped data at the start of a full run |
+
+`tour list` prints the catalogue with status and level. `tour sweep`
+removes run-scoped data older than 24 hours without running features.
+
+Every profile field can also be set with `UXT_<FIELD>` (upper case; lists
+comma-separated, `UXT_EXISTING_APPS` as JSON), so a pipeline can run the
+tour without a profile file:
+
+```sh
+UXT_PORTAL_URL=https://portal.example.test UXT_ADMIN_URL=https://admin.example.test \
+UXT_IDP_ISSUER=https://keycloak.example.test/realms/zeroray \
+UXT_SECRETS_FILE=/run/secrets/tour.json npm run tour -- run
+```
+
+### What a run does
+
+1. **Probe** (global setup): the portal, the admin login options and the
+   identity provider's discovery document must answer, and the issuer must
+   match the profile. The System Administrator signs in once; the product
+   version is read from the dashboard and checked against `expect_version`,
+   the profile's `existing_apps` must exist. A failed probe ends the run
+   with every feature not run, so a broken installation never shows as
+   hundreds of failures.
+2. **Capabilities**: the profile's `capabilities` plus those that follow
+   from it (`existing-http-app` and `existing-remote-app` from
+   `existing_apps`, `totp-user` from a TOTP account, `siem-sink` and
+   `webhook-stub` from their URLs, `keycloak-admin` and `break-glass` from
+   the secrets). A feature that needs a missing capability is **not run**,
+   never passed.
+3. **Sweep** (level full): run-scoped objects (`uxt-<yyyymmddhhmm>-<hex4>-…`)
+   older than 24 hours are deleted.
+4. **Features** run one at a time. Every object a feature creates is named
+   with the run ID and removed by the feature's cleanup, also when it fails.
+
+### Sign-in
+
+The tour signs in through the real identity provider. It never uses direct
+grants or test back doors.
+
+- **Security key** (default second factor): Chromium and Edge get a
+  virtual authenticator (CTAP2, USB, resident key, no user verification).
+  The account's credential comes from the secrets file, or is registered on
+  the first sign-in and kept in the state directory, so later runs use the
+  same key.
+- **One-time code**: the TOTP seed from the secrets file, or the secret the
+  identity provider shows on first enrolment, kept in the state directory.
+- Firefox and WebKit have no virtual authenticator: give those roles a TOTP
+  account under `<role>@firefox` or `<role>@webkit` (the fallback role
+  `zeroray-totp` of the realm).
+
+The sign-in runs in a separate process without tracing, and its pages are
+never screenshotted, so passwords and seeds cannot reach traces, videos or
+screenshots. The resulting session is reused by the traced feature, cached
+per run in the state directory (mode 600) and deleted at the end.
+
+### Results
+
+`tour-results/` holds:
+
+- `report.md` and `report.html`: one row per feature (and per matrix or
+  data row) with outcome, requirements, owning workstream, duration, reason
+  and evidence links; then the steps of each failure.
+- `failures.json` (`schema/failures.schema.json`, `zeroray.tour-failures/v1`):
+  each failure with feature ID, variant, browser, requirements, owner
+  (workstream and agent), failed step, expected and actual values, masked
+  error, a fingerprint stable across runs, evidence paths and logs. This is
+  the input for agents that fix failures.
+- `results.json` (Playwright JSON), `junit.xml`, `run.json` and
+  `evidence/<feature>-<browser>/` (step screenshots, traces, videos).
+
+The exit code is non-zero when a feature failed. Not run and not
+implemented features do not fail a run; the report counts them.
+
+## Profiles
+
+A profile (`schema/profile.schema.json`, template `profiles/example.yaml`)
+holds no secrets:
+
+| Field | Meaning |
+| --- | --- |
+| `name`, `kind` | Identifier and type (`play`, `single-node`, `k8s`, `k3d`, `dev`, `other`) |
+| `portal_url`, `admin_url`, `idp_issuer`, `idp_name` | Where the installation and its identity provider are |
+| `mutable` | Whether level full may create and delete run-scoped data |
+| `tls_insecure`, `ca_file`, `resolve` | Self-signed installs, a private CA bundle, host overrides for Chromium |
+| `capabilities` | What the installation offers beyond the basics, for example `app-routing` (new application hostnames reach the data plane), `recording`, `multiple-idps`, `kit-ray`, `remote-targets` |
+| `existing_apps` | Applications the test accounts may use, with the text an HTTP application's first page shows and a remote application's recording mode |
+| `siem_sink`, `webhook_stub` | URLs of read-back stubs, or `none` |
+| `browsers` | Default browser projects |
+| `expect_version` | Version the installation must report, empty for any |
+
+## Secrets
+
+```yaml
+accounts:
+  system-admin: { username: alice, password: "..." }
+  policy-admin: { username: paula, password: "..." }
+  auditor:      { username: audrey, password: "..." }
+  user-allowed: { username: bob, password: "..." }     # in the existing apps' policy group
+  user-denied:  { username: carol, password: "..." }   # outside it
+  user-totp:    { username: tom, password: "...", totp_seed: "..." }
+  user-allowed@firefox: { username: bob-totp, password: "...", totp_seed: "..." }
+# keycloak_admin: { username: ..., password: ..., realm: master }   # enables keycloak-admin features
+# break_glass: { username: ..., password: ..., totp_seed: ... }      # enables break-glass features
+```
+
+A feature whose role has no account is not run. Every secret value is
+masked in errors, logs and reports.
+
+## Adding a scenario
+
+Every new user-visible feature gets a catalogue entry and, once it can run,
+a spec. The tour-coverage guard (CI job `tour-coverage`, also part of
+`make test`) fails a pull request when:
+
+- an Admin API operation (`web/admin/src/generated/operations.ts`), an admin
+  page (`web/admin/src/nav.ts`) or a portal route (`web/portal/src/App.tsx`)
+  is not in any feature's `covers`;
+- a V1 requirement of the specification is in no feature and not in
+  `catalogue/excluded.yaml`;
+- an entry does not match the schema, names an unknown requirement, an
+  active feature has no spec or a spec has no entry, or a quarantine has
+  expired.
+
+Generated features (`generated: true`, the RBAC and navigation matrices)
+never count as coverage.
+
+1. **Write the entry** in the area's `catalogue/<area>.yaml`:
+
+   ```yaml
+   - id: http-publishing.allowed-user-opens-app
+     title: An allowed user finds an HTTP application in the launcher and opens it
+     requirements: [FR-ACC-02, FR-ACC-04]
+     status: active            # planned while it cannot run; quarantined with until + issue
+     level: smoke              # smoke reads only; full may create run-scoped data
+     roles: [user-allowed]
+     needs: [existing-http-app]
+     covers:
+       portal_routes: [/, /launch/:id]
+     steps:
+       - The allowed user opens the portal launcher.
+       - The user opens the application from its tile.
+     expect:
+       - The application is listed in the launcher and in the portal API.
+     spec: scenarios/http-publishing/allowed-user-opens-app.spec.ts
+   ```
+
+   Steps and expectations are what a user does and sees, in plain
+   language; the report prints them. A feature that the tour cannot run
+   yet stays `status: planned` with a `note` saying what it needs.
+   `matrix: { role: [...] }` or `data: data/<file>.yaml` turn one entry into
+   one test per value or row.
+
+2. **Write the spec** with one `step()` per catalogue step, in order, then
+   `step('expect', ...)`:
+
+   ```ts
+   import { expect, feature } from '../../framework';
+
+   feature('http-publishing.allowed-user-opens-app', async ({ user, apps, step }) => {
+     const app = apps('http')[0]!;
+     const u = await user('user-allowed');
+     await step(1, () => u.ui.launcher());
+     await step(2, () => u.ui.tile(app.name).click());
+     await step('expect', async () => {
+       expect((await u.api.applications()).map((a) => a.name)).toContain(app.name);
+     });
+   });
+   ```
+
+   The context gives `admin(role)` and `user(role)` (signed-in page, UI
+   helpers and API client), `anonymous()`, `apps(protocol)`, `name(suffix)`
+   for run-scoped names, `cleanup(label, fn)` for everything the feature
+   creates, `notRun(reason)` for a missing precondition found at run time,
+   `variant` and `case` for matrix and data rows. Use `data-testid`
+   selectors and the API for checks; never hard-code an installation.
+
+3. Run `go run ./test/e2e/cmd/tourcoverage` and `npm run typecheck`, then the
+   feature against a test installation with `--only <id>`.
+
+A failing feature that cannot be fixed at once may be quarantined
+(`status: quarantined`, `until: <date>`, `issue: <n>`); the guard fails
+after the date.

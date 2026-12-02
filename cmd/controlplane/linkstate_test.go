@@ -67,7 +67,7 @@ func newLinkFixtureConfig(t *testing.T, cfg pki.Config, revokedSerials func() []
 	// Renewals and revocations publish a revision, as in production.
 	closer := &edgeLinkCloser{}
 	svc, err := pki.New(cfg, pki.Deps{DB: pool, Keys: pki.NewMemoryKeyStore(), Audit: sink, Notifier: configdist.Notifier{Store: store.New(pool)},
-		LinkCloser: closer})
+		LinkCloser: closer, DataPlaneStatus: dataPlaneStatus{q: pool}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,6 +248,122 @@ func TestAdminRevokeClosesEdgeLinkAtOnce(t *testing.T) {
 	}
 	if f.links0.Count() != 1 {
 		t.Fatal("the other replica lost its link")
+	}
+}
+
+// TestDataPlaneStateFromEdgeLinks covers #190 (IF-1 DataPlane state,
+// edge_links and last_seen_at; ADR-0049, ADR-0063; FR-ADM-03, FR-ADM-04)
+// with WS11's handlers
+// and real edge links: while this replica records its links, GET
+// /dataplanes shows both replicas online with this replica's link; once it
+// stops, they are offline and keep the time they were last seen.
+func TestDataPlaneStateFromEdgeLinks(t *testing.T) {
+	interval := edgeLinkReportInterval
+	edgeLinkReportInterval = 50 * time.Millisecond
+	t.Cleanup(func() { edgeLinkReportInterval = interval })
+	ctx := context.Background()
+	f := newLinkFixture(t, nil)
+	h := f.svc.AdminHandlers()
+	list := func() map[string]adminapi.DataPlane {
+		t.Helper()
+		resp, err := h.ListDataPlanes(ctx, adminapi.ListDataPlanesRequestObject{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]adminapi.DataPlane{}
+		for _, d := range resp.(adminapi.ListDataPlanes200JSONResponse).Items {
+			out[*d.Name] = d
+		}
+		return out
+	}
+	for name, d := range list() {
+		if *d.State != adminapi.DataPlaneStateOffline || d.LastSeenAt != nil {
+			t.Fatalf("%s before any report: %s %v", name, *d.State, d.LastSeenAt)
+		}
+	}
+	rctx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		reportEdgeLinks(rctx, f.pool, "cp-0", f.d.Links, slog.New(slog.DiscardHandler))
+	}()
+	t.Cleanup(func() { stop(); <-done })
+	eventually(t, "both replicas online", func() bool {
+		for _, d := range list() {
+			if *d.State != adminapi.DataPlaneStateOnline {
+				return false
+			}
+		}
+		return true
+	})
+	for name, d := range list() {
+		links := *d.EdgeLinks
+		if len(links) != 1 || links[0].ControlplaneReplica != "cp-0" || links[0].ConnectedSince.IsZero() ||
+			d.LastSeenAt == nil || time.Since(*d.LastSeenAt) > time.Minute {
+			t.Fatalf("%s online: links %+v, last seen %v", name, links, d.LastSeenAt)
+		}
+	}
+	stop()
+	<-done
+	for name, d := range list() {
+		if *d.State != adminapi.DataPlaneStateOffline || len(*d.EdgeLinks) != 0 || d.LastSeenAt == nil {
+			t.Fatalf("%s after this replica stopped: %s %+v %v", name, *d.State, *d.EdgeLinks, d.LastSeenAt)
+		}
+	}
+}
+
+// TestDataPlaneStateAcrossReplicas covers #190 with two control plane
+// replicas (ADR-0063; FR-ADM-03, NFR-HA-01): the Admin API of either
+// replica shows the links both report, a second address to the same data
+// plane replica counts once, and a replica that stops removes only its own
+// links.
+func TestDataPlaneStateAcrossReplicas(t *testing.T) {
+	interval := edgeLinkReportInterval
+	edgeLinkReportInterval = 50 * time.Millisecond
+	t.Cleanup(func() { edgeLinkReportInterval = interval })
+	ctx := context.Background()
+	f := newLinkFixture(t, nil)
+	h := f.svc.AdminHandlers()
+	links := func() map[string][]string {
+		t.Helper()
+		resp, err := h.ListDataPlanes(ctx, adminapi.ListDataPlanesRequestObject{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string][]string{}
+		for _, d := range resp.(adminapi.ListDataPlanes200JSONResponse).Items {
+			for _, l := range *d.EdgeLinks {
+				out[*d.Name] = append(out[*d.Name], l.ControlplaneReplica)
+			}
+		}
+		return out
+	}
+	start := func(replica string, held func() []edgelink.LinkInfo) func() {
+		rctx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			reportEdgeLinks(rctx, f.pool, replica, held, slog.New(slog.DiscardHandler))
+		}()
+		t.Cleanup(func() { stop(); <-done })
+		return func() { stop(); <-done }
+	}
+	start("cp-0", f.d.Links)
+	// cp-1 reaches dataplane-0 through two addresses.
+	since := time.Now().Add(-time.Minute)
+	stop1 := start("cp-1", func() []edgelink.LinkInfo {
+		return []edgelink.LinkInfo{{Replica: "dataplane-0", Since: since}, {Replica: "dataplane-0", Since: since.Add(time.Second)}}
+	})
+	eventually(t, "dataplane-0 linked from both replicas", func() bool {
+		l := links()
+		return len(l["dataplane-0"]) == 2 && len(l["dataplane-1"]) == 1
+	})
+	if l := links(); l["dataplane-0"][0] != "cp-0" || l["dataplane-0"][1] != "cp-1" || l["dataplane-1"][0] != "cp-0" {
+		t.Fatalf("links: %v", l)
+	}
+	stop1()
+	if l := links(); len(l["dataplane-0"]) != 1 || l["dataplane-0"][0] != "cp-0" || len(l["dataplane-1"]) != 1 {
+		t.Fatalf("links after cp-1 stopped: %v", l)
 	}
 }
 

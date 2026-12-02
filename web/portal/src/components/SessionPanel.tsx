@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { ApiError, logout, type Me } from "../api.ts";
+import { suppressAutoLogin } from "../autoLogin.ts";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import { navigate } from "../router.ts";
 import { activities, clearActivity, isLive, useActivityVersion } from "../activity.ts";
@@ -43,6 +44,9 @@ export function SessionPanel({ me }: { me: Me }) {
 
   const signOut = useMutation({
     mutationFn: async () => {
+      // Queries failing with 401 once the session ends show the login page;
+      // it must not sign in again before the end-session redirect (FR-IDN-06).
+      suppressAutoLogin();
       try {
         return await logout(csrfToken(client) ?? me.csrf_token);
       } catch (err) {
