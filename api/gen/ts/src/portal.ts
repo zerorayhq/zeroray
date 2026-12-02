@@ -142,7 +142,14 @@ export type paths = {
          *     replaces it. When the ID token shows no new authentication (`auth_time` missing or older than the
          *     login transaction, `CompleteLogin` fails with `FAILED_PRECONDITION`), no session is created, the
          *     previous session stays, and the browser is redirected to the portal error page
-         *     `/error?code=reauthentication_failed`.
+         *     `/error?code=reauthentication_failed`. The `auth_time` check allows 30 seconds of clock skew, so a
+         *     provider that ignores `prompt` and `max_age` still passes when its last authentication was less
+         *     than 30 seconds before the transaction started; the user then gets the same denial and message
+         *     again on the next launch.
+         *     This assumes the default query response mode (a top-level GET redirect to this callback). With
+         *     `response_mode=form_post` the cross-site POST would not carry the `SameSite=Lax` portal session
+         *     cookie, so `previous_session_token` would be empty and the previous session would survive until it
+         *     expires or is logged out.
          */
         get: operations["completeLogin"];
         put?: never;
@@ -181,7 +188,7 @@ export type paths = {
          *     With `prompt=login` (FR-IDN-04): always starts an identity provider login, even with a portal
          *     session and an application `return_to`, and the authorization request carries the OIDC
          *     parameters `prompt=login` and `max_age=0`, so the provider authenticates the user again instead of
-         *     reusing its SSO session (`StartLoginRequest.prompt`, IF-1). A redirect to the portal login page
+         *     reusing its SSO session (`StartLoginRequest.prompt`, IF-2 Edge API). A redirect to the portal login page
          *     (several providers, none selected) carries `prompt=login` too, and the login page sends it back
          *     to `/auth/start` with the chosen `idp`, like `return_to` and `binding`; this round trip is part of
          *     this contract. The outcome is decided at `/auth/callback`: a new session that ends the previous

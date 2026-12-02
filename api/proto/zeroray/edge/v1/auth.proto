@@ -70,7 +70,10 @@ message StartLoginRequest {
   //     untouched and writes an `auth` `login` audit event with outcome
   //     `failure`. The data plane redirects the browser to the portal error
   //     page with code `reauthentication_failed` (IF-6), so a provider that
-  //     ignores both parameters cannot loop the browser;
+  //     ignores both parameters cannot loop the browser. The 30-second skew
+  //     window lets such a provider pass when its last authentication was
+  //     less than 30 seconds before the transaction started; the next deny
+  //     then shows the second-factor message again;
   //   - on success the previous portal session ends (CompleteLoginRequest
   //     .previous_session_token).
   string prompt = 5;
@@ -112,11 +115,14 @@ message CompleteLoginRequest {
   // Opaque token of the browser's current portal session cookie, when the
   // callback request carries one. A secret: never logged. Used only when the
   // transaction was started with `prompt` `login` (FR-IDN-04) and the login
-  // succeeds: the control plane then ends that session with logout semantics
-  // (its application sessions end, revocations with reason `logout` are
+  // succeeds: only after the new session is committed, the control plane
+  // ends that session with logout semantics (its application sessions end, revocations with reason `logout` are
   // pushed through AccessService.WatchRevocations, and an `auth` `logout`
   // audit event is written for it), whichever user it belonged to. Ignored
-  // otherwise, and when the token is unknown, ended or expired.
+  // otherwise, and when the token is unknown, ended or expired. The token
+  // arrives only with the default query response mode (a top-level GET to the
+  // callback carries the SameSite=Lax portal cookie; a `form_post` callback
+  // does not).
   string previous_session_token = 7;
 }
 
