@@ -66,7 +66,7 @@ certificate expiring, webhook failing, SIEM backlog, revision drift) and require
    | Category | Severity | Raised when | Clears when |
    | --- | --- | --- | --- |
    | `ray_offline` | warning | a known, non-revoked ray has had no tunnel on a reporting replica for 15 s (≤ 30 s + report interval) | a tunnel is up |
-   | `component_down` | critical | a data plane replica has not reported for 30 s (≤ 45 s) | it reports |
+   | `component_down` | critical | a data plane replica has not reported for 30 s (≤ 45 s) | it reports, or it leaves the registry as replaced (below) |
    | `certificate_expiry` | warning; critical within 7 days or expired | a server certificate expires within 30 days (next run) | renewed |
    | `webhook_outage` | warning | at least 3 failed and no successful calls of an endpoint in 60 s, over all replicas (≤ 15 s after the third failure) | a call succeeds, or no call failed for 5 minutes |
    | `siem_lag` | warning; critical at 100 000 events | a destination's backlog stayed above zero without decreasing for 30 s (≤ 45 s) | the backlog decreases or reaches zero |
@@ -78,6 +78,32 @@ certificate expiring, webhook failing, SIEM backlog, revision drift) and require
    by mistake: until the history spans 5 minutes, an open `webhook_outage` clears only on a successful
    call, also when no replica has published that endpoint's counters yet, and an open `siem_lag` clears
    only when the backlog decreases or reaches zero.
+
+   **Replaced replicas.** A rolling update or a rescheduled pod brings a replica back under a new name,
+   so the old name never reports again. A control plane or data plane replica that has not reported for
+   15 minutes (`ReplicaRetention`) leaves the registry, together with its tunnels and samples, provided
+   another replica of the same kind is reporting. Its `component_down` and `revision_drift` issues resolve
+   when that run stores its issues (or the next run, if storing fails) and stay listed under
+   `state=resolved`. While no replica of the kind reports (a complete outage), stale replicas stay listed
+   and down. A partial outage that Kubernetes does not repair is therefore visible for 15 minutes on the
+   dashboard and then only as a resolved issue. `zeroray_controlplane_issues_open` drops and the Zabbix
+   discovery from `/status.json` loses the replica's items, so a separate signal covers that case:
+   - the Prometheus rules `ZeroRayDataPlaneReplicasMissing` and `ZeroRayControlPlaneReplicasMissing`
+     fire when, for 15 minutes, fewer replicas are scraped than the median of the last day. A rolling
+     update's surge does not move the median. After a deliberate scale-down the rule clears once the
+     median follows, after about 12 hours. `ZeroRayDataPlaneAbsent` and `ZeroRayControlPlaneAbsent`
+     cover the case where no replica is scraped at all;
+   - the control plane Zabbix template counts the online data planes in `/status.json` ("Data planes
+     online"). Its trigger fires when the 15-minute maximum stays below the median of the last day.
+
+   These signals are warnings (Zabbix: average), because a planned scale-down also fires them until the
+   median follows. They have a blind spot: after a scale-up, for example from 2 to 3 replicas, the median
+   still shows the old count for about 12 hours, so losing one replica in that time never fires.
+
+   `ReplicaRetention` must exceed `ReportStale`; `New` rejects other values. When a control plane replica
+   leaves, its samples are deleted, except its accounted `recording_integrity_seen` count, so a replica
+   returning under the same name is not counted twice. The specification leaves the retention to
+   WS10 (#191).
 
    `recording_integrity` has no in-memory history. For each replica, the leader stores the failure count it
    has accounted for as an `observability_samples` row (`recording_integrity_seen`), in the same transaction

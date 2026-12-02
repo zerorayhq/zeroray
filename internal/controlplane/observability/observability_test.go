@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
@@ -157,6 +158,108 @@ func TestObservability(t *testing.T) {
 			t.Errorf("severity = %s", is.Severity)
 		}
 		e.until(detectionLimit, up, func() bool { return len(e.openIssues()) == 0 })
+	})
+
+	// Replaced replicas (#191): after a rolling update the old data plane
+	// and control plane replicas stop reporting under their old names. They
+	// leave the registry, the dashboard and their issues after
+	// ReplicaRetention while a replica of the same kind reports; when none
+	// reports, the stale replica stays listed and down.
+	t.Run("replaced replicas expire FR-ADM-04", func(t *testing.T) {
+		e := c.newEnv(t)
+		const oldDP, newDP, oldCP = "dataplane-old-0", "dataplane-new-0", "controlplane-old-0"
+		e.report(oldDP, 0)
+		if _, err := e.owner.Exec(t.Context(), `INSERT INTO components (id, kind, external_key, name, first_seen_at, last_seen_at)
+VALUES ($1, 'controlplane', $2, $2, $3, $3)`, uuid.Must(uuid.NewV7()), oldCP, e.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.owner.Exec(t.Context(), `INSERT INTO observability_samples (replica, metric, label, value, updated_at)
+VALUES ($1, $2, '', 3, $4), ($1, $3, '', 3, $4)`, oldCP, sampleIntegrity, sampleIntegritySeen, e.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		oldID := e.componentID(kindDataPlane, oldDP)
+		// Complete outage: no data plane reports, the old one stays down.
+		e.until(detectionLimit, nil, e.hasOpen(CategoryComponentDown+":"+oldID))
+		e.clock.Advance(30 * time.Minute)
+		e.until(20*time.Second, nil, e.hasOpen(CategoryComponentDown+":"+oldID))
+
+		// A new replica reports: the old ones leave once they are older than
+		// ReplicaRetention, which they already are.
+		up := func() { e.report(newDP, 0) }
+		e.until(detectionLimit, up, e.notOpen(CategoryComponentDown+":"+oldID))
+		var n int
+		if err := e.owner.QueryRow(t.Context(), `SELECT count(*) FROM components WHERE external_key IN ($1, $2)`, oldDP, oldCP).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Errorf("%d replaced replicas still registered", n)
+		}
+		// The control plane replica's samples leave with it, except its
+		// accounted recording integrity count (ADR-0030).
+		var metricsLeft []string
+		rows, err := e.owner.Query(t.Context(), `SELECT metric FROM observability_samples WHERE replica = $1 ORDER BY metric`, oldCP)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var m string
+			if err := rows.Scan(&m); err != nil {
+				t.Fatal(err)
+			}
+			metricsLeft = append(metricsLeft, m)
+		}
+		rows.Close()
+		if len(metricsLeft) != 1 || metricsLeft[0] != sampleIntegritySeen {
+			t.Errorf("samples of the expired control plane replica = %v, want only %s", metricsLeft, sampleIntegritySeen)
+		}
+		resp, err := e.svc.GetDashboard(t.Context(), adminapi.GetDashboardRequestObject{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, comp := range adminapi.Dashboard(resp.(adminapi.GetDashboard200JSONResponse)).Components {
+			if comp.State == adminapi.Down {
+				t.Errorf("dashboard still lists a down component: %+v", comp)
+			}
+		}
+
+		rec := httptest.NewRecorder()
+		e.svc.StatusHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/status.json", nil))
+		var st Status
+		if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+			t.Fatal(err)
+		}
+		if len(st.Dataplanes) != 1 || st.Dataplanes[0].Name != newDP || st.Dataplanes[0].State != "online" {
+			t.Errorf("status.json data planes = %+v, want only %s online", st.Dataplanes, newDP)
+		}
+
+		// newDP stops while oldDP (back under its name) keeps reporting:
+		// newDP stays registered and down until ReplicaRetention after its
+		// last report, then leaves.
+		const replicaRetention = 15 * time.Minute // the documented default (ADR-0030)
+		newID := e.componentID(kindDataPlane, newDP)
+		var lastNew time.Time
+		if err := e.owner.QueryRow(t.Context(), `SELECT last_seen_at FROM components WHERE id = $1`, newID).Scan(&lastNew); err != nil {
+			t.Fatal(err)
+		}
+		keep := func() { e.report(oldDP, 0) }
+		registered := func() bool {
+			var n int
+			if err := e.owner.QueryRow(t.Context(), `SELECT count(*) FROM components WHERE id = $1`, newID).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n == 1
+		}
+		since := func(d time.Duration) func() bool {
+			return func() bool { return e.clock.Now().Sub(lastNew) >= d }
+		}
+		e.until(16*time.Minute, keep, since(replicaRetention-30*time.Second))
+		if _, ok := e.openIssues()[CategoryComponentDown+":"+newID]; !ok || !registered() {
+			t.Fatalf("stopped replica expired %s after its last report, before ReplicaRetention", e.clock.Now().Sub(lastNew))
+		}
+		e.until(time.Minute, keep, since(replicaRetention+e.svc.DetectInterval()))
+		if _, ok := e.openIssues()[CategoryComponentDown+":"+newID]; ok || registered() {
+			t.Errorf("stopped replica still registered %s after its last report", e.clock.Now().Sub(lastNew))
+		}
 	})
 
 	// Certificate expiring: warning within 30 days, critical within 7,
@@ -479,4 +582,21 @@ func TestObservability(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestReplicaRetentionValidated: a retention that does not exceed
+// ReportStale would expire replicas that are merely late (#191).
+func TestReplicaRetentionValidated(t *testing.T) {
+	pool, err := pgxpool.New(t.Context(), "postgres://observability@127.0.0.1:1/none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	_, err = New(Options{Pool: pool, Replica: "controlplane-0", Thresholds: Thresholds{ReportStale: time.Minute, ReplicaRetention: time.Minute}})
+	if err == nil {
+		t.Error("New accepted ReplicaRetention equal to ReportStale")
+	}
+	if _, err := New(Options{Pool: pool, Replica: "controlplane-0"}); err != nil {
+		t.Errorf("defaults rejected: %v", err)
+	}
 }

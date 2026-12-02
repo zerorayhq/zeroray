@@ -23,6 +23,7 @@ package observability
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -130,6 +131,13 @@ type Thresholds struct {
 	// operation, so the resolved issue remains listed for ResolvedRetention
 	// and the audit log keeps every failure. Default 24 h.
 	IntegrityClear time.Duration
+	// ReplicaRetention: a control plane or data plane replica that has not
+	// reported for this long leaves the registry, its tunnels and its open
+	// issues, provided another replica of the same kind still reports.
+	// Rolling updates and rescheduled pods replace replicas under new names,
+	// so the old names would otherwise stay "down" for ever; a complete
+	// outage (no replica of the kind reporting) stays visible. Default 15 min.
+	ReplicaRetention time.Duration
 	// ResolvedRetention is how long resolved issues are kept. Default 30 days.
 	ResolvedRetention time.Duration
 }
@@ -151,6 +159,7 @@ func (t Thresholds) withDefaults() Thresholds {
 	def(&t.WebhookQuiet, 5*time.Minute)
 	def(&t.SIEMWindow, 30*time.Second)
 	def(&t.IntegrityClear, 24*time.Hour)
+	def(&t.ReplicaRetention, 15*time.Minute)
 	def(&t.ResolvedRetention, 30*24*time.Hour)
 	if t.WebhookMinFailures <= 0 {
 		t.WebhookMinFailures = 3
@@ -213,6 +222,9 @@ func New(o Options) (*Service, error) {
 		o.Logger = slog.New(slog.DiscardHandler)
 	}
 	s := &Service{o: o, th: o.Thresholds.withDefaults(), log: o.Logger}
+	if s.th.ReplicaRetention <= s.th.ReportStale {
+		return nil, fmt.Errorf("observability: ReplicaRetention (%s) must exceed ReportStale (%s)", s.th.ReplicaRetention, s.th.ReportStale)
+	}
 	s.det = newDetector()
 	return s, nil
 }

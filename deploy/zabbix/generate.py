@@ -153,6 +153,10 @@ items += [
         desc="Open dashboard issues; the admin UI dashboard lists them.",
         triggers=[trig(T, "ZeroRay: open issues on the dashboard", f"last(/{T}/zeroray.cp.issues_open)>0", "WARNING",
             "The control plane detected issues (ray offline, certificate expiring, webhook failing, SIEM backlog, revision drift, component down). See the dashboard in the admin UI.")]),
+    dep(T, S, "Data planes online", "zeroray.cp.dataplanes.online", [jp("$.dataplanes[?(@.state == 'online')].length()", "0")], value_type="UNSIGNED", tag="health",
+        desc="Data plane replicas reporting to the control plane (from /status.json). Replicas that stopped reporting leave the list after 15 minutes when another replica still reports (ADR-0030), so this count, not the discovered items, shows a lost replica that is never replaced.",
+        triggers=[trig(T, "ZeroRay: fewer data plane replicas online than usual", f"max(/{T}/zeroray.cp.dataplanes.online,15m)<percentile(/{T}/zeroray.cp.dataplanes.online,1d,50)", "AVERAGE",
+            "For 15 minutes fewer data plane replicas reported than the median of the last day. A replica was lost and not replaced. After a deliberate scale-down this clears once the median follows (about 12 hours).")]),
     dep(T, S, "Control plane version", "zeroray.cp.status.version", [jp("$.version"), discard()], value_type="CHAR", tag="inventory",
         desc="Version reported in /status.json."),
 ]

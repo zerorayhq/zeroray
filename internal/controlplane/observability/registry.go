@@ -221,3 +221,51 @@ func (s *Service) fresh(c componentRow, now time.Time) bool {
 	}
 	return !c.lastSeen.Before(now.Add(-s.th.ReportStale))
 }
+
+// expireReplicas removes control plane and data plane replicas that have
+// not reported for ReplicaRetention while another replica of the same kind
+// still reports (Thresholds.ReplicaRetention, ADR-0030). Their open
+// component_down and revision_drift issues resolve when the issues of this
+// detection run are stored (or of the next run, if storing fails), because
+// those categories are evaluated over the remaining components.
+func (s *Service) expireReplicas(ctx context.Context, now time.Time) error {
+	return s.inTx(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+DELETE FROM components c
+WHERE c.kind IN ('controlplane', 'dataplane') AND c.last_seen_at < $1
+  AND EXISTS (SELECT 1 FROM components f WHERE f.kind = c.kind AND f.last_seen_at >= $2)
+RETURNING c.kind, c.external_key, c.last_seen_at`,
+			now.Add(-s.th.ReplicaRetention), now.Add(-s.th.ReportStale))
+		if err != nil {
+			return err
+		}
+		type gone struct {
+			kind, key string
+			last      time.Time
+		}
+		removed, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (gone, error) {
+			var g gone
+			err := r.Scan(&g.kind, &g.key, &g.last)
+			return g, err
+		})
+		if err != nil {
+			return err
+		}
+		for _, g := range removed {
+			s.log.Info("replica left the component registry", "kind", g.kind, "replica", g.key, "last_seen", g.last.UTC())
+			switch g.kind {
+			case kindDataPlane:
+				if _, err := tx.Exec(ctx, `DELETE FROM component_tunnels WHERE replica_key = $1`, g.key); err != nil {
+					return err
+				}
+			case kindControlPlane:
+				// The accounted integrity count stays, so a replica that
+				// returns under the same name is not counted twice.
+				if _, err := tx.Exec(ctx, `DELETE FROM observability_samples WHERE replica = $1 AND metric <> $2`, g.key, sampleIntegritySeen); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
