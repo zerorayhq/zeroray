@@ -15,6 +15,10 @@ export interface StorageLike {
 }
 
 const storageKey = "zeroray.autoLogin";
+// Set while a logout is under way in this page: queries that fail with 401
+// after the session ended render the login page, which must not start a
+// sign-in that races the identity provider's end-session redirect.
+let suppressed = false;
 /** How long after an automatic attempt the login page waits for a click. */
 export const autoLoginPauseMs = 2 * 60 * 1000;
 
@@ -31,7 +35,7 @@ function sessionStore(): StorageLike | null {
  * records the attempt. Returns false when storage is unavailable.
  */
 export function claimAutoLogin(storage: StorageLike | null = sessionStore(), now: number = Date.now()): boolean {
-  if (!storage) return false;
+  if (suppressed || !storage) return false;
   try {
     const last = Number(storage.getItem(storageKey));
     if (Number.isFinite(last) && last > 0 && now - last >= 0 && now - last < autoLoginPauseMs) return false;
@@ -50,4 +54,17 @@ export function resetAutoLogin(storage: StorageLike | null = sessionStore()): vo
   } catch {
     // Nothing to forget.
   }
+}
+
+/**
+ * Stops automatic sign-in for the rest of this page's life, on logout
+ * (FR-IDN-06). A new page load, such as "Sign in again", starts afresh.
+ */
+export function suppressAutoLogin(): void {
+  suppressed = true;
+}
+
+/** For tests: allows automatic sign-in again. */
+export function unsuppressAutoLogin(): void {
+  suppressed = false;
 }

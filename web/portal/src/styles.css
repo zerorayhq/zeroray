@@ -13,6 +13,8 @@
   --danger: #b3261e;
   --danger-soft: #fbe9e7;
   --rec: #d0312d;
+  /* Recording color for text on --surface and --surface-2 (WCAG AA 4.5:1). */
+  --rec-text: #b3261e;
   --focus: #2b8ab0;
   --shadow: 0 1px 2px rgb(16 32 48 / 0.06), 0 4px 16px rgb(16 32 48 / 0.06);
   --radius: 10px;
@@ -34,6 +36,7 @@
     --danger: #f2a49c;
     --danger-soft: #3a1d1b;
     --rec: #ff6b61;
+    --rec-text: #ff6b61;
     --focus: #79c8e2;
     --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 4px 16px rgb(0 0 0 / 0.25);
     color-scheme: dark;
@@ -509,7 +512,7 @@ a {
 }
 
 .tag-recording {
-  color: var(--rec);
+  color: var(--rec-text);
 }
 
 .rec-dot {

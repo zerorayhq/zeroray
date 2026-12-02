@@ -100,3 +100,9 @@ The project is now published as open source under AGPL-3.0, and the images are p
 container registry. This supersedes the private-registry constraints above: every release carries a written
 offer for the corresponding source of its GPL and LGPL components (`deploy/supply-chain/notices.py`), the
 images are signed in the release workflow, and nothing about image names or contents is private any more.
+
+## Update for Go module licences
+
+ADR-0066 turns on Syft's Go module licence search in `sbom.sh` and makes `notices.py` fail on a Go module
+without a licence and warn on any other component without one, with reviewed exceptions in
+`deploy/supply-chain/licence-overrides.json`.

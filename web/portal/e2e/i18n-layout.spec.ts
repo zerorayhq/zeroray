@@ -1,5 +1,5 @@
 // Language, catalog use and narrow screens (FR-UI-01, FR-ACC-01, ADR-0057).
-import { expect, loginReady, test } from "./fixtures.ts";
+import { expect, loginReady, signIn, test } from "./fixtures.ts";
 
 test.describe("German browser", () => {
   test.use({ locale: "de-DE" });
@@ -94,3 +94,33 @@ test.describe("360 px wide screen", () => {
     });
   }
 });
+
+// WCAG 2.1 contrast ratio of a tag's text on its own background.
+async function tagContrast(page: import("@playwright/test").Page, testId: string): Promise<number> {
+  return page.getByTestId(testId).first().evaluate((el) => {
+    const rgb = (value: string) => (value.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
+    const lum = (c: number[]) => {
+      const [r, g, b] = c.map((v) => {
+        const x = v / 255;
+        return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    const style = getComputedStyle(el);
+    const a = lum(rgb(style.color));
+    const b = lum(rgb(style.backgroundColor));
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  });
+}
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test.describe(`${colorScheme} color scheme`, () => {
+    test.use({ colorScheme });
+
+    test(`FR-ACC-01: the recorded tag on application tiles has AA text contrast (${colorScheme})`, async ({ page }) => {
+      await signIn(page);
+      await expect(page.getByTestId("recorded-tag")).toBeVisible();
+      expect(await tagContrast(page, "recorded-tag")).toBeGreaterThanOrEqual(4.5);
+    });
+  });
+}

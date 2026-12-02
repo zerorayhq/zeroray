@@ -45,7 +45,11 @@ func TestS3Objects_FR_REC_03(t *testing.T) {
 			Tmpfs:        map[string]string{"/data": "rw,mode=1777"},
 			Env:          map[string]string{"MINIO_ROOT_USER": user, "MINIO_ROOT_PASSWORD": pass},
 			ExposedPorts: []string{"9000/tcp"},
-			WaitingFor:   wait.ForHTTP("/minio/health/live").WithPort("9000/tcp").WithStartupTimeout(2 * time.Minute),
+			// The readiness endpoint answers 200 only once the object layer
+			// is initialized; the liveness endpoint already answers before
+			// that, and the first S3 call then fails with "Server not
+			// initialized yet" (#61).
+			WaitingFor: wait.ForHTTP("/minio/health/ready").WithPort("9000/tcp").WithStartupTimeout(2 * time.Minute),
 		},
 		Started: true,
 	})
@@ -68,7 +72,7 @@ func TestS3Objects_FR_REC_03(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := o.EnsureBucket(ctx); err != nil {
+	if err := ensureBucketWhenReady(t, o); err != nil {
 		t.Fatal(err)
 	}
 	if err := o.EnsureBucket(ctx); err != nil {
@@ -105,5 +109,28 @@ func TestS3Objects_FR_REC_03(t *testing.T) {
 	}
 	if _, err := o.Get(ctx, big); !errors.Is(err, ErrObjectTooLarge) {
 		t.Fatalf("oversized object: %v", err)
+	}
+}
+
+// ensureBucketWhenReady creates the bucket, retrying with a bounded backoff
+// while MinIO still reports that its object layer is initializing. A node can
+// pass its readiness probe a moment before every subsystem accepts requests,
+// so the first call is retried on that one error only (#61).
+func ensureBucketWhenReady(t *testing.T, o *S3Objects) error {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	backoff := 100 * time.Millisecond
+	for {
+		err := o.EnsureBucket(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "Server not initialized") || time.Now().After(deadline) {
+			return err
+		}
+		t.Logf("MinIO not initialized yet, retrying in %s: %v", backoff, err)
+		select {
+		case <-t.Context().Done():
+			return err
+		case <-time.After(backoff):
+		}
+		backoff = min(2*backoff, 2*time.Second)
 	}
 }

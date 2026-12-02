@@ -32,6 +32,8 @@ func TestHandlerRoutes(t *testing.T) {
 	}{
 		{"/", "text/html; charset=utf-8", "no-cache", 200},
 		{"/launch/0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a72", "text/html; charset=utf-8", "no-cache", 200},
+		// The identity provider returns here after logout (FR-IDN-06, #192).
+		{"/logged-out", "text/html; charset=utf-8", "no-cache", 200},
 		{"/error?code=login_failed", "text/html; charset=utf-8", "no-cache", 200},
 		{"/.zeroray/denied?reason=policy_denied", "text/html; charset=utf-8", "no-cache", 403},
 		{"/.zeroray/error", "text/html; charset=utf-8", "no-cache", 200},
