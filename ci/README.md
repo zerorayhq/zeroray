@@ -25,7 +25,7 @@ requirement IDs of the specification have a passing test (NFR-QA-01).
 ## Releases
 
 1. Add `docs/releases/<tag>.md` on `main` through a pull request.
-2. Tag that commit (`git tag v0.1.0 && git push origin v0.1.0`). `ci/scripts/release_meta.py` checks the tag
+2. Tag that commit (`git tag v0.1.0 && git push origin v0.1.0`), or start the `Release` workflow from the Actions tab on `main` with the tag as input; the run then tags the head of `main` itself. `ci/scripts/release_meta.py` checks the tag
    (SemVer, no build metadata) and derives the version; versions with major 0 or a pre-release suffix are
    marked as pre-releases.
 3. The `Release` workflow refuses a tag without release notes or one that is not on `main`.
