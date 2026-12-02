@@ -25,7 +25,7 @@ jobs:
       KEEP_CLUSTER: "1"
       E2E_ENV_FILE: /tmp/e2e/e2e.env
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
