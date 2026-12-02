@@ -25,11 +25,19 @@ jobs:
       KEEP_CLUSTER: "1"
       E2E_ENV_FILE: /tmp/e2e/e2e.env
     steps:
-      - uses: actions/checkout@v4
+      - name: Free disk space
+        # The hosted runner ships with about 14 GB free; the race-enabled test
+        # build and the test containers need more. Drop preinstalled SDKs the
+        # jobs do not use.
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell
+          df -h /
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - uses: azure/setup-helm@v4
@@ -60,7 +68,7 @@ jobs:
           npx playwright install --with-deps chromium
           ZERORAY_E2E_IGNORE_TLS=1 ZERORAY_E2E_BROWSER_FIXTURE="$GITHUB_WORKSPACE/bin/e2e/browser-fixture.json" \
             npx playwright test --project=chrome
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: e2e
