@@ -87,6 +87,7 @@ type Config struct {
 	HandshakeTimeout  time.Duration // 15 s
 	BackoffMin        time.Duration // 500 ms
 	BackoffMax        time.Duration // 30 s
+	RetireCheck       time.Duration // 1 s: how often a rotated tunnel checks for its last stream
 }
 
 // Client keeps the ray's tunnels open.
@@ -120,6 +121,7 @@ func New(cfg Config) (*Client, error) {
 	def(&cfg.HandshakeTimeout, 15*time.Second)
 	def(&cfg.BackoffMin, 500*time.Millisecond)
 	def(&cfg.BackoffMax, 30*time.Second)
+	def(&cfg.RetireCheck, time.Second)
 	if cfg.Tunnels <= 0 {
 		cfg.Tunnels = 2
 	}
@@ -167,6 +169,7 @@ func (c *Client) Run(ctx context.Context) error {
 // slot keeps one tunnel open, redialing with backoff.
 func (c *Client) slot(ctx context.Context, n int) {
 	backoff := c.cfg.BackoffMin
+	var retiring *Tunnel // rotated tunnel, retired once its replacement is up
 	for ctx.Err() == nil && !c.isDraining() {
 		t, err := c.connect(ctx)
 		if err != nil {
@@ -183,12 +186,22 @@ func (c *Client) slot(ctx context.Context, n int) {
 		}
 		backoff = c.cfg.BackoffMin
 		c.log.Info("tunnel established", "slot", n, "tunnel_id", t.ID, "replica_id", t.ReplicaID, "version", t.Version)
+		if retiring != nil {
+			go c.retire(retiring)
+			retiring = nil
+		}
 		select {
 		case <-t.done:
 		case <-t.peerDrain:
 			// The data plane is going away: open a replacement now and let
 			// the old tunnel finish its streams in the background.
 			c.log.Info("data plane draining tunnel, reconnecting", "slot", n, "tunnel_id", t.ID)
+		case <-t.rotate:
+			// A renewed certificate: open a replacement first, then retire
+			// this tunnel; until then it keeps serving.
+			c.log.Info("rotating tunnel to the renewed certificate", "slot", n, "tunnel_id", t.ID)
+			retiring = t
+			continue
 		case <-ctx.Done():
 			return
 		}
@@ -202,6 +215,41 @@ func (c *Client) slot(ctx context.Context, n int) {
 			return
 		}
 	}
+}
+
+// Rotate replaces every tunnel make-before-break, for example after the
+// client certificate was renewed: each slot opens a new tunnel (which
+// presents the current certificate), then the old one gets Drain, stops
+// taking streams and closes once its streams ended or at the old
+// certificate's expiry.
+func (c *Client) Rotate() {
+	c.mu.Lock()
+	ts := c.snapshotLocked()
+	c.mu.Unlock()
+	for _, t := range ts {
+		t.rotateOnce.Do(func() { close(t.rotate) })
+	}
+}
+
+// retire drains a rotated tunnel and closes it when its streams ended.
+func (c *Client) retire(t *Tunnel) {
+	deadline := time.Now().Add(time.Hour)
+	if t.clientCert != nil && t.clientCert.Leaf != nil {
+		deadline = t.clientCert.Leaf.NotAfter
+	}
+	t.draining.Store(true)
+	_ = t.Send(&tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_Drain{Drain: &tunnelv1.Drain{Deadline: timestamppb.New(deadline)}}})
+	tick := time.NewTicker(c.cfg.RetireCheck)
+	defer tick.Stop()
+	for t.streams.Load() > 0 && time.Now().Before(deadline) {
+		select {
+		case <-t.done:
+			return
+		case <-tick.C:
+		}
+	}
+	c.log.Info("rotated tunnel retired", "tunnel_id", t.ID)
+	t.Close(tunnelv1.CloseCode_CLOSE_CODE_SHUTDOWN, "replaced by a tunnel with the renewed certificate")
 }
 
 func (c *Client) sleep(ctx context.Context, d time.Duration) bool {
@@ -328,7 +376,7 @@ func (c *Client) connect(ctx context.Context) (*Tunnel, error) {
 		if err != nil {
 			return nil, err
 		}
-		return c.handshake(hctx, conn)
+		return c.handshake(hctx, conn, nil)
 	}
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -344,6 +392,16 @@ func (c *Client) connect(ctx context.Context) (*Tunnel, error) {
 	}
 	tlsCfg.NextProtos = []string{tunnelframe.ALPN}
 	tlsCfg.MinVersion = tls.VersionTLS13
+	// Remember the client certificate this tunnel presents: messages that
+	// name the tunnel's certificate are signed with its key (ADR-0050).
+	var presented *tls.Certificate
+	if get := tlsCfg.GetClientCertificate; get != nil {
+		tlsCfg.GetClientCertificate = func(cri *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			cert, err := get(cri)
+			presented = cert
+			return cert, err
+		}
+	}
 
 	hctx, cancel := context.WithTimeout(ctx, c.cfg.HandshakeTimeout)
 	defer cancel()
@@ -360,11 +418,12 @@ func (c *Client) connect(ctx context.Context) (*Tunnel, error) {
 		_ = conn.Close()
 		return nil, fmt.Errorf("tunnelclient: %s did not negotiate ALPN %s", addr, tunnelframe.ALPN)
 	}
-	return c.handshake(hctx, conn)
+	return c.handshake(hctx, conn, presented)
 }
 
-// handshake runs yamux and the Hello exchange on an established connection.
-func (c *Client) handshake(ctx context.Context, conn net.Conn) (*Tunnel, error) {
+// handshake runs yamux and the Hello exchange on an established connection;
+// cert is the client certificate presented in its TLS handshake, if known.
+func (c *Client) handshake(ctx context.Context, conn net.Conn, cert *tls.Certificate) (*Tunnel, error) {
 	session, err := yamux.Client(conn, yamuxConfig())
 	if err != nil {
 		_ = conn.Close()
@@ -410,9 +469,10 @@ func (c *Client) handshake(ctx context.Context, conn net.Conn) (*Tunnel, error) 
 		return nil, fmt.Errorf("tunnelclient: data plane selected version %d, offered %v", ack.GetSelectedVersion(), hello.GetSupportedVersions())
 	}
 	t := &Tunnel{
-		ID: ack.GetTunnelId(), ReplicaID: ack.GetReplicaId(), Version: ack.GetSelectedVersion(),
+		clientCert: cert,
+		ID:         ack.GetTunnelId(), ReplicaID: ack.GetReplicaId(), Version: ack.GetSelectedVersion(),
 		client: c, session: session, control: control,
-		done: make(chan struct{}), peerDrain: make(chan struct{}),
+		done: make(chan struct{}), peerDrain: make(chan struct{}), rotate: make(chan struct{}),
 	}
 	t.lastPong.Store(time.Now().UnixNano())
 	c.mu.Lock()

@@ -119,8 +119,8 @@ the relay must not be trusted with the report's content or its attribution.
   - key exchange before guacd;
   - the signed report after accept, using `hostkey.SigningInput`;
   - refusal with `HOST_KEY_MISMATCH` and the `system.host_key_mismatch` event.
-- **WS4:** the relay, accepted only for the stream's own tunnel, application and grant, with the certificate
-  identity.
+- **WS5 (tunnel server, `internal/dataplane/tunnelserver`, section 10):** the relay, accepted only for the
+  stream's own tunnel, application and grant, with the certificate identity.
 - **WS1:**
   - the pinning rules with `hostkey.Verify` and `hostkey.Parse`, and the conditional write;
   - the disagreement audit and its rate limit;
