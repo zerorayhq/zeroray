@@ -2104,6 +2104,41 @@ func TestAdminURL_FR_ADM_02(t *testing.T) {
 	}
 }
 
+// TestLoginTTL_FR_IDN_04 checks that controlplane.identity.loginTTL becomes
+// identity.login_ttl with a 30-minute default, long enough for a first login
+// that sets a password and registers a security key at the identity provider
+// (15 minutes per Keycloak step on the single-node realm), that
+// controlplane.config can still override it, and that a malformed value is
+// refused.
+func TestLoginTTL_FR_IDN_04(t *testing.T) {
+	cpCfg := func(objs []object) map[string]any {
+		t.Helper()
+		var cfg map[string]any
+		if err := yaml.Unmarshal([]byte(str(find(t, objs, "ConfigMap", cpNS, "zeroray-controlplane"), "data", "config.yaml")), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	if got := str(cpCfg(renderK3d(t)), "identity", "login_ttl"); got != "30m" {
+		t.Errorf("default identity.login_ttl = %q, want 30m", got)
+	}
+	if got := str(cpCfg(renderK3d(t, "--set", "controlplane.identity.loginTTL=45m")), "identity", "login_ttl"); got != "45m" {
+		t.Errorf("loginTTL=45m: identity.login_ttl = %q", got)
+	}
+	if got := str(cpCfg(renderK3d(t, "--set", "controlplane.config.identity.login_ttl=1h")), "identity", "login_ttl"); got != "1h" {
+		t.Errorf("config override: identity.login_ttl = %q, want 1h", got)
+	}
+	if got := str(cpCfg(renderK3d(t)), "identity", "admin_url"); got == "" {
+		t.Error("loginTTL drops identity.admin_url")
+	}
+	root := repoRoot(t)
+	if _, err := render(t, "-f", filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml"),
+		"--set-file", "keycloak.bundled.realmTemplate="+filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl"),
+		"--set", "controlplane.identity.loginTTL=soon"); err == nil || !strings.Contains(err.Error(), "loginTTL") {
+		t.Errorf("malformed loginTTL: err = %v, want a loginTTL error", err)
+	}
+}
+
 // The bundled Keycloak keeps its data on an existing claim when one is named
 // (demo MFA login survives restarts, FR-IDN-01); otherwise an emptyDir.
 func TestKeycloakPersistence_FR_IDN_01(t *testing.T) {
@@ -2474,9 +2509,10 @@ func TestSingleNodeSecondFactor_FR_IDN_04(t *testing.T) {
 		"zeroraySecondFactor", // switch users only when the setting is new or changed
 		"webAuthnPolicyAuthenticatorAttachment=cross-platform",  // a YubiKey, not Apple Passwords
 		"webAuthnPolicyUserVerificationRequirement=discouraged", // a touch, no key PIN
-		"delete_credential",                            // users can remove credentials
-		"zeroray browser second factor setup",          // users without a second factor set one up
-		"conditional-credential", `"included":"false"`, // ... when no second factor was used in the login
+		"accessCodeLifespanUserAction=900",                      // time for a first login with key registration
+		"delete_credential",                                     // users can remove credentials
+		"zeroray browser second factor setup",                   // users without a second factor set one up
+		"conditional-credential", `"included":"false"`,          // ... when no second factor was used in the login
 		"zeroray-totp", "zeroray-security-key", // per-user alternative role
 		"deny-access-authenticator", `directGrantFlow="$DG"`, // password grants refused
 		"directAccessGrantsEnabled=false",                                     // ... on every client

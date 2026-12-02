@@ -5,6 +5,7 @@ import { displayableCode, displayableRequestId, errorMessage } from "./errors.ts
 test("known error codes map to specific messages, others to the generic one", () => {
   assert.equal(errorMessage("rate_limited"), "error.rateLimited");
   assert.equal(errorMessage("login_failed"), "error.loginFailed");
+  assert.equal(errorMessage("login_expired"), "error.loginExpired");
   assert.equal(errorMessage("something_else"), "error.body");
   assert.equal(errorMessage(null), "error.body");
 });

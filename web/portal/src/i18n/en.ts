@@ -89,6 +89,8 @@ export const en = {
   "error.loginFailed": "Signing in did not succeed. Try again.",
   "error.handoffBindingMismatch": "The sign-in link was opened in another browser or its sign-in data is missing. Open the application again from this browser.",
   "error.ticketExpired": "The link to the application expired. Open the application again.",
+  "error.loginExpired": "Signing in took too long and was stopped for your security. Start again.",
+  "error.signInAgain": "Sign in again",
 
   "remote.recording": "Recording",
   "remote.recordingLabel": "This session is being recorded.",

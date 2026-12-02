@@ -413,7 +413,12 @@ func (e *Edge) authCallback(w http.ResponseWriter, r *http.Request, cfg *Config)
 		fail("login_failed")
 		return
 	}
-	state := e.openLoginState(cookieValue(r, CookieLogin))
+	// The login cookie lives exactly as long as the login transaction
+	// (StartLogin's expires_at), so a callback without it most likely comes
+	// after the sign-in took too long; the control plane still consumes and
+	// audits the transaction.
+	loginCookie := cookieValue(r, CookieLogin)
+	state := e.openLoginState(loginCookie)
 	resp, err := e.auth.CompleteLogin(r.Context(), &edgev1.CompleteLoginRequest{
 		Code:             q.Get("code"),
 		State:            q.Get("state"),
@@ -423,9 +428,12 @@ func (e *Edge) authCallback(w http.ResponseWriter, r *http.Request, cfg *Config)
 		Context:          requestContext(r),
 	})
 	if err != nil {
-		if status.Code(err) == codes.Unauthenticated || status.Code(err) == codes.InvalidArgument {
+		switch {
+		case (status.Code(err) == codes.Unauthenticated || status.Code(err) == codes.InvalidArgument) && loginCookie == "":
+			fail("login_expired")
+		case status.Code(err) == codes.Unauthenticated || status.Code(err) == codes.InvalidArgument:
 			fail("login_failed")
-		} else {
+		default:
 			fail("login_unavailable")
 		}
 		return
