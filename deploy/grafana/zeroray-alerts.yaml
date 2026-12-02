@@ -40,6 +40,43 @@ groups:
         annotations:
           summary: "Own mTLS certificate of {{ $labels.instance }} expires within 14 days"
           description: "Component certificates renew automatically; an expiring one means renewal fails."
+      # A replica that stops reporting leaves the dashboard after 15 minutes
+      # when another replica of its kind still reports (ADR-0030). These
+      # rules catch a lost replica that is never replaced: the number of
+      # scraped replicas stays below the median of the last day, which
+      # rolling-update surges do not move.
+      - alert: ZeroRayDataPlaneReplicasMissing
+        expr: count(zeroray_dataplane_build_info) < quantile_over_time(0.5, count(zeroray_dataplane_build_info)[1d:5m])
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} data plane replicas are scraped, fewer than usual"
+          description: "A data plane replica was lost and not replaced. After a deliberate scale-down this clears once the one-day median follows (about 12 hours)."
+      - alert: ZeroRayControlPlaneReplicasMissing
+        expr: count(zeroray_controlplane_build_info) < quantile_over_time(0.5, count(zeroray_controlplane_build_info)[1d:5m])
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} control plane replicas are scraped, fewer than usual"
+          description: "A control plane replica was lost and not replaced. After a deliberate scale-down this clears once the one-day median follows (about 12 hours)."
+      - alert: ZeroRayDataPlaneAbsent
+        expr: absent(zeroray_dataplane_build_info)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No data plane replica is scraped"
+          description: "Every data plane replica is gone or unreachable from Prometheus. Remove this rule if this Prometheus does not scrape the data planes."
+      - alert: ZeroRayControlPlaneAbsent
+        expr: absent(zeroray_controlplane_build_info)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No control plane replica is scraped"
+          description: "Every control plane replica is gone or unreachable from Prometheus. Remove this rule where this Prometheus does not scrape the control plane (for example a DMZ Prometheus in the split topology)."
       - alert: ZeroRayOpenIssues
         expr: max(zeroray_controlplane_issues_open) > 0
         for: 5m

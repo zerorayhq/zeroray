@@ -423,6 +423,15 @@ func (c *ray) renewLoop(ctx context.Context) {
 		err := c.enroller().Renew(ctx, c.state, time.Now())
 		if err == nil {
 			c.log.Info("certificate renewed", "not_after", c.state.Identity().NotAfter)
+			// Move the tunnels to the renewed certificate make-before-break:
+			// the control plane accepts a superseded certificate only
+			// briefly for signed reports (ADR-0050 decision 5).
+			c.mu.Lock()
+			client := c.client
+			c.mu.Unlock()
+			if client != nil {
+				client.Rotate()
+			}
 			backoff = 30 * time.Second
 			continue
 		}
@@ -444,6 +453,9 @@ func (c *ray) renewLoop(ctx context.Context) {
 // remotePreparer wires WS6's protocol gateway into the agent for
 // STREAM_TYPE_REMOTE streams (IF-7 section 3, ADR-0029). The target comes
 // from the signed ray configuration only (FR-CON-04).
+// The WS6 session takes the SSH host key the agent learned (ADR-0050).
+var _ agent.HostKeySession = (*remote.Session)(nil)
+
 func (c *ray) remotePreparer() agent.RemotePreparer {
 	if c.s.RemoteDisabled {
 		return nil

@@ -96,7 +96,7 @@ func TestLoginRefreshLogout(t *testing.T) {
 	}
 	u, err := url.Parse(out.EndSessionUrl)
 	if err != nil || !strings.HasPrefix(out.EndSessionUrl, f.issuer()+"/logout?") || u.Query().Get("client_id") != "zeroray-portal" ||
-		u.Query().Get("post_logout_redirect_uri") != portalURL+"/" || u.Query().Has("id_token_hint") {
+		u.Query().Get("post_logout_redirect_uri") != portalURL+"/logged-out" || u.Query().Has("id_token_hint") || u.Query().Has("logout_hint") {
 		t.Errorf("end session URL = %q", out.EndSessionUrl)
 	}
 	if _, err := h.client.GetSession(ctx, &edgev1.GetSessionRequest{SessionToken: res.SessionToken}); status.Code(err) != codes.Unauthenticated {

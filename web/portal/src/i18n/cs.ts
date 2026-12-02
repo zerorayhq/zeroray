@@ -89,6 +89,8 @@ export const cs = {
   "error.loginFailed": "Přihlášení se nezdařilo. Zkuste to znovu.",
   "error.handoffBindingMismatch": "Přihlašovací odkaz byl otevřen v jiném prohlížeči nebo chybí jeho přihlašovací údaje. Otevřete aplikaci znovu z tohoto prohlížeče.",
   "error.ticketExpired": "Platnost odkazu na aplikaci vypršela. Otevřete aplikaci znovu.",
+  "error.loginExpired": "Přihlašování trvalo příliš dlouho a bylo z bezpečnostních důvodů přerušeno. Začněte znovu.",
+  "error.signInAgain": "Přihlásit se znovu",
 
   "remote.recording": "Nahrávání",
   "remote.recordingLabel": "Tato relace se nahrává.",

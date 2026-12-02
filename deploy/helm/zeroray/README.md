@@ -113,6 +113,7 @@ deployment/zeroray-controlplane` after the upgrade, then export the CA again.
 | `controlplane.networkPolicy.adminIngressFrom` | `[]` (cluster except data plane) | Who may reach the Admin API |
 | `controlplane.networkPolicy.externalEgressPorts` | `[443]` | External ports the control plane may open |
 | `controlplane.identity.adminURL` | `""` | Origin of the admin UI (identity.admin_url, ADR-0044); admin login redirects to `<adminURL>/api/admin/v1/auth/callback`, which the identity provider's admin client must allow. `http://` only with `controlplane.config.identity.allow_insecure_issuers`. Empty: no admin login through OIDC |
+| `controlplane.identity.loginTTL` | `30m` | How long a sign-in may take from the redirect to the identity provider until the callback (identity.login_ttl; the control plane default is 10m). A first login that sets a password and registers a security key needs several minutes; after the limit the portal says the sign-in took too long and offers to start again |
 | `dataplane.networkPolicy.publicIngressFrom` | `[]` (any) | Who may reach the data plane public port |
 | `metrics.enabled` | `false` | Scrapable observability listener (below); needs `metrics.scrapeFrom` and a certificate per component |
 | `metrics.scrapeFrom` | `[]` | NetworkPolicy peers of Prometheus or Zabbix, the only sources admitted on `metrics.port` (9090) |

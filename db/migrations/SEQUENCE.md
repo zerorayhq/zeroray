@@ -46,4 +46,6 @@ Rules:
 | 0023 | ws1 | 0023_schema_migrations_read.sql | SELECT on schema_migrations.version for the runtime role (control plane readiness check) |
 | 0024 | ws1 | 0024_ssh_host_key_pinning.sql | SSH host key pinning: last pin reset time and mismatch audit rate limit on applications (ADR-0050) |
 | 0025 | ws1 | 0025_edge_links.sql | Edge links held by each control plane replica, for the IF-1 data plane state (ADR-0063) |
+| 0026 | ws2 | 0026_session_logout_hint.sql | Entra ID login_hint of a portal session for logout_hint at logout (ADR-0062) |
+| 0027 | ws1 | 0027_config_issued_at.sql | issued_at of the signed ray configuration per configuration revision, kept monotonic across replicas |
 <!-- migrations:end -->

@@ -15,8 +15,8 @@ export function ErrorCard({ code, requestId, home = "/" }: { code?: string | nul
       {shownCode && message === "error.body" && <p className="muted">{t("error.code", { code: shownCode })}</p>}
       {shownId && <p className="muted mono">{t("common.requestId", { id: shownId })}</p>}
       <div className="actions">
-        <a className="button button-primary" href={home}>
-          {t("common.backToLauncher")}
+        <a className="button button-primary" href={home} data-testid={message === "error.loginExpired" ? "error-sign-in-again" : undefined}>
+          {message === "error.loginExpired" ? t("error.signInAgain") : t("common.backToLauncher")}
         </a>
       </div>
     </Card>

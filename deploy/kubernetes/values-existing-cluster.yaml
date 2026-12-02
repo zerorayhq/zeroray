@@ -34,6 +34,14 @@ images:
   pullSecrets: [zeroray-registry]
 
 controlplane:
+  # Country database for country rules: uncomment only after the first GeoIP job has written country.mmdb
+  # (guide section "Country database (GeoIP)", kubernetes/geoip.yaml); a missing file stops the control plane.
+  # geoip:
+  #   volume:
+  #     persistentVolumeClaim:
+  #       claimName: zeroray-geoip
+  #       readOnly: true
+  #   file: country.mmdb
   pkcs11:
     enabled: true
     # Master key in the SoftHSM2 token; the edge link, the break-glass token

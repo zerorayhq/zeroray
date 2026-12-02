@@ -81,6 +81,12 @@
 {{- end }}
 {{- $_ := set $cfg "identity" (dict "admin_url" (trimSuffix "/" .)) }}
 {{- end }}
+{{- with ($cp.identity | default dict).loginTTL }}
+{{- if not (regexMatch "^[0-9]+(s|m|h)$" .) }}
+{{- fail (printf "controlplane.identity.loginTTL: %q must be a duration such as 30m" .) }}
+{{- end }}
+{{- $_ := set $cfg "identity" (merge (dict "login_ttl" .) ($cfg.identity | default dict)) }}
+{{- end }}
 {{- $extra := tpl (toYaml $cp.config) . | fromYaml }}
 {{- $cfg = mustMergeOverwrite $cfg $extra }}
 {{- /* The control plane refuses an http admin_url without
