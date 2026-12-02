@@ -58,7 +58,9 @@ function SessionRoutes({ location }: { location: ReturnType<typeof useLocation> 
       </Layout>
     );
   }
-  if (me.data === null) return <Login />;
+  // prompt=login (FR-IDN-04): /auth/start sends the browser here to choose
+  // a provider for a new login even while a session exists.
+  if (me.data === null || (path === "/" && location.query.get("prompt") === "login")) return <Login />;
 
   if (path === "/") return <Launcher me={me.data} />;
   if (path === "/denied") return <Denied me={me.data} location={location} />;

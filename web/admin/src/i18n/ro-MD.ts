@@ -421,6 +421,7 @@ export const roMD: Record<MessageKey, string> = {
 
   "reason.allowed": "Permis",
   "reason.policy_denied": "Refuzat de politică",
+  "reason.second_factor_required": "Refuzat: la autentificare nu s-a folosit un al doilea factor",
   "reason.pending": "Se așteaptă o verificare externă",
   "reason.no_policy": "Nicio politică atribuită",
   "reason.policy_invalid": "Politica nu poate fi utilizată",

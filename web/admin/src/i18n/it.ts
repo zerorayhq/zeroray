@@ -420,6 +420,7 @@ export const it: Record<MessageKey, string> = {
 
   "reason.allowed": "Consentito",
   "reason.policy_denied": "Negato dalla policy",
+  "reason.second_factor_required": "Negato: nessun secondo fattore all'accesso",
   "reason.pending": "In attesa di un controllo esterno",
   "reason.no_policy": "Nessuna policy assegnata",
   "reason.policy_invalid": "Policy non utilizzabile",

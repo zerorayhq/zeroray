@@ -420,6 +420,7 @@ export const de: Record<MessageKey, string> = {
 
   "reason.allowed": "Erlaubt",
   "reason.policy_denied": "Von der Richtlinie verweigert",
+  "reason.second_factor_required": "Verweigert: kein zweiter Faktor bei der Anmeldung",
   "reason.pending": "Warten auf eine externe Prüfung",
   "reason.no_policy": "Keine Richtlinie zugewiesen",
   "reason.policy_invalid": "Richtlinie nicht verwendbar",

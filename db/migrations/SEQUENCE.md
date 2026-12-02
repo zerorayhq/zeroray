@@ -45,4 +45,5 @@ Rules:
 | 0022 | ws11 | 0022_dataplane_records.sql | Data plane replica records: join time and token, tombstone for DELETE /dataplanes/{id} (ADR-0049) |
 | 0023 | ws1 | 0023_schema_migrations_read.sql | SELECT on schema_migrations.version for the runtime role (control plane readiness check) |
 | 0024 | ws1 | 0024_ssh_host_key_pinning.sql | SSH host key pinning: last pin reset time and mismatch audit rate limit on applications (ADR-0050) |
+| 0025 | ws2 | 0025_login_prompt.sql | Forced re-authentication flag on login transactions (prompt=login, FR-IDN-04) |
 <!-- migrations:end -->

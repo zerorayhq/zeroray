@@ -8,7 +8,16 @@
  * is the page the user asked for, if not the launcher.
  */
 export function returnTo(location: Pick<Location, "pathname" | "search" | "origin"> = window.location): string | undefined {
-  const { pathname, search, origin } = location;
+  const { pathname, origin } = location;
+  // prompt=login belongs to this login only (FR-IDN-04): coming back to a
+  // page that carries it would start the login page again.
+  let search = location.search;
+  if (forcedLogin(location)) {
+    const query = new URLSearchParams(search);
+    query.delete("prompt");
+    const rest = query.toString();
+    search = rest ? `?${rest}` : "";
+  }
   return askedReturnTo(location) ?? (pathname === "/" && search === "" ? undefined : `${origin}${pathname}${search}`);
 }
 
@@ -30,6 +39,7 @@ export interface LoginParams {
   returnTo?: string;
   binding?: string;
   loginHint?: string;
+  prompt?: "login";
 }
 
 /**
@@ -48,5 +58,15 @@ export function loginParams(location: Pick<Location, "pathname" | "search" | "or
     ...(back ? { returnTo: back } : {}),
     ...(binding && askedReturnTo(location) ? { binding } : {}),
     ...(loginHint ? { loginHint } : {}),
+    ...(forcedLogin(location) ? { prompt: "login" as const } : {}),
   };
+}
+
+/**
+ * Whether this page asks for a new identity provider login (prompt=login,
+ * FR-IDN-04): /auth/start sends the browser to the login page with it when
+ * several providers are enabled, and the login page passes it back.
+ */
+export function forcedLogin(location: Pick<Location, "search"> = window.location): boolean {
+  return new URLSearchParams(location.search).get("prompt") === "login";
 }

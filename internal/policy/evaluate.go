@@ -46,6 +46,9 @@ const (
 	ReasonApplicationDisabled = "application_disabled"
 	ReasonContextChanged      = "context_changed"
 	ReasonError               = "error"
+	// ReasonSecondFactorRequired refines policy_denied: the policy denied
+	// only because of second-factor (mfa) rules (section 4.2, FR-IDN-04).
+	ReasonSecondFactorRequired = "second_factor_required"
 )
 
 // Verdict is the webhook verdict cache state for one endpoint (section 2.2).
@@ -190,10 +193,74 @@ func (c *Compiled) Evaluate(in Input) Result {
 	switch root {
 	case False:
 		res.Reason = ReasonPolicyDenied
+		if ev.secondFactorOnly(c.root) {
+			res.Reason = ReasonSecondFactorRequired
+		}
 	case Pending:
 		res.Reason = ReasonPending
 	}
 	return res
+}
+
+// secondFactorOnly implements api/spec/policy-evaluation.md section 4.2
+// (FR-IDN-04) for a root that evaluated to false. The compiled tree is
+// already expanded (every ref has its own copy of the sub-policy), so each
+// node is one occurrence. Every non-webhook rule is computed from the
+// context whether or not short-circuiting skipped it, every false mfa rule
+// with positive polarity is taken as true, and webhooks keep the value the
+// decision used (ev.assign holds the on_pending values; no call is
+// started). The reason is second_factor_required when at least one mfa rule
+// was flipped and the counterfactual root is not false.
+func (ev *evaluator) secondFactorOnly(root *cnode) bool {
+	flipped := false
+	var cf func(n *cnode, positive bool) Value
+	cf = func(n *cnode, positive bool) Value {
+		switch n.n.Kind {
+		case KindAll, KindAny:
+			decisive, res := False, True
+			if n.n.Kind == KindAny {
+				decisive, res = True, False
+			}
+			// No short-circuit: every mfa occurrence must be visited.
+			out := res
+			for _, k := range n.children {
+				switch v := cf(k, positive); {
+				case v == decisive:
+					out = decisive
+				case v == Pending && out != decisive:
+					out = Pending
+				}
+			}
+			return out
+		case KindNot:
+			switch v := cf(n.children[0], !positive); v {
+			case True:
+				return False
+			case False:
+				return True
+			default:
+				return v
+			}
+		case KindRef:
+			return cf(n.children[0], positive)
+		}
+		if n.leaf >= 0 {
+			v, _ := ev.webhook(n)
+			return v
+		}
+		v, ok := ev.memo[n]
+		if !ok {
+			v = ev.rule(n)
+			ev.memo[n] = v
+		}
+		if v == False && positive && n.n.Rule == RuleMFA {
+			flipped = true
+			return True
+		}
+		return v
+	}
+	r := cf(root, true)
+	return flipped && r != False
 }
 
 func walk(n *cnode, fn func(*cnode)) {

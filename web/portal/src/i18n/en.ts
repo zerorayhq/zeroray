@@ -78,7 +78,9 @@ export const en = {
   "denied.reason.application_disabled": "This application is disabled.",
   "denied.reason.context_changed": "Your connection changed since you signed in. Sign in again to continue.",
   "denied.reason.error": "Access could not be checked. Try again later.",
+  "denied.reason.second_factor_required": "Your sign-in did not use a second factor. Sign in again with your security key or one-time code.",
   "denied.contact": "If you think this is wrong, contact your administrator and give them the request ID.",
+  "denied.signInAgain": "Sign in again",
 
   "error.title": "Something went wrong",
   "error.body": "The request could not be completed.",
@@ -87,6 +89,7 @@ export const en = {
   "error.notFound": "This application does not exist or is no longer available to you.",
   "error.network": "The server could not be reached. Check your connection and try again.",
   "error.loginFailed": "Signing in did not succeed. Try again.",
+  "error.reauthenticationFailed": "The identity provider did not ask you to sign in again. Close the browser and try again, or contact your administrator.",
   "error.handoffBindingMismatch": "The sign-in link was opened in another browser or its sign-in data is missing. Open the application again from this browser.",
   "error.ticketExpired": "The link to the application expired. Open the application again.",
 

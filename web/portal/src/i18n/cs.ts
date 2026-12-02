@@ -78,7 +78,9 @@ export const cs = {
   "denied.reason.application_disabled": "Tato aplikace je vypnutá.",
   "denied.reason.context_changed": "Od přihlášení se změnilo vaše připojení. Pro pokračování se znovu přihlaste.",
   "denied.reason.error": "Přístup se nepodařilo ověřit. Zkuste to později.",
+  "denied.reason.second_factor_required": "Při přihlášení nebyl použit druhý faktor. Přihlaste se znovu pomocí bezpečnostního klíče nebo jednorázového kódu.",
   "denied.contact": "Pokud si myslíte, že jde o chybu, obraťte se na správce a sdělte mu ID požadavku.",
+  "denied.signInAgain": "Přihlásit se znovu",
 
   "error.title": "Něco se pokazilo",
   "error.body": "Požadavek se nepodařilo dokončit.",
@@ -87,6 +89,7 @@ export const cs = {
   "error.notFound": "Tato aplikace neexistuje nebo už pro vás není dostupná.",
   "error.network": "Server je nedostupný. Zkontrolujte připojení a zkuste to znovu.",
   "error.loginFailed": "Přihlášení se nezdařilo. Zkuste to znovu.",
+  "error.reauthenticationFailed": "Poskytovatel identity si nevyžádal nové přihlášení. Zavřete prohlížeč a zkuste to znovu, nebo se obraťte na správce.",
   "error.handoffBindingMismatch": "Přihlašovací odkaz byl otevřen v jiném prohlížeči nebo chybí jeho přihlašovací údaje. Otevřete aplikaci znovu z tohoto prohlížeče.",
   "error.ticketExpired": "Platnost odkazu na aplikaci vypršela. Otevřete aplikaci znovu.",
 

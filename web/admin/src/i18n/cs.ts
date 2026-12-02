@@ -420,6 +420,7 @@ export const cs: Record<MessageKey, string> = {
 
   "reason.allowed": "Povoleno",
   "reason.policy_denied": "Zakázáno pravidlem",
+  "reason.second_factor_required": "Zakázáno: při přihlášení nebyl použit druhý faktor",
   "reason.pending": "Čeká se na externí kontrolu",
   "reason.no_policy": "Není přiřazeno žádné pravidlo",
   "reason.policy_invalid": "Pravidlo nelze použít",

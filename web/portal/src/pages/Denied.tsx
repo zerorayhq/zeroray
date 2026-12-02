@@ -1,4 +1,4 @@
-import { isDenyReason, type DenyReason } from "../api.ts";
+import { isDenyReason, startLoginURL, type DenyReason } from "../api.ts";
 import { Card, Layout } from "../components/Layout.tsx";
 import { displayableRequestId } from "../errors.ts";
 import { useI18n } from "../i18n/I18nProvider.tsx";
@@ -11,7 +11,28 @@ export function reasonKey(reason: DenyReason): MessageKey {
   return `denied.reason.${reason}`;
 }
 
-export function DeniedCard({ name, reason, requestId, home = "/" }: { name?: string | undefined; reason: string | null; requestId: string | null; home?: string }) {
+/**
+ * Where the second-factor denial's button goes (FR-IDN-04): a new identity
+ * provider login (/auth/start?prompt=login) that comes back to returnTo.
+ */
+export function secondFactorLoginURL(returnTo: string): string {
+  return startLoginURL({ prompt: "login", returnTo });
+}
+
+export function DeniedCard({
+  name,
+  reason,
+  requestId,
+  home = "/",
+  signInHref,
+}: {
+  name?: string | undefined;
+  reason: string | null;
+  requestId: string | null;
+  home?: string;
+  /** For reason second_factor_required: the fresh login that may fix the denial. */
+  signInHref?: string | undefined;
+}) {
   const { t } = useI18n();
   const shownId = displayableRequestId(requestId);
   return (
@@ -33,7 +54,12 @@ export function DeniedCard({ name, reason, requestId, home = "/" }: { name?: str
         </>
       )}
       <div className="actions">
-        <a className="button button-primary" href={home}>
+        {reason === "second_factor_required" && signInHref && (
+          <a className="button button-primary" href={signInHref} data-testid="denied-sign-in">
+            {t("denied.signInAgain")}
+          </a>
+        )}
+        <a className={reason === "second_factor_required" && signInHref ? "button button-secondary" : "button button-primary"} href={home}>
           {t("common.backToLauncher")}
         </a>
       </div>
@@ -46,9 +72,16 @@ export function Denied({ me, location }: { me: Me; location: Location }) {
   const apps = useApplications();
   const id = location.query.get("application");
   const name = apps.data?.find((a) => a.id === id)?.name;
+  // After the new login the application is launched again.
+  const back = id ? `${window.location.origin}/launch/${encodeURIComponent(id)}` : `${window.location.origin}/`;
   return (
     <Layout me={me} narrow>
-      <DeniedCard name={name} reason={location.query.get("reason")} requestId={location.query.get("request_id")} />
+      <DeniedCard
+        name={name}
+        reason={location.query.get("reason")}
+        requestId={location.query.get("request_id")}
+        signInHref={secondFactorLoginURL(back)}
+      />
     </Layout>
   );
 }

@@ -9,10 +9,7 @@ export type Me = Schemas["Me"];
 export type PortalApplication = Schemas["PortalApplication"];
 export type LaunchResult = Schemas["LaunchResult"];
 export type RemoteLaunch = NonNullable<LaunchResult["remote"]>;
-// second_factor_required (FR-IDN-04, #100) is a refinement of policy_denied;
-// until the portal offers the fresh second-factor login (#90) it is shown as
-// policy_denied, as the contract asks of consumers that do not handle it.
-export type DenyReason = Exclude<NonNullable<Schemas["AccessProblem"]["reason"]>, "second_factor_required">;
+export type DenyReason = NonNullable<Schemas["AccessProblem"]["reason"]>;
 
 export const apiBase = "/api/portal/v1";
 
@@ -24,16 +21,12 @@ export const denyReasons: readonly DenyReason[] = [
   "application_disabled",
   "context_changed",
   "error",
+  // FR-IDN-04: the denied page offers a fresh login with a second factor.
+  "second_factor_required",
 ];
 
 export function isDenyReason(value: string | null | undefined): value is DenyReason {
   return denyReasons.includes(value as DenyReason);
-}
-
-/** Maps a contract deny reason to one the portal shows; unknown values are dropped. */
-export function toDenyReason(value: string | null | undefined): DenyReason | undefined {
-  if (value === "second_factor_required") return "policy_denied";
-  return isDenyReason(value) ? value : undefined;
 }
 
 /** A failed Portal API call. status 0 means the server was not reached. */
@@ -89,7 +82,7 @@ function toError(response: Response, body: unknown): ApiError {
   return new ApiError({
     status: response.status,
     code: problem.code,
-    reason: toDenyReason(problem.reason),
+    reason: isDenyReason(problem.reason) ? problem.reason : undefined,
     requestId: problem.request_id,
     retryAfterSeconds: problem.retry_after_seconds ?? (Number.isFinite(header) && header > 0 ? header : undefined),
   });
@@ -156,12 +149,14 @@ export async function logout(csrfToken: string): Promise<string | null> {
  * The URL that starts the identity provider login (GET /auth/start). It is
  * a full-page navigation, not a fetch, because it ends at the provider.
  */
-export function startLoginURL(options: { idp?: string; loginHint?: string; returnTo?: string; binding?: string }): string {
+export function startLoginURL(options: { idp?: string; loginHint?: string; returnTo?: string; binding?: string; prompt?: "login" }): string {
   const query = new URLSearchParams();
   if (options.idp) query.set("idp", options.idp);
   if (options.loginHint) query.set("login_hint", options.loginHint);
   if (options.returnTo) query.set("return_to", options.returnTo);
   if (options.binding) query.set("binding", options.binding);
+  // prompt=login forces a new identity provider login (FR-IDN-04).
+  if (options.prompt) query.set("prompt", options.prompt);
   const qs = query.toString();
   return `${apiBase}/auth/start${qs ? `?${qs}` : ""}`;
 }

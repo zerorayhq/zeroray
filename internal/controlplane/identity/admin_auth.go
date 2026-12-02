@@ -94,7 +94,7 @@ func (h *adminAuthHandlers) StartAdminLogin(ctx context.Context, r adminapi.Star
 		return nil, err
 	}
 	origin := s.adminOrigin()
-	st, err := s.newLoginTransaction(ctx, p, sessionKindAdmin, origin+adminCallbackPath, origin+ret, "")
+	st, err := s.newLoginTransaction(ctx, p, sessionKindAdmin, origin+adminCallbackPath, origin+ret, "", false)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +127,7 @@ func (h *adminAuthHandlers) CompleteAdminLogin(ctx context.Context, r adminapi.C
 		return *p
 	}
 	res, err := s.completeLogin(ctx, sessionKindAdmin, deref(r.Params.Code), r.Params.State, ar.loginCookie,
-		deref(r.Params.Error), deref(r.Params.ErrorDescription), src, adminContextHash(src))
+		deref(r.Params.Error), deref(r.Params.ErrorDescription), "", src, adminContextHash(src))
 	if errors.Is(err, errLoginFailed) {
 		return nil, problem.New(problem.KindInvalidArgument, "login failed")
 	}

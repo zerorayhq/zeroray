@@ -42,7 +42,7 @@ func (a *authServer) grpcError(ctx context.Context, method string, err error) er
 }
 
 func (a *authServer) StartLogin(ctx context.Context, r *edgev1.StartLoginRequest) (*edgev1.StartLoginResponse, error) {
-	res, err := a.s.startLogin(ctx, r.GetIdpId(), r.GetLoginHint(), r.GetReturnUrl(), r.GetContext())
+	res, err := a.s.startLogin(ctx, r.GetIdpId(), r.GetLoginHint(), r.GetReturnUrl(), r.GetPrompt(), r.GetContext())
 	if err != nil {
 		return nil, a.grpcError(ctx, "StartLogin", err)
 	}
@@ -56,7 +56,7 @@ func (a *authServer) StartLogin(ctx context.Context, r *edgev1.StartLoginRequest
 
 func (a *authServer) CompleteLogin(ctx context.Context, r *edgev1.CompleteLoginRequest) (*edgev1.CompleteLoginResponse, error) {
 	res, err := a.s.completeLogin(ctx, sessionKindPortal, r.GetCode(), r.GetState(), r.GetBrowserBinding(),
-		r.GetError(), r.GetErrorDescription(), sourceFromContext(r.GetContext()), contextHash(r.GetContext()))
+		r.GetError(), r.GetErrorDescription(), r.GetPreviousSessionToken(), sourceFromContext(r.GetContext()), contextHash(r.GetContext()))
 	if err != nil {
 		return nil, a.grpcError(ctx, "CompleteLogin", err)
 	}

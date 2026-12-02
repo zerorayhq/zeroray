@@ -3,6 +3,7 @@ package policy
 import (
 	"fmt"
 	"net/netip"
+	"strings"
 	"time"
 )
 
@@ -14,10 +15,16 @@ func ruleTable() []tcase {
 	var cs []tcase
 	add := func(name, root string, f func(*Input), want string) {
 		r := ""
+		reqs := "FR-POL-02"
 		if want == "false" {
 			r = ReasonPolicyDenied
+			if strings.HasPrefix(name, "mfa/") {
+				// A false mfa rule alone is refined to
+				// second_factor_required (section 4.2, FR-IDN-04).
+				r, reqs = ReasonSecondFactorRequired, "FR-POL-02, FR-IDN-04"
+			}
 		}
-		cs = append(cs, tcase{name: name, reqs: "FR-POL-02", root: root, in: f, want: want, reason: r})
+		cs = append(cs, tcase{name: name, reqs: reqs, root: root, in: f, want: want, reason: r})
 	}
 	browser := func(family string, major int) func(*Input) {
 		return func(i *Input) { i.Client.Browser = &Browser{Family: family, Major: major} }

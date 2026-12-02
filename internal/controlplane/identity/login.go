@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/url"
 	"slices"
 	"strings"
@@ -28,10 +29,24 @@ type loginStart struct {
 	ExpiresAt        time.Time
 }
 
+// promptLogin is the only accepted StartLoginRequest.prompt value
+// (FR-IDN-04).
+const promptLogin = "login"
+
+// reauthSkew is the clock skew completeLogin allows between the identity
+// provider's auth_time and the start of a prompt=login transaction
+// (StartLoginRequest.prompt, IF-2).
+const reauthSkew = 30 * time.Second
+
 // startLogin creates a login transaction for the portal (flow A step 1).
-func (s *Service) startLogin(ctx context.Context, idpID, loginHint, returnURL string, rc *edgev1.RequestContext) (*loginStart, error) {
+// prompt "login" forces a new authentication at the identity provider
+// (FR-IDN-04, StartLoginRequest.prompt).
+func (s *Service) startLogin(ctx context.Context, idpID, loginHint, returnURL, prompt string, rc *edgev1.RequestContext) (*loginStart, error) {
 	if !s.limiter.allow("start/" + rc.GetClientIp()) {
 		return nil, problem.New(problem.KindTooManyRequests, "too many login attempts")
+	}
+	if prompt != "" && prompt != promptLogin {
+		return nil, problem.New(problem.KindInvalidArgument, "prompt must be empty or login")
 	}
 	var (
 		p   *idpRow
@@ -67,10 +82,15 @@ func (s *Service) startLogin(ctx context.Context, idpID, loginHint, returnURL st
 		return nil, err
 	}
 	redirectURI := portal.String() + portalCallbackPath
-	return s.newLoginTransaction(ctx, p, sessionKindPortal, redirectURI, ret, loginHint)
+	return s.newLoginTransaction(ctx, p, sessionKindPortal, redirectURI, ret, loginHint, prompt == promptLogin)
 }
 
-func (s *Service) newLoginTransaction(ctx context.Context, p *idpRow, kind, redirectURI, returnURL, loginHint string) (*loginStart, error) {
+// newLoginTransaction stores a login transaction and builds the
+// authorization URL. With forceLogin the URL carries the OIDC parameters
+// prompt=login and max_age=0 (for providers that ignore prompt), and the
+// flag is stored with the transaction, whose created_at is the start time
+// for the auth_time check in completeLogin (FR-IDN-04).
+func (s *Service) newLoginTransaction(ctx context.Context, p *idpRow, kind, redirectURI, returnURL, loginHint string, forceLogin bool) (*loginStart, error) {
 	cl, err := s.providers.get(ctx, p)
 	if err != nil {
 		s.log.Error("identity: identity provider unavailable", slog.String("idp_id", p.ID), slog.Any("error", err))
@@ -90,14 +110,18 @@ func (s *Service) newLoginTransaction(ctx context.Context, p *idpRow, kind, redi
 	now := s.now()
 	expires := now.Add(s.cfg.LoginTTL)
 	if _, err := s.db.Exec(ctx, `INSERT INTO login_transactions (state_sha256, browser_binding_sha256, nonce_sha256,
-		code_verifier_sealed, kind, idp_id, redirect_uri, return_url, created_at, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-		stateHash, hashSecret(binding), hashSecret(nonce), sealedVerifier, kind, p.ID, redirectURI, returnURL, now, expires); err != nil {
+		code_verifier_sealed, kind, idp_id, redirect_uri, return_url, created_at, expires_at, prompt_login)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+		stateHash, hashSecret(binding), hashSecret(nonce), sealedVerifier, kind, p.ID, redirectURI, returnURL, now, expires,
+		forceLogin); err != nil {
 		return nil, fmt.Errorf("identity: store login transaction: %w", err)
 	}
 	opts := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier), oidc.Nonce(nonce)}
 	if loginHint != "" {
 		opts = append(opts, oauth2.SetAuthURLParam("login_hint", loginHint))
+	}
+	if forceLogin {
+		opts = append(opts, oauth2.SetAuthURLParam("prompt", promptLogin), oauth2.SetAuthURLParam("max_age", "0"))
 	}
 	return &loginStart{
 		AuthorizationURL: cfg.AuthCodeURL(state, opts...),
@@ -167,12 +191,19 @@ type loginTx struct {
 	IdpID          string
 	RedirectURI    string
 	ReturnURL      string
+	CreatedAt      time.Time
 	ExpiresAt      time.Time
+	PromptLogin    bool
 }
 
 // errLoginFailed is the single error the data plane sees for any failed
 // callback; the reason goes to the audit log only.
 var errLoginFailed = problem.New(problem.KindUnauthenticated, "login failed")
+
+// errReauthenticationFailed is returned for a prompt=login transaction whose
+// ID token shows no new authentication (FAILED_PRECONDITION, IF-2
+// StartLoginRequest.prompt); the data plane shows reauthentication_failed.
+var errReauthenticationFailed = problem.New(problem.KindPreconditionFailed, "the identity provider did not authenticate the user again")
 
 // loginResult is a created session.
 type loginResult struct {
@@ -183,12 +214,17 @@ type loginResult struct {
 }
 
 // completeLogin consumes the login transaction, exchanges the code and
-// creates the session (flow A step 3).
-func (s *Service) completeLogin(ctx context.Context, kind, code, state, binding, idpErr, idpErrDesc string, src requestSource, contextSHA []byte) (*loginResult, error) {
+// creates the session (flow A step 3). For a prompt=login transaction
+// (FR-IDN-04) it requires a new authentication (auth_time) and, once the new
+// session is committed, ends the portal session of previousToken with logout
+// semantics; previousToken is ignored otherwise.
+func (s *Service) completeLogin(ctx context.Context, kind, code, state, binding, idpErr, idpErrDesc, previousToken string, src requestSource, contextSHA []byte) (*loginResult, error) {
 	if !s.limiter.allow("complete/" + src.ClientIP) {
 		return nil, problem.New(problem.KindTooManyRequests, "too many login attempts")
 	}
-	fail := func(idpID, reason string, cause error) error {
+	// failWith audits a failed login (the reason goes to the audit log
+	// only) and returns ret.
+	failWith := func(ret error, idpID, reason string, cause error) error {
 		if cause != nil {
 			s.log.Warn("identity: login failed", slog.String("reason", reason), slog.String("idp_id", idpID), slog.Any("error", cause))
 		}
@@ -200,7 +236,10 @@ func (s *Service) completeLogin(ctx context.Context, kind, code, state, binding,
 		if err := s.inTx(ctx, func(tx *txn) error { return tx.event(ctx, ev) }); err != nil {
 			s.log.Error("identity: queue login failure event", slog.Any("error", err))
 		}
-		return errLoginFailed
+		return ret
+	}
+	fail := func(idpID, reason string, cause error) error {
+		return failWith(errLoginFailed, idpID, reason, cause)
 	}
 	if state == "" {
 		return nil, fail("", "invalid_state", nil)
@@ -208,8 +247,10 @@ func (s *Service) completeLogin(ctx context.Context, kind, code, state, binding,
 	stateHash := hashSecret(state)
 	var lt loginTx
 	err := s.db.QueryRow(ctx, `DELETE FROM login_transactions WHERE state_sha256 = $1
-		RETURNING browser_binding_sha256, nonce_sha256, code_verifier_sealed, kind, idp_id, redirect_uri, return_url, expires_at`,
-		stateHash).Scan(&lt.BindingHash, &lt.NonceHash, &lt.VerifierSealed, &lt.Kind, &lt.IdpID, &lt.RedirectURI, &lt.ReturnURL, &lt.ExpiresAt)
+		RETURNING browser_binding_sha256, nonce_sha256, code_verifier_sealed, kind, idp_id, redirect_uri, return_url,
+			created_at, expires_at, prompt_login`,
+		stateHash).Scan(&lt.BindingHash, &lt.NonceHash, &lt.VerifierSealed, &lt.Kind, &lt.IdpID, &lt.RedirectURI, &lt.ReturnURL,
+		&lt.CreatedAt, &lt.ExpiresAt, &lt.PromptLogin)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fail("", "invalid_state", nil)
 	}
@@ -273,6 +314,11 @@ func (s *Service) completeLogin(ctx context.Context, kind, code, state, binding,
 	claims := parseClaims(raw, p.Claims)
 	if claims.Subject == "" {
 		return nil, fail(p.ID, "invalid_id_token", nil)
+	}
+	if lt.PromptLogin && !reauthenticated(raw, lt.CreatedAt) {
+		// The provider reused an earlier authentication (it ignored
+		// prompt=login and max_age=0): no session; the previous one stays.
+		return nil, failWith(errReauthenticationFailed, p.ID, "reauthentication_failed", nil)
 	}
 	if err := checkTenant(p, claims); err != nil {
 		return nil, fail(p.ID, "tenant_mismatch", nil)
@@ -347,7 +393,34 @@ func (s *Service) completeLogin(ctx context.Context, kind, code, state, binding,
 	if err != nil {
 		return nil, err
 	}
+	if lt.PromptLogin && previousToken != "" {
+		// The new session is committed; the session it replaces ends with
+		// logout semantics (CompleteLoginRequest.previous_session_token):
+		// its application sessions end, logout revocations are pushed and
+		// an auth logout event is written. A failure here does not undo the
+		// login; the old session still ends at its timeouts.
+		if _, err := s.logout(ctx, previousToken, endLogout, src); err != nil {
+			s.log.Error("identity: end replaced session", slog.Any("error", err))
+		}
+	}
 	return res, nil
+}
+
+// reauthenticated reports whether the ID token's auth_time shows an
+// authentication no earlier than start minus reauthSkew (FR-IDN-04). A
+// missing or malformed auth_time is no proof of a new authentication.
+func reauthenticated(raw map[string]json.RawMessage, start time.Time) bool {
+	v, ok := raw["auth_time"]
+	if !ok {
+		return false
+	}
+	var at float64
+	if err := json.Unmarshal(v, &at); err != nil || at <= 0 || at > 1e12 {
+		return false
+	}
+	sec, frac := math.Modf(at)
+	authTime := time.Unix(int64(sec), int64(frac*1e9))
+	return !authTime.Before(start.Add(-reauthSkew))
 }
 
 func stringsOrEmpty(v []string) []any {

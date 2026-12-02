@@ -58,6 +58,8 @@ type session struct {
 	pending  int
 	launches []string
 	loggedIn bool
+	// forced is true for a session from a prompt=login login (FR-IDN-04).
+	forced bool
 }
 
 type state struct {
@@ -130,8 +132,8 @@ func TestServePortalE2E(t *testing.T) {
 	mux.HandleFunc("/__idp/authorize", func(w http.ResponseWriter, r *http.Request) {
 		cb := "/api/portal/v1/auth/callback?code=e2e-code&state=" + url.QueryEscape(r.URL.Query().Get("state"))
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = fmt.Fprintf(w, `<!doctype html><title>Test identity provider</title><h1>Test identity provider</h1><p id="idp">%s</p><p id="login-hint">%s</p><a id="continue" href="%s">Continue</a>`,
-			html.EscapeString(r.URL.Query().Get("idp")), html.EscapeString(r.URL.Query().Get("login_hint")), html.EscapeString(cb))
+		_, _ = fmt.Fprintf(w, `<!doctype html><title>Test identity provider</title><h1>Test identity provider</h1><p id="idp">%s</p><p id="login-hint">%s</p><p id="prompt">%s</p><a id="continue" href="%s">Continue</a>`,
+			html.EscapeString(r.URL.Query().Get("idp")), html.EscapeString(r.URL.Query().Get("login_hint")), html.EscapeString(r.URL.Query().Get("prompt")), html.EscapeString(cb))
 	})
 	mux.HandleFunc("/__idp/end-session", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -219,6 +221,12 @@ func program(fake *fakes.REST, st *state) {
 	})
 	fake.On("startLogin", func(r *fakes.RESTRequest) fakes.RESTResponse {
 		idp := r.Query.Get("idp")
+		if list := providers(r.Header.Get(scenarioHeader)); idp == "" && len(list) == 1 {
+			// Like the data plane: the only provider is chosen without asking
+			// (IF-6 /auth/start, #147); the denied page's prompt=login link
+			// names no provider (FR-IDN-04).
+			idp, _ = list[0]["id"].(string)
+		}
 		known := false
 		for _, p := range providers(r.Header.Get(scenarioHeader)) {
 			known = known || p["id"] == idp
@@ -228,8 +236,10 @@ func program(fake *fakes.REST, st *state) {
 		}
 		// The state carries what auth/start received, so the callback can show
 		// that return_to and binding came through (IF-6 startLogin, #146, #147).
-		state := url.Values{"idp": {idp}, "return_to": {r.Query.Get("return_to")}, "binding": {r.Query.Get("binding")}}
-		loc := st.base + "/__idp/authorize?idp=" + url.QueryEscape(idp) + "&login_hint=" + url.QueryEscape(r.Query.Get("login_hint")) + "&state=" + url.QueryEscape(state.Encode())
+		// prompt=login (FR-IDN-04) goes on to the provider like OIDC prompt.
+		state := url.Values{"idp": {idp}, "return_to": {r.Query.Get("return_to")}, "binding": {r.Query.Get("binding")}, "prompt": {r.Query.Get("prompt")}}
+		loc := st.base + "/__idp/authorize?idp=" + url.QueryEscape(idp) + "&login_hint=" + url.QueryEscape(r.Query.Get("login_hint")) +
+			"&prompt=" + url.QueryEscape(r.Query.Get("prompt")) + "&state=" + url.QueryEscape(state.Encode())
 		return fakes.RESTResponse{Status: 302, Header: http.Header{"Location": {loc}}}
 	})
 	fake.On("completeLogin", func(r *fakes.RESTRequest) fakes.RESTResponse {
@@ -240,7 +250,7 @@ func program(fake *fakes.REST, st *state) {
 		}
 		id := fmt.Sprintf("%s%012d", publicIDPrefix, st.next.Add(1))
 		st.mu.Lock()
-		st.sessions[id] = &session{scenario: r.Header.Get(scenarioHeader), idp: idp, loggedIn: true}
+		st.sessions[id] = &session{scenario: r.Header.Get(scenarioHeader), idp: idp, loggedIn: true, forced: state.Get("prompt") == "login"}
 		st.mu.Unlock()
 		next := st.base + "/"
 		if strings.HasPrefix(returnTo, st.base+"/") {
@@ -314,6 +324,14 @@ func program(fake *fakes.REST, st *state) {
 		case appCRM, appWiki:
 			return handoff(map[string]string{appCRM: "crm", appWiki: "wiki"}[app])
 		case appFinance:
+			// Scenario second-factor (FR-IDN-04): Finance needs a second
+			// factor, which only a prompt=login login provides.
+			if s.scenario == "second-factor" {
+				if s.forced {
+					return handoff("finance")
+				}
+				return problem(403, "access_denied", "Access denied", map[string]any{"reason": "second_factor_required"})
+			}
 			return problem(403, "access_denied", "Access denied", map[string]any{"reason": "policy_denied"})
 		case appPayroll:
 			st.mu.Lock()

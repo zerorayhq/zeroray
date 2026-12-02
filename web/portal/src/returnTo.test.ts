@@ -47,3 +47,18 @@ test("FR-IDN-02: an unrouted login_hint goes on to auth/start", () => {
   });
   assert.deepEqual(loginParams(at("/")), {});
 });
+
+test("FR-IDN-04: prompt=login goes on to auth/start with return_to and binding", () => {
+  const app = "https://crm.access.example.com/reports?id=7";
+  assert.deepEqual(loginParams(at("/", `?return_to=${encodeURIComponent(app)}&binding=${binding}&prompt=login`)), {
+    returnTo: app,
+    binding,
+    prompt: "login",
+  });
+  assert.equal(loginParams(at("/", "?prompt=consent")).prompt, undefined);
+});
+
+test("FR-IDN-04: prompt=login is never part of the page to come back to", () => {
+  assert.deepEqual(loginParams(at("/", "?prompt=login")), { prompt: "login" });
+  assert.equal(returnTo(at("/launch/x", "?prompt=login&a=1")), "https://portal.example.com/launch/x?a=1");
+});

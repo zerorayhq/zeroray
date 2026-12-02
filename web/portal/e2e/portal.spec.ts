@@ -160,6 +160,40 @@ test.describe("two identity providers", () => {
     await page.getByTestId("logout").click();
     await expect(page.locator("#idp-logged-out")).toBeVisible();
   });
+
+  test("FR-IDN-04: prompt=login shows the login page despite a session and goes on to the provider with it", async ({ page, baseURL }) => {
+    await signIn(page);
+    const back = new URL("/launch/0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a74", baseURL).href;
+    await page.goto(`/?prompt=login&return_to=${encodeURIComponent(back)}`);
+    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+    await page.getByRole("button", { name: "Sign in with Partner login" }).click();
+    await expect(page.locator("#idp")).toHaveText("0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f");
+    await expect(page.locator("#prompt")).toHaveText("login");
+  });
+});
+
+test.describe("second factor required", () => {
+  test.use({ scenario: "second-factor" });
+
+  test("FR-IDN-04: a denial for a missing second factor offers a new sign-in that returns to the application", async ({ page }) => {
+    await signIn(page);
+    await page.getByRole("link", { name: "Open Finance" }).click();
+    await expect(page.getByRole("heading", { name: "Access denied" })).toBeVisible();
+    await expect(page.getByTestId("denied-reason")).toHaveAttribute("data-reason", "second_factor_required");
+    await expect(
+      page.getByText("Your sign-in did not use a second factor. Sign in again with your security key or one-time code."),
+    ).toBeVisible();
+    const signInAgain = page.getByTestId("denied-sign-in");
+    await expect(signInAgain).toHaveText("Sign in again");
+    const href = new URL((await signInAgain.getAttribute("href")) ?? "", page.url());
+    expect(href.pathname).toBe("/api/portal/v1/auth/start");
+    expect(href.searchParams.get("prompt")).toBe("login");
+    expect(new URL(href.searchParams.get("return_to") ?? "").pathname).toBe("/launch/0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a74");
+    await signInAgain.click();
+    await expect(page.locator("#prompt")).toHaveText("login");
+    await page.locator("#continue").click();
+    await expect(page.locator("#app-home")).toHaveText("finance");
+  });
 });
 
 test.describe("no applications", () => {
@@ -176,6 +210,19 @@ test.describe("pages without a session", () => {
     await page.goto("/api/portal/v1/auth/callback?state=x");
     await expect(page.getByRole("heading", { name: "Something went wrong" })).toBeVisible();
     await expect(page.getByText("Signing in did not succeed. Try again.")).toBeVisible();
+  });
+
+  test("FR-IDN-04: a forced sign-in without a new authentication explains what happened", async ({ page }) => {
+    await page.goto("/error?code=reauthentication_failed&request_id=req-1");
+    await expect(page.getByRole("heading", { name: "Something went wrong" })).toBeVisible();
+    await expect(page.getByText("The identity provider did not ask you to sign in again.", { exact: false })).toBeVisible();
+  });
+
+  test("FR-IDN-04: the application host denied page explains a missing second factor", async ({ page }) => {
+    await page.goto("/.zeroray/denied?reason=second_factor_required");
+    await expect(page.getByTestId("denied-reason")).toHaveAttribute("data-reason", "second_factor_required");
+    await expect(page.getByText("Your sign-in did not use a second factor.", { exact: false })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Back to applications" })).toHaveAttribute("href", "/.zeroray/logout");
   });
 
   test("application host denied page renders without the Portal API", async ({ page }) => {

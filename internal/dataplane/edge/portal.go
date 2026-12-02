@@ -21,6 +21,10 @@ import (
 
 const portalAPIBase = "/api/portal/v1"
 
+// promptLogin is the only accepted /auth/start prompt value (IF-6,
+// FR-IDN-04).
+const promptLogin = "login"
+
 // problemBody is RFC 9457 problem details with the IF-6 extension members.
 type problemBody struct {
 	Type              string `json:"type"`
@@ -231,9 +235,13 @@ func (e *Edge) sessionFromPortal(r *http.Request) (string, *edgev1.Session, erro
 // /auth/start, #147): /?return_to=&binding=&login_hint=, each only when
 // set. return_to and binding have passed authStart's validation; the
 // login page sends them back to /auth/start with the chosen provider,
-// which validates them again.
-func (e *Edge) redirectToLogin(w http.ResponseWriter, r *http.Request, retURL, binding, hint string) {
+// which validates them again. prompt=login travels the same way
+// (FR-IDN-04).
+func (e *Edge) redirectToLogin(w http.ResponseWriter, r *http.Request, retURL, binding, hint, prompt string) {
 	v := url.Values{}
+	if prompt != "" {
+		v.Set("prompt", prompt)
+	}
 	if retURL != "" {
 		v.Set("return_to", retURL)
 	}
@@ -276,6 +284,13 @@ func (e *Edge) authStart(w http.ResponseWriter, r *http.Request, cfg *Config) {
 		return
 	}
 	q := r.URL.Query()
+	// prompt=login forces a new identity provider login even with a portal
+	// session (IF-6 /auth/start, FR-IDN-04).
+	prompt := q.Get("prompt")
+	if q.Has("prompt") && prompt != promptLogin {
+		writeProblem(w, r, probBadRequest("prompt_invalid", "prompt must be login."))
+		return
+	}
 	var ret *url.URL
 	onApp := false
 	if raw := q.Get("return_to"); raw != "" {
@@ -294,10 +309,13 @@ func (e *Edge) authStart(w http.ResponseWriter, r *http.Request, cfg *Config) {
 			return
 		}
 	}
-	token, _, err := e.sessionFromPortal(r)
-	if err != nil {
-		writeProblem(w, r, rpcProblem(err))
-		return
+	token := ""
+	if prompt == "" {
+		var err error
+		if token, _, err = e.sessionFromPortal(r); err != nil {
+			writeProblem(w, r, rpcProblem(err))
+			return
+		}
 	}
 	if token != "" {
 		if ret == nil {
@@ -317,7 +335,9 @@ func (e *Edge) authStart(w http.ResponseWriter, r *http.Request, cfg *Config) {
 		e.handoff(w, r, token, app, host, ret.RequestURI(), binding)
 		return
 	}
-	// No session: start the identity provider login (flow A step 1).
+	// No session, or prompt=login: start the identity provider login (flow
+	// A step 1). With prompt=login the session cookie stays until
+	// /auth/callback replaces it.
 	idp := q.Get("idp")
 	if idp != "" && !isUUID(idp) {
 		writeProblem(w, r, probBadRequest("invalid_idp", "idp must be an identity provider ID."))
@@ -340,11 +360,11 @@ func (e *Edge) authStart(w http.ResponseWriter, r *http.Request, cfg *Config) {
 		case len(idps) == 1:
 			idp = idps[0].GetIdpId()
 		case len(idps) > 1:
-			e.redirectToLogin(w, r, retURL, binding, hint)
+			e.redirectToLogin(w, r, retURL, binding, hint, prompt)
 			return
 		}
 	}
-	resp, err := e.auth.StartLogin(r.Context(), &edgev1.StartLoginRequest{IdpId: idp, LoginHint: hint, ReturnUrl: retURL, Context: requestContext(r)})
+	resp, err := e.auth.StartLogin(r.Context(), &edgev1.StartLoginRequest{IdpId: idp, LoginHint: hint, ReturnUrl: retURL, Prompt: prompt, Context: requestContext(r)})
 	if err != nil {
 		writeProblem(w, r, rpcProblem(err))
 		return
@@ -420,12 +440,21 @@ func (e *Edge) authCallback(w http.ResponseWriter, r *http.Request, cfg *Config)
 		BrowserBinding:   state.BrowserBinding,
 		Error:            q.Get("error"),
 		ErrorDescription: q.Get("error_description"),
-		Context:          requestContext(r),
+		// The control plane ends this session after a successful
+		// prompt=login login and ignores it otherwise (FR-IDN-04).
+		PreviousSessionToken: cookieValue(r, CookiePortal),
+		Context:              requestContext(r),
 	})
 	if err != nil {
-		if status.Code(err) == codes.Unauthenticated || status.Code(err) == codes.InvalidArgument {
+		switch status.Code(err) {
+		case codes.Unauthenticated, codes.InvalidArgument:
 			fail("login_failed")
-		} else {
+		case codes.FailedPrecondition:
+			// A prompt=login login without a new authentication: the
+			// previous session stays, and the error page ends the round
+			// trip instead of looping (FR-IDN-04).
+			fail("reauthentication_failed")
+		default:
 			fail("login_unavailable")
 		}
 		return
@@ -557,11 +586,12 @@ func (e *Edge) listApplications(w http.ResponseWriter, r *http.Request, cfg *Con
 
 func denyReason(r edgev1.DenyReason) string {
 	switch r {
-	case edgev1.DenyReason_DENY_REASON_POLICY_DENIED,
-		// A refinement of policy_denied (FR-IDN-04); shown as policy_denied
-		// until the portal offers the fresh second-factor login (#90).
-		edgev1.DenyReason_DENY_REASON_SECOND_FACTOR_REQUIRED:
+	case edgev1.DenyReason_DENY_REASON_POLICY_DENIED:
 		return "policy_denied"
+	case edgev1.DenyReason_DENY_REASON_SECOND_FACTOR_REQUIRED:
+		// The portal offers a fresh login with a second factor
+		// (/auth/start?prompt=login, FR-IDN-04).
+		return "second_factor_required"
 	case edgev1.DenyReason_DENY_REASON_PENDING:
 		return "pending"
 	case edgev1.DenyReason_DENY_REASON_NO_POLICY:

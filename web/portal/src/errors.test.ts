@@ -13,6 +13,10 @@ test("FR-IDN-05: a handoff ticket opened in another browser has its own message"
   assert.equal(errorMessage("handoff_binding_mismatch"), "error.handoffBindingMismatch");
 });
 
+test("FR-IDN-04: a forced login without a new authentication has its own message", () => {
+  assert.equal(errorMessage("reauthentication_failed"), "error.reauthenticationFailed");
+});
+
 test("only well-formed codes and request IDs from the URL are shown", () => {
   assert.equal(displayableCode("ticket_expired"), "ticket_expired");
   assert.equal(displayableCode("<script>"), undefined);

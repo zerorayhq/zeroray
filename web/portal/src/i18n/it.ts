@@ -78,7 +78,9 @@ export const it = {
   "denied.reason.application_disabled": "Questa applicazione è disattivata.",
   "denied.reason.context_changed": "La tua connessione è cambiata dall'accesso. Accedi di nuovo per continuare.",
   "denied.reason.error": "Impossibile verificare l'accesso. Riprova più tardi.",
+  "denied.reason.second_factor_required": "Il tuo accesso non ha usato un secondo fattore. Accedi di nuovo con la tua chiave di sicurezza o un codice monouso.",
   "denied.contact": "Se ritieni che si tratti di un errore, contatta l'amministratore e comunicagli l'ID richiesta.",
+  "denied.signInAgain": "Accedi di nuovo",
 
   "error.title": "Si è verificato un problema",
   "error.body": "Impossibile completare la richiesta.",
@@ -87,6 +89,7 @@ export const it = {
   "error.notFound": "Questa applicazione non esiste o non è più disponibile per te.",
   "error.network": "Impossibile raggiungere il server. Controlla la connessione e riprova.",
   "error.loginFailed": "Accesso non riuscito. Riprova.",
+  "error.reauthenticationFailed": "Il provider di identità non ti ha chiesto di accedere di nuovo. Chiudi il browser e riprova oppure contatta l'amministratore.",
   "error.handoffBindingMismatch": "Il link di accesso è stato aperto in un altro browser oppure mancano i suoi dati di accesso. Apri di nuovo l'applicazione da questo browser.",
   "error.ticketExpired": "Il link all'applicazione è scaduto. Apri di nuovo l'applicazione.",
 

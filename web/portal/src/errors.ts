@@ -12,6 +12,8 @@ const known: Record<string, MessageKey> = {
   ticket_expired: "error.ticketExpired",
   ticket_invalid: "error.ticketExpired",
   handoff_binding_mismatch: "error.handoffBindingMismatch",
+  // FR-IDN-04: a prompt=login login came back without a new authentication.
+  reauthentication_failed: "error.reauthenticationFailed",
 };
 
 export function errorMessage(code: string | null | undefined): MessageKey {
