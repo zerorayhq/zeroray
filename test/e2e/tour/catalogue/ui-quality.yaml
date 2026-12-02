@@ -1,0 +1,61 @@
+area: ui-quality
+title: Languages and accessibility
+owner: { ws: 7, agent: admin-ui-engineer }
+features:
+  - id: ui-quality.admin-languages
+    title: Every admin page renders in every shipped language
+    requirements: [FR-UI-01]
+    status: active
+    level: smoke
+    roles: [system-admin]
+    matrix: { language: [en, de, it, ru, bg, cs, ro-md] }
+    covers: {}
+    steps:
+      - System Administrator switches the admin UI to the language.
+      - System Administrator opens every admin page.
+    expect:
+      - Every page has the document language set, shows no untranslated message key, and its help content is in that language.
+    spec: scenarios/ui-quality/admin-languages.spec.ts
+
+  - id: ui-quality.portal-languages
+    title: The portal renders in every shipped language
+    requirements: [FR-UI-01]
+    owner: { ws: 8, agent: portal-ui-engineer }
+    status: active
+    level: smoke
+    roles: [user-allowed]
+    matrix: { language: [en, de, it, ru, bg, cs, ro-md] }
+    covers: {}
+    steps:
+      - The allowed user switches the portal to the language.
+      - The user opens the launcher and the session panel.
+    expect:
+      - The document language is set and no untranslated message key is shown.
+    spec: scenarios/ui-quality/portal-languages.spec.ts
+
+  - id: ui-quality.admin-accessibility
+    title: Every admin page passes the automated accessibility checks
+    requirements: []
+    status: active
+    level: smoke
+    roles: [system-admin]
+    covers: {}
+    steps:
+      - System Administrator opens every admin page and runs the axe checks (WCAG 2.1 A and AA).
+    expect:
+      - No page has an axe violation.
+    spec: scenarios/ui-quality/admin-accessibility.spec.ts
+
+  - id: ui-quality.portal-accessibility
+    title: The portal passes the automated accessibility checks
+    requirements: []
+    owner: { ws: 8, agent: portal-ui-engineer }
+    status: active
+    level: smoke
+    roles: [user-allowed]
+    covers: {}
+    steps:
+      - The allowed user opens the launcher and the session panel and runs the axe checks (WCAG 2.1 A and AA).
+    expect:
+      - No page state has an axe violation.
+    spec: scenarios/ui-quality/portal-accessibility.spec.ts

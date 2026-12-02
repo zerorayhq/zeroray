@@ -129,8 +129,14 @@ func (s *Service) RefreshSession(ctx context.Context, sessionID string) error {
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE sessions SET refresh_token_sealed = $2, last_refresh_at = $3 WHERE id = $1`,
-			x.ID, sealed, s.now()); err != nil {
+		// A refreshed Entra ID token may carry a new login_hint; a userinfo
+		// answer or a token without it keeps the previous one.
+		hint := cur.LogoutHint
+		if cur.Kind == sessionKindPortal && claims.LoginHint != "" {
+			hint = claims.LoginHint
+		}
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET refresh_token_sealed = $2, last_refresh_at = $3, logout_hint = $4
+			WHERE id = $1`, x.ID, sealed, s.now(), hint); err != nil {
 			return err
 		}
 		groups, err := s.sessionGroups(ctx, tx, x.UserID)

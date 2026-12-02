@@ -389,7 +389,8 @@ func TestKeycloakEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(out.EndSessionUrl, k.issuer()+"/protocol/openid-connect/logout?") {
+	// FR-IDN-06, section 6.2: no ID token in the URL the data plane relays.
+	if !strings.HasPrefix(out.EndSessionUrl, k.issuer()+"/protocol/openid-connect/logout?") || strings.Contains(out.EndSessionUrl, "id_token_hint") {
 		t.Errorf("end session URL = %q", out.EndSessionUrl)
 	}
 	if _, err := h.client.GetSession(ctx, &edgev1.GetSessionRequest{SessionToken: second.SessionToken}); status.Code(err) != codes.Unauthenticated {

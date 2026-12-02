@@ -1,0 +1,122 @@
+// Install profile (profiles/<name>.yaml, schema/profile.schema.json): what
+// the installation is and offers. No secrets. Every field can be set or
+// overridden by an environment variable UXT_<FIELD> (upper case), so CI and
+// `docker run` need no file: lists are comma-separated, existing_apps is JSON.
+import { existsSync, readFileSync } from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
+import { parse } from 'yaml';
+import type { Browser, Capability } from './catalogue';
+import { tourRoot } from './paths';
+
+export interface ExistingApp {
+  /** Application name as shown in the portal and the admin UI. */
+  name: string;
+  protocol: 'http' | 'https' | 'ssh' | 'telnet' | 'vnc' | 'rdp';
+  /** HTTP: text the application's first page contains. */
+  expect?: string;
+  /** Recording mode the application is configured with (remote only). */
+  recording?: 'off' | 'on' | 'required';
+}
+
+export interface Profile {
+  name: string;
+  kind: 'play' | 'single-node' | 'k8s' | 'k3d' | 'dev' | 'other';
+  portal_url: string;
+  admin_url: string;
+  idp_issuer: string;
+  /** Display name of the identity provider the test accounts belong to (picker and dry-runs). */
+  idp_name?: string;
+  tunnel_url?: string;
+  /** Extra CA bundle (PEM) the installation's certificates chain to. */
+  ca_file?: string;
+  /** Accept certificates that do not verify (self-signed installs); certificates.public-chain then fails. */
+  tls_insecure: boolean;
+  /** Host overrides for Chromium, "host=ip" pairs. */
+  resolve: string[];
+  /** Whether the tour may create and delete run-scoped data (level full). */
+  mutable: boolean;
+  capabilities: Capability[];
+  siem_sink: string;
+  webhook_stub: string;
+  browsers: Browser[];
+  existing_apps: ExistingApp[];
+  /** Product version the installation must report; empty accepts any. */
+  expect_version?: string;
+}
+
+const listFields = ['capabilities', 'browsers', 'resolve'] as const;
+const boolFields = ['mutable', 'tls_insecure'] as const;
+const stringFields = [
+  'name',
+  'kind',
+  'portal_url',
+  'admin_url',
+  'idp_issuer',
+  'idp_name',
+  'tunnel_url',
+  'ca_file',
+  'siem_sink',
+  'webhook_stub',
+  'expect_version',
+] as const;
+
+export function profilePath(name: string): string {
+  if (name.endsWith('.yaml') || name.includes('/')) return isAbsolute(name) ? name : resolve(name);
+  return join(tourRoot, 'profiles', `${name}.yaml`);
+}
+
+/** Loads the profile named by UXT_PROFILE (a name under profiles/ or a file path) plus UXT_* overrides. */
+export function loadProfile(env: NodeJS.ProcessEnv = process.env): Profile {
+  const raw: Record<string, unknown> = {};
+  const name = env.UXT_PROFILE;
+  if (name) {
+    const path = profilePath(name);
+    if (!existsSync(path)) throw new Error(`profile ${name}: ${path} does not exist`);
+    Object.assign(raw, parse(readFileSync(path, 'utf8')) as Record<string, unknown>);
+  }
+  for (const f of stringFields) {
+    const v = env[`UXT_${f.toUpperCase()}`];
+    if (v !== undefined && v !== '') raw[f] = v;
+  }
+  for (const f of listFields) {
+    const v = env[`UXT_${f.toUpperCase()}`];
+    if (v !== undefined && v !== '') raw[f] = v.split(',').map((s) => s.trim()).filter(Boolean);
+  }
+  for (const f of boolFields) {
+    const v = env[`UXT_${f.toUpperCase()}`];
+    if (v !== undefined && v !== '') raw[f] = v === '1' || v === 'true';
+  }
+  if (env.UXT_EXISTING_APPS) raw.existing_apps = JSON.parse(env.UXT_EXISTING_APPS);
+  const missing = ['portal_url', 'admin_url', 'idp_issuer'].filter((f) => !raw[f]);
+  if (missing.length > 0) {
+    throw new Error(`profile: ${missing.join(', ')} missing (set UXT_PROFILE=<name> or UXT_${missing[0]!.toUpperCase()})`);
+  }
+  const trim = (u: unknown) => String(u).replace(/\/+$/, '');
+  const p: Profile = {
+    name: String(raw.name ?? name ?? 'adhoc'),
+    kind: (raw.kind as Profile['kind']) ?? 'other',
+    portal_url: trim(raw.portal_url),
+    admin_url: trim(raw.admin_url),
+    idp_issuer: trim(raw.idp_issuer),
+    idp_name: raw.idp_name as string | undefined,
+    tunnel_url: raw.tunnel_url as string | undefined,
+    ca_file: raw.ca_file as string | undefined,
+    tls_insecure: raw.tls_insecure === true,
+    resolve: (raw.resolve as string[] | undefined) ?? [],
+    mutable: raw.mutable === true,
+    capabilities: (raw.capabilities as Capability[] | undefined) ?? [],
+    siem_sink: String(raw.siem_sink ?? 'none'),
+    webhook_stub: String(raw.webhook_stub ?? 'none'),
+    browsers: (raw.browsers as Browser[] | undefined) ?? ['chrome'],
+    existing_apps: (raw.existing_apps as ExistingApp[] | undefined) ?? [],
+    expect_version: raw.expect_version as string | undefined,
+  };
+  if (env.UXT_LEVEL === 'full' && !p.mutable) {
+    throw new Error(`profile ${p.name} is not mutable: true, so level full is refused (use --level smoke)`);
+  }
+  return p;
+}
+
+export function existingApps(p: Profile, protocols: ExistingApp['protocol'][]): ExistingApp[] {
+  return p.existing_apps.filter((a) => protocols.includes(a.protocol));
+}

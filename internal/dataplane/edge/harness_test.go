@@ -361,6 +361,8 @@ type fakeTunnels struct {
 	raw    map[string]func(net.Conn)
 	conns  []net.Conn
 	reject *tunnelv1.StreamReject
+	// applies counts ApplyConfig calls.
+	applies atomic.Int32
 }
 
 func newFakeTunnels(t *testing.T) *fakeTunnels {
@@ -368,7 +370,7 @@ func newFakeTunnels(t *testing.T) *fakeTunnels {
 }
 
 func (f *fakeTunnels) ServeTunnel(_ context.Context, conn *tls.Conn) error { return conn.Close() }
-func (f *fakeTunnels) ApplyConfig(*edgev1.ConfigSnapshot)                  {}
+func (f *fakeTunnels) ApplyConfig(*edgev1.ConfigSnapshot)                  { f.applies.Add(1) }
 func (f *fakeTunnels) ApplyRevocations([]*edgev1.Revocation, bool)         {}
 
 func (f *fakeTunnels) OpenStream(_ context.Context, group string, open *tunnelv1.StreamOpen) (net.Conn, *tunnelv1.StreamOpenResult, error) {

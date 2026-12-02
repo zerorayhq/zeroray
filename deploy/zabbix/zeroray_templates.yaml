@@ -565,6 +565,30 @@ zabbix_export:
         name: 'ZeroRay: open issues on the dashboard'
         priority: WARNING
         description: The control plane detected issues (ray offline, certificate expiring, webhook failing, SIEM backlog, revision drift, component down). See the dashboard in the admin UI.
+    - uuid: 5c602e9410fc47f3aad8560a92dce78f
+      name: Data planes online
+      type: DEPENDENT
+      key: zeroray.cp.dataplanes.online
+      delay: '0'
+      value_type: UNSIGNED
+      description: Data plane replicas reporting to the control plane (from /status.json). Replicas that stopped reporting leave the list after 15 minutes when another replica still reports (ADR-0030), so this count, not the discovered items, shows a lost replica that is never replaced.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - '$.dataplanes[?(@.state == ''online'')].length()'
+        error_handler: CUSTOM_VALUE
+        error_handler_params: '0'
+      master_item:
+        key: zeroray.cp.status.get
+      tags:
+      - tag: component
+        value: health
+      triggers:
+      - uuid: 2f7adab760a345ee90d86496ef6cf607
+        expression: max(/ZeroRay control plane by HTTP/zeroray.cp.dataplanes.online,15m)<percentile(/ZeroRay control plane by HTTP/zeroray.cp.dataplanes.online,1d,50)
+        name: 'ZeroRay: fewer data plane replicas online than usual'
+        priority: AVERAGE
+        description: For 15 minutes fewer data plane replicas reported than the median of the last day. A replica was lost and not replaced. After a deliberate scale-down this clears once the median follows (about 12 hours).
     - uuid: bc07e05b4f4f4a789e3f5fee51b33cd0
       name: Control plane version
       type: DEPENDENT

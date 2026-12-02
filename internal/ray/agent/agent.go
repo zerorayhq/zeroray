@@ -360,7 +360,7 @@ func (a *Agent) HandleStream(t *tunnelclient.Tunnel, conn net.Conn) {
 	}
 	defer a.unregister(s)
 	if open.GetStreamType() == tunnelv1.StreamType_STREAM_TYPE_REMOTE {
-		a.handleRemote(ctx, s, conn, open, app)
+		a.handleRemote(ctx, t, s, conn, open, app)
 		return
 	}
 	target, err := a.dial(ctx, app)
@@ -488,7 +488,7 @@ func isWebProtocol(p commonv1.ApplicationProtocol) bool {
 // with the stream's context, which a revocation, a configuration change that
 // removes the application, or ray revocation cancels (FR-CON-05,
 // IF-7 section 3 steps 6 and 7).
-func (a *Agent) handleRemote(ctx context.Context, s *stream, conn net.Conn, open *tunnelv1.StreamOpen, app *tunnelv1.RayApplication) {
+func (a *Agent) handleRemote(ctx context.Context, t *tunnelclient.Tunnel, s *stream, conn net.Conn, open *tunnelv1.StreamOpen, app *tunnelv1.RayApplication) {
 	claims := s.claims
 	sess, code, msg := a.o.Remote(open.GetRemoteParameters(), claims, app)
 	if code == tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_UNSPECIFIED && sess == nil {
@@ -497,6 +497,28 @@ func (a *Agent) handleRemote(ctx context.Context, s *stream, conn net.Conn, open
 	if code != tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_UNSPECIFIED {
 		a.reject(conn, open, claims, code, msg)
 		return
+	}
+	// SSH: the ray's own key exchange before guacd starts (ADR-0050).
+	var learnedKey string
+	var reportKey bool
+	var observed time.Time
+	if app.GetProtocol() == commonv1.ApplicationProtocol_APPLICATION_PROTOCOL_SSH {
+		hs, ok := sess.(HostKeySession)
+		if !ok {
+			a.reject(conn, open, claims, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_PARAMETERS_INVALID, "remote session cannot pin the ssh host key")
+			return
+		}
+		learnedKey, reportKey, code, msg = a.checkHostKey(ctx, hs, open, claims, app)
+		if code != tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_UNSPECIFIED {
+			a.reject(conn, open, claims, code, msg)
+			return
+		}
+		observed = a.o.Now()
+		if err := hs.UseHostKey(learnedKey); err != nil {
+			a.log.Warn("gateway refused the learned ssh host key", "application_id", claims.AppID, "error", err)
+			a.reject(conn, open, claims, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_HOST_KEY_MISMATCH, "gateway refused the target host key")
+			return
+		}
 	}
 	a.mu.Lock()
 	closed := s.closed
@@ -527,6 +549,9 @@ func (a *Agent) handleRemote(ctx context.Context, s *stream, conn net.Conn, open
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
 	defer stop()
 	a.noteGrace(open, claims)
+	if reportKey {
+		a.reportHostKey(t, claims, learnedKey, observed)
+	}
 	sess.Run(ctx, countingConn{Conn: conn, c: a.o.Metrics.StreamBytes.WithLabelValues(s.kind)})
 }
 

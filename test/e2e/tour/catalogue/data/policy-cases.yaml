@@ -1,0 +1,132 @@
+# Dry-run cases of the feature policies.dry-run-cases (FR-POL-02, FR-POL-03,
+# FR-POL-06, FR-IDN-04). One row per case; adding a case is adding a row.
+#
+# Fields: id (kebab-case, unique), policy (IF-9 root node; "$IDP" stands for
+# the test identity provider's ID), subject (subject, groups, amr), context
+# (client_ip, user_agent, country, time; all optional), decision (allow or
+# deny), reason (EvaluationResult.reason).
+cases:
+  - id: group-member
+    policy: { rule: group, idp: $IDP, in: [uxt-engineering] }
+    subject: { subject: uxt-alice, groups: [uxt-engineering] }
+    decision: allow
+    reason: allowed
+  - id: group-outsider
+    policy: { rule: group, idp: $IDP, in: [uxt-engineering] }
+    subject: { subject: uxt-carol, groups: [uxt-contractors] }
+    decision: deny
+    reason: policy_denied
+  - id: user-listed
+    policy: { rule: user, idp: $IDP, in: [uxt-alice] }
+    subject: { subject: uxt-alice }
+    decision: allow
+    reason: allowed
+  - id: browser-family-other
+    policy: { rule: browser, in: [firefox] }
+    subject: { subject: uxt-alice }
+    context: { user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" }
+    decision: deny
+    reason: policy_denied
+  - id: browser-version-too-old
+    policy: { rule: browser_min_version, min: { chrome: 130 } }
+    subject: { subject: uxt-alice }
+    context: { user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36" }
+    decision: deny
+    reason: policy_denied
+  - id: browser-version-current
+    policy: { rule: browser_min_version, min: { chrome: 130 } }
+    subject: { subject: uxt-alice }
+    context: { user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" }
+    decision: allow
+    reason: allowed
+  - id: os-other
+    policy: { rule: os, in: [linux] }
+    subject: { subject: uxt-alice }
+    context: { user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" }
+    decision: deny
+    reason: policy_denied
+  - id: date-inside
+    policy: { rule: date_range, from: "2026-01-01", to: "2026-12-31" }
+    subject: { subject: uxt-alice }
+    context: { time: "2026-06-01T12:00:00Z" }
+    decision: allow
+    reason: allowed
+  - id: date-outside
+    policy: { rule: date_range, from: "2026-01-01", to: "2026-12-31" }
+    subject: { subject: uxt-alice }
+    context: { time: "2027-01-02T12:00:00Z" }
+    decision: deny
+    reason: policy_denied
+  - id: weekday-office-hours
+    policy: { rule: time_period, days: [mon, tue, wed, thu, fri], from: "08:00", to: "18:00" }
+    subject: { subject: uxt-alice }
+    context: { time: "2026-12-07T10:00:00Z" }
+    decision: allow
+    reason: allowed
+  - id: weekend
+    policy: { rule: time_period, days: [mon, tue, wed, thu, fri], from: "08:00", to: "18:00" }
+    subject: { subject: uxt-alice }
+    context: { time: "2026-12-05T10:00:00Z" }
+    decision: deny
+    reason: policy_denied
+  - id: country-listed
+    policy: { rule: country, in: [CZ] }
+    subject: { subject: uxt-alice }
+    context: { country: CZ }
+    decision: allow
+    reason: allowed
+  - id: country-other
+    policy: { rule: country, in: [CZ] }
+    subject: { subject: uxt-alice }
+    context: { country: DE }
+    decision: deny
+    reason: policy_denied
+  - id: ip-inside
+    policy: { rule: ip_range, in: [10.0.0.0/8] }
+    subject: { subject: uxt-alice }
+    context: { client_ip: 10.1.2.3 }
+    decision: allow
+    reason: allowed
+  - id: ip-outside
+    policy: { rule: ip_range, in: [10.0.0.0/8] }
+    subject: { subject: uxt-alice }
+    context: { client_ip: 192.0.2.10 }
+    decision: deny
+    reason: policy_denied
+  - id: mfa-hardware-key
+    policy: { rule: mfa, methods: [hwk] }
+    subject: { subject: uxt-alice, amr: [pwd, hwk] }
+    decision: allow
+    reason: allowed
+  - id: mfa-password-only
+    policy: { rule: mfa, methods: [hwk] }
+    subject: { subject: uxt-alice, amr: [pwd] }
+    decision: deny
+    reason: policy_denied
+  - id: and-with-not-blocked
+    policy:
+      all:
+        - { rule: group, idp: $IDP, in: [uxt-engineering] }
+        - { not: { rule: ip_range, in: [192.0.2.0/24] } }
+    subject: { subject: uxt-alice, groups: [uxt-engineering] }
+    context: { client_ip: 192.0.2.10 }
+    decision: deny
+    reason: policy_denied
+  - id: and-with-not-allowed
+    policy:
+      all:
+        - { rule: group, idp: $IDP, in: [uxt-engineering] }
+        - { not: { rule: ip_range, in: [192.0.2.0/24] } }
+    subject: { subject: uxt-alice, groups: [uxt-engineering] }
+    context: { client_ip: 10.1.2.3 }
+    decision: allow
+    reason: allowed
+  - id: or-second-branch
+    policy:
+      any:
+        - { rule: group, idp: $IDP, in: [uxt-admins] }
+        - { rule: country, in: [CZ] }
+    subject: { subject: uxt-alice, groups: [] }
+    context: { country: CZ }
+    decision: allow
+    reason: allowed

@@ -1,0 +1,152 @@
+area: http-publishing
+title: Publishing HTTP applications
+owner: { ws: 4, agent: edge-engineer }
+features:
+  - id: http-publishing.allowed-user-opens-app
+    title: An allowed user finds an HTTP application in the launcher and opens it
+    requirements: [FR-ACC-02, FR-ACC-04, FR-IDN-03]
+    status: active
+    level: smoke
+    roles: [user-allowed]
+    needs: [existing-http-app]
+    covers:
+      portal_routes: [/, /launch/:id]
+    given: The profile names an existing HTTP application whose policy allows the allowed user's group.
+    steps:
+      - The allowed user opens the portal launcher.
+      - The user opens the application from its tile.
+    expect:
+      - The application is listed in the launcher and in the portal API.
+      - Its first page loads on its own hostname and shows the expected text.
+    spec: scenarios/http-publishing/allowed-user-opens-app.spec.ts
+
+  - id: http-publishing.denied-user-refused
+    title: A user outside the policy neither sees nor opens the application
+    requirements: [FR-POL-01, FR-ACC-04, FR-IDN-03, FR-AUD-01]
+    status: active
+    level: smoke
+    roles: [user-denied, auditor]
+    needs: [existing-http-app]
+    covers:
+      portal_routes: [/.zeroray/denied, /denied]
+    steps:
+      - The denied user opens the portal launcher.
+      - The user types the application's address into the browser.
+      - The user opens the portal's launch address of the application.
+    expect:
+      - The application is neither in the launcher nor in the portal API.
+      - The application address shows a denied page, the launch address a denied or not-available page without leaving the portal, and the denial is audited.
+    spec: scenarios/http-publishing/denied-user-refused.spec.ts
+
+  - id: http-publishing.default-deny
+    title: An application without a policy is invisible and cannot be launched
+    requirements: [FR-POL-01]
+    status: active
+    level: full
+    roles: [system-admin, user-allowed]
+    needs: [existing-http-app]
+    covers:
+      operations: [listApplications, createApplication, deleteApplication]
+    steps:
+      - System Administrator creates a run-scoped HTTP application without a policy, with the target of the existing HTTP application.
+      - The allowed user looks for it in the launcher and asks the portal to launch it.
+    expect:
+      - The application is not listed and the launch is refused.
+    spec: scenarios/http-publishing/default-deny.spec.ts
+
+  - id: http-publishing.publish-new-app
+    title: Administrators publish a new HTTP application and the allowed user opens it
+    requirements: [FR-ACC-02, FR-POL-01, FR-ADM-03]
+    status: active
+    level: full
+    roles: [system-admin, policy-admin, user-allowed]
+    needs: [existing-http-app, app-routing]
+    covers:
+      pages: [/applications]
+      operations: [createApplication, getApplication, updateApplication, assignApplicationPolicy, deleteApplication]
+    given: New application hostnames reach the data plane (wildcard DNS and routing; capability app-routing).
+    steps:
+      - System Administrator creates a run-scoped HTTP application with the target and ray group of the existing HTTP application.
+      - Policy Administrator assigns the existing application's policy to it.
+      - The allowed user opens the new application from the launcher.
+      - System Administrator deletes the application.
+    expect:
+      - The new application is served on its own hostname to the allowed user.
+      - After the deletion it is no longer in the launcher.
+    spec: scenarios/http-publishing/publish-new-app.spec.ts
+
+  - id: http-publishing.target-unreachable
+    title: An unreachable target shows an error page instead of hanging
+    requirements: [FR-ACC-02]
+    status: active
+    level: full
+    roles: [system-admin, policy-admin, user-allowed]
+    needs: [existing-http-app, app-routing]
+    covers:
+      portal_routes: [/.zeroray/error]
+    steps:
+      - System Administrator creates a run-scoped application whose target port is closed, and Policy Administrator assigns it the existing application's policy.
+      - The allowed user opens it.
+    expect:
+      - Within 60 seconds the application host answers with the error page (target unreachable) rather than a timeout.
+    spec: scenarios/http-publishing/target-unreachable.spec.ts
+
+  - id: http-publishing.tls-verification-off-audited
+    title: Turning off upstream certificate verification is audited
+    requirements: [FR-ACC-07, FR-AUD-02]
+    status: active
+    level: full
+    roles: [system-admin]
+    needs: [existing-http-app]
+    covers:
+      operations: [updateApplication]
+    steps:
+      - System Administrator creates a run-scoped HTTPS application.
+      - System Administrator turns off upstream certificate verification and saves.
+    expect:
+      - The change is audited for that application with verification on before and off after.
+    spec: scenarios/http-publishing/tls-verification-off-audited.spec.ts
+
+  - id: http-publishing.identity-headers
+    title: The target receives the user's identity headers
+    requirements: [FR-ACC-02]
+    status: planned
+    level: full
+    roles: [system-admin, policy-admin, user-allowed]
+    needs: [kit-ray, app-routing]
+    covers: {}
+    steps:
+      - System Administrator publishes the kit's header-echo target with identity headers on.
+      - The allowed user opens it.
+    expect:
+      - The target sees X-Zeroray-User and X-Zeroray-Groups with the user's values and no client-supplied copies.
+    note: Needs the kit's echo target (test/fixtures/targets whoami); play's targets do not echo headers.
+
+  - id: http-publishing.websocket-and-sse
+    title: WebSocket and server-sent events pass through the proxy
+    requirements: [FR-ACC-02]
+    status: planned
+    level: full
+    roles: [user-allowed]
+    needs: [kit-ray, app-routing]
+    covers: {}
+    steps:
+      - The allowed user opens the kit's WebSocket and SSE test page.
+    expect:
+      - Messages flow both ways on the WebSocket and events arrive on the SSE stream.
+    note: Needs a kit target with WebSocket and SSE endpoints.
+
+  - id: http-publishing.upstream-ca-bundle
+    title: An HTTPS target with a private CA is verified against the configured bundle
+    requirements: [FR-ACC-07, FR-CRT-03]
+    status: planned
+    level: full
+    roles: [system-admin, user-allowed]
+    needs: [kit-ray, app-routing]
+    covers: {}
+    steps:
+      - System Administrator publishes the kit's HTTPS target with its CA bundle.
+      - The allowed user opens it; then the bundle is replaced by an unrelated CA.
+    expect:
+      - The page loads with the right bundle and fails with an error page with the wrong one.
+    note: Needs a kit HTTPS target with its own CA.

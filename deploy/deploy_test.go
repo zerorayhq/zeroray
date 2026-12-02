@@ -2246,6 +2246,41 @@ func TestAdminURL_FR_ADM_02(t *testing.T) {
 	}
 }
 
+// TestLoginTTL_FR_IDN_04 checks that controlplane.identity.loginTTL becomes
+// identity.login_ttl with a 30-minute default, long enough for a first login
+// that sets a password and registers a security key at the identity provider
+// (15 minutes per Keycloak step on the single-node realm), that
+// controlplane.config can still override it, and that a malformed value is
+// refused.
+func TestLoginTTL_FR_IDN_04(t *testing.T) {
+	cpCfg := func(objs []object) map[string]any {
+		t.Helper()
+		var cfg map[string]any
+		if err := yaml.Unmarshal([]byte(str(find(t, objs, "ConfigMap", cpNS, "zeroray-controlplane"), "data", "config.yaml")), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	if got := str(cpCfg(renderK3d(t)), "identity", "login_ttl"); got != "30m" {
+		t.Errorf("default identity.login_ttl = %q, want 30m", got)
+	}
+	if got := str(cpCfg(renderK3d(t, "--set", "controlplane.identity.loginTTL=45m")), "identity", "login_ttl"); got != "45m" {
+		t.Errorf("loginTTL=45m: identity.login_ttl = %q", got)
+	}
+	if got := str(cpCfg(renderK3d(t, "--set", "controlplane.config.identity.login_ttl=1h")), "identity", "login_ttl"); got != "1h" {
+		t.Errorf("config override: identity.login_ttl = %q, want 1h", got)
+	}
+	if got := str(cpCfg(renderK3d(t)), "identity", "admin_url"); got == "" {
+		t.Error("loginTTL drops identity.admin_url")
+	}
+	root := repoRoot(t)
+	if _, err := render(t, "-f", filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml"),
+		"--set-file", "keycloak.bundled.realmTemplate="+filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl"),
+		"--set", "controlplane.identity.loginTTL=soon"); err == nil || !strings.Contains(err.Error(), "loginTTL") {
+		t.Errorf("malformed loginTTL: err = %v, want a loginTTL error", err)
+	}
+}
+
 // The bundled Keycloak keeps its data on an existing claim when one is named
 // (demo MFA login survives restarts, FR-IDN-01); otherwise an emptyDir.
 func TestKeycloakPersistence_FR_IDN_01(t *testing.T) {
@@ -2616,9 +2651,10 @@ func TestSingleNodeSecondFactor_FR_IDN_04(t *testing.T) {
 		"zeroraySecondFactor", // switch users only when the setting is new or changed
 		"webAuthnPolicyAuthenticatorAttachment=cross-platform",  // a YubiKey, not Apple Passwords
 		"webAuthnPolicyUserVerificationRequirement=discouraged", // a touch, no key PIN
-		"delete_credential",                            // users can remove credentials
-		"zeroray browser second factor setup",          // users without a second factor set one up
-		"conditional-credential", `"included":"false"`, // ... when no second factor was used in the login
+		"accessCodeLifespanUserAction=900",                      // time for a first login with key registration
+		"delete_credential",                                     // users can remove credentials
+		"zeroray browser second factor setup",                   // users without a second factor set one up
+		"conditional-credential", `"included":"false"`,          // ... when no second factor was used in the login
 		"zeroray-totp", "zeroray-security-key", // per-user alternative role
 		"deny-access-authenticator", `directGrantFlow="$DG"`, // password grants refused
 		"directAccessGrantsEnabled=false",                                     // ... on every client
@@ -2722,14 +2758,18 @@ func TestExistingClusterKeycloakSetup_FR_IDN_04(t *testing.T) {
 	}
 	script := string(raw)
 	for _, want := range []string{
-		// Setup subflow: conditional, "no webauthn or otp used", then the
-		// chosen authenticator as REQUIRED.
-		`SETUP_ALIAS="zeroray second factor setup"`,
-		`\"requirement\":\"CONDITIONAL\",\"priority\":30`,
-		"provider=conditional-credential", "config.credentials=webauthn##otp", "config.included=false",
-		`\"id\":\"$(sx "$want_auth")\",\"requirement\":\"REQUIRED\"`,
-		// Password grant denied for every client.
-		"provider=deny-access-authenticator", `directGrantFlow="$DG"`,
+		// Setup subflow (same as deploy/single-node/install.sh): conditional,
+		// "no otp or webauthn used", then the default or the alternative
+		// factor as REQUIRED by realm role.
+		`S="zeroray browser second factor setup"`, `subflow "$P" "$S" 30`,
+		`step "$FS" conditional-credential 0 "no second factor used" '{"credentials":"otp##webauthn","included":"false"}'`,
+		`step "$FD" conditional-user-role 0`, `step "$FA" conditional-user-role 0`,
+		`auth "$FD" "$default_auth"`, `auth "$FA" "$alt_auth"`,
+		`-s enabled=true -s defaultAction="$default"`,
+		// Password grant denied for every client, and no client overrides
+		// the realm's flows.
+		"deny-access-authenticator", `directGrantFlow="$DG"`, "directAccessGrantsEnabled=false",
+		"authenticationFlowBindingOverrides",
 		// Security key policy and the second factor's amr value.
 		`default.reference.value"=hwk`, "webAuthnPolicyAuthenticatorAttachment=cross-platform",
 		"webAuthnPolicyUserVerificationRequirement=discouraged",
@@ -2738,6 +2778,10 @@ func TestExistingClusterKeycloakSetup_FR_IDN_04(t *testing.T) {
 		if !strings.Contains(script, want) {
 			t.Errorf("keycloak-realm-setup.sh does not contain %q", want)
 		}
+	}
+	// The client override check runs before the script changes anything.
+	if o, u := strings.Index(script, "authenticationFlowBindingOverrides"), strings.Index(script, "k update "); o < 0 || u < 0 || o > u {
+		t.Error("keycloak-realm-setup.sh must check client flow overrides before its first change")
 	}
 	// The second-factor subflow must never be made optional or disabled.
 	for _, unwanted := range []string{`\"requirement\":\"DISABLED\"`, `\"requirement\":\"OPTIONAL\"`} {
@@ -2750,7 +2794,7 @@ func TestExistingClusterKeycloakSetup_FR_IDN_04(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"keycloak-realm-setup.sh", "Policy Administrator", "values-existing-cluster.yaml",
-		"`hwk` and `otp`", "*Reset password* with *Temporary* on", "Access denied", "ADR-0060"} {
+		"`hwk` and `otp`", "*Reset password* with *Temporary* on", "grep -o unauthorized_client", "ADR-0060", "Do not change these by hand"} {
 		if !strings.Contains(string(guide), want) {
 			t.Errorf("deploy/kubernetes/README.md does not mention %q", want)
 		}
@@ -2791,5 +2835,118 @@ func TestExistingClusterKeycloakIngress_FR_IDN_01(t *testing.T) {
 	}
 	if !found {
 		t.Error("no NetworkPolicy rule for Keycloak port 8080")
+	}
+}
+
+// The GeoIP manifest of the existing-cluster guide fills the volume zeroray-geoip with a checked country
+// database that the chart mounts read-only (FR-POL-02 country rule, ADR-0060 decision 10). The values file keeps
+// controlplane.geoip commented out, because a configured file that does not exist yet stops the control plane.
+func TestExistingClusterGeoIP_FR_POL_02(t *testing.T) {
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "deploy/kubernetes/geoip.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]object{}
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	for {
+		var o map[string]any
+		if err := dec.Decode(&o); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			t.Fatalf("decode geoip.yaml: %v", err)
+		}
+		if o != nil {
+			if object(o).ns() != cpNS {
+				t.Errorf("%s in namespace %q, want %s", object(o).kind(), object(o).ns(), cpNS)
+			}
+			kinds[object(o).kind()] = o
+		}
+	}
+	if str(kinds["PersistentVolumeClaim"], "metadata", "name") != "zeroray-geoip" {
+		t.Error("geoip.yaml has no PersistentVolumeClaim zeroray-geoip")
+	}
+	for _, rule := range list(kinds["NetworkPolicy"], "spec", "egress") {
+		for _, port := range list(rule, "ports") {
+			if fmt.Sprint(get(port, "port")) != "443" {
+				t.Errorf("GeoIP NetworkPolicy allows egress port %v, want only 443", get(port, "port"))
+			}
+		}
+	}
+	for _, rule := range list(kinds["NetworkPolicy"], "spec", "egress") {
+		for _, peer := range list(rule, "to") {
+			except := fmt.Sprint(list(peer, "ipBlock", "except"))
+			if !strings.Contains(except, "10.0.0.0/8") && !strings.Contains(except, "fc00::/7") {
+				t.Errorf("GeoIP egress to %v does not exclude private ranges", get(peer, "ipBlock"))
+			}
+		}
+	}
+	if list(kinds["NetworkPolicy"], "spec", "ingress") != nil {
+		t.Error("GeoIP NetworkPolicy admits ingress")
+	}
+	pod := get(kinds["CronJob"], "spec", "jobTemplate", "spec", "template", "spec")
+	podObj, _ := pod.(map[string]any)
+	if get(podObj, "securityContext", "runAsNonRoot") != true || str(podObj, "securityContext", "seccompProfile", "type") != "RuntimeDefault" {
+		t.Error("GeoIP pod is not restricted (runAsNonRoot, seccomp RuntimeDefault)")
+	}
+	ctrs := list(podObj, "containers")
+	if len(ctrs) != 1 {
+		t.Fatalf("GeoIP CronJob has %d containers, want 1", len(ctrs))
+	}
+	c := ctrs[0]
+	if !regexp.MustCompile(`@sha256:[0-9a-f]{64}$`).MatchString(str(c, "image")) {
+		t.Errorf("GeoIP image %q is not pinned by digest", str(c, "image"))
+	}
+	if get(c, "securityContext", "allowPrivilegeEscalation") != false || get(c, "securityContext", "readOnlyRootFilesystem") != true {
+		t.Error("GeoIP container allows privilege escalation or a writable root file system")
+	}
+	script := fmt.Sprint(list(c, "args"))
+	for _, want := range []string{"download.db-ip.com/free/dbip-country-lite-", "abcdef4d61784d696e642e636f6d",
+		`mv -f "$tmp/country.mmdb" /geoip/country.mmdb`, "IP Geolocation by DB-IP",
+		// HTTPS only, also after redirects, with a time limit.
+		`--proto '=https' --proto-redir '=https' --max-time`,
+		// MaxMind: checksum, safe extraction, key on a pipe only, stale runs removed.
+		`"$url.sha256"`, "sha256sum", "--no-same-owner", `[ ! -L "$f" ]`, "auth | get -K - ", "rm -rf /geoip/.update.*"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("GeoIP script lacks %q", want)
+		}
+	}
+	claimOK := false
+	for _, v := range list(podObj, "volumes") {
+		claimOK = claimOK || str(v, "persistentVolumeClaim", "claimName") == "zeroray-geoip"
+	}
+	if !claimOK {
+		t.Error("GeoIP CronJob does not mount zeroray-geoip")
+	}
+
+	values, err := os.ReadFile(filepath.Join(root, "deploy/kubernetes/values-existing-cluster.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(values), "  # geoip:\n") || strings.Contains(string(values), "\n  geoip:") {
+		t.Error("values-existing-cluster.yaml must keep controlplane.geoip commented out")
+	}
+	objs, err := render(t, "-f", filepath.Join(root, "deploy/kubernetes/values-existing-cluster.yaml"),
+		"--set", "baseDomain=demo.example.com",
+		"--set", "keycloak.bundled.hostname=https://keycloak.demo.example.com",
+		"--set-file", "keycloak.bundled.realmTemplate="+filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl"),
+		"--set", "controlplane.geoip.volume.persistentVolumeClaim.claimName=zeroray-geoip",
+		"--set", "controlplane.geoip.volume.persistentVolumeClaim.readOnly=true",
+		"--set", "controlplane.geoip.file=country.mmdb")
+	if err != nil {
+		t.Fatalf("helm template: %v", err)
+	}
+	if got := str(controlPlaneConfig(t, objs), "policy", "geoip_database"); got != "/etc/zeroray/geoip/country.mmdb" {
+		t.Errorf("policy.geoip_database = %q, want /etc/zeroray/geoip/country.mmdb", got)
+	}
+	guide, err := os.ReadFile(filepath.Join(root, "deploy/kubernetes/README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"kubectl apply -f kubernetes/geoip.yaml", "create job geoip-first --from=cronjob/zeroray-geoip-update",
+		"claimName: zeroray-geoip", "file: country.mmdb", "https://portal.<domain>/logged-out"} {
+		if !strings.Contains(string(guide), want) {
+			t.Errorf("guide lacks %q", want)
+		}
 	}
 }

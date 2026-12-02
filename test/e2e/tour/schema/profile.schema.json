@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zeroray.invalid/tour/profile.schema.json",
+  "title": "Feature tour install profile",
+  "description": "What an installation is and offers (profiles/<name>.yaml). No secrets. Every field can be overridden by UXT_<FIELD>.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "kind",
+    "portal_url",
+    "admin_url",
+    "idp_issuer"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "kind": {
+      "enum": [
+        "play",
+        "single-node",
+        "k8s",
+        "k3d",
+        "dev",
+        "other"
+      ]
+    },
+    "portal_url": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https?://"
+    },
+    "admin_url": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https?://"
+    },
+    "idp_issuer": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https?://"
+    },
+    "idp_name": {
+      "type": "string",
+      "description": "Display name of the identity provider the test accounts belong to."
+    },
+    "tunnel_url": {
+      "type": "string"
+    },
+    "ca_file": {
+      "type": "string",
+      "description": "PEM bundle the installation's certificates chain to (relative to the working directory)."
+    },
+    "tls_insecure": {
+      "type": "boolean",
+      "default": false
+    },
+    "resolve": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[^=\\s]+=[0-9a-fA-F.:]+$"
+      },
+      "description": "Host overrides for Chromium, host=ip."
+    },
+    "mutable": {
+      "type": "boolean",
+      "default": false,
+      "description": "The tour may create and delete run-scoped data (level full)."
+    },
+    "capabilities": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "existing-http-app",
+          "existing-remote-app",
+          "app-routing",
+          "recording",
+          "multiple-idps",
+          "totp-user",
+          "webauthn-user",
+          "kit-ray",
+          "remote-targets",
+          "siem-sink",
+          "webhook-stub",
+          "acme",
+          "keycloak-admin",
+          "break-glass"
+        ]
+      }
+    },
+    "siem_sink": {
+      "type": "string",
+      "description": "none, or the URL of a syslog sink the tour can read back."
+    },
+    "webhook_stub": {
+      "type": "string",
+      "description": "none, or the URL of a webhook stub the tour can read back."
+    },
+    "browsers": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "chrome",
+          "firefox",
+          "edge",
+          "webkit"
+        ]
+      }
+    },
+    "existing_apps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "protocol"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "protocol": {
+            "enum": [
+              "http",
+              "https",
+              "ssh",
+              "telnet",
+              "vnc",
+              "rdp"
+            ]
+          },
+          "expect": {
+            "type": "string",
+            "description": "HTTP: text the first page contains."
+          },
+          "recording": {
+            "enum": [
+              "off",
+              "on",
+              "required"
+            ]
+          }
+        }
+      }
+    },
+    "expect_version": {
+      "type": "string"
+    }
+  }
+}

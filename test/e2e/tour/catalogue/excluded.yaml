@@ -1,0 +1,20 @@
+# Requirements of gate V1 that the feature tour does not walk, each with the
+# reason and where it is tested instead. The tour-coverage guard fails for a
+# V1 requirement that is neither in a catalogue feature nor listed here.
+excluded:
+  - id: FR-MON-01
+    reason: Structured JSON logs on stdout are not visible from the browser; the component tests check the log format (WS0 platform library, WS10).
+  - id: FR-MON-02
+    reason: Metrics and health endpoints are not published to users; the k3d install job and WS10 tests scrape them.
+  - id: FR-MON-03
+    reason: The Zabbix template is an artifact for an external monitoring system (WS10 tests in deploy/zabbix).
+  - id: FR-CRT-02
+    reason: The DNS-01 validation of the public certificates is not observable from a client; certificates.public-chain checks the resulting chain.
+  - id: FR-CRT-04
+    reason: Key use through PKCS#11 is internal to the control plane; tested with SoftHSM2 in make test-pkcs11.
+  - id: NFR-OPS-03
+    reason: The split topology is a deployment property; the k3d install job deploys it.
+  - id: NFR-SEC-05
+    reason: Connection direction between DMZ and management network is a network property; covered by the threat model and the k3d network policies.
+  - id: NFR-HA-03
+    reason: Database failover is disruptive; the fault drills (test/e2e/drill_test.go) cover it.

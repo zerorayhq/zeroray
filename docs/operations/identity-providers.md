@@ -13,7 +13,7 @@ can name them before the first login.
 | --- | --- |
 | Client type | Confidential web client, authorization code flow, PKCE with `S256` |
 | Redirect URI | `https://portal.<base-domain>/api/portal/v1/auth/callback` |
-| Post-logout redirect URI | `https://portal.<base-domain>/` |
+| Post-logout redirect URI | `https://portal.<base-domain>/logged-out` (the portal's signed-out page, which does not sign in again) |
 | Scopes | `openid profile email` (the default) |
 | Groups | A `groups` claim in the ID token (claim name configurable) |
 | Network | The control plane reaches the issuer's discovery document and token endpoint over TCP 443 (`controlplane.networkPolicy.externalEgressPorts`) |
@@ -40,7 +40,9 @@ Claim mapping defaults: `preferred_username` for the user name, `email`, `name` 
 ## Keycloak
 
 1. In the realm, create a client `zeroray`: client authentication on, standard flow on, direct access
-   grants off, PKCE method `S256`, and the redirect and post-logout URIs above.
+   grants off, PKCE method `S256`, the redirect URI above as "Valid redirect URIs", and the post-logout
+   redirect URI above (or the pattern `https://portal.<base-domain>/*`) as "Valid post logout redirect URIs".
+   Without it, Keycloak refuses the logout redirect with "Invalid redirect uri".
 2. Add a **Group Membership** mapper to the client (or a dedicated client scope) with claim name `groups`,
    "Full group path" off, and "Add to ID token" on. Policies then refer to groups by name, for example
    `engineering`.
@@ -61,7 +63,10 @@ TOTP enforced. Use your own Keycloak in production.
 ## Microsoft Entra ID
 
 1. In the Entra admin center, register an application (single tenant). Add a **Web** platform with the redirect
-   URI above and the front-channel logout URL `https://portal.<base-domain>/`.
+   URI above and the front-channel logout URL `https://portal.<base-domain>/`. Add the post-logout redirect URI
+   `https://portal.<base-domain>/logged-out` as a second redirect URI of the same Web platform: Entra accepts a
+   `post_logout_redirect_uri` only when it is one of the registered redirect URIs, and otherwise stays on its own
+   signed-out page.
 2. Create a client secret and note its expiry. ZeroRay does not warn before an IdP client secret expires,
    so put the date in your calendar.
 3. Under **Token configuration**, add the groups claim: "Security groups", emitted in the ID token as Group ID.
