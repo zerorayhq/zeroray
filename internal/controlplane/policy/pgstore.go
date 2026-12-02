@@ -93,9 +93,11 @@ func (s *PGStore) CreatePolicy(ctx context.Context, p PolicyRecord) error {
 			p.ID, p.Name, p.Description, p.Kind, p.Enabled, p.Version, p.Revision, p.CreatedAt, p.UpdatedAt, p.UpdatedBy); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO policy_versions (policy_id, version, document, created_at, created_by) VALUES ($1, $2, $3::jsonb, $4, $5)`,
-			p.ID, p.Version, string(p.Document), p.UpdatedAt, p.UpdatedBy)
-		return err
+		if _, err := tx.Exec(ctx, `INSERT INTO policy_versions (policy_id, version, document, created_at, created_by) VALUES ($1, $2, $3::jsonb, $4, $5)`,
+			p.ID, p.Version, string(p.Document), p.UpdatedAt, p.UpdatedBy); err != nil {
+			return err
+		}
+		return appendAdminAudit(ctx, tx)
 	})
 	if isUnique(err) {
 		return ErrNameTaken
@@ -135,6 +137,9 @@ func (s *PGStore) UpdatePolicy(ctx context.Context, p PolicyRecord, newVersion b
 			}
 			return ErrRevisionMismatch
 		}
+		if err := appendAdminAudit(ctx, tx); err != nil {
+			return err
+		}
 		// Last statements before the commit: revoked_at is the database
 		// clock rounded up to a whole second plus the replica clock
 		// allowance (api/spec/access-grant.md section 3).
@@ -156,18 +161,28 @@ func (s *PGStore) UpdatePolicy(ctx context.Context, p PolicyRecord, newVersion b
 
 // DeletePolicy implements Store.
 func (s *PGStore) DeletePolicy(ctx context.Context, id string, revision int) error {
-	tag, err := s.Pool.Exec(ctx, `DELETE FROM policies WHERE id = $1 AND revision = $2`, id, revision)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM policies WHERE id = $1 AND revision = $2`, id, revision)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errNoRow
+		}
+		return appendAdminAudit(ctx, tx)
+	})
+	if errors.Is(err, errNoRow) {
 		if _, err := s.GetPolicy(ctx, id); err != nil {
 			return err
 		}
 		return ErrRevisionMismatch
 	}
-	return nil
+	return err
 }
+
+// errNoRow ends a conditional write's transaction when no row matched;
+// the caller then tells a missing row from a revision mismatch.
+var errNoRow = errors.New("policy: no row matched")
 
 // ListPolicyVersions implements Store.
 func (s *PGStore) ListPolicyVersions(ctx context.Context, id string, before, limit int) ([]PolicyVersionRecord, error) {
