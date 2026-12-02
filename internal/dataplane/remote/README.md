@@ -36,3 +36,8 @@ h := remote.NewHandler(remote.Deps{
 The handler owns the whole IF-7 lifecycle, including grant renewal for the channel, so the HTTP PEP's grant
 cache is not involved. Tests: `go test -race ./internal/dataplane/remote/...` (contract tests against the
 Edge API fakes; a recorded session takes about 10 seconds because of the `required` timeout case).
+
+With stored credentials the filter drops a guacd `required` (IF-7 section 3.2). guacd then waits for an answer
+and the session draws nothing while the channel stays open, so the first dropped `required` of a channel is
+logged at warning level with the parameter names only (`remote: target asked for credentials, prompt
+dropped ...`). It points to stored credentials that lack a value guacd needs, typically the password.

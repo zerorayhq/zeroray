@@ -16,7 +16,8 @@
 # timeout, each log keeps its last DIAG_LOG_BYTES bytes, and collection stops
 # once bin/e2e/diagnostics/ holds DIAG_TOTAL_KB kilobytes. Environment
 # variables of containers are not saved (the ray's enrollment token is
-# one).
+# one). DIAG_SUMMARY=1 also prints the remote-access lines of the ray,
+# guacd and data plane logs to the job log.
 set -uo pipefail
 
 stage=${1:?usage: $0 STAGE}
@@ -99,6 +100,25 @@ collect_docker() {
   done < <(timeout "$T" docker ps -a --format '{{.Names}} {{.Label "com.docker.compose.project"}}' 2>/dev/null)
 }
 
+# print_remote_summary prints the remote-access lines of the collected ray
+# (ray and guacd share one container) and data plane logs to the job log,
+# so a failed remote session can be read without downloading the artifact
+# (issue #107). Neither component logs credentials or tokens (FR-ACC-06,
+# section 8.4); guacd at level info logs no parameter values.
+print_remote_summary() {
+  local pattern='remote:|guacd\[[0-9]+\]: (ERROR|WARNING|INFO)|host key|Host key|VNC|RDP|SSH|telnet'
+  local f files=()
+  for f in "$out"/docker.*-ray-*.log "$out"/zeroray*.*dataplane*.log; do
+    [ -f "$f" ] && files+=("$f")
+  done
+  [ "${#files[@]}" -gt 0 ] || return 0
+  echo "k3d-diagnostics: remote-access lines of the ray, guacd and data plane logs (last ${DIAG_SUMMARY_LINES:-150} per file)"
+  for f in "${files[@]}"; do
+    echo "----- ${f##*/}"
+    grep -E "$pattern" "$f" | tail -n "${DIAG_SUMMARY_LINES:-150}"
+  done
+}
+
 if k version >/dev/null 2>&1; then
   collect_cluster
 else
@@ -106,6 +126,9 @@ else
 fi
 if command -v docker >/dev/null 2>&1 && timeout "$T" docker info >/dev/null 2>&1; then
   collect_docker
+fi
+if [ "${DIAG_SUMMARY:-0}" = "1" ]; then
+  print_remote_summary
 fi
 
 du -sh "$out" 2>/dev/null || true

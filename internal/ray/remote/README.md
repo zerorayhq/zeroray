@@ -50,3 +50,24 @@ type it will negotiate, otherwise guacd refuses the session as a mismatch.
 
 The ray announces `stream.remote` in `Hello` once this is wired. guacd must listen on the ray's
 loopback (WS12 image or pod sidecar).
+
+## Testing against a real guacd
+
+`TestRealGuacdFirstSync_FR_ACC_03_FR_ACC_06` runs `Prepare` and `Run` with stored credentials against a real
+guacd and a sample target of `deploy/targets`, and waits for guacd's first `sync` (the check of the browser
+flow B). It fails on `error` and on `required`: the data plane drops a `required` when the application stores
+credentials (IF-7 section 3.2), so guacd would wait and the session would show nothing. It is skipped unless
+the variables below are set:
+
+```sh
+docker network create zr-remote
+docker build -f deploy/targets/Dockerfile --target vnc -t zeroray/target-vnc:ci deploy/targets
+docker run -d --name target-vnc --network zr-remote -e TARGET_PASSWORD=<at least 12 characters> zeroray/target-vnc:ci
+docker run -d --name guacd --network zr-remote -p 127.0.0.1:4822:4822 docker.io/guacamole/guacd:1.6.0
+ZERORAY_TEST_GUACD_ADDR=127.0.0.1:4822 ZERORAY_TEST_TARGET=vnc=target-vnc:5900 \
+  ZERORAY_TEST_TARGET_PASSWORD=<the same password> go test -run TestRealGuacd ./internal/ray/remote/
+```
+
+`ZERORAY_TEST_TARGET` is `protocol=host:port` as guacd resolves it (rdp, vnc, ssh or telnet; user `demo`).
+For SSH, `ZERORAY_TEST_HOST_KEY` is the target key that guacd negotiates (for the sample target its ECDSA key,
+`docker exec target-ssh cut -d' ' -f1,2 /etc/ssh/ssh_host_ecdsa_key.pub`); without it `Run` refuses the session.
