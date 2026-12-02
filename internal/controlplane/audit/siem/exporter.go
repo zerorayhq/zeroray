@@ -41,11 +41,19 @@ const (
 	DefaultBatchSize    = 500
 	DefaultPollInterval = 500 * time.Millisecond
 	DefaultMaxBackoff   = 30 * time.Second
-	dialTimeout         = 10 * time.Second
-	writeTimeout        = 30 * time.Second
-	maxUDPMessage       = 65000
-	checkTimeout        = 2 * time.Millisecond
-	unlockTimeout       = 5 * time.Second
+	// DefaultLockSessions is the number of export lock sessions per
+	// replica, which bounds the destinations one replica exports at a time.
+	DefaultLockSessions = 8
+	// MaxLockSessions bounds Deps.LockSessions.
+	MaxLockSessions = 1000
+	// lockSlotWait is how long a destination waits for a free lock
+	// session before it updates its backlog and waits again.
+	lockSlotWait  = 10 * time.Second
+	dialTimeout   = 10 * time.Second
+	writeTimeout  = 30 * time.Second
+	maxUDPMessage = 65000
+	checkTimeout  = 2 * time.Millisecond
+	unlockTimeout = 5 * time.Second
 )
 
 // Deps are the dependencies of the SIEM export.
@@ -75,6 +83,11 @@ type Deps struct {
 	BatchSize    int
 	PollInterval time.Duration
 	MaxBackoff   time.Duration
+	// LockSessions is the number of database connections, beyond Pool,
+	// that hold the export locks of this replica: one per destination this
+	// replica exports. Destinations beyond it wait for a free session.
+	// Zero means DefaultLockSessions (ADR-0037 item 7).
+	LockSessions int
 	// RootCAs is the trust for destinations without their own CA bundle;
 	// nil means the system roots.
 	RootCAs *x509.CertPool
@@ -104,6 +117,8 @@ type Service struct {
 	wake    chan struct{}
 	// pause waits between lock attempts of export; tests replace it.
 	pause func(context.Context, time.Duration)
+	// slotWait bounds one wait for a free lock session; tests shorten it.
+	slotWait time.Duration
 }
 
 // New returns the SIEM export service.
@@ -111,7 +126,7 @@ func New(d Deps) (*Service, error) {
 	if d.Pool == nil || d.Audit == nil {
 		return nil, errors.New("siem: pool and audit sink are required")
 	}
-	s := &Service{d: d, log: d.Logger, now: d.Now, wake: make(chan struct{}, 1), pause: sleep}
+	s := &Service{d: d, log: d.Logger, now: d.Now, wake: make(chan struct{}, 1), pause: sleep, slotWait: lockSlotWait}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
 	}
@@ -126,6 +141,12 @@ func New(d Deps) (*Service, error) {
 	}
 	if s.d.MaxBackoff <= 0 {
 		s.d.MaxBackoff = DefaultMaxBackoff
+	}
+	if s.d.LockSessions <= 0 {
+		s.d.LockSessions = DefaultLockSessions
+	}
+	if s.d.LockSessions > MaxLockSessions {
+		return nil, fmt.Errorf("siem: lock sessions %d above the maximum %d", s.d.LockSessions, MaxLockSessions)
 	}
 	if s.d.Version == "" {
 		s.d.Version = "0.0.0"
@@ -181,8 +202,14 @@ type worker struct {
 
 // Run keeps one exporter per enabled destination running until ctx ends.
 // A destination that changes is restarted with its new settings; the
-// cursor carries over.
+// cursor carries over. The export lock sessions live in a pool of their
+// own that Run opens and closes after every exporter stopped.
 func (s *Service) Run(ctx context.Context) error {
+	locks, err := s.newLockPool()
+	if err != nil {
+		return err
+	}
+	defer locks.Close()
 	workers := map[string]*worker{}
 	defer func() {
 		for _, w := range workers {
@@ -193,7 +220,7 @@ func (s *Service) Run(ctx context.Context) error {
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
 	for {
-		if err := s.reconcile(ctx, workers); err != nil && ctx.Err() == nil {
+		if err := s.reconcile(ctx, workers, locks); err != nil && ctx.Err() == nil {
 			s.log.ErrorContext(ctx, "SIEM export: reading destinations failed", "error", err)
 		}
 		select {
@@ -205,7 +232,7 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 }
 
-func (s *Service) reconcile(ctx context.Context, workers map[string]*worker) error {
+func (s *Service) reconcile(ctx context.Context, workers map[string]*worker, locks *pgxpool.Pool) error {
 	rows, err := s.d.Pool.Query(ctx, `SELECT `+destColumns+destFromWhere+` WHERE d.enabled`)
 	if err != nil {
 		return err
@@ -237,7 +264,7 @@ func (s *Service) reconcile(ctx context.Context, workers map[string]*worker) err
 		workers[d.ID] = w
 		go func(d destination) {
 			defer close(w.done)
-			s.export(wctx, d)
+			s.export(wctx, d, locks)
 		}(d)
 	}
 	for id, w := range workers {
@@ -257,37 +284,132 @@ func lockKey(id string) int32 {
 	return int32(h.Sum32()) // #nosec G115 -- a hash; wrapping is intended.
 }
 
+// newLockPool returns the pool of export lock sessions: the shared pool's
+// configuration, hooks included, capped at LockSessions connections and
+// opening none ahead of use. It is separate from Deps.Pool, so a
+// destination that sits idle or retries an unreachable receiver holds no
+// connection of the shared pool and cannot starve the rest of the control
+// plane, and the number of database connections the export adds per
+// replica is bounded (ADR-0037 item 7).
+func (s *Service) newLockPool() (*pgxpool.Pool, error) {
+	cfg := s.d.Pool.Config()
+	cfg.MaxConns = int32(s.d.LockSessions) // #nosec G115 -- bounded in New.
+	cfg.MinConns, cfg.MinIdleConns = 0, 0
+	p, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		return nil, fmt.Errorf("siem: lock session pool: %w", err)
+	}
+	return p, nil
+}
+
+// errNoLockSession reports that every export lock session of this replica
+// is in use by other destinations.
+var errNoLockSession = errors.New("all export lock sessions of this replica are in use")
+
+// lockSession takes a lock session from locks, waiting at most slotWait
+// for one to come free.
+func (s *Service) lockSession(ctx context.Context, locks *pgxpool.Pool) (*pgxpool.Conn, error) {
+	actx, cancel := context.WithTimeout(ctx, s.slotWait)
+	defer cancel()
+	conn, err := locks.Acquire(actx)
+	if err != nil && ctx.Err() == nil && actx.Err() != nil {
+		if st := locks.Stat(); st.AcquiredConns() >= st.MaxConns() {
+			return nil, errNoLockSession
+		}
+	}
+	return conn, err
+}
+
 // export runs the delivery loop of one destination while this replica
-// holds its advisory lock. The lock is a session lock on one pooled
-// connection; delivery reads and moves the cursor on that connection and
+// holds its advisory lock. The lock is a session lock on a connection of
+// locks; delivery reads and moves the cursor on that connection and
 // re-checks the lock before every send, so a replica whose lock session
-// ended stops before writing (ADR-0037 item 5).
-func (s *Service) export(ctx context.Context, d destination) {
+// ended stops before writing (ADR-0037 item 7). Event reads and failure
+// bookkeeping borrow a connection of the shared pool per statement.
+//
+// The lock session relies on pgx's default dialer, which enables TCP
+// keepalive, to notice a half-open connection to the database; until then
+// the session counts as held, and the lock check before each send fails
+// once the connection is found dead.
+//
+// A failure to open the lock session or to take the lock is logged and
+// audited when it starts and recorded in the destination's last error and
+// backlog every time; the next attempt backs off exponentially. While
+// every lock session is in use by other destinations, the destination
+// waits for one to come free; that is logged once per wait and shows in
+// the backlog, but is not recorded as an error of the destination, which
+// another replica may be exporting.
+func (s *Service) export(ctx context.Context, d destination, locks *pgxpool.Pool) {
+	failing, waiting := false, false
+	backoff := min(time.Second, s.d.MaxBackoff)
+	retry := func(err error) {
+		s.recordError(ctx, d, fmt.Errorf("replica %s: %w", s.host, err), !failing)
+		failing = true
+		s.backlogFromCursor(ctx, d.ID)
+		s.pause(ctx, backoff)
+		backoff = min(backoff*2, s.d.MaxBackoff)
+	}
 	for ctx.Err() == nil {
-		conn, err := s.d.Pool.Acquire(ctx)
+		conn, err := s.lockSession(ctx, locks)
+		if errors.Is(err, errNoLockSession) {
+			if !waiting {
+				s.log.WarnContext(ctx, "SIEM export: waiting for a free export lock session; raise siem.lock_sessions",
+					"destination", d.ID, "lock_sessions", s.d.LockSessions)
+				waiting = true
+			}
+			s.backlogFromCursor(ctx, d.ID)
+			continue // waiting for a session is the backoff
+		}
 		if err != nil {
-			s.pause(ctx, s.d.PollInterval)
+			if ctx.Err() == nil {
+				retry(fmt.Errorf("opening the export lock session: %w", err))
+			}
 			continue
 		}
+		waiting = false
 		var got bool
-		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1, $2)`, exportLockKey, lockKey(d.ID)).Scan(&got); err != nil || !got {
+		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1, $2)`, exportLockKey, lockKey(d.ID)).Scan(&got); err != nil {
 			conn.Release()
-			s.pause(ctx, 5*time.Second) // another replica exports this destination
+			if ctx.Err() == nil {
+				retry(fmt.Errorf("taking the export lock: %w", err))
+			}
 			continue
 		}
-		s.deliver(ctx, d, conn)
-		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout)
-		if _, err := conn.Exec(uctx, `SELECT pg_advisory_unlock($1, $2)`, exportLockKey, lockKey(d.ID)); err != nil {
-			// Closing the session releases its locks; the pool drops the
-			// closed connection.
-			_ = conn.Conn().Close(uctx)
+		if !got {
+			// Another replica exports this destination; give the session
+			// back at once for the destinations this replica can export.
+			conn.Release()
+			s.pause(ctx, 5*time.Second)
+			continue
 		}
-		cancel()
-		conn.Release()
+		backoff = min(time.Second, s.d.MaxBackoff)
+		failing = s.deliver(ctx, d, conn, failing)
+		s.unlock(ctx, d, conn)
 		// deliver returns when the lock session failed, the cursor row is
 		// missing or another writer moved the cursor; wait before trying
 		// again instead of spinning.
 		s.pause(ctx, s.d.PollInterval)
+	}
+}
+
+// unlock releases the export lock and returns the session to its pool.
+// When the unlock fails, the session is closed, which releases its locks,
+// and the pool drops it.
+func (s *Service) unlock(ctx context.Context, d destination, conn *pgxpool.Conn) {
+	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout)
+	defer cancel()
+	if _, err := conn.Exec(uctx, `SELECT pg_advisory_unlock($1, $2)`, exportLockKey, lockKey(d.ID)); err != nil {
+		_ = conn.Conn().Close(uctx)
+	}
+	conn.Release()
+}
+
+// backlogFromCursor updates the backlog gauge of a destination this
+// replica cannot deliver to right now, reading the cursor through the
+// shared pool.
+func (s *Service) backlogFromCursor(ctx context.Context, id string) {
+	if c, err := s.cursor(ctx, s.d.Pool, id); err == nil {
+		s.updateBacklog(ctx, id, c)
 	}
 }
 
@@ -437,8 +559,10 @@ func (s *Service) dial(ctx context.Context, d destination) (sender, error) {
 // least once; ADR-0037). Cursor reads, the lock check before each send
 // and the compare-and-set of the cursor run on the lock session; a
 // compare-and-set that matches no row means another writer moved the
-// cursor, and delivery stops.
-func (s *Service) deliver(ctx context.Context, d destination, lock lockQuerier) {
+// cursor, and delivery stops. wasFailing says that delivery was already
+// recorded as failing; failing reports the state delivery ends in, so the
+// start and the end of a failure are each audited once.
+func (s *Service) deliver(ctx context.Context, d destination, lock lockQuerier, wasFailing bool) (failing bool) {
 	var snd sender
 	defer func() {
 		if snd != nil {
@@ -446,7 +570,7 @@ func (s *Service) deliver(ctx context.Context, d destination, lock lockQuerier) 
 		}
 	}()
 	backoff := min(time.Second, s.d.MaxBackoff)
-	failing := false
+	failing = wasFailing
 	fail := func(err error) {
 		s.recordError(ctx, d, err, !failing)
 		failing = true
@@ -522,6 +646,7 @@ func (s *Service) deliver(ctx context.Context, d destination, lock lockQuerier) 
 		}
 		backoff = min(time.Second, s.d.MaxBackoff)
 	}
+	return failing
 }
 
 func (s *Service) cursor(ctx context.Context, q lockQuerier, id string) (int64, error) {

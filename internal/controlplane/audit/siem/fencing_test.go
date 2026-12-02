@@ -41,7 +41,7 @@ func TestSIEMFencing(t *testing.T) {
 			t.Fatalf("lock held before taking it: %v %v", held, err)
 		}
 		done := make(chan struct{})
-		go func() { defer close(done); e.svc.deliver(t.Context(), *d, conn) }()
+		go func() { defer close(done); e.svc.deliver(t.Context(), *d, conn, false) }()
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
@@ -270,11 +270,16 @@ func TestExportWaitsAfterLostLockSession_FR_AUD_04(t *testing.T) {
 			cancel()
 		}
 	}
+	locks, err := e.svc.newLockPool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer locks.Close()
 	// No cursor row: every delivery attempt returns at once.
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		e.svc.export(ctx, destination{ID: uuid.NewString()})
+		e.svc.export(ctx, destination{ID: uuid.NewString()}, locks)
 	}()
 	select {
 	case <-done:

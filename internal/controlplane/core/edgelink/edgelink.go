@@ -137,6 +137,8 @@ type conn struct {
 	// current is set when Check judged the link LinkKeep at admission:
 	// it presents the replica's newest certificate.
 	current bool
+	// since is when the link was established; set under Dialer.mu.
+	since time.Time
 	// Transport activity for drain: gRPC counts a call as ended once its
 	// status is queued, before the last bytes of a large answer are on the
 	// wire, so a drained link also waits until its transport is quiet.
@@ -547,6 +549,45 @@ func (d *Dialer) Up() []string {
 	return out
 }
 
+// LinkInfo is an established edge link: the data plane replica named by
+// the peer certificate and when the link was established.
+type LinkInfo struct {
+	Replica string
+	Since   time.Time
+}
+
+// Links returns the established links by replica name, sorted; links whose
+// peer certificate names no data plane replica are left out. A replica
+// reached through several addresses appears once per link.
+func (d *Dialer) Links() []LinkInfo {
+	type est struct {
+		c     *conn
+		since time.Time
+	}
+	d.mu.Lock()
+	var conns []est
+	for _, l := range d.links {
+		if l.up && l.c != nil {
+			conns = append(conns, est{l.c, l.c.since})
+		}
+	}
+	d.mu.Unlock()
+	out := make([]LinkInfo, 0, len(conns))
+	for _, e := range conns {
+		certs := e.c.ConnectionState().PeerCertificates
+		if len(certs) == 0 {
+			continue
+		}
+		id, err := mtls.IDFromCert(certs[0])
+		if err != nil || id.Role != mtls.RoleDataPlane {
+			continue
+		}
+		out = append(out, LinkInfo{Replica: id.Name, Since: e.since})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Replica < out[j].Replica })
+	return out
+}
+
 // state returns the link state of addr, creating it.
 func (d *Dialer) state(addr string) *linkState {
 	d.mu.Lock()
@@ -567,6 +608,9 @@ func (d *Dialer) setUp(addr string, c *conn) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	l.up, l.c = c != nil, c
+	if c != nil && c.since.IsZero() {
+		c.since = time.Now()
+	}
 	if c != nil {
 		// A request to replace the previous link does not apply to this one.
 		select {

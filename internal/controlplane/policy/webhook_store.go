@@ -3,6 +3,7 @@ package policy
 import (
 	"bytes"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -424,11 +425,16 @@ func (s *PGStore) ListEndpoints(ctx context.Context, after string, limit int) ([
 
 // CreateEndpoint implements WebhookStore.
 func (s *PGStore) CreateEndpoint(ctx context.Context, e EndpointRecord) error {
-	_, err := s.Pool.Exec(ctx, `INSERT INTO webhook_endpoints (id, name, url, hmac_secret, ca_bundle_pem, timeout_ms, default_ttl_seconds,
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO webhook_endpoints (id, name, url, hmac_secret, ca_bundle_pem, timeout_ms, default_ttl_seconds,
 		inbound_auth, inbound_client_identity, revision, created_at, updated_at, updated_by, inbound_client_ca_pem)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-		e.ID, e.Name, e.URL, e.HMACSecret, e.CABundlePEM, e.TimeoutMS, e.DefaultTTLSeconds, e.InboundAuth, e.InboundClientIdentity,
-		e.Revision, e.CreatedAt, e.UpdatedAt, e.UpdatedBy, e.InboundClientCAPEM)
+			e.ID, e.Name, e.URL, e.HMACSecret, e.CABundlePEM, e.TimeoutMS, e.DefaultTTLSeconds, e.InboundAuth, e.InboundClientIdentity,
+			e.Revision, e.CreatedAt, e.UpdatedAt, e.UpdatedBy, e.InboundClientCAPEM); err != nil {
+			return err
+		}
+		return appendAdminAudit(ctx, tx)
+	})
 	if isUnique(err) {
 		return ErrNameTaken
 	}
@@ -437,40 +443,52 @@ func (s *PGStore) CreateEndpoint(ctx context.Context, e EndpointRecord) error {
 
 // UpdateEndpoint implements WebhookStore.
 func (s *PGStore) UpdateEndpoint(ctx context.Context, e EndpointRecord) error {
-	tag, err := s.Pool.Exec(ctx, `UPDATE webhook_endpoints SET name = $2, url = $3, hmac_secret = $4, ca_bundle_pem = $5, timeout_ms = $6,
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE webhook_endpoints SET name = $2, url = $3, hmac_secret = $4, ca_bundle_pem = $5, timeout_ms = $6,
 		default_ttl_seconds = $7, inbound_auth = $8, inbound_client_identity = $9, revision = $10, updated_at = $11, updated_by = $12,
 		inbound_client_ca_pem = $13
 		WHERE id = $1 AND revision = $10 - 1`,
-		e.ID, e.Name, e.URL, e.HMACSecret, e.CABundlePEM, e.TimeoutMS, e.DefaultTTLSeconds, e.InboundAuth, e.InboundClientIdentity,
-		e.Revision, e.UpdatedAt, e.UpdatedBy, e.InboundClientCAPEM)
+			e.ID, e.Name, e.URL, e.HMACSecret, e.CABundlePEM, e.TimeoutMS, e.DefaultTTLSeconds, e.InboundAuth, e.InboundClientIdentity,
+			e.Revision, e.UpdatedAt, e.UpdatedBy, e.InboundClientCAPEM)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errNoRow
+		}
+		return appendAdminAudit(ctx, tx)
+	})
 	if isUnique(err) {
 		return ErrNameTaken
 	}
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
+	if errors.Is(err, errNoRow) {
 		if _, err := s.GetEndpoint(ctx, e.ID); err != nil {
 			return err
 		}
 		return ErrRevisionMismatch
 	}
-	return nil
+	return err
 }
 
 // DeleteEndpoint implements WebhookStore.
 func (s *PGStore) DeleteEndpoint(ctx context.Context, id string, revision int) error {
-	tag, err := s.Pool.Exec(ctx, `DELETE FROM webhook_endpoints WHERE id = $1 AND revision = $2`, id, revision)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM webhook_endpoints WHERE id = $1 AND revision = $2`, id, revision)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errNoRow
+		}
+		return appendAdminAudit(ctx, tx)
+	})
+	if errors.Is(err, errNoRow) {
 		if _, err := s.GetEndpoint(ctx, id); err != nil {
 			return err
 		}
 		return ErrRevisionMismatch
 	}
-	return nil
+	return err
 }
 
 // SetEndpointHealth implements WebhookStore.
