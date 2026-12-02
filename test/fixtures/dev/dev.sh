@@ -228,6 +228,7 @@ cmd_up() {
   # The RDP target ships a default account; give it the generated password.
   "$CLI" exec "$P-target-rdp" sh -c "echo 'abc:$TARGET_PASSWORD' | chpasswd" >/dev/null 2>&1 \
     || log "warning: could not set the RDP target password"
+  configure_realm_mfa
   check_realm
 
   local elapsed=$(( $(date +%s) - START ))
@@ -239,44 +240,202 @@ cmd_up() {
   summary
 }
 
+# configure_realm_mfa makes a security key (WebAuthn, amr "hwk") the default
+# second factor of the dev realm and keeps TOTP (amr "otp") as the
+# alternative (FR-IDN-04, WS0 acceptance criteria), with the approach of
+# deploy/single-node/install.sh (ADR-0058). The realm file in
+# test/fixtures/keycloak stays TOTP-only on purpose: the k3d end-to-end
+# harness, the browser end-to-end suite, the Keycloak integration test of
+# the control plane and the single-node bundle import it, and their test
+# users enroll TOTP through CONFIGURE_TOTP. In the dev realm, users with the
+# realm role zeroray-totp set up TOTP instead of a security key;
+# DEV_TOTP_USERS (comma-separated usernames) grants it, for example to run
+# an automated login against make dev. Idempotent; runs on every make dev.
+configure_realm_mfa() {
+  ensure_credentials
+  log "configuring the second factor of realm $REALM: security key by default, TOTP as the alternative"
+  "$CLI" exec -i -e REALM="$REALM" -e KC_PASSWORD="$KEYCLOAK_ADMIN_PASSWORD" -e TOTP_USERS="${DEV_TOTP_USERS:-}" \
+    "$P-keycloak" /bin/bash -e >"$STATE/keycloak-realm.log" 2>&1 <<'SH' \
+    || { tail -n 20 "$STATE/keycloak-realm.log" >&2; die "could not configure the second factor of realm $REALM (output above and in bin/dev/keycloak-realm.log)"; }
+c=$(mktemp); trap 'rm -f "$c"' EXIT
+k() { /opt/keycloak/bin/kcadm.sh "$@" --config "$c"; }
+k config credentials --server http://127.0.0.1:8080 --realm master --user admin --password "$KC_PASSWORD"
+R="-r $REALM"
+# Enrolment is driven by the browser flow (setup subflow below), not by
+# default required actions: a default action is set only on user creation,
+# while the flow also catches a user who has removed every second factor.
+for a in "webauthn-register:Webauthn Register" "CONFIGURE_TOTP:Configure OTP" "UPDATE_PASSWORD:Update Password" "delete_credential:Delete Credential"; do
+  id=${a%%:*} name=${a#*:}
+  k get "authentication/required-actions/$id" $R >/dev/null 2>&1 \
+    || k create authentication/register-required-action $R -s providerId="$id" -s name="$name"
+  k update "authentication/required-actions/$id" $R -s alias="$id" -s providerId="$id" -s name="$name" \
+    -s enabled=true -s defaultAction=false
+done
+# Second step for users who have a second factor: the security key (amr
+# hwk) first, a TOTP code (amr otp) as the alternative. The alternative with
+# the lower priority is the one a user with a single factor is guided to;
+# "Try another way" offers the other. Updating a requirement without a
+# priority reorders the flow.
+F="authentication/flows/zeroray%20browser%20otp/executions"
+ex() { k get "$F" $R --fields id,providerId --format csv --noquotes | grep ",$1\$" | cut -d, -f1; }
+[[ -n "$(ex webauthn-authenticator)" ]] || k create "$F/execution" $R -s provider=webauthn-authenticator
+wid=$(ex webauthn-authenticator)
+k get "$F" $R --fields providerId,authenticationConfig --format csv --noquotes \
+  | grep -q '^webauthn-authenticator,.\+' \
+  || k create "authentication/executions/$wid/config" $R -s alias="amr hwk" \
+       -s 'config."default.reference.value"=hwk' -s 'config."default.reference.maxAge"=36000'
+k update "$F" $R -b "{\"id\":\"$(ex conditional-user-configured)\",\"requirement\":\"REQUIRED\",\"priority\":0}"
+k update "$F" $R -b "{\"id\":\"$(ex auth-otp-form)\",\"requirement\":\"ALTERNATIVE\",\"priority\":20}"
+k update "$F" $R -b "{\"id\":\"$wid\",\"requirement\":\"ALTERNATIVE\",\"priority\":10}"
+# The subflow above runs only for users who have a second factor, so a user
+# without one would finish with the password alone. The setup subflow runs
+# when no second factor was used in this login: a REQUIRED authenticator the
+# user has not configured adds its required action, a security key by
+# default and TOTP for users with the role zeroray-totp.
+P="authentication/flows/zeroray%20browser%20forms/executions"
+pex() { k get "$P" $R --fields id,displayName,level --format csv --noquotes | grep ",$1,$2\$" | cut -d, -f1; }
+k update "$P" $R -b "{\"id\":\"$(pex 'zeroray browser otp' 0)\",\"requirement\":\"CONDITIONAL\",\"priority\":20}"
+k get roles/zeroray-totp $R >/dev/null 2>&1 || k create roles $R -s name=zeroray-totp \
+  -s 'description=Sets up an authenticator app (TOTP) instead of a security key.'
+# subflow PARENT_URL ALIAS PRIORITY: a CONDITIONAL basic subflow.
+subflow() {
+  local id; id=$(k get "$1" $R --fields id,displayName --format csv --noquotes | grep ",$2\$" | cut -d, -f1)
+  [[ -n "$id" ]] || { k create "$1/flow" $R -s alias="$2" -s type=basic-flow -s provider=registration-page-form >/dev/null
+    id=$(k get "$1" $R --fields id,displayName --format csv --noquotes | grep ",$2\$" | cut -d, -f1); }
+  k update "$1" $R -b "{\"id\":\"$id\",\"requirement\":\"CONDITIONAL\",\"priority\":$3}"
+}
+# step FLOW_URL PROVIDER PRIORITY [CONFIG_ALIAS CONFIG_JSON]: a REQUIRED
+# execution, its config kept up to date.
+step() {
+  local id cfg
+  id=$(k get "$1" $R --fields id,providerId --format csv --noquotes | grep ",$2\$" | cut -d, -f1)
+  [[ -n "$id" ]] || { k create "$1/execution" $R -s provider="$2" >/dev/null
+    id=$(k get "$1" $R --fields id,providerId --format csv --noquotes | grep ",$2\$" | cut -d, -f1); }
+  k update "$1" $R -b "{\"id\":\"$id\",\"requirement\":\"REQUIRED\",\"priority\":$3}"
+  [[ -n "${4:-}" ]] || return 0
+  cfg=$(k get "$1" $R --fields providerId,authenticationConfig --format csv --noquotes | grep "^$2," | cut -d, -f2)
+  if [[ -n "$cfg" ]]; then k update "authentication/config/$cfg" $R -b "{\"id\":\"$cfg\",\"alias\":\"$4\",\"config\":$5}"
+  else k create "authentication/executions/$id/config" $R -b "{\"alias\":\"$4\",\"config\":$5}" >/dev/null; fi
+}
+subflow "$P" "zeroray browser second factor setup" 30
+FS="authentication/flows/zeroray%20browser%20second%20factor%20setup/executions"
+step "$FS" conditional-credential 0 "no second factor used" '{"credentials":"otp##webauthn","included":"false"}'
+subflow "$FS" "zeroray second factor setup default" 10
+subflow "$FS" "zeroray second factor setup alternative" 20
+FD="authentication/flows/zeroray%20second%20factor%20setup%20default/executions"
+FA="authentication/flows/zeroray%20second%20factor%20setup%20alternative/executions"
+step "$FD" conditional-user-role 0 "without the alternative role" '{"condUserRole":"zeroray-totp","negate":"true"}'
+step "$FA" conditional-user-role 0 "with the alternative role" '{"condUserRole":"zeroray-totp","negate":"false"}'
+step "$FD" webauthn-authenticator 10
+step "$FA" auth-otp-form 10
+# Security keys are external authenticators (cross-platform), so browsers do
+# not offer to save a platform passkey instead, and a touch without the
+# key's PIN is enough because the password is the first factor.
+k update "realms/$REALM" -s webAuthnPolicyRpEntityName="ZeroRay" -s webAuthnPolicyRpId="" \
+  -s webAuthnPolicyAuthenticatorAttachment=cross-platform -s webAuthnPolicyUserVerificationRequirement=discouraged
+for u in ${TOTP_USERS//,/ }; do
+  k add-roles $R --uusername "$u" --rolename zeroray-totp
+done
+# The imported users carry CONFIGURE_TOTP. Users without a second factor
+# lose that pending action once, so the setup subflow picks the factor at
+# their next login; the realm attribute records that it was done.
+if [[ "$(k get "realms/$REALM" --fields 'attributes(zeroraySecondFactor)' --format csv --noquotes 2>/dev/null || true)" != webauthn ]]; then
+  for uid in $(k get users $R --fields id --format csv --noquotes); do
+    ! k get "users/$uid/credentials" $R --fields type --format csv --noquotes | grep -qE '^(otp|webauthn)$' || continue
+    actions=$(k get "users/$uid" $R --fields requiredActions --format csv --noquotes)
+    [[ ",$actions," == *,CONFIGURE_TOTP,* || ",$actions," == *,webauthn-register,* ]] || continue
+    list=""
+    IFS=, read -ra have <<<"$actions"
+    for x in "${have[@]}"; do [[ "$x" == CONFIGURE_TOTP || "$x" == webauthn-register ]] || list="$list${list:+,}\"$x\""; done
+    k update "users/$uid" $R -s "requiredActions=[$list]"
+  done
+  k update "realms/$REALM" -s 'attributes."zeroraySecondFactor"=webauthn'
+fi
+SH
+}
+
 # check_realm verifies the seeded realm with Keycloak's admin CLI: 3 users,
-# 3 groups, TOTP configuration required for every user, and the control
-# plane client.
+# 3 groups, the control plane client, and a required second factor with a
+# security key (amr hwk) by default and TOTP (amr otp) as the alternative.
 check_realm() {
   ensure_credentials
   local kc="$P-keycloak" cfg=/tmp/zeroray-dev-kcadm.config
-  local kcadm=(/opt/keycloak/bin/kcadm.sh)
-  "$CLI" exec "$kc" "${kcadm[@]}" config credentials --config "$cfg" --server http://127.0.0.1:8080 \
+  "$CLI" exec "$kc" /opt/keycloak/bin/kcadm.sh config credentials --config "$cfg" --server http://127.0.0.1:8080 \
     --realm master --user admin --password "$KEYCLOAK_ADMIN_PASSWORD" >/dev/null 2>&1 \
     || die "cannot log in to Keycloak's admin CLI"
-  local users groups action clients
-  users=$("$CLI" exec "$kc" "${kcadm[@]}" get users -r "$REALM" --config "$cfg" --fields username,requiredActions,totp 2>/dev/null)
-  groups=$("$CLI" exec "$kc" "${kcadm[@]}" get groups -r "$REALM" --config "$cfg" --fields name 2>/dev/null)
-  action=$("$CLI" exec "$kc" "${kcadm[@]}" get authentication/required-actions/CONFIGURE_TOTP -r "$REALM" --config "$cfg" 2>/dev/null)
-  clients=$("$CLI" exec "$kc" "${kcadm[@]}" get clients -r "$REALM" --config "$cfg" -q clientId=zeroray-controlplane --fields clientId 2>/dev/null)
-  USERS="$users" GROUPS_JSON="$groups" ACTION="$action" CLIENTS="$clients" python3 - <<'PY'
-import json, os, sys
-users = json.loads(os.environ["USERS"])
-groups = json.loads(os.environ["GROUPS_JSON"])
-action = json.loads(os.environ["ACTION"])
-clients = json.loads(os.environ["CLIENTS"])
+  KC_CLI="$CLI" KC_CONTAINER="$kc" KC_CONFIG="$cfg" KC_REALM="$REALM" python3 - <<'PY'
+import json, os, subprocess, sys
+
+def get(path, *args):
+    """The admin API object at path, or {} if it does not exist."""
+    r = subprocess.run(
+        [os.environ["KC_CLI"], "exec", os.environ["KC_CONTAINER"], "/opt/keycloak/bin/kcadm.sh", "get", path,
+         "-r", os.environ["KC_REALM"], "--config", os.environ["KC_CONFIG"], *args],
+        capture_output=True, text=True)
+    return json.loads(r.stdout) if r.returncode == 0 else {}
+
 problems = []
+users = get("users", "--fields", "id,username")
+groups = get("groups", "--fields", "name")
+clients = get("clients", "-q", "clientId=zeroray-controlplane", "--fields", "clientId")
 if len(users) != 3:
     problems.append(f"{len(users)} users, want 3")
 if len(groups) != 3:
     problems.append(f"{len(groups)} groups, want 3")
-if not (action.get("enabled") and action.get("defaultAction")):
-    problems.append("CONFIGURE_TOTP is not an enabled default required action")
-for u in users:
-    if not u.get("totp") and "CONFIGURE_TOTP" not in u.get("requiredActions", []):
-        problems.append(f"user {u['username']} has neither TOTP nor the CONFIGURE_TOTP required action")
 if len(clients) != 1:
     problems.append("client zeroray-controlplane missing")
+for action in ("webauthn-register", "CONFIGURE_TOTP"):
+    if not get(f"authentication/required-actions/{action}").get("enabled"):
+        problems.append(f"required action {action} is not enabled")
+
+# The flow as a tree: each execution's parent is the closest earlier
+# execution one level up.
+execs, stack = get("authentication/flows/zeroray%20browser/executions"), []
+for e in execs:
+    del stack[e["level"]:]
+    e["parent"] = stack[-1].get("displayName") if stack else None
+    stack.append(e)
+
+def children(flow):
+    return [e for e in execs if e["parent"] == flow]
+
+def find(flow, provider):
+    return next((e for e in children(flow) if e.get("providerId") == provider), None)
+
+def config(e):
+    return get(f"authentication/config/{e['authenticationConfig']}").get("config", {}) if e and e.get("authenticationConfig") else {}
+
+key, otp = find("zeroray browser otp", "webauthn-authenticator"), find("zeroray browser otp", "auth-otp-form")
+if not key or key["requirement"] != "ALTERNATIVE":
+    problems.append("second step: security key (webauthn-authenticator) is not an alternative")
+elif config(key).get("default.reference.value") != "hwk":
+    problems.append("second step: security key does not set amr hwk")
+if not otp or otp["requirement"] != "ALTERNATIVE":
+    problems.append("second step: TOTP (auth-otp-form) is not an alternative")
+elif config(otp).get("default.reference.value") != "otp":
+    problems.append("second step: TOTP does not set amr otp")
+if key and otp and key["index"] > otp["index"]:
+    problems.append("second step: TOTP comes before the security key")
+setup = next((e for e in children("zeroray browser forms") if e.get("displayName") == "zeroray browser second factor setup"), None)
+if not setup or setup["requirement"] != "CONDITIONAL":
+    problems.append("second factor setup subflow missing from the browser flow")
+for flow, provider, negate in (("zeroray second factor setup default", "webauthn-authenticator", "true"),
+                               ("zeroray second factor setup alternative", "auth-otp-form", "false")):
+    auth, cond = find(flow, provider), find(flow, "conditional-user-role")
+    if not auth or auth["requirement"] != "REQUIRED":
+        problems.append(f"{flow}: {provider} is not required")
+    c = config(cond)
+    if c.get("condUserRole") != "zeroray-totp" or c.get("negate") != negate:
+        problems.append(f"{flow}: role condition on zeroray-totp missing")
+
 if problems:
     print("realm check failed: " + "; ".join(problems), file=sys.stderr)
     sys.exit(1)
+totp_users = sorted(u["username"] for u in get("roles/zeroray-totp/users", "--fields", "username") or [])
 print(f"realm check passed: users {sorted(u['username'] for u in users)}, "
-      f"groups {sorted(g['name'] for g in groups)}, TOTP required", file=sys.stderr)
+      f"groups {sorted(g['name'] for g in groups)}, second factor required: security key (amr hwk) by default, "
+      f"TOTP (amr otp) as the alternative; TOTP instead of a key for {totp_users or 'nobody'} (role zeroray-totp)",
+      file=sys.stderr)
 PY
 }
 
@@ -334,7 +493,7 @@ summary() {
 
 ZeroRay development environment (all ports on 127.0.0.1; credentials in bin/dev/credentials.env):
   PostgreSQL 16        :$PORT_POSTGRES  database zeroray, roles zeroray_migrate and zeroray_app
-  Keycloak             :$PORT_KEYCLOAK  realm $REALM (alice, bob, carol; TOTP set up at first login), admin user "admin"
+  Keycloak             :$PORT_KEYCLOAK  realm $REALM (alice, bob, carol; security key or, with role zeroray-totp, TOTP set up at first login), admin user "admin"
   OIDC client          zeroray-controlplane (secret KEYCLOAK_CLIENT_SECRET)
   Web target           :$PORT_WEB  HTTP echo of request headers
   SSH target           :$PORT_SSH  user zeroray, password TARGET_PASSWORD
