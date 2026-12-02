@@ -20,6 +20,14 @@ ARG GUACD_IMAGE=docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7c
 
 FROM ${RAY_BASE} AS ray
 
+# Licence texts of the guacd components with fixed modes (files 0444,
+# directories 0555), independent of the checkout's umask. COPY --chmod cannot
+# do this: an octal mode applies to the directories it creates as well.
+FROM ${GUACD_IMAGE} AS licences
+USER root
+COPY licenses/ /out/
+RUN find /out -type f -exec chmod 0444 {} + && find /out -type d -exec chmod 0555 {} +
+
 FROM ${GUACD_IMAGE}
 COPY --from=ray /usr/local/bin/ray /usr/local/bin/ray
 # State volume (key, certificate, configuration and the per-grant RDP drives
@@ -31,7 +39,7 @@ COPY --chmod=0555 entrypoint.sh /usr/local/bin/zeroray-ray-entrypoint
 # base builds from source (libssh2's is already in /opt/guacamole/share/doc),
 # and the third-party notice; the full package list is the image's SBOM.
 COPY --from=ray /licenses/ /licenses/
-COPY licenses/ /licenses/guacd/
+COPY --from=licences /out/ /licenses/guacd/
 COPY --chmod=0444 LICENSES.md /licenses/THIRD_PARTY.md
 # guacd and FreeRDP write their runtime files below HOME and TMPDIR; with a
 # read-only root filesystem only the /tmp mount is writable.

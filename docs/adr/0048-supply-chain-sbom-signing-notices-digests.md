@@ -115,8 +115,10 @@ image now has `/licenses`:
 - Control plane, data plane and ray: `deploy/supply-chain/image-licences.sh` runs in the build stage of
   `cmd/*/Dockerfile` after `go build`. It copies ZeroRay's `LICENSE`, the Go standard library's licence and
   the `LICENSE`, `LICENCE`, `COPYING`, `NOTICE` and `PATENTS` files of every module listed in the binary's
-  build information (`go version -m`) from the module cache, writes an index (`README.md`), and fails the
-  build when a module has no licence file. No new tool is needed; the operating system packages of the base
+  build information (`go version -m`) from the module cache (`go mod download`, which fetches a module the
+  cache lacks), writes an index (`README.md`), and fails the build when a module has no licence file or is
+  replaced by a local directory. Only licence files in a module's root directory are collected; licence
+  files in subdirectories (for example of vendored third-party code inside a module) are not. No new tool is needed; the operating system packages of the base
   image keep their copyright files in `/usr/share/doc`.
 - Ray release image (`deploy/ray/Dockerfile`): keeps `/licenses` of the static ray image, adds the licence
   texts of the components the guacd base builds from source (`deploy/ray/licenses/`, taken from the upstream

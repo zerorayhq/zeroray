@@ -1813,8 +1813,11 @@ func TestImageLicenceFiles_SupplyChain(t *testing.T) {
 		"cmd/controlplane/Dockerfile": {"image-licences.sh /out/licenses /out/controlplane", "COPY --from=build /out/licenses/ /licenses/"},
 		"cmd/dataplane/Dockerfile":    {"image-licences.sh /out/licenses /out/dataplane", "COPY --from=build /out/licenses/ /licenses/"},
 		"cmd/ray/Dockerfile":          {"image-licences.sh /out/licenses /out/ray", "COPY --from=build /out/licenses/ /licenses/"},
-		"deploy/ray/Dockerfile":       {"COPY --from=ray /licenses/ /licenses/", "COPY licenses/ /licenses/guacd/", "LICENSES.md /licenses/THIRD_PARTY.md"},
-		"deploy/acme-ca/Dockerfile":   {"LICENSES.md /licenses/THIRD_PARTY.md"},
+		"deploy/ray/Dockerfile": {"COPY --from=ray /licenses/ /licenses/", "LICENSES.md /licenses/THIRD_PARTY.md",
+			// Fixed modes for the guacd licence texts, independent of the checkout's umask.
+			"COPY licenses/ /out/", "find /out -type f -exec chmod 0444 {} + && find /out -type d -exec chmod 0555 {} +",
+			"COPY --from=licences /out/ /licenses/guacd/"},
+		"deploy/acme-ca/Dockerfile": {"LICENSES.md /licenses/THIRD_PARTY.md"},
 	}
 	for f, needles := range want {
 		b, err := os.ReadFile(filepath.Join(root, f))
@@ -1872,14 +1875,18 @@ func TestImageLicencesScript_SupplyChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	readme, _ := os.ReadFile(filepath.Join(out, "README.md"))
-	n := 0
+	// The linked module is the replacement when a "=>" line follows "dep".
+	var mods []string
 	for _, line := range strings.Split(string(info), "\n") {
 		f := strings.Fields(line)
-		if len(f) < 3 || f[0] != "dep" {
-			continue
+		switch {
+		case len(f) >= 3 && f[0] == "dep":
+			mods = append(mods, f[1]+"@"+f[2])
+		case len(f) >= 3 && f[0] == "=>" && len(mods) > 0:
+			mods[len(mods)-1] = f[1] + "@" + f[2]
 		}
-		n++
-		mod := f[1] + "@" + f[2]
+	}
+	for _, mod := range mods {
 		entries, err := os.ReadDir(filepath.Join(out, "go", mod))
 		if err != nil || len(entries) == 0 {
 			t.Errorf("no licence file for %s", mod)
@@ -1888,8 +1895,51 @@ func TestImageLicencesScript_SupplyChain(t *testing.T) {
 			t.Errorf("README.md does not list %s", mod)
 		}
 	}
-	if n == 0 {
+	if len(mods) == 0 {
 		t.Error("the ray binary lists no modules")
+	}
+}
+
+// TestImageLicencesLocalReplace_SupplyChain checks that image-licences.sh
+// fails on a module replaced by a local directory instead of dropping it
+// (issue #40, ADR-0048).
+func TestImageLicencesLocalReplace_SupplyChain(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+	root := repoRoot(t)
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod":   "module example.com/m\n\ngo 1.22\n\nrequire example.com/x v0.0.0\n\nreplace example.com/x => ./x\n",
+		"main.go":  "package main\n\nimport \"example.com/x\"\n\nfunc main() { println(x.A) }\n",
+		"x/go.mod": "module example.com/x\n\ngo 1.22\n",
+		"x/x.go":   "package x\n\nconst A = 1\n",
+		"LICENSE":  "test licence\n",
+	}
+	for name, body := range files {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := filepath.Join(dir, "m")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Dir = dir
+	build.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=", "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	run := exec.Command(bash, filepath.Join(root, "deploy/supply-chain/image-licences.sh"), filepath.Join(dir, "out"), bin)
+	run.Dir = dir
+	out, err := run.CombinedOutput()
+	if err == nil {
+		t.Fatalf("image-licences.sh accepted a local replacement:\n%s", out)
+	}
+	if !strings.Contains(string(out), "replaced by the local directory ./x") {
+		t.Errorf("unexpected failure:\n%s", out)
 	}
 }
 

@@ -14,9 +14,11 @@
 #   README.md                   what is where, and where the full package list is
 #
 # The module list comes from `go version -m <binary>`, so it is exactly what
-# was linked; each module's files come from the module cache (`go list -m`).
-# A module without any licence file fails the build: the image would ship code
-# without its licence text. Licence data of the base image's operating system
+# was linked; each module's files come from the module cache
+# (`go mod download`, which fetches a module the cache lacks). Only licence
+# files in a module's root directory are collected. A module without any, or
+# a module replaced by a local directory, fails the build: the image would
+# ship code without its licence text. Licence data of the base image's operating system
 # packages stays in that base image (/usr/share/doc/*/copyright) and in the
 # SBOM of the release.
 set -euo pipefail
@@ -30,17 +32,30 @@ cp LICENSE "$out/LICENSE"
 cp "$(go env GOROOT)/LICENSE" "$out/go/stdlib/LICENSE"
 
 # "dep <path> <version> <sum>", optionally followed by "=> <path> <version> <sum>"
-# for a replaced module; the replacement is what was linked.
+# for a replaced module; the replacement is what was linked. A replacement by a
+# local directory has no version and is not in the module cache: it is
+# reported as "local:<path>" and fails below, because its licence cannot be
+# collected from a module version.
 mods=$(go version -m "$bin" | awk '
-  $1 == "dep" { m = $2 "@" $3; mods[++n] = m; next }
-  $1 == "=>" && n > 0 { if (NF >= 3) mods[n] = $2 "@" $3; else mods[n] = "" }
-  END { for (i = 1; i <= n; i++) if (mods[i] != "") print mods[i] }')
+  $1 == "dep" { mods[++n] = $2 "@" $3; next }
+  $1 == "=>" && n > 0 {
+    if (NF >= 3 && $3 != "(devel)" && $2 !~ /^[.\/]/) mods[n] = $2 "@" $3
+    else mods[n] = "local:" $2
+  }
+  END { for (i = 1; i <= n; i++) print mods[i] }')
 
 missing=()
 index=()
 for mod in $mods; do
-  dir=$(go list -m -f '{{.Dir}}' "$mod")
-  [[ -n "$dir" && -d "$dir" ]] || { echo "image-licences: $mod is not in the module cache" >&2; exit 1; }
+  if [[ $mod == local:* ]]; then
+    echo "image-licences: a module is replaced by the local directory ${mod#local:};" \
+      "the image would ship code whose licence is not collected" >&2
+    exit 1
+  fi
+  # go mod download fetches the module when the cache is empty (for example a
+  # dropped cache mount under a cached build layer) and prints its directory.
+  dir=$(go mod download -json "$mod" | sed -n 's/^[[:space:]]*"Dir": "\(.*\)",\{0,1\}$/\1/p')
+  [[ -n "$dir" && -d "$dir" ]] || { echo "image-licences: cannot download $mod" >&2; exit 1; }
   dest="$out/go/$mod"
   found=0
   for f in "$dir"/*; do
