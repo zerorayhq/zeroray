@@ -14,7 +14,7 @@ match the Compose file in `deploy/ray/` (agreed with WS12 on #38):
 | --- | --- | --- |
 | `ZERORAY_ENROLLMENT_DATAPLANE_URL` | required | Tunnel host, `https://tunnel.<base-domain>`. |
 | `ZERORAY_ENROLLMENT_TOKEN` | | One-time token; needed only for the first start. Environment or `_FILE` only. |
-| `ZERORAY_STATE_DIR` | `/var/lib/zeroray/ray` | Key, certificate, CA bundle and configuration. Mount a volume; the image creates it owned by UID 65532. |
+| `ZERORAY_STATE_DIR` | `/var/lib/zeroray/ray` | Key, certificate, CA bundle and configuration, and the per-grant RDP drives in `drive/` (removed at session end and at start, ADR-0064). Mount a volume; the image creates it owned by UID 65532. |
 | `ZERORAY_RAY_SERVER_CA_FILE` | | Extra CA certificates for the tunnel host certificate (development installations without a public certificate). |
 | `ZERORAY_RAY_TUNNELS` | `2` | Tunnels kept open. |
 | `ZERORAY_RAY_DRAIN_TIMEOUT` | `30s` | Drain period on SIGTERM when the configuration sets none. |

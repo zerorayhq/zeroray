@@ -27,6 +27,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -68,7 +69,8 @@ type Options struct {
 	// DriveRoot is the directory under which each RDP session with file
 	// transfer gets its drive (one subdirectory per grant); empty means
 	// DefaultDriveRoot. Run creates it, since guacd creates only the last
-	// path element.
+	// path element, and removes a session's drive when the last session
+	// using it ends (ADR-0064). The ray derives it from state_dir.
 	DriveRoot string
 	// Dial dials guacd; nil uses net.Dialer.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -86,7 +88,12 @@ type Options struct {
 }
 
 // Gateway prepares and runs remote sessions.
-type Gateway struct{ o Options }
+type Gateway struct {
+	o Options
+
+	mu     sync.Mutex
+	drives map[string]int // drive directory -> running sessions using it
+}
 
 // New returns a gateway.
 func New(o Options) *Gateway {
@@ -343,6 +350,8 @@ func (s *Session) Run(ctx context.Context, conn net.Conn) {
 		if err := ensureDriveRoot(filepath.Dir(dp)); err != nil {
 			log.Warn("remote: drive root not usable, file transfer disabled for this session", "error", err)
 			disableDrive(s.values)
+		} else {
+			defer s.g.acquireDrive(dp, log)()
 		}
 	}
 	// guacd connects without verifying the target when host-key is empty,
@@ -545,6 +554,68 @@ func ensureDriveRoot(root string) error {
 		return os.Chmod(root, 0o700) //nolint:gosec // a directory needs the search bit for its owner
 	}
 	return nil
+}
+
+// acquireDrive records a running session on the drive directory dp and
+// returns the release function. Releasing the last session removes the
+// directory and the files the user transferred, so uploads do not outlive
+// the session on the ray state volume (FR-ACC-05, ADR-0064). Two sessions
+// with the same grant share one drive, so the count keeps the first one to
+// end from removing the files of the other.
+func (g *Gateway) acquireDrive(dp string, log *slog.Logger) func() {
+	g.mu.Lock()
+	if g.drives == nil {
+		g.drives = make(map[string]int)
+	}
+	g.drives[dp]++
+	g.mu.Unlock()
+	return func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.drives[dp]--; g.drives[dp] > 0 {
+			return
+		}
+		delete(g.drives, dp)
+		// Only a direct child of the drive root is ever removed.
+		if filepath.Dir(filepath.Clean(dp)) != filepath.Clean(g.o.DriveRoot) {
+			log.Warn("remote: drive outside the drive root not removed", "path", dp)
+			return
+		}
+		if err := os.RemoveAll(dp); err != nil {
+			log.Warn("remote: session drive not removed, the next start sweeps it", "error", err)
+		}
+	}
+}
+
+// SweepDrives removes every entry below the drive root. Remote sessions
+// never survive a ray restart, so whatever is there at start is left over
+// from a ray that stopped before its sessions ended (ADR-0064). The ray
+// calls it once at start, before it accepts streams. A missing root is not
+// an error; a root that is a symbolic link or not a directory is left alone.
+func (g *Gateway) SweepDrives() error {
+	root := g.o.DriveRoot
+	st, err := os.Lstat(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return fmt.Errorf("drive root %s is not a directory", root)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range entries {
+		// RemoveAll removes a symbolic link itself, never its target.
+		if err := os.RemoveAll(filepath.Join(root, e.Name())); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // disableDrive turns the RDP drive and its transfers off.
