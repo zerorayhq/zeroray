@@ -5,7 +5,7 @@ helper scripts they call live in [`ci/scripts/`](scripts/).
 
 | Workflow | Runs on | What |
 | --- | --- | --- |
-| `CI` ([ci.yml](../.github/workflows/ci.yml)) | every pull request, every push to `main` | `make check-generated`, `make lint`, `make test`, PKCS#11 tests against SoftHSM2, `make build`, cgo-free builds of the data plane and the ray, requirement traceability; portal and admin UI checks with Playwright in Chromium; remote client unit tests; type check of the end-to-end browser suite |
+| `CI` ([ci.yml](../.github/workflows/ci.yml)) | every pull request, every push to `main` | `make check-generated`, `make lint`, `make test`, PKCS#11 tests against SoftHSM2, `make build`, cgo-free builds of the data plane and the ray, requirement traceability; portal and admin UI checks with Playwright in Chromium; remote client unit tests; type check of the end-to-end browser suite and of the feature tour suite (the tour-coverage guard itself runs in `make test`, ADR-0061) |
 | `End-to-end on k3d` ([e2e.yml](../.github/workflows/e2e.yml)) | every push to `main`, manual runs, pull requests labeled `full-e2e` | Helm install on a fresh k3d cluster (`deploy/ci/k3d-install.sh`), the live end-to-end flows A and C (`test/e2e`), flow A in Chromium; on failure `ci/scripts/k3d-diagnostics.sh` keeps pod logs, events and descriptions as an artifact |
 | `Release` ([release.yml](../.github/workflows/release.yml)) | tags `v<SemVer>` on `main` | images for linux/amd64 and linux/arm64 on `ghcr.io/zerorayhq/zeroray/*`, the Helm chart as an OCI artifact, static binaries of the data plane and the ray, single-node installation bundles, SBOMs and third-party notices, cosign signatures when the signing key is configured, and the GitHub release |
 
