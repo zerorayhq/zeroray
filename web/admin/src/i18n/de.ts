@@ -579,7 +579,7 @@ export const de: Record<MessageKey, string> = {
   "policy.hint.timeTo": "HH:MM oder 24:00. Ein Fenster, das vor seinem Beginn endet, reicht über Mitternacht.",
   "policy.hint.countries": "ISO-3166-1-Alpha-2-Codes wie CZ oder DE, einer pro Zeile. Unbekannte Standorte treffen nie zu.",
   "policy.hint.ranges": "IPv4- oder IPv6-Bereiche wie 10.20.0.0/16, einer pro Zeile.",
-  "policy.hint.mfa": "Trifft zu, wenn die Anmeldung eine der Methoden oder Stufen trägt. Füllen Sie mindestens eine Liste aus.",
+  "policy.hint.mfa": "Trifft zu, wenn die Anmeldung eine der Methoden oder Stufen trägt. Füllen Sie mindestens eine Liste aus. Übliche amr-Werte: otp (Einmalcode), hwk (Sicherheitsschlüssel).",
   "policy.family.chrome": "Chrome",
   "policy.family.firefox": "Firefox",
   "policy.family.edge": "Edge",
