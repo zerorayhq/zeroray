@@ -1,0 +1,48 @@
+area: certificates
+title: Certificates
+owner: { ws: 11, agent: pki-engineer }
+features:
+  - id: certificates.public-chain
+    title: Public host names present valid certificate chains
+    requirements: [FR-CRT-01]
+    status: active
+    level: smoke
+    roles: [auditor]
+    covers: {}
+    steps:
+      - The tour opens TLS connections to the portal, the admin UI, the identity provider and the hostnames of the existing applications.
+    expect:
+      - Each presents a chain that verifies against the system roots or the profile's CA bundle, matches the host name and is valid for at least 14 more days.
+    spec: scenarios/certificates/public-chain.spec.ts
+
+  - id: certificates.inventory
+    title: The certificate list shows source, status and expiry
+    requirements: [FR-CRT-01]
+    owner: { ws: 7, agent: admin-ui-engineer }
+    status: active
+    level: smoke
+    roles: [auditor]
+    covers:
+      pages: [/certificates]
+      operations: [listCertificates, getCertificate]
+    steps:
+      - The Auditor opens Certificates and opens the first certificate.
+    expect:
+      - The list shows every certificate of the Admin API with source and status, and no active certificate expires within 14 days.
+    spec: scenarios/certificates/inventory.spec.ts
+
+  - id: certificates.acme-issue
+    title: An application certificate is issued, renewed and removed through ACME
+    requirements: [FR-CRT-01, FR-CRT-03]
+    status: planned
+    level: full
+    roles: [system-admin]
+    needs: [acme]
+    covers:
+      operations: [createCertificate, updateCertificate, renewCertificate, deleteCertificate]
+    steps:
+      - System Administrator requests a run-scoped certificate from the private ACME CA.
+      - System Administrator renews it and deletes it.
+    expect:
+      - The certificate becomes active, renewal replaces it with a later expiry, and both are audited.
+    note: Needs a run-scoped host name the private ACME CA can validate on the installation.
