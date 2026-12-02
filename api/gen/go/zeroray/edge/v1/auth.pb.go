@@ -89,7 +89,31 @@ type StartLoginRequest struct {
 	// application hostname (section 8.3).
 	ReturnUrl string `protobuf:"bytes,3,opt,name=return_url,json=returnUrl,proto3" json:"return_url,omitempty"`
 	// Client context of the browser request.
-	Context       *RequestContext `protobuf:"bytes,4,opt,name=context,proto3" json:"context,omitempty"`
+	Context *RequestContext `protobuf:"bytes,4,opt,name=context,proto3" json:"context,omitempty"`
+	// Forces a new authentication at the identity provider even when the
+	// browser has a portal session or an identity provider SSO session
+	// (FR-IDN-04). The only accepted value is `login`; empty means no forced
+	// login; other values: INVALID_ARGUMENT. With `login`:
+	//   - the authorization URL carries the OIDC parameters `prompt=login` and
+	//     `max_age=0` (for providers that ignore `prompt`);
+	//   - the control plane stores the flag and the transaction's start time
+	//     with the login state;
+	//   - CompleteLogin requires the ID token's `auth_time` claim (which
+	//     `max_age` makes mandatory, OIDC Core 3.1.2.1) and requires it to be
+	//     no earlier than the transaction's start time minus 30 seconds of
+	//     clock skew. A missing or earlier `auth_time` means the provider did
+	//     not authenticate the user again: CompleteLogin fails with
+	//     FAILED_PRECONDITION, creates no session, leaves the previous session
+	//     untouched and writes an `auth` `login` audit event with outcome
+	//     `failure`. The data plane redirects the browser to the portal error
+	//     page with code `reauthentication_failed` (IF-6), so a provider that
+	//     ignores both parameters cannot loop the browser. The 30-second skew
+	//     window lets such a provider pass when its last authentication was
+	//     less than 30 seconds before the transaction started; the next deny
+	//     then shows the second-factor message again;
+	//   - on success the previous portal session ends (CompleteLoginRequest
+	//     .previous_session_token).
+	Prompt        string `protobuf:"bytes,5,opt,name=prompt,proto3" json:"prompt,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -150,6 +174,13 @@ func (x *StartLoginRequest) GetContext() *RequestContext {
 		return x.Context
 	}
 	return nil
+}
+
+func (x *StartLoginRequest) GetPrompt() string {
+	if x != nil {
+		return x.Prompt
+	}
+	return ""
 }
 
 // StartLoginResponse tells the data plane where to send the browser.
@@ -246,9 +277,21 @@ type CompleteLoginRequest struct {
 	// `error_description` from the callback query, for the audit entry only.
 	ErrorDescription string `protobuf:"bytes,5,opt,name=error_description,json=errorDescription,proto3" json:"error_description,omitempty"`
 	// Client context of the callback request.
-	Context       *RequestContext `protobuf:"bytes,6,opt,name=context,proto3" json:"context,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Context *RequestContext `protobuf:"bytes,6,opt,name=context,proto3" json:"context,omitempty"`
+	// Opaque token of the browser's current portal session cookie, when the
+	// callback request carries one. A secret: never logged. Used only when the
+	// transaction was started with `prompt` `login` (FR-IDN-04) and the login
+	// succeeds: only after the new session is committed, the control plane
+	// ends that session with logout semantics (its application sessions end, revocations with reason `logout` are
+	// pushed through AccessService.WatchRevocations, and an `auth` `logout`
+	// audit event is written for it), whichever user it belonged to. Ignored
+	// otherwise, and when the token is unknown, ended or expired. The token
+	// arrives only with the default query response mode (a top-level GET to the
+	// callback carries the SameSite=Lax portal cookie; a `form_post` callback
+	// does not).
+	PreviousSessionToken string `protobuf:"bytes,7,opt,name=previous_session_token,json=previousSessionToken,proto3" json:"previous_session_token,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *CompleteLoginRequest) Reset() {
@@ -321,6 +364,13 @@ func (x *CompleteLoginRequest) GetContext() *RequestContext {
 		return x.Context
 	}
 	return nil
+}
+
+func (x *CompleteLoginRequest) GetPreviousSessionToken() string {
+	if x != nil {
+		return x.PreviousSessionToken
+	}
+	return ""
 }
 
 // CompleteLoginResponse returns the new session.
@@ -628,27 +678,29 @@ var File_zeroray_edge_v1_auth_proto protoreflect.FileDescriptor
 
 const file_zeroray_edge_v1_auth_proto_rawDesc = "" +
 	"\n" +
-	"\x1azeroray/edge/v1/auth.proto\x12\x0fzeroray.edge.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1bzeroray/edge/v1/types.proto\"\xa3\x01\n" +
+	"\x1azeroray/edge/v1/auth.proto\x12\x0fzeroray.edge.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1bzeroray/edge/v1/types.proto\"\xbb\x01\n" +
 	"\x11StartLoginRequest\x12\x15\n" +
 	"\x06idp_id\x18\x01 \x01(\tR\x05idpId\x12\x1d\n" +
 	"\n" +
 	"login_hint\x18\x02 \x01(\tR\tloginHint\x12\x1d\n" +
 	"\n" +
 	"return_url\x18\x03 \x01(\tR\treturnUrl\x129\n" +
-	"\acontext\x18\x04 \x01(\v2\x1f.zeroray.edge.v1.RequestContextR\acontext\"\xbc\x01\n" +
+	"\acontext\x18\x04 \x01(\v2\x1f.zeroray.edge.v1.RequestContextR\acontext\x12\x16\n" +
+	"\x06prompt\x18\x05 \x01(\tR\x06prompt\"\xbc\x01\n" +
 	"\x12StartLoginResponse\x12+\n" +
 	"\x11authorization_url\x18\x01 \x01(\tR\x10authorizationUrl\x12'\n" +
 	"\x0fbrowser_binding\x18\x02 \x01(\tR\x0ebrowserBinding\x12\x15\n" +
 	"\x06idp_id\x18\x03 \x01(\tR\x05idpId\x129\n" +
 	"\n" +
-	"expires_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"\xe7\x01\n" +
+	"expires_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"\x9d\x02\n" +
 	"\x14CompleteLoginRequest\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\tR\x04code\x12\x14\n" +
 	"\x05state\x18\x02 \x01(\tR\x05state\x12'\n" +
 	"\x0fbrowser_binding\x18\x03 \x01(\tR\x0ebrowserBinding\x12\x14\n" +
 	"\x05error\x18\x04 \x01(\tR\x05error\x12+\n" +
 	"\x11error_description\x18\x05 \x01(\tR\x10errorDescription\x129\n" +
-	"\acontext\x18\x06 \x01(\v2\x1f.zeroray.edge.v1.RequestContextR\acontext\"\x8f\x01\n" +
+	"\acontext\x18\x06 \x01(\v2\x1f.zeroray.edge.v1.RequestContextR\acontext\x124\n" +
+	"\x16previous_session_token\x18\a \x01(\tR\x14previousSessionToken\"\x8f\x01\n" +
 	"\x15CompleteLoginResponse\x12#\n" +
 	"\rsession_token\x18\x01 \x01(\tR\fsessionToken\x122\n" +
 	"\asession\x18\x02 \x01(\v2\x18.zeroray.edge.v1.SessionR\asession\x12\x1d\n" +

@@ -89,7 +89,8 @@ export function newNode(type: NodeType, label?: string): PolicyNode {
     case "rule:ip_range":
       return withLabel({ rule: "ip_range", in: [] });
     case "rule:mfa":
-      return withLabel({ rule: "mfa", methods: ["otp"] });
+      // Accept both TOTP and security-key logins by default (FR-IDN-04, issue #66).
+      return withLabel({ rule: "mfa", methods: ["otp", "hwk"] });
     case "rule:webhook":
       return withLabel({ rule: "webhook", endpoint: "" });
   }

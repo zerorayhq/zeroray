@@ -578,7 +578,7 @@ export const en = {
   "policy.hint.timeTo": "HH:MM or 24:00. A window that ends before it starts runs past midnight.",
   "policy.hint.countries": "ISO 3166-1 alpha-2 codes such as CZ or DE, one per line. Unknown locations never match.",
   "policy.hint.ranges": "IPv4 or IPv6 ranges such as 10.20.0.0/16, one per line.",
-  "policy.hint.mfa": "Matches when the login carries one of the methods or levels. Fill in at least one list.",
+  "policy.hint.mfa": "Matches when the login carries one of the methods or levels. Fill in at least one list. Common amr values: otp (one-time code), hwk (security key).",
   "policy.family.chrome": "Chrome",
   "policy.family.firefox": "Firefox",
   "policy.family.edge": "Edge",

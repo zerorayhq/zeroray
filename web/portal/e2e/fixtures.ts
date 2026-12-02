@@ -1,7 +1,7 @@
 // Shared fixtures: every test checks that the page made no request to
 // another origin, raised no CSP violation and that every Portal API call it
 // made was valid against the contract (the fake records violations).
-import { errors, expect, test as base, type Page, type Response } from "@playwright/test";
+import { errors, expect, test as base, type Page, type Request, type Response } from "@playwright/test";
 
 type Fixtures = { scenario: string; guard: { violations: string[] } };
 
@@ -60,6 +60,27 @@ async function arrived(page: Page, origin: string): Promise<boolean> {
   return false;
 }
 
+/**
+ * leadsTo reports whether a main-frame document response answers a request
+ * for target, directly or at the end of its HTTP redirect chain. The page
+ * may have moved on since (a script redirect to the identity provider), so
+ * callers check every navigation response of the attempt.
+ */
+function leadsTo(response: Response, target: string): boolean {
+  const want = withoutHash(target);
+  for (let req: Request | null = response.request(); req; req = req.redirectedFrom()) {
+    if (withoutHash(req.url()) === want) return true;
+  }
+  return false;
+}
+
+/** withoutHash drops the fragment, which request URLs never carry. */
+function withoutHash(url: string): string {
+  const u = new URL(url);
+  u.hash = "";
+  return u.href;
+}
+
 export const test = base.extend<Fixtures>({
   scenario: ["one-idp", { option: true }],
   // Navigations wait only until the response commits, and a navigation
@@ -73,6 +94,15 @@ export const test = base.extend<Fixtures>({
   // decides whether it arrived (continue) or not (navigate again). Every
   // test then waits for the elements it needs, so nothing depends on
   // lifecycle events. An explicit waitUntil or timeout still wins.
+  //
+  // The wrapper fails closed: a retry is accepted only when the old
+  // document was marked, the page is on the expected origin and no
+  // main-frame response of the attempt contradicts the target (when there
+  // are responses, one must be for the target or its redirect chain). The
+  // returned response is the attempt's last main-frame response, which can
+  // be a later script redirect (for example to the identity provider). Every goto must still be followed by assertions specific to the
+  // target page, because the wrapper cannot tell a right page from a wrong
+  // one on the same origin.
   page: async ({ page, baseURL }, use, testInfo) => {
     const origin = new URL(baseURL ?? "").origin;
     const goto = page.goto.bind(page);
@@ -86,22 +116,33 @@ export const test = base.extend<Fixtures>({
         // page.goto would have returned.
         const marked = await markDeparture(page);
         let response: Response | null = null;
+        const seen: Response[] = [];
         const onResponse = (r: Response) => {
-          if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) response = r;
+          if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) {
+            response = r;
+            seen.push(r);
+          }
         };
         page.on("response", onResponse);
         try {
           return await goto(url, { waitUntil: "commit", timeout: navigationAttemptMs, ...options });
         } catch (err) {
-          const lost = err instanceof errors.TimeoutError || /interrupted by another navigation/.test(String(err));
+          // An interrupted navigation is a lost one only on a retry, when the
+          // previous attempt's lost navigation can interrupt it; on the first
+          // attempt it is a real failure, as with plain page.goto.
+          const interrupted = attempt > 1 && /interrupted by another navigation/.test(String(err));
+          const lost = err instanceof errors.TimeoutError || interrupted;
           if (!lost || attempt >= navigationAttempts) throw err;
           // Annotated before the check, so a hang there still leaves a trace.
           const note = { type: "navigation-retry", description: `${target}: attempt ${attempt} lost, checking the page` };
           testInfo.annotations.push(note);
-          const ok = await arrived(page, origin);
+          // A response that is not for the target proves a wrong page; no
+          // response at all (Firefox can lose the events together with the
+          // navigation) leaves the decision to the marker and the origin.
+          const ok = marked && (await arrived(page, origin)) && (seen.length === 0 || seen.some((r) => leadsTo(r, target)));
           note.description =
             `${target}: attempt ${attempt} lost, ${ok ? "page arrived" : "navigating again"}` +
-            (marked ? "" : " (the old document could not be marked, so the check may accept it)");
+            (marked ? "" : " (the old document could not be marked)");
           if (ok) return response;
         } finally {
           page.off("response", onResponse);
