@@ -17,6 +17,7 @@ import (
 	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
 	"github.com/zerorayhq/zeroray/internal/contracts"
+	"github.com/zerorayhq/zeroray/internal/controlplane/core/adminaudit"
 	"github.com/zerorayhq/zeroray/internal/platform/problem"
 	"github.com/zerorayhq/zeroray/internal/policy"
 )
@@ -251,14 +252,18 @@ func (s *Service) CreatePolicy(ctx context.Context, req adminapi.CreatePolicyReq
 	if b.Description != nil {
 		rec.Description = *b.Description
 	}
-	if err := s.store.CreatePolicy(ctx, rec); errors.Is(err, ErrNameTaken) {
+	p, err := toAPI(rec, &usage{})
+	if err != nil {
+		return nil, err
+	}
+	actx, err := withAdminAudit(ctx, adminaudit.ActionCreate, policyTarget(rec), nil, p, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.CreatePolicy(actx, rec); errors.Is(err, ErrNameTaken) {
 		return adminapi.CreatePolicy409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse: adminapi.ConflictApplicationProblemPlusJSONResponse(
 			conflict("name_taken", "A policy named "+strconv.Quote(b.Name)+" already exists."))}, nil
 	} else if err != nil {
-		return nil, err
-	}
-	p, err := toAPI(rec, &usage{})
-	if err != nil {
 		return nil, err
 	}
 	return adminapi.CreatePolicy201JSONResponse{Body: p, Headers: adminapi.CreatePolicy201ResponseHeaders{
@@ -409,7 +414,19 @@ func (s *Service) UpdatePolicy(ctx context.Context, req adminapi.UpdatePolicyReq
 			revs = append(revs, s.revocations.scope(TargetApplication, a, nil, edgev1.RevocationReason_REVOCATION_REASON_POLICY_CHANGED))
 		}
 	}
-	switch err := s.store.UpdatePolicy(ctx, next, newVersion, revs); {
+	before, err := toAPI(cur, &u)
+	if err != nil {
+		return nil, err
+	}
+	p, err := toAPI(next, &u)
+	if err != nil {
+		return nil, err
+	}
+	actx, err := withAdminAudit(ctx, adminaudit.ActionUpdate, policyTarget(next), before, p, nil)
+	if err != nil {
+		return nil, err
+	}
+	switch err := s.store.UpdatePolicy(actx, next, newVersion, revs); {
 	case errors.Is(err, ErrRevisionMismatch):
 		return adminapi.UpdatePolicy412ApplicationProblemPlusJSONResponse{PreconditionFailedApplicationProblemPlusJSONResponse: adminapi.PreconditionFailedApplicationProblemPlusJSONResponse(preconditionFailed())}, nil
 	case errors.Is(err, ErrNameTaken):
@@ -423,10 +440,6 @@ func (s *Service) UpdatePolicy(ctx context.Context, req adminapi.UpdatePolicyReq
 	if len(revs) > 0 {
 		s.log.InfoContext(ctx, "grants revoked after policy change", "policy_id", next.ID, "applications", len(revs))
 		s.revocations.wake()
-	}
-	p, err := toAPI(next, &u)
-	if err != nil {
-		return nil, err
 	}
 	return adminapi.UpdatePolicy200JSONResponse{Body: p, Headers: adminapi.UpdatePolicy200ResponseHeaders{ETag: p.Etag}}, nil
 }
@@ -488,7 +501,15 @@ func (s *Service) DeletePolicy(ctx context.Context, req adminapi.DeletePolicyReq
 		return adminapi.DeletePolicy409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse: adminapi.ConflictApplicationProblemPlusJSONResponse(
 			conflict("in_use", fmt.Sprintf("Policy %s is still referenced by %d applications and %d policies.", cur.Name, n, m)))}, nil
 	}
-	switch err := s.store.DeletePolicy(ctx, req.Id.String(), cur.Revision); {
+	before, err := toAPI(cur, &u)
+	if err != nil {
+		return nil, err
+	}
+	actx, err := withAdminAudit(ctx, adminaudit.ActionDelete, policyTarget(cur), before, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	switch err := s.store.DeletePolicy(actx, req.Id.String(), cur.Revision); {
 	case errors.Is(err, ErrRevisionMismatch):
 		return adminapi.DeletePolicy412ApplicationProblemPlusJSONResponse{PreconditionFailedApplicationProblemPlusJSONResponse: adminapi.PreconditionFailedApplicationProblemPlusJSONResponse(preconditionFailed())}, nil
 	case errors.Is(err, contracts.ErrNotFound):
