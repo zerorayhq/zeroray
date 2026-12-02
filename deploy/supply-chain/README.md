@@ -19,6 +19,7 @@ deploy/supply-chain/verify.sh ghcr.io/zerorayhq/zeroray/ray:v0.3.0
 | `signing-config.json` | No certificate authority, transparency log or timestamp authority: nothing goes to public Sigstore services |
 | `verify.sh` | Checks signatures and attestations against `cosign.pub` |
 | `notices.py` | `THIRD_PARTY_NOTICES.md` from the SBOMs, with the copyleft components and their source locations; fails on a Go module without a licence and warns on any other component without one (ADR-0066) |
+| `image-licences.sh` | Licence texts for `/licenses` of an image, run in the build stage of `cmd/*/Dockerfile`: ZeroRay's `LICENSE`, the Go standard library's, and the licence files of every module in the binary's build information; fails on a module without one |
 | `licence-overrides.json` | Reviewed licences for components whose SBOM entry has none, keyed by package URL (with or without version), each with a reason |
 | `extra-components.json` | Components a scan cannot see or cannot license, per image: built from source inside the guacd base image (`ray`; update with `GUACD_IMAGE`), and the Go binaries of the step-ca base image (`acme-ca`; update with the `FROM` of `deploy/acme-ca/Dockerfile`) |
 | `cosign.pub` | Public key; added by the maintainer who creates the key pair (not yet present) |

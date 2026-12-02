@@ -106,3 +106,25 @@ images are signed in the release workflow, and nothing about image names or cont
 ADR-0066 turns on Syft's Go module licence search in `sbom.sh` and makes `notices.py` fail on a Go module
 without a licence and warn on any other component without one, with reviewed exceptions in
 `deploy/supply-chain/licence-overrides.json`.
+
+## Update for licence texts in the images
+
+Issue #40 asks for the licence notice to ship inside the images, not only with the release. Every release
+image now has `/licenses`:
+
+- Control plane, data plane and ray: `deploy/supply-chain/image-licences.sh` runs in the build stage of
+  `cmd/*/Dockerfile` after `go build`. It copies ZeroRay's `LICENSE`, the Go standard library's licence and
+  the `LICENSE`, `LICENCE`, `COPYING`, `NOTICE` and `PATENTS` files of every module listed in the binary's
+  build information (`go version -m`) from the module cache, writes an index (`README.md`), and fails the
+  build when a module has no licence file. No new tool is needed; the operating system packages of the base
+  image keep their copyright files in `/usr/share/doc`.
+- Ray release image (`deploy/ray/Dockerfile`): keeps `/licenses` of the static ray image, adds the licence
+  texts of the components the guacd base builds from source (`deploy/ray/licenses/`, taken from the upstream
+  release tags named in `extra-components.json`; libssh2's is already in the base image) under
+  `/licenses/guacd/`, and the notice with the written offer as `/licenses/THIRD_PARTY.md`.
+- ACME CA image: `deploy/acme-ca/LICENSES.md` as `/licenses/THIRD_PARTY.md`, with the step programs, the
+  Debian copyright files and the written offer. The licence files of the Go modules inside the upstream step
+  binaries are not copied into the image; they are listed with their licences in the image's SBOM and in the
+  release notice.
+
+The texts in `deploy/ray/licenses/` are updated together with `GUACD_IMAGE` and `extra-components.json`.

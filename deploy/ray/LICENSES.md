@@ -18,6 +18,10 @@ This image (`zeroray/ray`) contains, besides the ZeroRay ray binary:
   Every package with its version and licence is listed in the SPDX SBOM attached to
   each image in the registry and in `THIRD_PARTY_NOTICES.md` of the release (ADR-0048).
 
+The licence texts of the components in the table are in `/licenses/guacd/<component>/` (libssh2's in `/opt/guacamole/share/doc/libssh2/`);
+the licence texts of ZeroRay (AGPL-3.0) and of the Go modules of the ray binary are in `/licenses/LICENSE`
+and `/licenses/go/` (see `/licenses/README.md`).
+
 All components are used unmodified. ZeroRay images are published on the GitHub container registry. The
 complete corresponding source of the GPL and LGPL components is published at the upstream locations listed
 above and in the release notice, and for at least three years after each release the maintainers provide a

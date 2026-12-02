@@ -22,6 +22,7 @@ RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY api/ api/
 COPY cmd/ cmd/
 COPY internal/ internal/
+COPY LICENSE deploy/supply-chain/image-licences.sh ./
 # The portal Go package embeds web/portal/dist/app when it was built
 # (npm run build in web/portal, ADR-0011); without it the portal host
 # answers 503.
@@ -31,8 +32,13 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     go build -trimpath -ldflags "-s -w -X main.version=${VERSION} -X main.revision=${REVISION}" \
       -o /out/dataplane ./cmd/dataplane
 
+# Licence texts of ZeroRay, the Go standard library and every linked module
+# (issue #40, ADR-0048).
+RUN --mount=type=cache,target=/go/pkg/mod ./image-licences.sh /out/licenses /out/dataplane
+
 FROM ${RUNTIME_IMAGE}
 COPY --from=build /out/dataplane /usr/local/bin/dataplane
+COPY --from=build /out/licenses/ /licenses/
 USER nonroot:nonroot
 # 443: portal, applications and ray tunnels; 8443: edge link opened
 # by the control plane; 8444: peer relay; 9090: /healthz, /readyz, /metrics

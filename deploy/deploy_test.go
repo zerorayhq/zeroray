@@ -1801,6 +1801,98 @@ func TestThirdPartyNotices_SupplyChain(t *testing.T) {
 	}
 }
 
+// TestImageLicenceFiles_SupplyChain checks that every release image ships
+// its licences under /licenses (issue #40, ADR-0048): the Go images collect
+// ZeroRay's licence and the licence files of every linked module with
+// deploy/supply-chain/image-licences.sh, the ray release image keeps them and
+// adds the texts of the guacd components, and the ACME CA image carries its
+// notice.
+func TestImageLicenceFiles_SupplyChain(t *testing.T) {
+	root := repoRoot(t)
+	want := map[string][]string{
+		"cmd/controlplane/Dockerfile": {"image-licences.sh /out/licenses /out/controlplane", "COPY --from=build /out/licenses/ /licenses/"},
+		"cmd/dataplane/Dockerfile":    {"image-licences.sh /out/licenses /out/dataplane", "COPY --from=build /out/licenses/ /licenses/"},
+		"cmd/ray/Dockerfile":          {"image-licences.sh /out/licenses /out/ray", "COPY --from=build /out/licenses/ /licenses/"},
+		"deploy/ray/Dockerfile":       {"COPY --from=ray /licenses/ /licenses/", "COPY licenses/ /licenses/guacd/", "LICENSES.md /licenses/THIRD_PARTY.md"},
+		"deploy/acme-ca/Dockerfile":   {"LICENSES.md /licenses/THIRD_PARTY.md"},
+	}
+	for f, needles := range want {
+		b, err := os.ReadFile(filepath.Join(root, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range needles {
+			if !strings.Contains(string(b), n) {
+				t.Errorf("%s lacks %q", f, n)
+			}
+		}
+	}
+	for _, f := range []string{"guacamole-server/LICENSE", "guacamole-server/NOTICE", "freerdp/LICENSE",
+		"libvncserver/COPYING", "libwebsockets/LICENSE", "libtelnet/COPYING"} {
+		if _, err := os.Stat(filepath.Join(root, "deploy/ray/licenses", f)); err != nil {
+			t.Errorf("ray image licence text: %v", err)
+		}
+	}
+}
+
+// TestImageLicencesScript_SupplyChain runs deploy/supply-chain/image-licences.sh
+// on a freshly built ray binary and checks that ZeroRay's licence, the Go
+// standard library's and one file per linked module end up in the output
+// (issue #40, ADR-0048).
+func TestImageLicencesScript_SupplyChain(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a binary")
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+	root := repoRoot(t)
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "ray")
+	build := exec.Command("go", "build", "-trimpath", "-o", bin, "./cmd/ray")
+	build.Dir = root
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	out := filepath.Join(tmp, "licenses")
+	run := exec.Command(bash, filepath.Join(root, "deploy/supply-chain/image-licences.sh"), out, bin)
+	run.Dir = root
+	if b, err := run.CombinedOutput(); err != nil {
+		t.Fatalf("image-licences.sh: %v\n%s", err, b)
+	}
+	for _, f := range []string{"LICENSE", "README.md", "go/stdlib/LICENSE"} {
+		if _, err := os.Stat(filepath.Join(out, f)); err != nil {
+			t.Error(err)
+		}
+	}
+	info, err := exec.Command("go", "version", "-m", bin).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	readme, _ := os.ReadFile(filepath.Join(out, "README.md"))
+	n := 0
+	for _, line := range strings.Split(string(info), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 3 || f[0] != "dep" {
+			continue
+		}
+		n++
+		mod := f[1] + "@" + f[2]
+		entries, err := os.ReadDir(filepath.Join(out, "go", mod))
+		if err != nil || len(entries) == 0 {
+			t.Errorf("no licence file for %s", mod)
+		}
+		if !strings.Contains(string(readme), "`"+mod+"`") {
+			t.Errorf("README.md does not list %s", mod)
+		}
+	}
+	if n == 0 {
+		t.Error("the ray binary lists no modules")
+	}
+}
+
 // splitBase returns the k3d values with the edge enabled, the base of the
 // split topology renders (ADR-0051).
 func splitBase(t *testing.T) []string {

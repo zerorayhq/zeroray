@@ -26,8 +26,12 @@ COPY --from=ray /usr/local/bin/ray /usr/local/bin/ray
 # under drive/), owned by the same non-root user as in the static image.
 COPY --from=ray --chown=65532:65532 --chmod=0700 /var/lib/zeroray/ray /var/lib/zeroray/ray
 COPY --chmod=0555 entrypoint.sh /usr/local/bin/zeroray-ray-entrypoint
-# Third-party licence notice (issue #124, ADR-0048); the full package list is
-# the image's SBOM.
+# Licences (issue #40, ADR-0048): ZeroRay and the Go modules of the ray
+# binary from the static image, the licence texts of the components the guacd
+# base builds from source (libssh2's is already in /opt/guacamole/share/doc),
+# and the third-party notice; the full package list is the image's SBOM.
+COPY --from=ray /licenses/ /licenses/
+COPY licenses/ /licenses/guacd/
 COPY --chmod=0444 LICENSES.md /licenses/THIRD_PARTY.md
 # guacd and FreeRDP write their runtime files below HOME and TMPDIR; with a
 # read-only root filesystem only the /tmp mount is writable.
