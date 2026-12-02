@@ -37,6 +37,13 @@ test("new nodes have the requested type", () => {
   assert.deepEqual(validateDocument(emptyDocument()).map((i) => i.field), ["idp", "in"]);
 });
 
+test("a new MFA rule accepts TOTP and security-key logins (FR-IDN-04)", () => {
+  // Keycloak reports amr otp for TOTP and hwk for WebAuthn; a default of only otp
+  // would deny every security-key login (issue #66).
+  assert.deepEqual(newNode("rule:mfa"), { rule: "mfa", methods: ["otp", "hwk"] });
+  assert.deepEqual(validateDocument({ ...emptyDocument(), root: newNode("rule:mfa") }), []);
+});
+
 test("pointer helpers", () => {
   const doc = { schema: "zeroray.policy/v1", root: { all: [{ rule: "country", in: ["CZ"] }, { not: { ref: "x" } }] } };
   assert.deepEqual(at(doc, "/root/all/0/in"), ["CZ"]);
