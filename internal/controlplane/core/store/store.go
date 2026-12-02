@@ -225,6 +225,34 @@ func CurrentRevision(ctx context.Context, q Querier) (uint64, error) {
 	return nonNegative(rev), nil
 }
 
+// IssueTime returns the issued_at for the signed ray configurations of
+// revision rev: the later of now and the latest issued_at any replica has
+// recorded, truncated to microseconds. It records the result on rev, so
+// issued_at never decreases as the revision grows, even on a replica whose
+// clock lags (api/spec/access-grant.md section 2.3, ADR-0042). It takes
+// the revision lock, so concurrent calls see each other's results.
+func IssueTime(ctx context.Context, pool *pgxpool.Pool, rev uint64, now time.Time) (time.Time, error) {
+	issued := now.UTC().Truncate(time.Microsecond)
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, revisionLockKey); err != nil {
+			return fmt.Errorf("store: lock revision: %w", err)
+		}
+		var latest *time.Time
+		if err := tx.QueryRow(ctx, `SELECT max(issued_at) FROM config_revisions`).Scan(&latest); err != nil {
+			return fmt.Errorf("store: latest issued_at: %w", err)
+		}
+		if latest != nil && latest.After(issued) {
+			issued = latest.UTC()
+		}
+		// Without any revision (rev 0) there is no row to record on.
+		if _, err := tx.Exec(ctx, `UPDATE config_revisions SET issued_at = $2 WHERE revision = $1`, rev, issued); err != nil {
+			return fmt.Errorf("store: record issued_at: %w", err)
+		}
+		return nil
+	})
+	return issued, err
+}
+
 // AppendAudit writes an admin audit event (IF-8 JSON, without prev_hash and
 // hash) to the outbox in tx (FR-AUD-02, ADR-0016).
 func AppendAudit(ctx context.Context, tx Querier, eventID string, eventJSON []byte) error {
