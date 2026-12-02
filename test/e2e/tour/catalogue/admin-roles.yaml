@@ -1,0 +1,107 @@
+area: admin-roles
+title: Admin roles and the Admin API
+owner: { ws: 7, agent: admin-ui-engineer }
+features:
+  - id: admin-roles.rbac-read
+    title: Every read operation of the Admin API follows the role table
+    requirements: [FR-ADM-02, FR-ADM-03]
+    owner: { ws: 1, agent: controlplane-engineer }
+    status: active
+    level: smoke
+    generated: true
+    roles: [system-admin, policy-admin, auditor]
+    matrix: { role: [system-admin, policy-admin, auditor] }
+    covers: {}
+    given: The role table is web/admin/src/generated/operations.ts, generated from the contract's x-zeroray-roles.
+    steps:
+      - The administrator calls every read operation of the Admin API with its own session, with the ID of an object that does not exist where the path needs one.
+    expect:
+      - Each call is refused with 403 exactly when the role table does not list the role, and never with 401.
+    spec: scenarios/admin-roles/rbac-read.spec.ts
+
+  - id: admin-roles.rbac-write
+    title: Every write operation of the Admin API follows the role table
+    requirements: [FR-ADM-02, FR-ADM-03]
+    owner: { ws: 1, agent: controlplane-engineer }
+    status: active
+    level: full
+    generated: true
+    roles: [system-admin, policy-admin, auditor]
+    matrix: { role: [system-admin, policy-admin, auditor] }
+    covers: {}
+    steps:
+      - The administrator calls every write operation with an empty body or the ID of an object that does not exist, so that nothing can change.
+    expect:
+      - Each call is refused with 403 exactly when the role table does not list the role, and never with 401 or a success.
+    spec: scenarios/admin-roles/rbac-write.spec.ts
+
+  - id: admin-roles.navigation
+    title: The admin navigation and pages match the role
+    requirements: [FR-ADM-01, FR-ADM-02]
+    status: active
+    level: smoke
+    generated: true
+    roles: [system-admin, policy-admin, auditor]
+    matrix: { role: [system-admin, policy-admin, auditor] }
+    covers: {}
+    given: The pages are the entries of web/admin/src/nav.ts with the read operation each needs.
+    steps:
+      - The administrator opens the admin UI.
+      - The administrator opens every admin page directly by its address.
+    expect:
+      - The navigation shows exactly the pages whose read operation the role may call.
+      - Each permitted page shows its heading and help content; every other page shows the permission page.
+    spec: scenarios/admin-roles/navigation.spec.ts
+
+  - id: admin-roles.read-only-controls
+    title: Roles without write access see read-only screens
+    requirements: [FR-ADM-02]
+    status: active
+    level: smoke
+    roles: [policy-admin, auditor]
+    covers:
+      pages: [/applications, /policies]
+      operations: [getApplication, getPolicy]
+    steps:
+      - Policy Administrator opens an existing application.
+      - Auditor opens an existing policy.
+    expect:
+      - Policy Administrator sees the application read-only, without save or delete, but may assign its policy.
+      - The Auditor sees the policy read-only, without save or delete.
+    spec: scenarios/admin-roles/read-only-controls.spec.ts
+
+  - id: admin-roles.api-token-lifecycle
+    title: An API token is issued once, works within its role and stops working when deleted
+    requirements: [FR-ADM-02, FR-ADM-03]
+    status: active
+    level: full
+    roles: [system-admin]
+    covers:
+      pages: [/api-tokens]
+      operations: [createApiToken, listApiTokens, getApiToken, deleteApiToken]
+    steps:
+      - System Administrator creates a run-scoped API token with the role Auditor; the token is shown once.
+      - The token lists the applications through the Admin API.
+      - The token tries to create a ray group.
+      - System Administrator deletes the token.
+    expect:
+      - Listing works, creating is refused with 403, and after the deletion the token is refused with 401.
+    spec: scenarios/admin-roles/api-token-lifecycle.spec.ts
+
+  - id: admin-roles.role-mappings
+    title: A System Administrator maps an identity provider group to an admin role
+    requirements: [FR-ADM-02, FR-AUD-02]
+    status: active
+    level: full
+    roles: [system-admin]
+    covers:
+      pages: [/admin-role-mappings]
+      operations: [listAdminRoleMappings, createAdminRoleMapping, getAdminRoleMapping, updateAdminRoleMapping, deleteAdminRoleMapping]
+    steps:
+      - System Administrator maps a run-scoped group of the test identity provider to the Auditor role.
+      - System Administrator gives the mapping a display name.
+      - System Administrator deletes the mapping.
+    expect:
+      - The mapping is stored with the role, renamed, and gone at the end.
+      - The three changes are audited, the update with before and after values.
+    spec: scenarios/admin-roles/role-mappings.spec.ts

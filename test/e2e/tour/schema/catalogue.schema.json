@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zeroray.dev/schema/tour-catalogue.json",
+  "title": "ZeroRay feature tour: catalogue area file",
+  "description": "One file per area under test/e2e/tour/catalogue/. Each feature says in plain English what is tested; the Playwright spec named in `spec` implements it (ADR-0061).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["area", "owner", "features"],
+  "properties": {
+    "area": { "$ref": "#/$defs/name", "description": "Area name; must equal the file name without .yaml." },
+    "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+    "owner": { "$ref": "#/$defs/owner" },
+    "features": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/feature" } }
+  },
+  "$defs": {
+    "name": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$" },
+    "owner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ws", "agent"],
+      "properties": {
+        "ws": { "type": "integer", "minimum": 0, "maximum": 13 },
+        "agent": { "type": "string", "pattern": "^[a-z]+(-[a-z]+)*$" }
+      }
+    },
+    "role": {
+      "enum": ["system-admin", "policy-admin", "auditor", "user-allowed", "user-denied", "user-mfa", "user-totp"]
+    },
+    "capability": {
+      "description": "Something the installation or the run must offer. A feature whose capability is missing is reported as not run, never as passed.",
+      "enum": [
+        "existing-http-app",
+        "existing-remote-app",
+        "app-routing",
+        "recording",
+        "multiple-idps",
+        "totp-user",
+        "webauthn-user",
+        "kit-ray",
+        "remote-targets",
+        "siem-sink",
+        "webhook-stub",
+        "acme",
+        "keycloak-admin",
+        "break-glass"
+      ]
+    },
+    "browser": { "enum": ["chrome", "firefox", "edge", "webkit"] },
+    "text": { "type": "string", "minLength": 3, "maxLength": 400 },
+    "feature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "requirements", "status", "level", "roles", "covers", "steps", "expect"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*\\.[a-z][a-z0-9]*(-[a-z0-9]+)*$", "description": "<area>.<kebab-name>; unique and never reused." },
+        "title": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "requirements": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^(FR|NFR)-[A-Z]+-[0-9]{2}$" },
+          "description": "Requirement IDs of the specification. Empty only for features that guard quality rules without an ID of their own."
+        },
+        "owner": { "$ref": "#/$defs/owner", "description": "Overrides the area owner." },
+        "status": { "enum": ["planned", "active", "quarantined"] },
+        "level": { "enum": ["smoke", "full"], "description": "smoke changes nothing on the installation; full creates and deletes run-scoped data." },
+        "roles": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/role" } },
+        "needs": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/capability" } },
+        "browsers": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/browser" }, "description": "Only these browser projects run the feature; default all." },
+        "generated": { "type": "boolean", "description": "The cases come from the product (operations.ts, nav.ts); covers does not count as functional coverage." },
+        "covers": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "pages": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^/" }, "description": "Admin UI pages (web/admin/src/nav.ts hrefs)." },
+            "portal_routes": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^/" }, "description": "Portal routes (web/portal/src/App.tsx)." },
+            "operations": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z][A-Za-z]+$" }, "description": "Admin API operation IDs (web/admin/src/generated/operations.ts)." }
+          }
+        },
+        "matrix": {
+          "type": "object",
+          "maxProperties": 1,
+          "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
+          "additionalProperties": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" } },
+          "description": "Each value becomes its own result row."
+        },
+        "data": { "type": "string", "pattern": "^data/[a-z0-9-]+\\.yaml$", "description": "Table of cases (catalogue/data/); each case becomes its own result row." },
+        "given": { "$ref": "#/$defs/text" },
+        "steps": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/text" } },
+        "expect": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/text" } },
+        "spec": { "type": "string", "pattern": "^scenarios/[a-z0-9-]+/[a-z0-9-]+\\.spec\\.ts$" },
+        "note": { "$ref": "#/$defs/text", "description": "Why a feature is planned or quarantined, or what limits it." },
+        "issue": { "type": "integer", "minimum": 1, "description": "GitHub issue; required when quarantined." },
+        "until": { "type": "string", "format": "date", "description": "Quarantine end; required when quarantined." }
+      },
+      "allOf": [
+        { "if": { "properties": { "status": { "const": "active" } } }, "then": { "required": ["spec"] } },
+        { "if": { "properties": { "status": { "const": "quarantined" } } }, "then": { "required": ["spec", "issue", "until", "note"] } },
+        { "if": { "properties": { "status": { "const": "planned" } } }, "then": { "required": ["note"] } },
+        { "not": { "required": ["matrix", "data"] } }
+      ]
+    }
+  }
+}
