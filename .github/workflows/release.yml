@@ -54,8 +54,15 @@ jobs:
         run: |
           ci/scripts/release_meta.py "$TAG" >/dev/null
           [ "$GITHUB_REF_NAME" = main ] || { echo "Start a manual release from main."; exit 1; }
-          git tag "$TAG" "$GITHUB_SHA"
-          git push origin "refs/tags/$TAG"
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+            # Re-run of a release whose tag exists: build the tagged commit.
+            git fetch origin "refs/tags/$TAG:refs/tags/$TAG"
+            git checkout --detach "$TAG"
+            echo "REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          else
+            git tag "$TAG" "$GITHUB_SHA"
+            git push origin "refs/tags/$TAG"
+          fi
       - name: Release metadata
         id: meta
         env:
@@ -66,7 +73,7 @@ jobs:
           . <(ci/scripts/release_meta.py "$TAG")
           [ -f "$RELEASE_NOTES" ] || { echo "The tag has no release notes: add $RELEASE_NOTES and tag again."; exit 1; }
           git fetch --quiet origin main
-          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD || { echo "$TAG is not on main"; exit 1; }
+          git merge-base --is-ancestor "${REVISION:-$GITHUB_SHA}" FETCH_HEAD || { echo "$TAG is not on main"; exit 1; }
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v3
@@ -92,7 +99,7 @@ jobs:
           for arch in amd64 arm64; do
             for b in dataplane ray; do
               CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath \
-                -ldflags "-s -w -X main.version=$RELEASE_VERSION -X main.revision=$GITHUB_SHA" \
+                -ldflags "-s -w -X main.version=$RELEASE_VERSION -X main.revision=${REVISION:-$GITHUB_SHA}" \
                 -o "bin/dist/zeroray-$b-linux-$arch" "./cmd/$b"
             done
           done
@@ -103,7 +110,7 @@ jobs:
           export PATH="$PWD/bin:$PATH"
           echo "${{ secrets.GITHUB_TOKEN }}" | crane auth login ghcr.io -u "${{ github.actor }}" --password-stdin
           for arch in amd64 arm64; do
-            OUT="$PWD/bin/dist" deploy/single-node/build-bundle.sh "$RELEASE_VERSION" "$arch"
+            REGISTRY="$IMAGE_PREFIX" OUT="$PWD/bin/dist" deploy/single-node/build-bundle.sh "$RELEASE_VERSION" "$arch"
           done
       - name: SBOMs, notices and signatures
         env:

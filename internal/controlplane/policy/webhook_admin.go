@@ -11,6 +11,7 @@ import (
 
 	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
 	"github.com/zerorayhq/zeroray/internal/contracts"
+	"github.com/zerorayhq/zeroray/internal/controlplane/core/adminaudit"
 	"github.com/zerorayhq/zeroray/internal/policy"
 )
 
@@ -188,7 +189,11 @@ func (h webhookEndpointsHandlers) CreateWebhookEndpoint(ctx context.Context, req
 		return nil, err
 	}
 	rec.HMACSecret = sealed
-	if err := s.store.CreateEndpoint(ctx, rec); errors.Is(err, ErrNameTaken) {
+	actx, err := withAdminAudit(ctx, adminaudit.ActionCreate, endpointTarget(rec), nil, endpointAudit(rec), secretsSet(in.secret))
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.CreateEndpoint(actx, rec); errors.Is(err, ErrNameTaken) {
 		return adminapi.CreateWebhookEndpoint409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse: adminapi.ConflictApplicationProblemPlusJSONResponse(
 			conflict("name_taken", "A webhook endpoint named "+strconv.Quote(rec.Name)+" already exists."))}, nil
 	} else if err != nil {
@@ -269,7 +274,11 @@ func (h webhookEndpointsHandlers) UpdateWebhookEndpoint(ctx context.Context, req
 			return nil, err
 		}
 	}
-	switch err := s.store.UpdateEndpoint(ctx, next); {
+	actx, err := withAdminAudit(ctx, adminaudit.ActionUpdate, endpointTarget(next), endpointAudit(cur), endpointAudit(next), secretsSet(in.secret))
+	if err != nil {
+		return nil, err
+	}
+	switch err := s.store.UpdateEndpoint(actx, next); {
 	case errors.Is(err, ErrRevisionMismatch):
 		return adminapi.UpdateWebhookEndpoint412ApplicationProblemPlusJSONResponse{PreconditionFailedApplicationProblemPlusJSONResponse: adminapi.PreconditionFailedApplicationProblemPlusJSONResponse(preconditionFailed())}, nil
 	case errors.Is(err, ErrNameTaken):
@@ -309,7 +318,11 @@ func (h webhookEndpointsHandlers) DeleteWebhookEndpoint(ctx context.Context, req
 		return adminapi.DeleteWebhookEndpoint409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse: adminapi.ConflictApplicationProblemPlusJSONResponse(
 			conflict("in_use", "The webhook endpoint is used by "+strconv.Itoa(len(users))+" policies; remove its webhook rules first."))}, nil
 	}
-	switch err := s.store.DeleteEndpoint(ctx, id, cur.Revision); {
+	actx, err := withAdminAudit(ctx, adminaudit.ActionDelete, endpointTarget(cur), endpointAudit(cur), nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	switch err := s.store.DeleteEndpoint(actx, id, cur.Revision); {
 	case errors.Is(err, ErrRevisionMismatch):
 		return adminapi.DeleteWebhookEndpoint412ApplicationProblemPlusJSONResponse{PreconditionFailedApplicationProblemPlusJSONResponse: adminapi.PreconditionFailedApplicationProblemPlusJSONResponse(preconditionFailed())}, nil
 	case errors.Is(err, contracts.ErrNotFound):
