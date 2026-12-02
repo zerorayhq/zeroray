@@ -22,8 +22,8 @@ import (
 
 	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
 	tunnelv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/tunnel/v1"
-	"github.com/zerorayhq/zeroray/internal/ray/tunnelclient"
 	"github.com/zerorayhq/zeroray/internal/contracts/hostkey"
+	"github.com/zerorayhq/zeroray/internal/ray/tunnelclient"
 )
 
 // HostKeySession is implemented by the remote session of an SSH

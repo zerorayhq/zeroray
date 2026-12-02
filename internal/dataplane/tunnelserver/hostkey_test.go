@@ -12,8 +12,8 @@ import (
 	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
 	tunnelv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/tunnel/v1"
-	"github.com/zerorayhq/zeroray/internal/ray/agent/agenttest"
 	"github.com/zerorayhq/zeroray/internal/contracts/fakes"
+	"github.com/zerorayhq/zeroray/internal/ray/agent/agenttest"
 )
 
 type relayFixture struct {

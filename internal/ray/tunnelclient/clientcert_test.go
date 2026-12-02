@@ -16,9 +16,9 @@ import (
 	"time"
 
 	tunnelv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/tunnel/v1"
-	"github.com/zerorayhq/zeroray/internal/ray/tunnelclient"
 	"github.com/zerorayhq/zeroray/internal/contracts/fakes"
 	"github.com/zerorayhq/zeroray/internal/contracts/tunnelframe"
+	"github.com/zerorayhq/zeroray/internal/ray/tunnelclient"
 )
 
 type nopHandler struct{ held chan net.Conn }
