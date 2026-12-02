@@ -338,7 +338,7 @@ func plugPKI(p *Plugged, d pluginDeps, auditSink contracts.AuditSink) (*pki.Serv
 		Notifier: configdist.Notifier{Store: d.store}, Rays: d.readers, RayObserver: rayObserver{}, Secrets: secrets,
 		Actor: principalName, Logger: d.logger.With("subsystem", "pki"), DNSProviders: dns,
 		MasterKeys: d.masterKeys, MasterKeyDestroyer: d.keyDestroyer, Rewrappers: rewrappers(d),
-		LinkCloser: closer,
+		LinkCloser: closer, DataPlaneStatus: dataPlaneStatus{q: d.pool},
 	})
 	if err != nil {
 		return nil, err
@@ -601,6 +601,11 @@ func edgeLink(cfg *Config, replica string, st *store.Store, dist *configdist.Dis
 			checks := make(chan struct{})
 			go func() { defer close(checks); checkEdgeLinks(ctx, dialer, dist) }()
 			defer func() { <-checks }()
+		}
+		if st != nil && st.Pool != nil {
+			reports := make(chan struct{})
+			go func() { defer close(reports); reportEdgeLinks(ctx, st.Pool, replica, dialer.Links, logger) }()
+			defer func() { <-reports }()
 		}
 		if m != nil {
 			certs := make(chan struct{})
