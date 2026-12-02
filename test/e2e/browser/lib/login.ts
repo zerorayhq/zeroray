@@ -1,16 +1,42 @@
-// Completes the identity provider pages in a real browser: password, TOTP
-// enrollment on the first login (the realm's CONFIGURE_TOTP required action)
-// and the TOTP code. Fields are found by their form names (username,
-// password, totp, totpSecret, otp), as in the Go harness.
-import { expect, type Page } from '@playwright/test';
+// Completes a portal sign-in in a real browser. Without a session the
+// helper starts the sign-in at the portal API (auth/start, with the
+// identity provider the policy names when the fixture has it), as the Go
+// harness does, instead of racing the login page's own forward to a single
+// provider (MR !291). Then it completes the identity provider pages:
+// password, TOTP enrollment on the first login (the realm's CONFIGURE_TOTP
+// required action) and the TOTP code. Fields are found by their form names
+// (username, password, totp, totpSecret, otp), as in the Go harness. It
+// returns once the portal API accepts the session.
+//
+// Not handled yet: realms whose second factor is a security key
+// (webauthn-register / webauthn-authenticate pages); the k3d realm uses TOTP.
+// The feature tour's sign-in (test/e2e/tour/framework/idp.ts) handles both.
+import type { Page } from '@playwright/test';
 import type { User } from './env';
 import { secretFromSetupForm, type TotpFile } from './totp';
 
-export async function completeIdpLogin(page: Page, user: User, totp: TotpFile, portalHost: string): Promise<void> {
+export async function completeIdpLogin(page: Page, user: User, totp: TotpFile, portalHost: string, idpId?: string): Promise<void> {
   let lastKind = '';
-  for (let step = 0; step < 8; step++) {
+  let started = false;
+  for (let step = 0; step < 10; step++) {
     await page.waitForLoadState('domcontentloaded');
-    if (new URL(page.url()).hostname === portalHost) return;
+    const here = new URL(page.url());
+    if (here.hostname === portalHost) {
+      // Being on the portal host is not yet a session: the portal's login
+      // page shows before it forwards to the identity provider.
+      const me = await page.request.get(`${here.origin}/api/portal/v1/me`);
+      if (me.status() === 200) return;
+      if (started) {
+        const error = here.searchParams.get('code') ?? here.searchParams.get('login_error') ?? '';
+        throw new Error(`back on the portal without a session after the identity provider: /me answered ${me.status()} at ${here.pathname}${error ? ` (${error})` : ''}`);
+      }
+      const q = new URLSearchParams({ return_to: `${here.origin}/` });
+      if (idpId) q.set('idp', idpId);
+      await page.goto(`${here.origin}/api/portal/v1/auth/start?${q.toString()}`, { waitUntil: 'domcontentloaded' });
+      started = true;
+      lastKind = '';
+      continue;
+    }
     const field = (name: string) => page.locator(`form input[name="${name}"]`);
     const submit = page.locator('form [type="submit"]').first();
     if ((await field('username').count()) > 0 && (await field('password').count()) > 0) {
@@ -40,5 +66,6 @@ export async function completeIdpLogin(page: Page, user: User, totp: TotpFile, p
     }
     await Promise.all([page.waitForNavigation(), submit.click()]);
   }
-  await expect(page).toHaveURL(new RegExp(`^https?://${portalHost.replace(/\./g, '\\.')}`));
+  throw new Error('the sign-in did not return to the portal with a session');
 }
+
