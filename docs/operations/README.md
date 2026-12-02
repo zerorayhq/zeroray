@@ -14,6 +14,7 @@ state which of those gaps the release still has.
 | [upgrade.md](upgrade.md) | Upgrading and rolling back a release, database migrations |
 | [backup-and-restore.md](backup-and-restore.md) | What to back up (database, PKCS#11 token, generated Secrets), how to restore |
 | [rays.md](rays.md) | Ray groups, enrollment tokens, running rays with Compose, rollout, revocation |
+| [client-address.md](client-address.md) | The client address behind a TLS-terminating reverse proxy: trusted `X-Forwarded-For` proxies, the SNI = Host rule, limits |
 | [certificates.md](certificates.md) | Server certificates for the portal, tunnel and application hosts; the internal CA; the private root for targets |
 | [identity-providers.md](identity-providers.md) | Keycloak and Microsoft Entra ID as identity providers, groups, home realm discovery, MFA |
 | [monitoring.md](monitoring.md) | The observability listener, Prometheus and Grafana, Zabbix, the built-in dashboard |

@@ -36,6 +36,9 @@ type Fixture struct {
 	AppID     string `json:"app_id"`
 	RayName   string `json:"ray_name"`
 	Expect    string `json:"expect"`
+	// IdPID is the identity provider the policy names; the browser
+	// suite signs in through it (auth/start?idp=).
+	IdPID string `json:"idp_id"`
 	// RemoteApps lists the remote-access applications (flow B).
 	RemoteApps []RemoteApp `json:"remote_apps"`
 }
@@ -97,7 +100,7 @@ func run(out string) error {
 	}
 	_, _, expect := sys.Target()
 	b, err := json.MarshalIndent(Fixture{PortalURL: sys.PortalURL(), AppURL: app.URL, AppName: app.Name, AppID: app.ID.String(),
-		RayName: name, Expect: expect, RemoteApps: remote}, "", "  ")
+		RayName: name, Expect: expect, IdPID: idp.String(), RemoteApps: remote}, "", "  ")
 	if err != nil {
 		return err
 	}
