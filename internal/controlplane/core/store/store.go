@@ -226,23 +226,39 @@ func CurrentRevision(ctx context.Context, q Querier) (uint64, error) {
 }
 
 // IssueTime returns the issued_at for the signed ray configurations of
-// revision rev: the later of now and the latest issued_at any replica has
-// recorded, truncated to microseconds. It records the result on rev, so
-// issued_at never decreases as the revision grows, even on a replica whose
-// clock lags (api/spec/access-grant.md section 2.3, ADR-0042). It takes
-// the revision lock, so concurrent calls see each other's results.
+// revision rev and records it on rev, so that issued_at never decreases as
+// the revision grows, even on a replica whose clock lags
+// (api/spec/access-grant.md section 2.3, ADR-0042). The result is the
+// later of now (truncated to microseconds) and the latest issued_at
+// recorded on rev or an earlier revision. A build that read rev from its
+// snapshot before a newer revision was taken can arrive here after a
+// build of that newer revision; its issued_at is then capped at the
+// earliest one recorded on a newer revision, so the order holds then too.
+//
+// It takes the revision lock, so concurrent calls see each other's
+// results. Every build that signs ray configurations therefore takes the
+// lock once and writes one row; at about one build per minute per replica
+// (plus one per change) the contention with BumpRevision is acceptable.
 func IssueTime(ctx context.Context, pool *pgxpool.Pool, rev uint64, now time.Time) (time.Time, error) {
 	issued := now.UTC().Truncate(time.Microsecond)
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, revisionLockKey); err != nil {
 			return fmt.Errorf("store: lock revision: %w", err)
 		}
-		var latest *time.Time
-		if err := tx.QueryRow(ctx, `SELECT max(issued_at) FROM config_revisions`).Scan(&latest); err != nil {
-			return fmt.Errorf("store: latest issued_at: %w", err)
+		var lower, upper *time.Time
+		if err := tx.QueryRow(ctx, `SELECT
+				max(issued_at) FILTER (WHERE revision <= $1),
+				min(issued_at) FILTER (WHERE revision > $1)
+			FROM config_revisions`, rev).Scan(&lower, &upper); err != nil {
+			return fmt.Errorf("store: recorded issued_at: %w", err)
 		}
-		if latest != nil && latest.After(issued) {
-			issued = latest.UTC()
+		if lower != nil && lower.After(issued) {
+			issued = lower.UTC()
+		}
+		// Recorded values never decrease with the revision, so the cap is
+		// never below lower.
+		if upper != nil && upper.Before(issued) {
+			issued = upper.UTC()
 		}
 		// Without any revision (rev 0) there is no row to record on.
 		if _, err := tx.Exec(ctx, `UPDATE config_revisions SET issued_at = $2 WHERE revision = $1`, rev, issued); err != nil {

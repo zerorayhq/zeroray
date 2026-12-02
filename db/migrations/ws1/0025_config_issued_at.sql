@@ -2,10 +2,12 @@
 -- (api/spec/access-grant.md section 2.3, ADR-0042, NFR-SEC-03, NFR-HA-02).
 --
 -- issued_at: the issued_at a control plane replica wrote into the signed
---   RayConfig of this revision, from the replica's clock. A replica signs
---   with the later of its clock and the latest issued_at recorded here, so
+--   RayConfig of this revision. A replica signs with the later of its
+--   clock and the latest issued_at recorded on this or an earlier
+--   revision, capped at the earliest one recorded on a newer revision, so
 --   issued_at never decreases as the revision grows, even when the
---   replicas' clocks differ. NULL until a replica has signed the revision.
+--   replicas' clocks differ (store.IssueTime). NULL until a replica has
+--   signed the revision.
 --
 -- The runtime role already has SELECT and UPDATE on config_revisions (0005).
 ALTER TABLE config_revisions ADD COLUMN issued_at timestamptz;

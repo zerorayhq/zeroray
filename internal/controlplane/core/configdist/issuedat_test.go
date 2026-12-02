@@ -108,3 +108,66 @@ func TestRayConfigIssuedAtMonotonic_NFR_SEC_03_NFR_HA_02(t *testing.T) {
 		t.Fatalf("revision %d issued %v after revision %d issued %v", rev4, issued4, rev3, issued3)
 	}
 }
+
+// TestIssueTimeStaleBuild_NFR_SEC_03_NFR_HA_02 covers a build that read
+// revision N from its snapshot while another replica took revision N+1 and
+// recorded its issued_at first: the late build of N must not record a
+// later issued_at than N+1, or issued_at would decrease as the revision
+// grows (api/spec/access-grant.md section 2.3, NFR-SEC-03, NFR-HA-02).
+func TestIssueTimeStaleBuild_NFR_SEC_03_NFR_HA_02(t *testing.T) {
+	pool := coretest.StartDB(t)
+	ctx := context.Background()
+	st := store.New(pool)
+	bump := func() uint64 {
+		t.Helper()
+		var rev uint64
+		if err := st.Tx(ctx, func(tx pgx.Tx) error {
+			var err error
+			rev, err = store.BumpRevision(ctx, tx, "change")
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return rev
+	}
+	issue := func(rev uint64, now time.Time) time.Time {
+		t.Helper()
+		got, err := store.IssueTime(ctx, pool, rev, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	t0 := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	revN := bump()
+	revN1 := bump()
+	// Replica B signs N+1 at t0; replica A, with a clock ahead, signs N
+	// late.
+	issuedN1 := issue(revN1, t0)
+	issuedN := issue(revN, t0.Add(10*time.Second))
+	if issuedN.After(issuedN1) {
+		t.Fatalf("revision %d issued %v after revision %d issued %v", revN, issuedN, revN1, issuedN1)
+	}
+	// The next revision still uses the clock when it is later.
+	revN2 := bump()
+	if got, want := issue(revN2, t0.Add(20*time.Second)), t0.Add(20*time.Second); !got.Equal(want) {
+		t.Fatalf("revision %d issued %v, want %v", revN2, got, want)
+	}
+	// Recorded values never decrease with the revision.
+	rows, err := pool.Query(ctx, `SELECT issued_at FROM config_revisions WHERE issued_at IS NOT NULL ORDER BY revision`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recorded) != 3 {
+		t.Fatalf("%d recorded issued_at values, want 3", len(recorded))
+	}
+	for i := 1; i < len(recorded); i++ {
+		if recorded[i].Before(recorded[i-1]) {
+			t.Fatalf("recorded issued_at decreases: %v", recorded)
+		}
+	}
+}
