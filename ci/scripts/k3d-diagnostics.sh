@@ -115,7 +115,9 @@ print_remote_summary() {
   echo "k3d-diagnostics: remote-access lines of the ray, guacd and data plane logs (last ${DIAG_SUMMARY_LINES:-150} per file)"
   for f in "${files[@]}"; do
     echo "----- ${f##*/}"
-    grep -E "$pattern" "$f" | tail -n "${DIAG_SUMMARY_LINES:-150}"
+    # Redact anything that looks like a credential value, as a guard.
+    grep -E "$pattern" "$f" | tail -n "${DIAG_SUMMARY_LINES:-150}" |
+      sed -E 's/((password|passwd|token|secret)[^=: ]*[=:] *)[^ ,"]+/\1[redacted]/Ig'
   done
 }
 

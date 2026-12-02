@@ -602,10 +602,6 @@ func targetStatus(arg string) (int, string) {
 	return statusServerError, guacStatusNames[statusServerError]
 }
 
-// noteTargetError keeps the first `error` instruction from the ray
-// (Guacamole status code and name) for the session end and logs it, so a
-// refused target connection is visible to operators. The free-text message
-// is only logged, shortened and escaped by the structured logger.
 // noteDroppedPrompt logs a `required` the filter dropped (IF-7 section
 // 3.2): guacd then waits for an answer that never comes, so the session
 // shows nothing although the channel stays open. With stored credentials
@@ -632,6 +628,10 @@ func (c *channel) noteDroppedPrompt(in guac.Instruction) {
 		"channel_id", c.id, "application_id", c.app.GetApplicationId(), "parameters", names)
 }
 
+// noteTargetError keeps the first `error` instruction from the ray
+// (Guacamole status code and name) for the session end and logs it, so a
+// refused target connection is visible to operators. The free-text message
+// is only logged, shortened and escaped by the structured logger.
 func (c *channel) noteTargetError(in guac.Instruction) {
 	status, name := targetStatus(in.Arg(1))
 	msg := []rune(in.Arg(0))
