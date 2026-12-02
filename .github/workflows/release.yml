@@ -6,6 +6,14 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # A maintainer can also start a release from the Actions tab: the job tags
+  # the head of main with the given tag first. A tag pushed by the job itself
+  # does not start a second run.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag on the head of main, for example v0.1.0
+        required: true
 
 permissions:
   contents: write
@@ -22,26 +30,52 @@ jobs:
     timeout-minutes: 120
     environment: release
     steps:
-      - uses: actions/checkout@v4
+      - name: Free disk space
+        # Multi-arch images and two bundles need more than the hosted runner's
+        # free space; drop preinstalled SDKs the job does not use.
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell
+          df -h /
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - uses: azure/setup-helm@v4
+      - name: Tag the head of main (manual runs)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          ci/scripts/release_meta.py "$TAG" >/dev/null
+          [ "$GITHUB_REF_NAME" = main ] || { echo "Start a manual release from main."; exit 1; }
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+            # Re-run of a release whose tag exists: build the tagged commit.
+            git fetch origin "refs/tags/$TAG:refs/tags/$TAG"
+            git checkout --detach "$TAG"
+            echo "REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          else
+            git tag "$TAG" "$GITHUB_SHA"
+            git push origin "refs/tags/$TAG"
+          fi
       - name: Release metadata
         id: meta
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          ci/scripts/release_meta.py "$GITHUB_REF_NAME" | tee -a "$GITHUB_ENV"
-          . <(ci/scripts/release_meta.py "$GITHUB_REF_NAME")
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          ci/scripts/release_meta.py "$TAG" | tee -a "$GITHUB_ENV"
+          . <(ci/scripts/release_meta.py "$TAG")
           [ -f "$RELEASE_NOTES" ] || { echo "The tag has no release notes: add $RELEASE_NOTES and tag again."; exit 1; }
           git fetch --quiet origin main
-          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD || { echo "$GITHUB_REF_NAME is not on main"; exit 1; }
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
+          git merge-base --is-ancestor "${REVISION:-$GITHUB_SHA}" FETCH_HEAD || { echo "$TAG is not on main"; exit 1; }
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -65,7 +99,7 @@ jobs:
           for arch in amd64 arm64; do
             for b in dataplane ray; do
               CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath \
-                -ldflags "-s -w -X main.version=$RELEASE_VERSION -X main.revision=$GITHUB_SHA" \
+                -ldflags "-s -w -X main.version=$RELEASE_VERSION -X main.revision=${REVISION:-$GITHUB_SHA}" \
                 -o "bin/dist/zeroray-$b-linux-$arch" "./cmd/$b"
             done
           done
@@ -76,7 +110,7 @@ jobs:
           export PATH="$PWD/bin:$PATH"
           echo "${{ secrets.GITHUB_TOKEN }}" | crane auth login ghcr.io -u "${{ github.actor }}" --password-stdin
           for arch in amd64 arm64; do
-            OUT="$PWD/bin/dist" deploy/single-node/build-bundle.sh "$RELEASE_VERSION" "$arch"
+            REGISTRY="$IMAGE_PREFIX" OUT="$PWD/bin/dist" deploy/single-node/build-bundle.sh "$RELEASE_VERSION" "$arch"
           done
       - name: SBOMs, notices and signatures
         env:
@@ -106,5 +140,5 @@ jobs:
           } > release-notes.md
           flags=""
           [ "$RELEASE_PRERELEASE" = true ] && flags="--prerelease"
-          gh release create "$GITHUB_REF_NAME" --title "ZeroRay $RELEASE_VERSION" --notes-file release-notes.md $flags \
+          gh release create "$RELEASE_TAG" --title "ZeroRay $RELEASE_VERSION" --notes-file release-notes.md $flags \
             bin/dist/* bin/chart/*.tgz
