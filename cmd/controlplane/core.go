@@ -201,7 +201,7 @@ func plugged(d pluginDeps) (Plugged, error) {
 // its lock.
 func plugSIEM(p *Plugged, d pluginDeps, auditStore *audit.Store) error {
 	deps := siem.Deps{Pool: d.pool, Audit: auditStore, Version: version, Hostname: d.replica,
-		Logger: d.logger.With("subsystem", "siem"), Metrics: d.metrics}
+		Logger: d.logger.With("subsystem", "siem"), Metrics: d.metrics, LockSessions: d.cfg.SIEM.LockSessions}
 	if d.cpMetrics != nil {
 		// WS10's metric set owns the gauge (ADR-0030).
 		deps.Backlog, deps.Metrics = d.cpMetrics.SIEMBacklog, nil

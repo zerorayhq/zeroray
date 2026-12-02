@@ -27,6 +27,8 @@ the `restricted` Pod Security Standard.
   (`dataplane.config`). Only listed peers have a header parsed. Never list a NAT hop, K3s ServiceLB (it adds no
   header) or a range shared with clients, because those could choose their own client address. Prefixes that
   cover every address are refused.
+  With a reverse proxy that terminates TLS and reports the client in `X-Forwarded-For` instead, see
+  [client-address.md](client-address.md) (`server.forwarded.trusted_cidrs`, ADR-0059).
 - DNS for `portal.<base-domain>`, `tunnel.<base-domain>` and `*.<base-domain>` pointing at the data plane
   load balancer. Applications are published as `<slug>.<base-domain>`.
 - Access to the image registry. Release images are public at `ghcr.io/zerorayhq/zeroray/*`; for a mirror
