@@ -83,6 +83,11 @@ type Options struct {
 
 // Edge is the data plane edge of one replica.
 type Edge struct {
+	// appliedRevision is the configuration revision last handed to the
+	// tunnel server; a tunnel map update keeps the revision (section 6.2).
+	appliedRevision atomic.Uint64
+	appliedOnce     atomic.Bool
+
 	logger  *slog.Logger
 	conn    grpc.ClientConnInterface
 	links   *Links
@@ -209,12 +214,23 @@ func (e *Edge) degradedMax() time.Duration {
 }
 
 func (e *Edge) configChanged(c *Config) {
+	e.pep.InvalidateVerifications()
+	if e.appliedOnce.Load() && e.appliedRevision.Load() == c.Revision {
+		// Only the tunnel map changed (a delta that keeps the revision).
+		// The tunnel server does not use the map, and handing it the
+		// snapshot again makes it report its tunnels, which bumps the map
+		// generation and sends the next such delta: a loop of about ten
+		// applies a second (issue #64).
+		e.logger.Debug("tunnel map updated", "revision", c.Revision, "generation", c.Snapshot.GetTunnelMap().GetGeneration())
+		return
+	}
 	for _, err := range c.Skipped {
 		e.logger.Error("configuration entry skipped", "revision", c.Revision, "error", err)
 	}
-	e.pep.InvalidateVerifications()
 	e.refreshSealKey()
 	e.tunnels.ApplyConfig(c.Snapshot)
+	e.appliedRevision.Store(c.Revision)
+	e.appliedOnce.Store(true)
 	e.logger.Info("configuration applied", "revision", c.Revision)
 }
 
