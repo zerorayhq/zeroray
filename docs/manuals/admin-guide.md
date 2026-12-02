@@ -169,8 +169,9 @@ for Keycloak with the *Group Membership* mapper and "Full group path" off (for e
 IDs (GUIDs) for Entra ID.
 
 **MFA.** For MFA rules (section 10) the ID token must carry `amr`. Keycloak sends `pwd` plus `otp` for a TOTP
-login and `pwd` plus `hwk` for a security-key (WebAuthn) login. The single-node installer makes a security key
-the default second factor with TOTP as the alternative; the chart's bundled realm uses TOTP. A new MFA rule in
+login. The single-node installer makes a security key (WebAuthn) the default second factor with TOTP as the
+alternative, and configures its realm to send `pwd` plus `hwk` for a security-key login; stock Keycloak sends no
+`hwk` unless the WebAuthn step is given that reference value. The chart's bundled realm uses TOTP. A new MFA rule in
 the admin UI accepts both `otp` and `hwk`, so either second factor passes; remove a value only if you want to
 require one specific kind. Check the values your provider actually sends in a session's *Authentication
 methods*.
