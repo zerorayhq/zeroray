@@ -16,7 +16,8 @@ service AuthService {
   // authorization URL the browser is redirected to (flow A step 1). Errors:
   // INVALID_ARGUMENT for an unknown or disabled identity provider or a return
   // URL outside the configured application hostnames (open redirect
-  // prevention, section 8.3); RESOURCE_EXHAUSTED when rate limited.
+  // prevention, section 8.3) or a `prompt` other than empty or `login`;
+  // RESOURCE_EXHAUSTED when rate limited.
   rpc StartLogin(StartLoginRequest) returns (StartLoginResponse);
   // CompleteLogin exchanges the authorization code at the identity provider,
   // validates the ID token, resolves groups and creates the session (flow A
@@ -48,6 +49,15 @@ message StartLoginRequest {
   string return_url = 3;
   // Client context of the browser request.
   RequestContext context = 4;
+  // Forces a new authentication at the identity provider even when the
+  // browser has a portal session or an identity provider SSO session
+  // (FR-IDN-04). The only accepted value is `login`; empty means no forced
+  // login. With `login` the authorization URL carries the OIDC parameters
+  // `prompt=login` and `max_age=0` (for providers that ignore `prompt`); the
+  // session created by CompleteLogin is a new session whose cookie replaces
+  // the browser's previous portal session cookie. Other values:
+  // INVALID_ARGUMENT.
+  string prompt = 5;
 }
 
 // StartLoginResponse tells the data plane where to send the browser.

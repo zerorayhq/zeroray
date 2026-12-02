@@ -108,7 +108,7 @@ The suite lists the expected calls per case under `webhook_calls`, sorted by end
 | Root value | Decision | Reason category |
 | --- | --- | --- |
 | true | allow | none |
-| false | deny | `policy_denied` |
+| false | deny | `policy_denied`, or `second_factor_required` (section 4.2) |
 | pending | deny | `pending`; the user sees a waiting page that retries until the webhook answers or times out |
 | not evaluated: invalid document set (section 5) | deny | `policy_invalid` |
 | not evaluated: application has no policy | deny | `no_policy` |
@@ -117,6 +117,21 @@ The suite lists the expected calls per case under `webhook_calls`, sorted by end
 
 The reason categories are the same values as the Edge API `Authorize` deny reasons and the audit event
 `details.reason` of `access.deny` (IF-8).
+
+### 4.2 Second factor required
+
+`second_factor_required` (FR-IDN-04) is a refinement of `policy_denied` that lets the portal tell the user
+that their sign-in did not use a second factor and offer a fresh login (`/auth/start?prompt=login`, IF-6).
+A deny whose root value is false has the reason `second_factor_required` when the root would evaluate to
+true if every `mfa` rule that evaluated to false evaluated to true instead, with every other rule and
+every webhook value (verdict or `on_pending` value) unchanged. The policy has at least one such `mfa` rule;
+otherwise the reason is `policy_denied`. A root value of pending stays `pending`.
+
+Every consumer of a deny reason (Edge API, portal API, audit events, admin dry-run) treats a value it does
+not know as `policy_denied`, so producers and consumers can adopt the value independently. The shared
+suite (section 7) still records `policy_denied` for the cases this rule refines (`mfa_method_absent`,
+`mfa_no_claims`); their expected reason changes to `second_factor_required` together with the control
+plane engine that implements the rule (#90).
 
 ### 4.1 Evaluation context
 
@@ -190,7 +205,7 @@ implementation MUST pass. Structure:
       "expected": {
         "root": "true | false | pending | null",
         "decision": "allow | deny",
-        "reason": "null | policy_denied | pending | policy_invalid | no_policy",
+        "reason": "null | policy_denied | second_factor_required | pending | policy_invalid | no_policy",
         "webhook_calls": ["<endpoint id>"]
       }
     }

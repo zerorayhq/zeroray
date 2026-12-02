@@ -40,7 +40,8 @@ type AuthServiceClient interface {
 	// authorization URL the browser is redirected to (flow A step 1). Errors:
 	// INVALID_ARGUMENT for an unknown or disabled identity provider or a return
 	// URL outside the configured application hostnames (open redirect
-	// prevention, section 8.3); RESOURCE_EXHAUSTED when rate limited.
+	// prevention, section 8.3) or a `prompt` other than empty or `login`;
+	// RESOURCE_EXHAUSTED when rate limited.
 	StartLogin(ctx context.Context, in *StartLoginRequest, opts ...grpc.CallOption) (*StartLoginResponse, error)
 	// CompleteLogin exchanges the authorization code at the identity provider,
 	// validates the ID token, resolves groups and creates the session (flow A
@@ -122,7 +123,8 @@ type AuthServiceServer interface {
 	// authorization URL the browser is redirected to (flow A step 1). Errors:
 	// INVALID_ARGUMENT for an unknown or disabled identity provider or a return
 	// URL outside the configured application hostnames (open redirect
-	// prevention, section 8.3); RESOURCE_EXHAUSTED when rate limited.
+	// prevention, section 8.3) or a `prompt` other than empty or `login`;
+	// RESOURCE_EXHAUSTED when rate limited.
 	StartLogin(context.Context, *StartLoginRequest) (*StartLoginResponse, error)
 	// CompleteLogin exchanges the authorization code at the identity provider,
 	// validates the ID token, resolves groups and creates the session (flow A

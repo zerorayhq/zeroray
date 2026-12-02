@@ -89,7 +89,16 @@ type StartLoginRequest struct {
 	// application hostname (section 8.3).
 	ReturnUrl string `protobuf:"bytes,3,opt,name=return_url,json=returnUrl,proto3" json:"return_url,omitempty"`
 	// Client context of the browser request.
-	Context       *RequestContext `protobuf:"bytes,4,opt,name=context,proto3" json:"context,omitempty"`
+	Context *RequestContext `protobuf:"bytes,4,opt,name=context,proto3" json:"context,omitempty"`
+	// Forces a new authentication at the identity provider even when the
+	// browser has a portal session or an identity provider SSO session
+	// (FR-IDN-04). The only accepted value is `login`; empty means no forced
+	// login. With `login` the authorization URL carries the OIDC parameters
+	// `prompt=login` and `max_age=0` (for providers that ignore `prompt`); the
+	// session created by CompleteLogin is a new session whose cookie replaces
+	// the browser's previous portal session cookie. Other values:
+	// INVALID_ARGUMENT.
+	Prompt        string `protobuf:"bytes,5,opt,name=prompt,proto3" json:"prompt,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -150,6 +159,13 @@ func (x *StartLoginRequest) GetContext() *RequestContext {
 		return x.Context
 	}
 	return nil
+}
+
+func (x *StartLoginRequest) GetPrompt() string {
+	if x != nil {
+		return x.Prompt
+	}
+	return ""
 }
 
 // StartLoginResponse tells the data plane where to send the browser.
@@ -628,14 +644,15 @@ var File_zeroray_edge_v1_auth_proto protoreflect.FileDescriptor
 
 const file_zeroray_edge_v1_auth_proto_rawDesc = "" +
 	"\n" +
-	"\x1azeroray/edge/v1/auth.proto\x12\x0fzeroray.edge.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1bzeroray/edge/v1/types.proto\"\xa3\x01\n" +
+	"\x1azeroray/edge/v1/auth.proto\x12\x0fzeroray.edge.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1bzeroray/edge/v1/types.proto\"\xbb\x01\n" +
 	"\x11StartLoginRequest\x12\x15\n" +
 	"\x06idp_id\x18\x01 \x01(\tR\x05idpId\x12\x1d\n" +
 	"\n" +
 	"login_hint\x18\x02 \x01(\tR\tloginHint\x12\x1d\n" +
 	"\n" +
 	"return_url\x18\x03 \x01(\tR\treturnUrl\x129\n" +
-	"\acontext\x18\x04 \x01(\v2\x1f.zeroray.edge.v1.RequestContextR\acontext\"\xbc\x01\n" +
+	"\acontext\x18\x04 \x01(\v2\x1f.zeroray.edge.v1.RequestContextR\acontext\x12\x16\n" +
+	"\x06prompt\x18\x05 \x01(\tR\x06prompt\"\xbc\x01\n" +
 	"\x12StartLoginResponse\x12+\n" +
 	"\x11authorization_url\x18\x01 \x01(\tR\x10authorizationUrl\x12'\n" +
 	"\x0fbrowser_binding\x18\x02 \x01(\tR\x0ebrowserBinding\x12\x15\n" +
