@@ -1,0 +1,21 @@
+# Template for a new installation: copy to profiles/<name>.yaml (or keep it
+# outside the repository and pass the path), then fill in. No secrets here:
+# accounts go to the secrets file (schema/secrets.schema.json).
+name: example
+kind: other               # play | single-node | k8s | k3d | dev | other
+portal_url: https://portal.example.test
+admin_url: https://admin.example.test
+idp_issuer: https://keycloak.example.test/realms/zeroray
+idp_name: Keycloak         # display name of the provider the accounts belong to
+mutable: false             # true allows level full (run-scoped create/delete)
+tls_insecure: false        # true for self-signed installs
+# ca_file: example-ca.pem  # or a private CA bundle instead
+# resolve: [portal.example.test=192.0.2.10]
+capabilities: []           # e.g. app-routing, recording, multiple-idps, siem-sink
+siem_sink: none
+webhook_stub: none
+browsers: [chrome]         # chrome, edge, firefox, webkit
+existing_apps:
+  - { name: wiki, protocol: http, expect: Welcome }
+  # - { name: build-host, protocol: ssh, recording: on }
+# expect_version: v0.3.0

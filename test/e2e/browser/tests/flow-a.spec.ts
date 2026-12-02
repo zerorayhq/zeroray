@@ -19,7 +19,7 @@ test.describe('flow A', () => {
     const appHost = new URL(s.fixture.app_url).hostname;
 
     await page.goto(s.fixture.portal_url + '/');
-    await completeIdpLogin(page, s.allowed, totp, portalHost);
+    await completeIdpLogin(page, s.allowed, totp, portalHost, s.fixture.idp_id);
     expect((await page.request.get(s.fixture.portal_url + '/api/portal/v1/me')).status()).toBe(200);
 
     // The launcher shows the application (FR-ACC-04).
@@ -51,7 +51,7 @@ test.describe('flow A', () => {
     const portalHost = new URL(s.fixture.portal_url).hostname;
 
     await page.goto(s.fixture.portal_url + '/');
-    await completeIdpLogin(page, s.denied, totp, portalHost);
+    await completeIdpLogin(page, s.denied, totp, portalHost, s.fixture.idp_id);
     const list = await page.request.get(s.fixture.portal_url + '/api/portal/v1/applications');
     expect(list.status()).toBe(200);
     const { items } = (await list.json()) as { items: { id: string }[] };

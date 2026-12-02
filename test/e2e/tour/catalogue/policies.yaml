@@ -1,0 +1,120 @@
+area: policies
+title: Policies (Policy Administrator)
+owner: { ws: 3, agent: policy-engineer }
+features:
+  - id: policies.dry-run-cases
+    title: Dry-runs of every rule type and combination give the expected decision
+    requirements: [FR-POL-02, FR-POL-03, FR-POL-06, FR-IDN-04]
+    status: active
+    level: smoke
+    roles: [policy-admin]
+    data: data/policy-cases.yaml
+    covers:
+      operations: [evaluatePolicy]
+    given: Each case of catalogue/data/policy-cases.yaml holds a draft policy, a described user and context, and the expected outcome. A dry-run changes nothing.
+    steps:
+      - Policy Administrator dry-runs the case's draft policy against the described user and context.
+    expect:
+      - The decision and the reason are the ones the case lists, and the result carries a decision trace.
+    spec: scenarios/policies/dry-run-cases.spec.ts
+
+  - id: policies.dry-run-screen
+    title: The policy editor's dry-run shows the decision, the deciding node and the trace
+    requirements: [FR-POL-06]
+    owner: { ws: 7, agent: admin-ui-engineer }
+    status: active
+    level: smoke
+    roles: [policy-admin]
+    covers:
+      pages: [/policies]
+      operations: [listPolicies, getPolicy, listPolicyVersions]
+    steps:
+      - Policy Administrator opens the policy of an existing application.
+      - Policy Administrator dry-runs it for a described user of the test identity provider.
+    expect:
+      - The screen shows the same decision, deciding node and number of trace rows as the Admin API dry-run of the same input.
+    spec: scenarios/policies/dry-run-screen.spec.ts
+
+  - id: policies.editor-versions
+    title: A Policy Administrator builds a policy with AND, OR, NOT and a sub-policy and sees its versions
+    requirements: [FR-POL-03, FR-AUD-02]
+    owner: { ws: 7, agent: admin-ui-engineer }
+    status: active
+    level: full
+    roles: [policy-admin]
+    covers:
+      operations: [createPolicy, updatePolicy, deletePolicy, getPolicyVersion]
+    steps:
+      - Policy Administrator creates a run-scoped sub-policy in the JSON view.
+      - Policy Administrator creates a run-scoped policy that combines a group rule, a negated IP range rule and a reference to the sub-policy.
+      - Policy Administrator changes the policy's document and saves it.
+      - Policy Administrator opens version 1 in the version history.
+      - Policy Administrator deletes the policy and the sub-policy.
+    expect:
+      - The policy is at version 2, both versions are listed and version 1 shows the original document.
+      - Both policies are gone at the end, and the changes are audited.
+    spec: scenarios/policies/editor-versions.spec.ts
+
+  - id: policies.change-cuts-session
+    title: A policy change ends access of an open session within 10 seconds
+    requirements: [FR-POL-07, FR-POL-04]
+    status: active
+    level: full
+    roles: [system-admin, policy-admin, user-allowed]
+    needs: [existing-http-app, app-routing]
+    covers:
+      operations: [assignApplicationPolicy]
+    steps:
+      - System Administrator publishes a run-scoped HTTP application and Policy Administrator assigns it the existing application's policy.
+      - The allowed user opens the application and keeps requesting it.
+      - Policy Administrator assigns the application a run-scoped policy that allows nobody.
+    expect:
+      - Within 10 seconds of the assignment the user's requests to the application are refused.
+    spec: scenarios/policies/change-cuts-session.spec.ts
+
+  - id: policies.webhook-endpoints
+    title: A Policy Administrator manages webhook endpoints without the secret ever being shown
+    requirements: [FR-POL-05, FR-AUD-02]
+    status: active
+    level: full
+    roles: [policy-admin]
+    covers:
+      pages: [/webhook-endpoints]
+      operations: [listWebhookEndpoints, createWebhookEndpoint, getWebhookEndpoint, updateWebhookEndpoint, deleteWebhookEndpoint]
+    steps:
+      - Policy Administrator creates a run-scoped webhook endpoint with an HMAC secret.
+      - Policy Administrator renames it.
+      - Policy Administrator deletes it.
+    expect:
+      - The Admin API never returns the secret, the endpoint is renamed and then gone, and the changes are audited.
+    spec: scenarios/policies/webhook-endpoints.spec.ts
+
+  - id: policies.webhook-verdicts
+    title: A webhook rule waits for, caches and accepts pushed verdicts
+    requirements: [FR-POL-05]
+    status: planned
+    level: full
+    roles: [policy-admin, user-allowed]
+    needs: [webhook-stub, app-routing]
+    covers: {}
+    steps:
+      - Policy Administrator protects a run-scoped application with a webhook rule pointing at the kit's stub.
+      - The allowed user opens it while the stub answers pending, then allow; the stub then pushes deny.
+    expect:
+      - The user waits on the pending page, gets in after allow, and loses access within 10 seconds of the pushed deny.
+    note: Needs the kit's webhook stub reachable from the control plane.
+
+  - id: policies.mfa-rule-live
+    title: A policy that requires a hardware key refuses a session without one
+    requirements: [FR-IDN-04]
+    status: planned
+    level: full
+    roles: [policy-admin, user-totp]
+    needs: [totp-user, app-routing]
+    covers: {}
+    steps:
+      - Policy Administrator protects a run-scoped application with a group rule and an MFA rule for method hwk.
+      - The TOTP user opens it.
+    expect:
+      - The TOTP user is refused with the reason policy denied, while the security key user gets in.
+    note: Needs a TOTP user in the allowed group on the installation (play's TOTP users are in other groups); the dry-run cases cover the rule today.

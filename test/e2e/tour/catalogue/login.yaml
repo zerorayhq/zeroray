@@ -1,0 +1,251 @@
+area: login
+title: Login, identity and sessions
+owner: { ws: 2, agent: identity-engineer }
+features:
+  - id: login.portal-security-key
+    title: An end user signs in to the portal with password and security key
+    requirements: [FR-IDN-01, FR-IDN-04, FR-ACC-01]
+    status: active
+    level: smoke
+    roles: [user-allowed]
+    browsers: [chrome, edge]
+    covers:
+      portal_routes: [/]
+    given: The allowed user's account has a security key (WebAuthn) as its second factor.
+    steps:
+      - The allowed user opens the portal and signs in at the identity provider with password and security key.
+      - The portal shows the launcher with the user's name in the session panel.
+    expect:
+      - The portal API returns the signed-in user.
+      - The session's authentication methods (amr) name a hardware key (hwk).
+    spec: scenarios/login/portal-security-key.spec.ts
+
+  - id: login.portal-one-time-code
+    title: An end user signs in to the portal with password and one-time code
+    requirements: [FR-IDN-01, FR-IDN-04, FR-ACC-01]
+    status: active
+    level: smoke
+    roles: [user-totp]
+    needs: [totp-user]
+    covers:
+      portal_routes: [/]
+    given: The TOTP user's account has a one-time code app as its second factor (fallback role zeroray-totp).
+    steps:
+      - The TOTP user opens the portal and signs in at the identity provider with password and one-time code.
+      - The portal shows the launcher with the user's name in the session panel.
+    expect:
+      - The portal API returns the signed-in user.
+      - The session's authentication methods (amr) name a one-time password (otp).
+    spec: scenarios/login/portal-one-time-code.spec.ts
+
+  - id: login.second-factor-enforced
+    title: A password alone does not open a session
+    requirements: [FR-IDN-04]
+    status: active
+    level: smoke
+    roles: [user-allowed]
+    covers: {}
+    steps:
+      - The allowed user enters only user name and password at the identity provider.
+    expect:
+      - The identity provider asks for a second factor (security key or one-time code) instead of returning to the portal.
+    spec: scenarios/login/second-factor-enforced.spec.ts
+
+  - id: login.single-sign-on
+    title: One sign-in covers the portal and the applications
+    requirements: [FR-IDN-05]
+    status: active
+    level: smoke
+    roles: [user-allowed]
+    needs: [existing-http-app]
+    covers: {}
+    given: The profile names an existing HTTP application the allowed user may open.
+    steps:
+      - The allowed user, signed in to the portal, types the application's own address into the browser.
+    expect:
+      - The application's first page loads on its own hostname without another sign-in and shows the expected text.
+    spec: scenarios/login/single-sign-on.spec.ts
+
+  - id: login.logout-ends-app-sessions
+    title: Signing out ends the portal and the application sessions
+    requirements: [FR-IDN-06]
+    owner: { ws: 8, agent: portal-ui-engineer }
+    status: active
+    level: smoke
+    roles: [user-allowed]
+    needs: [existing-http-app]
+    covers:
+      portal_routes: [/logged-out]
+    steps:
+      - The allowed user signs in to the portal and opens an existing HTTP application.
+      - The user signs out in the portal's session panel.
+      - The user requests the application again.
+    expect:
+      - The portal shows the signed-out page and its API answers 401.
+      - The application no longer serves its page and sends the browser to sign in again.
+    spec: scenarios/login/logout-ends-app-sessions.spec.ts
+
+  - id: login.provider-choice
+    title: Several identity providers are offered at login
+    requirements: [FR-IDN-02]
+    owner: { ws: 8, agent: portal-ui-engineer }
+    status: active
+    level: smoke
+    roles: [user-allowed]
+    needs: [multiple-idps]
+    covers:
+      portal_routes: [/]
+    steps:
+      - A visitor without a session opens the portal.
+    expect:
+      - The portal lists every enabled identity provider of the login options to pick from.
+    spec: scenarios/login/provider-choice.spec.ts
+
+  - id: login.error-page
+    title: The portal error page explains a failure and shows a request ID
+    requirements: []
+    owner: { ws: 8, agent: portal-ui-engineer }
+    status: active
+    level: smoke
+    roles: [user-allowed]
+    covers:
+      portal_routes: [/error, /.zeroray/error]
+    steps:
+      - A visitor opens the portal's error page as a failed sign-in would.
+      - A visitor opens the error page an application host shows when its target cannot be reached.
+    expect:
+      - Both pages render with a message and without a script error.
+    spec: scenarios/login/error-page.spec.ts
+
+  - id: login.groups-refresh
+    title: Group membership is re-read at every sign-in
+    requirements: [FR-IDN-03]
+    status: planned
+    level: full
+    roles: [user-allowed]
+    needs: [keycloak-admin]
+    covers: {}
+    steps:
+      - The tour adds a run-scoped group to the allowed user at the identity provider.
+      - The user signs in again.
+    expect:
+      - An application allowed only for that group appears in the launcher after the new sign-in and disappears after the group is removed.
+    note: Changing group membership needs the Keycloak admin credential in the secrets (open owner decision).
+
+  - id: login.identity-providers
+    title: Administrators see the configured identity providers
+    requirements: [FR-IDN-01, FR-ADM-03]
+    owner: { ws: 7, agent: admin-ui-engineer }
+    status: active
+    level: smoke
+    roles: [system-admin]
+    covers:
+      pages: [/identity-providers]
+      operations: [listIdentityProviders, getIdentityProvider, getAdminLoginOptions]
+    steps:
+      - System Administrator opens Identity providers.
+      - System Administrator opens the provider the test accounts belong to.
+    expect:
+      - The list and the detail show the provider that the admin login options offer, with its issuer.
+    spec: scenarios/login/identity-providers.spec.ts
+
+  - id: login.identity-provider-changes
+    title: A System Administrator adds, changes and removes an identity provider
+    requirements: [FR-IDN-02, FR-ADM-03, FR-AUD-02]
+    owner: { ws: 7, agent: admin-ui-engineer }
+    status: planned
+    level: full
+    roles: [system-admin]
+    covers:
+      operations: [createIdentityProvider, updateIdentityProvider, deleteIdentityProvider]
+    steps:
+      - System Administrator adds a disabled run-scoped identity provider.
+      - System Administrator renames it and deletes it.
+    expect:
+      - Each change is audited with before and after values and login is unaffected.
+    note: Needs a second OpenID provider (or a realm of the test Keycloak) the control plane can discover; a wrong one may block saving.
+
+  - id: login.admin-sign-in
+    title: Each admin role signs in to the admin UI through the identity provider
+    requirements: [FR-IDN-01, FR-ADM-02]
+    owner: { ws: 7, agent: admin-ui-engineer }
+    status: active
+    level: smoke
+    roles: [system-admin, policy-admin, auditor]
+    matrix: { role: [system-admin, policy-admin, auditor] }
+    covers:
+      operations: [startAdminLogin, completeAdminLogin, getCurrentPrincipal]
+    steps:
+      - The administrator opens the admin UI and signs in at the identity provider.
+      - The admin UI shows the administrator with the role.
+    expect:
+      - The Admin API returns the administrator with exactly the expected role among its roles.
+    spec: scenarios/login/admin-sign-in.spec.ts
+
+  - id: login.admin-logout
+    title: An administrator signs out of the admin UI
+    requirements: [FR-IDN-06]
+    owner: { ws: 7, agent: admin-ui-engineer }
+    status: active
+    level: smoke
+    roles: [auditor]
+    covers:
+      operations: [adminLogout]
+    steps:
+      - The Auditor signs in to the admin UI (a session of its own).
+      - The Auditor signs out.
+    expect:
+      - The Admin API answers 401 for that session afterwards.
+    spec: scenarios/login/admin-logout.spec.ts
+
+  - id: login.break-glass
+    title: The break-glass account signs in when the identity provider is down
+    requirements: [FR-ADM-02]
+    owner: { ws: 2, agent: identity-engineer }
+    status: planned
+    level: smoke
+    roles: [system-admin]
+    needs: [break-glass]
+    covers:
+      operations: [breakGlassLogin]
+    steps:
+      - The break-glass administrator signs in with user name, password and one-time code on the admin login page.
+    expect:
+      - The admin UI opens with type break_glass and the sign-in is audited.
+    note: The break-glass credential is not in the tour secrets yet (owner decision); using it raises an alert by design.
+
+  - id: login.session-settings
+    title: Session idle timeout and lifetime are visible and configurable
+    requirements: [FR-IDN-06]
+    owner: { ws: 1, agent: controlplane-engineer }
+    status: active
+    level: full
+    roles: [system-admin]
+    covers:
+      pages: [/settings]
+      operations: [getSettings, updateSettings]
+    steps:
+      - System Administrator opens Settings and reads the session idle timeout.
+      - System Administrator raises the idle timeout by 60 seconds and saves.
+      - System Administrator restores the original value.
+    expect:
+      - The Admin API reports the raised value after the save and the original value at the end.
+    spec: scenarios/login/session-settings.spec.ts
+
+  - id: login.session-terminate
+    title: An administrator terminates a user's session
+    requirements: [FR-IDN-07, FR-AUD-02]
+    status: active
+    level: full
+    roles: [system-admin, user-allowed]
+    covers:
+      pages: [/sessions]
+      operations: [listSessions, getSession, terminateSession]
+    steps:
+      - The allowed user signs in to the portal (a session of its own).
+      - System Administrator opens Sessions and opens that session.
+      - System Administrator terminates the session.
+    expect:
+      - The user's portal API answers 401 within 10 seconds.
+      - The session shows the end reason terminated and the termination is audited.
+    spec: scenarios/login/session-terminate.spec.ts

@@ -1,0 +1,4 @@
+node_modules/
+tour-results/
+test-results/
+playwright-report/

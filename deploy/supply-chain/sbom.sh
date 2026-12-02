@@ -9,6 +9,16 @@
 # "<ref>@<index digest> <platform> <platform digest> <sbom file>" lines in
 # <out-dir>/images.txt for sign.sh and notices.py. Registry credentials come
 # from the Docker configuration (docker login).
+#
+# Syft reads the module list of every Go binary in an image but, by default,
+# not the licences of those modules. The script turns on its Go licence search
+# (ADR-0066): first the local module cache (go env GOMODCACHE, filled by the
+# release build), then the Go module proxy (GOPROXY, default
+# https://proxy.golang.org). This covers third-party Go binaries such as
+# step-ca as well. notices.py fails on a Go module that still has no licence.
+#
+#   SYFT_GOLANG_SEARCH_REMOTE_LICENSES=false   offline run; notices.py then
+#                                              reports the gaps
 set -euo pipefail
 # shellcheck source-path=SCRIPTDIR source=tools.sh
 source "$(dirname "${BASH_SOURCE[0]}")/tools.sh"
@@ -18,6 +28,12 @@ out=$1; shift
 mkdir -p "$out"
 ensure_tools syft crane
 export SYFT_CHECK_FOR_APP_UPDATE=false
+export SYFT_GOLANG_SEARCH_LOCAL_MOD_CACHE_LICENSES=${SYFT_GOLANG_SEARCH_LOCAL_MOD_CACHE_LICENSES:-true}
+export SYFT_GOLANG_SEARCH_REMOTE_LICENSES=${SYFT_GOLANG_SEARCH_REMOTE_LICENSES:-true}
+if [[ -z "${SYFT_GOLANG_LOCAL_MOD_CACHE_DIR:-}" ]]; then
+  SYFT_GOLANG_LOCAL_MOD_CACHE_DIR=$(go env GOMODCACHE)
+  export SYFT_GOLANG_LOCAL_MOD_CACHE_DIR
+fi
 
 : > "$out/images.txt"
 for ref in "$@"; do

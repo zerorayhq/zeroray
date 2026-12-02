@@ -366,6 +366,13 @@ func TestDialerCloseLinks(t *testing.T) {
 	t.Cleanup(func() { cancel(); <-done; _ = lis.Close() })
 
 	eventually(t, "both links", func() bool { return len(d.Up()) == 2 })
+	// With TLS 1.3 the dialer's handshake completes before the replica's,
+	// so wait until both replicas count their link as well.
+	eventually(t, "both replicas to count their link", func() bool {
+		open0, _ := dp0.counts()
+		open1, _ := dp1.counts()
+		return open0 == 1 && open1 == 1
+	})
 	n := d.CloseLinks(func(id mtls.ID) bool { return id.Role == mtls.RoleDataPlane && id.Name == "dataplane-1" })
 	if n != 1 {
 		t.Fatalf("closed %d links, want 1", n)
