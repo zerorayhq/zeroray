@@ -1770,10 +1770,10 @@ export type components = {
             /** @description Evaluated version; null for a draft. */
             policy_version?: number | null;
             /**
-             * @description `allowed` on allow; otherwise the deny reason category shared with the Edge API `Authorize` and the IF-8 audit schema.
+             * @description `allowed` on allow; otherwise the deny reason category shared with the Edge API `Authorize` and the IF-8 audit schema. A client that does not know a value treats it as `policy_denied`.
              * @enum {string}
              */
-            reason: "allowed" | "policy_denied" | "pending" | "no_policy" | "policy_invalid" | "application_disabled" | "context_changed" | "error";
+            reason: "allowed" | "policy_denied" | "pending" | "no_policy" | "policy_invalid" | "application_disabled" | "context_changed" | "error" | "second_factor_required";
             trace: components["schemas"]["DecisionTraceStep"][];
         };
         /** @description IdentityProvider as returned by the API. */

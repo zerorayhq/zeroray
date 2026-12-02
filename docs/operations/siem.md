@@ -44,6 +44,36 @@ Plan for these behaviours:
   and its alert in `deploy/grafana/zeroray-alerts.yaml` show this ([monitoring.md](monitoring.md)).
 - **Trust.** The SIEM's server certificate must chain to a CA the control plane trusts.
 
+### Database connections
+
+Each control plane replica holds the export lock of every destination it exports on a database connection
+of its own. These lock sessions live in a small pool next to the control plane's database pool, so a
+destination that is idle or keeps retrying an unreachable SIEM never takes a connection the Admin API needs.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `siem.lock_sessions` (environment `ZERORAY_SIEM_LOCK_SESSIONS`) | 8 | Lock sessions per replica, which is also the number of destinations one replica exports at a time (at most 1000) |
+| `pool_max_conns` in the database URL | 16 (minimum) | The control plane's database pool per replica |
+
+Destinations beyond `siem.lock_sessions` on a replica wait until a lock session comes free, or until
+another replica exports them. All replicas together export at most `replicas × siem.lock_sessions`
+destinations; set `siem.lock_sessions` to at least the number of enabled destinations if every replica must be
+able to export all of them alone, for example while the others restart. A waiting destination is logged
+("waiting for a free export lock session") and its backlog grows on the SIEM backlog metric. If a lock
+session cannot be opened (for example because PostgreSQL refuses new connections), the destination's
+`last_error` in `GET $ADMIN/siem-destinations` says so, a `system.siem_delivery` failure event is written, and
+the export retries with backoff.
+
+Size PostgreSQL's `max_connections` (default 100) for all of this:
+
+```text
+max_connections >= replicas × (pool_max_conns + siem.lock_sessions)
+                   + Keycloak's database pool, if Keycloak uses the same server
+                   + headroom for migrations, backups and administration (10 or more)
+```
+
+For example, two replicas with the defaults need 2 × (16 + 8) = 48 connections before Keycloak and headroom.
+
 ## Status
 
 - **The SIEM export is not on `main` yet.** It is in WS9 !126 (FR-AUD-04). Until it merges, the

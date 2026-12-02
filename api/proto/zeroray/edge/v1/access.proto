@@ -117,6 +117,14 @@ enum DenyReason {
   DENY_REASON_CONTEXT_CHANGED = 6;
   // Evaluation failed; fail closed (`error`).
   DENY_REASON_ERROR = 7;
+  // The policy evaluated to false only because of second-factor (`mfa`)
+  // rules: with every `mfa` rule that evaluated to false taken as true, the
+  // policy would allow (`second_factor_required`, FR-IDN-04,
+  // api/spec/policy-evaluation.md section 4.2). A refinement of
+  // DENY_REASON_POLICY_DENIED: the portal can offer a fresh login with a
+  // second factor (`/auth/start?prompt=login`). Receivers that do not know
+  // the value treat it as DENY_REASON_POLICY_DENIED.
+  DENY_REASON_SECOND_FACTOR_REQUIRED = 8;
 }
 
 // Denial is a deny decision.

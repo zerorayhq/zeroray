@@ -45,13 +45,20 @@ share the work, how the class filter interacts with the cursor and how delivery 
 7. **One exporter per destination.** A replica exports a destination only while it holds the session
    advisory lock `(0x6f736965, fnv32a(destination id))`; other replicas retry every 5 s, so a replica that
    dies hands over within seconds and the cursor carries over. A changed destination (new `version`) restarts
-   its worker; a deleted or disabled one stops it. Because the lock lives on one pooled session, delivery is
+   its worker; a deleted or disabled one stops it. The lock lives on a session of a small lock pool built
+   from the shared pool's configuration (connection hooks included) and capped at `siem.lock_sessions`
+   (default 8) connections per replica, separate from the shared pool, so an idle or retrying destination holds
+   no shared pool connection and the export adds a bounded number of database connections (issue #65). Event
+   reads borrow a shared pool connection per statement. A destination beyond the cap waits for a free lock
+   session; a replica that does not get the lock returns the session to the lock pool at once. A failure to
+   open the lock session or take the lock is logged and audited when it starts, recorded as the last error and
+   retried with exponential backoff. Because the lock lives on one session, delivery is
    fenced to that session: the cursor is read and moved on the lock session, the lock is re-checked there
    (`pg_locks` for its own backend) before every send, and a cursor compare-and-set that matches no row
    stops the worker. A replica whose lock session ended (connection drop, database restart) therefore stops
-   before its next write and goes back to acquiring the lock after the poll interval. On shutdown the lock is released with a 5 s
-   timeout; if that fails the session is closed, which releases it. Writes are interrupted when the worker's
-   context ends.
+   before its next write and goes back to acquiring the lock after the poll interval. On shutdown the lock is
+   released with a 5 s timeout; if that fails the session is closed, which releases it. Writes are interrupted
+   when the worker's context ends.
 8. **Reporting.** The cursor row records the last error; the Admin API returns `delivery.lag_events`,
    `last_error`, `last_event_id` and `last_sent_at`. `zeroray_controlplane_siem_backlog_events{endpoint}`
    (label: destination ID) is the chain head minus the cursor, for WS10's SIEM backlog issue. Delivery that
