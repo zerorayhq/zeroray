@@ -1,7 +1,7 @@
 // Automatic sign-in with the only identity provider (FR-IDN-01, FR-IDN-05, #146).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { autoLoginPauseMs, claimAutoLogin, resetAutoLogin, type StorageLike } from "./autoLogin.ts";
+import { autoLoginPauseMs, claimAutoLogin, resetAutoLogin, suppressAutoLogin, unsuppressAutoLogin, type StorageLike } from "./autoLogin.ts";
 
 function memory(): StorageLike & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -48,5 +48,17 @@ test("FR-IDN-05: without working storage the page never redirects on its own", (
 test("FR-IDN-05: a marker from the future (clock change) does not block forever", () => {
   const s = memory();
   s.setItem("zeroray.autoLogin", String(10 * autoLoginPauseMs));
+  assert.equal(claimAutoLogin(s, 1_000), true);
+});
+
+test("FR-IDN-06: during logout the login page never starts a sign-in on its own", () => {
+  const s = memory();
+  suppressAutoLogin();
+  try {
+    assert.equal(claimAutoLogin(s, 1_000), false);
+    assert.equal(s.data.size, 0);
+  } finally {
+    unsuppressAutoLogin();
+  }
   assert.equal(claimAutoLogin(s, 1_000), true);
 });

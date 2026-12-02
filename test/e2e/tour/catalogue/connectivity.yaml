@@ -1,0 +1,149 @@
+area: connectivity
+title: Rays, data planes and health
+owner: { ws: 5, agent: tunnel-engineer }
+features:
+  - id: connectivity.dashboard
+    title: The dashboard shows component health, sessions, rays and issues
+    requirements: [FR-ADM-04]
+    owner: { ws: 7, agent: admin-ui-engineer }
+    status: active
+    level: smoke
+    roles: [auditor]
+    covers:
+      pages: [/, /issues]
+      operations: [getDashboard, listIssues, getIssue]
+    steps:
+      - The Auditor opens the dashboard.
+      - The Auditor opens Issues.
+    expect:
+      - The dashboard shows the components, the active sessions and the rays, with numbers that match the Admin API dashboard.
+      - At least one ray is online and no component is down.
+      - The issues page lists the open issues of the Admin API.
+    spec: scenarios/connectivity/dashboard.spec.ts
+
+  - id: connectivity.rays-online
+    title: Rays and data planes report their state
+    requirements: [FR-ADM-04, FR-CON-02]
+    status: active
+    level: smoke
+    roles: [auditor]
+    covers:
+      pages: [/rays]
+      operations: [listRays, getRay, listDataPlanes, getDataPlane]
+    steps:
+      - The Auditor opens Rays and opens an online ray.
+    expect:
+      - The ray's detail shows its group, version and a recent last-seen time.
+      - The Admin API lists at least one data plane that was seen in the last five minutes.
+    spec: scenarios/connectivity/rays-online.spec.ts
+
+  - id: connectivity.ray-groups
+    title: A System Administrator creates, renames and deletes a ray group
+    requirements: [FR-ADM-03, FR-AUD-02]
+    status: active
+    level: full
+    roles: [system-admin]
+    covers:
+      pages: [/ray-groups]
+      operations: [listRayGroups, createRayGroup, getRayGroup, updateRayGroup, deleteRayGroup]
+    steps:
+      - System Administrator creates a run-scoped ray group.
+      - System Administrator renames it.
+      - System Administrator deletes it.
+    expect:
+      - The Admin API shows the group after each change and not after the deletion.
+      - The rename is audited with before and after values.
+    spec: scenarios/connectivity/ray-groups.spec.ts
+
+  - id: connectivity.enrollment-tokens
+    title: An enrollment token is shown once and can be deleted
+    requirements: [FR-CON-02]
+    status: active
+    level: full
+    roles: [system-admin]
+    covers:
+      pages: [/enrollment-tokens]
+      operations: [listEnrollmentTokens, createEnrollmentToken, getEnrollmentToken, deleteEnrollmentToken]
+    steps:
+      - System Administrator creates a run-scoped ray group and an enrollment token for it; the token is shown once.
+      - System Administrator deletes the token.
+    expect:
+      - The token is listed as unused after it was issued, its value is never returned by the Admin API, and after the deletion it is gone or revoked.
+    spec: scenarios/connectivity/enrollment-tokens.spec.ts
+
+  - id: connectivity.ray-enrollment
+    title: A new ray enrolls with a one-time token and comes online
+    requirements: [FR-CON-01, FR-CON-02]
+    status: planned
+    level: full
+    roles: [system-admin]
+    needs: [kit-ray]
+    covers:
+      operations: [updateRay]
+    steps:
+      - System Administrator issues an enrollment token for a run-scoped group.
+      - The tour starts its own ray container with the token.
+      - System Administrator renames the ray.
+    expect:
+      - The ray is online within 60 seconds with an auto-rotated client certificate, and the token cannot be used a second time.
+    note: Needs the tour kit (own ray container); follow-up of ADR-0061.
+
+  - id: connectivity.ray-revocation
+    title: A revoked ray stops carrying traffic within 10 seconds
+    requirements: [FR-CON-05]
+    status: planned
+    level: full
+    roles: [system-admin, user-allowed]
+    needs: [kit-ray]
+    covers:
+      operations: [revokeRay, deleteRay]
+    steps:
+      - The allowed user opens an application served only by the tour's ray.
+      - System Administrator revokes the ray and then deletes it.
+    expect:
+      - Requests through the ray fail within 10 seconds of the revocation, and the revocation is audited.
+    note: Needs the tour kit; revoking a production ray is never done.
+
+  - id: connectivity.ray-failover
+    title: Traffic fails over between the rays of a group within 5 seconds
+    requirements: [FR-CON-03]
+    status: planned
+    level: full
+    roles: [user-allowed]
+    needs: [kit-ray]
+    covers: {}
+    steps:
+      - The tour runs two rays in one run-scoped group and the allowed user streams requests through them.
+      - The tour stops one ray.
+    expect:
+      - Requests continue on the other ray within 5 seconds.
+    note: Needs the tour kit with two rays.
+
+  - id: connectivity.target-restriction
+    title: A ray opens connections only to targets of its group's applications
+    requirements: [FR-CON-04]
+    status: planned
+    level: full
+    roles: [system-admin]
+    needs: [kit-ray]
+    covers: {}
+    steps:
+      - The tour asks its ray, through a crafted stream, for a target that no application of its group uses.
+    expect:
+      - The ray refuses the stream.
+    note: Needs the tour kit; the Go harness covers it in flow C today.
+
+  - id: connectivity.data-plane-revocation
+    title: A System Administrator revokes and removes a data plane replica
+    requirements: [FR-ADM-03]
+    owner: { ws: 11, agent: pki-engineer }
+    status: planned
+    level: full
+    roles: [system-admin]
+    covers:
+      operations: [revokeDataPlane, deleteDataPlane]
+    steps:
+      - System Administrator revokes a data plane replica that the tour started for the purpose.
+    expect:
+      - The replica is refused by the control plane and the revocation is audited.
+    note: Revoking a real replica interrupts users; needs a disposable replica (k3d profile).

@@ -1,0 +1,507 @@
+// Package coverage is the tour-coverage guard of the feature tour
+// (ADR-0061): it validates the catalogue (test/e2e/tour/catalogue) against
+// its JSON Schema and checks that the catalogue keeps up with the product.
+//
+// It fails when a catalogue entry is invalid; when an active feature has no
+// spec or a spec has no catalogue entry; when a quarantine is past its date;
+// when a requirement of gate V1 is neither in a feature nor excluded with a
+// reason; and when an Admin API operation (web/admin/src/generated/operations.ts),
+// an admin page (web/admin/src/nav.ts) or a portal route (web/portal/src/App.tsx)
+// is not listed in the covers of any feature. Generated features (the RBAC
+// matrix and the page baseline) do not count as functional coverage.
+package coverage
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+	"go.yaml.in/yaml/v3"
+
+	"github.com/zerorayhq/zeroray/test/e2e/traceability"
+)
+
+// Paths of the guard's inputs relative to the repository root.
+const (
+	TourDir       = "test/e2e/tour"
+	SpecPath      = "docs/spec/zeroray-specification.md"
+	OperationsTS  = "web/admin/src/generated/operations.ts"
+	NavTS         = "web/admin/src/nav.ts"
+	PortalAppTSX  = "web/portal/src/App.tsx"
+	catalogueDir  = TourDir + "/catalogue"
+	schemaPath    = TourDir + "/schema/catalogue.schema.json"
+	profileSchema = TourDir + "/schema/profile.schema.json"
+	profilesDir   = TourDir + "/profiles"
+	scenariosDir  = TourDir + "/scenarios"
+	excludedFile  = "excluded.yaml"
+	gateForGuard  = "V1"
+	dateLayout    = "2006-01-02"
+	maxCaseIDSize = 60
+)
+
+// Feature is the part of a catalogue entry the guard needs.
+type Feature struct {
+	ID           string              `json:"id"`
+	Title        string              `json:"title"`
+	Requirements []string            `json:"requirements"`
+	Status       string              `json:"status"`
+	Level        string              `json:"level"`
+	Generated    bool                `json:"generated"`
+	Covers       Covers              `json:"covers"`
+	Spec         string              `json:"spec"`
+	Data         string              `json:"data"`
+	Matrix       map[string][]string `json:"matrix"`
+	Until        string              `json:"until"`
+	Area         string              `json:"-"`
+	File         string              `json:"-"`
+}
+
+// Covers lists what a feature exercises.
+type Covers struct {
+	Pages        []string `json:"pages"`
+	PortalRoutes []string `json:"portal_routes"`
+	Operations   []string `json:"operations"`
+}
+
+// Result of a check.
+type Result struct {
+	Features []Feature
+	Problems []string
+	// Uncovered requirement IDs of gate V1 that are only excluded.
+	Excluded []string
+}
+
+// Check runs every check against the repository at root. today decides
+// whether a quarantine has expired.
+func Check(root string, today time.Time) (Result, error) {
+	var r Result
+	schema, err := compileSchema(filepath.Join(root, schemaPath))
+	if err != nil {
+		return r, err
+	}
+	files, err := filepath.Glob(filepath.Join(root, catalogueDir, "*.yaml"))
+	if err != nil {
+		return r, err
+	}
+	sort.Strings(files)
+	seen := map[string]string{}
+	for _, f := range files {
+		if filepath.Base(f) == excludedFile {
+			continue
+		}
+		feats, problems, err := loadArea(f, schema)
+		if err != nil {
+			return r, err
+		}
+		r.Problems = append(r.Problems, problems...)
+		for _, ft := range feats {
+			if prev, ok := seen[ft.ID]; ok {
+				r.Problems = append(r.Problems, fmt.Sprintf("%s: feature %s is also defined in %s", rel(root, f), ft.ID, prev))
+				continue
+			}
+			seen[ft.ID] = rel(root, f)
+			r.Features = append(r.Features, ft)
+		}
+	}
+	if len(r.Features) == 0 {
+		r.Problems = append(r.Problems, "the catalogue has no features")
+	}
+
+	specText, err := os.ReadFile(filepath.Join(root, SpecPath)) //nolint:gosec // path is built from the repository root
+	if err != nil {
+		return r, err
+	}
+	reqs := traceability.ParseRequirements(string(specText))
+	known := map[string]bool{}
+	for _, q := range reqs {
+		known[q.ID] = true
+	}
+	r.Problems = append(r.Problems, checkFeatures(root, r.Features, known, today)...)
+	r.Problems = append(r.Problems, checkSpecs(root, seen)...)
+
+	excluded, problems, err := loadExcluded(filepath.Join(root, catalogueDir, excludedFile), known)
+	if err != nil {
+		return r, err
+	}
+	r.Problems = append(r.Problems, problems...)
+	inFeature := map[string]bool{}
+	for _, ft := range r.Features {
+		for _, q := range ft.Requirements {
+			inFeature[q] = true
+		}
+	}
+	for _, q := range reqs {
+		if !q.InGate(gateForGuard) {
+			if _, ok := excluded[q.ID]; ok {
+				r.Problems = append(r.Problems, fmt.Sprintf("excluded.yaml: %s is not a requirement of gate %s; remove it", q.ID, gateForGuard))
+			}
+			continue
+		}
+		switch {
+		case inFeature[q.ID]:
+		case excluded[q.ID] != "":
+			r.Excluded = append(r.Excluded, q.ID)
+		default:
+			r.Problems = append(r.Problems, fmt.Sprintf("requirement %s (gate %s) is in no catalogue feature and not in excluded.yaml", q.ID, gateForGuard))
+		}
+	}
+
+	ops, err := operations(filepath.Join(root, OperationsTS))
+	if err != nil {
+		return r, err
+	}
+	pages, err := navPages(filepath.Join(root, NavTS))
+	if err != nil {
+		return r, err
+	}
+	routes, err := portalRoutes(filepath.Join(root, PortalAppTSX))
+	if err != nil {
+		return r, err
+	}
+	r.Problems = append(r.Problems, checkCovers(r.Features, "operation", ops, func(c Covers) []string { return c.Operations }, OperationsTS)...)
+	r.Problems = append(r.Problems, checkCovers(r.Features, "admin page", pages, func(c Covers) []string { return c.Pages }, NavTS)...)
+	r.Problems = append(r.Problems, checkCovers(r.Features, "portal route", routes, func(c Covers) []string { return c.PortalRoutes }, PortalAppTSX)...)
+	profileProblems, err := checkProfiles(root)
+	if err != nil {
+		return r, err
+	}
+	r.Problems = append(r.Problems, profileProblems...)
+	return r, nil
+}
+
+// checkProfiles validates the install profiles of the repository against
+// schema/profile.schema.json. A repository without the schema (fixtures of
+// the tests) has nothing to check.
+func checkProfiles(root string) ([]string, error) {
+	schemaFile := filepath.Join(root, profileSchema)
+	if _, err := os.Stat(schemaFile); err != nil {
+		return nil, nil //nolint:nilerr // no profile schema, nothing to validate
+	}
+	schema, err := compileSchema(schemaFile)
+	if err != nil {
+		return nil, err
+	}
+	files, err := filepath.Glob(filepath.Join(root, profilesDir, "*.yaml"))
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(files)
+	var problems []string
+	for _, f := range files {
+		raw, err := os.ReadFile(f) //nolint:gosec // profile file of the repository
+		if err != nil {
+			return nil, err
+		}
+		var doc any
+		if err := yaml.Unmarshal(raw, &doc); err != nil {
+			problems = append(problems, fmt.Sprintf("%s: not valid YAML: %v", rel(root, f), err))
+			continue
+		}
+		if err := schema.Validate(toJSONValue(doc)); err != nil {
+			problems = append(problems, fmt.Sprintf("%s: does not match schema/profile.schema.json: %v", rel(root, f), err))
+		}
+	}
+	return problems, nil
+}
+
+func rel(root, p string) string {
+	if s, err := filepath.Rel(root, p); err == nil {
+		return filepath.ToSlash(s)
+	}
+	return p
+}
+
+func compileSchema(path string) (*jsonschema.Schema, error) {
+	raw, err := os.ReadFile(path) //nolint:gosec // path is built from the repository root
+	if err != nil {
+		return nil, err
+	}
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	c := jsonschema.NewCompiler()
+	c.AssertFormat()
+	name := filepath.Base(path)
+	if err := c.AddResource(name, doc); err != nil {
+		return nil, err
+	}
+	return c.Compile(name)
+}
+
+// toJSONValue turns a YAML document into the values encoding/json produces,
+// so the JSON Schema validator sees plain maps, strings and numbers.
+func toJSONValue(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, x := range t {
+			out[k] = toJSONValue(x)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, x := range t {
+			out[i] = toJSONValue(x)
+		}
+		return out
+	case time.Time:
+		return t.Format(dateLayout)
+	case int:
+		return json.Number(fmt.Sprint(t))
+	case float64:
+		return json.Number(fmt.Sprint(t))
+	default:
+		return v
+	}
+}
+
+func loadArea(path string, schema *jsonschema.Schema) ([]Feature, []string, error) {
+	raw, err := os.ReadFile(path) //nolint:gosec // catalogue file of the repository
+	if err != nil {
+		return nil, nil, err
+	}
+	name := filepath.Base(path)
+	var doc any
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return nil, []string{fmt.Sprintf("%s: not valid YAML: %v", name, err)}, nil
+	}
+	value := toJSONValue(doc)
+	if err := schema.Validate(value); err != nil {
+		return nil, []string{fmt.Sprintf("%s: does not match schema/catalogue.schema.json: %v", name, err)}, nil
+	}
+	buf, err := json.Marshal(value)
+	if err != nil {
+		return nil, nil, err
+	}
+	var area struct {
+		Area     string    `json:"area"`
+		Features []Feature `json:"features"`
+	}
+	if err := json.Unmarshal(buf, &area); err != nil {
+		return nil, nil, err
+	}
+	var problems []string
+	if area.Area+".yaml" != name {
+		problems = append(problems, fmt.Sprintf("%s: area %q must match the file name", name, area.Area))
+	}
+	for i := range area.Features {
+		area.Features[i].Area = area.Area
+		area.Features[i].File = name
+		if !strings.HasPrefix(area.Features[i].ID, area.Area+".") {
+			problems = append(problems, fmt.Sprintf("%s: feature %s must start with %q", name, area.Features[i].ID, area.Area+"."))
+		}
+	}
+	return area.Features, problems, nil
+}
+
+var featureCall = regexp.MustCompile(`\bfeature\(\s*['"]([a-z0-9.-]+)['"]`)
+
+func checkFeatures(root string, feats []Feature, known map[string]bool, today time.Time) []string {
+	var out []string
+	for _, f := range feats {
+		for _, q := range f.Requirements {
+			if !known[q] {
+				out = append(out, fmt.Sprintf("%s: %s names %s, which is not a requirement of the specification", f.File, f.ID, q))
+			}
+		}
+		if f.Spec != "" {
+			if !strings.HasPrefix(f.Spec, "scenarios/"+f.Area+"/") {
+				out = append(out, fmt.Sprintf("%s: %s: the spec must be under scenarios/%s/", f.File, f.ID, f.Area))
+			}
+			src, err := os.ReadFile(filepath.Join(root, TourDir, f.Spec)) //nolint:gosec // path from the catalogue, inside the repository
+			switch {
+			case err != nil && f.Status != "planned":
+				out = append(out, fmt.Sprintf("%s: %s is %s but its spec %s is missing", f.File, f.ID, f.Status, f.Spec))
+			case err == nil:
+				ids := featureCall.FindAllStringSubmatch(string(src), -1)
+				if len(ids) != 1 || ids[0][1] != f.ID {
+					out = append(out, fmt.Sprintf("%s: %s: the spec %s must call feature('%s') exactly once", f.File, f.ID, f.Spec, f.ID))
+				}
+			}
+		}
+		if f.Status == "quarantined" {
+			until, err := time.Parse(dateLayout, f.Until)
+			if err == nil && today.After(until.Add(24*time.Hour-time.Nanosecond)) {
+				out = append(out, fmt.Sprintf("%s: the quarantine of %s ended on %s; fix it or extend it with a reason", f.File, f.ID, f.Until))
+			}
+		}
+		if f.Data != "" {
+			out = append(out, checkData(root, f)...)
+		}
+	}
+	return out
+}
+
+func checkData(root string, f Feature) []string {
+	raw, err := os.ReadFile(filepath.Join(root, catalogueDir, f.Data)) //nolint:gosec // path from the catalogue
+	if err != nil {
+		return []string{fmt.Sprintf("%s: %s: data file %s is missing", f.File, f.ID, f.Data)}
+	}
+	var doc struct {
+		Cases []map[string]any `yaml:"cases"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return []string{fmt.Sprintf("%s: not valid YAML: %v", f.Data, err)}
+	}
+	if len(doc.Cases) == 0 {
+		return []string{fmt.Sprintf("%s: no cases", f.Data)}
+	}
+	var out []string
+	ids := map[string]bool{}
+	caseID := regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	for i, c := range doc.Cases {
+		id, _ := c["id"].(string)
+		if !caseID.MatchString(id) || len(id) > maxCaseIDSize {
+			out = append(out, fmt.Sprintf("%s: case %d needs an id in kebab-case", f.Data, i+1))
+			continue
+		}
+		if ids[id] {
+			out = append(out, fmt.Sprintf("%s: case %s is defined twice", f.Data, id))
+		}
+		ids[id] = true
+	}
+	return out
+}
+
+func checkSpecs(root string, catalogued map[string]string) []string {
+	var out []string
+	_ = filepath.WalkDir(filepath.Join(root, scenariosDir), func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".spec.ts") {
+			return err
+		}
+		src, err := os.ReadFile(p) //nolint:gosec // walking the repository's scenarios
+		if err != nil {
+			return err
+		}
+		calls := featureCall.FindAllStringSubmatch(string(src), -1)
+		if len(calls) == 0 {
+			out = append(out, fmt.Sprintf("%s: a spec must call feature(<catalogue id>)", rel(root, p)))
+		}
+		for _, m := range calls {
+			if _, ok := catalogued[m[1]]; !ok {
+				out = append(out, fmt.Sprintf("%s: feature %s has no catalogue entry", rel(root, p), m[1]))
+			}
+		}
+		return nil
+	})
+	return out
+}
+
+func loadExcluded(path string, known map[string]bool) (map[string]string, []string, error) {
+	raw, err := os.ReadFile(path) //nolint:gosec // catalogue file of the repository
+	if err != nil {
+		if os.IsNotExist(err) {
+			return map[string]string{}, nil, nil
+		}
+		return nil, nil, err
+	}
+	var doc struct {
+		Excluded []struct {
+			ID     string `yaml:"id"`
+			Reason string `yaml:"reason"`
+		} `yaml:"excluded"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return nil, []string{fmt.Sprintf("excluded.yaml: not valid YAML: %v", err)}, nil
+	}
+	out := map[string]string{}
+	var problems []string
+	for _, e := range doc.Excluded {
+		switch {
+		case !known[e.ID]:
+			problems = append(problems, fmt.Sprintf("excluded.yaml: %s is not a requirement of the specification", e.ID))
+		case len(strings.TrimSpace(e.Reason)) < 10:
+			problems = append(problems, fmt.Sprintf("excluded.yaml: %s needs a reason", e.ID))
+		default:
+			out[e.ID] = e.Reason
+		}
+	}
+	return out, problems, nil
+}
+
+func checkCovers(feats []Feature, kind string, product []string, pick func(Covers) []string, source string) []string {
+	var out []string
+	inProduct := map[string]bool{}
+	for _, p := range product {
+		inProduct[p] = true
+	}
+	covered := map[string]bool{}
+	for _, f := range feats {
+		for _, c := range pick(f.Covers) {
+			if !inProduct[c] {
+				out = append(out, fmt.Sprintf("%s: %s covers %s %s, which %s does not have", f.File, f.ID, kind, c, source))
+			}
+			if !f.Generated {
+				covered[c] = true
+			}
+		}
+	}
+	for _, p := range product {
+		if !covered[p] {
+			out = append(out, fmt.Sprintf("%s %s (%s) is not in the covers of any catalogue feature; add a scenario (status planned is enough to start)", kind, p, source))
+		}
+	}
+	return out
+}
+
+var (
+	operationLine = regexp.MustCompile(`(?m)^\s*(\w+): \{ method: "\w+", path: "[^"]+", roles: \[[^\]]*\] \},?$`)
+	navEntry      = regexp.MustCompile(`\{ href: "([^"]+)", label: "[^"]+", op: "\w+" \}`)
+	routeEquals   = regexp.MustCompile(`path === "(/[^"]*)"`)
+	routeMatch    = regexp.MustCompile(`match\("(/[^"]*)"`)
+)
+
+func operations(path string) ([]string, error) {
+	return extract(path, operationLine, 10)
+}
+
+func navPages(path string) ([]string, error) {
+	return extract(path, navEntry, 5)
+}
+
+func portalRoutes(path string) ([]string, error) {
+	a, err := extract(path, routeEquals, 1)
+	if err != nil {
+		return nil, err
+	}
+	b, err := extract(path, routeMatch, 0)
+	if err != nil {
+		return nil, err
+	}
+	return dedupe(append(a, b...)), nil
+}
+
+func extract(path string, re *regexp.Regexp, min int) ([]string, error) {
+	raw, err := os.ReadFile(path) //nolint:gosec // product file of the repository
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, m := range re.FindAllStringSubmatch(string(raw), -1) {
+		out = append(out, m[1])
+	}
+	if len(out) < min {
+		return nil, fmt.Errorf("%s: found %d entries, the guard's pattern no longer matches the file", path, len(out))
+	}
+	return dedupe(out), nil
+}
+
+func dedupe(in []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range in {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}

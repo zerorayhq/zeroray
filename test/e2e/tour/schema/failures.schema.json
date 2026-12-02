@@ -1,0 +1,164 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zeroray.invalid/tour/failures.schema.json",
+  "title": "Feature tour failures (zeroray.tour-failures/v1)",
+  "description": "Machine-readable failures of one run (tour-results/failures.json), the input for triage by agents.",
+  "type": "object",
+  "required": [
+    "schema",
+    "run",
+    "status",
+    "failures"
+  ],
+  "properties": {
+    "schema": {
+      "const": "zeroray.tour-failures/v1"
+    },
+    "run": {
+      "type": "object",
+      "required": [
+        "id",
+        "startedAt",
+        "profile",
+        "level",
+        "browsers"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "level": {
+          "enum": [
+            "smoke",
+            "full"
+          ]
+        },
+        "browsers": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "chrome",
+              "firefox",
+              "edge",
+              "webkit"
+            ]
+          }
+        },
+        "suiteCommit": {
+          "type": "string"
+        },
+        "productVersion": {
+          "type": "string"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "status": {
+      "enum": [
+        "passed",
+        "failed",
+        "interrupted",
+        "timedout"
+      ]
+    },
+    "failures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "browser",
+          "title",
+          "requirements",
+          "owner",
+          "error",
+          "fingerprint"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "variant": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "browser": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "requirements": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "owner": {
+            "type": "object",
+            "required": [
+              "ws",
+              "agent"
+            ],
+            "properties": {
+              "ws": {
+                "type": "integer"
+              },
+              "agent": {
+                "type": "string"
+              }
+            }
+          },
+          "step": {
+            "type": "string"
+          },
+          "expected": {},
+          "actual": {},
+          "error": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$",
+            "description": "Stable across runs for the same feature, step and normalised error."
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "logs": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Output of UXT_LOGS_CMD for the failure window, masked."
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ended_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      }
+    }
+  }
+}
