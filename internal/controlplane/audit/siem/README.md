@@ -10,6 +10,7 @@ ADR-0037).
 siemSvc, err := siem.New(siem.Deps{
     Pool: appPool, Audit: auditStore, Version: version.Version,
     Logger: log, Backlog: cpMetrics.SIEMBacklog, // WS10 metric set (ADR-0030)
+    LockSessions: cfg.SIEM.LockSessions,         // siem.lock_sessions, 0 = 8
 })
 // Admin API: siemSvc implements contracts.SIEMDestinationsHandlers.
 // Background, every replica (one exporter per destination via an advisory lock):
@@ -25,11 +26,12 @@ go siemSvc.Run(ctx)
   complete event including `prev_hash` and `hash`, so a SIEM can re-verify the chain.
 - Delivery is at least once and in chain order from a cursor per destination; the cursor moves only after a
   batch was written and the connection checked. A new destination starts at the chain head.
-- The export lock of a destination is a session advisory lock on a dedicated database connection opened with
-  the pool's settings but outside `Deps.Pool`. A destination that is idle or retrying therefore holds no pool
-  connection; event reads and bookkeeping borrow one only per statement. Each destination exported by a
-  replica uses one PostgreSQL connection beyond the pool, which counts against the server's
-  `max_connections`.
+- The export lock of a destination is a session advisory lock on a connection of a lock pool built from
+  `Deps.Pool`'s configuration (hooks included) and capped at `Deps.LockSessions` (default 8; control plane
+  setting `siem.lock_sessions`). A destination that is idle or retrying holds no `Deps.Pool` connection; event
+  reads and bookkeeping borrow one per statement. Destinations beyond the cap wait for a free lock session.
+  Lock session failures are logged and audited when they start and recorded as the destination's last error.
+  Sizing against PostgreSQL `max_connections`: [docs/operations/siem.md](../../../../docs/operations/siem.md).
 - `system.siem_delivery` events mark the start and the end of a delivery failure;
   `zeroray_controlplane_siem_backlog_events{endpoint}` gives the backlog per destination.
 - Destination changes are audited (`admin.create`, `admin.update`, `admin.delete`, target type
@@ -41,4 +43,5 @@ go siemSvc.Run(ctx)
 vectors, parse every output with an independent CEF parser and a Splunk-style key-value extractor, run a
 TLS syslog receiver through an outage (no loss, order kept), check the class filter, UDP, the destinations
 API, one exporter per destination across two replicas, that destinations retrying an unreachable receiver
-leave the shared pool free, and a 5,000-event burst above 1,000 events/s.
+leave the shared pool free, the lock session cap, visible lock session failures, and a 5,000-event burst
+above 1,000 events/s.
