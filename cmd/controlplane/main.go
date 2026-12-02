@@ -29,6 +29,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/zerorayhq/zeroray/internal/controlplane/audit/siem"
 	"github.com/zerorayhq/zeroray/internal/controlplane/core/configdist"
 	"github.com/zerorayhq/zeroray/internal/controlplane/core/jobs"
 	"github.com/zerorayhq/zeroray/internal/controlplane/core/store"
@@ -78,6 +79,17 @@ type Config struct {
 	// Recordings configures WS9's recording store (section 5.12, ADR-0034);
 	// without object storage no recording can be stored.
 	Recordings Recordings `yaml:"recordings"`
+	// SIEM tunes WS9's SIEM export (FR-AUD-04, ADR-0037).
+	SIEM SIEM `yaml:"siem"`
+}
+
+// SIEM tunes the SIEM export of this replica.
+type SIEM struct {
+	// LockSessions is the number of database connections, beyond the
+	// database pool, that hold the export locks: one per destination this
+	// replica exports, so it bounds the destinations one replica exports
+	// at a time. 0 means the default of 8 (docs/operations/siem.md).
+	LockSessions int `yaml:"lock_sessions"`
 }
 
 // UpstreamTrust configures the private ACME root (FR-CRT-03).
@@ -226,6 +238,9 @@ func (c *Config) Validate() error {
 	}
 	if err := c.Identity.Validate(); err != nil {
 		return err
+	}
+	if c.SIEM.LockSessions < 0 || c.SIEM.LockSessions > siem.MaxLockSessions {
+		return fmt.Errorf("siem.lock_sessions %d is not between 0 and %d", c.SIEM.LockSessions, siem.MaxLockSessions)
 	}
 	if err := c.Recordings.validate(c.KeyProvider.Type); err != nil {
 		return err

@@ -136,6 +136,20 @@ export type paths = {
          *     the code; no provider secret or token reaches the data plane (flow A, step 3). On success the
          *     session cookie is set and the browser is redirected to the stored `return_to` or the launcher.
          *     Provider errors and failed validation redirect to the portal error page.
+         *     For a login started with `prompt=login` (FR-IDN-04) the data plane passes the browser's current
+         *     portal session cookie as `CompleteLoginRequest.previous_session_token`; on success the control
+         *     plane ends that session on the server (logout semantics, audited) and the new session cookie
+         *     replaces it. When the ID token shows no new authentication (`auth_time` missing or older than the
+         *     login transaction, `CompleteLogin` fails with `FAILED_PRECONDITION`), no session is created, the
+         *     previous session stays, and the browser is redirected to the portal error page
+         *     `/error?code=reauthentication_failed`. The `auth_time` check allows 30 seconds of clock skew, so a
+         *     provider that ignores `prompt` and `max_age` still passes when its last authentication was less
+         *     than 30 seconds before the transaction started; the user then gets the same denial and message
+         *     again on the next launch.
+         *     This assumes the default query response mode (a top-level GET redirect to this callback). With
+         *     `response_mode=form_post` the cross-site POST would not carry the `SameSite=Lax` portal session
+         *     cookie, so `previous_session_token` would be empty and the previous session would survive until it
+         *     expires or is logged out.
          */
         get: operations["completeLogin"];
         put?: never;
@@ -171,6 +185,15 @@ export type paths = {
          *     A `return_to` on an application host requires `binding`, which is sealed into the ticket (or kept
          *     with the login state until `/auth/callback`); without a well-formed `binding` the call fails with
          *     400 and code `handoff_binding_required`. See "Handoff binding" above.
+         *     With `prompt=login` (FR-IDN-04): always starts an identity provider login, even with a portal
+         *     session and an application `return_to`, and the authorization request carries the OIDC
+         *     parameters `prompt=login` and `max_age=0`, so the provider authenticates the user again instead of
+         *     reusing its SSO session (`StartLoginRequest.prompt`, IF-2 Edge API). A redirect to the portal login page
+         *     (several providers, none selected) carries `prompt=login` too, and the login page sends it back
+         *     to `/auth/start` with the chosen `idp`, like `return_to` and `binding`; this round trip is part of
+         *     this contract. The outcome is decided at `/auth/callback`: a new session that ends the previous
+         *     one, or the error page with code `reauthentication_failed`. A `prompt` other than `login` fails
+         *     with 400 and code `prompt_invalid`.
          */
         get: operations["startLogin"];
         put?: never;
@@ -242,10 +265,10 @@ export type components = {
         /** @description Problem details for a denied launch, with the decision's reason category. */
         AccessProblem: components["schemas"]["Problem"] & {
             /**
-             * @description Reason category from `Authorize`. Absent when the 403 is a CSRF failure.
+             * @description Reason category from `Authorize`. Absent when the 403 is a CSRF failure. `second_factor_required` (FR-IDN-04) is a refinement of `policy_denied`; the portal can offer a fresh login through `/auth/start?prompt=login`. A client that does not know a value treats it as `policy_denied`.
              * @enum {string}
              */
-            reason?: "policy_denied" | "pending" | "no_policy" | "policy_invalid" | "application_disabled" | "context_changed" | "error";
+            reason?: "policy_denied" | "pending" | "no_policy" | "policy_invalid" | "application_disabled" | "context_changed" | "error" | "second_factor_required";
             /** @description Present with reason `pending`. */
             retry_after_seconds?: number;
         };
@@ -551,7 +574,8 @@ export interface operations {
     appHostDenied: {
         parameters: {
             query?: {
-                reason?: "policy_denied" | "pending" | "no_policy" | "policy_invalid" | "application_disabled" | "context_changed" | "error";
+                /** @description Deny reason category from `Authorize`. `second_factor_required` (FR-IDN-04) means the policy denied only because the session's login did not use an accepted second factor; the page can offer a fresh login through `/auth/start?prompt=login`. A consumer that does not know a value treats it as `policy_denied`. */
+                reason?: "policy_denied" | "pending" | "no_policy" | "policy_invalid" | "application_disabled" | "context_changed" | "error" | "second_factor_required";
             };
             header?: never;
             path?: never;
@@ -743,6 +767,8 @@ export interface operations {
                 /** @description Identity provider ID. */
                 idp?: components["schemas"]["ResourceId"];
                 login_hint?: string;
+                /** @description `login` forces a new authentication at the identity provider even when a portal session or an identity provider SSO session exists (FR-IDN-04). Other values fail with 400 and code `prompt_invalid`. */
+                prompt?: "login";
                 /** @description Absolute URL on the portal host or a configured application hostname. */
                 return_to?: string;
             };

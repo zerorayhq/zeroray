@@ -579,7 +579,7 @@ export const it: Record<MessageKey, string> = {
   "policy.hint.timeTo": "HH:MM o 24:00. Una fascia che termina prima di iniziare prosegue oltre la mezzanotte.",
   "policy.hint.countries": "Codici ISO 3166-1 alpha-2 come IT o DE, uno per riga. Le posizioni sconosciute non corrispondono mai.",
   "policy.hint.ranges": "Intervalli IPv4 o IPv6 come 10.20.0.0/16, uno per riga.",
-  "policy.hint.mfa": "Corrisponde quando l'accesso riporta uno dei metodi o livelli. Compila almeno un elenco.",
+  "policy.hint.mfa": "Corrisponde quando l'accesso riporta uno dei metodi o livelli. Compila almeno un elenco. Valori amr comuni: otp (codice monouso), hwk (chiave di sicurezza).",
   "policy.family.chrome": "Chrome",
   "policy.family.firefox": "Firefox",
   "policy.family.edge": "Edge",
