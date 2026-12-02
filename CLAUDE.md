@@ -16,7 +16,7 @@ ZeroRay was written by AI coding agents. This file and `.claude/agents/` are the
 - **Path ownership.** Each workstream edits only its owned paths (section 10 of the specification and the agent definitions in `.claude/agents/`).
 - **Contracts are stable.** `api/` and `internal/contracts/` change only through an issue labeled `contract-change`; additive changes are preferred.
 - **Commits.** Conventional Commits with the workstream as scope where one applies, naming the requirement IDs they cover, for example `feat(ws5): reject streams with expired grant (FR-CON-04)`.
-- **Definition of done.** Code, tests that name requirement IDs, updated documentation, green CI, review approval. CI rules: `ci/README.md`.
+- **Definition of done.** Code, tests that name requirement IDs, updated documentation, green CI, review approval. A pull request that adds or changes a user-visible feature also adds or extends its feature tour scenario: the catalogue entry in `test/e2e/tour/catalogue/<area>.yaml` and the spec in `test/e2e/tour/scenarios/<area>/`, written by the owning workstream (shared paths, ADR-0061). Features no test installation can exercise yet get `status: planned` with a note. The tour-coverage guard in `make test` checks coverage, and the reviewer checks that changed features have updated scenarios. CI rules: `ci/README.md`.
 - **Decisions** not covered by the specification are recorded as ADRs in `docs/adr/` before dependent code merges.
 - **No secrets** in the repository, logs or fixtures.
 
