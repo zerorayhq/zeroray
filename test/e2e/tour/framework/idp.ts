@@ -1,0 +1,246 @@
+// Interactive sign-in through the identity provider, in a browser of its own
+// that is neither traced nor recorded: the pages carry passwords, one-time
+// codes and enrollment secrets. The result is a storage state (cookies) the
+// traced test contexts start from, so no evidence ever shows an identity
+// provider page.
+//
+// Pages are recognised by form field names and element IDs of Keycloak's
+// login theme, as in the Go harness and test/e2e/browser/lib/login.ts:
+// username and password, the security key prompt (authenticateWebAuthnButton)
+// and registration (registerWebAuthn), the one-time code (otp) and its
+// enrollment (totpSecret, totp).
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { chromium, firefox, webkit, type Browser as PwBrowser, type BrowserContext, type Page } from '@playwright/test';
+import { TotpFile, secretFromSetupForm } from '../../browser/lib/totp';
+import type { Browser } from './catalogue';
+import { stateDir } from './paths';
+import type { Profile } from './profile';
+import { hasVirtualAuthenticator, type Account } from './secrets';
+import { VirtualKey, storedCredential } from './webauthn';
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+export type StorageState = Awaited<ReturnType<BrowserContext['storageState']>>;
+
+export interface SignInResult {
+  state: StorageState;
+  /** Second factor the identity provider asked for. */
+  factor: 'webauthn' | 'otp' | 'none';
+  /** Pages walked, for error messages (origins and kinds only, never values). */
+  trail: string[];
+}
+
+export type Surface = 'portal' | 'admin';
+
+/** Launch options for an engine as a browser project of playwright.config.ts would get them. */
+export function launcher(browser: Browser, profile: Profile): () => Promise<PwBrowser> {
+  const args: string[] = [];
+  if ((browser === 'chrome' || browser === 'edge') && profile.resolve.length > 0) {
+    args.push(`--host-resolver-rules=${profile.resolve.map((r) => `MAP ${r.replace('=', ' ')}`).join(', ')}`);
+  }
+  switch (browser) {
+    case 'chrome':
+      return () => chromium.launch({ args });
+    case 'edge':
+      return () => chromium.launch({ channel: 'msedge', args });
+    case 'firefox':
+      return () => firefox.launch();
+    case 'webkit':
+      return () => webkit.launch();
+  }
+}
+
+let totpFile: TotpFile | undefined;
+function totp(): TotpFile {
+  if (!totpFile) {
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    totpFile = new TotpFile(join(stateDir, 'totp.env'));
+  }
+  return totpFile;
+}
+
+export interface SignInOptions {
+  browser: Browser;
+  profile: Profile;
+  account: Account;
+  surface: Surface;
+  /** Stop after the password page and report which second factor the IdP asked for (no session). */
+  passwordOnly?: boolean;
+}
+
+/**
+ * Signs account in to the portal or the admin UI and returns the session
+ * cookies. The sign-in runs in a child process (signin-child.ts): inside a
+ * Playwright test worker every API call is recorded as a step of the test's
+ * trace with its arguments, so a password typed in the worker would end up in
+ * the trace even from an untraced browser.
+ */
+export async function signIn(opts: SignInOptions): Promise<SignInResult> {
+  const dir = mkdtempSync(join(tmpdir(), 'uxt-signin-'));
+  const out = join(dir, 'result.json');
+  try {
+    const child = spawn(
+      process.execPath,
+      [...(process.allowedNodeEnvironmentFlags.has('--experimental-transform-types') ? ['--experimental-transform-types'] : []), '--no-warnings', '--import', pathToFileURL(join(here, 'ts-loader.mjs')).href, join(here, 'signin-child.ts'), out],
+      { stdio: ['pipe', 'ignore', 'pipe'], env: process.env },
+    );
+    let stderr = '';
+    child.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
+    child.stdin.end(JSON.stringify(opts));
+    const code = await new Promise<number | null>((done) => child.on('close', done));
+    const reply = existsSync(out) ? (JSON.parse(readFileSync(out, 'utf8')) as { result?: SignInResult; error?: string }) : {};
+    if (reply.result) return reply.result;
+    throw new Error(reply.error ?? `sign-in process ended with ${code}: ${stderr.trim().split('\n').slice(-5).join(' / ')}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** The sign-in itself; called in the child process only. */
+export async function signInHere(opts: SignInOptions, again = false): Promise<SignInResult> {
+  const { browser, profile, account, surface } = opts;
+  const b = await launcher(browser, profile)();
+  try {
+    const context = await b.newContext({ ignoreHTTPSErrors: profile.tls_insecure || Boolean(profile.ca_file) });
+    const page = await context.newPage();
+    // Keycloak asks for a label of a newly registered key in a prompt.
+    page.on('dialog', (d) => void d.accept('zeroray-tour'));
+    const known = hasVirtualAuthenticator(browser) ? storedCredential(account.username, account.webauthn) : undefined;
+    const key = hasVirtualAuthenticator(browser) ? await VirtualKey.attach(page, known) : undefined;
+    if (account.totp_seed && !totp().secret(account.username)) totp().put(account.username, account.totp_seed);
+
+    const base = surface === 'portal' ? profile.portal_url : profile.admin_url;
+    const home = new URL(base).hostname;
+    const trail: string[] = [];
+    let factor: SignInResult['factor'] = 'none';
+    await page.goto(base + '/');
+    let last = '';
+    for (let i = 0; i < 12; i++) {
+      await page.waitForLoadState('domcontentloaded');
+      const url = new URL(page.url());
+      if (url.hostname === home) {
+        if (await signedIn(page, surface, base)) break;
+        const picked = await pickProvider(page, surface, profile);
+        trail.push(`${surface}:${picked}`);
+        if (picked === 'none') throw new Error(`the ${surface} shows neither a session nor a way to sign in (${url.pathname})`);
+        continue;
+      }
+      const kind = await idpPageKind(page);
+      trail.push(`idp:${kind}`);
+      if (kind === last && kind !== 'webauthn') throw new Error(`the identity provider showed the ${kind} page twice: ${await idpError(page)}`);
+      last = kind;
+      const field = (name: string) => page.locator(`form input[name="${name}"]`);
+      const submit = page.locator('form [type="submit"]').first();
+      switch (kind) {
+        case 'password':
+          if ((await field('username').count()) > 0 && (await field('username').isEditable())) await field('username').fill(account.username);
+          await field('password').fill(account.password);
+          await Promise.all([page.waitForNavigation(), submit.click()]);
+          if (opts.passwordOnly) {
+            const next = new URL(page.url()).hostname === home ? 'portal' : await idpPageKind(page);
+            return { state: { cookies: [], origins: [] }, factor: next === 'webauthn' || next === 'webauthn-register' ? 'webauthn' : next.startsWith('otp') ? 'otp' : 'none', trail: [...trail, `idp:${next}`] };
+          }
+          break;
+        case 'username':
+          await field('username').fill(account.username);
+          await Promise.all([page.waitForNavigation(), submit.click()]);
+          break;
+        case 'webauthn':
+        case 'webauthn-register': {
+          if (!key) throw new Error(`the identity provider asks for a security key, but ${browser} has no virtual authenticator: give this role a TOTP account "<role>@${browser}"`);
+          factor = 'webauthn';
+          const button = page.locator(kind === 'webauthn' ? '#authenticateWebAuthnButton' : '#registerWebAuthn');
+          await Promise.all([page.waitForNavigation({ timeout: 30_000 }), button.click()]);
+          break;
+        }
+        case 'otp': {
+          factor = 'otp';
+          const secret = totp().secret(account.username);
+          if (!secret) throw new Error('the identity provider asks for a one-time code, but the account has no totp_seed');
+          await field('otp').fill(await totp().freshCode(account.username, secret));
+          await Promise.all([page.waitForNavigation(), submit.click()]);
+          break;
+        }
+        case 'otp-setup': {
+          factor = 'otp';
+          const raw = await field('totpSecret').getAttribute('value');
+          if (!raw) throw new Error('one-time code enrollment page without a secret');
+          const secret = secretFromSetupForm(raw);
+          totp().put(account.username, secret);
+          await field('totp').fill(await totp().freshCode(account.username, secret));
+          if ((await field('userLabel').count()) > 0) await field('userLabel').fill('zeroray-tour');
+          await Promise.all([page.waitForNavigation(), submit.click()]);
+          break;
+        }
+        case 'select-factor': {
+          // "Try another way" list: prefer the factor this browser can do.
+          const want = key ? /security key|passkey|webauthn/i : /authenticator|one-time|otp/i;
+          const option = page.locator('form a, form button, form [role="button"]').filter({ hasText: want }).first();
+          await Promise.all([page.waitForNavigation(), option.click()]);
+          break;
+        }
+        case 'required-action':
+          throw new Error('the identity provider requires an action on this account (for example a new password); finish it once by hand');
+        default:
+          throw new Error(`unexpected identity provider page at ${url.origin}: ${await idpError(page)}`);
+      }
+    }
+    if (!(await signedIn(page, surface, base))) throw new Error(`sign-in to the ${surface} did not finish; pages: ${trail.join(' > ')}`);
+    if (key) await key.persistIfNew(account.username, known);
+    // A sign-in that registered the key (Keycloak's webauthn-register
+    // required action) yields a session whose amr is only "pwd": sign in
+    // once more with the new key, in a fresh browser.
+    if (!(trail.includes('idp:webauthn-register') && !again)) return { state: await context.storageState(), factor, trail };
+  } finally {
+    await b.close();
+  }
+  return signInHere(opts, true);
+}
+
+async function signedIn(page: Page, surface: Surface, base: string): Promise<boolean> {
+  const path = surface === 'portal' ? '/api/portal/v1/me' : '/api/admin/v1/me';
+  const res = await page.request.get(base + path, { failOnStatusCode: false });
+  return res.status() === 200;
+}
+
+/** Starts the sign-in on the portal or admin UI page; returns what it clicked. */
+async function pickProvider(page: Page, surface: Surface, profile: Profile): Promise<string> {
+  const testId = surface === 'portal' ? 'provider' : 'login-provider';
+  const list = page.getByTestId(testId);
+  // With a single provider the page forwards to it by itself (portal Login.tsx).
+  const home = new URL(page.url()).hostname;
+  const found = await Promise.race([
+    list.first().waitFor({ timeout: 15_000 }).then(() => 'list' as const),
+    page.waitForURL((u) => u.hostname !== home, { timeout: 15_000, waitUntil: 'commit' }).then(() => 'redirect' as const),
+  ]).catch(() => 'none' as const);
+  if (found === 'redirect') return 'auto-redirect';
+  if (found === 'none') return 'none';
+  const named = profile.idp_name ? list.filter({ hasText: profile.idp_name }) : list;
+  const target = (await named.count()) > 0 ? named.first() : list.first();
+  await Promise.all([page.waitForNavigation(), target.click()]);
+  return 'provider';
+}
+
+async function idpPageKind(page: Page): Promise<string> {
+  const has = async (sel: string) => (await page.locator(sel).count()) > 0;
+  if (await has('#authenticateWebAuthnButton')) return 'webauthn';
+  if (await has('#registerWebAuthn')) return 'webauthn-register';
+  if ((await has('form input[name="totpSecret"]')) && (await has('form input[name="totp"]'))) return 'otp-setup';
+  if (await has('form input[name="otp"]')) return 'otp';
+  if (await has('form input[name="password-new"]')) return 'required-action';
+  if (await has('form input[name="password"]')) return 'password';
+  if (await has('form input[name="username"]')) return 'username';
+  if (await has('#kc-select-credential-form, [data-testid="try-another-way"], #try-another-way')) return 'select-factor';
+  return 'unknown';
+}
+
+/** The identity provider's own error text, if it shows one (never a field value). */
+async function idpError(page: Page): Promise<string> {
+  const el = page.locator('#input-error, .kc-feedback-text, .alert-error, .pf-m-danger').first();
+  if ((await el.count()) === 0) return 'no error shown';
+  return ((await el.textContent()) ?? '').trim().slice(0, 200);
+}

@@ -1,0 +1,24 @@
+{
+  "name": "@zeroray/e2e-tour",
+  "private": true,
+  "description": "ZeroRay feature tour: walks every user-visible feature of an existing installation (ADR-0061).",
+  "license": "UNLICENSED",
+  "type": "module",
+  "bin": {
+    "tour": "bin/tour.mjs"
+  },
+  "scripts": {
+    "tour": "node bin/tour.mjs",
+    "test": "playwright test",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@axe-core/playwright": "4.11.0",
+    "@playwright/test": "1.63.0",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.0",
+    "typescript": "5.9.3"
+  }
+}

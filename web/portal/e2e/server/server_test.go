@@ -133,7 +133,13 @@ func TestServePortalE2E(t *testing.T) {
 		_, _ = fmt.Fprintf(w, `<!doctype html><title>Test identity provider</title><h1>Test identity provider</h1><p id="idp">%s</p><p id="login-hint">%s</p><a id="continue" href="%s">Continue</a>`,
 			html.EscapeString(r.URL.Query().Get("idp")), html.EscapeString(r.URL.Query().Get("login_hint")), html.EscapeString(cb))
 	})
-	mux.HandleFunc("/__idp/end-session", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/__idp/end-session", func(w http.ResponseWriter, r *http.Request) {
+		// Like Keycloak and Entra ID: back to a registered post-logout URI
+		// when the request names one (FR-IDN-06, the portal's /logged-out).
+		if back := r.URL.Query().Get("post_logout_redirect_uri"); strings.HasPrefix(back, st.base+"/") {
+			http.Redirect(w, r, back, http.StatusFound)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = fmt.Fprint(w, `<!doctype html><title>Signed out at the identity provider</title><h1 id="idp-logged-out">Signed out at the identity provider</h1>`)
 	})
@@ -352,8 +358,13 @@ func program(fake *fakes.REST, st *state) {
 		s.loggedIn = false
 		st.mu.Unlock()
 		var redirect any
-		if s.scenario == "two-idps" {
+		switch s.scenario {
+		case "two-idps":
 			redirect = st.base + "/__idp/end-session"
+		case "idp-logout":
+			// The end-session URL as the control plane builds it once it
+			// returns to the portal's signed-out page (FR-IDN-06).
+			redirect = st.base + "/__idp/end-session?client_id=portal&post_logout_redirect_uri=" + url.QueryEscape(st.base+"/logged-out")
 		}
 		return fakes.RESTResponse{Status: 200, Body: map[string]any{"redirect_url": redirect}}
 	})
