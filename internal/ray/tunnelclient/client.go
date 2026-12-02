@@ -1,0 +1,438 @@
+// Package tunnelclient is the ray end of the IF-3 tunnel
+// (api/proto/zeroray/tunnel/v1/README.md, specification sections 5.5 and
+// 6.3): it dials the data plane on TCP 443 only (FR-CON-01, NFR-SEC-02),
+// speaks TLS 1.3 with mutual authentication and ALPN zeroray-tunnel/1,
+// runs yamux as the client, opens the control stream, negotiates the
+// version, keeps the tunnel alive with Ping/Pong and reconnects with
+// exponential backoff and jitter. It never listens on a socket.
+//
+// What the ray does with configuration, revocations and data streams
+// is the Handler's business (package agent).
+package tunnelclient
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"math/rand/v2"
+	"net"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/hashicorp/yamux"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
+	tunnelv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/tunnel/v1"
+	"github.com/zerorayhq/zeroray/internal/contracts/tunnelframe"
+)
+
+// SupportedVersions are the IF-3 protocol versions this ray speaks.
+var SupportedVersions = []uint32{tunnelframe.ProtocolVersion}
+
+// ErrRayRevoked is returned by Run when the data plane revoked this
+// ray (FR-CON-05). The ray must not reconnect with its current
+// certificate.
+var ErrRayRevoked = errors.New("tunnelclient: ray revoked")
+
+// Handler is the ray logic behind the tunnels.
+type Handler interface {
+	// Hello returns the first control frame for a new tunnel. The client
+	// sets supported_versions when it is empty.
+	Hello() *tunnelv1.Hello
+	// HandleConfig processes a ConfigUpdate.
+	HandleConfig(t *Tunnel, u *tunnelv1.ConfigUpdate)
+	// HandleRevoke applies a Revoke. The client marks the tunnel's initial
+	// revocation list as received after it returns, and stops all tunnels
+	// when r.ray_revoked is set.
+	HandleRevoke(t *Tunnel, r *tunnelv1.Revoke)
+	// HandleStream owns a data stream the data plane opened; it must close
+	// conn.
+	HandleStream(t *Tunnel, conn net.Conn)
+	// Health returns the periodic health report.
+	Health() *tunnelv1.Health
+}
+
+// Config configures the client.
+type Config struct {
+	// Endpoints returns the tunnel endpoints (host:port); the client
+	// rotates through them.
+	Endpoints func() []string
+	// TLSConfig returns the TLS configuration for one dial to the
+	// endpoint host. The client sets ServerName (when empty), NextProtos
+	// and the minimum version.
+	TLSConfig func(host string) (*tls.Config, error)
+	// Handler receives control messages and data streams.
+	Handler Handler
+	// Tunnels is the number of tunnels kept open; 0 means 2 (section 5.5).
+	Tunnels int
+	// Dial opens the TCP connection; nil uses net.Dialer.
+	Dial func(ctx context.Context, addr string) (net.Conn, error)
+	// DialSecured, when set, replaces TCP dial and TLS: it returns a
+	// connection on which yamux runs directly. The IF-3 contract suite and
+	// tests use it with in-memory data planes; production leaves it nil.
+	DialSecured func(ctx context.Context, addr string) (net.Conn, error)
+	// Logger; nil discards.
+	Logger *slog.Logger
+
+	// Timing; zero values use the contract values.
+	KeepaliveInterval time.Duration // 15 s
+	KeepaliveTimeout  time.Duration // 45 s
+	HealthInterval    time.Duration // 10 s
+	HandshakeTimeout  time.Duration // 15 s
+	BackoffMin        time.Duration // 500 ms
+	BackoffMax        time.Duration // 30 s
+}
+
+// Client keeps the ray's tunnels open.
+type Client struct {
+	cfg Config
+	log *slog.Logger
+
+	mu       sync.Mutex
+	tunnels  map[*Tunnel]struct{}
+	draining bool
+	drainDL  time.Time
+	revoked  atomic.Bool
+	stop     chan struct{}
+	stopOnce sync.Once
+	nextEP   atomic.Uint64
+}
+
+// New validates the configuration and returns a client.
+func New(cfg Config) (*Client, error) {
+	if cfg.Endpoints == nil || (cfg.TLSConfig == nil && cfg.DialSecured == nil) || cfg.Handler == nil {
+		return nil, errors.New("tunnelclient: endpoints, TLS configuration and handler are required")
+	}
+	def := func(d *time.Duration, v time.Duration) {
+		if *d <= 0 {
+			*d = v
+		}
+	}
+	def(&cfg.KeepaliveInterval, 15*time.Second)
+	def(&cfg.KeepaliveTimeout, 45*time.Second)
+	def(&cfg.HealthInterval, 10*time.Second)
+	def(&cfg.HandshakeTimeout, 15*time.Second)
+	def(&cfg.BackoffMin, 500*time.Millisecond)
+	def(&cfg.BackoffMax, 30*time.Second)
+	if cfg.Tunnels <= 0 {
+		cfg.Tunnels = 2
+	}
+	if cfg.Dial == nil {
+		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+		cfg.Dial = func(ctx context.Context, addr string) (net.Conn, error) { return d.DialContext(ctx, "tcp", addr) }
+	}
+	log := cfg.Logger
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	return &Client{cfg: cfg, log: log, tunnels: map[*Tunnel]struct{}{}, stop: make(chan struct{})}, nil
+}
+
+// Run keeps cfg.Tunnels tunnels open until ctx ends, Drain completes or the
+// ray is revoked (ErrRayRevoked). It keeps retrying while the
+// data plane is unreachable; the handler keeps serving with the
+// configuration it has (section 5.5).
+func (c *Client) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-c.stop:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	var wg sync.WaitGroup
+	for i := range c.cfg.Tunnels {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c.slot(ctx, i)
+		}()
+	}
+	wg.Wait()
+	c.closeAll(tunnelv1.CloseCode_CLOSE_CODE_SHUTDOWN, "ray stopping")
+	if c.revoked.Load() {
+		return ErrRayRevoked
+	}
+	return nil
+}
+
+// slot keeps one tunnel open, redialing with backoff.
+func (c *Client) slot(ctx context.Context, n int) {
+	backoff := c.cfg.BackoffMin
+	for ctx.Err() == nil && !c.isDraining() {
+		t, err := c.connect(ctx)
+		if err != nil {
+			if errors.Is(err, ErrRayRevoked) {
+				c.revoke()
+				return
+			}
+			c.log.Warn("tunnel connect failed", "slot", n, "error", err)
+			if !c.sleep(ctx, jitter(backoff)) {
+				return
+			}
+			backoff = min(backoff*2, c.cfg.BackoffMax)
+			continue
+		}
+		backoff = c.cfg.BackoffMin
+		c.log.Info("tunnel established", "slot", n, "tunnel_id", t.ID, "replica_id", t.ReplicaID, "version", t.Version)
+		select {
+		case <-t.done:
+		case <-t.peerDrain:
+			// The data plane is going away: open a replacement now and let
+			// the old tunnel finish its streams in the background.
+			c.log.Info("data plane draining tunnel, reconnecting", "slot", n, "tunnel_id", t.ID)
+		case <-ctx.Done():
+			return
+		}
+		if t.closeReason() == tunnelv1.CloseCode_CLOSE_CODE_REVOKED || c.revoked.Load() {
+			c.revoke()
+			return
+		}
+		// Short pause with jitter so that a replica restart does not make
+		// every ray redial in the same millisecond.
+		if !c.sleep(ctx, jitter(c.cfg.BackoffMin)) {
+			return
+		}
+	}
+}
+
+func (c *Client) sleep(ctx context.Context, d time.Duration) bool {
+	tm := time.NewTimer(d)
+	defer tm.Stop()
+	select {
+	case <-tm.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// jitter returns a duration in [d/2, d).
+func jitter(d time.Duration) time.Duration {
+	if d <= 1 {
+		return d
+	}
+	return d/2 + rand.N(d/2) // #nosec G404 -- jitter needs no cryptographic randomness.
+}
+
+func (c *Client) revoke() {
+	c.revoked.Store(true)
+	c.stopOnce.Do(func() { close(c.stop) })
+}
+
+func (c *Client) isDraining() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.draining
+}
+
+// Drain announces a graceful drain on every tunnel (SIGTERM, section 5.5):
+// no new streams, existing streams continue until the deadline. Run returns
+// once the deadline passed or every tunnel closed.
+func (c *Client) Drain(deadline time.Time) {
+	c.mu.Lock()
+	c.draining, c.drainDL = true, deadline
+	ts := c.snapshotLocked()
+	c.mu.Unlock()
+	for _, t := range ts {
+		t.draining.Store(true)
+		_ = t.Send(&tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_Drain{Drain: &tunnelv1.Drain{Deadline: timestamppb.New(deadline)}}})
+	}
+	go func() {
+		tm := time.NewTimer(time.Until(deadline))
+		defer tm.Stop()
+		select {
+		case <-tm.C:
+		case <-c.stop:
+		}
+		c.stopOnce.Do(func() { close(c.stop) })
+	}()
+}
+
+// SendEvents sends audit events on one connected tunnel; it returns an
+// error when none is connected.
+func (c *Client) SendEvents(audit []*commonv1.AuditRecord) error {
+	if len(audit) == 0 {
+		return nil
+	}
+	msg := &tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_Events{Events: &tunnelv1.Events{Audit: audit}}}
+	last := errors.New("tunnelclient: no tunnel connected")
+	for _, t := range c.Tunnels() {
+		if last = t.Send(msg); last == nil {
+			return nil
+		}
+	}
+	return last
+}
+
+// Tunnels returns the open tunnels.
+func (c *Client) Tunnels() []*Tunnel {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.snapshotLocked()
+}
+
+func (c *Client) snapshotLocked() []*Tunnel {
+	out := make([]*Tunnel, 0, len(c.tunnels))
+	for t := range c.tunnels {
+		out = append(out, t)
+	}
+	return out
+}
+
+func (c *Client) closeAll(code tunnelv1.CloseCode, msg string) {
+	for _, t := range c.Tunnels() {
+		t.Close(code, msg)
+	}
+}
+
+// CloseError is a Close frame the data plane sent during the handshake.
+type CloseError struct{ Close *tunnelv1.Close }
+
+func (e *CloseError) Error() string {
+	return fmt.Sprintf("tunnelclient: data plane closed the tunnel: %s %s", e.Close.GetCode(), e.Close.GetMessage())
+}
+
+func yamuxConfig() *yamux.Config {
+	y := yamux.DefaultConfig()
+	y.EnableKeepAlive = false // Ping/Pong on the control stream are authoritative (IF-3)
+	y.LogOutput = io.Discard
+	y.AcceptBacklog = 1024
+	// A larger per-stream window lets a single stream reach the 500 Mbit/s
+	// target over higher-latency links; it is local tuning (IF-3 README).
+	y.MaxStreamWindowSize = 1 << 20
+	y.StreamOpenTimeout = 15 * time.Second
+	y.StreamCloseTimeout = 30 * time.Second
+	return y
+}
+
+// connect dials one tunnel and completes the handshake.
+func (c *Client) connect(ctx context.Context) (*Tunnel, error) {
+	eps := c.cfg.Endpoints()
+	if len(eps) == 0 {
+		return nil, errors.New("tunnelclient: no tunnel endpoint")
+	}
+	addr := eps[(c.nextEP.Add(1)-1)%uint64(len(eps))]
+	if c.cfg.DialSecured != nil {
+		hctx, cancel := context.WithTimeout(ctx, c.cfg.HandshakeTimeout)
+		defer cancel()
+		conn, err := c.cfg.DialSecured(hctx, addr)
+		if err != nil {
+			return nil, err
+		}
+		return c.handshake(hctx, conn)
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("tunnelclient: endpoint %q: %w", addr, err)
+	}
+	tlsCfg, err := c.cfg.TLSConfig(host)
+	if err != nil {
+		return nil, err
+	}
+	tlsCfg = tlsCfg.Clone()
+	if tlsCfg.ServerName == "" {
+		tlsCfg.ServerName = host
+	}
+	tlsCfg.NextProtos = []string{tunnelframe.ALPN}
+	tlsCfg.MinVersion = tls.VersionTLS13
+
+	hctx, cancel := context.WithTimeout(ctx, c.cfg.HandshakeTimeout)
+	defer cancel()
+	raw, err := c.cfg.Dial(hctx, addr)
+	if err != nil {
+		return nil, err
+	}
+	conn := tls.Client(raw, tlsCfg)
+	if err := conn.HandshakeContext(hctx); err != nil {
+		_ = raw.Close()
+		return nil, fmt.Errorf("tunnelclient: TLS handshake with %s: %w", addr, err)
+	}
+	if conn.ConnectionState().NegotiatedProtocol != tunnelframe.ALPN {
+		_ = conn.Close()
+		return nil, fmt.Errorf("tunnelclient: %s did not negotiate ALPN %s", addr, tunnelframe.ALPN)
+	}
+	return c.handshake(hctx, conn)
+}
+
+// handshake runs yamux and the Hello exchange on an established connection.
+func (c *Client) handshake(ctx context.Context, conn net.Conn) (*Tunnel, error) {
+	session, err := yamux.Client(conn, yamuxConfig())
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	control, err := session.Open()
+	if err != nil {
+		_ = session.Close()
+		return nil, err
+	}
+	hello := c.cfg.Handler.Hello()
+	if len(hello.GetSupportedVersions()) == 0 {
+		hello.SupportedVersions = slices.Clone(SupportedVersions)
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		_ = control.SetDeadline(dl)
+	}
+	if err := tunnelframe.Write(control, &tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_Hello{Hello: hello}}, tunnelframe.MaxControlFrame); err != nil {
+		_ = session.Close()
+		return nil, err
+	}
+	first := &tunnelv1.ControlMessage{}
+	if err := tunnelframe.Read(control, first, tunnelframe.MaxControlFrame); err != nil {
+		_ = session.Close()
+		return nil, fmt.Errorf("tunnelclient: waiting for HelloAck: %w", err)
+	}
+	_ = control.SetDeadline(time.Time{})
+	if cl := first.GetClose(); cl != nil {
+		_ = session.Close()
+		if cl.GetCode() == tunnelv1.CloseCode_CLOSE_CODE_REVOKED {
+			return nil, fmt.Errorf("%w: %s", ErrRayRevoked, cl.GetMessage())
+		}
+		return nil, &CloseError{Close: cl}
+	}
+	ack := first.GetHelloAck()
+	if ack == nil {
+		_ = session.Close()
+		return nil, fmt.Errorf("tunnelclient: first frame is %T, want HelloAck", first.GetMessage())
+	}
+	if !slices.Contains(hello.GetSupportedVersions(), ack.GetSelectedVersion()) {
+		writeClose(control, tunnelv1.CloseCode_CLOSE_CODE_VERSION_UNSUPPORTED, "selected version not offered")
+		_ = session.Close()
+		return nil, fmt.Errorf("tunnelclient: data plane selected version %d, offered %v", ack.GetSelectedVersion(), hello.GetSupportedVersions())
+	}
+	t := &Tunnel{
+		ID: ack.GetTunnelId(), ReplicaID: ack.GetReplicaId(), Version: ack.GetSelectedVersion(),
+		client: c, session: session, control: control,
+		done: make(chan struct{}), peerDrain: make(chan struct{}),
+	}
+	t.lastPong.Store(time.Now().UnixNano())
+	c.mu.Lock()
+	draining := c.draining
+	dl := c.drainDL
+	c.tunnels[t] = struct{}{}
+	c.mu.Unlock()
+	go t.readLoop()
+	go t.keepalive()
+	go t.healthLoop()
+	go t.acceptLoop()
+	if draining {
+		t.draining.Store(true)
+		_ = t.Send(&tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_Drain{Drain: &tunnelv1.Drain{Deadline: timestamppb.New(dl)}}})
+	}
+	return t, nil
+}
+
+func writeClose(w io.Writer, code tunnelv1.CloseCode, msg string) {
+	_ = tunnelframe.Write(w, &tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_Close{
+		Close: &tunnelv1.Close{Code: code, Message: msg},
+	}}, tunnelframe.MaxControlFrame)
+}

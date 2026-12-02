@@ -1,0 +1,149 @@
+syntax = "proto3";
+
+package zeroray.edge.v1;
+
+import "google/protobuf/timestamp.proto";
+import "zeroray/edge/v1/types.proto";
+
+// AuthService runs the OIDC login on behalf of the data plane (section 4.3
+// steps 1 to 3, section 5.2, FR-IDN-01, FR-IDN-02, FR-IDN-05, FR-IDN-06).
+// The data plane never sees identity provider client secrets, tokens or
+// refresh tokens (section 6.2); it only handles the authorization code in
+// transit and the opaque session token.
+service AuthService {
+  // StartLogin creates a login transaction (PKCE verifier, `state`, `nonce`
+  // kept by the control plane, section 8.3) and returns the identity provider
+  // authorization URL the browser is redirected to (flow A step 1). Errors:
+  // INVALID_ARGUMENT for an unknown or disabled identity provider or a return
+  // URL outside the configured application hostnames (open redirect
+  // prevention, section 8.3); RESOURCE_EXHAUSTED when rate limited.
+  rpc StartLogin(StartLoginRequest) returns (StartLoginResponse);
+  // CompleteLogin exchanges the authorization code at the identity provider,
+  // validates the ID token, resolves groups and creates the session (flow A
+  // step 3). Errors: UNAUTHENTICATED for a failed, expired, replayed or
+  // unbound login transaction or an identity provider error;
+  // RESOURCE_EXHAUSTED when rate limited.
+  rpc CompleteLogin(CompleteLoginRequest) returns (CompleteLoginResponse);
+  // GetSession resolves an opaque session token to the session and, unless
+  // `touch` is false, extends the idle timeout. Errors: UNAUTHENTICATED for an
+  // unknown, ended or expired session.
+  rpc GetSession(GetSessionRequest) returns (GetSessionResponse);
+  // Logout ends the session and all its application sessions (FR-IDN-06);
+  // the control plane pushes the revocation through
+  // AccessService.WatchRevocations (section 7.5). Idempotent: logging out an
+  // ended session succeeds.
+  rpc Logout(LogoutRequest) returns (LogoutResponse);
+}
+
+// StartLoginRequest starts a login at one identity provider.
+message StartLoginRequest {
+  // Identity provider chosen by the user. Empty when `login_hint` is used
+  // for home realm discovery (section 5.2).
+  string idp_id = 1;
+  // E-mail address typed by the user for home realm discovery; used only
+  // when `idp_id` is empty.
+  string login_hint = 2;
+  // URL to return to after login; must be the portal or a configured
+  // application hostname (section 8.3).
+  string return_url = 3;
+  // Client context of the browser request.
+  RequestContext context = 4;
+}
+
+// StartLoginResponse tells the data plane where to send the browser.
+message StartLoginResponse {
+  // Identity provider authorization endpoint URL including `client_id`,
+  // `redirect_uri` (`https://portal.<base-domain>/api/portal/v1/auth/callback`,
+  // IF-6 section 6.6, ADR-0005), `state`, `nonce` and the PKCE challenge.
+  string authorization_url = 1;
+  // Opaque value the data plane stores in a short-lived, host-only, `Secure`,
+  // `HttpOnly` cookie on the portal host and passes back in CompleteLogin. It
+  // binds the login transaction to the browser that started it (login CSRF
+  // protection). Not a secret of the identity provider.
+  string browser_binding = 2;
+  // Identity provider the login was routed to.
+  string idp_id = 3;
+  // When the login transaction expires.
+  google.protobuf.Timestamp expires_at = 4;
+}
+
+// CompleteLoginRequest carries the parameters of the callback on
+// `https://portal.<base-domain>/api/portal/v1/auth/callback` (IF-6).
+message CompleteLoginRequest {
+  // Authorization code from the callback query; empty when the identity
+  // provider returned an error.
+  string code = 1;
+  // `state` from the callback query.
+  string state = 2;
+  // Value of the browser binding cookie set after StartLogin.
+  string browser_binding = 3;
+  // `error` from the callback query, when the identity provider returned one.
+  string error = 4;
+  // `error_description` from the callback query, for the audit entry only.
+  string error_description = 5;
+  // Client context of the callback request.
+  RequestContext context = 6;
+}
+
+// CompleteLoginResponse returns the new session.
+message CompleteLoginResponse {
+  // Opaque session token (256 random bits, base64url without padding,
+  // section 8.2), the session secret. The data plane puts it into the session
+  // cookie and must never log it; the control plane stores only its SHA-256
+  // hash. The session record ID is Session.session_id.
+  string session_token = 1;
+  // The created session.
+  Session session = 2;
+  // Validated return URL from StartLogin.
+  string return_url = 3;
+}
+
+// GetSessionRequest looks up a session.
+message GetSessionRequest {
+  // Opaque session token from the session cookie. A secret: never logged.
+  string session_token = 1;
+  // Client context of the current request; a changed client IP or user agent
+  // is reported in GetSessionResponse.context_changed (section 7.5).
+  RequestContext context = 2;
+  // When true (the normal case), the call counts as session use and extends
+  // the idle timeout.
+  bool touch = 3;
+}
+
+// GetSessionResponse returns the session.
+message GetSessionResponse {
+  // The session.
+  Session session = 1;
+  // True when the client IP or user agent hash differs from the context the
+  // session's grants were issued for; the data plane must drop cached grants
+  // of the session and call AccessService.Authorize again (section 7.5).
+  bool context_changed = 2;
+}
+
+// LogoutReason says why a session ends at the request of the data plane.
+enum LogoutReason {
+  // Not set; treated as LOGOUT_REASON_USER.
+  LOGOUT_REASON_UNSPECIFIED = 0;
+  // The user logged out through the portal or an application host.
+  LOGOUT_REASON_USER = 1;
+  // The data plane detected an idle session (informational; the control plane
+  // enforces timeouts itself).
+  LOGOUT_REASON_IDLE = 2;
+}
+
+// LogoutRequest ends a session.
+message LogoutRequest {
+  // Opaque session token from the session cookie. A secret: never logged.
+  string session_token = 1;
+  // Why the session ends.
+  LogoutReason reason = 2;
+  // Client context of the logout request.
+  RequestContext context = 3;
+}
+
+// LogoutResponse confirms the logout.
+message LogoutResponse {
+  // Identity provider end-session URL (RP-initiated logout) the browser may be
+  // sent to; empty when the identity provider has none.
+  string end_session_url = 1;
+}

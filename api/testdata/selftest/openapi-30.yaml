@@ -1,0 +1,5 @@
+openapi: 3.0.3
+info:
+  title: Self-test with the wrong major version
+  version: 0.0.0
+paths: {}

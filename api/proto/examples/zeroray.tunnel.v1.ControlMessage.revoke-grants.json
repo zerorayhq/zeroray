@@ -1,0 +1,27 @@
+{
+  "revoke": {
+    "grants": [
+      {
+        "jti": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a76",
+        "keepUntil": "2026-11-23T10:04:30Z"
+      }
+    ],
+    "scopes": [
+      {
+        "sessionId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71",
+        "revokedAt": "2026-11-23T10:00:00Z",
+        "keepUntil": "2026-11-23T10:05:30Z"
+      },
+      {
+        "userId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a70",
+        "revokedAt": "2026-11-23T10:00:00Z",
+        "keepUntil": "2026-11-23T10:05:30Z"
+      },
+      {
+        "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a72",
+        "revokedAt": "2026-11-23T10:00:00Z",
+        "keepUntil": "2026-11-23T10:05:30Z"
+      }
+    ]
+  }
+}

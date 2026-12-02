@@ -1,0 +1,21 @@
+{
+  "schema": "zeroray.policy/v1",
+  "root": {
+    "all": [
+      {
+        "rule": "browser",
+        "in": [
+          "chrome"
+        ]
+      }
+    ],
+    "any": [
+      {
+        "rule": "os",
+        "in": [
+          "linux"
+        ]
+      }
+    ]
+  }
+}

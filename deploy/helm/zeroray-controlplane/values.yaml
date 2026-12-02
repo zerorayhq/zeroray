@@ -1,0 +1,18 @@
+# Preset of the management cluster (ADR-0051). Every value of the zeroray
+# chart (deploy/helm/zeroray/values.yaml) can be set under "zeroray:".
+zeroray:
+  topology: management
+  controlplane:
+    # The DMZ replica addresses, as "<address>:8443", one per data plane
+    # replica (the dataplane.perReplicaService.addresses of the DMZ release).
+    edgeLink:
+      targets: []
+    networkPolicy:
+      # CIDRs that cover those addresses; the control plane may open the
+      # edge link only to them.
+      edgeTo: []
+  dataplane:
+    # The edge link is the only way the data planes in the DMZ get
+    # configuration, so it is on in the split topology.
+    edge:
+      enabled: true

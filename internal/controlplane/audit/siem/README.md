@@ -1,0 +1,38 @@
+# SIEM export (WS9)
+
+Exports the audit chain (IF-8) to SIEM systems over RFC 5424 syslog and serves the `siem-destinations`
+area of the Admin API (FR-AUD-04, section 5.10, `api/spec/audit-cef-mapping.md` sections 3 to 5,
+ADR-0037).
+
+## Wiring (WS1)
+
+```go
+siemSvc, err := siem.New(siem.Deps{
+    Pool: appPool, Audit: auditStore, Version: version.Version,
+    Logger: log, Backlog: cpMetrics.SIEMBacklog, // WS10 metric set (ADR-0030)
+})
+// Admin API: siemSvc implements contracts.SIEMDestinationsHandlers.
+// Background, every replica (one exporter per destination via an advisory lock):
+go siemSvc.Run(ctx)
+```
+
+## Behaviour
+
+- Transports `tcp_tls` (RFC 5425 octet counting, TLS 1.3, TLS 1.2 with AEAD suites only with `Deps.AllowTLS12`, default port 6514) and `udp`
+  (RFC 5426, default port 514, best effort). A destination's own CA bundle and server name override the
+  defaults.
+- Formats `cef` (ArcSight CEF, section 4) and `kv` (key-value, section 5). The key-value format carries the
+  complete event including `prev_hash` and `hash`, so a SIEM can re-verify the chain.
+- Delivery is at least once and in chain order from a cursor per destination; the cursor moves only after a
+  batch was written and the connection checked. A new destination starts at the chain head.
+- `system.siem_delivery` events mark the start and the end of a delivery failure;
+  `zeroray_controlplane_siem_backlog_events{endpoint}` gives the backlog per destination.
+- Destination changes are audited (`admin.create`, `admin.update`, `admin.delete`, target type
+  `siem_destination`).
+
+## Tests
+
+`go test ./internal/controlplane/audit/siem/` (PostgreSQL via Docker). The tests render the contract's
+vectors, parse every output with an independent CEF parser and a Splunk-style key-value extractor, run a
+TLS syslog receiver through an outage (no loss, order kept), check the class filter, UDP, the destinations
+API, one exporter per destination across two replicas, and a 5,000-event burst above 1,000 events/s.

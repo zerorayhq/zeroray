@@ -1,0 +1,110 @@
+# ADR-0030: Component registry, issue detection and metric definitions
+
+- **Status:** proposed
+- **Date:** 2026-11-24
+- **Workstream:** WS10
+- **Issue:** #106
+
+## Context
+
+WS10 owns the component registry and the dashboard issues (section 7.1: tables `components`, `issues`), the
+metric definitions of `api/spec/observability.md`, the dashboard and issues parts of IF-1 and the Zabbix
+template (FR-MON-02, FR-MON-03, FR-ADM-04). The specification names five issue types (ray down,
+certificate expiring, webhook failing, SIEM backlog, revision drift) and requires each to be raised within
+60 seconds of its fault and to clear after recovery, but leaves open:
+
+- where the detector gets its inputs, since only some of them have a reader in `internal/contracts`;
+- how a detector on one control plane replica learns what the other replicas observed (webhook calls and
+  SIEM delivery happen on whichever replica runs them);
+- the thresholds;
+- how the per-component metric definitions are shared and checked against the specification.
+
+## Decision
+
+1. **Metric sets.** `internal/platform/metrics` defines one typed set per component (`NewControlPlane`,
+   `NewDataPlane`, `NewRay`) with every metric of section 3.4 that `internal/platform` does not
+   already register (`build_info`, `ready`). A binary builds its set once from `app.App.Metrics` and passes
+   the fields to the packages that update them. Labels with a closed value set in the specification
+   (`outcome`, `protocol`, `stream_type`) are initialized to zero. `ParseSpec` reads the section 3.4 tables;
+   `CheckDefinitions` and `CheckExposition` fail on a missing, undocumented or mistyped metric, on a label
+   outside the specified ones and on buckets outside section 3.3. Each binary's own test calls
+   `CheckExposition` on its `/metrics` output.
+2. **Registry inputs.** The registry is fed through `contracts.ComponentStateSink`, which WS1 already calls:
+   - a data plane tunnel report (full at least every 10 s) marks the replica seen, replaces its tunnel list
+     in `component_tunnels` and marks every ray with an open tunnel seen, with the version, status and
+     revision of its latest health message;
+   - `ComponentState` events update the same rows.
+
+   The control plane's receive time counts as last seen, never the reporter's clock.
+3. **Replica samples.** Every control plane replica runs `Service.Publish` every 10 s. It registers the
+   replica as a `controlplane` component and copies four of its own metrics into `observability_samples`:
+   `webhook_calls_total` per endpoint and outcome, `siem_backlog_events` per destination,
+   `sessions_active` and `recordings_active`. Detection and the dashboard read only samples younger than
+   30 s, so a stopped replica drops out. Detection therefore consumes the metrics the specification
+   already defines, and no new cross-workstream contract is needed for webhook health or SIEM backlog.
+   `sessions_active` counts the shared session store (maximum over replicas), and `recordings_active`
+   counts per replica (sum).
+4. **In-binary sources.** Inputs that live in other workstreams' tables are read through narrow interfaces
+   declared in `internal/controlplane/observability`. They are wiring inside the control plane binary, like
+   the `PKI` interface of `cmd/controlplane`:
+   - `RayLookup`, which `contracts.RayReader` satisfies, for names and revoked state;
+   - `CertificateLister`, which `contracts.CertificateReader` satisfies;
+   - `RevisionSource`, which `store.CurrentRevision` of WS1 satisfies;
+   - the optional `DenialSource` (WS9, audit store) and `RemoteSessionCounter` for the dashboard;
+   - the optional `SessionCounter` (WS2, session store), from which `Publish` sets
+     `zeroray_controlplane_sessions_active` before it copies the samples.
+
+   If one of these becomes a cross-component need, it moves to `internal/contracts` through a
+   contract-change issue.
+5. **Detection.** `DetectOnce` runs as the singleton job `observability-detect` every 15 s on the job
+   leader. Each rule is evaluated separately. A rule whose source fails is skipped, so its open issues stay
+   open rather than resolving by mistake. At most one open issue exists per category and subject
+   (`dedup_key`). Re-raising refreshes `last_seen_at`; an issue whose condition is gone gets `resolved_at`.
+   Resolved issues are pruned after 30 days. The rules and their default thresholds (worst-case delay in
+   brackets):
+
+   | Category | Severity | Raised when | Clears when |
+   | --- | --- | --- | --- |
+   | `ray_offline` | warning | a known, non-revoked ray has had no tunnel on a reporting replica for 15 s (≤ 30 s + report interval) | a tunnel is up |
+   | `component_down` | critical | a data plane replica has not reported for 30 s (≤ 45 s) | it reports |
+   | `certificate_expiry` | warning; critical within 7 days or expired | a server certificate expires within 30 days (next run) | renewed |
+   | `webhook_outage` | warning | at least 3 failed and no successful calls of an endpoint in 60 s, over all replicas (≤ 15 s after the third failure) | a call succeeds, or no call failed for 5 minutes |
+   | `siem_lag` | warning; critical at 100 000 events | a destination's backlog stayed above zero without decreasing for 30 s (≤ 45 s) | the backlog decreases or reaches zero |
+   | `revision_drift` | warning | a reachable data plane or ray has run an older revision than the current one for 30 s (≤ 45 s) | it runs the current revision |
+   | `recording_integrity` | critical | `zeroray_controlplane_recording_integrity_failures_total` grew on any replica: a replay, stream or export failed its integrity check (recording.md section 5) (≤ 25 s) | 24 hours after the last failure |
+
+   The webhook and SIEM rules keep a short history in memory on the leader. After a leader change, a
+   restart, or a gap of more than two detection intervals on this replica, they start empty. That delays a new issue by at most one window and never resolves an open one
+   by mistake: until the history spans 5 minutes, an open `webhook_outage` clears only on a successful
+   call, also when no replica has published that endpoint's counters yet, and an open `siem_lag` clears
+   only when the backlog decreases or reaches zero.
+
+   `recording_integrity` has no in-memory history. For each replica, the leader stores the failure count it
+   has accounted for as an `observability_samples` row (`recording_integrity_seen`), in the same transaction
+   that raises the issue. A leader change therefore neither misses nor repeats a failure. A count below the
+   accounted one means the replica restarted, and the whole count is new. The specification asks for a
+   dashboard issue, and the Admin API has no acknowledge operation. So the issue stays open while failures
+   continue, resolves 24 hours after the last one, and stays listed under `state=resolved` for the 30-day
+   retention. The audit log keeps every failure (`admin.replay`, `admin.export` with
+   `integrity_check_failed`). An acknowledge operation would be a later contract change (merge queue
+   decision, 2026-11-26).
+6. **Admin API and Zabbix.** `GetDashboard`, `ListIssues` and `GetIssue` implement
+   `contracts.DashboardHandlers` and `contracts.IssuesHandlers`. Issues are ordered open first, then by
+   severity, then newest first. Because the order changes as issues resolve, the cursor is an opaque
+   offset. `StatusHandler` serves `/status.json` (observability.md section 5) on the control plane's
+   observability listener. `deploy/zabbix/zeroray_templates.yaml` holds three Zabbix 7.0 templates, one
+   per component, using HTTP agent items with Prometheus preprocessing. The control plane template
+   discovers data planes and rays from `/status.json`. A test checks the templates against the
+   specification.
+
+## Consequences
+
+- Detection works without Prometheus or Zabbix (section 5.11), and its inputs are the documented metrics,
+  so a workstream that increments `webhook_calls_total` or sets `siem_backlog_events` gets issue detection
+  without further integration.
+- Detection quality depends on WS3 and WS9 updating those metrics, and on WS1 wiring the service: the
+  sink, `Publish` in `Plugged.Background`, `Job()` in `Plugged.Jobs`, the handlers in `Plugged.Hosted`,
+  and `/status.json` on the observability listener (an extension point in `internal/platform/app`, WS0).
+- Revision drift assumes that rays receive every configuration revision. If ray configuration
+  gets its own revision numbering, the rule must compare against that instead.
+- The thresholds are code defaults. Making them settings is an additive change once the admin UI needs it.

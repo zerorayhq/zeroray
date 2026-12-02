@@ -1,0 +1,47 @@
+# Addition to compose.yaml: sample remote-access targets next to the
+# ray, for the WS6 end-to-end tests on the k3d installation and for the
+# demo profile (issue #115, FR-ACC-03). Test fixtures only.
+#
+#   ZERORAY_TARGET_PASSWORD=<at least 12 characters> \
+#     docker compose -f compose.yaml -f compose.targets.yaml up -d
+#
+# Like target-web, the targets publish no port: they sit in the ray's
+# network and are reachable only through the ray, by these names:
+#
+#   target-ssh:22   target-telnet:23   target-vnc:5900   target-rdp:3389
+#
+# Each has one login, user "demo" with ZERORAY_TARGET_PASSWORD (VNC uses
+# the password alone and only its first 8 characters). The images are built
+# from deploy/targets/Dockerfile when they are missing.
+x-target: &target
+  restart: unless-stopped
+  environment:
+    TARGET_PASSWORD: ${ZERORAY_TARGET_PASSWORD:?set ZERORAY_TARGET_PASSWORD (at least 12 characters)}
+  # The daemons start as root to switch to the logged-in user (the VNC target
+  # drops to "demo" itself), so only the capabilities they need are kept.
+  cap_drop: ["ALL"]
+  cap_add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL", "AUDIT_WRITE", "SYS_CHROOT", "NET_BIND_SERVICE"]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  target-ssh:
+    <<: *target
+    image: zeroray/target-ssh:${ZERORAY_TARGET_TAG:-ci}
+    build: {context: ../targets, target: ssh}
+  target-telnet:
+    <<: *target
+    image: zeroray/target-telnet:${ZERORAY_TARGET_TAG:-ci}
+    build: {context: ../targets, target: telnet}
+  target-vnc:
+    <<: *target
+    image: zeroray/target-vnc:${ZERORAY_TARGET_TAG:-ci}
+    build: {context: ../targets, target: vnc}
+  target-rdp:
+    <<: *target
+    image: zeroray/target-rdp:${ZERORAY_TARGET_TAG:-ci}
+    build: {context: ../targets, target: rdp}

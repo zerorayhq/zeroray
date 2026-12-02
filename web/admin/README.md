@@ -1,0 +1,45 @@
+# ZeroRay admin UI (WS7)
+
+The admin console (specification section 5.8): dashboard, applications and policy assignment, policies and
+sub-policies with the visual tree editor, JSON view and dry run, webhook endpoints, ray groups,
+rays and enrollment tokens, identity providers, certificates, sessions, the audit log with chain
+verification, session recordings with search and replay, SIEM export, system settings, administrator role
+mappings and API tokens. React, TypeScript, Vite and TanStack Query over the Admin API (IF-1).
+
+## Commands
+
+```sh
+npm ci
+npm run build          # string check, help check, type check, Vite build into dist/app
+npm test               # unit tests (node --test): catalog, policy model, recording parser, UI kit
+npm run e2e            # Playwright suite against the stateful IF-1 fake (needs Go and a build)
+E2E_BROWSERS=chromium npm run e2e
+go test ./web/admin    # handler, headers, role table matches the contract
+```
+
+`npm run check` runs everything except the Playwright suite.
+
+## Layout
+
+- `src/generated/operations.ts`: every IF-1 operation with its roles, generated from the contract
+  (`UPDATE_GENERATED=1 go test ./web/admin -run TestOperationsMatchContract`). `src/auth.ts` decides from
+  it which controls a role sees (section 5.9).
+- `src/resources/`: one declarative definition per Admin API resource (columns, filters, form fields,
+  actions); `src/pages/ResourcePages.tsx` renders list, create and detail pages from it, with the `412`
+  merge prompt in `src/components/ResourceForm.tsx`.
+- `src/policy/`: the policy model and validator (mirrors `api/schema/policy.json`), the tree editor and the
+  dry run; `src/pages/PolicyPage.tsx` adds the JSON view, versions and the merge prompt.
+- `src/recording/`: the IF-10 parser and canvas player (ADR-0031).
+- `src/i18n/`: the catalogs in English, German, Italian, Russian, Bulgarian, Czech and Romanian (Moldova); `help/<language>/`: the context help of every page ([ADR-0057](../../docs/adr/0057-additional-ui-languages.md)).
+- `assets.go`: the Go package the control plane mounts
+  ([ADR-0031](../../docs/adr/0031-admin-ui-build-routing-and-player.md)).
+- `e2e/`: Playwright specs; `e2e/server/`: a Go test that serves the embedded build and proxies the Admin
+  API to `fakes.StartAdminAPI`, with a per-test in-memory store seeded from the contract examples, ETags,
+  the role matrix and the recording samples. Every response the store produces is validated against the
+  contract, and every test fails on a contract violation, a CSP violation or a request to another origin.
+
+## Dependencies
+
+Runtime: React, React DOM, TanStack Query and openapi-fetch, the same versions as the portal. Development
+only: TypeScript, Vite, the React plugin, Playwright and `@axe-core/playwright` 4.11.0 (MPL-2.0, used only
+in tests, like the portal's lightningcss).

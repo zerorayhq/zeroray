@@ -1,0 +1,10 @@
+# Aplikace
+
+Aplikace je interní webový cíl nebo cíl vzdálené plochy, ke kterému se uživatelé dostanou přes bránu.
+
+- **Správci systému** určují, kam aplikace vede: adresu, protokol a skupinu Rayů.
+- **Správci pravidel** přiřazují pravidlo, které rozhoduje, kdo ji smí používat.
+- Aplikace bez povolujícího pravidla je pro uživatele nedostupná a neviditelná (výchozí zákaz).
+- U RDP, VNC, SSH a telnetu lze nastavit režim nahrávání: vypnuto, zapnuto nebo povinné. V režimu *povinné* se relace, kterou nelze nahrávat, nespustí.
+
+Změna cílového hostitele smaže uložené přihlašovací údaje aplikace.

@@ -1,0 +1,25 @@
+ZeroRay Helm chart: third-party notice (issue #124, ADR-0048)
+
+The chart deploys the ZeroRay images and, when enabled, these third-party
+images, pinned by digest in values.yaml (images.*). They are used unmodified.
+
+  docker.io/library/postgres              PostgreSQL License           database.bundled (test dependency)
+  ghcr.io/cloudnative-pg/postgresql       PostgreSQL License           database.cloudnativepg
+  docker.io/keycloak/keycloak             Apache-2.0                   keycloak.bundled (test dependency)
+  docker.io/bitnamilegacy/minio           AGPL-3.0 (MinIO server)      objectStorage.bundled (test dependency;
+                                                                       reached over the network only)
+
+Each image also contains the packages of its base operating system (Debian,
+Alpine or UBI, for example busybox under GPL-2.0 in Alpine). The CloudNativePG
+operator (Apache-2.0) is installed separately from its release manifest.
+Every package of every image, with version and licence,
+is listed in the SPDX SBOM attached to the image in the registry and in
+THIRD_PARTY_NOTICES.md of the release, written by
+deploy/supply-chain/notices.py. The ray image carries its notice in
+/licenses/THIRD_PARTY.md.
+
+ZeroRay images are published on the GitHub container registry. The complete
+corresponding source of their GPL and LGPL components is published at the
+upstream locations listed in the ray image notice and the release notice, and
+for at least three years after each release the maintainers provide a copy on
+request through https://github.com/zerorayhq/zeroray/issues.

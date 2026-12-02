@@ -1,0 +1,506 @@
+{{- if include "zeroray.hasCP" . }}
+{{- $ns := include "zeroray.cpNamespace" . }}
+{{- $labels := dict "root" . "component" "controlplane" }}
+{{- $cp := .Values.controlplane }}
+{{- $tlsSecret := include "zeroray.cp.tlsSecretName" . }}
+{{- $dbEnabled := include "zeroray.database.enabled" . }}
+{{- $bgSecret := include "zeroray.breakGlass.secretName" . }}
+{{- $rec := include "zeroray.recordings" . | fromJson }}
+{{- $hasSecrets := or $dbEnabled $cp.pkcs11.keyProvider $bgSecret $rec.endpoint }}
+{{- $metricsSecret := "" }}
+{{- if .Values.metrics.enabled }}{{ $metricsSecret = include "zeroray.cp.metricsTLSSecretName" . }}{{ end }}
+{{- $cfg := dict "log" (dict "level" $cp.logLevel) "observability" (include "zeroray.observability" (dict "root" .) | fromJson) }}
+{{- with .Values.baseDomain }}
+{{- /* Portal, tunnel and application hostnames (section 5.4): without it the
+     data planes get no tunnel route and rays cannot open tunnels. */}}
+{{- $_ := set $cfg "base_domain" . }}
+{{- end }}
+{{- if $dbEnabled }}
+{{- $_ := set $cfg "database" (dict "migrations_dir" "/usr/share/zeroray/migrations" "migrate" true) }}
+{{- end }}
+{{- if $cp.pkcs11.keyProvider }}
+{{- $_ := set $cfg "key_provider" (dict "type" "pkcs11" "pkcs11" (dict "module_path" $cp.pkcs11.modulePath "token_label" $cp.pkcs11.tokenLabel "key_label" $cp.pkcs11.keyLabel)) }}
+{{- end }}
+{{- if $tlsSecret }}
+{{- $_ := set $cfg "server" (dict "listen_addr" (printf ":%d" (int $cp.apiPort)) "tls" (dict "cert_file" "/etc/zeroray/tls/api/tls.crt" "key_file" "/etc/zeroray/tls/api/tls.key") "shutdown_timeout" "20s") }}
+{{- end }}
+{{- if .Values.dataplane.edge.enabled }}
+{{- if eq .Values.topology "management" }}
+{{- /* Split topology: the DMZ replicas' own load balancer addresses (ADR-0051). */}}
+{{- $_ := set $cfg "edge_link" (dict "targets" .Values.controlplane.edgeLink.targets) }}
+{{- else }}
+{{- /* One edge link per data plane replica, discovered through the headless service (section 5.13). */}}
+{{- $_ := set $cfg "edge_link" (dict "targets" (list (printf "%s:%d" (include "zeroray.dataplane.edgeServiceFQDN" .) (int .Values.dataplane.ports.edge)))) }}
+{{- end }}
+{{- end }}
+{{- if $rec.endpoint }}
+{{- $os := dict "endpoint" $rec.endpoint "bucket" $rec.bucket "insecure" $rec.insecure }}
+{{- with $rec.region }}{{ $_ := set $os "region" . }}{{ end }}
+{{- if $rec.caConfigMap }}{{ $_ := set $os "ca_file" "/etc/zeroray/recordings-ca/ca.crt" }}{{ end }}
+{{- $_ := set $cfg "recordings" (dict "object_storage" $os) }}
+{{- end }}
+{{- $privCA := include "zeroray.upstreamTrust" . | fromJson }}
+{{- if and $privCA.configMap $privCA.secret }}
+{{- fail "controlplane.upstreamTrust.privateCA: set configMap or secret, not both" }}
+{{- end }}
+{{- $hasPrivCA := or $privCA.configMap $privCA.secret }}
+{{- if $hasPrivCA }}
+{{- $_ := set $cfg "upstream_trust" (dict "private_ca_file" "/etc/zeroray/upstream-trust/private-ca.crt") }}
+{{- end }}
+{{- $geoip := $cp.geoip | default dict }}
+{{- if $geoip.volume }}
+{{- $file := $geoip.file | default "GeoLite2-Country.mmdb" }}
+{{- if or (contains "/" $file) (eq $file "..") }}
+{{- fail "controlplane.geoip.file must be a file name inside the volume, without /" }}
+{{- end }}
+{{- $_ := set $cfg "policy" (dict "geoip_database" (printf "/etc/zeroray/geoip/%s" $file)) }}
+{{- end }}
+{{- /* ACME client of the control plane (WS11 ADR-0045, WS1 pki.acme):
+     DNS-01 on Google Cloud DNS and the propagation delay. Rendered only
+     when set, because the control plane rejects unknown keys. */}}
+{{- $acme := ($cp.pki | default dict).acme | default dict }}
+{{- $gcd := $acme.googleCloudDNS | default dict }}
+{{- $acmeCfg := dict }}
+{{- with $acme.dnsPropagationDelay }}{{- $_ := set $acmeCfg "dns_propagation_delay" . }}{{- end }}
+{{- if or $gcd.project $gcd.managedZone }}
+{{- if not (and $gcd.project $gcd.managedZone) }}
+{{- fail "controlplane.pki.acme.googleCloudDNS: set both project and managedZone" }}
+{{- end }}
+{{- $p := dict "project" $gcd.project "managed_zone" $gcd.managedZone }}
+{{- if $gcd.credentialsSecret }}
+{{- $_ := set $p "credentials_file" (printf "/var/run/secrets/zeroray/dns/%s" ($gcd.credentialsKey | default "key.json")) }}
+{{- end }}
+{{- $_ := set $acmeCfg "dns_providers" (dict "google-cloud-dns" $p) }}
+{{- end }}
+{{- if $acmeCfg }}
+{{- $_ := set $cfg "pki" (dict "acme" $acmeCfg) }}
+{{- end }}
+{{- with ($cp.identity | default dict).adminURL }}
+{{- if not (regexMatch "^https?://[^/?#@]+/?$" .) }}
+{{- fail (printf "controlplane.identity.adminURL: %q must be an origin such as https://admin.example.com" .) }}
+{{- end }}
+{{- $_ := set $cfg "identity" (dict "admin_url" (trimSuffix "/" .)) }}
+{{- end }}
+{{- $extra := tpl (toYaml $cp.config) . | fromYaml }}
+{{- $cfg = mustMergeOverwrite $cfg $extra }}
+{{- /* The control plane refuses an http admin_url without
+     allow_insecure_issuers; fail the render instead of a crash loop. */}}
+{{- $idCfg := $cfg.identity | default dict }}
+{{- if and $idCfg.admin_url (hasPrefix "http://" $idCfg.admin_url) (not $idCfg.allow_insecure_issuers) }}
+{{- fail "identity admin URL uses http://; use https or set controlplane.config.identity.allow_insecure_issuers (development only)" }}
+{{- end }}
+{{- if and $cp.tls.selfSigned (not $cp.tls.existingSecret) }}
+{{- $svc := include "zeroray.cp.name" . }}
+{{ include "zeroray.selfSignedTLSSecret" (dict "root" . "namespace" $ns "name" $tlsSecret "component" "controlplane" "cn" (printf "%s.%s.svc" $svc $ns) "dns" (list $svc (printf "%s.%s" $svc $ns) (printf "%s.%s.svc" $svc $ns) (printf "%s.%s.svc.cluster.local" $svc $ns) "localhost")) }}
+---
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "zeroray.cp.name" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+data:
+  # Secrets (database URLs, PKCS#11 PIN) are not here; they come from
+  # mounted Secret files through ZERORAY_*_FILE variables.
+  config.yaml: |
+    {{- toYaml $cfg | nindent 4 }}
+  {{- if $cp.pkcs11.enabled }}
+  softhsm2.conf: |
+    directories.tokendir = /var/lib/zeroray/softhsm/tokens
+    objectstore.backend = file
+    log.level = ERROR
+    slots.removable = false
+  {{- end }}
+{{- if $cp.pkcs11.enabled }}
+---
+# The SoftHSM2 token directory. It holds the wrapped key material of the
+# installation, so it is kept when the release is uninstalled.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "zeroray.cp.name" . }}-token
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with $cp.pkcs11.storage.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $cp.pkcs11.storage.size }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "zeroray.cp.name" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+spec:
+  type: {{ $cp.service.type }}
+  {{- with $cp.service.externalTrafficPolicy }}
+  externalTrafficPolicy: {{ . }}
+  {{- end }}
+  selector:
+    {{- include "zeroray.selectorLabels" $labels | nindent 4 }}
+  ports:
+    - name: https
+      port: {{ $cp.service.port }}
+      targetPort: api
+{{- include "zeroray.metricsObjects" (dict "root" . "component" "controlplane" "namespace" $ns "secret" $metricsSecret) }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "zeroray.cp.name" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+spec:
+  replicas: {{ $cp.replicas }}
+  {{- if $cp.pkcs11.enabled }}
+  # The token volume is ReadWriteOnce: stop the old pod before the new one.
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "zeroray.selectorLabels" $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "zeroray.labels" $labels | nindent 8 }}
+      annotations:
+        checksum/config: {{ toYaml $cfg | sha256sum | trunc 16 }}
+    spec:
+      {{- include "zeroray.imagePullSecrets" . | nindent 6 }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        {{- include "zeroray.podSecurityContext" dict | nindent 8 }}
+      {{- if or $cp.pkcs11.enabled (include "zeroray.database.managed" .) }}
+      initContainers:
+        {{- if $cp.pkcs11.enabled }}
+        # Initializes the SoftHSM2 token on first start; a no-op afterwards.
+        - name: token-init
+          image: {{ include "zeroray.image" (dict "root" . "image" .Values.images.controlplane) }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              if softhsm2-util --show-slots | grep -Eq "Label: +${TOKEN_LABEL} *$"; then
+                echo "token ${TOKEN_LABEL} already initialized"
+                exit 0
+              fi
+              softhsm2-util --init-token --free --label "${TOKEN_LABEL}" \
+                --pin "$(cat /etc/zeroray/secrets/pkcs11-pin)" \
+                --so-pin "$(cat /etc/zeroray/secrets/pkcs11-so-pin)" >/dev/null
+              echo "token ${TOKEN_LABEL} initialized"
+          env:
+            - name: SOFTHSM2_CONF
+              value: /etc/zeroray/softhsm/softhsm2.conf
+            - name: TOKEN_LABEL
+              value: {{ $cp.pkcs11.tokenLabel | quote }}
+          securityContext:
+            {{- include "zeroray.containerSecurityContext" . | nindent 12 }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/zeroray/softhsm/softhsm2.conf
+              subPath: softhsm2.conf
+              readOnly: true
+            - name: token-init-secrets
+              mountPath: /etc/zeroray/secrets
+              readOnly: true
+            - name: token
+              mountPath: /var/lib/zeroray/softhsm/tokens
+        {{- end }}
+        {{- if include "zeroray.database.managed" . }}
+        # Waits for the chart's database, so the first start does not crash
+        # loop while PostgreSQL initializes.
+        - name: wait-for-database
+          image: {{ include "zeroray.image" (dict "root" . "image" .Values.images.controlplane) }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              for i in $(seq 1 150); do
+                if timeout 2 bash -c "exec 3<>/dev/tcp/{{ include "zeroray.database.host" . }}/5432" 2>/dev/null; then exit 0; fi
+                sleep 2
+              done
+              echo "database not reachable" >&2
+              exit 1
+          securityContext:
+            {{- include "zeroray.containerSecurityContext" . | nindent 12 }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+        {{- end }}
+      {{- end }}
+      containers:
+        - name: controlplane
+          image: {{ include "zeroray.image" (dict "root" . "image" .Values.images.controlplane) }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          securityContext:
+            {{- include "zeroray.containerSecurityContext" . | nindent 12 }}
+          env:
+            - name: ZERORAY_CONFIG
+              value: /etc/zeroray/config/config.yaml
+            {{- if $dbEnabled }}
+            - name: ZERORAY_DATABASE_URL_FILE
+              value: /etc/zeroray/secrets/database-url
+            - name: ZERORAY_DATABASE_MIGRATIONS_URL_FILE
+              value: /etc/zeroray/secrets/database-migrations-url
+            {{- end }}
+            {{- if $cp.pkcs11.enabled }}
+            - name: SOFTHSM2_CONF
+              value: /etc/zeroray/softhsm/softhsm2.conf
+            {{- end }}
+            {{- if $cp.pkcs11.keyProvider }}
+            - name: ZERORAY_KEY_PROVIDER_PKCS11_PIN_FILE
+              value: /etc/zeroray/secrets/pkcs11-pin
+            {{- end }}
+            {{- if $bgSecret }}
+            - name: ZERORAY_IDENTITY_BREAK_GLASS_TOKEN_FILE
+              value: /etc/zeroray/secrets/break-glass-token
+            {{- end }}
+            {{- if $rec.endpoint }}
+            - name: ZERORAY_RECORDINGS_OBJECT_STORAGE_ACCESS_KEY_ID_FILE
+              value: /etc/zeroray/secrets/recordings-access-key-id
+            - name: ZERORAY_RECORDINGS_OBJECT_STORAGE_SECRET_ACCESS_KEY_FILE
+              value: /etc/zeroray/secrets/recordings-secret-access-key
+            {{- end }}
+            {{- with $cp.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: api
+              containerPort: {{ $cp.apiPort }}
+            {{- if $metricsSecret }}
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+            {{- end }}
+          # The observability listener stays on loopback (ADR-0008), so the
+          # probes run the binary's own healthcheck. No liveness probe yet:
+          # the healthcheck reads /readyz, and restarting on a dependency
+          # outage is what /healthz is meant to avoid.
+          startupProbe:
+            exec:
+              command: ["/usr/local/bin/controlplane", "healthcheck"]
+            periodSeconds: 3
+            timeoutSeconds: 8
+            failureThreshold: 100
+          readinessProbe:
+            exec:
+              command: ["/usr/local/bin/controlplane", "healthcheck"]
+            periodSeconds: 10
+            timeoutSeconds: 8
+            failureThreshold: 3
+          resources:
+            {{- toYaml $cp.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/zeroray/config
+              readOnly: true
+            {{- if $metricsSecret }}
+            - name: metrics-tls
+              mountPath: /etc/zeroray/tls/metrics
+              readOnly: true
+            {{- end }}
+            {{- if $hasSecrets }}
+            - name: secrets
+              mountPath: /etc/zeroray/secrets
+              readOnly: true
+            {{- end }}
+            - name: tmp
+              mountPath: /tmp
+            {{- if $rec.caConfigMap }}
+            - name: recordings-ca
+              mountPath: /etc/zeroray/recordings-ca
+              readOnly: true
+            {{- end }}
+            {{- if .Values.database.cloudnativepg.enabled }}
+            - name: database-ca
+              mountPath: /etc/zeroray/database-ca
+              readOnly: true
+            {{- end }}
+            {{- if $geoip.volume }}
+            - name: geoip
+              mountPath: /etc/zeroray/geoip
+              readOnly: true
+            {{- end }}
+            {{- if $hasPrivCA }}
+            - name: upstream-trust
+              mountPath: /etc/zeroray/upstream-trust
+              readOnly: true
+            {{- end }}
+            {{- if and (or $gcd.project $gcd.managedZone) $gcd.credentialsSecret }}
+            - name: dns-credentials
+              mountPath: /var/run/secrets/zeroray/dns
+              readOnly: true
+            {{- end }}
+            {{- if $tlsSecret }}
+            - name: api-tls
+              mountPath: /etc/zeroray/tls/api
+              readOnly: true
+            {{- end }}
+            {{- if $cp.pkcs11.enabled }}
+            - name: config
+              mountPath: /etc/zeroray/softhsm/softhsm2.conf
+              subPath: softhsm2.conf
+              readOnly: true
+            - name: token
+              mountPath: /var/lib/zeroray/softhsm/tokens
+            {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "zeroray.cp.name" . }}
+        {{- if $metricsSecret }}
+        - name: metrics-tls
+          secret:
+            secretName: {{ $metricsSecret }}
+            defaultMode: 0440
+        {{- end }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        {{- with $geoip.volume }}
+        - name: geoip
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+        {{- if and (or $gcd.project $gcd.managedZone) $gcd.credentialsSecret }}
+        - name: dns-credentials
+          secret:
+            secretName: {{ $gcd.credentialsSecret }}
+            defaultMode: 0440
+            items:
+              - key: {{ $gcd.credentialsKey | default "key.json" }}
+                path: {{ $gcd.credentialsKey | default "key.json" }}
+        {{- end }}
+        {{- if $privCA.configMap }}
+        - name: upstream-trust
+          configMap:
+            name: {{ $privCA.configMap }}
+            items:
+              - key: {{ $privCA.key | default "ca.crt" }}
+                path: private-ca.crt
+        {{- else if $privCA.secret }}
+        - name: upstream-trust
+          secret:
+            secretName: {{ $privCA.secret }}
+            defaultMode: 0440
+            items:
+              - key: {{ $privCA.key | default "ca.crt" }}
+                path: private-ca.crt
+        {{- end }}
+        {{- if $hasSecrets }}
+        - name: secrets
+          projected:
+            defaultMode: 0440
+            sources:
+              {{- if $dbEnabled }}
+              - secret:
+                  name: {{ include "zeroray.database.secretName" . }}
+                  items:
+                    - key: {{ include "zeroray.database.urlKey" . }}
+                      path: database-url
+                    - key: {{ include "zeroray.database.migrationsUrlKey" . }}
+                      path: database-migrations-url
+              {{- end }}
+              {{- if $cp.pkcs11.keyProvider }}
+              - secret:
+                  name: {{ include "zeroray.pkcs11.secretName" . }}
+                  items:
+                    - key: {{ include "zeroray.pkcs11.pinKey" . }}
+                      path: pkcs11-pin
+              {{- end }}
+              {{- if $bgSecret }}
+              - secret:
+                  name: {{ $bgSecret }}
+                  items:
+                    - key: {{ include "zeroray.breakGlass.key" . }}
+                      path: break-glass-token
+              {{- end }}
+              {{- if $rec.endpoint }}
+              - secret:
+                  name: {{ $rec.secret }}
+                  items:
+                    - key: {{ $rec.idKey }}
+                      path: recordings-access-key-id
+                    - key: {{ $rec.secretKey }}
+                      path: recordings-secret-access-key
+              {{- end }}
+        {{- end }}
+        {{- if .Values.database.cloudnativepg.enabled }}
+        # CA of the CloudNativePG cluster, created by the operator; the pod
+        # waits for it on the first install.
+        - name: database-ca
+          secret:
+            secretName: {{ include "zeroray.cnpg.name" . }}-ca
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
+        {{- if $rec.caConfigMap }}
+        - name: recordings-ca
+          configMap:
+            name: {{ $rec.caConfigMap }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
+        {{- if $cp.pkcs11.enabled }}
+        # Only the token-init container sees the security officer PIN.
+        - name: token-init-secrets
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: {{ include "zeroray.pkcs11.secretName" . }}
+                  items:
+                    - key: {{ include "zeroray.pkcs11.pinKey" . }}
+                      path: pkcs11-pin
+                    - key: {{ include "zeroray.pkcs11.soPinKey" . }}
+                      path: pkcs11-so-pin
+        {{- end }}
+        {{- if $tlsSecret }}
+        - name: api-tls
+          secret:
+            secretName: {{ $tlsSecret }}
+            defaultMode: 0440
+        {{- end }}
+        {{- if $cp.pkcs11.enabled }}
+        - name: token
+          persistentVolumeClaim:
+            claimName: {{ include "zeroray.cp.name" . }}-token
+        {{- end }}
+      {{- with $cp.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $cp.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $cp.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

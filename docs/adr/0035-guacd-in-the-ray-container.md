@@ -1,0 +1,59 @@
+# ADR-0035: guacd in the ray container
+
+- **Status:** proposed
+- **Date:** 2026-11-24
+- **Workstream:** WS12
+- **Issue:** #115 (requests from WS6 on #104)
+
+## Context
+
+Section 4.5 places Apache Guacamole's `guacd` "in the ray container, listening on loopback only", and
+section 10 WS12 asks for a ray image that contains it. ADR-0029 (WS6) makes the ray dial guacd at
+`127.0.0.1:4822` and put the per-grant RDP drives below `/var/lib/zeroray/ray/drive/`. The WS0
+ray image (`cmd/ray/Dockerfile`) is a static Go binary on distroless static, which cannot run
+guacd: guacd is a C program with FreeRDP, libssh2, libvncserver and their libraries. The specification does not
+say how the two processes share one container, which base image carries guacd, or how the image is built.
+
+## Decision
+
+1. **One container, two processes.** `deploy/ray/Dockerfile` builds the release ray image on top
+   of the upstream Apache Guacamole server image `guacamole/guacd` (Apache License 2.0, multi-arch amd64 and
+   arm64), pinned by the digest of its index. It copies the ray binary and the state directory from the
+   static image (`RAY_BASE`, built from `cmd/ray/Dockerfile`), so the Go build stays in one place.
+2. **A small supervisor as entry point.** `deploy/ray/entrypoint.sh` starts guacd in the foreground on
+   `127.0.0.1:4822` and the ray, forwards SIGTERM and SIGINT to both and exits as soon as either one ends,
+   with the ray's status or a non-zero status for guacd. The container restart policy (Compose
+   `unless-stopped`) restarts both together; no separate init system is added.
+3. **Loopback only.** guacd binds `127.0.0.1` explicitly instead of the upstream image's `0.0.0.0`, so nothing
+   on the ray's network, including the targets, can open a guacd session. The ray alone talks to
+   guacd and passes only parameters derived from the signed stream header (ADR-0029).
+4. **Same user and volume as before.** The image runs as UID 65532 with a read-only root filesystem, no
+   capabilities and the same state volume, so existing rays keep their identity when they switch
+   images. guacd and FreeRDP use `HOME=/tmp` and `TMPDIR=/tmp`; the Compose file mounts a 64 MiB tmpfs there.
+   The RDP drives live in the state volume below `drive/`, as ADR-0029 decides, and are writable by guacd
+   because it runs as the same user.
+5. **Health.** The image's health check (`zeroray-ray-entrypoint healthcheck`) passes only when guacd
+   accepts connections on `127.0.0.1:4822` and the ray's own `healthcheck` passes (ADR-0008).
+6. **Sample targets are test fixtures.** `deploy/targets/Dockerfile` builds SSH, telnet, VNC and RDP targets
+   on Ubuntu 24.04 (pinned by digest) for the WS6 end-to-end tests and the demo profile;
+   `deploy/ray/compose.targets.yaml` runs them next to the ray without published ports. Their
+   password comes from the environment at start, and SSH host keys and the RDP TLS key are generated at start,
+   so the images hold no secret. They are never published as release images. As test fixtures they are exempt
+   from the non-root and read-only root filesystem rule of section 10 WS12: the SSH, telnet and RDP daemons
+   need root to switch to the logged-in user. All four share one Compose capability set: every capability is
+   dropped except the few the daemons together need, and `no-new-privileges` is set. Besides the named
+   GPL packages (inetutils-telnetd, x11vnc), the Ubuntu base and the X11 and xrdp dependencies add many more
+   GPL and LGPL packages; if the images are ever published, for example for the demo profile, the
+   corresponding source must be offered with them (tracked with the release licence notices in #124).
+
+## Consequences
+
+- The release ray image is the guacd image; WS0's `make images-multiarch` must build
+  `deploy/ray/Dockerfile` on top of the static image when it publishes `ray` (requested on #115).
+  Until then CI builds it in `deploy/ci/k3d-install.sh`.
+- The image is Alpine-based and much larger than the distroless one (about 400 MB). The vulnerability scan and
+  the SBOM of WS12 cover it; a newer guacd release means a new digest in the Dockerfile.
+- A guacd crash restarts the ray too, which drops the tunnel briefly. This is accepted: remote sessions
+  cannot work without guacd, and HTTP sessions reconnect.
+- If guacd is ever needed without a ray process (for example in a Kubernetes ray pod), it can run
+  as a sidecar that shares the pod's loopback with the same command line.

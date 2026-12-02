@@ -1,0 +1,26 @@
+{
+  "decision": {
+    "grant": {
+      "token": "v4.public.ZXhhbXBsZS1vbmx5LW5vdC1hLXJlYWwtZ3JhbnQ.eyJraWQiOiJabTl5TFdWNGFXMXdiR1Z6TFc5dWJBIn0",
+      "jti": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a76",
+      "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a73",
+      "rayGroupId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a74",
+      "issuedAt": "2026-11-23T10:00:00Z",
+      "expiresAt": "2026-11-23T10:05:00Z",
+      "renewAfter": "2026-11-23T10:04:00Z",
+      "flags": {
+        "clipboard": true,
+        "fileTransfer": false
+      }
+    }
+  },
+  "remoteParameters": {
+    "payloadType": "zeroray.tunnel.v1.RemoteConnectionParameters",
+    "payload": "ZXhhbXBsZS1vbmx5OnJlbW90ZS1wYXJhbWV0ZXJzLXNlcmlhbGl6ZWQtcGF5bG9hZA==",
+    "keyId": "Zm9yLWV4YW1wbGVzLW9ubA",
+    "signature": "ZXhhbXBsZS1vbmx5OmVkMjU1MTktc2lnbmF0dXJlZXhhbXBsZS1vbmx5OmVkMjU1MTktc2lnbmF0dXJlZXhhbQ==",
+    "signerCertificateChain": [
+      "ZXhhbXBsZS1vbmx5OnNpZ25lci1jZXJ0aWZpY2F0ZS1kZXI="
+    ]
+  }
+}

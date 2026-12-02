@@ -1,0 +1,13 @@
+{
+  "name": "@zeroray/ui-kit",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Shared ZeroRay UI kit (WS7): components, styles, i18n and Markdown helpers, router and the Admin API client. Consumed as source through the alias @zeroray/ui-kit; it has no dependencies of its own (React comes from the consuming application).",
+  "license": "UNLICENSED",
+  "type": "module",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./styles.css": "./src/styles.css"
+  }
+}

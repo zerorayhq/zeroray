@@ -1,0 +1,10 @@
+{
+  "sshHostKeyReport": {
+    "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a76",
+    "grantJti": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a79",
+    "hostKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+    "observedAt": "2026-11-23T10:00:05Z",
+    "certificateSerial": "6d019e42",
+    "signature": "ZXhhbXBsZS1vbmx5OmVjZHNhLXAyNTYtc2lnbmF0dXJlLWRlcg=="
+  }
+}

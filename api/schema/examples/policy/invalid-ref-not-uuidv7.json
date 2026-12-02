@@ -1,0 +1,6 @@
+{
+  "schema": "zeroray.policy/v1",
+  "root": {
+    "ref": "managed-browser"
+  }
+}

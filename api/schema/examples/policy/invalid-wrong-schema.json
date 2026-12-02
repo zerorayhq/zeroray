@@ -1,0 +1,9 @@
+{
+  "schema": "zeroray.policy/v2",
+  "root": {
+    "rule": "browser",
+    "in": [
+      "chrome"
+    ]
+  }
+}

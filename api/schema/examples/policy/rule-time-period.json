@@ -1,0 +1,16 @@
+{
+  "schema": "zeroray.policy/v1",
+  "timezone": "Europe/Prague",
+  "root": {
+    "rule": "time_period",
+    "days": [
+      "mon",
+      "tue",
+      "wed",
+      "thu",
+      "fri"
+    ],
+    "from": "07:00",
+    "to": "19:00"
+  }
+}

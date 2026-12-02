@@ -1,0 +1,6 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#directoryObjects(id)",
+  "value": [
+    {"@odata.type": "#microsoft.graph.group", "id": "0b8f8b5e-55b4-4d6c-9a43-1d1f6d3c2a01"}
+  ]
+}

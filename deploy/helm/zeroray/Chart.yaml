@@ -1,0 +1,19 @@
+apiVersion: v2
+name: zeroray
+description: >-
+  ZeroRay, a self-hosted clientless zero-trust access gateway. Single-cluster
+  profile for development, CI and demo: the control plane and the data plane in
+  separate namespaces with NetworkPolicies that allow only the flows of
+  specification section 4.1.
+type: application
+# Chart version; bumped with every chart change.
+version: 0.1.0
+# Default image tag of the ZeroRay images.
+appVersion: "0.1.0"
+kubeVersion: ">=1.29.0-0"
+keywords:
+  - zero-trust
+  - access-gateway
+home: https://github.com/zerorayhq/zeroray
+sources:
+  - https://github.com/zerorayhq/zeroray

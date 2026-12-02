@@ -1,0 +1,1367 @@
+#!/usr/bin/env bash
+# Installs ZeroRay on one Ubuntu host (22.04 or 24.04, amd64 or arm64)
+# with a public DNS name: K3s, the chart with its bundled PostgreSQL,
+# Keycloak and MinIO, a Traefik front with Let's Encrypt certificates, the
+# data plane join, one ray in the cluster and optionally the first
+# applications. Guide: deploy/single-node/README.md; decision: ADR-0058.
+# For demos, evaluations and internal tests, not for production.
+#
+# Run it as root on the host, from a checkout of the repository whose
+# commit matches the image tag:
+#
+#   sudo DOMAIN=demo.example.com REGISTRY_TOKEN_FILE=/root/zeroray-registry \
+#     deploy/single-node/install.sh
+#
+# Rerunning it with the same settings is safe: finished steps are skipped,
+# and a new checkout plus TAG upgrades the installation.
+#
+# Settings (environment variables):
+#   DOMAIN               base domain (required); portal.<DOMAIN>,
+#                        admin.<DOMAIN>, keycloak.<DOMAIN>, tunnel.<DOMAIN>
+#                        and <application>.<DOMAIN> must resolve to PUBLIC_IP
+#   PUBLIC_IP            address the names resolve to; default: what
+#                        portal.<DOMAIN> resolves to
+#   TAG                  image tag; default: the first 8 characters of the
+#                        checkout's commit (the tag the image schedule uses)
+#   REGISTRY             image registry path
+#   REGISTRY_TOKEN_FILE  file with "<user>:<token>" for a private registry
+#                        (not needed for the public ghcr.io images or with
+#                        IMAGES_DIR)
+#   IMAGES_DIR           directory with image archives (*.tar) to import
+#                        instead of pulling, for hosts without registry access
+#   APPS                 applications to publish, space separated:
+#                        <slug>=<protocol>://<host>:<port> with protocol http,
+#                        https, https+noverify, ssh, rdp, rdp+ignorecert, vnc
+#                        or telnet; all go to the realm group "engineering"
+#   RAY_GROUP            ray group of the ray in the cluster and
+#                        of the APPS (default "local")
+#   SECOND_FACTOR        webauthn (default): a security key (YubiKey) is the
+#                        second factor users set up at the first login and the
+#                        one Keycloak asks for first; totp: an authenticator app
+#                        (QR code). The other stays available as an alternative.
+#   GEOIP                country database for country rules in policies:
+#                        dbip (default; DB-IP IP to Country Lite, CC BY 4.0,
+#                        no account), maxmind (GeoLite2-Country; needs
+#                        MAXMIND_ACCOUNT_FILE), off, or the absolute path of
+#                        a MaxMind DB (.mmdb) country file of your own. A
+#                        systemd timer refreshes dbip and maxmind monthly.
+#   MAXMIND_ACCOUNT_FILE file with "<account id>:<license key>" (GEOIP=maxmind)
+#   ADMIN_ALLOW          comma-separated CIDRs that may reach admin.<DOMAIN>
+#                        (recommended); empty leaves the admin login page
+#                        reachable from anywhere
+#   EXTRA_VALUES         additional Helm values file
+#   K3S_VERSION          K3s release to install when K3s is missing
+#   STATE_DIR            install state (default /var/lib/zeroray-install)
+#   RESET=1              remove an earlier installation first (all data!)
+#
+# The break-glass token (System Administrator) is turned on only while the
+# script configures the installation and turned off again at the end.
+# Secrets stay in STATE_DIR (mode 0700) and in Kubernetes Secrets; nothing
+# secret is printed or passed on a command line.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# Two layouts: an installation bundle (build-bundle.sh: VERSION, chart/,
+# images/, bin/helm next to this script) or a repository checkout.
+if [[ -f "$HERE/VERSION" && -d "$HERE/chart" ]]; then
+  BUNDLE=1
+  ROOT=$HERE
+  CHART=$HERE/chart
+  REALM_TEMPLATE=$HERE/realm/realm-zeroray-dev.json.tmpl
+else
+  BUNDLE=""
+  ROOT=$(cd "$HERE/../.." && pwd)
+  CHART=$ROOT/deploy/helm/zeroray
+  REALM_TEMPLATE=$ROOT/test/fixtures/keycloak/realm-zeroray-dev.json.tmpl
+fi
+STATE_DIR=${STATE_DIR:-/var/lib/zeroray-install}
+REGISTRY=${REGISTRY:-ghcr.io/zerorayhq/zeroray}
+REGISTRY_TOKEN_FILE=${REGISTRY_TOKEN_FILE:-}
+IMAGES_DIR=${IMAGES_DIR:-}
+DOMAIN=${DOMAIN:-}
+PUBLIC_IP=${PUBLIC_IP:-}
+TAG=${TAG:-}
+APPS=${APPS:-}
+ADMIN_ALLOW=${ADMIN_ALLOW:-}
+SECOND_FACTOR=${SECOND_FACTOR:-webauthn}
+GEOIP=${GEOIP:-dbip}
+MAXMIND_ACCOUNT_FILE=${MAXMIND_ACCOUNT_FILE:-}
+GEOIP_DIR=/var/lib/zeroray/geoip
+RAY_GROUP=${RAY_GROUP:-local}
+EXTRA_VALUES=${EXTRA_VALUES:-}
+# The release CI runs (deploy/ci/k3d-install.sh); the install script of the
+# same tag verifies the binary.
+K3S_VERSION=${K3S_VERSION:-v1.31.5+k3s1}
+RESET=${RESET:-}
+TIMEOUT=${TIMEOUT:-15m}
+HELM_VERSION=v3.19.0
+# Pinned by tag and digest (ADR-0048 decision 7); MIT licence, run unmodified.
+FRONT_IMAGE=${FRONT_IMAGE:-docker.io/library/traefik:v3.3.4@sha256:cc11989f418e2cfe5e60fc40c92c1813be847f58eda15eced7d5ac890255ad9e}
+PULL_POLICY=IfNotPresent
+if [[ -n "$BUNDLE" ]]; then
+  # The bundle brings every image. Imported archives carry no registry
+  # digest, so images are referenced by tag, as in the k3d profile
+  # (ADR-0048 decision 7, ADR-0058): build-bundle.sh pulled them by the
+  # pinned digest and recorded each image's config digest in
+  # images/images.txt, which the import checks. Nothing is pulled from a
+  # registry (pull policy Never), so a missing image fails instead of
+  # falling back to an unpinned pull by tag.
+  TAG=${TAG:-$(cat "$HERE/VERSION")}
+  IMAGES_DIR=${IMAGES_DIR:-$HERE/images}
+  FRONT_IMAGE=${FRONT_IMAGE%@*}
+  PULL_POLICY=Never
+fi
+RELEASE=zeroray
+RELEASE_NS=zeroray
+CP_NS=zeroray-controlplane
+DP_NS=zeroray-dataplane
+IDP_NS=zeroray-idp
+CONN_NS=zeroray-ray
+FRONT_NS=zeroray-front
+REALM=zeroray-dev
+PORT_FORWARD_PID=""
+ADMIN_LOCAL_PORT=""
+IDP_ID=""
+BREAK_GLASS=false
+BREAK_GLASS_LIVE=""
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+export PATH=/usr/local/bin:$PATH
+
+log() { printf '%s zeroray-install: %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
+die() { log "FAIL: $*"; exit 1; }
+
+cleanup() {
+  local rc=$?
+  if [[ -n "$PORT_FORWARD_PID" ]]; then kill "$PORT_FORWARD_PID" 2>/dev/null || true; fi
+  rm -f "${STATE_DIR:?}"/*.tmp "${STATE_DIR:?}/admin-auth.header"
+  # A failed or interrupted run must not leave the break-glass token on.
+  if [[ -n "$BREAK_GLASS_LIVE" ]]; then
+    log "turning the break-glass token off after a failed run"
+    trap - INT TERM
+    # A subshell outside any || list, so set -e stops at the first failed
+    # step and the key is dropped only after a successful upgrade.
+    local off=0
+    set +e
+    ( set -e; disable_break_glass )
+    off=$?
+    set -e
+    if (( off != 0 )); then
+      log "WARNING: the break-glass token may still be on. Recover with: helm -n $RELEASE_NS status $RELEASE (if pending-upgrade: helm -n $RELEASE_NS rollback $RELEASE), then rerun this script, or: helm upgrade $RELEASE $CHART -n $RELEASE_NS --reuse-values --set controlplane.breakGlassToken.generate=false && kubectl -n $CP_NS patch secret zeroray-generated --type=json -p '[{\"op\":\"remove\",\"path\":\"/data/break-glass-token\"}]'"
+      (( rc != 0 )) || rc=1
+    fi
+  fi
+  return "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+json() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
+
+# --- settings and host checks -------------------------------------------
+
+preflight() {
+  [[ $EUID -eq 0 ]] || die "run as root (sudo)"
+  local tool
+  for tool in curl python3 sha256sum tar getent; do command -v "$tool" >/dev/null || die "$tool not found (apt-get install $tool)"; done
+  case "$(uname -m)" in x86_64|aarch64) ;; *) die "unsupported architecture $(uname -m) (amd64 or arm64)" ;; esac
+  if [[ -n "$BUNDLE" ]]; then
+    # Shows a damaged or altered bundle; authenticity rests on where the
+    # bundle came from (the guide).
+    log "checking the bundle against SHA256SUMS"
+    ( cd "$HERE" && sha256sum -c --quiet --strict SHA256SUMS ) || die "bundle files do not match SHA256SUMS: unpack a fresh copy"
+  fi
+  [[ -n "$DOMAIN" ]] || die "set DOMAIN to the base domain (see deploy/single-node/README.md)"
+  [[ "$DOMAIN" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ && "$DOMAIN" == *.* ]] || die "DOMAIN $DOMAIN is not a lowercase DNS name"
+  [[ "$SECOND_FACTOR" == webauthn || "$SECOND_FACTOR" == totp ]] || die "SECOND_FACTOR must be webauthn or totp"
+  case "$GEOIP" in
+    dbip|off) ;;
+    maxmind)
+      if [[ ! -s "$MAXMIND_ACCOUNT_FILE" ]] || ! grep -q '^[0-9]\+:.\+' "$MAXMIND_ACCOUNT_FILE"; then
+        die "GEOIP=maxmind needs MAXMIND_ACCOUNT_FILE with <account id>:<license key>"
+      fi ;;
+    /*) [[ -s "$GEOIP" ]] || die "GEOIP file $GEOIP not found" ;;
+    *) die "GEOIP must be dbip, maxmind, off or the absolute path of an .mmdb file" ;;
+  esac
+  [[ "$RAY_GROUP" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]] || die "RAY_GROUP: letters, digits, dot, dash, underscore"
+  if [[ -z "$PUBLIC_IP" ]]; then
+    PUBLIC_IP=$(getent ahostsv4 "portal.$DOMAIN" | awk 'NR==1 {print $1}')
+    [[ -n "$PUBLIC_IP" ]] || die "portal.$DOMAIN does not resolve; create the DNS records first (see the guide)"
+  fi
+  local n
+  for n in portal admin keycloak tunnel; do
+    [[ "$(getent ahostsv4 "$n.$DOMAIN" | awk 'NR==1 {print $1}')" == "$PUBLIC_IP" ]] \
+      || die "$n.$DOMAIN does not resolve to $PUBLIC_IP; add the record (or a wildcard *.$DOMAIN)"
+  done
+  if [[ -z "$TAG" ]]; then
+    command -v git >/dev/null || die "git not found: install it or set TAG"
+    TAG=$(git -C "$ROOT" rev-parse --short=8 HEAD 2>/dev/null) || die "set TAG (no git checkout to derive it from)"
+  fi
+  if [[ -z "$IMAGES_DIR" ]]; then
+    [[ -s "$REGISTRY_TOKEN_FILE" ]] || die "set REGISTRY_TOKEN_FILE to a file with <user>:<deploy token> (or IMAGES_DIR)"
+    grep -q '^[^:]\+:.\+' "$REGISTRY_TOKEN_FILE" || die "$REGISTRY_TOKEN_FILE must contain <user>:<token>"
+  fi
+  KEYCLOAK_URL=https://keycloak.$DOMAIN
+  OIDC_ISSUER=$KEYCLOAK_URL/realms/$REALM
+  ADMIN_HOST=admin.$DOMAIN
+  mkdir -p "$STATE_DIR"
+  chmod 700 "$STATE_DIR"
+  # Read the break-glass token fresh in every run.
+  rm -f "$STATE_DIR/admin-auth.header"
+  log "domain $DOMAIN ($PUBLIC_IP), image tag $TAG"
+}
+
+# --- K3s, registry access, Helm -----------------------------------------
+
+# K3s without its Traefik: ports 80 and 443 go to ZeroRay's front.
+install_k3s() {
+  mkdir -p /etc/rancher/k3s/config.yaml.d
+  local cfg=/etc/rancher/k3s/config.yaml.d/50-zeroray.yaml
+  if [[ ! -s "$cfg" ]]; then
+    printf 'disable:\n  - traefik\nwrite-kubeconfig-mode: "0600"\n' > "$cfg"
+    if systemctl is-active --quiet k3s; then
+      log "K3s: disabling the bundled Traefik"
+      systemctl restart k3s
+    fi
+  fi
+  if ! command -v k3s >/dev/null; then
+    log "K3s: installing $K3S_VERSION"
+    # The install script of the same release; it checks the binary against
+    # the release's sha256 list.
+    curl -sfL "https://raw.githubusercontent.com/k3s-io/k3s/${K3S_VERSION/+/%2B}/install.sh" -o "$STATE_DIR/k3s-install.sh" \
+      || die "cannot download the K3s $K3S_VERSION install script"
+    INSTALL_K3S_VERSION="$K3S_VERSION" sh "$STATE_DIR/k3s-install.sh" >/dev/null
+    rm -f "$STATE_DIR/k3s-install.sh"
+  fi
+  local i
+  for (( i = 0; i < 60; i++ )); do kubectl get nodes >/dev/null 2>&1 && break; sleep 5; done
+  kubectl wait --for=condition=Ready nodes --all --timeout=300s >/dev/null || die "K3s node not ready"
+  # The data plane trusts X-Forwarded-For from the pod network because a
+  # NetworkPolicy lets only the front reach its public port (ADR-0059): an
+  # existing K3s must enforce policies with its embedded controller.
+  if grep -rqsE 'disable-network-policy|flannel-backend[":= ]+["]?none' \
+      /etc/rancher/k3s/config.yaml /etc/rancher/k3s/config.yaml.d /etc/systemd/system/k3s.service /etc/systemd/system/k3s.service.env; then
+    die "this K3s runs without its network policy controller or with another CNI (disable-network-policy or flannel-backend none); the installation needs NetworkPolicy enforcement (ADR-0059)"
+  fi
+  for (( i = 0; i < 60; i++ )); do
+    kubectl -n kube-system get deploy traefik >/dev/null 2>&1 || break
+    kubectl -n kube-system delete helmchart traefik traefik-crd --ignore-not-found >/dev/null 2>&1 || true
+    sleep 5
+  done
+}
+
+# K3s pulls the private images itself with these credentials.
+registry_access() {
+  if [[ -n "$BUNDLE" ]]; then
+    import_bundle_images
+    return 0
+  fi
+  if [[ -n "$IMAGES_DIR" ]]; then
+    local f
+    for f in "$IMAGES_DIR"/*.tar; do
+      [[ -e "$f" ]] || die "no *.tar in $IMAGES_DIR"
+      log "importing image $(basename "$f" .tar)"
+      k3s ctr -n k8s.io images import "$f" >/dev/null || die "cannot import $f"
+    done
+    return 0
+  fi
+  local want=/etc/rancher/k3s/registries.yaml
+  # The token file is read by python itself, never put on a command line.
+  ( umask 077
+    REG=${REGISTRY%%/*} python3 - "$REGISTRY_TOKEN_FILE" > "$STATE_DIR/registries.tmp" <<'PY'
+import json, os, sys
+user, token = open(sys.argv[1]).read().strip().split(":", 1)
+print("configs:\n  %s:\n    auth:\n      username: %s\n      password: %s"
+      % (json.dumps(os.environ["REG"]), json.dumps(user), json.dumps(token)))
+PY
+  )
+  if ! cmp -s "$STATE_DIR/registries.tmp" "$want"; then
+    log "K3s: credentials for ${REGISTRY%%/*}"
+    install -m 600 "$STATE_DIR/registries.tmp" "$want"
+    systemctl restart k3s
+    kubectl wait --for=condition=Ready nodes --all --timeout=300s >/dev/null
+  fi
+  rm -f "$STATE_DIR/registries.tmp"
+}
+
+# Imports the bundle's images and checks that each reference the chart and
+# the front use is present with the config digest build-bundle.sh recorded.
+# Imported images are pinned, so the kubelet's image garbage collection
+# keeps them.
+image_id() { k3s crictl inspecti -o json "$1" 2>/dev/null | json 'd["status"]["id"]' 2>/dev/null; }
+import_bundle_images() {
+  local list=$IMAGES_DIR/images.txt file ref digest config got
+  [[ -s "$list" ]] || die "$list missing: not a bundle from build-bundle.sh"
+  while read -r file ref digest config; do
+    [[ -n "$file" && "$file" != \#* ]] || continue
+    if [[ "$(image_id "$ref")" != "$config" ]]; then
+      log "importing image $ref"
+      k3s ctr -n k8s.io images import "$IMAGES_DIR/$file.tar" >/dev/null || die "cannot import $file.tar"
+    fi
+    got=$(image_id "$ref") || got=""
+    [[ "$got" == "$config" ]] || die "image $ref: expected config $config after the import, found ${got:-nothing} (bundle damaged?)"
+    k3s ctr -n k8s.io images label "$ref" io.cri-containerd.pinned=pinned >/dev/null 2>&1 \
+      || log "warning: cannot pin $ref against image garbage collection"
+    log "image $ref ($digest)"
+  done < "$list"
+}
+
+pull_images() {
+  local c img
+  for c in controlplane dataplane ray acme-ca; do
+    img=$REGISTRY/$c:$TAG
+    k3s crictl inspecti "$img" >/dev/null 2>&1 && continue
+    [[ -z "$IMAGES_DIR" ]] || die "image $img is not in $IMAGES_DIR"
+    log "pulling $c:$TAG"
+    k3s crictl pull "$img" >/dev/null 2>&1 || die "cannot pull $img: wrong TAG (no published images for this commit?) or registry credentials"
+  done
+}
+
+install_helm() {
+  if command -v helm >/dev/null && [[ "$(helm version --short 2>/dev/null)" == v3.* ]]; then return 0; fi
+  if [[ -n "$BUNDLE" && -x "$HERE/bin/helm" ]]; then
+    install -m 755 "$HERE/bin/helm" /usr/local/bin/helm
+    return 0
+  fi
+  local arch=amd64 f
+  [[ "$(uname -m)" == aarch64 ]] && arch=arm64
+  f=helm-$HELM_VERSION-linux-$arch.tar.gz
+  log "Helm $HELM_VERSION"
+  curl -sfL "https://get.helm.sh/$f" -o "$STATE_DIR/$f"
+  curl -sfL "https://get.helm.sh/$f.sha256sum" -o "$STATE_DIR/$f.sha256sum"
+  ( cd "$STATE_DIR" && sha256sum -c "$f.sha256sum" >/dev/null ) || die "Helm download checksum mismatch"
+  tar -xzf "$STATE_DIR/$f" -C "$STATE_DIR" "linux-$arch/helm"
+  install -m 755 "$STATE_DIR/linux-$arch/helm" /usr/local/bin/helm
+  rm -rf "${STATE_DIR:?}/linux-$arch" "${STATE_DIR:?}/$f" "${STATE_DIR:?}/$f.sha256sum"
+}
+
+# Removes an earlier installation so that a new DOMAIN or issuer starts
+# clean (realm import and identity provider registration happen once).
+reset_install() {
+  [[ -n "$RESET" ]] || return 0
+  log "RESET: removing the earlier installation and its data"
+  helm uninstall "$RELEASE" --namespace "$RELEASE_NS" --wait --timeout "$TIMEOUT" >/dev/null 2>&1 || true
+  kubectl delete namespace "$CONN_NS" "$FRONT_NS" "$DP_NS" "$IDP_NS" "$CP_NS" "$RELEASE_NS" --ignore-not-found --wait --timeout=10m >/dev/null
+  kubectl -n kube-system patch configmap coredns-custom --type=json \
+    -p '[{"op":"remove","path":"/data/zeroray.override"}]' >/dev/null 2>&1 || true
+  rm -f "${STATE_DIR:?}/join-ca-fingerprint" "${STATE_DIR:?}/ray-group"
+}
+
+# --- GeoIP country database ----------------------------------------------
+
+# Country rules in policies need a MaxMind DB country file (ADR-0032); none
+# ships with ZeroRay. The host keeps it in GEOIP_DIR, a systemd timer
+# refreshes it, and the control plane reloads a replaced file within a
+# minute. The chart mounts it through a PersistentVolumeClaim bound to a
+# hostPath PersistentVolume, which the restricted Pod Security level of the
+# control plane namespace allows (a pod hostPath volume it does not).
+install_geoip() {
+  if [[ "$GEOIP" != maxmind ]]; then rm -f "$STATE_DIR/maxmind-account"; fi
+  if [[ "$GEOIP" == off || "$GEOIP" == /* ]]; then
+    # No downloads: remove an earlier refresh (and its MaxMind key).
+    systemctl disable --now zeroray-geoip-update.timer >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/zeroray-geoip-update.timer /etc/systemd/system/zeroray-geoip-update.service \
+      /usr/local/sbin/zeroray-geoip-update
+    systemctl daemon-reload
+  fi
+  if [[ "$GEOIP" == off ]]; then rm -f "$STATE_DIR/geoip-source"; return 0; fi
+  mkdir -p "$GEOIP_DIR"
+  chmod 755 /var/lib/zeroray
+  if [[ "$GEOIP" == /* ]]; then
+    chown root:root "$GEOIP_DIR"; chmod 755 "$GEOIP_DIR"
+    geoip_valid "$GEOIP" || die "GEOIP file $GEOIP is not a MaxMind DB file"
+    install -m 0644 "$GEOIP" "$GEOIP_DIR/.country.mmdb.new"
+    mv -f "$GEOIP_DIR/.country.mmdb.new" "$GEOIP_DIR/country.mmdb"
+    echo "$GEOIP" > "$STATE_DIR/geoip-source"
+    return 0
+  fi
+  # The refresh runs as an unprivileged system user in a systemd sandbox: it
+  # handles data from the internet. It may write only GEOIP_DIR; the MaxMind
+  # key reaches it as a systemd credential and stays root-only on disk.
+  id zeroray-geoip >/dev/null 2>&1 \
+    || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin zeroray-geoip
+  chown zeroray-geoip:zeroray-geoip "$GEOIP_DIR"
+  chmod 755 "$GEOIP_DIR"
+  local cred=""
+  if [[ "$GEOIP" == maxmind ]]; then
+    install -m 0600 "$MAXMIND_ACCOUNT_FILE" "$STATE_DIR/maxmind-account"
+    cred="LoadCredential=maxmind:$STATE_DIR/maxmind-account"
+  fi
+  cat > /usr/local/sbin/zeroray-geoip-update <<'SH'
+#!/usr/bin/env bash
+# Refreshes the ZeroRay GeoIP country database (written by install.sh;
+# run by zeroray-geoip-update.service). Usage: zeroray-geoip-update dbip|maxmind DIR
+set -euo pipefail
+SOURCE=$1 DIR=$2
+umask 022
+# HTTPS only, also after redirects.
+get() { curl -sf --proto '=https' --proto-redir '=https' -L --max-time 300 "$@"; }
+tmp=$(mktemp -d "$DIR/.update.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
+case "$SOURCE" in
+  dbip)
+    # A month's file appears during that month: try this month, then the
+    # last. DB-IP publishes no checksum or signature (ADR-0058 decision 9).
+    for m in "$(date -u +%Y-%m)" "$(date -u -d "$(date -u +%Y-%m-15) -1 month" +%Y-%m)"; do
+      get "https://download.db-ip.com/free/dbip-country-lite-$m.mmdb.gz" -o "$tmp/db.gz" && break
+    done
+    [[ -s "$tmp/db.gz" ]] || { echo "DB-IP download failed" >&2; exit 1; }
+    gunzip -c "$tmp/db.gz" > "$tmp/country.mmdb"
+    printf 'IP Geolocation by DB-IP (https://db-ip.com), licensed under CC BY 4.0.\n' > "$tmp/ATTRIBUTION" ;;
+  maxmind)
+    url="https://download.maxmind.com/geoip/databases/GeoLite2-Country/download?suffix=tar.gz"
+    auth() { printf 'user = "%s"\n' "$(cat "$CREDENTIALS_DIRECTORY/maxmind")"; }
+    get -K - "$url" -o "$tmp/db.tgz" < <(auth) || { echo "MaxMind download failed" >&2; exit 1; }
+    get -K - "$url.sha256" -o "$tmp/db.sha256" < <(auth) || { echo "MaxMind checksum download failed" >&2; exit 1; }
+    [[ "$(sha256sum < "$tmp/db.tgz" | cut -d' ' -f1)" == "$(cut -d' ' -f1 "$tmp/db.sha256")" ]] \
+      || { echo "MaxMind archive does not match its SHA-256" >&2; exit 1; }
+    mkdir "$tmp/x"
+    tar -xzf "$tmp/db.tgz" -C "$tmp/x" --no-same-owner --no-same-permissions --wildcards --no-anchored '*/GeoLite2-Country.mmdb'
+    f=$(find "$tmp/x" -mindepth 2 -maxdepth 2 -name GeoLite2-Country.mmdb -type f)
+    [[ -n "$f" && -f "$f" && ! -L "$f" ]] || { echo "archive member is not a regular file" >&2; exit 1; }
+    mv "$f" "$tmp/country.mmdb"
+    printf 'GeoLite2 data created by MaxMind (https://www.maxmind.com), GeoLite2 End User License Agreement.\n' > "$tmp/ATTRIBUTION" ;;
+  *) echo "unknown source $SOURCE" >&2; exit 2 ;;
+esac
+# A MaxMind DB file ends with its metadata, which starts with this marker;
+# a truncated download lacks it.
+[[ -f "$tmp/country.mmdb" && ! -L "$tmp/country.mmdb" ]] || exit 1
+tail -c 131072 "$tmp/country.mmdb" | LC_ALL=C grep -aq $'\xab\xcd\xefMaxMind.com' \
+  || { echo "downloaded file is not a MaxMind DB country database" >&2; exit 1; }
+chmod 0644 "$tmp/country.mmdb" "$tmp/ATTRIBUTION"
+mv -f "$tmp/ATTRIBUTION" "$DIR/ATTRIBUTION"
+mv -f "$tmp/country.mmdb" "$DIR/country.mmdb"
+SH
+  chmod 0755 /usr/local/sbin/zeroray-geoip-update
+  cat > /etc/systemd/system/zeroray-geoip-update.service <<UNIT
+[Unit]
+Description=Refresh the ZeroRay GeoIP country database
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/zeroray-geoip-update $GEOIP $GEOIP_DIR
+User=zeroray-geoip
+Group=zeroray-geoip
+$cred
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=$GEOIP_DIR
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UNIT
+  cat > /etc/systemd/system/zeroray-geoip-update.timer <<'UNIT'
+[Unit]
+Description=Refresh the ZeroRay GeoIP country database monthly
+[Timer]
+OnCalendar=*-*-04 03:00:00
+RandomizedDelaySec=6h
+Persistent=true
+[Install]
+WantedBy=timers.target
+UNIT
+  systemctl daemon-reload
+  systemctl enable --now zeroray-geoip-update.timer >/dev/null
+  # A fresh download when there is no file yet or the source changed.
+  if [[ ! -s "$GEOIP_DIR/country.mmdb" || "$(cat "$STATE_DIR/geoip-source" 2>/dev/null)" != "$GEOIP" ]]; then
+    log "GeoIP: downloading the $GEOIP country database"
+    if systemctl start zeroray-geoip-update.service; then echo "$GEOIP" > "$STATE_DIR/geoip-source"
+    else log "warning: GeoIP download failed (journalctl -u zeroray-geoip-update); country rules stay unknown until the timer succeeds and the installer runs again"; fi
+  fi
+}
+geoip_valid() { tail -c 131072 "$1" | LC_ALL=C grep -aq $'\xab\xcd\xefMaxMind.com'; }
+
+# Chart arguments for the database: only once the file and the control
+# plane namespace exist (the first chart run creates the namespace, the
+# installer's later chart runs mount the file). A configured but unreadable
+# file would stop the control plane.
+geoip_args() {
+  [[ "$GEOIP" != off && -s "$GEOIP_DIR/country.mmdb" ]] || return 0
+  kubectl get namespace "$CP_NS" >/dev/null 2>&1 || return 0
+  # A volume released by an earlier claim (RESET) keeps the old claim's id.
+  [[ "$(kubectl get pv zeroray-geoip -o jsonpath='{.status.phase}' 2>/dev/null)" != Released ]] \
+    || kubectl delete pv zeroray-geoip --wait >/dev/null
+  kubectl apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: zeroray-geoip
+spec:
+  capacity: {storage: 1Gi}
+  accessModes: [ReadOnlyMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: $CP_NS, name: zeroray-geoip}
+  hostPath: {path: $GEOIP_DIR, type: Directory}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: zeroray-geoip
+  namespace: $CP_NS
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: ""
+  volumeName: zeroray-geoip
+  resources: {requests: {storage: 1Gi}}
+YAML
+  GEOIP_ARGS=(--set-json 'controlplane.geoip.volume={"persistentVolumeClaim":{"claimName":"zeroray-geoip","readOnly":true}}'
+    --set controlplane.geoip.file=country.mmdb)
+}
+
+# --- chart ---------------------------------------------------------------
+
+install_chart() {
+  # The test realm (users alice, bob, carol; groups zeroray-admins,
+  # engineering, contractors) with this installation's host names.
+  sed "s/zeroray\\.localhost/$DOMAIN/g" "$REALM_TEMPLATE" > "$STATE_DIR/realm.json.tmpl"
+  # The front owns ports 80 and 443 and terminates TLS for the portal, the
+  # applications, the admin UI and Keycloak (https issuer); the control
+  # plane reaches the issuer through the front's pod port 8443.
+  local args=(-f "$CHART/values-single-node.yaml"
+    --set "baseDomain=$DOMAIN"
+    --set "images.controlplane.repository=$REGISTRY/controlplane" --set "images.controlplane.tag=$TAG"
+    --set "images.dataplane.repository=$REGISTRY/dataplane" --set "images.dataplane.tag=$TAG"
+    --set "images.acmeCA.repository=$REGISTRY/acme-ca" --set "images.acmeCA.tag=$TAG"
+    --set "keycloak.bundled.hostname=$KEYCLOAK_URL"
+    --set "controlplane.identity.adminURL=https://$ADMIN_HOST"
+    --set "controlplane.breakGlassToken.generate=$BREAK_GLASS"
+    --set-file "keycloak.bundled.realmTemplate=$STATE_DIR/realm.json.tmpl")
+  # The data plane takes the client address from the front's
+  # X-Forwarded-For (ADR-0059); only the front reaches its public port
+  # (dataplane.networkPolicy.publicIngressFrom in the profile).
+  # The bridge address of each pod CIDR (cni0, the first host address) is
+  # left out: traffic from the node itself, and connections that the host
+  # ports receive locally (an SSH reverse tunnel or other local forwarder),
+  # arrive from it after the portmap masquerade. Untrusted, it becomes the
+  # client address (the node) instead of a trusted hop that leaves no
+  # client address and a 400; node processes cannot choose an address.
+  args+=(--set-json "dataplane.forwarded.trustedCIDRs=$(kubectl get nodes -o json | python3 -c '
+import ipaddress, json, sys
+out = set()
+for n in json.load(sys.stdin)["items"]:
+    cidr = n["spec"].get("podCIDR")
+    if not cidr:
+        continue
+    net = ipaddress.ip_network(cidr)
+    out.update(str(x) for x in net.address_exclude(ipaddress.ip_network(net[1])))
+print(json.dumps(sorted(out, key=lambda c: (ipaddress.ip_network(c).version, ipaddress.ip_network(c)))))')")
+  if [[ -n "$BUNDLE" ]]; then
+    # Imported images, referenced by tag and never pulled (ADR-0058).
+    args+=(--set images.postgresql.digest= --set images.keycloak.digest= --set images.minio.digest=
+      --set images.pullPolicy=Never)
+  fi
+  if [[ -s "$STATE_DIR/join-ca-fingerprint" ]] && kubectl -n "$DP_NS" get secret zeroray-dataplane-join >/dev/null 2>&1; then
+    args+=(--set dataplane.edge.enabled=true --set dataplane.edge.joinTokenSecret=zeroray-dataplane-join
+      --set "dataplane.edge.joinCAFingerprint=$(cat "$STATE_DIR/join-ca-fingerprint")")
+  fi
+  GEOIP_ARGS=()
+  geoip_args
+  args+=("${GEOIP_ARGS[@]}")
+  [[ -z "$EXTRA_VALUES" ]] || args+=(-f "$EXTRA_VALUES")
+  log "helm upgrade --install (break-glass token $([[ "$BREAK_GLASS" == true ]] && echo on || echo off))"
+  helm upgrade --install "$RELEASE" "$CHART" --namespace "$RELEASE_NS" --create-namespace "${args[@]}" --timeout "$TIMEOUT" >/dev/null
+  kubectl -n "$CP_NS" rollout status statefulset/zeroray-postgresql --timeout "$TIMEOUT" >/dev/null
+  kubectl -n "$IDP_NS" rollout status deployment/zeroray-keycloak --timeout "$TIMEOUT" >/dev/null
+  kubectl -n "$CP_NS" rollout status deployment/zeroray-controlplane --timeout "$TIMEOUT" >/dev/null
+}
+
+# The break-glass token is a System Administrator credential without MFA:
+# it exists only while this script configures the installation (ADR-0058).
+# The chart carries generated keys forward even when they are switched off,
+# so the key is deleted from the Secret before each run (a fresh token every
+# run) and after it.
+drop_break_glass_key() {
+  kubectl -n "$CP_NS" patch secret zeroray-generated --type=json \
+    -p '[{"op":"remove","path":"/data/break-glass-token"}]' >/dev/null 2>&1 || true
+}
+enable_break_glass() {
+  drop_break_glass_key
+  BREAK_GLASS=true
+  BREAK_GLASS_LIVE=1
+  install_chart
+}
+disable_break_glass() {
+  rm -f "${STATE_DIR:?}/admin-auth.header"
+  BREAK_GLASS=false
+  install_chart
+  drop_break_glass_key
+  BREAK_GLASS_LIVE=""
+}
+
+# --- Admin API over a port-forward ---------------------------------------
+
+secret_value() { kubectl -n "$CP_NS" get secret zeroray-generated -o jsonpath="{.data.$1}" | base64 -d; }
+
+start_admin_api() {
+  kubectl -n "$CP_NS" get secret zeroray-controlplane-api-tls -o jsonpath='{.data.tls\.crt}' | base64 -d > "$STATE_DIR/controlplane-ca.crt"
+  kubectl -n "$CP_NS" port-forward svc/zeroray-controlplane :443 </dev/null >"$STATE_DIR/pf.log" 2>&1 &
+  PORT_FORWARD_PID=$!
+  local i
+  ADMIN_LOCAL_PORT=""
+  for (( i = 0; i < 30; i++ )); do
+    ADMIN_LOCAL_PORT=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$STATE_DIR/pf.log" | head -n1)
+    [[ -n "$ADMIN_LOCAL_PORT" ]] && break
+    sleep 1
+  done
+  [[ -n "$ADMIN_LOCAL_PORT" ]] || die "no port-forward to the Admin API"
+  if [[ ! -s "$STATE_DIR/admin-auth.header" ]]; then
+    ( umask 077; printf 'Authorization: Bearer %s\n' "$(secret_value break-glass-token)" > "$STATE_DIR/admin-auth.header" )
+    grep -q 'Bearer .\{20,\}' "$STATE_DIR/admin-auth.header" || die "no break-glass token in Secret $CP_NS/zeroray-generated"
+  fi
+}
+stop_admin_api() {
+  if [[ -n "$PORT_FORWARD_PID" ]]; then kill "$PORT_FORWARD_PID" 2>/dev/null || true; PORT_FORWARD_PID=""; fi
+}
+
+# call <header file> <method> <path> [body [content type [if-match]]]:
+# prints the response body; on an HTTP error it logs the status and the
+# problem document (error bodies carry no token) and fails.
+call() {
+  local out code
+  out=$(mktemp "${STATE_DIR:?}/resp.XXXXXX")
+  local args=(-sS -o "$out" -w '%{http_code}' --max-time 30 --cacert "$STATE_DIR/controlplane-ca.crt" -H "@$1" -X "$2")
+  [[ $# -ge 4 ]] && args+=(-H "Content-Type: ${5:-application/json}" --data-binary "$4")
+  [[ $# -ge 6 ]] && args+=(-H "If-Match: $6")
+  code=$(curl "${args[@]}" "https://localhost:$ADMIN_LOCAL_PORT/api/admin/v1$3") || code=000
+  if [[ "$code" != 2* ]]; then
+    log "$2 $3 -> HTTP $code: $(head -c 600 "$out")"
+    rm -f "$out"
+    return 1
+  fi
+  cat "$out"
+  rm -f "$out"
+}
+admin() { call "$STATE_DIR/admin-auth.header" "$@"; }
+etag_of() {
+  curl -sS -D - -o /dev/null --max-time 30 --cacert "$STATE_DIR/controlplane-ca.crt" -H "@$STATE_DIR/admin-auth.header" \
+    "https://localhost:$ADMIN_LOCAL_PORT/api/admin/v1$1" | tr -d '\r' | sed -n 's/^[Ee][Tt][Aa][Gg]: //p'
+}
+
+# --- configuration through the Admin API ----------------------------------
+
+register_idp() {
+  start_admin_api
+  IDP_ID=$(admin GET /identity-providers | python3 -c 'import json,sys; print(next((p["id"] for p in json.load(sys.stdin)["items"] if p["issuer"] == sys.argv[1]), ""))' "$OIDC_ISSUER")
+  if [[ -z "$IDP_ID" ]]; then
+    log "identity provider: bundled Keycloak ($OIDC_ISSUER)"
+    ( umask 077
+      kubectl -n "$CP_NS" get secret zeroray-controlplane-oidc -o json | python3 -c '
+import base64, json, sys
+d = {k: base64.b64decode(v).decode() for k, v in json.load(sys.stdin)["data"].items()}
+json.dump({"display_name": "Keycloak", "type": "keycloak", "issuer": sys.argv[1],
+           "client_id": d["client-id"], "client_secret": d["client-secret"]}, sys.stdout)' "$OIDC_ISSUER" > "$STATE_DIR/idp.tmp" )
+    IDP_ID=$(admin POST /identity-providers "@$STATE_DIR/idp.tmp" | json 'd["id"]') || die "identity provider refused"
+    rm -f "$STATE_DIR/idp.tmp"
+  fi
+  stop_admin_api
+}
+
+# Admin login (ADR-0044): the realm client is also the provider's admin
+# client (its redirect URIs include the admin callback), the realm group
+# zeroray-admins maps to System Administrator and the group
+# zeroray-policy-admins to Policy Administrator. The roles stay apart
+# (separation of duties, section 5.9): a System Administrator cannot edit
+# policies, so put the people who write policies in the second group.
+enable_admin_login() {
+  start_admin_api
+  local idp
+  idp=$(admin GET "/identity-providers/$IDP_ID") || die "cannot read the identity provider"
+  if [[ "$(json 'd.get("admin_client") and "yes" or ""' <<<"$idp")" != "yes" ]]; then
+    log "admin login: admin client on the identity provider"
+    ( umask 077
+      kubectl -n "$CP_NS" get secret zeroray-controlplane-oidc -o json | python3 -c '
+import base64, json, sys
+d = {k: base64.b64decode(v).decode() for k, v in json.load(sys.stdin)["data"].items()}
+json.dump({"admin_client": {"client_id": d["client-id"], "client_secret": d["client-secret"]}}, sys.stdout)' > "$STATE_DIR/idp.tmp" )
+    admin PATCH "/identity-providers/$IDP_ID" "@$STATE_DIR/idp.tmp" application/merge-patch+json "$(json 'd["etag"]' <<<"$idp")" >/dev/null \
+      || die "admin client refused"
+    rm -f "$STATE_DIR/idp.tmp"
+  fi
+  if [[ -z "$(admin GET /admin-role-mappings | python3 -c 'import json,sys; print("".join(m["id"] for m in json.load(sys.stdin).get("items", []) if m.get("group_id") == "zeroray-admins" and m.get("idp_id") == sys.argv[1]))' "$IDP_ID")" ]]; then
+    log "admin login: realm group zeroray-admins -> System Administrator"
+    admin POST /admin-role-mappings \
+      "$(printf '{"idp_id":"%s","group_id":"zeroray-admins","group_display_name":"zeroray-admins","role":"System Administrator"}' "$IDP_ID")" >/dev/null \
+      || die "admin role mapping refused"
+  fi
+  if [[ -z "$(admin GET /admin-role-mappings | python3 -c 'import json,sys; print("".join(m["id"] for m in json.load(sys.stdin).get("items", []) if m.get("group_id") == "zeroray-policy-admins" and m.get("idp_id") == sys.argv[1]))' "$IDP_ID")" ]]; then
+    log "admin login: realm group zeroray-policy-admins -> Policy Administrator"
+    admin POST /admin-role-mappings \
+      "$(printf '{"idp_id":"%s","group_id":"zeroray-policy-admins","group_display_name":"zeroray-policy-admins","role":"Policy Administrator"}' "$IDP_ID")" >/dev/null \
+      || die "admin role mapping refused"
+  fi
+  stop_admin_api
+}
+
+# Second step of the install (install.md step 2): data plane join token and
+# edge link.
+enable_edge() {
+  if [[ -s "$STATE_DIR/join-ca-fingerprint" ]] && kubectl -n "$DP_NS" get secret zeroray-dataplane-join >/dev/null 2>&1; then return 0; fi
+  log "edge: data plane join token and edge link"
+  kubectl -n "$CP_NS" exec deploy/zeroray-controlplane -c controlplane -- \
+    /usr/local/bin/controlplane pki trust-bundle -fingerprint > "$STATE_DIR/join-ca-fingerprint"
+  [[ "$(cat "$STATE_DIR/join-ca-fingerprint")" =~ ^[0-9a-f]{64}$ ]] || die "unexpected CA fingerprint output"
+  start_admin_api
+  ( umask 077; admin POST /enrollment-tokens '{"kind":"dataplane","description":"single-node install","expires_in_seconds":31536000}' \
+      | json 'd["token"]' > "$STATE_DIR/join.tmp" )
+  stop_admin_api
+  kubectl -n "$DP_NS" create secret generic zeroray-dataplane-join --from-file=token="$STATE_DIR/join.tmp" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  rm -f "$STATE_DIR/join.tmp"
+  install_chart
+}
+
+wait_dataplane() {
+  kubectl -n "$DP_NS" rollout status deployment/zeroray-dataplane --timeout "$TIMEOUT" >/dev/null
+  kubectl -n "$DP_NS" get secret zeroray-dataplane-tls -o jsonpath='{.data.tls\.crt}' | base64 -d > "$STATE_DIR/dataplane-ca.crt"
+  [[ -s "$STATE_DIR/dataplane-ca.crt" ]] || die "no data plane certificate in Secret zeroray-dataplane-tls"
+}
+
+# --- Keycloak --------------------------------------------------------------
+
+# The admin console is not published; it runs on a port-forward
+# (http://localhost:8080/admin/). Its master realm login must stay there too.
+keycloak_admin_console() {
+  # shellcheck disable=SC2016 # expanded inside the pod
+  kubectl -n "$IDP_NS" exec deploy/zeroray-keycloak -- /bin/sh -ec '
+    c=$(mktemp); trap "rm -f $c" EXIT
+    kc=/opt/keycloak/bin/kcadm.sh
+    $kc config credentials --config "$c" --server http://localhost:8080 --realm master \
+      --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" >/dev/null
+    $kc update realms/master --config "$c" -s attributes.frontendUrl=http://localhost:8080' >/dev/null \
+    || log "warning: could not set the master realm frontend URL (Keycloak admin console login may go to the public host)"
+}
+
+# The realm's second step accepts a TOTP code or a security key (WebAuthn,
+# amr "hwk"); UPDATE_PASSWORD makes temporary passwords work. Idempotent.
+keycloak_realm_mfa() {
+  kubectl -n "$IDP_NS" exec -i deploy/zeroray-keycloak -- env REALM="$REALM" FIRST="$SECOND_FACTOR" /bin/bash -e >"$STATE_DIR/keycloak-realm.log" 2>&1 <<'SH' \
+    || { tail -n 20 "$STATE_DIR/keycloak-realm.log" >&2; die "could not configure the second factor and the password-grant block in realm $REALM (Keycloak, output above and in $STATE_DIR/keycloak-realm.log); MFA is not enforced until a rerun succeeds"; }
+c=$(mktemp); trap 'rm -f "$c"' EXIT
+k() { /opt/keycloak/bin/kcadm.sh "$@" --config "$c"; }
+k config credentials --server http://localhost:8080 --realm master \
+  --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD"
+R="-r $REALM"
+# Second-factor enrolment is driven by the browser flow (setup subflow
+# below), not by default required actions: a default action is set only on
+# user creation, while the flow also catches a user who has removed every
+# second factor.
+for a in "webauthn-register:Webauthn Register" "CONFIGURE_TOTP:Configure OTP" "UPDATE_PASSWORD:Update Password" "delete_credential:Delete Credential"; do
+  id=${a%%:*} name=${a#*:} default=false
+  k get "authentication/required-actions/$id" $R >/dev/null 2>&1 \
+    || k create authentication/register-required-action $R -s providerId="$id" -s name="$name"
+  k update "authentication/required-actions/$id" $R -s alias="$id" -s providerId="$id" -s name="$name" \
+    -s enabled=true -s defaultAction="$default"
+done
+F="authentication/flows/zeroray%20browser%20otp/executions"
+ex() { k get "$F" $R --fields id,providerId --format csv --noquotes | grep ",$1\$" | cut -d, -f1; }
+[[ -n "$(ex webauthn-authenticator)" ]] || k create "$F/execution" $R -s provider=webauthn-authenticator
+wid=$(ex webauthn-authenticator)
+k get "$F" $R --fields providerId,authenticationConfig --format csv --noquotes \
+  | grep -q '^webauthn-authenticator,.\+' \
+  || k create "authentication/executions/$wid/config" $R -s alias="amr hwk" \
+       -s 'config."default.reference.value"=hwk' -s 'config."default.reference.maxAge"=36000'
+# The alternative with the lower priority is the one a user with a single
+# second factor is guided to; a user with both may be asked for the one
+# registered first, and "Try another way" offers the other. Updating a
+# requirement without a priority reorders the flow.
+otp_prio=10 webauthn_prio=20
+[[ "$FIRST" != webauthn ]] || { otp_prio=20 webauthn_prio=10; }
+k update "$F" $R -b "{\"id\":\"$(ex conditional-user-configured)\",\"requirement\":\"REQUIRED\",\"priority\":0}"
+k update "$F" $R -b "{\"id\":\"$(ex auth-otp-form)\",\"requirement\":\"ALTERNATIVE\",\"priority\":$otp_prio}"
+k update "$F" $R -b "{\"id\":\"$wid\",\"requirement\":\"ALTERNATIVE\",\"priority\":$webauthn_prio}"
+# The subflow above runs only for users who have a second factor
+# (conditional-user-configured), so a user without one, a new user or one who
+# deleted their only key, would finish the login with the password alone.
+# The setup subflow runs when no second factor was used in this login and
+# makes the user set one up before the login completes: a REQUIRED
+# authenticator the user has not configured adds its required action. The
+# default factor is FIRST; users with the alternative role (zeroray-totp
+# when FIRST is webauthn, zeroray-security-key when it is totp) set up the
+# other one, for example a user without a security key.
+P="authentication/flows/zeroray%20browser%20forms/executions"
+pex() { k get "$P" $R --fields id,displayName,level --format csv --noquotes | grep ",$1,$2\$" | cut -d, -f1; }
+k update "$P" $R -b "{\"id\":\"$(pex 'zeroray browser otp' 0)\",\"requirement\":\"CONDITIONAL\",\"priority\":20}"
+k get roles/zeroray-totp $R >/dev/null 2>&1 || k create roles $R -s name=zeroray-totp \
+  -s 'description=Sets up an authenticator app (TOTP) instead of a security key when security keys are the default.'
+k get roles/zeroray-security-key $R >/dev/null 2>&1 || k create roles $R -s name=zeroray-security-key \
+  -s 'description=Sets up a security key instead of an authenticator app when TOTP is the default.'
+alt_role=zeroray-totp default_auth=webauthn-authenticator alt_auth=auth-otp-form
+[[ "$FIRST" == webauthn ]] || { alt_role=zeroray-security-key default_auth=auth-otp-form alt_auth=webauthn-authenticator; }
+# subflow PARENT_URL ALIAS PRIORITY: a CONDITIONAL basic subflow.
+subflow() {
+  local id; id=$(k get "$1" $R --fields id,displayName --format csv --noquotes | grep ",$2\$" | cut -d, -f1)
+  [[ -n "$id" ]] || { k create "$1/flow" $R -s alias="$2" -s type=basic-flow -s provider=registration-page-form >/dev/null
+    id=$(k get "$1" $R --fields id,displayName --format csv --noquotes | grep ",$2\$" | cut -d, -f1); }
+  k update "$1" $R -b "{\"id\":\"$id\",\"requirement\":\"CONDITIONAL\",\"priority\":$3}"
+}
+# step FLOW_URL PROVIDER PRIORITY [CONFIG_ALIAS CONFIG_JSON]: a REQUIRED execution,
+# other authenticators in the flow removed, its config kept up to date.
+step() {
+  local id cfg
+  id=$(k get "$1" $R --fields id,providerId --format csv --noquotes | grep ",$2\$" | cut -d, -f1)
+  [[ -n "$id" ]] || { k create "$1/execution" $R -s provider="$2" >/dev/null
+    id=$(k get "$1" $R --fields id,providerId --format csv --noquotes | grep ",$2\$" | cut -d, -f1); }
+  k update "$1" $R -b "{\"id\":\"$id\",\"requirement\":\"REQUIRED\",\"priority\":$3}"
+  [[ -n "${4:-}" ]] || return 0
+  cfg=$(k get "$1" $R --fields providerId,authenticationConfig --format csv --noquotes | grep "^$2," | cut -d, -f2)
+  if [[ -n "$cfg" ]]; then k update "authentication/config/$cfg" $R -b "{\"id\":\"$cfg\",\"alias\":\"$4\",\"config\":$5}"
+  else k create "authentication/executions/$id/config" $R -b "{\"alias\":\"$4\",\"config\":$5}" >/dev/null; fi
+}
+# auth FLOW_URL PROVIDER: the flow's one authenticator.
+auth() {
+  local x
+  for x in $(k get "$1" $R --fields id,providerId --format csv --noquotes | grep -E ',(webauthn-authenticator|auth-otp-form)$' | grep -v ",$2\$" | cut -d, -f1); do
+    k delete "authentication/executions/$x" $R
+  done
+  step "$1" "$2" 10
+}
+S="zeroray browser second factor setup"
+subflow "$P" "$S" 30
+FS="authentication/flows/zeroray%20browser%20second%20factor%20setup/executions"
+step "$FS" conditional-credential 0 "no second factor used" '{"credentials":"otp##webauthn","included":"false"}'
+subflow "$FS" "zeroray second factor setup default" 10
+subflow "$FS" "zeroray second factor setup alternative" 20
+FD="authentication/flows/zeroray%20second%20factor%20setup%20default/executions"
+FA="authentication/flows/zeroray%20second%20factor%20setup%20alternative/executions"
+step "$FD" conditional-user-role 0 "without the alternative role" "{\"condUserRole\":\"$alt_role\",\"negate\":\"true\"}"
+step "$FA" conditional-user-role 0 "with the alternative role" "{\"condUserRole\":\"$alt_role\",\"negate\":\"false\"}"
+auth "$FD" "$default_auth"
+auth "$FA" "$alt_auth"
+# The direct grant (password grant) bypasses the browser flow: with a public
+# client such as admin-cli a password alone yields a token, and with
+# manage-account that token can delete the user's security key. No component
+# uses it in this realm, so the realm's direct grant flow only denies access
+# and no client allows direct access grants.
+DG="zeroray direct grant denied"
+k get "authentication/flows/zeroray%20direct%20grant%20denied/executions" $R >/dev/null 2>&1 \
+  || k create authentication/flows $R -s alias="$DG" -s providerId=basic-flow -s topLevel=true -s builtIn=false \
+       -s description="Password grants are refused; users log in through the browser with a second factor." >/dev/null
+step "authentication/flows/zeroray%20direct%20grant%20denied/executions" deny-access-authenticator 0
+k update "realms/$REALM" -s directGrantFlow="$DG"
+for cid in $(k get clients $R --fields id,directAccessGrantsEnabled --format csv --noquotes | grep ',true$' | cut -d, -f1); do
+  k update "clients/$cid" $R -s directAccessGrantsEnabled=false
+done
+# Security keys as the second factor: an external authenticator
+# (cross-platform), so browsers do not offer to save a platform passkey
+# (Apple Passwords) instead, and a touch without the key's PIN, since the
+# password is the first factor.
+k update "realms/$REALM" -s webAuthnPolicyRpEntityName="ZeroRay" -s webAuthnPolicyRpId="" \
+  -s webAuthnPolicyAuthenticatorAttachment=cross-platform -s webAuthnPolicyUserVerificationRequirement=discouraged
+# The group whose members get Policy Administrator (enable_admin_login);
+# the test realm has none.
+k get groups $R --fields name --format csv --noquotes | grep -qx zeroray-policy-admins \
+  || k create groups $R -s name=zeroray-policy-admins >/dev/null
+# The realm's users need the default roles (account console: view-profile,
+# manage-account); users imported from the test realm have none.
+first=0
+while :; do
+  page=$(k get users $R -o "$first" -l 100 --fields id --format csv --noquotes)
+  [[ -n "$page" ]] || break
+  for uid in $page; do k add-roles $R --uid "$uid" --rolename "default-roles-$REALM"; done
+  first=$((first + 100))
+done
+# Users who have not set up a second factor yet lose a pending
+# second-factor required action (the realm's test users carry CONFIGURE_TOTP
+# from the import), so the setup subflow picks the factor at their next
+# login. Only when the setting is new or changed (realm attribute).
+done_for=$(k get "realms/$REALM" --fields 'attributes(zeroraySecondFactor)' --format csv --noquotes 2>/dev/null || true)
+if [[ "$done_for" != "$FIRST" ]]; then
+  first=0
+  while :; do
+    page=$(k get users $R -o "$first" -l 100 --fields id --format csv --noquotes)
+    [[ -n "$page" ]] || break
+    for uid in $page; do
+      ! k get "users/$uid/credentials" $R --fields type --format csv --noquotes | grep -qE '^(otp|webauthn)$' || continue
+      actions=$(k get "users/$uid" $R --fields requiredActions --format csv --noquotes)
+      [[ ",$actions," == *,CONFIGURE_TOTP,* || ",$actions," == *,webauthn-register,* ]] || continue
+      # The other actions (for example UPDATE_PASSWORD) stay.
+      list=""
+      IFS=, read -ra have <<<"$actions"
+      for x in "${have[@]}"; do [[ "$x" == CONFIGURE_TOTP || "$x" == webauthn-register ]] || list="$list${list:+,}\"$x\""; done
+      k update "users/$uid" $R -s "requiredActions=[$list]"
+    done
+    first=$((first + 100))
+  done
+  k update "realms/$REALM" -s "attributes.\"zeroraySecondFactor\"=$FIRST"
+fi
+SH
+}
+
+# --- front ------------------------------------------------------------------
+
+# Traefik on ports 80 and 443 with Let's Encrypt (HTTP-01). It terminates
+# TLS for the portal, the web applications, the admin UI and Keycloak, and
+# passes tunnel.<DOMAIN> through unchanged so rays keep mutual TLS
+# with the data plane. In-cluster DNS sends keycloak.<DOMAIN> and
+# tunnel.<DOMAIN> to the front too, so the front is the only peer of the
+# data plane's public port. The in-cluster hops are verified against the
+# component certificates (ConfigMap front-backend-ca); the data plane takes
+# the client address from the front's X-Forwarded-For (ADR-0059).
+install_front() {
+  log "front: Traefik with Let's Encrypt on ports 80 and 443"
+  ( umask 077
+    kubectl -n "$DP_NS" get secret zeroray-dataplane-tls -o jsonpath='{.data.tls\.crt}' | base64 -d > "$STATE_DIR/dataplane-ca.crt"
+    kubectl -n "$CP_NS" get secret zeroray-controlplane-api-tls -o jsonpath='{.data.tls\.crt}' | base64 -d > "$STATE_DIR/controlplane-ca.crt" )
+  [[ -s "$STATE_DIR/dataplane-ca.crt" && -s "$STATE_DIR/controlplane-ca.crt" ]] || die "component certificates missing (Secrets zeroray-dataplane-tls, zeroray-controlplane-api-tls)"
+  local hosts=("portal.$DOMAIN") h r a
+  for a in $APPS; do
+    case "${a#*=}" in http://*|https://*|https+noverify://*) hosts+=("${a%%=*}.$DOMAIN") ;; esac
+  done
+  local dyn="$STATE_DIR/front-dynamic.yaml"
+  {
+    echo "tcp:"
+    echo "  routers:"
+    echo "    tunnel:"
+    echo "      rule: \"HostSNI(\`tunnel.$DOMAIN\`)\""
+    echo "      entryPoints: [websecure]"
+    echo "      service: tunnel"
+    echo "      tls: {passthrough: true}"
+    echo "  services:"
+    echo "    tunnel:"
+    echo "      loadBalancer:"
+    echo "        servers: [{address: \"zeroray-dataplane.$DP_NS.svc:443\"}]"
+    echo "http:"
+    echo "  routers:"
+    echo "    keycloak:"
+    # The Keycloak admin console stays off the internet (port-forward).
+    echo "      rule: \"Host(\`keycloak.$DOMAIN\`) && !PathPrefix(\`/admin\`)\""
+    echo "      entryPoints: [websecure]"
+    echo "      service: keycloak"
+    echo "      tls: {certResolver: le}"
+    echo "    admin:"
+    echo "      rule: \"Host(\`$ADMIN_HOST\`)\""
+    echo "      entryPoints: [websecure]"
+    echo "      service: admin"
+    [[ -z "$ADMIN_ALLOW" ]] || echo "      middlewares: [admin-allow]"
+    echo "      tls: {certResolver: le}"
+    for h in "${hosts[@]}"; do
+      r=${h%%.*}
+      echo "    dp-$r:"
+      echo "      rule: \"Host(\`$h\`)\""
+      echo "      entryPoints: [websecure]"
+      echo "      service: dp-$r"
+      echo "      middlewares: [no-front-headers]"
+      echo "      tls: {certResolver: le}"
+    done
+    # Traefik adds X-Forwarded-Server (its pod name) and friends, which the
+    # data plane would pass on; some targets refuse an unknown host there.
+    echo "  middlewares:"
+    echo "    no-front-headers:"
+    echo "      headers:"
+    echo "        customRequestHeaders:"
+    echo "          X-Forwarded-Server: \"\""
+    echo "          X-Forwarded-Port: \"\""
+    echo "          X-Real-Ip: \"\""
+    if [[ -n "$ADMIN_ALLOW" ]]; then
+      echo "    admin-allow:"
+      echo "      ipAllowList:"
+      echo "        sourceRange: [$(sed 's/[^,]*/"&"/g; s/,/, /g' <<<"$ADMIN_ALLOW")]"
+    fi
+    echo "  services:"
+    echo "    keycloak:"
+    echo "      loadBalancer:"
+    echo "        servers: [{url: \"http://zeroray-keycloak.$IDP_NS.svc:8080\"}]"
+    echo "    admin:"
+    echo "      loadBalancer:"
+    echo "        serversTransport: admin"
+    echo "        servers: [{url: \"https://zeroray-controlplane.$CP_NS.svc:443\"}]"
+    for h in "${hosts[@]}"; do
+      r=${h%%.*}
+      echo "    dp-$r:"
+      echo "      loadBalancer:"
+      echo "        serversTransport: dp-$r"
+      echo "        servers: [{url: \"https://zeroray-dataplane.$DP_NS.svc:443\"}]"
+    done
+      echo "  serversTransports:"
+    echo "    admin:"
+    echo "      serverName: \"zeroray-controlplane.$CP_NS.svc\""
+    echo "      rootCAs: [/backend-ca/controlplane.crt]"
+    for h in "${hosts[@]}"; do
+      r=${h%%.*}
+      echo "    dp-$r:"
+      echo "      serverName: \"$h\""
+      echo "      rootCAs: [/backend-ca/dataplane.crt]"
+    done
+  } > "$dyn"
+  kubectl create namespace "$FRONT_NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  # The front binds the node's ports 80 and 443 with hostPort, which the
+  # restricted and baseline Pod Security levels forbid; everything else in
+  # the pod meets restricted, which warn and audit still report (ADR-0058).
+  kubectl label namespace "$FRONT_NS" pod-security.kubernetes.io/enforce=privileged \
+    pod-security.kubernetes.io/warn=restricted pod-security.kubernetes.io/audit=restricted --overwrite >/dev/null
+  kubectl -n "$FRONT_NS" create configmap front-dynamic --from-file=dynamic.yaml="$dyn" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl -n "$FRONT_NS" create configmap front-backend-ca --from-file=dataplane.crt="$STATE_DIR/dataplane-ca.crt" \
+    --from-file=controlplane.crt="$STATE_DIR/controlplane-ca.crt" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  # Traefik's file watcher misses ConfigMap updates (the kubelet swaps a
+  # symlink): a checksum annotation rolls the pod when the routes change.
+  local dyn_sum
+  dyn_sum=$(cat "$dyn" "$STATE_DIR/dataplane-ca.crt" "$STATE_DIR/controlplane-ca.crt" | sha256sum | cut -d' ' -f1)
+  # Nothing else may own the node's ports 80 and 443.
+  local taken
+  taken=$(kubectl get services -A -o json | python3 -c '
+import json, sys
+for s in json.load(sys.stdin)["items"]:
+    if s["spec"].get("type") == "LoadBalancer" and s["metadata"]["namespace"] != sys.argv[1] \
+            and any(p.get("port") in (80, 443) for p in s["spec"].get("ports", [])):
+        print("%s/%s" % (s["metadata"]["namespace"], s["metadata"]["name"]))' "$FRONT_NS")
+  [[ -z "$taken" ]] || die "LoadBalancer Services already use ports 80 or 443: $taken (remove them; the front needs both ports)"
+  # A LoadBalancer Service of an earlier version: K3s ServiceLB masquerades
+  # (its svclb pod is the peer), and it holds the host ports.
+  if [[ "$(kubectl -n "$FRONT_NS" get service front -o jsonpath='{.spec.type}' 2>/dev/null)" == LoadBalancer ]]; then
+    kubectl -n "$FRONT_NS" delete service front --wait >/dev/null
+  fi
+  # hostPort: the CNI portmap plugin DNATs ports 80 and 443 to the pod and
+  # keeps the source address, so the front (admin allowlist, the
+  # X-Forwarded-For it sends to the data plane) sees the real client. K3s
+  # ServiceLB would hand it the address of its svclb pod instead.
+  kubectl -n "$FRONT_NS" apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: front-acme
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 64Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: front
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: zeroray-front
+  template:
+    metadata:
+      labels:
+        app: zeroray-front
+      annotations:
+        zeroray.io/front-dynamic-sha256: "$dyn_sum"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      # Traefik ignores an ACME store that is group-readable, and fsGroup
+      # leaves files on the volume group-writable.
+      initContainers:
+        - name: acme-store-mode
+          image: $FRONT_IMAGE
+          imagePullPolicy: $PULL_POLICY
+          command: ["/bin/sh", "-c", "touch /data/acme.json && chmod 600 /data/acme.json"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: acme
+              mountPath: /data
+      containers:
+        - name: traefik
+          image: $FRONT_IMAGE
+          imagePullPolicy: $PULL_POLICY
+          args:
+            - --entrypoints.web.address=:8000
+            - --entrypoints.web.http.redirections.entrypoint.to=:443
+            - --entrypoints.web.http.redirections.entrypoint.scheme=https
+            - --entrypoints.websecure.address=:8443
+            - --certificatesresolvers.le.acme.storage=/data/acme.json
+            - --certificatesresolvers.le.acme.httpchallenge.entrypoint=web
+            - --providers.file.filename=/config/dynamic.yaml
+            - --providers.file.watch=true
+            - --ping=true
+            - --ping.entrypoint=web
+            - --log.level=INFO
+            - --global.sendanonymoususage=false
+            - --global.checknewversion=false
+          ports:
+            - name: web
+              containerPort: 8000
+              hostPort: 80
+            - name: websecure
+              containerPort: 8443
+              hostPort: 443
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: 8000
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: acme
+              mountPath: /data
+            - name: config
+              mountPath: /config
+              readOnly: true
+            - name: backend-ca
+              mountPath: /backend-ca
+              readOnly: true
+      volumes:
+        - name: acme
+          persistentVolumeClaim:
+            claimName: front-acme
+        - name: config
+          configMap:
+            name: front-dynamic
+        - name: backend-ca
+          configMap:
+            name: front-backend-ca
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: front
+spec:
+  # In-cluster only: CoreDNS sends keycloak.<domain> and tunnel.<domain>
+  # here. Browsers and rays arrive on the pod's host ports.
+  type: ClusterIP
+  selector:
+    app: zeroray-front
+  ports:
+    - name: web
+      port: 80
+      targetPort: 8000
+    - name: websecure
+      port: 443
+      targetPort: 8443
+YAML
+  # K3s's CoreDNS reads *.override from ConfigMap kube-system/coredns-custom;
+  # only this installation's key is set, other keys stay.
+  local rules
+  rules=$(printf 'rewrite stop name exact keycloak.%s front.%s.svc.cluster.local answer auto\nrewrite stop name exact tunnel.%s front.%s.svc.cluster.local answer auto\n' \
+    "$DOMAIN" "$FRONT_NS" "$DOMAIN" "$FRONT_NS")
+  kubectl -n kube-system get configmap coredns-custom >/dev/null 2>&1 \
+    || kubectl -n kube-system create configmap coredns-custom >/dev/null
+  kubectl -n kube-system patch configmap coredns-custom --type=merge \
+    -p "$(python3 -c 'import json,sys; print(json.dumps({"data": {"zeroray.override": sys.argv[1]}}))' "$rules")" >/dev/null
+  kubectl -n kube-system rollout restart deployment/coredns >/dev/null
+  kubectl -n kube-system rollout status deployment/coredns --timeout "$TIMEOUT" >/dev/null
+  kubectl -n "$FRONT_NS" rollout status deployment/front --timeout "$TIMEOUT" >/dev/null
+  log "front: waiting for the Let's Encrypt certificate of keycloak.$DOMAIN"
+  local node_ip
+  node_ip=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}' | awk '{print $1}')
+  local deadline=$((SECONDS + 300))
+  while (( SECONDS < deadline )); do
+    # Through the node's own address: a host behind NAT may not reach its
+    # public address (no hairpin); the certificate must be trusted either way.
+    if curl -sS -o /dev/null --max-time 10 --resolve "keycloak.$DOMAIN:443:$node_ip" "$OIDC_ISSUER" 2>/dev/null; then return 0; fi
+    sleep 5
+  done
+  die "no trusted certificate on $KEYCLOAK_URL after 5 minutes: are ports 80 and 443 of $PUBLIC_IP forwarded to this host? See kubectl -n $FRONT_NS logs deploy/front"
+}
+
+# --- ray and applications --------------------------------------------
+
+# One ray in its own namespace (restricted Pod Security) for targets
+# the host reaches, enrolled once with a single-use token; its key stays on
+# a volume. Targets in other networks get their own ray (guide).
+install_ray() {
+  start_admin_api
+  local group
+  group=$(admin GET /ray-groups | python3 -c 'import json,sys; print(next((g["id"] for g in json.load(sys.stdin)["items"] if g["name"] == sys.argv[1]), ""))' "$RAY_GROUP")
+  if kubectl -n "$CONN_NS" get deploy ray >/dev/null 2>&1; then
+    stop_admin_api
+    [[ -n "$group" ]] || die "ray group $RAY_GROUP not found (set RAY_GROUP to the group of the existing ray)"
+    echo "$group" > "$STATE_DIR/ray-group"
+    kubectl -n "$CONN_NS" set image deployment/ray "ray=$REGISTRY/ray:$TAG" >/dev/null
+    kubectl -n "$CONN_NS" rollout status deployment/ray --timeout "$TIMEOUT" >/dev/null
+    return 0
+  fi
+  log "ray: group $RAY_GROUP, enrollment token and Deployment"
+  [[ -n "$group" ]] || group=$(admin POST /ray-groups "$(printf '{"name":"%s","description":"Ray on the ZeroRay host"}' "$RAY_GROUP")" | json 'd["id"]')
+  ( umask 077; admin POST /enrollment-tokens "{\"kind\":\"ray\",\"ray_group_id\":\"$group\",\"expires_in_seconds\":3600}" | json 'd["token"]' > "$STATE_DIR/enroll.tmp" )
+  stop_admin_api
+  echo "$group" > "$STATE_DIR/ray-group"
+  kubectl create namespace "$CONN_NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl label namespace "$CONN_NS" pod-security.kubernetes.io/enforce=restricted --overwrite >/dev/null
+  kubectl -n "$CONN_NS" create secret generic ray-enrollment --from-file=token="$STATE_DIR/enroll.tmp" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  rm -f "$STATE_DIR/enroll.tmp"
+  kubectl -n "$CONN_NS" create configmap dataplane-ca --from-file=ca.crt="$STATE_DIR/dataplane-ca.crt" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl -n "$CONN_NS" apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ray-state
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 64Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ray
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: zeroray-ray
+  template:
+    metadata:
+      labels:
+        app: zeroray-ray
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ray
+          image: $REGISTRY/ray:$TAG
+          imagePullPolicy: $PULL_POLICY
+          env:
+            - name: ZERORAY_ENROLLMENT_DATAPLANE_URL
+              value: https://tunnel.$DOMAIN
+            - name: ZERORAY_ENROLLMENT_TOKEN_FILE
+              value: /etc/zeroray/enrollment/token
+            - name: ZERORAY_RAY_SERVER_CA_FILE
+              value: /etc/zeroray/server-ca/ca.crt
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/zeroray/ray
+            - name: tmp
+              mountPath: /tmp
+            - name: enrollment
+              mountPath: /etc/zeroray/enrollment
+              readOnly: true
+            - name: server-ca
+              mountPath: /etc/zeroray/server-ca
+              readOnly: true
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: ray-state
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: enrollment
+          secret:
+            secretName: ray-enrollment
+        - name: server-ca
+          configMap:
+            name: dataplane-ca
+YAML
+  log "waiting for the ray to come online"
+  local i state=""
+  start_admin_api
+  for (( i = 0; i < 60; i++ )); do
+    state=$(admin GET "/rays?ray_group_id=$group" | json '",".join(c.get("state","") for c in d.get("items",[]))' || true)
+    [[ "$state" == *online* ]] && break
+    sleep 5
+  done
+  stop_admin_api
+  [[ "$state" == *online* ]] || die "ray did not come online (state: ${state:-none}); see kubectl -n $CONN_NS logs deploy/ray"
+}
+
+# publish_app <slug> <protocol> <host> <port>: creates the application once
+# and gives it a policy for the realm group "engineering".
+publish_app() {
+  local slug=$1 proto=$2 host=$3 port=$4 group app_id policy body extra=""
+  group=$(cat "$STATE_DIR/ray-group")
+  app_id=$(admin GET /applications | python3 -c 'import json,sys; print(next((a["id"] for a in json.load(sys.stdin)["items"] if a.get("slug")==sys.argv[1]), ""))' "$slug")
+  if [[ -z "$app_id" ]]; then
+    case "$proto" in
+      http|https) extra=',"http":{"preserve_host":true}' ;;
+      https+noverify) proto=https; extra=',"http":{"preserve_host":true,"tls_verify":false}' ;;
+      rdp+ignorecert) proto=rdp; extra=',"remote":{"rdp":{"ignore_certificate":true}}' ;;
+      ssh|rdp|vnc|telnet) ;;
+      *) die "application $slug: unknown protocol $proto" ;;
+    esac
+    log "application $slug -> $proto $host:$port"
+    body=$(printf '{"name":"%s","slug":"%s","protocol":"%s","ray_group_id":"%s","enabled":true,"target":{"host":"%s","port":%s}%s}' \
+      "$slug" "$slug" "$proto" "$group" "$host" "$port" "$extra")
+    app_id=$(admin POST /applications "$body" | json 'd["id"]') || die "application $slug refused"
+  fi
+  [[ -z "$(admin GET "/applications/$app_id" | json 'd.get("policy_id") or ""')" ]] || return 0
+  log "policy: realm group engineering may use $slug"
+  body=$(printf '{"name":"%s-engineering","kind":"policy","enabled":true,"document":{"schema":"zeroray.policy/v1","root":{"rule":"group","idp":"%s","in":["engineering"]}}}' "$slug" "$IDP_ID")
+  policy=$(call "$STATE_DIR/policy-auth.tmp" POST /policies "$body" | json 'd["id"]') || die "policy for $slug refused"
+  call "$STATE_DIR/policy-auth.tmp" PUT "/applications/$app_id/policy" "$(printf '{"policy_id":"%s"}' "$policy")" \
+    application/json "$(etag_of "/applications/$app_id")" >/dev/null || die "policy assignment refused for $slug"
+}
+
+publish_apps() {
+  [[ -n "$APPS" ]] || return 0
+  start_admin_api
+  local expires body token a slug rest proto hp
+  # Policies need the Policy Administrator role (separation of duties); a
+  # short-lived API token of that role does the writes.
+  expires=$(python3 -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
+  body=$(printf '{"name":"install-policy-%s","role":"Policy Administrator","expires_at":"%s"}' "$(date +%s)" "$expires")
+  token=$(admin POST /api-tokens "$body" | json 'd["token"]') || die "cannot create a Policy Administrator token"
+  ( umask 077; printf 'Authorization: Bearer %s\n' "$token" > "$STATE_DIR/policy-auth.tmp" )
+  token=""
+  for a in $APPS; do
+    slug=${a%%=*}; rest=${a#*=}; proto=${rest%%://*}; hp=${rest#*://}
+    [[ "$slug" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ && "$hp" == *:* ]] || die "APPS entry $a: want <slug>=<protocol>://<host>:<port>"
+    publish_app "$slug" "$proto" "${hp%:*}" "${hp##*:}"
+  done
+  rm -f "$STATE_DIR/policy-auth.tmp"
+  stop_admin_api
+}
+
+summary() {
+  log "done. Portal: https://portal.$DOMAIN/  Admin UI: https://$ADMIN_HOST/ (realm group zeroray-admins, for example alice; zeroray-policy-admins for policy editors)"
+  log "users alice, bob, carol: passwords in Secret $CP_NS/zeroray-generated (alice-password, bob-password, carol-password); a second factor (TOTP or security key) is set up at the first login"
+  [[ -n "$ADMIN_ALLOW" ]] || log "note: admin.$DOMAIN is reachable from anywhere; set ADMIN_ALLOW to your networks"
+  for a in $APPS; do log "application ${a%%=*}: ${a#*=}"; done
+}
+
+preflight
+install_k3s
+install_helm
+install_geoip
+registry_access
+pull_images
+reset_install
+enable_break_glass
+install_front
+keycloak_admin_console
+register_idp
+enable_admin_login
+enable_edge
+keycloak_realm_mfa
+wait_dataplane
+install_ray
+publish_apps
+disable_break_glass
+summary

@@ -1,0 +1,26 @@
+{{- include "zeroray.validate" . }}
+{{- if .Values.namespaces.create }}
+{{- $names := list }}
+{{- if include "zeroray.hasCP" . }}{{ $names = append $names (include "zeroray.cpNamespace" .) }}{{ end }}
+{{- if include "zeroray.hasDP" . }}{{ $names = append $names (include "zeroray.dpNamespace" .) }}{{ end }}
+{{- if and (include "zeroray.hasCP" .) .Values.keycloak.bundled.enabled }}
+{{- $names = append $names (include "zeroray.idpNamespace" .) }}
+{{- end }}
+{{- range $names }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ . }}
+  labels:
+    {{- include "zeroray.labels" (dict "root" $ "component" "namespace") | nindent 4 }}
+    pod-security.kubernetes.io/enforce: {{ $.Values.namespaces.podSecurity }}
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: {{ $.Values.namespaces.podSecurity }}
+    pod-security.kubernetes.io/audit: {{ $.Values.namespaces.podSecurity }}
+  annotations:
+    # Deleting a namespace deletes everything in it, including the token
+    # volume and the generated Secret that are kept on uninstall.
+    helm.sh/resource-policy: keep
+{{- end }}
+{{- end }}

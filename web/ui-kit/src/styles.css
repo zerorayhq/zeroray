@@ -1,0 +1,455 @@
+/*
+ * ZeroRay UI kit styles. System fonts only: no third-party requests.
+ * Every text and control colour pair meets WCAG 2.1 AA (4.5:1 for text,
+ * 3:1 for borders of controls and focus indicators) in both schemes.
+ */
+:root {
+  --ok-bg: #f3f5f7;
+  --ok-surface: #ffffff;
+  --ok-surface-2: #eaeef2;
+  --ok-text: #16212a;
+  --ok-muted: #4f5d69;
+  --ok-border: #c4ced6;
+  --ok-control-border: #7b8a96;
+  --ok-accent: #1a6584;
+  --ok-accent-strong: #134e66;
+  --ok-accent-text: #ffffff;
+  --ok-accent-soft: #e0eff5;
+  --ok-danger: #a52019;
+  --ok-danger-text: #ffffff;
+  --ok-danger-soft: #fbe8e6;
+  --ok-success: #1e6b3a;
+  --ok-success-soft: #e3f3e8;
+  --ok-warning: #7a4d00;
+  --ok-warning-soft: #fdf1d8;
+  --ok-focus: #1a6584;
+  --ok-shadow: 0 1px 2px rgb(16 32 48 / 0.06), 0 4px 16px rgb(16 32 48 / 0.06);
+  --ok-radius: 8px;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ok-bg: #0e151b;
+    --ok-surface: #16202a;
+    --ok-surface-2: #1e2b36;
+    --ok-text: #e6edf2;
+    --ok-muted: #a6b5c1;
+    --ok-border: #2f3f4c;
+    --ok-control-border: #7f93a3;
+    --ok-accent: #5cbad9;
+    --ok-accent-strong: #8ad0e7;
+    --ok-accent-text: #061219;
+    --ok-accent-soft: #15333f;
+    --ok-danger: #f4a199;
+    --ok-danger-text: #2a0b08;
+    --ok-danger-soft: #3b1c1a;
+    --ok-success: #8fd8a6;
+    --ok-success-soft: #173323;
+    --ok-warning: #f2c46b;
+    --ok-warning-soft: #3a2c0e;
+    --ok-focus: #8ad0e7;
+    --ok-shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 4px 16px rgb(0 0 0 / 0.25);
+    color-scheme: dark;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+}
+
+body {
+  background: var(--ok-bg);
+  color: var(--ok-text);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-text-size-adjust: 100%;
+}
+
+a {
+  color: var(--ok-accent);
+}
+
+a:hover {
+  color: var(--ok-accent-strong);
+}
+
+:focus-visible {
+  outline: 3px solid var(--ok-focus);
+  outline-offset: 2px;
+}
+
+code,
+pre,
+.ok-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+pre {
+  background: var(--ok-surface-2);
+  padding: 0.75rem;
+  border-radius: var(--ok-radius);
+  overflow: auto;
+}
+
+.ok-visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Buttons */
+.ok-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.25rem;
+  padding: 0.4rem 0.9rem;
+  border-radius: var(--ok-radius);
+  border: 1px solid var(--ok-control-border);
+  background: var(--ok-surface);
+  color: var(--ok-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.ok-btn:hover:not(:disabled) {
+  background: var(--ok-surface-2);
+}
+
+.ok-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.ok-btn-primary {
+  background: var(--ok-accent);
+  border-color: var(--ok-accent);
+  color: var(--ok-accent-text);
+}
+
+.ok-btn-primary:hover:not(:disabled) {
+  background: var(--ok-accent-strong);
+  border-color: var(--ok-accent-strong);
+}
+
+.ok-btn-danger {
+  background: var(--ok-danger);
+  border-color: var(--ok-danger);
+  color: var(--ok-danger-text);
+}
+
+.ok-btn-danger:hover:not(:disabled) {
+  background: var(--ok-danger);
+  filter: brightness(0.92);
+}
+
+.ok-btn-ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--ok-accent);
+}
+
+/* Fields */
+.ok-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin: 0 0 0.9rem;
+  min-width: 0;
+}
+
+.ok-field label,
+.ok-field legend {
+  font-weight: 600;
+}
+
+.ok-field-inline {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.ok-field-inline .ok-hint,
+.ok-field-inline .ok-error {
+  flex-basis: 100%;
+}
+
+.ok-field input:not([type="checkbox"]):not([type="radio"]),
+.ok-field select,
+.ok-field textarea,
+.ok-input {
+  font: inherit;
+  color: var(--ok-text);
+  background: var(--ok-surface);
+  border: 1px solid var(--ok-control-border);
+  border-radius: 6px;
+  padding: 0.45rem 0.6rem;
+  min-height: 2.25rem;
+  width: 100%;
+  max-width: 40rem;
+}
+
+.ok-field textarea {
+  resize: vertical;
+}
+
+.ok-field input[type="checkbox"],
+.ok-check input {
+  width: 1.1rem;
+  height: 1.1rem;
+  accent-color: var(--ok-accent);
+}
+
+.ok-field-invalid input,
+.ok-field-invalid select,
+.ok-field-invalid textarea {
+  border-color: var(--ok-danger);
+}
+
+.ok-hint {
+  margin: 0;
+  color: var(--ok-muted);
+  font-size: 0.9em;
+}
+
+.ok-error {
+  margin: 0;
+  color: var(--ok-danger);
+  font-size: 0.9em;
+  font-weight: 600;
+}
+
+.ok-required {
+  color: var(--ok-danger);
+}
+
+.ok-checkbox-group {
+  border: 0;
+  padding: 0;
+}
+
+.ok-checkbox-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+}
+
+.ok-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-weight: 400;
+}
+
+/* Feedback */
+.ok-alert {
+  border-radius: var(--ok-radius);
+  border: 1px solid var(--ok-border);
+  border-left-width: 4px;
+  padding: 0.6rem 0.9rem;
+  margin: 0 0 1rem;
+  background: var(--ok-surface);
+}
+
+.ok-alert p {
+  margin: 0.2rem 0;
+}
+
+.ok-alert-title {
+  font-weight: 700;
+}
+
+.ok-alert-info {
+  border-left-color: var(--ok-accent);
+  background: var(--ok-accent-soft);
+}
+
+.ok-alert-success {
+  border-left-color: var(--ok-success);
+  background: var(--ok-success-soft);
+}
+
+.ok-alert-warning {
+  border-left-color: var(--ok-warning);
+  background: var(--ok-warning-soft);
+}
+
+.ok-alert-danger {
+  border-left-color: var(--ok-danger);
+  background: var(--ok-danger-soft);
+}
+
+.ok-badge {
+  display: inline-block;
+  padding: 0.05rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.85em;
+  font-weight: 600;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+}
+
+.ok-badge-neutral {
+  color: var(--ok-muted);
+}
+
+.ok-badge-info {
+  color: var(--ok-accent);
+}
+
+.ok-badge-success {
+  color: var(--ok-success);
+}
+
+.ok-badge-warning {
+  color: var(--ok-warning);
+}
+
+.ok-badge-danger {
+  color: var(--ok-danger);
+}
+
+.ok-spinner {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--ok-muted);
+  padding: 0.5rem 0;
+}
+
+.ok-spinner-dot {
+  width: 0.9rem;
+  height: 0.9rem;
+  border-radius: 50%;
+  border: 2px solid var(--ok-border);
+  border-top-color: var(--ok-accent);
+  animation: ok-spin 0.8s linear infinite;
+}
+
+@keyframes ok-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ok-spinner-dot {
+    animation: none;
+  }
+}
+
+/* Dialog */
+.ok-dialog {
+  border: 1px solid var(--ok-border);
+  border-radius: var(--ok-radius);
+  background: var(--ok-surface);
+  color: var(--ok-text);
+  box-shadow: var(--ok-shadow);
+  padding: 1.25rem;
+  width: min(36rem, calc(100vw - 2rem));
+}
+
+.ok-dialog-wide {
+  width: min(56rem, calc(100vw - 2rem));
+}
+
+.ok-dialog::backdrop {
+  background: rgb(8 16 24 / 0.55);
+}
+
+.ok-dialog h2 {
+  margin: 0 0 0.75rem;
+  font-size: 1.2rem;
+}
+
+.ok-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+
+/* Table */
+.ok-table-wrap {
+  overflow-x: auto;
+  background: var(--ok-surface);
+  border: 1px solid var(--ok-border);
+  border-radius: var(--ok-radius);
+}
+
+.ok-table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.ok-table th,
+.ok-table td {
+  text-align: left;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--ok-border);
+  vertical-align: top;
+}
+
+.ok-table th {
+  background: var(--ok-surface-2);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.ok-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.ok-table-empty {
+  color: var(--ok-muted);
+  text-align: center;
+}
+
+/* Markdown */
+.ok-markdown h2,
+.ok-markdown h3,
+.ok-markdown h4 {
+  margin: 1rem 0 0.4rem;
+  line-height: 1.3;
+}
+
+.ok-markdown h2 {
+  font-size: 1.1rem;
+}
+
+.ok-markdown h3,
+.ok-markdown h4 {
+  font-size: 1rem;
+}
+
+.ok-markdown p,
+.ok-markdown ul,
+.ok-markdown ol {
+  margin: 0 0 0.6rem;
+}
+
+.ok-markdown ul,
+.ok-markdown ol {
+  padding-left: 1.25rem;
+}

@@ -1,0 +1,13 @@
+{
+  "schema": "zeroray.policy/v1",
+  "root": {
+    "rule": "mfa",
+    "methods": [
+      "otp",
+      "hwk"
+    ],
+    "acr": [
+      "urn:example:acr:mfa"
+    ]
+  }
+}

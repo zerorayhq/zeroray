@@ -1,0 +1,21 @@
+# Code generation for the Protobuf contracts in api/proto (issue #9).
+#
+# Run through `make generate`, which calls `buf generate` from api/. The
+# plugins are the Go tools pinned in go.mod and run with `go tool`, so the
+# output depends only on go.mod and the .proto files. Managed mode sets
+# go_package, so the .proto files stay free of language options.
+version: v2
+managed:
+  enabled: true
+  override:
+    - file_option: go_package_prefix
+      value: github.com/zerorayhq/zeroray/api/gen/go
+plugins:
+  - local: ["go", "tool", "protoc-gen-go"]
+    out: gen/go
+    opt: paths=source_relative
+  - local: ["go", "tool", "protoc-gen-go-grpc"]
+    out: gen/go
+    opt:
+      - paths=source_relative
+      - require_unimplemented_servers=true

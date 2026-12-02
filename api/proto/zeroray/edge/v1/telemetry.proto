@@ -1,0 +1,132 @@
+syntax = "proto3";
+
+package zeroray.edge.v1;
+
+import "google/protobuf/timestamp.proto";
+import "zeroray/common/v1/common.proto";
+
+// TelemetryService carries audit events and component state from the data
+// plane and, relayed, from rays to the control plane (sections 5.10,
+// 5.11, 6.2, FR-AUD-01, FR-MON-02, FR-ADM-04). Nothing leaves the
+// installation (NFR-OPS-02).
+service TelemetryService {
+  // ReportEvents is a client stream of event batches. Delivery is
+  // at-least-once: the control plane persists every batch before it reads
+  // the next one and deduplicates audit events on their event ID; the data
+  // plane keeps sent events in a bounded memory buffer until the stream ends
+  // with a response that covers them, and retransmits them on a new stream
+  // otherwise. The data plane ends and reopens the stream at least every 30
+  // seconds to obtain acknowledgements (ADR-0003).
+  rpc ReportEvents(stream ReportEventsRequest) returns (ReportEventsResponse);
+}
+
+// ComponentKind is the kind of component a state report is about.
+enum ComponentKind {
+  // Not set.
+  COMPONENT_KIND_UNSPECIFIED = 0;
+  // A data plane replica.
+  COMPONENT_KIND_DATA_PLANE = 1;
+  // A ray, relayed by the data plane.
+  COMPONENT_KIND_RAY = 2;
+}
+
+// ComponentState is the state of a data plane replica or a ray for the
+// component registry and issue detection (WS10).
+message ComponentState {
+  // Kind of component.
+  ComponentKind kind = 1;
+  // Replica ID or ray ID.
+  string component_id = 2;
+  // Software version.
+  string version = 3;
+  // Health status.
+  zeroray.common.v1.ComponentStatus status = 4;
+  // Configuration revision the component runs.
+  uint64 config_revision = 5;
+  // When the state was observed.
+  google.protobuf.Timestamp observed_at = 6;
+  // Additional non-sensitive key-value details, for example
+  // `degraded_reason`.
+  map<string, string> details = 7;
+}
+
+// TelemetryEvent is one event in a batch.
+message TelemetryEvent {
+  // Ray ID when the event was relayed from a ray; empty for
+  // events of the reporting data plane itself.
+  string relayed_from_ray_id = 1;
+  // The event.
+  oneof event {
+    // An audit event (IF-8).
+    zeroray.common.v1.AuditRecord audit = 2;
+    // A component state report.
+    ComponentState component_state = 3;
+    // An SSH host key learned on first use, relayed from the ray named
+    // in `relayed_from_ray_id` (IF-3 SshHostKeyReport, #138).
+    SshHostKeyReport ssh_host_key_report = 4;
+  }
+}
+
+// SshHostKeyReport is the IF-3 SshHostKeyReport relayed by the data plane
+// unchanged; the fields and the signature input are the same (ADR-0050).
+// The control plane pins the key only if all of these hold:
+//   - `signature` verifies with the P-256 public key of the certificate with
+//     `certificate_serial` that it issued to the ray named in
+//     `relayed_from_ray_id` (read through
+//     `contracts.IssuedCertificateLookup`, which also finds certificates
+//     superseded by a renewal); that certificate is not revoked, was valid
+//     at `observed_at`, and if a renewal superseded it, `observed_at` is
+//     before the supersession plus 60 seconds;
+//   - the ray is not revoked and is a member of the application's
+//     ray group;
+//   - `grant_jti` names a grant it issued for `application_id` (read through
+//     `contracts.GrantLookup`) whose `cg` claim equals that group, whose
+//     `exp` (plus 30 seconds of skew) has not passed when the report
+//     arrives, and whose `iat` is later than the application's last pin
+//     reset (pin cleared, target host or port changed, protocol changed).
+//     The grant's recorded issue time and the reset time are both taken
+//     from the database clock, so they are compared without skew allowance;
+//   - `observed_at` lies between the grant's `iat` minus 30 seconds and the
+//     report's arrival plus 30 seconds (ray clock skew);
+//   - `host_key` is well formed: a listed key type, at most 16384 bytes,
+//     a blob that parses, the key type inside the blob equal to the prefix
+//     and an RSA key of at least 2048 bits;
+//   - the application is an SSH application.
+// When no key is pinned, it pins with a conditional write that succeeds
+// only while the key is still unset (first valid report wins across
+// control plane replicas), writes `system.host_key_pin` and publishes a
+// configuration revision. A valid report with the pinned key changes
+// nothing. A valid report with a different key changes nothing and writes
+// `system.host_key_mismatch`, at most one per application per 10 minutes.
+// A report that fails a check is dropped and logged with the failed check;
+// it writes no audit event, so neither a ray nor a data plane can
+// flood the audit trail.
+message SshHostKeyReport {
+  // Application ID.
+  string application_id = 1;
+  // `jti` of the stream's access grant.
+  string grant_jti = 2;
+  // `<key type> <base64>` in OpenSSH known_hosts form, as in IF-3.
+  string host_key = 3;
+  // When the ray completed the key exchange.
+  google.protobuf.Timestamp observed_at = 4;
+  // Serial of the ray certificate that signed, as in IF-3.
+  string certificate_serial = 5;
+  // The ray's signature, as in IF-3.
+  bytes signature = 6;
+}
+
+// ReportEventsRequest is one batch of events.
+message ReportEventsRequest {
+  // Sequence number of the batch on this stream, starting at 0.
+  uint64 batch_sequence = 1;
+  // Events in emission order.
+  repeated TelemetryEvent events = 2;
+}
+
+// ReportEventsResponse acknowledges a completed stream.
+message ReportEventsResponse {
+  // Number of batches persisted; batches 0 to `batches_persisted - 1` of the
+  // stream are acknowledged.
+  uint64 batches_persisted = 1;
+}

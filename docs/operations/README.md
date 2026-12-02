@@ -1,0 +1,30 @@
+# Operator guide
+
+How to install and run ZeroRay. Maintained by WS13 (specification section 10, WS13 acceptance criterion
+"Operator guide covers install, upgrade, backup, ray rollout, certificate setup, IdP setup for Entra ID
+and Keycloak, SIEM and monitoring integration").
+
+Each guide describes what is on `main` and ends with a "Status" section listing what is not there yet,
+with the issue or merge request that adds it. When a release is tagged, its notes in [`../releases/`](../releases/)
+state which of those gaps the release still has.
+
+| Guide | Covers |
+| --- | --- |
+| [install.md](install.md) | Prerequisites, the Helm chart, the two-step install with the data plane join, first configuration |
+| [upgrade.md](upgrade.md) | Upgrading and rolling back a release, database migrations |
+| [backup-and-restore.md](backup-and-restore.md) | What to back up (database, PKCS#11 token, generated Secrets), how to restore |
+| [rays.md](rays.md) | Ray groups, enrollment tokens, running rays with Compose, rollout, revocation |
+| [certificates.md](certificates.md) | Server certificates for the portal, tunnel and application hosts; the internal CA; the private root for targets |
+| [identity-providers.md](identity-providers.md) | Keycloak and Microsoft Entra ID as identity providers, groups, home realm discovery, MFA |
+| [monitoring.md](monitoring.md) | The observability listener, Prometheus and Grafana, Zabbix, the built-in dashboard |
+| [siem.md](siem.md) | The audit log, chain verification, SIEM export over syslog |
+| [data-plane-join-tokens.md](data-plane-join-tokens.md) | Data plane join tokens and recovering from a compromised replica |
+
+Conventions in these guides:
+
+- `$ADMIN` is the Admin API base URL, for example `https://admin.example.com/api/admin/v1`, and `$TOKEN` an
+  API token of the role the step needs (section 5.9 of the specification). Every write that changes an
+  existing resource needs `If-Match` with the resource's `etag`.
+- The Admin API contract is [`api/openapi/admin.yaml`](../../api/openapi/admin.yaml). The admin UI (served
+  under `/ui/` on the Admin API host) does the same through forms.
+- Never put tokens, passwords or client secrets in shell history on shared hosts. Read them from files.

@@ -1,0 +1,25 @@
+{
+  "name": "@zeroray/remote-client",
+  "version": "0.0.0",
+  "private": true,
+  "description": "ZeroRay HTML5 remote session client (WS6): IF-7 channel, display, input, clipboard, files, credential prompt, recording state.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./osk.css": "./src/osk.css"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test --experimental-strip-types --no-warnings=ExperimentalWarning \"src/**/*.test.ts\"",
+    "check": "npm run typecheck && npm run test"
+  },
+  "dependencies": {
+    "guacamole-common-js": "1.5.0"
+  },
+  "devDependencies": {
+    "@types/guacamole-common-js": "1.5.5",
+    "@types/node": "22.19.1",
+    "typescript": "5.9.3"
+  }
+}

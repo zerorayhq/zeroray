@@ -1,0 +1,581 @@
+{
+  "warning": "TEST ONLY. The seeds below are derived from public labels and must never be used outside tests.",
+  "specification": "api/spec/access-grant.md",
+  "implicit_assertion": "zeroray/access-grant/v1",
+  "keys": [
+    {
+      "name": "current",
+      "seed_hex": "4f395c1b88bd104abffaa6abc370a6718e9897187c84b723d9ec6e2215d2c265",
+      "public_key_hex": "efb4c069923c0fc69cbe939a6eaeeb18933ff75b670b9467683e00fe3885fba5",
+      "kid": "170dfMfDgR_IuWCNrcVRwQ"
+    },
+    {
+      "name": "previous",
+      "seed_hex": "6cd2fc98248ff0e8580692a76a2887a34c1639f37516510ace66d1bbc0105656",
+      "public_key_hex": "2cf9c1665c19e1a622420feebd1d7ed8d53f9cf77e351e16ce6d98f5618917c3",
+      "kid": "s_Fpq_vVwA0bpVl1r9kYmQ"
+    },
+    {
+      "name": "retired",
+      "seed_hex": "2394ca9370e4eba82e2d94848977cd9f824543494e4cab4e3058c5b194c245c9",
+      "public_key_hex": "761d1594d1e92c443b272f37e63e05aff9e8601fd94540f7490d04e22aa5d3d3",
+      "kid": "I1ruOsYovwxh_65U17He2g"
+    }
+  ],
+  "verifier": {
+    "keys": [
+      {
+        "kid": "170dfMfDgR_IuWCNrcVRwQ",
+        "not_before": "2026-11-23T09:00:00Z",
+        "not_after": "2026-11-25T09:00:00Z"
+      },
+      {
+        "kid": "s_Fpq_vVwA0bpVl1r9kYmQ",
+        "not_before": "2026-11-22T09:00:00Z",
+        "not_after": "2026-11-24T09:00:00Z"
+      }
+    ],
+    "ray_group": "0193a6f0-0000-7000-8000-00000000c001",
+    "allowed_applications": [
+      "0193a6f0-0000-7000-8000-00000000a001",
+      "0193a6f0-0000-7000-8000-00000000a002",
+      "0193a6f0-0000-7000-8000-00000000a0ff"
+    ],
+    "revoked_jtis": [
+      "0193a6f0-0000-7000-8000-0000000000ff"
+    ],
+    "revoked_scopes": [
+      {
+        "kind": "session",
+        "id": "0193a6f0-0000-7000-8000-00000000d0ff",
+        "revoked_at": "2026-11-23T10:01:00Z"
+      },
+      {
+        "kind": "user",
+        "id": "0193a6f0-0000-7000-8000-00000000e0ff",
+        "revoked_at": "2026-11-23T10:01:00Z"
+      },
+      {
+        "kind": "application",
+        "id": "0193a6f0-0000-7000-8000-00000000a0ff",
+        "revoked_at": "2026-11-23T10:01:00Z"
+      },
+      {
+        "kind": "session",
+        "id": "0193a6f0-0000-7000-8000-00000000d0fe",
+        "revoked_at": "2026-11-23T09:59:00Z"
+      },
+      {
+        "kind": "user",
+        "id": "0193a6f0-0000-7000-8000-00000000e0fe",
+        "revoked_at": "2026-11-23T10:00:00Z"
+      },
+      {
+        "kind": "user",
+        "id": "0193a6f0-0000-7000-8000-00000000e0fd",
+        "revoked_at": "2026-11-23T09:59:59Z"
+      }
+    ]
+  },
+  "context_hashes": [
+    {
+      "ip": "203.0.113.7",
+      "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
+      "ctx": "CmHOD5JHt6wedjC7fNFPqbJUg6Yr9ZvXN2n_Rizh_hM"
+    },
+    {
+      "ip": "2001:db8::42",
+      "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_1) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.1 Safari/605.1.15",
+      "ctx": "1y9oDkEkYRlXHgHbqpm16m164c2FHnEQTDc8zATDpWE"
+    },
+    {
+      "ip": "2001:0DB8:0000:0000:0000:0000:0000:0042",
+      "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_1) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.1 Safari/605.1.15",
+      "ctx": "1y9oDkEkYRlXHgHbqpm16m164c2FHnEQTDc8zATDpWE"
+    },
+    {
+      "ip": "::ffff:203.0.113.7",
+      "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
+      "ctx": "CmHOD5JHt6wedjC7fNFPqbJUg6Yr9ZvXN2n_Rizh_hM"
+    },
+    {
+      "ip": "198.51.100.20",
+      "user_agent": "",
+      "ctx": "8aHkMn5_j6ctB-9Fs6xTdMFziDvQvBQp6GAZyVofrf8"
+    }
+  ],
+  "cases": [
+    {
+      "name": "valid",
+      "description": "Signed with the current key, inside its lifetime.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19qArciKT5IIj-DG83ElwhrZ9lt_GVd2PtLz2jopwgsRsYZ7y24LY94PRHQNo5XvuwXk-sPm0nWR_1bZCGPXaKAA.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "expected": "valid",
+      "claims": {
+        "jti": "0193a6f0-0000-7000-8000-000000000001",
+        "sid": "0193a6f0-0000-7000-8000-00000000d001",
+        "sub": "0193a6f0-0000-7000-8000-00000000e001",
+        "app": "0193a6f0-0000-7000-8000-00000000a001",
+        "cg": "0193a6f0-0000-7000-8000-00000000c001",
+        "iat": "2026-11-23T10:00:00Z",
+        "exp": "2026-11-23T10:05:00Z",
+        "ctx": "CmHOD5JHt6wedjC7fNFPqbJUg6Yr9ZvXN2n_Rizh_hM",
+        "flags": {
+          "clipboard": true,
+          "file_transfer": false
+        }
+      }
+    },
+    {
+      "name": "valid_previous_key",
+      "description": "Signed with the previous key, which verifiers still hold after a rotation.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDIiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19sunx1L0dH6bRassrZdlc9zymUL6-t5CLr8Rqk8tLNEi_Nm63daqRheoG6k8H1obXhCbob51O6wv9PtYigunHDA.eyJraWQiOiJzX0ZwcV92VndBMGJwVmwxcjlrWW1RIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "expected": "valid",
+      "claims": {
+        "jti": "0193a6f0-0000-7000-8000-000000000002",
+        "sid": "0193a6f0-0000-7000-8000-00000000d001",
+        "sub": "0193a6f0-0000-7000-8000-00000000e001",
+        "app": "0193a6f0-0000-7000-8000-00000000a001",
+        "cg": "0193a6f0-0000-7000-8000-00000000c001",
+        "iat": "2026-11-23T10:00:00Z",
+        "exp": "2026-11-23T10:05:00Z",
+        "ctx": "CmHOD5JHt6wedjC7fNFPqbJUg6Yr9ZvXN2n_Rizh_hM",
+        "flags": {
+          "clipboard": true,
+          "file_transfer": false
+        }
+      }
+    },
+    {
+      "name": "bad_signature",
+      "description": "Last signature byte flipped.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19qArciKT5IIj-DG83ElwhrZ9lt_GVd2PtLz2jopwgsRsYZ7y24LY94PRHQNo5XvuwXk-sPm0nWR_1bZCGPXaKAQ.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "expected": "bad_signature"
+    },
+    {
+      "name": "payload_tampered",
+      "description": "Payload changed after signing; the original signature is kept.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGE5OTkiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19qArciKT5IIj-DG83ElwhrZ9lt_GVd2PtLz2jopwgsRsYZ7y24LY94PRHQNo5XvuwXk-sPm0nWR_1bZCGPXaKAA.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "expected": "bad_signature"
+    },
+    {
+      "name": "kid_mismatch",
+      "description": "Signed with the current key, but the footer names the previous key.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19CTnxVOITZ5-HHOPcnQkX-HMCAzvfU30yLhPQBun5MlFfd7NYBoexpmCGWI2qhFEzXhV9J3TL5zqUH8a5ZEmKCg.eyJraWQiOiJzX0ZwcV92VndBMGJwVmwxcjlrWW1RIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "expected": "bad_signature"
+    },
+    {
+      "name": "missing_implicit_assertion",
+      "description": "Signed with the current key without the implicit assertion.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19pDyY-YMpiOjJAz1xt5QNewakO9L_xm8k0F9YbvIDeYRDdqcD2C_yawTobbsTvn2qvPce8Z_sxfJhDKpCUtn_CA.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "expected": "bad_signature"
+    },
+    {
+      "name": "expired",
+      "description": "Ten minutes after exp.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19qArciKT5IIj-DG83ElwhrZ9lt_GVd2PtLz2jopwgsRsYZ7y24LY94PRHQNo5XvuwXk-sPm0nWR_1bZCGPXaKAA.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:15:00Z",
+      "expected": "expired"
+    },
+    {
+      "name": "outside_skew",
+      "description": "31 seconds after exp, one second beyond the allowed skew.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19qArciKT5IIj-DG83ElwhrZ9lt_GVd2PtLz2jopwgsRsYZ7y24LY94PRHQNo5XvuwXk-sPm0nWR_1bZCGPXaKAA.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:05:31Z",
+      "expected": "expired"
+    },
+    {
+      "name": "inside_skew",
+      "description": "Exactly 30 seconds after exp: still accepted.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19qArciKT5IIj-DG83ElwhrZ9lt_GVd2PtLz2jopwgsRsYZ7y24LY94PRHQNo5XvuwXk-sPm0nWR_1bZCGPXaKAA.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:05:30Z",
+      "expected": "valid",
+      "claims": {
+        "jti": "0193a6f0-0000-7000-8000-000000000001",
+        "sid": "0193a6f0-0000-7000-8000-00000000d001",
+        "sub": "0193a6f0-0000-7000-8000-00000000e001",
+        "app": "0193a6f0-0000-7000-8000-00000000a001",
+        "cg": "0193a6f0-0000-7000-8000-00000000c001",
+        "iat": "2026-11-23T10:00:00Z",
+        "exp": "2026-11-23T10:05:00Z",
+        "ctx": "CmHOD5JHt6wedjC7fNFPqbJUg6Yr9ZvXN2n_Rizh_hM",
+        "flags": {
+          "clipboard": true,
+          "file_transfer": false
+        }
+      }
+    },
+    {
+      "name": "wrong_application",
+      "description": "app is not in the verifier's allow-list.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGE5OTkiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19lHvRC7QIZuoX32pNntI4tT2E-6_tkh8TxwHV92_PJZhFWWyuNUptFI5x_fWfEl9IOO8dnuvtszNGdqXI3pN9Bg.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "expected": "application_not_allowed"
+    },
+    {
+      "name": "wrong_ray_group",
+      "description": "cg is not the verifying ray's group.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzk5OSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19eXC9oac4uvfFlPGz8IsZVKPq3QLiiTzMy8yHoX2l0GjuXM9md9_53B-bu3WkoDk1UbhbmuXQpvBDGFbgXIIyDw.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "expected": "application_not_allowed"
+    },
+    {
+      "name": "revoked_jti",
+      "description": "jti is in the revocation list.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwZmYiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX196_aN4bkLqVSbDt4MbwtruW4SDD_PI0QjimBk15MbN9PvPL4rIsipnWIpfEGXexPBf0iI23-6jfQOZ5fQFQ8ODQ.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "expected": "revoked"
+    },
+    {
+      "name": "revoked_session",
+      "description": "sid is revoked after the grant was issued.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwZmYiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19RcXed8rhFUZXjiMxCNFADs7B_glytUGPFZ9vm-WdEM55sAG1qE4hYCNEvVXR5JK8DJupTAvGf01PMELfxdlWBg.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "expected": "revoked"
+    },
+    {
+      "name": "revoked_user",
+      "description": "sub is revoked after the grant was issued.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwZmYiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19afdDutE7eQAq66B4SkYd-mZ49LoJoGwP0D7fhGvO5nfoENBJbAakwBLaOG5AqFQ3WuNqchyArDXXoj9_Yq0BCw.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "expected": "revoked"
+    },
+    {
+      "name": "revoked_application",
+      "description": "app is revoked after the grant was issued.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwZmYiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19qggzV3QLI87847Wuc-H6Yuk4EVSHG-ijRC1jQHkYNTmQAf-6RbzruTHEcNi-Ojr5zZHpej5o62WaODKmAdKfDg.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "expected": "revoked"
+    },
+    {
+      "name": "session_revoked_before_issue",
+      "description": "The session was revoked a minute before iat: a session scope ignores iat.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwZmUiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19L6NKxFijXCpsL_7-ZR1b8Z-B_VnlYCXUgwc_GuefTxbAyaWbEhYwS6ZBp-tlciNQsp_rtYCbAOXQowYZ5Kb3DQ.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "expected": "revoked"
+    },
+    {
+      "name": "revoked_at_issue_time",
+      "description": "The user revocation's revoked_at equals iat: revoked.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwZmUiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19KNkh3sRMQqK34lzE0WaDFCLaeXEWR5gxUxmZTNRSq0UipSKYmUcWOdi9PdqTpwk_MDgftxw1n33MMnpCmwDJCw.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "expected": "revoked"
+    },
+    {
+      "name": "issued_after_revocation",
+      "description": "The user was revoked one second before iat; a user scope covers only earlier grants.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwZmQiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19RnF0Bb6lvZEYWcJiZ92YmemjToTkr6r7pV7VyAGD9AziLsDb5x_L9CgCnCDFEhMGiMszcQOKKmfRVg4K9PJIBw.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "expected": "valid",
+      "claims": {
+        "jti": "0193a6f0-0000-7000-8000-000000000001",
+        "sid": "0193a6f0-0000-7000-8000-00000000d001",
+        "sub": "0193a6f0-0000-7000-8000-00000000e0fd",
+        "app": "0193a6f0-0000-7000-8000-00000000a001",
+        "cg": "0193a6f0-0000-7000-8000-00000000c001",
+        "iat": "2026-11-23T10:00:00Z",
+        "exp": "2026-11-23T10:05:00Z",
+        "ctx": "CmHOD5JHt6wedjC7fNFPqbJUg6Yr9ZvXN2n_Rizh_hM",
+        "flags": {
+          "clipboard": true,
+          "file_transfer": false
+        }
+      }
+    },
+    {
+      "name": "unknown_kid",
+      "description": "Signed with a retired key the verifier no longer holds.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19zhv3DkbzZPlwOrqiJ-L6U4CPswSNEmpV0RuZFUPStFF3lDrvRfh0pkdUpaV084Aie9xOZWMOKINAepzri-coAQ.eyJraWQiOiJJMXJ1T3NZb3Z3eGhfNjVVMTdIZTJnIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "expected": "unknown_key"
+    },
+    {
+      "name": "key_not_yet_valid",
+      "description": "Signed with the current key 2 minutes before its not_before, beyond the 30-second skew.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMDg6NTg6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QwOTowMzowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19ieWCkHFKxWqgdlwpd3X9UDqc0K8e-gzt4qUSZn6HTvccyZwk4EV17suoocQyBAnq2qmPEgRyVBbzrIMR01zxCg.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T08:58:00Z",
+      "expected": "key_not_valid"
+    },
+    {
+      "name": "key_expired",
+      "description": "Signed with the previous key, checked 60 seconds after its not_after, beyond the 30-second skew.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjRUMDk6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yNFQwOTowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19v6qjdbVLf5wGfRDKCC5Z2QXlKUIlatW2G-nmS3hq7-imfDMNC8G0OzHh1ZoyODSMa_bSCi8q_6cL1_2HORocDQ.eyJraWQiOiJzX0ZwcV92VndBMGJwVmwxcjlrWW1RIn0",
+      "now": "2026-11-24T09:01:00Z",
+      "expected": "key_not_valid"
+    },
+    {
+      "name": "lifetime_too_long",
+      "description": "exp - iat is 600 seconds.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDoxMDowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19Ma4GEbzD7siwpv5t3Lb7mp781CbZBv6S9bHrx8no8IQyVlazasO4BbNWdmxhzvqjKsXSS4Wf7dnM9PxSqMa0BQ.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "expected": "invalid_claims"
+    },
+    {
+      "name": "issued_in_future",
+      "description": "iat is 60 seconds after the verifier's clock.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDE6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNjowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX195-r3BprqigU8mD18BXbQcDEeBknpg9niRgZT2oODAeqfNKNSTexBFya4_wQw4KemnIBJvl2gmgnFcbAJex5RCQ.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:00:00Z",
+      "expected": "invalid_claims"
+    },
+    {
+      "name": "missing_flags",
+      "description": "The flags claim is absent.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOm51bGx98myYCdZU-kz-s1pL23PRPaNbk0Bp27PKyKb2rJFTIR7Q0w_gEZT0Es-kIXTt5YrKa1v28OKQqSteAShGu9TwAQ.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "expected": "invalid_claims"
+    },
+    {
+      "name": "wrong_version",
+      "description": "Header v3.public. instead of v4.public.",
+      "token": "v3.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX194_kbtht0m9LzpEnmeORrJtwtDJ9rKo5mV2EkxeiBqx9kbZF5BCCIxNG8TxA9CsMBi6svoHbOMuICnbzbuKdpDg.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "expected": "malformed"
+    },
+    {
+      "name": "missing_footer",
+      "description": "No footer, so no key ID.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19h0gYDphexqzMzjUmf0lJERvJ4TepT9LLhMlTWliWUQ2N0M3162D2UOGy7auVThWoba36GPvwSkoATxj9DpSSDw",
+      "now": "2026-11-23T10:02:00Z",
+      "expected": "malformed"
+    }
+  ],
+  "degraded_cases": [
+    {
+      "name": "grace_live",
+      "description": "dgr 300 inside the lifetime, verifier without grace: a live grant needs no grace.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX0sImRnciI6MzAwfd0zmSL1ZFsEJMnsbG4O3btbaei1cvRBHjGLIRqRKQNIGOVc1OZ8Sqk4j8iNu73hUM3Q3ImSRZd-fnR05_HFVwk.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "expected": "valid",
+      "claims": {
+        "jti": "0193a6f0-0000-7000-8000-000000000001",
+        "sid": "0193a6f0-0000-7000-8000-00000000d001",
+        "sub": "0193a6f0-0000-7000-8000-00000000e001",
+        "app": "0193a6f0-0000-7000-8000-00000000a001",
+        "cg": "0193a6f0-0000-7000-8000-00000000c001",
+        "iat": "2026-11-23T10:00:00Z",
+        "exp": "2026-11-23T10:05:00Z",
+        "ctx": "CmHOD5JHt6wedjC7fNFPqbJUg6Yr9ZvXN2n_Rizh_hM",
+        "flags": {
+          "clipboard": true,
+          "file_transfer": false
+        },
+        "dgr": 300
+      }
+    },
+    {
+      "name": "grace_within",
+      "description": "dgr 300, 5 minutes after exp, verifier may use grace.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX0sImRnciI6MzAwfd0zmSL1ZFsEJMnsbG4O3btbaei1cvRBHjGLIRqRKQNIGOVc1OZ8Sqk4j8iNu73hUM3Q3ImSRZd-fnR05_HFVwk.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:10:00Z",
+      "grace": true,
+      "expected": "valid",
+      "claims": {
+        "jti": "0193a6f0-0000-7000-8000-000000000001",
+        "sid": "0193a6f0-0000-7000-8000-00000000d001",
+        "sub": "0193a6f0-0000-7000-8000-00000000e001",
+        "app": "0193a6f0-0000-7000-8000-00000000a001",
+        "cg": "0193a6f0-0000-7000-8000-00000000c001",
+        "iat": "2026-11-23T10:00:00Z",
+        "exp": "2026-11-23T10:05:00Z",
+        "ctx": "CmHOD5JHt6wedjC7fNFPqbJUg6Yr9ZvXN2n_Rizh_hM",
+        "flags": {
+          "clipboard": true,
+          "file_transfer": false
+        },
+        "dgr": 300
+      }
+    },
+    {
+      "name": "grace_end",
+      "description": "dgr 300, exactly exp + dgr + 30 s: still accepted.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX0sImRnciI6MzAwfd0zmSL1ZFsEJMnsbG4O3btbaei1cvRBHjGLIRqRKQNIGOVc1OZ8Sqk4j8iNu73hUM3Q3ImSRZd-fnR05_HFVwk.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:10:30Z",
+      "grace": true,
+      "expected": "valid",
+      "claims": {
+        "jti": "0193a6f0-0000-7000-8000-000000000001",
+        "sid": "0193a6f0-0000-7000-8000-00000000d001",
+        "sub": "0193a6f0-0000-7000-8000-00000000e001",
+        "app": "0193a6f0-0000-7000-8000-00000000a001",
+        "cg": "0193a6f0-0000-7000-8000-00000000c001",
+        "iat": "2026-11-23T10:00:00Z",
+        "exp": "2026-11-23T10:05:00Z",
+        "ctx": "CmHOD5JHt6wedjC7fNFPqbJUg6Yr9ZvXN2n_Rizh_hM",
+        "flags": {
+          "clipboard": true,
+          "file_transfer": false
+        },
+        "dgr": 300
+      }
+    },
+    {
+      "name": "grace_beyond",
+      "description": "dgr 300, one second after exp + dgr + 30 s.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX0sImRnciI6MzAwfd0zmSL1ZFsEJMnsbG4O3btbaei1cvRBHjGLIRqRKQNIGOVc1OZ8Sqk4j8iNu73hUM3Q3ImSRZd-fnR05_HFVwk.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:10:31Z",
+      "grace": true,
+      "expected": "expired"
+    },
+    {
+      "name": "grace_not_allowed",
+      "description": "dgr 300, 60 seconds after exp, data plane that reaches the control plane (no grace).",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX0sImRnciI6MzAwfd0zmSL1ZFsEJMnsbG4O3btbaei1cvRBHjGLIRqRKQNIGOVc1OZ8Sqk4j8iNu73hUM3Q3ImSRZd-fnR05_HFVwk.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:06:00Z",
+      "expected": "expired"
+    },
+    {
+      "name": "grace_without_dgr",
+      "description": "No dgr claim, 60 seconds after exp, verifier may use grace.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX19qArciKT5IIj-DG83ElwhrZ9lt_GVd2PtLz2jopwgsRsYZ7y24LY94PRHQNo5XvuwXk-sPm0nWR_1bZCGPXaKAA.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:06:00Z",
+      "grace": true,
+      "expected": "expired"
+    },
+    {
+      "name": "grace_partial",
+      "description": "dgr 120, 151 seconds after exp: one second beyond its grace.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX0sImRnciI6MTIwfbPVGbjhExrSZXctsorcapKquigE0DOCAFXKN3SNgIXXBQaKW3jr0tseFtnhRm---UnM8bIavwMjk3hJnJ18jAY.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:07:31Z",
+      "grace": true,
+      "expected": "expired"
+    },
+    {
+      "name": "grace_revoked",
+      "description": "dgr 300, inside the grace period, jti revoked: revocation still applies.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwZmYiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX0sImRnciI6MzAwffP5w4QB--7BrMWKnVyqPzmJjXC4_sKdcbqXjIPAh4K_c91_2cN3DHx94gaxaFZEiu5k4DR3U32R8MQbKzTvsQw.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:08:00Z",
+      "grace": true,
+      "expected": "revoked"
+    },
+    {
+      "name": "grace_zero",
+      "description": "dgr 0, 60 seconds after exp, verifier may use grace: no grace.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX0sImRnciI6MH3vpou2c0wBSBOZJ1im25SdptqpEPZBeK91O2DetyPb0ozZcqmQQNenbftBZ1v1WvSI0zmy5pdR6Nv6BzKlfp8L.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:06:00Z",
+      "grace": true,
+      "expected": "expired"
+    },
+    {
+      "name": "grace_scope_revoked",
+      "description": "dgr 300, inside the grace period, the user was revoked after iat: scopes still apply.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwZmYiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX0sImRnciI6MzAwfXj6pHDM1T0Kvf_N67tsLgRkTFENneSfCSiSqY-tcUvE59fU3KYquBnEuHIBH_9D5G20u-mevVAqPmV6hAG6tww.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:08:00Z",
+      "grace": true,
+      "expected": "revoked"
+    },
+    {
+      "name": "grace_older_config",
+      "description": "Ray, dgr 300, 2 minutes after exp, newest signed configuration issued 30 s before exp.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX0sImRnciI6MzAwfd0zmSL1ZFsEJMnsbG4O3btbaei1cvRBHjGLIRqRKQNIGOVc1OZ8Sqk4j8iNu73hUM3Q3ImSRZd-fnR05_HFVwk.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:07:00Z",
+      "grace": true,
+      "ray": true,
+      "config_issued_at": "2026-11-23T10:04:30Z",
+      "expected": "valid",
+      "claims": {
+        "jti": "0193a6f0-0000-7000-8000-000000000001",
+        "sid": "0193a6f0-0000-7000-8000-00000000d001",
+        "sub": "0193a6f0-0000-7000-8000-00000000e001",
+        "app": "0193a6f0-0000-7000-8000-00000000a001",
+        "cg": "0193a6f0-0000-7000-8000-00000000c001",
+        "iat": "2026-11-23T10:00:00Z",
+        "exp": "2026-11-23T10:05:00Z",
+        "ctx": "CmHOD5JHt6wedjC7fNFPqbJUg6Yr9ZvXN2n_Rizh_hM",
+        "flags": {
+          "clipboard": true,
+          "file_transfer": false
+        },
+        "dgr": 300
+      }
+    },
+    {
+      "name": "grace_config_at_exp",
+      "description": "Ray, newest signed configuration issued exactly at exp: grace still applies.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX0sImRnciI6MzAwfd0zmSL1ZFsEJMnsbG4O3btbaei1cvRBHjGLIRqRKQNIGOVc1OZ8Sqk4j8iNu73hUM3Q3ImSRZd-fnR05_HFVwk.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:07:00Z",
+      "grace": true,
+      "ray": true,
+      "config_issued_at": "2026-11-23T10:05:00Z",
+      "expected": "valid",
+      "claims": {
+        "jti": "0193a6f0-0000-7000-8000-000000000001",
+        "sid": "0193a6f0-0000-7000-8000-00000000d001",
+        "sub": "0193a6f0-0000-7000-8000-00000000e001",
+        "app": "0193a6f0-0000-7000-8000-00000000a001",
+        "cg": "0193a6f0-0000-7000-8000-00000000c001",
+        "iat": "2026-11-23T10:00:00Z",
+        "exp": "2026-11-23T10:05:00Z",
+        "ctx": "CmHOD5JHt6wedjC7fNFPqbJUg6Yr9ZvXN2n_Rizh_hM",
+        "flags": {
+          "clipboard": true,
+          "file_transfer": false
+        },
+        "dgr": 300
+      }
+    },
+    {
+      "name": "grace_newer_config",
+      "description": "Ray, newest signed configuration issued 1 s after exp: the control plane is alive, no grace.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX0sImRnciI6MzAwfd0zmSL1ZFsEJMnsbG4O3btbaei1cvRBHjGLIRqRKQNIGOVc1OZ8Sqk4j8iNu73hUM3Q3ImSRZd-fnR05_HFVwk.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:07:00Z",
+      "grace": true,
+      "ray": true,
+      "config_issued_at": "2026-11-23T10:05:01Z",
+      "expected": "expired"
+    },
+    {
+      "name": "grace_no_config",
+      "description": "Ray without any configuration (never accepted one, or lost its persisted state): no grace.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX0sImRnciI6MzAwfd0zmSL1ZFsEJMnsbG4O3btbaei1cvRBHjGLIRqRKQNIGOVc1OZ8Sqk4j8iNu73hUM3Q3ImSRZd-fnR05_HFVwk.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:07:00Z",
+      "grace": true,
+      "ray": true,
+      "expected": "expired"
+    },
+    {
+      "name": "grace_negative",
+      "description": "dgr -1 is below the minimum of 0.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX0sImRnciI6LTF9IgP6_RASlkEyiaMOOoBKaNEKO-qrowgv5RwSKp15cYQn0SZset1hgHdoRPERxiSKkYtkkEs5idK6Cw_hh17aCw.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "grace": true,
+      "expected": "invalid_claims"
+    },
+    {
+      "name": "grace_exponent",
+      "description": "dgr 3e2 is not an integer literal.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX0sImRnciI6M2UyfWcbezsllDyb-sAneCj4_yc5ut35fx4KSB6VzZMYtbVrKUt3dfGD_-ydfBpMKAQG0V5GClQ4nxhyGUjN2dBxBQM.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "grace": true,
+      "expected": "invalid_claims"
+    },
+    {
+      "name": "grace_fraction",
+      "description": "dgr 300.0 is not an integer literal.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX0sImRnciI6MzAwLjB9rRQOKvfLM9xAOtGZZAinK5YzUBiw0AfEt-pWK9O8BH6ePzsaKjTgEcfopBKoDhY3SqFlpbEfUTl4eHIi-re9Bw.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "grace": true,
+      "expected": "invalid_claims"
+    },
+    {
+      "name": "grace_too_long",
+      "description": "dgr 301 is above the maximum of 300.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX0sImRnciI6MzAxfeA5jxJyaB7AYM2oxX7l68YrvU_VivARVOf1t_FtlBX5WFt2E8z_yMhokEI1i8bELNWhgCjngkRR3DbbI_4Ecws.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "grace": true,
+      "expected": "invalid_claims"
+    },
+    {
+      "name": "grace_not_integer",
+      "description": "dgr is the string \"300\", not a JSON integer.",
+      "token": "v4.public.eyJqdGkiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzaWQiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGQwMDEiLCJzdWIiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGUwMDEiLCJhcHAiOiIwMTkzYTZmMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGEwMDEiLCJjZyI6IjAxOTNhNmYwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwYzAwMSIsImlhdCI6IjIwMjYtMTEtMjNUMTA6MDA6MDBaIiwiZXhwIjoiMjAyNi0xMS0yM1QxMDowNTowMFoiLCJjdHgiOiJDbUhPRDVKSHQ2d2VkakM3Zk5GUHFiSlVnNllyOVp2WE4ybl9SaXpoX2hNIiwiZmxhZ3MiOnsiY2xpcGJvYXJkIjp0cnVlLCJmaWxlX3RyYW5zZmVyIjpmYWxzZX0sImRnciI6IjMwMCJ9SGNiLQVDkoiD6o7GLlb3W60aMFpLyL6naK9aYBHY_h3xtc60J1mQvnevoUnWCHRXhNmA22vy0zVgWLISdojJDQ.eyJraWQiOiIxNzBkZk1mRGdSX0l1V0NOcmNWUndRIn0",
+      "now": "2026-11-23T10:02:00Z",
+      "grace": true,
+      "expected": "invalid_claims"
+    }
+  ]
+}

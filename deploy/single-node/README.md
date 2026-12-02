@@ -1,0 +1,396 @@
+# ZeroRay installation (single node)
+
+Sources: specification section 5.13 (demo environment), [ADR-0058](../../docs/adr/0058-single-node-installation.md),
+[ADR-0059](../../docs/adr/0059-client-address-from-trusted-forwarding-proxies.md), [`install.sh`](install.sh),
+[`build-bundle.sh`](build-bundle.sh), [`values-single-node.yaml`](../helm/zeroray/values-single-node.yaml).
+
+ZeroRay is delivered as one **installation bundle** per version, for example
+`zeroray-v0.3.0-linux-amd64.tar.gz`. It contains everything a server needs: the installer, the Helm
+chart, all container images, Helm itself and this guide. You unpack it on **one Ubuntu server with a public DNS
+name** and run one command. The server needs no access to the image registry.
+
+Every [GitHub release](https://github.com/zerorayhq/zeroray/releases) has bundles for amd64 and arm64. A
+bundle contains copyleft software (the ray image with GPL components, MinIO under AGPL-3.0); the third-party
+notices in the bundle and the release list the source of each component.
+
+The result is a complete ZeroRay on that server: K3s, the control plane, the data plane, PostgreSQL,
+Keycloak with a ready test realm, MinIO for session recordings, the private ACME CA and one ray. Browsers
+get trusted Let's Encrypt certificates.
+
+To install into a Kubernetes cluster that already exists, use the same bundle with
+[the existing-cluster guide](../kubernetes/README.md) instead.
+
+It is meant for demos, evaluations and internal tests, **not for production**: the database, the identity
+provider and the object store are the bundled test dependencies, and there is no high availability. For
+production follow [install.md](../../docs/operations/install.md).
+
+## In short
+
+```sh
+tar xzf zeroray-<version>-linux-amd64.tar.gz
+cd zeroray-<version>-linux-amd64
+sudo DOMAIN=demo.example.com ADMIN_ALLOW=<your office network> ./install.sh
+```
+
+Then open `https://portal.demo.example.com/`. The rest of this guide explains each step.
+
+## What you get
+
+| URL | What |
+| --- | --- |
+| `https://portal.<domain>/` | User portal: login, application launcher, remote sessions |
+| `https://<slug>.<domain>/` | Each published web application |
+| `https://admin.<domain>/` | Admin UI (administrators only) |
+| `https://keycloak.<domain>/` | Keycloak login pages (its admin console is not published) |
+| `tunnel.<domain>:443` | Ray tunnels (mutual TLS, passed through unchanged) |
+
+```mermaid
+flowchart LR
+  B[Browser] -->|443| F[Front: Traefik + Let's Encrypt]
+  C2[Ray in another network] -->|443 tunnel, mTLS| F
+  subgraph Host[Ubuntu host, K3s]
+    F --> DP[Data plane]
+    F --> CP[Control plane + admin UI]
+    F --> KC[Keycloak]
+    CP --- PG[(PostgreSQL)]
+    CP --- S3[(MinIO)]
+    CP -->|edge link| DP
+    C1[Ray] -->|tunnel| DP
+  end
+  C1 --> T1[Applications the host reaches]
+  C2 --> T2[Applications in that network]
+```
+
+The front is a small Traefik in namespace `zeroray-front`. It owns ports 80 and 443, obtains a Let's Encrypt
+certificate for every host name over HTTP-01, terminates TLS and forwards to the data plane, the admin UI and
+Keycloak, verifying their certificates. `tunnel.<domain>` is passed through without termination, so rays
+keep mutual TLS with the data plane. The front binds the ports directly on the node (host ports, not a K3s
+load balancer), so it sees the real address of every client.
+
+## Requirements
+
+**Server**
+
+- Ubuntu 22.04 or 24.04, amd64 or arm64, freshly installed. K3s is installed by the script (default release
+  `v1.31.5+k3s1`, the one CI runs; `K3S_VERSION` to change it). An existing K3s is reused, but its bundled
+  Traefik is turned off. It must enforce NetworkPolicies with its built-in controller (the default): the script
+  refuses a K3s started with `disable-network-policy` or with `flannel-backend: none`.
+- At least 4 vCPU, 8 GB RAM and 40 GB disk.
+- Root access (`sudo`), and `curl` and `python3` (present on a standard Ubuntu server).
+- Nothing else listening on ports 80 and 443, including other `LoadBalancer` Services on those ports.
+
+**Network**
+
+- A public IPv4 address that reaches the server on TCP 80 and 443, directly or through port forwarding.
+  Port 80 is needed for Let's Encrypt.
+- Outbound HTTPS from the server to `acme-v02.api.letsencrypt.org` (certificates). If K3s still has to be
+  installed, also to `raw.githubusercontent.com` and `github.com` (K3s itself) and to Docker Hub
+  (`registry-1.docker.io`, `auth.docker.io`, `production.cloudflare.docker.com`), from which K3s pulls its
+  own system images (CoreDNS, the pause image, the local storage provisioner). The bundle brings every
+  ZeroRay image, every image the chart uses, and Helm.
+- Outbound HTTPS to `download.db-ip.com` for the country database (default `GEOIP=dbip`), or to
+  `download.maxmind.com` with `GEOIP=maxmind`; not needed with `GEOIP=off` or your own file.
+- The applications you want to publish must be reachable from the server, or from a second ray
+  (see [Applications in another network](#applications-in-another-network)).
+
+**DNS**
+
+Records pointing at the public address, either one wildcard or the individual names:
+
+| Name | Type | Value |
+| --- | --- | --- |
+| `*.<domain>` | A | public IP |
+
+or `portal`, `admin`, `keycloak`, `tunnel` and one per web application (`<slug>.<domain>`). The script stops
+with a clear message if a required name does not resolve to the same address.
+
+## Step 1: get the bundle
+
+Get the bundle of the version you want, with its `.sha256` file, from the project team (or build it, see
+below), and copy both to the server. Check and unpack it:
+
+```sh
+sha256sum -c zeroray-<version>-linux-amd64.tar.gz.sha256
+tar xzf zeroray-<version>-linux-amd64.tar.gz
+cd zeroray-<version>-linux-amd64
+```
+
+The installer checks every file against `SHA256SUMS` before it changes anything, and every imported image
+against the digest recorded when the bundle was built. These checks find a damaged file; that the
+bundle is genuine rests on where it came from (the project's GitHub releases, an authenticated copy). Signed bundles are
+a planned follow-up.
+
+To build a bundle yourself, run on a machine with access to the registry and with `crane` installed:
+`deploy/single-node/build-bundle.sh <image tag> [amd64|arm64]` from a checkout of the matching commit. It packs
+the committed files (never uncommitted or untracked ones), pulls each image by tag, checks it against the pinned digest (or, for ZeroRay images, the digest the tag
+resolved to) by its config digest, and writes
+`~/zeroray-bundles/zeroray-<tag>-linux-<arch>.tar.gz` and its checksum (`OUT` to change the directory).
+
+## Step 2: run the installer
+
+```sh
+sudo DOMAIN=demo.example.com ADMIN_ALLOW=203.0.113.0/24 ./install.sh
+```
+
+The script takes 5 to 15 minutes. It logs each step and does, in order:
+
+1. Checks the host, the DNS records and the settings.
+2. Installs K3s without its Traefik (if K3s is missing), and Helm from the bundle.
+3. Imports the images from the bundle into K3s.
+4. Installs the chart with `values-single-node.yaml`, with the break-glass token turned on for the setup.
+5. Starts the front and waits for the first Let's Encrypt certificate.
+6. Registers the bundled Keycloak as identity provider, enables the admin login (realm group
+   `zeroray-admins` becomes System Administrator, `zeroray-policy-admins` Policy Administrator) and joins the data plane (edge link).
+7. Starts one ray in the cluster and waits until it is online.
+8. Publishes the applications given in `APPS`, each with a policy for the realm group `engineering`.
+9. Turns the break-glass token off again and deletes it (also when a step fails).
+
+Rerunning the script is safe: finished steps are skipped. Settings are environment variables:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `DOMAIN` | (required) | Base domain |
+| `SECOND_FACTOR` | `webauthn` | Second factor a user sets up at the first login and is asked for first: `webauthn` (security key such as a YubiKey) or `totp` (authenticator app, QR code). The other stays available as an alternative and is the one set up by users with the alternative role (see Step 3). |
+| `GEOIP` | `dbip` | Country database for country rules in policies: `dbip` (DB-IP IP to Country Lite, CC BY 4.0, no account), `maxmind` (MaxMind GeoLite2-Country, needs `MAXMIND_ACCOUNT_FILE`), `off`, or the absolute path of your own MaxMind DB (`.mmdb`) country file. See [Country rules](#country-rules). |
+| `MAXMIND_ACCOUNT_FILE` | empty | File with `<account id>:<license key>` of a free MaxMind account, for `GEOIP=maxmind` |
+| `ADMIN_ALLOW` | empty | Comma-separated CIDRs allowed to reach `admin.<domain>`, for example `203.0.113.7/32`. Empty means anyone can reach the admin login page (login still needs Keycloak and a second factor). **Recommended** when ports 80 and 443 reach the server without source NAT; behind a NAT router or a tunnel every client has the same address (see Limitations), so the list cannot separate them. |
+| `APPS` | empty | Applications to publish, see step 5 |
+| `RAY_GROUP` | `local` | Ray group of the ray in the cluster and of `APPS` |
+| `PUBLIC_IP` | what `portal.<domain>` resolves to | Address used for the DNS check |
+| `EXTRA_VALUES` | empty | Your own additional Helm values file |
+| `K3S_VERSION` | `v1.31.5+k3s1` | K3s release, used only when K3s is not installed yet |
+| `STATE_DIR` | `/var/lib/zeroray-install` | Install state (mode 0700) |
+| `RESET` | empty | `1` deletes the earlier installation and all its data first |
+
+At the end the script prints the URLs.
+
+**From a repository checkout** (development): `deploy/single-node/install.sh` works the same way without a
+bundle. It then pulls the images of `TAG` (default: the checkout's commit) from the registry with a deploy
+token (`REGISTRY_TOKEN_FILE`, a file with `<user>:<token>` with `read_registry`), or imports archives from
+`IMAGES_DIR`.
+
+## Step 3: first login to the portal
+
+The test realm has three users. Their initial passwords are generated at install time and stored in a Secret:
+
+```sh
+sudo kubectl -n zeroray-controlplane get secret zeroray-generated -o jsonpath='{.data.bob-password}' | base64 -d; echo
+```
+
+| User | Groups | Use |
+| --- | --- | --- |
+| `alice` | `zeroray-admins`, `engineering` | Administrator (admin UI) and user |
+| `bob` | `engineering` | User who may use the published applications |
+| `carol` | `contractors` | User who is denied (to show a policy at work) |
+
+Open `https://portal.<domain>/` and log in as `bob`. At the first login Keycloak asks you to register a
+security key (WebAuthn, for example a YubiKey; Keycloak 26 calls it "Passkey"): insert it and touch it when the
+browser asks. No PIN is needed: the password is the first factor. At later logins
+Keycloak asks for the key first. An authenticator app (TOTP, QR code) can be added in Keycloak's account
+console (`https://keycloak.<domain>/realms/zeroray-dev/account/`) and is then offered under "Try another
+way". With `SECOND_FACTOR=totp` it is the other way round: the QR code at the first login, the key as an
+alternative. A user who has set up both may be asked for the one registered first.
+
+A second factor is always needed: a user who has none, a new user or one who removed their only key in the
+account console, has to set one up before the login completes. Removing a key does not end sessions that are
+already open. Password grants (logging in from a script with only a password) are refused for every client of
+the realm. These flows need Keycloak 26.4 or later; the bundled Keycloak is 26.8.2.
+
+**Users without a security key.** Assign the user the realm role `zeroray-totp` in Keycloak's admin console
+(Users, the user, Role mapping, Assign role, filter by realm roles): at the next login the user sets up an
+authenticator app instead. If the user already tried to log in, also remove the pending "Webauthn Register"
+action on the user's Details tab. With `SECOND_FACTOR=totp` the role `zeroray-security-key` works the other
+way round. Do not delete or rename these two roles: users with the default factor are recognised by not
+having the role, and the installer recreates missing roles on its next run. To switch everybody, rerun the
+installer with the other `SECOND_FACTOR`.
+
+**MFA rules in policies.** A login with a security key reports `amr` `hwk`, a login with a code `otp`. An MFA
+rule in a policy must therefore list `hwk` and `otp` (or only `hwk` to require a key); a rule with only `otp`,
+the admin UI's default, denies every security-key user.
+
+## Step 4: admin UI
+
+Open `https://admin.<domain>/` and log in as `alice` (password key `alice-password`). The admin UI manages
+applications, policies, rays, identity providers, certificates, the audit log and recordings. Create
+personal API tokens there for scripts.
+
+The roles are kept apart (separation of duties): a System Administrator manages the installation but cannot
+create or change policies, and a Policy Administrator edits policies but cannot change the installation.
+Policies are edited by members of the realm group `zeroray-policy-admins`, which the installer creates
+empty: add the policy editors to it in Keycloak (Users, the user, Groups, Join group). Giving one group both
+roles undoes the separation.
+
+The break-glass token (a System Administrator credential without MFA) does not exist after the installation.
+The script creates a fresh one at the start of each run, uses it, and removes it at the end, also when the run
+fails or is interrupted. For an emergency, rerun the installer: while it runs, the token is in the Secret
+`zeroray-generated` (key `break-glass-token`).
+
+## Step 5: publish applications
+
+**With the installer.** List the applications in `APPS` and rerun the script with the same other settings:
+
+```sh
+sudo DOMAIN=demo.example.com ADMIN_ALLOW=203.0.113.0/24 \
+  APPS="wiki=http://10.0.0.20:8080 build=https+noverify://10.0.0.21:443 jump=ssh://10.0.0.30:22" \
+  ./install.sh
+```
+
+Each entry is `<slug>=<protocol>://<host>:<port>`:
+
+| Protocol | Published as |
+| --- | --- |
+| `http`, `https` | Web application on `https://<slug>.<domain>/` (`https` verifies the target certificate) |
+| `https+noverify` | Web application whose target certificate is not verified (self-signed targets) |
+| `ssh`, `rdp`, `vnc`, `telnet` | Remote session in the browser, started from the portal |
+| `rdp+ignorecert` | RDP without verifying the server certificate |
+
+Remote applications ask the user for the target credentials at connect time; stored credentials (for example an
+SSH key, needed for servers that refuse passwords) are set per application in the admin UI. Web applications
+need their DNS name (covered by the wildcard record) and the rerun, which adds a route and a certificate to the
+front.
+
+**In the admin UI.** Applications, policies and assignments can also be created in the admin UI. A web
+application created there additionally needs a route on the front: add it to `APPS` and rerun the script (the
+existing application is kept, only the route is added).
+
+## Applications in another network
+
+The ray in the cluster reaches what the server reaches. For applications in another network, run a
+second ray there (a host with Docker and Compose that can reach the applications and
+`tunnel.<domain>:443`):
+
+1. In the admin UI, create a ray group (for example `office`) and an enrollment token for it.
+2. Copy the data plane certificate to the ray host (the tunnel uses ZeroRay's own certificate):
+
+   ```sh
+   sudo kubectl -n zeroray-dataplane get secret zeroray-dataplane-tls -o jsonpath='{.data.tls\.crt}' | base64 -d > dataplane-ca.crt
+   ```
+
+3. On the ray host, follow [rays.md](../../docs/operations/rays.md) with
+   `ZERORAY_DATAPLANE_URL=https://tunnel.<domain>`, the same image tag as the server, and `compose.server-ca.yaml`:
+
+   ```sh
+   ZERORAY_SERVER_CA_FILE=./dataplane-ca.crt docker compose -f compose.yaml -f compose.server-ca.yaml up -d
+   ```
+
+4. Create the applications in the admin UI with that ray group.
+
+## Users and Keycloak administration
+
+Keycloak's admin console is deliberately not published. Open it through a port-forward from your workstation:
+
+```sh
+ssh -L 8080:localhost:8080 <server>
+sudo kubectl -n zeroray-idp port-forward svc/zeroray-keycloak 8080:8080
+```
+
+Then browse to `http://localhost:8080/admin/` and log in as `admin` with the password from
+`sudo kubectl -n zeroray-idp get secret zeroray-keycloak -o jsonpath='{.data.admin-password}' | base64 -d`.
+Create users in realm `zeroray-dev` and put them in group `engineering` (users), `zeroray-admins`
+(System Administrators) or `zeroray-policy-admins` (Policy Administrators). Keycloak keeps its data on the volume `zeroray-keycloak-data`, so users and their second
+factors survive restarts and upgrades.
+
+To use your organization's identity provider (Keycloak or Microsoft Entra ID) instead, see
+[identity-providers.md](../../docs/operations/identity-providers.md).
+
+## Upgrade
+
+Unpack the bundle of the new version next to the old one and run its installer with the same settings:
+
+```sh
+tar xzf zeroray-<new version>-linux-amd64.tar.gz
+cd zeroray-<new version>-linux-amd64
+sudo DOMAIN=demo.example.com ADMIN_ALLOW=<as before> APPS="<as before>" ./install.sh
+```
+
+The script imports the new images, upgrades the chart (database migrations run at the control plane start) and
+moves the ray in the cluster to the new image. Keep `DOMAIN`, `APPS`, `ADMIN_ALLOW` and `RAY_GROUP`
+as before. Data, users and applications stay. Rays on other hosts are upgraded as described in
+[rays.md](../../docs/operations/rays.md). To go back, run the installer of the previous bundle; see
+[upgrade.md](../../docs/operations/upgrade.md) for database migrations and rollback.
+
+Never change chart objects by hand (`kubectl edit`, `kubectl set image`): the next run of the script would
+conflict with them. Put changes in an `EXTRA_VALUES` file.
+
+**Data plane join token.** The data plane joins with a token valid for one year. Before it expires (or after it
+was revoked), delete `/var/lib/zeroray-install/join-ca-fingerprint` and rerun the script: it creates a new
+token and updates the Secret.
+
+## Backup
+
+Back up, as described in [backup-and-restore.md](../../docs/operations/backup-and-restore.md):
+
+- the control plane token volume `zeroray-controlplane-token` and the Secret `zeroray-generated`
+  (without them the encrypted data cannot be read),
+- the database,
+- the private ACME CA token volume `zeroray-acme-ca` (ADR-0056),
+- the Keycloak data volume `zeroray-keycloak-data` (users, second factors).
+
+For a demo host a VM snapshot is a simple alternative.
+
+## Country rules
+
+Policies can allow or deny by the country of the client address (section 5.3 of the specification). The
+installer gives the control plane a country database: by default DB-IP's IP to Country Lite, downloaded to
+`/var/lib/zeroray/geoip/country.mmdb`. Its licence (CC BY 4.0) asks for attribution: "IP Geolocation by
+DB-IP (https://db-ip.com)", also written to `ATTRIBUTION` next to the file. A systemd timer
+(`zeroray-geoip-update.timer`) downloads a new release each month; the control plane loads a replaced file
+within a minute, and a failed download keeps the previous file. Run `sudo systemctl start zeroray-geoip-update` to
+refresh now. The refresh runs as the unprivileged user `zeroray-geoip` in a systemd sandbox, downloads over
+HTTPS only and checks the file format; DB-IP publishes no checksum or signature, MaxMind's archive is checked
+against its published SHA-256. `GEOIP=maxmind` uses MaxMind's GeoLite2-Country instead. It needs a free MaxMind account and is governed by
+the GeoLite2 End User License Agreement (https://www.maxmind.com/en/geolite2/eula): among other terms, it asks
+for attribution ("This product includes GeoLite2 data created by MaxMind"), limits the use to your own
+operations, and requires replacing the data with updates and deleting outdated copies, which the timer does.
+Switching `GEOIP` to another value removes the stored MaxMind key; `GEOIP=off` also removes the timer.
+`GEOIP=/path/file.mmdb` uses your own file, which nothing replaces.
+
+If the first download fails, the installation goes on without a database and country conditions are false
+(deny-safe); the installer warns, and the next run after a successful timer run enables the database.
+
+Country rules only work with real client addresses: behind a source-NATing router or a tunnel every client has
+the router's or the node's private address, which has no country (see Limitations).
+
+## Remove or start over
+
+`RESET=1` with the other settings deletes the installation, including all data, and installs again. Use it when
+`DOMAIN` changes. To remove everything, including K3s: `sudo /usr/local/bin/k3s-uninstall.sh`.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| `... does not resolve to ...` | DNS records (see Requirements); wait for the TTL after creating them. |
+| `bundle files do not match SHA256SUMS`, `cannot import ...` or `image ... expected config ...` | The bundle is damaged or for another architecture: unpack a fresh copy. |
+| `LoadBalancer Services already use ports 80 or 443` | Another ingress (for example the bundled Traefik of an older K3s setup) holds the ports: remove it. |
+| `... without its network policy controller ...` | The existing K3s does not enforce NetworkPolicies; see Requirements. |
+| A pod shows `ErrImageNeverPull` | An image of the bundle is missing in K3s: rerun the installer of the bundle, which imports it again. |
+| `cannot pull ...` (checkout without bundle) | `TAG` must exist in the registry; the token needs `read_registry`. |
+| `no trusted certificate on https://keycloak...` | Ports 80 and 443 must reach the server from the internet. `sudo kubectl -n zeroray-front logs deploy/front` shows the Let's Encrypt errors. Let's Encrypt limits failed attempts; fix the cause before retrying. |
+| Portal login loops or shows an error | `sudo kubectl -n zeroray-controlplane logs deploy/zeroray-controlplane` |
+| Ray not `online` | `sudo kubectl -n zeroray-ray logs deploy/ray` |
+| A web application answers 404 on the front | It is missing in `APPS`: add it and rerun the script. |
+| Pods not running | `sudo kubectl get pods -A`; `sudo kubectl -n <namespace> describe pod <pod>` |
+
+## Limitations
+
+These hold for this installation only (ADR-0058):
+
+- **Client addresses.** The front receives connections on the node's host ports and sees the real client
+  address; it enforces `ADMIN_ALLOW` with it. The data plane takes the client address from the front's
+  `X-Forwarded-For` header and accepts that header only from the front's network, which is the only peer
+  allowed on its public port (ADR-0059). Policy conditions on address ranges and countries, rate limits and
+  the audit log therefore see the real client. Ray enrollment on `tunnel.<domain>` still sees the
+  front's address. Clients whose traffic reaches the front through a source-NATing router, or through a
+  forwarder on the node itself (for example an SSH reverse tunnel to `localhost:443`), and pods that hairpin
+  through the node's public address appear with that router's or the node's address (`10.42.0.1`): address
+  conditions, rate limits and the audit log then see that address. For real client addresses, forward ports
+  80 and 443 to the server without source NAT.
+- **Pod Security of the front.** Host ports are not allowed by the `restricted` or `baseline` levels, so the
+  namespace `zeroray-front` enforces `privileged`; the front's pod otherwise meets `restricted`, and
+  violations of it are still reported as warnings and audit events.
+- **Certificates per host over HTTP-01.** The front obtains one certificate per host name from Let's Encrypt,
+  not the wildcard certificate over DNS-01 that the control plane will manage itself (FR-CRT-02).
+- **New web applications** need a rerun of the script to get a route and a certificate on the front.
+- **Test realm.** The realm comes from `test/fixtures/keycloak`: fixed user names, a second factor required
+  (security key first by default, TOTP as an alternative).

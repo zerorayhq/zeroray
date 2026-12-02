@@ -1,0 +1,11 @@
+# oapi-codegen configuration for api/openapi/webhook.yaml (issue #9, ADR-0007).
+package: webhookapi
+output: webhook.gen.go
+generate:
+  models: true
+  chi-server: true
+  strict-server: true
+  client: true
+  embedded-spec: true
+output-options:
+  skip-prune: true

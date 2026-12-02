@@ -1,0 +1,11 @@
+# Politici
+
+O politică este un arbore de reguli combinate cu **toate** (ȘI), **oricare** (SAU) și **nu**. Subpoliticile sunt arbori reutilizabili la care fac referire alte politici.
+
+- Construiți arborele în vizualizarea **Arbore** sau editați documentul direct în vizualizarea **JSON**. Arborii nevalizi nu pot fi salvați; problema este afișată lângă nod.
+- Tipuri de reguli: utilizator, grup, browser, versiunea minimă a browserului, sistem de operare, interval de date, interval orar săptămânal, țară, intervale IP și webhook.
+- **Simularea** evaluează politica pentru un utilizator și un context descrise și marchează ce reguli au fost adevărate, false sau în așteptare.
+- **Versiunile** păstrează reviziile anterioare pentru a le putea compara.
+- Modificările ajung la sesiunile active în 10 secunde; o sesiune care nu mai este permisă se încheie.
+
+Dacă altcineva a salvat politica în timp ce o editați, veți fi întrebat cum să îmbinați cele două versiuni.

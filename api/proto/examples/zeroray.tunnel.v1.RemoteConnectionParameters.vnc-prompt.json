@@ -1,0 +1,7 @@
+{
+  "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a73",
+  "grantJti": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a76",
+  "expiresAt": "2026-11-23T10:05:00Z",
+  "protocol": "APPLICATION_PROTOCOL_VNC",
+  "credentialsMode": "REMOTE_CREDENTIALS_MODE_PROMPT"
+}

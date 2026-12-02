@@ -1,0 +1,93 @@
+# Values for the single-node installation: one Ubuntu host with a public DNS
+# name running K3s, installed by deploy/single-node/install.sh and described
+# in deploy/single-node/README.md (ADR-0058). It is meant for demos,
+# evaluations and internal tests, not for production: PostgreSQL, Keycloak
+# and MinIO are the bundled test dependencies, and the component
+# certificates are self-signed. The chart's "demo" profile of section 5.13
+# (sample targets, seeded policies) builds on it.
+#
+# A Traefik front (installed by the script, namespace zeroray-front) owns
+# the node's ports 80 and 443, terminates TLS with Let's Encrypt
+# certificates and forwards to the data plane, the Admin API and Keycloak,
+# which therefore all stay ClusterIP here.
+#
+# install.sh adds the host-specific values (baseDomain, image tag, Keycloak
+# URL, admin URL, realm file, the data plane join). Keep local changes in a
+# second values file (EXTRA_VALUES), not here.
+
+images:
+  pullPolicy: IfNotPresent
+  # K3s pulls from the private registry with the credentials install.sh
+  # writes to /etc/rancher/k3s/registries.yaml, so no pull Secret is needed.
+  pullSecrets: []
+
+controlplane:
+  pkcs11:
+    enabled: true
+    # The master key is created in the SoftHSM2 token on first start; the
+    # edge link, the break-glass token and the policy engine need it.
+    keyProvider: true
+  tls:
+    # Admin API listener behind the front, which verifies this certificate.
+    selfSigned: true
+  # Off: install.sh turns it on only while it configures the installation
+  # and turns it off again at the end (ADR-0021, ADR-0058).
+  breakGlassToken:
+    generate: false
+  networkPolicy:
+    # The https issuer (keycloak.<domain>) resolves in the cluster to the
+    # front, whose pod listens on 8443.
+    externalEgressPorts: [443, 8443]
+
+# Private ACME CA for the certificates of internal HTTPS applications
+# (ADR-0056); its root reaches the rays automatically.
+acmeCA:
+  enabled: true
+
+dataplane:
+  # One node: two replicas only cost memory.
+  replicas: 1
+  podDisruptionBudget:
+    minAvailable: 0
+  tls:
+    # Portal, tunnel and application hosts behind the front; rays pin
+    # this certificate (tunnel.<domain> is passed through unchanged).
+    selfSigned: true
+  service:
+    type: ClusterIP
+  # install.sh sets forwarded.trustedCIDRs to the node's pod CIDR, so the
+  # data plane takes the client address from the front's X-Forwarded-For
+  # (ADR-0059). Only the front may reach the public port, so no other pod
+  # in that range can choose its client address.
+  networkPolicy:
+    publicIngressFrom:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: zeroray-front
+
+database:
+  bundled:
+    enabled: true
+    storage:
+      size: 5Gi
+
+# Recording store (session recording) on the bundled MinIO.
+objectStorage:
+  bundled:
+    enabled: true
+    storage:
+      size: 10Gi
+
+keycloak:
+  bundled:
+    enabled: true
+    service:
+      type: ClusterIP
+    # TLS ends at the front, which sets X-Forwarded-*.
+    proxyHeaders: xforwarded
+    # The front blocks /admin on keycloak.<domain>; the admin console runs
+    # over a port-forward on http://localhost:8080/admin/.
+    adminHostname: http://localhost:8080
+    # Users, passwords, TOTP and security keys survive restarts.
+    persistence:
+      size: 1Gi

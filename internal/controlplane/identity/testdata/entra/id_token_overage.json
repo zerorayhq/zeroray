@@ -1,0 +1,21 @@
+{
+  "ver": "2.0",
+  "iss": "{{issuer}}",
+  "aud": "{{client_id}}",
+  "tid": "8f6c2a3e-1b4d-4e5f-9a6b-7c8d9e0f1a2b",
+  "oid": "4d1f0c1a-9b7e-4c55-8f39-2a6b1d3e5f70",
+  "sub": "Qm9yaXNfc3ViamVjdF9wYWlyd2lzZV9leGFtcGxl",
+  "preferred_username": "erin@tenant-a.example",
+  "name": "Erin Example",
+  "email": "erin@tenant-a.example",
+  "_claim_names": {
+    "groups": "src1"
+  },
+  "_claim_sources": {
+    "src1": {
+      "endpoint": "https://graph.windows.net/8f6c2a3e-1b4d-4e5f-9a6b-7c8d9e0f1a2b/users/4d1f0c1a-9b7e-4c55-8f39-2a6b1d3e5f70/getMemberObjects"
+    }
+  },
+  "uti": "fixture-uti",
+  "rh": "fixture-rh"
+}

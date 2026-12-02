@@ -1,0 +1,11 @@
+# Optional addition to compose.yaml for development and test installations
+# whose data plane has no publicly trusted certificate (FR-CRT-01):
+#
+#   ZERORAY_SERVER_CA_FILE=./dataplane-ca.crt \
+#     docker compose -f compose.yaml -f compose.server-ca.yaml up -d
+services:
+  ray:
+    environment:
+      ZERORAY_RAY_SERVER_CA_FILE: /etc/zeroray/server-ca.crt
+    volumes:
+      - ${ZERORAY_SERVER_CA_FILE:?set ZERORAY_SERVER_CA_FILE to the data plane CA certificate}:/etc/zeroray/server-ca.crt:ro

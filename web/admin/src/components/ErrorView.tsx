@@ -1,0 +1,28 @@
+import { Alert, isApiError } from "@zeroray/ui-kit";
+import { useI18n } from "../i18n/I18nProvider.tsx";
+import type { MessageKey } from "../i18n/catalog.ts";
+
+const known = [0, 400, 401, 403, 404, 409, 412, 422, 428, 429, 500, 502, 503] as const;
+
+export function errorMessageKey(e: unknown): MessageKey {
+  if (isApiError(e)) {
+    const s = (known as readonly number[]).includes(e.status) ? e.status : e.status >= 500 ? 500 : 400;
+    return `error.status.${s}` as MessageKey;
+  }
+  return "error.status.500";
+}
+
+/** An Admin API failure with its problem details and request ID. */
+export function ErrorView({ error, testId }: { error: unknown; testId?: string }) {
+  const { t } = useI18n();
+  const api = isApiError(error) ? error : undefined;
+  return (
+    <Alert tone="danger" title={t(errorMessageKey(error))} testId={testId ?? "api-error"}>
+      {api?.detail ? <p>{api.detail}</p> : null}
+      {api?.errors.map((e, i) => (
+        <p key={i}>{[e.pointer ?? e.field, e.message].filter(Boolean).join(": ")}</p>
+      ))}
+      {api?.requestId ? <p className="muted">{t("error.requestId", { id: api.requestId })}</p> : null}
+    </Alert>
+  );
+}

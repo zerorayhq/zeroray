@@ -1,0 +1,163 @@
+{
+  "revision": "42",
+  "snapshot": {
+    "generatedAt": "2026-11-23T10:00:00Z",
+    "settings": {
+      "baseDomain": "example.org",
+      "portalHostname": "portal.example.org",
+      "tunnelHostname": "tunnel.example.org",
+      "degradedModeMax": "300s",
+      "recordingNotice": {
+        "en": "This session is recorded.",
+        "de": "Diese Sitzung wird aufgezeichnet."
+      }
+    },
+    "applications": [
+      {
+        "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a72",
+        "name": "CRM",
+        "slug": "crm",
+        "protocol": "APPLICATION_PROTOCOL_HTTPS",
+        "rayGroupId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a74",
+        "enabled": true,
+        "recordingMode": "RECORDING_MODE_OFF",
+        "http": {
+          "maxRequestBytes": "1073741824",
+          "responseHeaderTimeout": "30s",
+          "idleTimeout": "300s",
+          "injectIdentityHeaders": true,
+          "upstreamHostHeader": "crm.internal.example.net"
+        }
+      },
+      {
+        "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a73",
+        "name": "Jump host",
+        "slug": "jump",
+        "protocol": "APPLICATION_PROTOCOL_RDP",
+        "rayGroupId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a74",
+        "enabled": true,
+        "recordingMode": "RECORDING_MODE_REQUIRED",
+        "remoteIdleTimeout": "900s"
+      }
+    ],
+    "routes": [
+      {
+        "hostname": "portal.example.org",
+        "kind": "ROUTE_KIND_PORTAL",
+        "certificateId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7a"
+      },
+      {
+        "hostname": "crm.example.org",
+        "kind": "ROUTE_KIND_APPLICATION",
+        "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a72",
+        "certificateId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7a"
+      },
+      {
+        "hostname": "tunnel.example.org",
+        "kind": "ROUTE_KIND_TUNNEL",
+        "certificateId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7a"
+      }
+    ],
+    "rayGroups": [
+      {
+        "rayGroupId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a74",
+        "name": "datacenter-a",
+        "rays": [
+          {
+            "rayId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a75",
+            "name": "conn-a1.internal.example.net",
+            "state": "RAY_STATE_ACTIVE"
+          }
+        ],
+        "rayConfig": {
+          "payloadType": "zeroray.tunnel.v1.RayConfig",
+          "payload": "ZXhhbXBsZS1vbmx5OnJheS1jb25maWctc2VyaWFsaXplZC1wYXlsb2Fk",
+          "keyId": "Zm9yLWV4YW1wbGVzLW9ubA",
+          "signature": "ZXhhbXBsZS1vbmx5OmVkMjU1MTktc2lnbmF0dXJlZXhhbXBsZS1vbmx5OmVkMjU1MTktc2lnbmF0dXJlZXhhbQ==",
+          "signerCertificateChain": [
+            "ZXhhbXBsZS1vbmx5OnNpZ25lci1jZXJ0aWZpY2F0ZS1kZXI="
+          ]
+        }
+      }
+    ],
+    "serverCertificates": [
+      {
+        "certificateId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7a",
+        "dnsNames": [
+          "example.org",
+          "*.example.org"
+        ],
+        "certificateChain": [
+          "ZXhhbXBsZS1vbmx5OmxlYWYtY2VydGlmaWNhdGUtZGVy",
+          "ZXhhbXBsZS1vbmx5OmludGVybWVkaWF0ZS1jZXJ0aWZpY2F0ZS1kZXI="
+        ],
+        "privateKey": "ZXhhbXBsZS1vbmx5OnBsYWNlaG9sZGVyLW5vdC1hLWtleQ==",
+        "notAfter": "2027-02-21T00:00:00Z"
+      }
+    ],
+    "trustBundle": {
+      "componentCaCertificates": [
+        "ZXhhbXBsZS1vbmx5OmNvbXBvbmVudC1jYS1kZXI="
+      ],
+      "revokedCertificateSerials": [
+        "5f3a9c0d1e2b"
+      ]
+    },
+    "grantKeys": {
+      "keys": [
+        {
+          "keyId": "Zm9yLWV4YW1wbGVzLW9ubA",
+          "publicKey": "ZXhhbXBsZS1vbmx5OmVkMjU1MTktcHVibGljLWtleWU=",
+          "notBefore": "2026-11-23T00:00:00Z",
+          "notAfter": "2026-11-25T00:00:00Z"
+        },
+        {
+          "keyId": "cHJldmlvdXMta2V5LWV4YW",
+          "publicKey": "ZXhhbXBsZS1vbmx5OmVkMjU1MTktcHVibGljLWtleWU=",
+          "notBefore": "2026-11-22T00:00:00Z",
+          "notAfter": "2026-11-24T00:00:00Z"
+        }
+      ]
+    },
+    "tunnelMap": {
+      "generation": "77",
+      "replicas": [
+        {
+          "replicaId": "dataplane-0",
+          "peerAddress": "dataplane-0.dataplane.zeroray-dmz.svc:8444"
+        },
+        {
+          "replicaId": "dataplane-1",
+          "peerAddress": "dataplane-1.dataplane.zeroray-dmz.svc:8444"
+        }
+      ],
+      "entries": [
+        {
+          "replicaId": "dataplane-0",
+          "rayId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a75",
+          "rayGroupId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a74",
+          "tunnelCount": 1,
+          "status": "COMPONENT_STATUS_READY",
+          "openStreams": 12
+        },
+        {
+          "replicaId": "dataplane-1",
+          "rayId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a75",
+          "rayGroupId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a74",
+          "tunnelCount": 1,
+          "status": "COMPONENT_STATUS_READY",
+          "openStreams": 12
+        }
+      ]
+    },
+    "identityProviders": [
+      {
+        "idpId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71",
+        "displayName": "Company login",
+        "emailDomains": [
+          "example.org"
+        ]
+      }
+    ]
+  }
+}

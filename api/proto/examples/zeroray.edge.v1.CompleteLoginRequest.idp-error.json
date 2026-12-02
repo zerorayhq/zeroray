@@ -1,0 +1,15 @@
+{
+  "state": "example-state",
+  "browserBinding": "example-browser-binding",
+  "error": "access_denied",
+  "errorDescription": "User cancelled login",
+  "context": {
+    "clientIp": "198.51.100.23",
+    "userAgent": "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
+    "clientHints": {
+      "sec-ch-ua-platform": "\"Linux\""
+    },
+    "acceptLanguage": "de-DE,de;q=0.9,en;q=0.8",
+    "requestId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a78"
+  }
+}

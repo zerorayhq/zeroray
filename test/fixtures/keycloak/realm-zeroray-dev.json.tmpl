@@ -1,0 +1,163 @@
+{
+  "realm": "zeroray-dev",
+  "displayName": "ZeroRay development (fixture data only)",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "resetPasswordAllowed": false,
+  "bruteForceProtected": true,
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 36000,
+  "otpPolicyType": "totp",
+  "otpPolicyAlgorithm": "HmacSHA1",
+  "otpPolicyDigits": 6,
+  "otpPolicyPeriod": 30,
+  "otpPolicyLookAheadWindow": 1,
+  "browserFlow": "zeroray browser",
+  "authenticationFlows": [
+    {
+      "alias": "zeroray browser",
+      "description": "Browser login: password, then TOTP; each step sets its amr value for ssoSessionMaxLifespan (FR-IDN-04). The TOTP enrollment login runs no OTP form, so its amr is empty.",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        { "authenticator": "auth-cookie", "requirement": "ALTERNATIVE", "priority": 10, "autheticatorFlow": false, "userSetupAllowed": false },
+        { "authenticator": "identity-provider-redirector", "requirement": "ALTERNATIVE", "priority": 25, "autheticatorFlow": false, "userSetupAllowed": false },
+        { "flowAlias": "zeroray browser forms", "requirement": "ALTERNATIVE", "priority": 30, "autheticatorFlow": true, "userSetupAllowed": false }
+      ]
+    },
+    {
+      "alias": "zeroray browser forms",
+      "description": "Username and password form, then the OTP form.",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        { "authenticator": "auth-username-password-form", "authenticatorConfig": "amr pwd", "requirement": "REQUIRED", "priority": 10, "autheticatorFlow": false, "userSetupAllowed": false },
+        { "flowAlias": "zeroray browser otp", "requirement": "CONDITIONAL", "priority": 20, "autheticatorFlow": true, "userSetupAllowed": false }
+      ]
+    },
+    {
+      "alias": "zeroray browser otp",
+      "description": "OTP form for users with OTP configured (every fixture user must configure it).",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        { "authenticator": "conditional-user-configured", "requirement": "REQUIRED", "priority": 10, "autheticatorFlow": false, "userSetupAllowed": false },
+        { "authenticator": "auth-otp-form", "authenticatorConfig": "amr otp", "requirement": "REQUIRED", "priority": 20, "autheticatorFlow": false, "userSetupAllowed": false }
+      ]
+    }
+  ],
+  "authenticatorConfig": [
+    { "alias": "amr pwd", "config": { "default.reference.value": "pwd", "default.reference.maxAge": "36000" } },
+    { "alias": "amr otp", "config": { "default.reference.value": "otp", "default.reference.maxAge": "36000" } }
+  ],
+  "requiredActions": [
+    {
+      "alias": "CONFIGURE_TOTP",
+      "name": "Configure OTP",
+      "providerId": "CONFIGURE_TOTP",
+      "enabled": true,
+      "defaultAction": true,
+      "priority": 10,
+      "config": {}
+    }
+  ],
+  "groups": [
+    { "name": "zeroray-admins", "path": "/zeroray-admins" },
+    { "name": "engineering", "path": "/engineering" },
+    { "name": "contractors", "path": "/contractors" }
+  ],
+  "users": [
+    {
+      "username": "alice",
+      "email": "alice@dev.zeroray.invalid",
+      "emailVerified": true,
+      "firstName": "Alice",
+      "lastName": "Admin",
+      "enabled": true,
+      "requiredActions": ["CONFIGURE_TOTP"],
+      "groups": ["/zeroray-admins", "/engineering"],
+      "credentials": [{ "type": "password", "value": "@ALICE_PASSWORD@", "temporary": false }]
+    },
+    {
+      "username": "bob",
+      "email": "bob@dev.zeroray.invalid",
+      "emailVerified": true,
+      "firstName": "Bob",
+      "lastName": "Engineer",
+      "enabled": true,
+      "requiredActions": ["CONFIGURE_TOTP"],
+      "groups": ["/engineering"],
+      "credentials": [{ "type": "password", "value": "@BOB_PASSWORD@", "temporary": false }]
+    },
+    {
+      "username": "carol",
+      "email": "carol@dev.zeroray.invalid",
+      "emailVerified": true,
+      "firstName": "Carol",
+      "lastName": "Contractor",
+      "enabled": true,
+      "requiredActions": ["CONFIGURE_TOTP"],
+      "groups": ["/contractors"],
+      "credentials": [{ "type": "password", "value": "@CAROL_PASSWORD@", "temporary": false }]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "zeroray-controlplane",
+      "name": "ZeroRay control plane",
+      "description": "OIDC client for user and admin login (FR-IDN-01). Development fixture.",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "@CLIENT_SECRET@",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": [
+        "https://portal.zeroray.localhost/api/portal/v1/auth/callback",
+        "https://admin.zeroray.localhost/api/admin/v1/auth/callback",
+        "http://localhost:18443/api/portal/v1/auth/callback",
+        "http://localhost:18444/api/admin/v1/auth/callback"
+      ],
+      "webOrigins": ["+"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "https://portal.zeroray.localhost/*##https://admin.zeroray.localhost/*"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "consentRequired": false,
+          "config": {
+            "full.path": "false",
+            "claim.name": "groups",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "amr",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-amr-mapper",
+          "consentRequired": false,
+          "config": {
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ]
+}

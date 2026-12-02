@@ -1,0 +1,11 @@
+# oapi-codegen configuration for api/openapi/admin.yaml (issue #9, ADR-0007).
+package: adminapi
+output: admin.gen.go
+generate:
+  models: true
+  chi-server: true
+  strict-server: true
+  client: true
+  embedded-spec: true
+output-options:
+  skip-prune: true

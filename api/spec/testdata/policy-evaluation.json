@@ -1,0 +1,4681 @@
+{
+  "specification": "api/spec/policy-evaluation.md",
+  "schema": "api/schema/policy.json",
+  "subpolicies": {
+    "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a83": {
+      "schema": "zeroray.policy/v1",
+      "root": {
+        "all": [
+          {
+            "rule": "browser",
+            "in": [
+              "chrome",
+              "edge"
+            ]
+          },
+          {
+            "rule": "browser_min_version",
+            "min": {
+              "chrome": 140,
+              "edge": 140
+            }
+          },
+          {
+            "not": {
+              "rule": "os",
+              "in": [
+                "ios",
+                "android"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a92": {
+      "schema": "zeroray.policy/v1",
+      "timezone": "UTC",
+      "root": {
+        "rule": "time_period",
+        "days": [
+          "mon",
+          "tue",
+          "wed",
+          "thu",
+          "fri"
+        ],
+        "from": "07:00",
+        "to": "19:00"
+      }
+    },
+    "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a93": {
+      "schema": "zeroray.policy/v1",
+      "root": {
+        "all": [
+          {
+            "rule": "user",
+            "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+            "in": [
+              "u-alice"
+            ]
+          },
+          {
+            "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a94"
+          }
+        ]
+      }
+    },
+    "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a94": {
+      "schema": "zeroray.policy/v1",
+      "root": {
+        "any": [
+          {
+            "rule": "user",
+            "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+            "in": [
+              "u-bob"
+            ]
+          },
+          {
+            "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a93"
+          }
+        ]
+      }
+    },
+    "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a95": {
+      "schema": "zeroray.policy/v1",
+      "root": {
+        "not": {
+          "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a95"
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "user_match",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "user",
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "in": [
+            "u-alice"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "user_other_subject",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "user",
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "in": [
+            "u-bob"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "user_other_idp",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "user",
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71",
+          "in": [
+            "u-alice"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "group_member",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "group",
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "in": [
+            "grp-ops",
+            "grp-sre"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "group_not_member",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "group",
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "in": [
+            "grp-ops",
+            "grp-sre"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "group_other_idp",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "group",
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71",
+          "in": [
+            "grp-ops"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "group_no_groups",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "group",
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "in": [
+            "grp-ops",
+            "grp-sre"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "browser_listed",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "browser",
+          "in": [
+            "chrome",
+            "edge"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "browser_not_listed",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "browser",
+          "in": [
+            "chrome",
+            "edge"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "browser_unknown",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "browser",
+          "in": [
+            "chrome",
+            "edge"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": null,
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "browser_min_version_above",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "browser_min_version",
+          "min": {
+            "chrome": 140,
+            "firefox": 128
+          }
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "browser_min_version_equal",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "browser_min_version",
+          "min": {
+            "chrome": 140,
+            "firefox": 128
+          }
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "browser_min_version_below",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "browser_min_version",
+          "min": {
+            "chrome": 140,
+            "firefox": 128
+          }
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 139
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "browser_min_version_family_not_in_map",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "browser_min_version",
+          "min": {
+            "chrome": 140,
+            "firefox": 128
+          }
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "safari",
+            "major": 19
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "browser_min_version_unknown_browser",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "browser_min_version",
+          "min": {
+            "chrome": 140,
+            "firefox": 128
+          }
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": null,
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "os_listed",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "os",
+          "in": [
+            "linux",
+            "macos"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "os_not_listed",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "os",
+          "in": [
+            "linux",
+            "macos"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "windows"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "os_unknown",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "os",
+          "in": [
+            "linux",
+            "macos"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": null
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "date_range_inside",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "rule": "date_range",
+          "from": "2026-11-20",
+          "to": "2026-11-30"
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "date_range_first_day",
+      "description": "23:30 UTC on 19 Nov is 00:30 on 20 Nov in Prague.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "rule": "date_range",
+          "from": "2026-11-20",
+          "to": "2026-11-30"
+        }
+      },
+      "context": {
+        "time": "2026-11-19T23:30:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "date_range_last_day",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "rule": "date_range",
+          "from": "2026-11-20",
+          "to": "2026-11-30"
+        }
+      },
+      "context": {
+        "time": "2026-11-30T22:59:59Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "date_range_after_in_zone",
+      "description": "00:00 on 1 Dec in Prague.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "rule": "date_range",
+          "from": "2026-11-20",
+          "to": "2026-11-30"
+        }
+      },
+      "context": {
+        "time": "2026-11-30T23:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "date_range_after_utc_default",
+      "description": "Without timezone the document uses UTC, where it is still 30 Nov.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "date_range",
+          "from": "2026-11-20",
+          "to": "2026-11-30"
+        }
+      },
+      "context": {
+        "time": "2026-11-30T23:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "date_range_before",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "rule": "date_range",
+          "from": "2026-11-20",
+          "to": "2026-11-30"
+        }
+      },
+      "context": {
+        "time": "2026-11-01T12:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "time_period_inside",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "rule": "time_period",
+          "days": [
+            "mon",
+            "tue",
+            "wed",
+            "thu",
+            "fri"
+          ],
+          "from": "07:00",
+          "to": "19:00"
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "time_period_at_from",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "rule": "time_period",
+          "days": [
+            "mon",
+            "tue",
+            "wed",
+            "thu",
+            "fri"
+          ],
+          "from": "07:00",
+          "to": "19:00"
+        }
+      },
+      "context": {
+        "time": "2026-11-23T06:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "time_period_at_to_exclusive",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "rule": "time_period",
+          "days": [
+            "mon",
+            "tue",
+            "wed",
+            "thu",
+            "fri"
+          ],
+          "from": "07:00",
+          "to": "19:00"
+        }
+      },
+      "context": {
+        "time": "2026-11-23T18:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "time_period_weekend",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "rule": "time_period",
+          "days": [
+            "mon",
+            "tue",
+            "wed",
+            "thu",
+            "fri"
+          ],
+          "from": "07:00",
+          "to": "19:00"
+        }
+      },
+      "context": {
+        "time": "2026-11-28T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "time_period_utc_vs_zone",
+      "description": "18:30 UTC is inside 07:00-19:00 UTC but outside in Prague.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "time_period",
+          "days": [
+            "mon",
+            "tue",
+            "wed",
+            "thu",
+            "fri"
+          ],
+          "from": "07:00",
+          "to": "19:00"
+        }
+      },
+      "context": {
+        "time": "2026-11-23T18:30:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "time_period_overnight_start_day",
+      "description": "Friday 23:30 local.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "rule": "time_period",
+          "days": [
+            "fri"
+          ],
+          "from": "22:00",
+          "to": "06:00"
+        }
+      },
+      "context": {
+        "time": "2026-11-27T22:30:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "time_period_overnight_next_morning",
+      "description": "Saturday 04:00 local belongs to the Friday window.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "rule": "time_period",
+          "days": [
+            "fri"
+          ],
+          "from": "22:00",
+          "to": "06:00"
+        }
+      },
+      "context": {
+        "time": "2026-11-28T03:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "time_period_overnight_wrong_day",
+      "description": "Saturday 23:30 local; Saturday is not listed.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "rule": "time_period",
+          "days": [
+            "fri"
+          ],
+          "from": "22:00",
+          "to": "06:00"
+        }
+      },
+      "context": {
+        "time": "2026-11-28T22:30:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "time_period_overnight_after_end",
+      "description": "Saturday 06:00 local; the window ended.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "rule": "time_period",
+          "days": [
+            "fri"
+          ],
+          "from": "22:00",
+          "to": "06:00"
+        }
+      },
+      "context": {
+        "time": "2026-11-28T05:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "time_period_overnight_sunday_into_monday",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "rule": "time_period",
+          "days": [
+            "sun"
+          ],
+          "from": "22:00",
+          "to": "06:00"
+        }
+      },
+      "context": {
+        "time": "2026-11-23T01:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "time_period_full_day",
+      "description": "from == to is 24 hours starting Monday 05:00; Tuesday 04:00 local is inside.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "rule": "time_period",
+          "days": [
+            "mon"
+          ],
+          "from": "05:00",
+          "to": "05:00"
+        }
+      },
+      "context": {
+        "time": "2026-11-24T03:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "time_period_full_day_after",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "rule": "time_period",
+          "days": [
+            "mon"
+          ],
+          "from": "05:00",
+          "to": "05:00"
+        }
+      },
+      "context": {
+        "time": "2026-11-24T04:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "time_period_until_midnight",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "rule": "time_period",
+          "days": [
+            "mon"
+          ],
+          "from": "18:00",
+          "to": "24:00"
+        }
+      },
+      "context": {
+        "time": "2026-11-23T22:59:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "country_listed",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "country",
+          "in": [
+            "CZ",
+            "DE"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "country_not_listed",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "country",
+          "in": [
+            "CZ",
+            "DE"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "AT",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "country_unknown",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "country",
+          "in": [
+            "CZ",
+            "DE"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": null,
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "not_country_unknown",
+      "description": "Unknown location does not match, so its negation is true.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "not": {
+            "rule": "country",
+            "in": [
+              "CZ",
+              "DE"
+            ]
+          }
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": null,
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "ip_range_v4_inside",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "ip_range",
+          "in": [
+            "10.20.0.0/16",
+            "2001:db8:100::/48"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "ip_range_v4_outside",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "ip_range",
+          "in": [
+            "10.20.0.0/16",
+            "2001:db8:100::/48"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.21.0.1",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "ip_range_v6_inside",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "ip_range",
+          "in": [
+            "10.20.0.0/16",
+            "2001:db8:100::/48"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "2001:db8:100::5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "ip_range_v6_outside",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "ip_range",
+          "in": [
+            "10.20.0.0/16",
+            "2001:db8:100::/48"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "2001:db8:200::5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "ip_range_v4_mapped_v6",
+      "description": "IPv4-mapped IPv6 client addresses are compared as IPv4.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "ip_range",
+          "in": [
+            "10.20.0.0/16",
+            "2001:db8:100::/48"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "::ffff:10.20.3.4",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "mfa_method_present",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "mfa",
+          "methods": [
+            "otp",
+            "hwk"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "mfa_method_absent",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "mfa",
+          "methods": [
+            "hwk"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "mfa_acr_match",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "mfa",
+          "acr": [
+            "urn:example:acr:mfa"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "mfa_no_claims",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "mfa",
+          "methods": [
+            "otp"
+          ],
+          "acr": [
+            "urn:example:acr:mfa"
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [],
+          "acr": null
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "webhook_cached_allow",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "webhook",
+          "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85": "allow"
+        }
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "webhook_cached_deny",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "webhook",
+          "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85": "deny"
+        }
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "webhook_no_verdict_pending",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "webhook",
+          "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "pending",
+        "decision": "deny",
+        "reason": "pending",
+        "webhook_calls": [
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+        ]
+      }
+    },
+    {
+      "name": "webhook_no_verdict_on_pending_allow",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "webhook",
+          "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85",
+          "on_pending": "allow"
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": [
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+        ]
+      }
+    },
+    {
+      "name": "webhook_no_verdict_on_pending_deny",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "webhook",
+          "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85",
+          "on_pending": "deny"
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85": "none"
+        }
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": [
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+        ]
+      }
+    },
+    {
+      "name": "webhook_error_default_deny",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "webhook",
+          "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85": "error"
+        }
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "webhook_error_on_error_allow",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "webhook",
+          "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85",
+          "on_error": "allow"
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85": "error"
+        }
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "all_true",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "user",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "u-alice"
+              ]
+            },
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-ops",
+                "grp-sre"
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "all_one_false",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "user",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "u-alice"
+              ]
+            },
+            {
+              "rule": "user",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "u-bob"
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "all_true_and_pending",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "user",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "u-alice"
+              ]
+            },
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "pending",
+        "decision": "deny",
+        "reason": "pending",
+        "webhook_calls": [
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+        ]
+      }
+    },
+    {
+      "name": "all_false_short_circuits_webhook",
+      "description": "The result does not depend on the webhook, so no call is started.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+            },
+            {
+              "rule": "user",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "u-bob"
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "any_one_true",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "any": [
+            {
+              "rule": "user",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "u-bob"
+              ]
+            },
+            {
+              "rule": "user",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "u-alice"
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "any_all_false",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "any": [
+            {
+              "rule": "user",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "u-bob"
+              ]
+            },
+            {
+              "rule": "os",
+              "in": [
+                "windows"
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "any_false_and_pending",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "any": [
+            {
+              "rule": "user",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "u-bob"
+              ]
+            },
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "pending",
+        "decision": "deny",
+        "reason": "pending",
+        "webhook_calls": [
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+        ]
+      }
+    },
+    {
+      "name": "any_true_short_circuits_webhook",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "any": [
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+            },
+            {
+              "rule": "user",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "u-alice"
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "not_true",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "not": {
+            "rule": "user",
+            "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+            "in": [
+              "u-alice"
+            ]
+          }
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "not_false",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "not": {
+            "rule": "user",
+            "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+            "in": [
+              "u-bob"
+            ]
+          }
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "not_pending",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "not": {
+            "rule": "webhook",
+            "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+          }
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "pending",
+        "decision": "deny",
+        "reason": "pending",
+        "webhook_calls": [
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+        ]
+      }
+    },
+    {
+      "name": "any_two_webhooks_pending",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "any": [
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+            },
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a86"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "pending",
+        "decision": "deny",
+        "reason": "pending",
+        "webhook_calls": [
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85",
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a86"
+        ]
+      }
+    },
+    {
+      "name": "all_cached_deny_skips_second_webhook",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a86"
+            },
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85": "deny"
+        }
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "all_cached_allow_needs_second_webhook",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a86"
+            },
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85": "allow"
+        }
+      },
+      "expected": {
+        "root": "pending",
+        "decision": "deny",
+        "reason": "pending",
+        "webhook_calls": [
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a86"
+        ]
+      }
+    },
+    {
+      "name": "nested_mixed",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "any": [
+            {
+              "all": [
+                {
+                  "rule": "user",
+                  "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+                  "in": [
+                    "u-bob"
+                  ]
+                },
+                {
+                  "rule": "webhook",
+                  "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+                }
+              ]
+            },
+            {
+              "all": [
+                {
+                  "rule": "group",
+                  "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+                  "in": [
+                    "grp-ops",
+                    "grp-sre"
+                  ]
+                },
+                {
+                  "not": {
+                    "rule": "os",
+                    "in": [
+                      "windows"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "nested_pending_through_not",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "user",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "u-alice"
+              ]
+            },
+            {
+              "not": {
+                "any": [
+                  {
+                    "rule": "user",
+                    "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+                    "in": [
+                      "u-bob"
+                    ]
+                  },
+                  {
+                    "rule": "webhook",
+                    "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "pending",
+        "decision": "deny",
+        "reason": "pending",
+        "webhook_calls": [
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+        ]
+      }
+    },
+    {
+      "name": "ref_true",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-ops",
+                "grp-sre"
+              ]
+            },
+            {
+              "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a83"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "ref_false",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-ops",
+                "grp-sre"
+              ]
+            },
+            {
+              "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a83"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 120
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "ref_uses_own_timezone",
+      "description": "Rules inside a sub-policy use the sub-policy's time zone (UTC), not the referencing policy's.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a92"
+        }
+      },
+      "context": {
+        "time": "2026-11-23T18:30:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "ref_missing",
+      "description": "A missing sub-policy denies even when evaluation would not reach it.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "any": [
+            {
+              "rule": "user",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "u-alice"
+              ]
+            },
+            {
+              "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a96"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": null,
+        "decision": "deny",
+        "reason": "policy_invalid",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "ref_cycle",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a93"
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": null,
+        "decision": "deny",
+        "reason": "policy_invalid",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "ref_self_cycle",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a95"
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": null,
+        "decision": "deny",
+        "reason": "policy_invalid",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "depth_8_allowed",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "all": [
+                {
+                  "all": [
+                    {
+                      "all": [
+                        {
+                          "all": [
+                            {
+                              "all": [
+                                {
+                                  "all": [
+                                    {
+                                      "rule": "user",
+                                      "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+                                      "in": [
+                                        "u-alice"
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "depth_9_rejected",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "all": [
+                {
+                  "all": [
+                    {
+                      "all": [
+                        {
+                          "all": [
+                            {
+                              "all": [
+                                {
+                                  "all": [
+                                    {
+                                      "all": [
+                                        {
+                                          "rule": "user",
+                                          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+                                          "in": [
+                                            "u-alice"
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": null,
+        "decision": "deny",
+        "reason": "policy_invalid",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "depth_9_through_ref",
+      "description": "The sub-policy's root is a child of the ref node: ref at depth 6, sub-policy root at 7, its rule children at 8, the not's child at 9.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "all": [
+                {
+                  "all": [
+                    {
+                      "all": [
+                        {
+                          "all": [
+                            {
+                              "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a83"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": null,
+        "decision": "deny",
+        "reason": "policy_invalid",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "depth_8_through_ref",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "all": [
+                {
+                  "all": [
+                    {
+                      "all": [
+                        {
+                          "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a83"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "no_policy",
+      "description": "An application without a policy is denied (FR-POL-01).",
+      "policy": null,
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": null,
+        "decision": "deny",
+        "reason": "no_policy",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "spec_example_cached_allow",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "all": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-ops"
+              ]
+            },
+            {
+              "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a83"
+            },
+            {
+              "any": [
+                {
+                  "rule": "ip_range",
+                  "in": [
+                    "10.20.0.0/16"
+                  ]
+                },
+                {
+                  "all": [
+                    {
+                      "rule": "country",
+                      "in": [
+                        "CZ",
+                        "DE"
+                      ]
+                    },
+                    {
+                      "rule": "mfa",
+                      "methods": [
+                        "otp",
+                        "fido",
+                        "mfa"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "rule": "time_period",
+              "days": [
+                "mon",
+                "tue",
+                "wed",
+                "thu",
+                "fri"
+              ],
+              "from": "07:00",
+              "to": "19:00"
+            },
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85",
+              "on_pending": "deny",
+              "on_error": "deny"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85": "allow"
+        }
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "spec_example_no_verdict",
+      "description": "on_pending deny: the call starts, the decision is deny without waiting.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "all": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-ops"
+              ]
+            },
+            {
+              "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a83"
+            },
+            {
+              "any": [
+                {
+                  "rule": "ip_range",
+                  "in": [
+                    "10.20.0.0/16"
+                  ]
+                },
+                {
+                  "all": [
+                    {
+                      "rule": "country",
+                      "in": [
+                        "CZ",
+                        "DE"
+                      ]
+                    },
+                    {
+                      "rule": "mfa",
+                      "methods": [
+                        "otp",
+                        "fido",
+                        "mfa"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "rule": "time_period",
+              "days": [
+                "mon",
+                "tue",
+                "wed",
+                "thu",
+                "fri"
+              ],
+              "from": "07:00",
+              "to": "19:00"
+            },
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85",
+              "on_pending": "deny",
+              "on_error": "deny"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": [
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+        ]
+      }
+    },
+    {
+      "name": "spec_example_outside_office_with_mfa",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "all": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-ops"
+              ]
+            },
+            {
+              "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a83"
+            },
+            {
+              "any": [
+                {
+                  "rule": "ip_range",
+                  "in": [
+                    "10.20.0.0/16"
+                  ]
+                },
+                {
+                  "all": [
+                    {
+                      "rule": "country",
+                      "in": [
+                        "CZ",
+                        "DE"
+                      ]
+                    },
+                    {
+                      "rule": "mfa",
+                      "methods": [
+                        "otp",
+                        "fido",
+                        "mfa"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "rule": "time_period",
+              "days": [
+                "mon",
+                "tue",
+                "wed",
+                "thu",
+                "fri"
+              ],
+              "from": "07:00",
+              "to": "19:00"
+            },
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85",
+              "on_pending": "deny",
+              "on_error": "deny"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "198.51.100.9",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85": "allow"
+        }
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "spec_example_outside_office_without_mfa",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "all": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-ops"
+              ]
+            },
+            {
+              "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a83"
+            },
+            {
+              "any": [
+                {
+                  "rule": "ip_range",
+                  "in": [
+                    "10.20.0.0/16"
+                  ]
+                },
+                {
+                  "all": [
+                    {
+                      "rule": "country",
+                      "in": [
+                        "CZ",
+                        "DE"
+                      ]
+                    },
+                    {
+                      "rule": "mfa",
+                      "methods": [
+                        "otp",
+                        "fido",
+                        "mfa"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "rule": "time_period",
+              "days": [
+                "mon",
+                "tue",
+                "wed",
+                "thu",
+                "fri"
+              ],
+              "from": "07:00",
+              "to": "19:00"
+            },
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85",
+              "on_pending": "deny",
+              "on_error": "deny"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "198.51.100.9",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85": "allow"
+        }
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "spec_example_evening",
+      "description": "Outside the time window, so the webhook is not called.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "all": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-ops"
+              ]
+            },
+            {
+              "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a83"
+            },
+            {
+              "any": [
+                {
+                  "rule": "ip_range",
+                  "in": [
+                    "10.20.0.0/16"
+                  ]
+                },
+                {
+                  "all": [
+                    {
+                      "rule": "country",
+                      "in": [
+                        "CZ",
+                        "DE"
+                      ]
+                    },
+                    {
+                      "rule": "mfa",
+                      "methods": [
+                        "otp",
+                        "fido",
+                        "mfa"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "rule": "time_period",
+              "days": [
+                "mon",
+                "tue",
+                "wed",
+                "thu",
+                "fri"
+              ],
+              "from": "07:00",
+              "to": "19:00"
+            },
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85",
+              "on_pending": "deny",
+              "on_error": "deny"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T19:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    }
+  ]
+}

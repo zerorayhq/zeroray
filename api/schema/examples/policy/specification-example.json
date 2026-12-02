@@ -1,0 +1,66 @@
+{
+  "schema": "zeroray.policy/v1",
+  "timezone": "Europe/Prague",
+  "root": {
+    "all": [
+      {
+        "rule": "group",
+        "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+        "in": [
+          "grp-ops"
+        ]
+      },
+      {
+        "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a83",
+        "label": "Managed browser"
+      },
+      {
+        "any": [
+          {
+            "rule": "ip_range",
+            "in": [
+              "10.20.0.0/16"
+            ]
+          },
+          {
+            "all": [
+              {
+                "rule": "country",
+                "in": [
+                  "CZ",
+                  "DE"
+                ]
+              },
+              {
+                "rule": "mfa",
+                "methods": [
+                  "otp",
+                  "fido",
+                  "mfa"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "rule": "time_period",
+        "days": [
+          "mon",
+          "tue",
+          "wed",
+          "thu",
+          "fri"
+        ],
+        "from": "07:00",
+        "to": "19:00"
+      },
+      {
+        "rule": "webhook",
+        "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85",
+        "on_pending": "deny",
+        "on_error": "deny"
+      }
+    ]
+  }
+}

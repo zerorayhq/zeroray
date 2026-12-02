@@ -1,0 +1,26 @@
+{
+  "_comment": "Components that an SBOM scan cannot see because the upstream image builds them from source instead of installing packages (ADR-0048). Keyed by image name (last path element of the repository). Versions read from the pkg-config files of guacamole/guacd:1.6.0@sha256:8974eaa9..., the base of the ray release image (deploy/ray/Dockerfile, ADR-0035). Update when GUACD_IMAGE changes.",
+  "ray": [
+    {"name": "guacamole-server (guacd, libguac)", "version": "1.6.0", "license": "Apache-2.0",
+     "source": "https://archive.apache.org/dist/guacamole/1.6.0/source/guacamole-server-1.6.0.tar.gz"},
+    {"name": "FreeRDP (libfreerdp2, libwinpr2)", "version": "2.11.7", "license": "Apache-2.0",
+     "source": "https://github.com/FreeRDP/FreeRDP/archive/refs/tags/2.11.7.tar.gz"},
+    {"name": "LibVNCServer (libvncclient, libvncserver)", "version": "0.9.15", "license": "GPL-2.0-or-later",
+     "source": "https://github.com/LibVNC/libvncserver/archive/refs/tags/LibVNCServer-0.9.15.tar.gz"},
+    {"name": "libssh2", "version": "1.11.1_DEV", "license": "BSD-3-Clause",
+     "source": "https://github.com/libssh2/libssh2 (development snapshot of 1.11.1 as built by the guacd image)"},
+    {"name": "libtelnet", "version": "0.23", "license": "LicenseRef-public-domain",
+     "source": "https://github.com/seanmiddleditch/libtelnet/archive/refs/tags/0.23.tar.gz"},
+    {"name": "libwebsockets", "version": "4.3.5", "license": "MIT",
+     "source": "https://github.com/warmcat/libwebsockets/archive/refs/tags/v4.3.5.tar.gz"}
+  ],
+  "_comment_acme-ca": "Go binaries of the private ACME CA image (FR-CRT-03, ADR-0056). Syft does not look up Go module licences, so the image's own binaries are listed here. Versions from 'go version -m' on /usr/local/bin of docker.io/smallstep/step-ca:0.30.2-hsm@sha256:22e4c0d73b10a031fed40a31d0736c2f4538995da2c083556565dd282a9d2c92, the base of deploy/acme-ca/Dockerfile. SoftHSM2 is a Debian package whose DEP-5 copyright file gives its licences (BSD-2-Clause and others), so the SBOM already lists it. Update when the base image changes.",
+  "acme-ca": [
+    {"name": "step-ca (github.com/smallstep/certificates)", "version": "0.30.2", "license": "Apache-2.0",
+     "source": "https://github.com/smallstep/certificates/archive/refs/tags/v0.30.2.tar.gz"},
+    {"name": "step CLI (github.com/smallstep/cli)", "version": "0.30.2", "license": "Apache-2.0",
+     "source": "https://github.com/smallstep/cli/archive/refs/tags/v0.30.2.tar.gz"},
+    {"name": "step-kms-plugin (github.com/smallstep/step-kms-plugin)", "version": "0.16.2", "license": "Apache-2.0",
+     "source": "https://github.com/smallstep/step-kms-plugin/archive/refs/tags/v0.16.2.tar.gz"}
+  ]
+}

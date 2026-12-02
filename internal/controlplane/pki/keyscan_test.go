@@ -1,0 +1,423 @@
+package pki
+
+import (
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/pem"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// keyScanner looks for the private key of any of a set of public keys in
+// bytes (FR-CRT-04 acceptance test: "no CA, master or grant private key
+// exists outside the PKCS#11 token"). It finds:
+//   - structured encodings: PEM blocks, PKCS#8 and SEC 1 DER;
+//   - those encodings and raw keys inside base64, base64url and hex runs;
+//   - raw keys as live objects hold them: a 32-byte P-256 scalar big-endian
+//     (Go's internal form) or byte-reversed (big.Int limbs, OpenSSL BIGNUM),
+//     and a 32-byte Ed25519 seed, including the seed||public layout of
+//     ed25519.PrivateKey.
+//
+// Raw windows are tested at every offset of small inputs and at 8-byte
+// alignment in process memory, after a cheap filter that drops windows with
+// several zero bytes or no high bit (pointers, integers, text).
+type keyScanner struct {
+	ec    []*ecdsa.PublicKey
+	ed    []ed25519.PublicKey
+	edRaw [][]byte
+}
+
+func newKeyScanner(pubs ...crypto.PublicKey) *keyScanner {
+	k := &keyScanner{}
+	for _, p := range pubs {
+		switch p := p.(type) {
+		case *ecdsa.PublicKey:
+			k.ec = append(k.ec, p)
+		case ed25519.PublicKey:
+			k.ed = append(k.ed, p)
+			k.edRaw = append(k.edRaw, []byte(p))
+		}
+	}
+	return k
+}
+
+func (k *keyScanner) matchesPublic(pub crypto.PublicKey) bool {
+	for _, p := range k.ec {
+		if p.Equal(pub) {
+			return true
+		}
+	}
+	for _, p := range k.ed {
+		if p.Equal(pub) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchesScalar reports which key b (32 bytes, big-endian) belongs to as a
+// P-256 private scalar or an Ed25519 seed, or "" for none.
+func (k *keyScanner) matchesScalar(b []byte) string {
+	if len(b) != 32 {
+		return ""
+	}
+	if len(k.ec) > 0 {
+		if priv, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), b); err == nil {
+			for i, p := range k.ec {
+				if p.Equal(&priv.PublicKey) {
+					return "P-256 key " + strconv.Itoa(i)
+				}
+			}
+		}
+	}
+	if len(k.ed) > 0 {
+		pub := ed25519.NewKeyFromSeed(b).Public().(ed25519.PublicKey)
+		for i, p := range k.ed {
+			if p.Equal(pub) {
+				return "Ed25519 key " + strconv.Itoa(i)
+			}
+		}
+	}
+	return ""
+}
+
+// plausible drops windows that cannot be uniformly random key bytes.
+func plausible(w []byte) bool {
+	zeros, high := 0, false
+	for _, c := range w {
+		if c == 0 {
+			zeros++
+		}
+		if c >= 0x80 {
+			high = true
+		}
+	}
+	return zeros <= 3 && high
+}
+
+// scanRaw tests 32-byte windows at offsets 0, step, 2*step, ... as raw keys
+// in both byte orders, and the 32 bytes before each known Ed25519 public
+// key as its seed.
+func (k *keyScanner) scanRaw(b []byte, step int) []string {
+	var found []string
+	var rev [32]byte
+	for i := 0; i+32 <= len(b); i += step {
+		w := b[i : i+32]
+		if !plausible(w) {
+			continue
+		}
+		if m := k.matchesScalar(w); m != "" {
+			found = append(found, m+": raw at "+strconv.Itoa(i))
+			continue
+		}
+		for j := range 32 {
+			rev[j] = w[31-j]
+		}
+		if m := k.matchesScalar(rev[:]); m != "" {
+			found = append(found, m+": byte-reversed raw at "+strconv.Itoa(i))
+		}
+	}
+	for _, pub := range k.edRaw {
+		for i := 0; ; {
+			j := bytes.Index(b[i:], pub)
+			if j < 0 {
+				break
+			}
+			at := i + j
+			if m := ""; at >= 32 {
+				if m = k.matchesScalar(b[at-32 : at]); m != "" {
+					found = append(found, m+": seed||public at "+strconv.Itoa(at-32))
+				}
+			}
+			i = at + 1
+		}
+	}
+	return found
+}
+
+// derAt returns the DER element starting at b[i] if its header is valid.
+func derAt(b []byte, i int) []byte {
+	if i < 0 || i+2 > len(b) || b[i] != 0x30 {
+		return nil
+	}
+	l, hdr := int(b[i+1]), 2
+	switch {
+	case l == 0x81 && i+3 <= len(b):
+		l, hdr = int(b[i+2]), 3
+	case l == 0x82 && i+4 <= len(b):
+		l, hdr = int(b[i+2])<<8|int(b[i+3]), 4
+	case l >= 0x80:
+		return nil
+	}
+	if i+hdr+l > len(b) {
+		return nil
+	}
+	return b[i : i+hdr+l]
+}
+
+// scanStructured finds PKCS#8, SEC 1 and PEM encodings and raw keys behind
+// a DER OCTET STRING header.
+func (k *keyScanner) scanStructured(b []byte) []string {
+	var found []string
+	try := func(off int, der []byte) {
+		if der == nil {
+			return
+		}
+		if key, err := x509.ParsePKCS8PrivateKey(der); err == nil {
+			if s, ok := key.(crypto.Signer); ok && k.matchesPublic(s.Public()) {
+				found = append(found, "PKCS#8 at "+strconv.Itoa(off))
+			}
+		}
+		if key, err := x509.ParseECPrivateKey(der); err == nil && k.matchesPublic(key.Public()) {
+			found = append(found, "SEC 1 at "+strconv.Itoa(off))
+		}
+	}
+	// PKCS#8: SEQUENCE { INTEGER 0, SEQUENCE ... }; SEC 1: SEQUENCE
+	// { INTEGER 1, OCTET STRING ... }.
+	for _, marker := range [][]byte{{0x02, 0x01, 0x00, 0x30}, {0x02, 0x01, 0x01, 0x04}} {
+		for i := 0; ; {
+			j := bytes.Index(b[i:], marker)
+			if j < 0 {
+				break
+			}
+			at := i + j
+			for _, back := range []int{2, 3, 4} {
+				try(at-back, derAt(b, at-back))
+			}
+			i = at + 1
+		}
+	}
+	for i := 0; ; {
+		j := bytes.Index(b[i:], []byte{0x04, 0x20})
+		if j < 0 || i+j+34 > len(b) {
+			break
+		}
+		at := i + j
+		if m := k.matchesScalar(b[at+2 : at+34]); m != "" {
+			found = append(found, m+": DER OCTET STRING at "+strconv.Itoa(at))
+		}
+		i = at + 1
+	}
+	for rest := b; ; {
+		j := bytes.Index(rest, []byte("-----BEGIN "))
+		if j < 0 {
+			break
+		}
+		blk, r := pem.Decode(rest[j:])
+		if blk == nil {
+			rest = rest[j+1:]
+			continue
+		}
+		try(0, blk.Bytes)
+		rest = r
+	}
+	return found
+}
+
+func isB64(c byte) bool {
+	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '/' || c == '-' || c == '_'
+}
+
+func isHex(c byte) bool { return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' }
+
+// decodedRuns returns the decodings of every base64, base64url (padded or
+// not) run of at least 43 characters and every hex run of at least 64
+// characters in b. Base64 runs are tried at the four possible quantum
+// offsets, so a run that starts inside a longer token is still decoded.
+func decodedRuns(b []byte) [][]byte {
+	var out [][]byte
+	for i := 0; i < len(b); {
+		if !isB64(b[i]) {
+			i++
+			continue
+		}
+		j := i
+		for j < len(b) && isB64(b[j]) {
+			j++
+		}
+		run := b[i:j]
+		if len(run) >= 43 {
+			for off := range 4 {
+				r := strings.NewReplacer("-", "+", "_", "/").Replace(string(run[off:]))
+				if len(r)%4 == 1 {
+					r = r[:len(r)-1]
+				}
+				if d, err := base64.RawStdEncoding.DecodeString(r); err == nil && len(d) >= 32 {
+					out = append(out, d)
+				}
+			}
+		}
+		// Hex runs are a subset of base64 characters.
+		for h := i; h < j; {
+			if !isHex(b[h]) {
+				h++
+				continue
+			}
+			e := h
+			for e < j && isHex(b[e]) {
+				e++
+			}
+			if e-h >= 64 {
+				for off := range 2 {
+					seg := b[h+off : e]
+					if d, err := hex.DecodeString(string(seg[:len(seg)&^1])); err == nil {
+						out = append(out, d)
+					}
+				}
+			}
+			h = e
+		}
+		i = j
+	}
+	return out
+}
+
+// scan returns a description of every key of the set found in a small or
+// medium input (database rows, environment, files): structured, encoded and
+// raw forms at every offset.
+func (k *keyScanner) scan(b []byte) []string {
+	found := k.scanStructured(b)
+	found = append(found, k.scanRaw(b, 1)...)
+	for _, d := range decodedRuns(b) {
+		for _, f := range append(k.scanStructured(d), k.scanRaw(d, 1)...) {
+			found = append(found, "encoded: "+f)
+		}
+	}
+	return found
+}
+
+// (bytea as hex, which is decoded) and scans it.
+func (k *keyScanner) scanDatabase(ctx context.Context, db *pgxpool.Pool) ([]string, error) {
+	rows, err := db.Query(ctx, `SELECT tablename FROM pg_tables WHERE schemaname = 'public'`)
+	if err != nil {
+		return nil, err
+	}
+	var tables []string
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			return nil, err
+		}
+		tables = append(tables, t)
+	}
+	rows.Close()
+	var found []string
+	for _, t := range tables {
+		r, err := db.Query(ctx, `SELECT x::text FROM `+quoteIdent(t)+` x`)
+		if err != nil {
+			return nil, err
+		}
+		for r.Next() {
+			var s string
+			if err := r.Scan(&s); err != nil {
+				r.Close()
+				return nil, err
+			}
+			buf := []byte(s)
+			// Decode \x... hex runs (bytea) next to the raw text.
+			for _, part := range strings.Split(s, `\\x`) {
+				end := 0
+				for end < len(part) && strings.ContainsRune("0123456789abcdef", rune(part[end])) {
+					end++
+				}
+				if dec, err := hex.DecodeString(part[:end&^1]); err == nil {
+					buf = append(buf, dec...)
+				}
+			}
+			for _, f := range k.scan(buf) {
+				found = append(found, t+": "+f)
+			}
+		}
+		r.Close()
+	}
+	return found, nil
+}
+
+func quoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
+
+// make test-pkcs11 without the race detector).
+func TestKeyScannerFindsSoftwareKeys(t *testing.T) {
+	ec, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	edPub, edPriv, _ := ed25519.GenerateKey(rand.Reader)
+	other, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	k := newKeyScanner(&ec.PublicKey, edPub)
+
+	p8, _ := x509.MarshalPKCS8PrivateKey(ec)
+	sec1, _ := x509.MarshalECPrivateKey(ec)
+	edP8, _ := x509.MarshalPKCS8PrivateKey(edPriv)
+	otherP8, _ := x509.MarshalPKCS8PrivateKey(other)
+	d, _ := ec.Bytes()
+	revD := slices.Clone(d)
+	slices.Reverse(revD)
+	for name, b := range map[string][]byte{
+		"pkcs8":          append([]byte("noise"), p8...),
+		"sec1":           append(append([]byte{1, 2, 3}, sec1...), 9),
+		"ed25519 pkcs8":  edP8,
+		"pem":            pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: p8}),
+		"der raw scalar": append([]byte{0x04, 0x20}, d...),
+		"bare scalar":    append([]byte("xx"), d...),
+		"reversed":       append([]byte("x"), revD...),
+		"bare seed":      append([]byte("y"), edPriv.Seed()...),
+		"seed||public":   append([]byte("zzz"), edPriv...),
+		"base64 pkcs8":   []byte(`{"k":"` + base64.StdEncoding.EncodeToString(p8) + `"}`),
+		"base64url raw":  []byte("A=" + base64.RawURLEncoding.EncodeToString(sec1) + ";"),
+		"base64 seed":    []byte("SEED " + base64.StdEncoding.EncodeToString(edPriv.Seed())),
+		"hex pkcs8":      []byte("key=" + hex.EncodeToString(p8)),
+		"hex scalar":     []byte(`"` + strings.ToUpper(hex.EncodeToString(d)) + `"`),
+	} {
+		if len(k.scan(b)) == 0 {
+			t.Errorf("%s: key not found", name)
+		}
+	}
+	if f := k.scan(append(otherP8, []byte(base64.StdEncoding.EncodeToString(otherP8))...)); len(f) != 0 {
+		t.Errorf("unrelated key reported: %v", f)
+	}
+
+	// Environment path: a base64 key in a variable.
+	t.Setenv("ZERORAY_SCAN_CONTROL", base64.StdEncoding.EncodeToString(p8))
+	if len(k.scan([]byte(strings.Join(os.Environ(), "\n")))) == 0 {
+		t.Error("base64 key in the environment not found")
+	}
+
+}
+
+// TestKeyScannerFindsKeyInDatabase is the database positive control of the
+// key material scan (FR-CRT-04).
+func TestKeyScannerFindsKeyInDatabase(t *testing.T) {
+	db := testDB(t)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p8, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `CREATE TABLE scan_control (id int, blob bytea, txt text)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO scan_control VALUES (1, $1, 'x')`, p8); err != nil {
+		t.Fatal(err)
+	}
+	found, err := newKeyScanner(&key.PublicKey).scanDatabase(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found) == 0 {
+		t.Fatal("key stored as bytea not found by the database scan")
+	}
+}

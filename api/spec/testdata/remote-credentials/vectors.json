@@ -1,0 +1,63 @@
+{
+  "warning": "TEST ONLY. The keys below are derived from public labels and must never be used outside tests; the credentials are placeholders.",
+  "specification": "api/spec/remote-channel.md section 6.1",
+  "suite": {
+    "aead": "AES-256-GCM",
+    "aead_id": 2,
+    "content_aead": "AES-256-GCM, 12 zero-byte nonce",
+    "info": "zeroray/remote-credentials-key/v1",
+    "kdf": "HKDF-SHA256",
+    "kdf_id": 1,
+    "kem": "DHKEM(P-256, HKDF-SHA256)",
+    "kem_id": 16,
+    "mode": "base"
+  },
+  "grant_jti": "0193a6f0-0000-7000-8000-000000000001",
+  "application_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a73",
+  "remote_credentials": {
+    "username": "svc-jump",
+    "password": "EXAMPLE-ONLY-NOT-A-PASSWORD",
+    "domain": "EXAMPLE"
+  },
+  "plaintext_hex": "0a087376632d6a756d70121b4558414d504c452d4f4e4c592d4e4f542d412d50415353574f52442a074558414d504c45",
+  "content_key_hex": "570ef1a52bc3646469550223747fa630b6771d72fd04a3daab3084650ddcf114",
+  "content_aad_hex": "7a65726f7261792f72656d6f74652d63726564656e7469616c732f76310030313933613666302d303030302d373030302d383030302d3030303030303030303030310030313933613365352d366331652d376134302d396236652d326631633464356536613733",
+  "recipient_keys": [
+    {
+      "ray_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a75",
+      "ikm_hex": "72e029e7cd8305193bf4bf88bdea515b1f771b9425d3026239333a5a23b1db01",
+      "private_key_hex": "b0669edc38672edb7b63f45be0853cdf7d1cfae73ac79895d9d598f098bffc72",
+      "public_key_hex": "0416baf78165831a59195ed207adf42b9375365b9d23e52b491daf9d7d0dc3df7f7c29c826df114b01a4490938dfa20de7aede6690d1d197577c235044ad6b87ca",
+      "key_id": "LwUfsgzEvxhh2U4nAIUY8w"
+    },
+    {
+      "ray_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a91",
+      "ikm_hex": "a8c71077d481e56be9e06a86eb13f8462ccf5d1fbed6caa0e92ea42bed9620d7",
+      "private_key_hex": "9d822822c251301e9f01340da60ffde4e382e9d0047e3ccf2767907b8df83f65",
+      "public_key_hex": "04b9e9e7e4e44e089092bd595900b8120732c28d59b9844b3c5e3b69fd1ec0ac11500066418263874a193e6a899a9511ce6d78096fd48af353e809c8a2c695c390",
+      "key_id": "FZ_1yYc72FWNVoXZujQUhw"
+    }
+  ],
+  "recipient_aad_hex": {
+    "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a75": "30313933613666302d303030302d373030302d383030302d3030303030303030303030310030313933613365352d366331652d376134302d396236652d3266316334643565366137330030313933613365352d366331652d376134302d396236652d326631633464356536613735",
+    "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a91": "30313933613666302d303030302d373030302d383030302d3030303030303030303030310030313933613365352d366331652d376134302d396236652d3266316334643565366137330030313933613365352d366331652d376134302d396236652d326631633464356536613931"
+  },
+  "sealed_credentials": {
+    "ciphertext": "OOzxi7ZKOSVLJe3ZmTKZMr34mPfO05V63ge11SdB89mco/2wg0GJSqa8F7IRZiBAAiDn0Fe1heiwD4G9tU5f9g==",
+    "recipients": [
+      {
+        "rayId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a75",
+        "recipientKeyId": "LwUfsgzEvxhh2U4nAIUY8w",
+        "encapsulatedKey": "BAmbWrZRS18Z/w9jRBEkN9FPGjSbFL4wylwJHOb07sAuJd58t6hOOwOYX52NwDmjvvawb22m7NqR9W97r/eioSg=",
+        "sealedContentKey": "88+KsXeqqvHCFxoXLefEnqd7z78nWi1qbCEWxrBBtmDyvMPsunVgtHye7dAvXQL3"
+      },
+      {
+        "rayId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a91",
+        "recipientKeyId": "FZ_1yYc72FWNVoXZujQUhw",
+        "encapsulatedKey": "BJ3gzcFlgdpLF+j3Op0J/4Nrpod2XwwKyT5q2tcDoRbKWhM1YYnuuE3s13T4jGyHNykpAOfIgdNm7K4dcY1YzMY=",
+        "sealedContentKey": "fUIzDXGlJPMiIPDsHunHnlt+FXCsz43BvsQs/Zc/VTYUtmTZjEWenc+edZH017n8"
+      }
+    ]
+  },
+  "non_recipient_ray_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a99"
+}

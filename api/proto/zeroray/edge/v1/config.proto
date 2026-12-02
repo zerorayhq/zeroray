@@ -1,0 +1,413 @@
+syntax = "proto3";
+
+package zeroray.edge.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "zeroray/common/v1/common.proto";
+import "zeroray/edge/v1/types.proto";
+
+// ConfigService distributes the data plane configuration (sections 5.1, 5.4,
+// 5.11, 6.2, WS1). Configuration changes are versioned with a monotonically
+// increasing revision; data planes report the revision they run through
+// TunnelRegistryService and TelemetryService.
+service ConfigService {
+  // WatchConfig streams the configuration: the first message is always a full
+  // snapshot, later messages are deltas against the previous revision
+  // (section 6.2). A change reaches a connected data plane within 2 seconds
+  // (WS1). The data plane keeps running on its last configuration while the
+  // stream is down (NFR-HA-02) and reconnects with backoff.
+  rpc WatchConfig(WatchConfigRequest) returns (stream WatchConfigResponse);
+}
+
+// WatchConfigRequest opens the configuration stream.
+message WatchConfigRequest {
+  // Revision the data plane currently runs, or 0. Informational (revision
+  // drift detection, WS10); the first response is a snapshot regardless.
+  uint64 current_revision = 1;
+  // Optional configuration features this data plane build supports. The
+  // control plane uses a feature only when every connected replica
+  // advertises it, and treats a replica without it as not serving it.
+  // Defined tokens:
+  //   `acme-challenges/1`: the replica answers `ConfigSnapshot.acme_challenges`
+  //   as `AcmeChallenge` describes (ADR-0053).
+  // Unknown tokens are ignored. The control plane checks capabilities when
+  // it publishes a change that needs one. A replica without the token that
+  // connects later is treated like a degraded replica (an ACME validation
+  // that reaches it may fail and the ACME client retries); it is not a
+  // reason to withdraw a change that is already published.
+  repeated string capabilities = 2;
+}
+
+// WatchConfigResponse is one message of the configuration stream.
+message WatchConfigResponse {
+  // Configuration revision after applying this message.
+  uint64 revision = 1;
+  // The update.
+  oneof update {
+    // Full configuration; replaces everything the data plane holds.
+    ConfigSnapshot snapshot = 2;
+    // Changes against the previous message of this stream.
+    ConfigDelta delta = 3;
+  }
+}
+
+// ConfigSnapshot is the complete data plane configuration at one revision.
+message ConfigSnapshot {
+  // When the control plane built the snapshot.
+  google.protobuf.Timestamp generated_at = 1;
+  // Global edge settings.
+  EdgeSettings settings = 2;
+  // All enabled and disabled applications.
+  repeated Application applications = 3;
+  // Hostname routes of the 443 listener (SNI routing, section 5.4).
+  repeated Route routes = 4;
+  // All ray groups with their members and signed ray
+  // configuration.
+  repeated RayGroup ray_groups = 5;
+  // Server certificates and keys for the public hostnames (sections 5.11,
+  // 5.14, FR-CRT-01, FR-CRT-02).
+  repeated ServerCertificate server_certificates = 6;
+  // Trust anchors and revoked component certificates.
+  TrustBundle trust_bundle = 7;
+  // Access grant verification keys: current and previous (IF-5).
+  GrantKeySet grant_keys = 8;
+  // Which replica holds tunnels to which ray (section 5.4).
+  TunnelMap tunnel_map = 9;
+  // Public data of the enabled identity providers for the portal login page
+  // (IF-6 `GET /login-options`, FR-IDN-02). Contains no client secret.
+  repeated IdentityProvider identity_providers = 10;
+  // Pending ACME TLS-ALPN-01 challenges for server certificates from ACME
+  // servers other than the DNS-01 reference setup (section 5.10, ADR-0053).
+  // Sent only while every connected replica advertises the capability
+  // `acme-challenges/1`; every replica answers them.
+  repeated AcmeChallenge acme_challenges = 11;
+}
+
+// ConfigDelta is an ordered list of changes. The data plane applies all of
+// them atomically; a delta whose application fails makes the data plane
+// reconnect and receive a new snapshot.
+message ConfigDelta {
+  // Changes, applied in order.
+  repeated ConfigChange changes = 1;
+}
+
+// ConfigChange is one upsert, delete or replacement. Upserts replace the
+// whole resource with the same key. A data plane skips a change whose type
+// it does not know (an unset `change` oneof after decoding) and applies the
+// rest of the delta, as snapshots already ignore unknown fields; it does not
+// reject the delta for it. The control plane sends a change type only to
+// data planes that can use it (see `WatchConfigRequest.capabilities`). A
+// future change type whose omission would weaken enforcement is introduced
+// only behind a capability token, and the control plane counts a replica
+// without that token as not running any revision that contains the change.
+message ConfigChange {
+  // The change.
+  oneof change {
+    // Create or replace an application, keyed by application_id.
+    Application upsert_application = 1;
+    // Delete the application with this ID.
+    string delete_application_id = 2;
+    // Create or replace a route, keyed by hostname.
+    Route upsert_route = 3;
+    // Delete the route for this hostname.
+    string delete_route_hostname = 4;
+    // Create or replace a ray group, keyed by ray_group_id.
+    RayGroup upsert_ray_group = 5;
+    // Delete the ray group with this ID.
+    string delete_ray_group_id = 6;
+    // Create or replace a server certificate, keyed by certificate_id.
+    ServerCertificate upsert_server_certificate = 7;
+    // Delete the server certificate with this ID.
+    string delete_server_certificate_id = 8;
+    // Create or replace an identity provider, keyed by idp_id.
+    IdentityProvider upsert_identity_provider = 9;
+    // Delete the identity provider with this ID.
+    string delete_identity_provider_id = 10;
+    // Replace the edge settings.
+    EdgeSettings replace_settings = 11;
+    // Replace the trust bundle.
+    TrustBundle replace_trust_bundle = 12;
+    // Replace the grant key set.
+    GrantKeySet replace_grant_keys = 13;
+    // Replace the tunnel map. A delta that contains only this change keeps
+    // the configuration revision unchanged (WatchConfigResponse.revision
+    // equals the previous one); the map has its own generation counter.
+    TunnelMap replace_tunnel_map = 14;
+    // Create or replace an ACME challenge, keyed by host and token.
+    AcmeChallenge upsert_acme_challenge = 15;
+    // Delete the ACME challenge with this host and token.
+    AcmeChallengeKey delete_acme_challenge = 16;
+  }
+}
+
+// EdgeSettings are installation-wide settings the data plane needs.
+message EdgeSettings {
+  // Public base domain, for example `example.org`; application hostnames are
+  // `<slug>.<base-domain>` (section 13).
+  string base_domain = 1;
+  // Portal hostname, normally `portal.<base-domain>`.
+  string portal_hostname = 2;
+  // Tunnel hostname, normally `tunnel.<base-domain>`.
+  string tunnel_hostname = 3;
+  // How long cached grants are extended in degraded mode when the control
+  // plane is unreachable (5 minutes, section 5.4, NFR-HA-02).
+  google.protobuf.Duration degraded_mode_max = 4;
+  // Recording notice text per language tag (`en`, `de`), shown before a
+  // recorded session (FR-REC-02, FR-UI-01).
+  map<string, string> recording_notice = 5;
+}
+
+// HttpOptions are the HTTP proxy settings of an HTTP or HTTPS application
+// (section 5.4, FR-ACC-02).
+message HttpOptions {
+  // Maximum request body size in bytes; 0 means unlimited.
+  int64 max_request_bytes = 1;
+  // Timeout for the target's response headers.
+  google.protobuf.Duration response_header_timeout = 2;
+  // Idle timeout of a proxied connection, including WebSocket and SSE.
+  google.protobuf.Duration idle_timeout = 3;
+  // Inject `X-Zeroray-User` and `X-Zeroray-Groups` (section 5.4).
+  bool inject_identity_headers = 4;
+  // Value of the `Host` header sent to the target; empty keeps the
+  // application hostname.
+  string upstream_host_header = 5;
+}
+
+// Application is the data plane view of a published application. It
+// deliberately omits target host, port and credentials: only rays dial
+// targets (section 8.4, server-side request forgery).
+message Application {
+  // Application ID.
+  string application_id = 1;
+  // Display name.
+  string name = 2;
+  // Hostname label; the application hostname is `<slug>.<base-domain>`.
+  string slug = 3;
+  // Protocol.
+  zeroray.common.v1.ApplicationProtocol protocol = 4;
+  // Ray group that serves the application.
+  string ray_group_id = 5;
+  // Disabled applications are denied (DENY_REASON_APPLICATION_DISABLED).
+  bool enabled = 6;
+  // HTTP proxy settings; set for HTTP and HTTPS applications only.
+  HttpOptions http = 7;
+  // Recording mode; meaningful for remote applications only (FR-REC-01).
+  RecordingMode recording_mode = 8;
+  // Idle timeout of a remote session (IF-7 close code 4408); unset means the
+  // installation default.
+  google.protobuf.Duration remote_idle_timeout = 9;
+}
+
+// RouteKind is what the 443 listener serves on a hostname (section 5.4).
+enum RouteKind {
+  // Not set; the route is ignored.
+  ROUTE_KIND_UNSPECIFIED = 0;
+  // Portal and remote session WebSockets.
+  ROUTE_KIND_PORTAL = 1;
+  // One HTTP application.
+  ROUTE_KIND_APPLICATION = 2;
+  // Ray tunnels and the IF-4 enrollment endpoints (mutual TLS for
+  // tunnels).
+  ROUTE_KIND_TUNNEL = 3;
+}
+
+// Route maps a hostname on the 443 listener to what it serves and the
+// certificate it presents.
+message Route {
+  // Fully qualified hostname, lower case.
+  string hostname = 1;
+  // What the hostname serves.
+  RouteKind kind = 2;
+  // Application ID for ROUTE_KIND_APPLICATION; empty otherwise.
+  string application_id = 3;
+  // ServerCertificate to present; a wildcard certificate may serve several
+  // routes.
+  string certificate_id = 4;
+}
+
+// RayState is the administrative state of a ray.
+enum RayState {
+  // Not set; treated as revoked (fail closed).
+  RAY_STATE_UNSPECIFIED = 0;
+  // Enrolled and allowed to open tunnels.
+  RAY_STATE_ACTIVE = 1;
+  // Disabled by an administrator: tunnels are accepted but no new streams are
+  // sent to it.
+  RAY_STATE_DISABLED = 2;
+  // Revoked (FR-CON-05): tunnels are closed and refused.
+  RAY_STATE_REVOKED = 3;
+}
+
+// Ray is one enrolled ray.
+message Ray {
+  // Ray ID; the tunnel client certificate carries
+  // `spiffe://zeroray/ray/<ray_id>`.
+  string ray_id = 1;
+  // Display name (the hostname given at enrollment).
+  string name = 2;
+  // Administrative state.
+  RayState state = 3;
+}
+
+// RayGroup is a ray group with its members (FR-CON-03).
+message RayGroup {
+  // Ray group ID.
+  string ray_group_id = 1;
+  // Display name.
+  string name = 2;
+  // Members.
+  repeated Ray rays = 3;
+  // Signed ray configuration, payload type
+  // `zeroray.tunnel.v1.RayConfig`. The data plane forwards it
+  // unchanged in a tunnel ConfigUpdate to every ray of the group
+  // (IF-3, section 4.5 step 5).
+  zeroray.common.v1.SignedMessage ray_config = 4;
+}
+
+// ServerCertificate is a server certificate with its private key, distributed
+// only in the configuration snapshot (section 5.14).
+message ServerCertificate {
+  // Certificate ID.
+  string certificate_id = 1;
+  // DNS names the certificate covers, including wildcards.
+  repeated string dns_names = 2;
+  // DER-encoded certificates, leaf first, without the root.
+  repeated bytes certificate_chain = 3;
+  // PKCS#8 DER private key. Held in memory only, never written to disk or
+  // logged by the data plane.
+  bytes private_key = 4;
+  // Expiry of the leaf certificate.
+  google.protobuf.Timestamp not_after = 5;
+}
+
+// AcmeChallengeType is the ACME challenge type a data plane answers (RFC 8555
+// section 8, RFC 8737). DNS-01 is answered by the control plane through the
+// DNS provider and never reaches the data plane. HTTP-01 is not offered: it
+// needs an inbound port 80, and the data plane accepts only TCP 443 from the
+// internet (section 4.1, ADR-0053).
+enum AcmeChallengeType {
+  // HTTP-01, not offered (ADR-0053).
+  reserved 1;
+  reserved "ACME_CHALLENGE_TYPE_HTTP_01";
+  // Not set; the data plane ignores the challenge.
+  ACME_CHALLENGE_TYPE_UNSPECIFIED = 0;
+  // TLS-ALPN-01 (RFC 8737) on port 443. The data plane intercepts a
+  // ClientHello whose SNI equals `host` and whose ALPN list contains only
+  // `acme-tls/1`, before SNI routing and for every route kind (including the
+  // tunnel hostname, which otherwise requires a client certificate). It
+  // negotiates TLS 1.2 or later, selects `acme-tls/1` in its ServerHello and
+  // presents a self-signed validation certificate whose subjectAltName holds
+  // exactly one dNSName equal to `host` and which carries the critical
+  // id-pe-acmeIdentifier extension (1.3.6.1.5.5.7.1.31) whose value is the
+  // DER OCTET STRING of the 32-byte SHA-256 digest of `key_authorization`.
+  // Each replica builds that certificate and its throwaway key itself and
+  // keeps them in memory; no private key is distributed. The connection ends
+  // after the handshake; no application data is served on it. A ClientHello
+  // for `host` without that exact ALPN list is routed as usual.
+  ACME_CHALLENGE_TYPE_TLS_ALPN_01 = 2;
+}
+
+// AcmeChallengeKey identifies an ACME challenge.
+message AcmeChallengeKey {
+  // Lower-case DNS name being validated, without a trailing dot. Never a
+  // wildcard.
+  string host = 1;
+  // The challenge token (base64url, RFC 8555 section 8.3).
+  string token = 2;
+}
+
+// AcmeChallenge is a pending ACME challenge that every data plane replica
+// answers (section 5.10, ADR-0053). The control plane publishes it before it
+// tells the ACME server that the challenge is ready, waits until every
+// connected replica runs the revision that contains it, and deletes it when
+// the authorization is valid, invalid or expired.
+message AcmeChallenge {
+  // Lower-case DNS name being validated, without a trailing dot. The control
+  // plane publishes only identifiers of an ACME order for a configured server
+  // certificate, never a wildcard. The data plane matches it exactly and
+  // case-insensitively against the TLS SNI: no wildcard or parent-domain
+  // fallback, so a challenge for `b.example.org` never answers for
+  // `a.b.example.org`. A host normally has one pending challenge; when a
+  // lost delete or a retried authorization leaves several, the data plane
+  // answers the one with the latest `expires_at`, and among equal ones the
+  // lexicographically greatest `token`, so all replicas pick the same one.
+  string host = 1;
+  // The challenge token (base64url, RFC 8555 section 8.3). Part of the key.
+  string token = 2;
+  // Challenge type. A challenge with an unspecified or unknown type is
+  // ignored.
+  AcmeChallengeType type = 3;
+  // Key authorization `<token>.<base64url(JWK thumbprint)>` (RFC 8555
+  // section 8.1). Public by design: the ACME server and anyone on the path
+  // see it.
+  string key_authorization = 4;
+  // After this time the data plane stops answering the challenge even if
+  // the delete never arrives (the authorization has expired by then). An
+  // unset value means expired: the challenge is never answered. Compared
+  // with the replica's own clock, so it is subject to clock skew; the
+  // control plane sets it to the authorization expiry.
+  google.protobuf.Timestamp expires_at = 5;
+}
+
+// TrustBundle holds the trust anchors the data plane uses for component
+// mutual TLS (section 5.14).
+message TrustBundle {
+  // DER-encoded internal component CA certificates; verifies ray
+  // tunnel certificates and peer replicas on port 8444.
+  repeated bytes component_ca_certificates = 1;
+  // Serial numbers (lower-case hex) of revoked component certificates that
+  // have not expired yet.
+  repeated string revoked_certificate_serials = 2;
+}
+
+// GrantKeySet is the set of valid grant verification keys (IF-5).
+message GrantKeySet {
+  // At most two keys: current and previous (section 8.2).
+  repeated zeroray.common.v1.GrantKey keys = 1;
+}
+
+// DataPlaneReplica is a data plane replica known to the control plane.
+message DataPlaneReplica {
+  // Replica name from its certificate
+  // `spiffe://zeroray/dataplane/<replica>`.
+  string replica_id = 1;
+  // `host:port` of its peer relay listener (port 8444, section 5.4).
+  string peer_address = 2;
+}
+
+// TunnelMapEntry says that a replica holds tunnels to a ray.
+message TunnelMapEntry {
+  // Replica holding the tunnels.
+  string replica_id = 1;
+  // Ray at the other end.
+  string ray_id = 2;
+  // Group of the ray.
+  string ray_group_id = 3;
+  // Number of tunnels the replica holds to this ray.
+  uint32 tunnel_count = 4;
+  // Last reported ray status.
+  zeroray.common.v1.ComponentStatus status = 5;
+  // Open streams on the ray, for least-load balancing (section 5.5).
+  uint32 open_streams = 6;
+}
+
+// TunnelMap is the cluster-wide tunnel map (section 5.4).
+message TunnelMap {
+  // Increases with every change of the map.
+  uint64 generation = 1;
+  // All replicas, for peer relay.
+  repeated DataPlaneReplica replicas = 2;
+  // Tunnels held by each replica.
+  repeated TunnelMapEntry entries = 3;
+}
+
+// IdentityProvider is the public part of an identity provider configuration.
+message IdentityProvider {
+  // Identity provider ID.
+  string idp_id = 1;
+  // Name on the login page.
+  string display_name = 2;
+  // E-mail domains routed to this provider by home realm discovery.
+  repeated string email_domains = 3;
+}

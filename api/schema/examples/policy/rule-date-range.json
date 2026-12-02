@@ -1,0 +1,10 @@
+{
+  "schema": "zeroray.policy/v1",
+  "timezone": "Europe/Prague",
+  "root": {
+    "rule": "date_range",
+    "from": "2026-12-01",
+    "to": "2026-12-31",
+    "label": "Contractor access for December"
+  }
+}

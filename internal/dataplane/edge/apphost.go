@@ -1,0 +1,272 @@
+package edge
+
+import (
+	"errors"
+	"html/template"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
+	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
+	"github.com/zerorayhq/zeroray/internal/dataplane/httpproxy"
+	"github.com/zerorayhq/zeroray/internal/platform/logging"
+)
+
+// reservedPrefix is answered by the data plane on every application host
+// and never reaches the target (IF-6).
+const reservedPrefix = "/.zeroray/"
+
+// serveApplication serves an application hostname: the reserved paths,
+// the authentication redirect through the portal host, the PEP and the
+// reverse proxy into a tunnel stream (flow A steps 5 to 7).
+func (e *Edge) serveApplication(w http.ResponseWriter, r *http.Request, cfg *Config, host string, app *edgev1.Application) {
+	if strings.HasPrefix(r.URL.Path, reservedPrefix) {
+		e.serveReserved(w, r, cfg, host, app)
+		return
+	}
+	if p := app.GetProtocol(); p != commonv1.ApplicationProtocol_APPLICATION_PROTOCOL_HTTP && p != commonv1.ApplicationProtocol_APPLICATION_PROTOCOL_HTTPS {
+		writeProblem(w, r, probNotFound)
+		return
+	}
+	token := e.appSessionToken(r, app.GetApplicationId())
+	if token == "" {
+		e.redirectToPortal(w, r, cfg, host)
+		return
+	}
+	g, denial, err := e.pep.Authorize(r.Context(), token, app, requestContext(r))
+	switch {
+	case errors.Is(err, ErrUnauthenticated):
+		clearCookie(w, CookieApp)
+		e.redirectToPortal(w, r, cfg, host)
+		return
+	case status.Code(err) == codes.ResourceExhausted:
+		e.errorPage(w, r, http.StatusTooManyRequests, "rate_limited")
+		return
+	case err != nil:
+		e.logger.WarnContext(r.Context(), "authorization unavailable", "application_id", app.GetApplicationId(), "error", err)
+		e.errorPage(w, r, http.StatusServiceUnavailable, "controlplane_unavailable")
+		return
+	case denial != nil:
+		http.Redirect(w, r, "/.zeroray/denied?reason="+denyReason(denial.GetReason()), http.StatusFound)
+		return
+	}
+	t := httpproxy.Target{
+		Transport: e.withLatency(g.Transport()),
+		Host:      host,
+		ErrorPage: e.errorPage,
+		Logger:    e.logger,
+	}
+	if h := app.GetHttp(); h != nil {
+		t.MaxRequestBytes = h.GetMaxRequestBytes()
+		if h.GetUpstreamHostHeader() != "" {
+			t.Host = h.GetUpstreamHostHeader()
+		}
+		if h.GetInjectIdentityHeaders() {
+			s := g.Session()
+			id := &httpproxy.Identity{User: s.GetUser().GetDisplayName()}
+			for _, gr := range s.GetGroups() {
+				id.Groups = append(id.Groups, gr.GetDisplayName())
+			}
+			t.Identity = id
+		}
+	}
+	httpproxy.Serve(w, r, t)
+}
+
+// redirectToPortal sends the browser to the portal host, which logs the
+// user in if needed and hands off back with a ticket bound to this
+// browser's handoff cookie (IF-6 flow A, ADR-0043).
+func (e *Edge) redirectToPortal(w http.ResponseWriter, r *http.Request, cfg *Config, host string) {
+	binding, err := handoffBinding(w, r)
+	if err != nil {
+		e.errorPage(w, r, http.StatusServiceUnavailable, "error")
+		return
+	}
+	ret := httpproxy.ReturnURL(r, host)
+	v := url.Values{"return_to": {ret}, "binding": {binding}}
+	http.Redirect(w, r, "https://"+cfg.PortalHost()+portalAPIBase+"/auth/start?"+v.Encode(), http.StatusFound)
+}
+
+func (e *Edge) serveReserved(w http.ResponseWriter, r *http.Request, cfg *Config, host string, app *edgev1.Application) {
+	setPageSecurityHeaders(w)
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeProblem(w, r, probNotFound)
+		return
+	}
+	q := r.URL.Query()
+	switch r.URL.Path {
+	case reservedPrefix + "auth":
+		// Redemption is rate limited per client IP like /auth/start
+		// (ADR-0043 decision 5); setPageSecurityHeaders sends no-referrer.
+		if e.rateLimited(w, r) {
+			return
+		}
+		token, binding, err := e.redeemTicket(q.Get("ticket"), app.GetApplicationId(), time.Now())
+		if err != nil {
+			http.Redirect(w, r, "/.zeroray/error?code=ticket_invalid&request_id="+url.QueryEscape(logging.RequestID(r.Context())), http.StatusFound)
+			return
+		}
+		if !bindingMatches(r, binding) {
+			// The ticket is consumed all the same (ADR-0043 decision 3).
+			e.logger.WarnContext(r.Context(), "handoff ticket presented without its binding cookie", "application_id", app.GetApplicationId())
+			http.Redirect(w, r, "/.zeroray/error?code=handoff_binding_mismatch&request_id="+url.QueryEscape(logging.RequestID(r.Context())), http.StatusFound)
+			return
+		}
+		v, err := e.sealAppSession(token, app.GetApplicationId())
+		if err != nil {
+			http.Redirect(w, r, "/.zeroray/error?code=unavailable", http.StatusFound)
+			return
+		}
+		setCookie(w, CookieApp, v, 0)
+		clearCookie(w, CookieHandoff)
+		http.Redirect(w, r, localPath(q.Get("return_to")), http.StatusFound) //nolint:gosec // G710: localPath returns a same-host path only.
+	case reservedPrefix + "logout":
+		clearCookie(w, CookieApp)
+		http.Redirect(w, r, "https://"+cfg.PortalHost()+"/", http.StatusFound)
+	case reservedPrefix + "denied", reservedPrefix + "error":
+		if e.portal != nil {
+			e.portal.ServeHTTP(w, r)
+			return
+		}
+		e.builtinPage(w, r, app)
+	default:
+		if e.portal != nil {
+			e.portal.ServeHTTP(w, r)
+			return
+		}
+		writeProblem(w, r, probNotFound)
+	}
+}
+
+// builtinPage renders the denied and error pages when no portal build is
+// mounted.
+func (e *Edge) builtinPage(w http.ResponseWriter, r *http.Request, app *edgev1.Application) {
+	q := r.URL.Query()
+	switch r.URL.Path {
+	case reservedPrefix + "denied":
+		reason := q.Get("reason")
+		if _, ok := deniedText[reason]; !ok {
+			reason = "error"
+		}
+		e.renderPage(w, r, http.StatusForbidden, pageData{Reason: reason, Pending: reason == "pending", App: app.GetName()})
+	case reservedPrefix + "error":
+		code := q.Get("code")
+		if !validCode(code) {
+			code = "error"
+		}
+		e.renderPage(w, r, http.StatusOK, pageData{Code: code, RequestID: q.Get("request_id"), App: app.GetName()})
+	}
+}
+
+// localPath returns rt when it is a path on the same host, else "/". It
+// refuses scheme-relative forms, backslashes and control characters, which
+// browsers strip before resolving (so "/\t/evil.example" would become
+// "//evil.example"), and returns the re-encoded path and query.
+func localPath(rt string) string {
+	if !strings.HasPrefix(rt, "/") || strings.HasPrefix(rt, "//") || strings.ContainsRune(rt, '\\') {
+		return "/"
+	}
+	for i := 0; i < len(rt); i++ {
+		if rt[i] < 0x20 || rt[i] == 0x7f {
+			return "/"
+		}
+	}
+	u, err := url.Parse(rt)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil || u.Opaque != "" {
+		return "/"
+	}
+	out := u.EscapedPath()
+	if strings.HasPrefix(out, "//") || !strings.HasPrefix(out, "/") {
+		return "/"
+	}
+	if u.RawQuery != "" {
+		out += "?" + u.RawQuery
+	}
+	return out
+}
+
+func validCode(s string) bool {
+	if s == "" || len(s) > 64 || s[0] < 'a' || s[0] > 'z' {
+		return false
+	}
+	for _, c := range s {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func setPageSecurityHeaders(w http.ResponseWriter) {
+	h := w.Header()
+	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cache-Control", "no-store")
+}
+
+// errorPage renders the error page directly, for failures while proxying.
+func (e *Edge) errorPage(w http.ResponseWriter, r *http.Request, status int, code string) {
+	setPageSecurityHeaders(w)
+	e.renderPage(w, r, status, pageData{Code: code, RequestID: logging.RequestID(r.Context())})
+}
+
+type pageData struct {
+	Lang      string
+	Title     string
+	Message   string
+	App       string
+	Reason    string
+	Code      string
+	RequestID string
+	Pending   bool
+	Refresh   int
+}
+
+var pageTemplate = template.Must(template.New("page").Parse(`<!doctype html>
+<html lang="{{.Lang}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+{{if .Refresh}}<meta http-equiv="refresh" content="{{.Refresh}};url=/">{{end}}<title>{{.Title}}</title></head>
+<body><main><h1>{{.Title}}</h1>{{if .App}}<p>{{.App}}</p>{{end}}<p>{{.Message}}</p>{{if .RequestID}}<p><small>{{.RequestID}}</small></p>{{end}}</main></body></html>
+`))
+
+func (e *Edge) renderPage(w http.ResponseWriter, r *http.Request, status int, d pageData) {
+	switch {
+	case d.Reason != "":
+		noteAnswer(r, "access_denied", d.Reason)
+	default:
+		noteAnswer(r, d.Code, "")
+	}
+	i := pageLanguage(r.Header.Get("Accept-Language"))
+	d.Lang = pageLanguages[i]
+	if d.Reason != "" {
+		d.Title = deniedTitle[i]
+		d.Message = deniedText[d.Reason][i]
+		if d.Pending {
+			d.Refresh = 2
+		}
+	} else {
+		d.Title = errorTitle[i]
+		t, ok := errorText[d.Code]
+		if !ok {
+			t = errorText["error"]
+		}
+		d.Message = t[i]
+	}
+	if d.RequestID != "" && !logging.ValidRequestID(d.RequestID) {
+		d.RequestID = ""
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Language", d.Lang)
+	if d.Pending {
+		w.Header().Set("Retry-After", strconv.Itoa(d.Refresh))
+	}
+	w.WriteHeader(status)
+	_ = pageTemplate.Execute(w, d)
+}

@@ -1,0 +1,259 @@
+{
+  "warning": "TEST ONLY. The seeds behind these keys are derived from public labels and must never be used outside tests.",
+  "specification": "api/spec/audit-cef-mapping.md section 2.1",
+  "context": "zeroray/audit-checkpoint/v1",
+  "component_ca_pem": "-----BEGIN CERTIFICATE-----\nMIIBXTCCAQ+gAwIBAgIBATAFBgMrZXAwNjE0MDIGA1UEAxMrWmVyb1JheSBURVNU\nLU9OTFkgY29tcG9uZW50IENBIGNvbXBvbmVudC1jYTAeFw0yNjExMDEwMDAwMDBa\nFw0zNjExMDEwMDAwMDBaMDYxNDAyBgNVBAMTK1plcm9SYXkgVEVTVC1PTkxZIGNv\nbXBvbmVudCBDQSBjb21wb25lbnQtY2EwKjAFBgMrZXADIQCW19GyQR2zlKQXEXxp\nkWg2G+oN2b+8ZZfUiCorvZ09tqNCMEAwDgYDVR0PAQH/BAQDAgEGMA8GA1UdEwEB\n/wQFMAMBAf8wHQYDVR0OBBYEFNa9T7sjpbAG/e6SPu/P5w0HWB+xMAUGAytlcANB\nAI2FdLws0anS+VSn3wmCfEXSGfYPEMBPcNamzeBBdTHZhdxmqLaBCdNzQ9yaH/qh\nTCLwRKuzOrpFH4xTnOKcag0=\n-----END CERTIFICATE-----\n",
+  "signer_seed_hex": "0cf863a549b726dd03a912fbff07c0a627b4d9644271de6a788885030dfc8bae",
+  "signer_key_id": "VdjFMTC-7ntIcl81lXcZEw",
+  "valid_signed_payload": "{\"checkpoint_id\":\"0193a6f1-1000-7000-8000-00000000000c\",\"event_count\":11,\"through_event_id\":\"0193a6f1-1000-7000-8000-00000000000b\",\"through_hash\":\"51761d7d90ee7aa998db6c4d56881ccf3e39ff8c08da8dc714286243b3ee211e\",\"time\":\"2026-11-24T00:00:00.000Z\"}",
+  "valid_signature_input_hex": "7a65726f7261792f61756469742d636865636b706f696e742f7631007b22636865636b706f696e745f6964223a2230313933613666312d313030302d373030302d383030302d303030303030303030303063222c226576656e745f636f756e74223a31312c227468726f7567685f6576656e745f6964223a2230313933613666312d313030302d373030302d383030302d303030303030303030303062222c227468726f7567685f68617368223a2235313736316437643930656537616139393864623663346435363838316363663365333966663863303864613864633731343238363234336233656532313165222c2274696d65223a22323032362d31312d32345430303a30303a30302e3030305a227d",
+  "cases": [
+    {
+      "name": "valid",
+      "description": "The checkpoint example, signed inside the signer certificate's validity.",
+      "event": {
+        "id": "0193a6f1-1000-7000-8000-00000000000c",
+        "time": "2026-11-24T00:00:00.000Z",
+        "details": {
+          "through_event_id": "0193a6f1-1000-7000-8000-00000000000b",
+          "through_hash": "51761d7d90ee7aa998db6c4d56881ccf3e39ff8c08da8dc714286243b3ee211e",
+          "event_count": 11,
+          "signature": {
+            "alg": "Ed25519",
+            "key_id": "VdjFMTC-7ntIcl81lXcZEw",
+            "value": "vlwv0iboU6Q29mlg7v6bJaC37QbiCc1qRpgUrC5KhTioZDxHfLwm2sBWyrxaXtTaM9ycO43jJT4Y44Ti7krEDQ",
+            "signer_certificate_chain": [
+              "MIIBgTCCATOgAwIBAgIBCjAFBgMrZXAwNjE0MDIGA1UEAxMrWmVyb1JheSBURVNULU9OTFkgY29tcG9uZW50IENBIGNvbXBvbmVudC1jYTAeFw0yNjExMjMwOTAwMDBaFw0yNjExMjUwOTAwMDBaMCoxKDAmBgNVBAMTH1plcm9SYXkgVEVTVC1PTkxZIHNpZ25lciBzaWduZXIwKjAFBgMrZXADIQBUQfT65oIJ65zldpTa1KfZ3NtX9vBh0UJY-qgZLlXeJaNyMHAwDgYDVR0PAQH_BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMkMB8GA1UdIwQYMBaAFNa9T7sjpbAG_e6SPu_P5w0HWB-xMCgGA1UdEQQhMB-GHXNwaWZmZTovL3plcm9yYXkvc2lnbmVyL2dyYW50MAUGAytlcANBAJHwyxcryhYgbWd2bev__H9YsYwFC01i4c36mUEUYJ06pdFlaAnNRwlZQaH16X8Yr3DFXL4fzMYU7xsyhHueRgc"
+            ]
+          }
+        }
+      },
+      "expected": "valid"
+    },
+    {
+      "name": "tampered_through_hash",
+      "description": "through_hash changed after signing.",
+      "event": {
+        "id": "0193a6f1-1000-7000-8000-00000000000c",
+        "time": "2026-11-24T00:00:00.000Z",
+        "details": {
+          "through_event_id": "0193a6f1-1000-7000-8000-00000000000b",
+          "through_hash": "00761d7d90ee7aa998db6c4d56881ccf3e39ff8c08da8dc714286243b3ee211e",
+          "event_count": 11,
+          "signature": {
+            "alg": "Ed25519",
+            "key_id": "VdjFMTC-7ntIcl81lXcZEw",
+            "value": "vlwv0iboU6Q29mlg7v6bJaC37QbiCc1qRpgUrC5KhTioZDxHfLwm2sBWyrxaXtTaM9ycO43jJT4Y44Ti7krEDQ",
+            "signer_certificate_chain": [
+              "MIIBgTCCATOgAwIBAgIBCjAFBgMrZXAwNjE0MDIGA1UEAxMrWmVyb1JheSBURVNULU9OTFkgY29tcG9uZW50IENBIGNvbXBvbmVudC1jYTAeFw0yNjExMjMwOTAwMDBaFw0yNjExMjUwOTAwMDBaMCoxKDAmBgNVBAMTH1plcm9SYXkgVEVTVC1PTkxZIHNpZ25lciBzaWduZXIwKjAFBgMrZXADIQBUQfT65oIJ65zldpTa1KfZ3NtX9vBh0UJY-qgZLlXeJaNyMHAwDgYDVR0PAQH_BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMkMB8GA1UdIwQYMBaAFNa9T7sjpbAG_e6SPu_P5w0HWB-xMCgGA1UdEQQhMB-GHXNwaWZmZTovL3plcm9yYXkvc2lnbmVyL2dyYW50MAUGAytlcANBAJHwyxcryhYgbWd2bev__H9YsYwFC01i4c36mUEUYJ06pdFlaAnNRwlZQaH16X8Yr3DFXL4fzMYU7xsyhHueRgc"
+            ]
+          }
+        }
+      },
+      "expected": "bad_signature"
+    },
+    {
+      "name": "tampered_event_count",
+      "description": "event_count changed after signing.",
+      "event": {
+        "id": "0193a6f1-1000-7000-8000-00000000000c",
+        "time": "2026-11-24T00:00:00.000Z",
+        "details": {
+          "through_event_id": "0193a6f1-1000-7000-8000-00000000000b",
+          "through_hash": "51761d7d90ee7aa998db6c4d56881ccf3e39ff8c08da8dc714286243b3ee211e",
+          "event_count": 12,
+          "signature": {
+            "alg": "Ed25519",
+            "key_id": "VdjFMTC-7ntIcl81lXcZEw",
+            "value": "vlwv0iboU6Q29mlg7v6bJaC37QbiCc1qRpgUrC5KhTioZDxHfLwm2sBWyrxaXtTaM9ycO43jJT4Y44Ti7krEDQ",
+            "signer_certificate_chain": [
+              "MIIBgTCCATOgAwIBAgIBCjAFBgMrZXAwNjE0MDIGA1UEAxMrWmVyb1JheSBURVNULU9OTFkgY29tcG9uZW50IENBIGNvbXBvbmVudC1jYTAeFw0yNjExMjMwOTAwMDBaFw0yNjExMjUwOTAwMDBaMCoxKDAmBgNVBAMTH1plcm9SYXkgVEVTVC1PTkxZIHNpZ25lciBzaWduZXIwKjAFBgMrZXADIQBUQfT65oIJ65zldpTa1KfZ3NtX9vBh0UJY-qgZLlXeJaNyMHAwDgYDVR0PAQH_BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMkMB8GA1UdIwQYMBaAFNa9T7sjpbAG_e6SPu_P5w0HWB-xMCgGA1UdEQQhMB-GHXNwaWZmZTovL3plcm9yYXkvc2lnbmVyL2dyYW50MAUGAytlcANBAJHwyxcryhYgbWd2bev__H9YsYwFC01i4c36mUEUYJ06pdFlaAnNRwlZQaH16X8Yr3DFXL4fzMYU7xsyhHueRgc"
+            ]
+          }
+        }
+      },
+      "expected": "bad_signature"
+    },
+    {
+      "name": "signer_expired",
+      "description": "Signed one second after the signer certificate's not_after.",
+      "event": {
+        "id": "0193a6f1-1000-7000-8000-00000000000c",
+        "time": "2026-11-25T09:00:01.000Z",
+        "details": {
+          "through_event_id": "0193a6f1-1000-7000-8000-00000000000b",
+          "through_hash": "51761d7d90ee7aa998db6c4d56881ccf3e39ff8c08da8dc714286243b3ee211e",
+          "event_count": 11,
+          "signature": {
+            "alg": "Ed25519",
+            "key_id": "VdjFMTC-7ntIcl81lXcZEw",
+            "value": "mHtlfWEGtEvWDLCtCyCmJDpfBOMKrRaSQe1EfzcGJpta7XOeh3R0DoUmhFrzsh3Vh3M91vUaua9t40Mh3n5PCA",
+            "signer_certificate_chain": [
+              "MIIBgTCCATOgAwIBAgIBCjAFBgMrZXAwNjE0MDIGA1UEAxMrWmVyb1JheSBURVNULU9OTFkgY29tcG9uZW50IENBIGNvbXBvbmVudC1jYTAeFw0yNjExMjMwOTAwMDBaFw0yNjExMjUwOTAwMDBaMCoxKDAmBgNVBAMTH1plcm9SYXkgVEVTVC1PTkxZIHNpZ25lciBzaWduZXIwKjAFBgMrZXADIQBUQfT65oIJ65zldpTa1KfZ3NtX9vBh0UJY-qgZLlXeJaNyMHAwDgYDVR0PAQH_BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMkMB8GA1UdIwQYMBaAFNa9T7sjpbAG_e6SPu_P5w0HWB-xMCgGA1UdEQQhMB-GHXNwaWZmZTovL3plcm9yYXkvc2lnbmVyL2dyYW50MAUGAytlcANBAJHwyxcryhYgbWd2bev__H9YsYwFC01i4c36mUEUYJ06pdFlaAnNRwlZQaH16X8Yr3DFXL4fzMYU7xsyhHueRgc"
+            ]
+          }
+        }
+      },
+      "expected": "bad_signer"
+    },
+    {
+      "name": "wrong_signer_identity",
+      "description": "Signed by a certificate of the component CA that is not the signer identity.",
+      "event": {
+        "id": "0193a6f1-1000-7000-8000-00000000000c",
+        "time": "2026-11-24T00:00:00.000Z",
+        "details": {
+          "through_event_id": "0193a6f1-1000-7000-8000-00000000000b",
+          "through_hash": "51761d7d90ee7aa998db6c4d56881ccf3e39ff8c08da8dc714286243b3ee211e",
+          "event_count": 11,
+          "signature": {
+            "alg": "Ed25519",
+            "key_id": "zWVx6ia99WHx9TDRU5Le8g",
+            "value": "ZYtLpk-j2nYu9h_GZYb2dbrn0i__jDNuFyl92w3ZxR2nMvqidtCtOogyoCcgBBIEbm0mO9mxArf5cqDMW1tLBw",
+            "signer_certificate_chain": [
+              "MIIBnDCCAU6gAwIBAgIBCzAFBgMrZXAwNjE0MDIGA1UEAxMrWmVyb1JheSBURVNULU9OTFkgY29tcG9uZW50IENBIGNvbXBvbmVudC1jYTAeFw0yNjExMjMwOTAwMDBaFw0yNjExMjUwOTAwMDBaMCcxJTAjBgNVBAMTHFplcm9SYXkgVEVTVC1PTkxZIHNpZ25lciByYXkwKjAFBgMrZXADIQC2dNh_ZQZnfomyNsibwgEEzVD-dsJF84xkFJkSEV71H6OBjzCBjDAOBgNVHQ8BAf8EBAMCB4AwEwYDVR0lBAwwCgYIKwYBBQUHAyQwHwYDVR0jBBgwFoAU1r1PuyOlsAb97pI-78_nDQdYH7EwRAYDVR0RBD0wO4Y5c3BpZmZlOi8vemVyb3JheS9yYXkvMDE5M2E2ZjAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDBmMDAxMAUGAytlcANBAI3l1T6xdn9NbuwTgfsNxtUOnv9rpJa5I3S15K72mDEHoqZoyPmbzvS-jxSum8CRM0_g3Ur4IJrzys3klTx85Aw"
+            ]
+          }
+        }
+      },
+      "expected": "bad_signer"
+    },
+    {
+      "name": "untrusted_chain",
+      "description": "Signer certificate issued by a CA the verifier does not trust.",
+      "event": {
+        "id": "0193a6f1-1000-7000-8000-00000000000c",
+        "time": "2026-11-24T00:00:00.000Z",
+        "details": {
+          "through_event_id": "0193a6f1-1000-7000-8000-00000000000b",
+          "through_hash": "51761d7d90ee7aa998db6c4d56881ccf3e39ff8c08da8dc714286243b3ee211e",
+          "event_count": 11,
+          "signature": {
+            "alg": "Ed25519",
+            "key_id": "x_O8x1B72pS8E6g66tbPkA",
+            "value": "aFOEj2luS5-LAkX0M58_ITw7wmGHpzdFTlvQG8qbWc3tYStWPoPzRm0wBMoecmp1UJ4_E-l2XUY-N_-rsMV_Bw",
+            "signer_certificate_chain": [
+              "MIIBhTCCATegAwIBAgIBDDAFBgMrZXAwMjEwMC4GA1UEAxMnWmVyb1JheSBURVNULU9OTFkgY29tcG9uZW50IENBIG90aGVyLWNhMB4XDTI2MTEyMzA5MDAwMFoXDTI2MTEyNTA5MDAwMFowMjEwMC4GA1UEAxMnWmVyb1JheSBURVNULU9OTFkgc2lnbmVyIGZvcmVpZ24tc2lnbmVyMCowBQYDK2VwAyEAadKvXsGsCIP6C9BnpWzEaduoatQJ4FmRVMaSuc5Ka0qjcjBwMA4GA1UdDwEB_wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDJDAfBgNVHSMEGDAWgBTgPpODU4D5-u0RO6lZsRoYqRRdsTAoBgNVHREEITAfhh1zcGlmZmU6Ly96ZXJvcmF5L3NpZ25lci9ncmFudDAFBgMrZXADQQBgXt4CmiWXuIcSLFiCqwYQTh4sK7JVjLq-gIhhgi9yKtXzVb5EofTfqejqQAqJY7Ci-PhefaOHzj5Momirc5kG"
+            ]
+          }
+        }
+      },
+      "expected": "bad_signer"
+    },
+    {
+      "name": "key_id_mismatch",
+      "description": "key_id does not name the leaf certificate's key.",
+      "event": {
+        "id": "0193a6f1-1000-7000-8000-00000000000c",
+        "time": "2026-11-24T00:00:00.000Z",
+        "details": {
+          "through_event_id": "0193a6f1-1000-7000-8000-00000000000b",
+          "through_hash": "51761d7d90ee7aa998db6c4d56881ccf3e39ff8c08da8dc714286243b3ee211e",
+          "event_count": 11,
+          "signature": {
+            "alg": "Ed25519",
+            "key_id": "zWVx6ia99WHx9TDRU5Le8g",
+            "value": "vlwv0iboU6Q29mlg7v6bJaC37QbiCc1qRpgUrC5KhTioZDxHfLwm2sBWyrxaXtTaM9ycO43jJT4Y44Ti7krEDQ",
+            "signer_certificate_chain": [
+              "MIIBgTCCATOgAwIBAgIBCjAFBgMrZXAwNjE0MDIGA1UEAxMrWmVyb1JheSBURVNULU9OTFkgY29tcG9uZW50IENBIGNvbXBvbmVudC1jYTAeFw0yNjExMjMwOTAwMDBaFw0yNjExMjUwOTAwMDBaMCoxKDAmBgNVBAMTH1plcm9SYXkgVEVTVC1PTkxZIHNpZ25lciBzaWduZXIwKjAFBgMrZXADIQBUQfT65oIJ65zldpTa1KfZ3NtX9vBh0UJY-qgZLlXeJaNyMHAwDgYDVR0PAQH_BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMkMB8GA1UdIwQYMBaAFNa9T7sjpbAG_e6SPu_P5w0HWB-xMCgGA1UdEQQhMB-GHXNwaWZmZTovL3plcm9yYXkvc2lnbmVyL2dyYW50MAUGAytlcANBAJHwyxcryhYgbWd2bev__H9YsYwFC01i4c36mUEUYJ06pdFlaAnNRwlZQaH16X8Yr3DFXL4fzMYU7xsyhHueRgc"
+            ]
+          }
+        }
+      },
+      "expected": "bad_signer"
+    },
+    {
+      "name": "wrong_alg",
+      "description": "alg is not Ed25519.",
+      "event": {
+        "id": "0193a6f1-1000-7000-8000-00000000000c",
+        "time": "2026-11-24T00:00:00.000Z",
+        "details": {
+          "through_event_id": "0193a6f1-1000-7000-8000-00000000000b",
+          "through_hash": "51761d7d90ee7aa998db6c4d56881ccf3e39ff8c08da8dc714286243b3ee211e",
+          "event_count": 11,
+          "signature": {
+            "alg": "EdDSA",
+            "key_id": "VdjFMTC-7ntIcl81lXcZEw",
+            "value": "vlwv0iboU6Q29mlg7v6bJaC37QbiCc1qRpgUrC5KhTioZDxHfLwm2sBWyrxaXtTaM9ycO43jJT4Y44Ti7krEDQ",
+            "signer_certificate_chain": [
+              "MIIBgTCCATOgAwIBAgIBCjAFBgMrZXAwNjE0MDIGA1UEAxMrWmVyb1JheSBURVNULU9OTFkgY29tcG9uZW50IENBIGNvbXBvbmVudC1jYTAeFw0yNjExMjMwOTAwMDBaFw0yNjExMjUwOTAwMDBaMCoxKDAmBgNVBAMTH1plcm9SYXkgVEVTVC1PTkxZIHNpZ25lciBzaWduZXIwKjAFBgMrZXADIQBUQfT65oIJ65zldpTa1KfZ3NtX9vBh0UJY-qgZLlXeJaNyMHAwDgYDVR0PAQH_BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMkMB8GA1UdIwQYMBaAFNa9T7sjpbAG_e6SPu_P5w0HWB-xMCgGA1UdEQQhMB-GHXNwaWZmZTovL3plcm9yYXkvc2lnbmVyL2dyYW50MAUGAytlcANBAJHwyxcryhYgbWd2bev__H9YsYwFC01i4c36mUEUYJ06pdFlaAnNRwlZQaH16X8Yr3DFXL4fzMYU7xsyhHueRgc"
+            ]
+          }
+        }
+      },
+      "expected": "bad_signer"
+    },
+    {
+      "name": "chain_too_long",
+      "description": "Four certificates in the chain; at most three are allowed.",
+      "event": {
+        "id": "0193a6f1-1000-7000-8000-00000000000c",
+        "time": "2026-11-24T00:00:00.000Z",
+        "details": {
+          "through_event_id": "0193a6f1-1000-7000-8000-00000000000b",
+          "through_hash": "51761d7d90ee7aa998db6c4d56881ccf3e39ff8c08da8dc714286243b3ee211e",
+          "event_count": 11,
+          "signature": {
+            "alg": "Ed25519",
+            "key_id": "VdjFMTC-7ntIcl81lXcZEw",
+            "value": "vlwv0iboU6Q29mlg7v6bJaC37QbiCc1qRpgUrC5KhTioZDxHfLwm2sBWyrxaXtTaM9ycO43jJT4Y44Ti7krEDQ",
+            "signer_certificate_chain": [
+              "MIIBgTCCATOgAwIBAgIBCjAFBgMrZXAwNjE0MDIGA1UEAxMrWmVyb1JheSBURVNULU9OTFkgY29tcG9uZW50IENBIGNvbXBvbmVudC1jYTAeFw0yNjExMjMwOTAwMDBaFw0yNjExMjUwOTAwMDBaMCoxKDAmBgNVBAMTH1plcm9SYXkgVEVTVC1PTkxZIHNpZ25lciBzaWduZXIwKjAFBgMrZXADIQBUQfT65oIJ65zldpTa1KfZ3NtX9vBh0UJY-qgZLlXeJaNyMHAwDgYDVR0PAQH_BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMkMB8GA1UdIwQYMBaAFNa9T7sjpbAG_e6SPu_P5w0HWB-xMCgGA1UdEQQhMB-GHXNwaWZmZTovL3plcm9yYXkvc2lnbmVyL2dyYW50MAUGAytlcANBAJHwyxcryhYgbWd2bev__H9YsYwFC01i4c36mUEUYJ06pdFlaAnNRwlZQaH16X8Yr3DFXL4fzMYU7xsyhHueRgc",
+              "MIIBgTCCATOgAwIBAgIBCjAFBgMrZXAwNjE0MDIGA1UEAxMrWmVyb1JheSBURVNULU9OTFkgY29tcG9uZW50IENBIGNvbXBvbmVudC1jYTAeFw0yNjExMjMwOTAwMDBaFw0yNjExMjUwOTAwMDBaMCoxKDAmBgNVBAMTH1plcm9SYXkgVEVTVC1PTkxZIHNpZ25lciBzaWduZXIwKjAFBgMrZXADIQBUQfT65oIJ65zldpTa1KfZ3NtX9vBh0UJY-qgZLlXeJaNyMHAwDgYDVR0PAQH_BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMkMB8GA1UdIwQYMBaAFNa9T7sjpbAG_e6SPu_P5w0HWB-xMCgGA1UdEQQhMB-GHXNwaWZmZTovL3plcm9yYXkvc2lnbmVyL2dyYW50MAUGAytlcANBAJHwyxcryhYgbWd2bev__H9YsYwFC01i4c36mUEUYJ06pdFlaAnNRwlZQaH16X8Yr3DFXL4fzMYU7xsyhHueRgc",
+              "MIIBgTCCATOgAwIBAgIBCjAFBgMrZXAwNjE0MDIGA1UEAxMrWmVyb1JheSBURVNULU9OTFkgY29tcG9uZW50IENBIGNvbXBvbmVudC1jYTAeFw0yNjExMjMwOTAwMDBaFw0yNjExMjUwOTAwMDBaMCoxKDAmBgNVBAMTH1plcm9SYXkgVEVTVC1PTkxZIHNpZ25lciBzaWduZXIwKjAFBgMrZXADIQBUQfT65oIJ65zldpTa1KfZ3NtX9vBh0UJY-qgZLlXeJaNyMHAwDgYDVR0PAQH_BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMkMB8GA1UdIwQYMBaAFNa9T7sjpbAG_e6SPu_P5w0HWB-xMCgGA1UdEQQhMB-GHXNwaWZmZTovL3plcm9yYXkvc2lnbmVyL2dyYW50MAUGAytlcANBAJHwyxcryhYgbWd2bev__H9YsYwFC01i4c36mUEUYJ06pdFlaAnNRwlZQaH16X8Yr3DFXL4fzMYU7xsyhHueRgc",
+              "MIIBgTCCATOgAwIBAgIBCjAFBgMrZXAwNjE0MDIGA1UEAxMrWmVyb1JheSBURVNULU9OTFkgY29tcG9uZW50IENBIGNvbXBvbmVudC1jYTAeFw0yNjExMjMwOTAwMDBaFw0yNjExMjUwOTAwMDBaMCoxKDAmBgNVBAMTH1plcm9SYXkgVEVTVC1PTkxZIHNpZ25lciBzaWduZXIwKjAFBgMrZXADIQBUQfT65oIJ65zldpTa1KfZ3NtX9vBh0UJY-qgZLlXeJaNyMHAwDgYDVR0PAQH_BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMkMB8GA1UdIwQYMBaAFNa9T7sjpbAG_e6SPu_P5w0HWB-xMCgGA1UdEQQhMB-GHXNwaWZmZTovL3plcm9yYXkvc2lnbmVyL2dyYW50MAUGAytlcANBAJHwyxcryhYgbWd2bev__H9YsYwFC01i4c36mUEUYJ06pdFlaAnNRwlZQaH16X8Yr3DFXL4fzMYU7xsyhHueRgc"
+            ]
+          }
+        }
+      },
+      "expected": "bad_signer"
+    },
+    {
+      "name": "missing_digital_signature",
+      "description": "The signer certificate lacks the digitalSignature key usage.",
+      "event": {
+        "id": "0193a6f1-1000-7000-8000-00000000000c",
+        "time": "2026-11-24T00:00:00.000Z",
+        "details": {
+          "through_event_id": "0193a6f1-1000-7000-8000-00000000000b",
+          "through_hash": "51761d7d90ee7aa998db6c4d56881ccf3e39ff8c08da8dc714286243b3ee211e",
+          "event_count": 11,
+          "signature": {
+            "alg": "Ed25519",
+            "key_id": "pDbdVLwGQNVnfVbNH7o52A",
+            "value": "78CKWXlPULzD5Wl1s1S-FSrkVh9p7i2IPNtEim135SYFBlEpuJZcOlyHNbwa4ikR_I9s94EGiMOtDXPMKGZwAg",
+            "signer_certificate_chain": [
+              "MIIBhzCCATmgAwIBAgIBDTAFBgMrZXAwNjE0MDIGA1UEAxMrWmVyb1JheSBURVNULU9OTFkgY29tcG9uZW50IENBIGNvbXBvbmVudC1jYTAeFw0yNjExMjMwOTAwMDBaFw0yNjExMjUwOTAwMDBaMDAxLjAsBgNVBAMTJVplcm9SYXkgVEVTVC1PTkxZIHNpZ25lciBzaWduZXItbm8ta3UwKjAFBgMrZXADIQCiiiyahEFocla8eW8rUCvrveNW9Q7W--pkRb9LXBvYbqNyMHAwDgYDVR0PAQH_BAQDAgIEMBMGA1UdJQQMMAoGCCsGAQUFBwMkMB8GA1UdIwQYMBaAFNa9T7sjpbAG_e6SPu_P5w0HWB-xMCgGA1UdEQQhMB-GHXNwaWZmZTovL3plcm9yYXkvc2lnbmVyL2dyYW50MAUGAytlcANBAF96jhpT3aDY2JQsaFy-pa-H3iF8KI9WIhsAaQMrEB0EOUFafnwRGzlw2C6pS5f3USp2zK4DYyZMyz3j5kmCyA4"
+            ]
+          }
+        }
+      },
+      "expected": "bad_signer"
+    },
+    {
+      "name": "cross_protocol",
+      "description": "Signature by the same key over a SignedMessage input with the signed payload as its payload.",
+      "event": {
+        "id": "0193a6f1-1000-7000-8000-00000000000c",
+        "time": "2026-11-24T00:00:00.000Z",
+        "details": {
+          "through_event_id": "0193a6f1-1000-7000-8000-00000000000b",
+          "through_hash": "51761d7d90ee7aa998db6c4d56881ccf3e39ff8c08da8dc714286243b3ee211e",
+          "event_count": 11,
+          "signature": {
+            "alg": "Ed25519",
+            "key_id": "VdjFMTC-7ntIcl81lXcZEw",
+            "value": "p7vnYY6aaoNPFTUFwK7jBHUMW8ZlPlBRviShxjguY_YcyEj-d7p-0lSHlWS7kgwCcet2MAcaUYWILZAzxS1JBw",
+            "signer_certificate_chain": [
+              "MIIBgTCCATOgAwIBAgIBCjAFBgMrZXAwNjE0MDIGA1UEAxMrWmVyb1JheSBURVNULU9OTFkgY29tcG9uZW50IENBIGNvbXBvbmVudC1jYTAeFw0yNjExMjMwOTAwMDBaFw0yNjExMjUwOTAwMDBaMCoxKDAmBgNVBAMTH1plcm9SYXkgVEVTVC1PTkxZIHNpZ25lciBzaWduZXIwKjAFBgMrZXADIQBUQfT65oIJ65zldpTa1KfZ3NtX9vBh0UJY-qgZLlXeJaNyMHAwDgYDVR0PAQH_BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMkMB8GA1UdIwQYMBaAFNa9T7sjpbAG_e6SPu_P5w0HWB-xMCgGA1UdEQQhMB-GHXNwaWZmZTovL3plcm9yYXkvc2lnbmVyL2dyYW50MAUGAytlcANBAJHwyxcryhYgbWd2bev__H9YsYwFC01i4c36mUEUYJ06pdFlaAnNRwlZQaH16X8Yr3DFXL4fzMYU7xsyhHueRgc"
+            ]
+          }
+        }
+      },
+      "expected": "bad_signature"
+    }
+  ],
+  "signer_uri": "spiffe://zeroray/signer/grant",
+  "signer_extended_key_usage": "1.3.6.1.5.5.7.3.36"
+}

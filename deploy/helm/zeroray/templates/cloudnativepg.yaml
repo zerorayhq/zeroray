@@ -1,0 +1,118 @@
+{{- if and (include "zeroray.hasCP" .) .Values.database.cloudnativepg.enabled }}
+{{- $ns := include "zeroray.cpNamespace" . }}
+{{- $name := include "zeroray.cnpg.name" . }}
+{{- $db := .Values.database.cloudnativepg }}
+{{- $labels := dict "root" . "component" "postgresql" }}
+# Highly available PostgreSQL (section 5.13, NFR-HA-03): a CloudNativePG
+# cluster of database.cloudnativepg.instances instances with automated
+# failover. The control plane connects to the read-write Service
+# (<name>-rw), which always points at the current primary.
+#
+# Roles as with the bundled database (ADR-0006): zeroray_migrate owns the
+# database and the schema, zeroray_app only uses it. Both passwords come
+# from zeroray-generated.
+#
+# "helm uninstall" keeps the Cluster (all instances, the audit log among the
+# data) and its two Secrets (helm.sh/resource-policy: keep); delete them by
+# hand to drop the database.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}-migrate
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+type: kubernetes.io/basic-auth
+stringData:
+  username: zeroray_migrate
+  password: {{ include "zeroray.generated" (list . "migrate-password") | quote }}
+---
+# Runs once in the new database when the cluster is initialized. It holds a
+# password, so it is a Secret and not inline SQL in the Cluster. The app role
+# is created here and not through spec.managed.roles: managed roles are
+# reconciled after the cluster is ready, so the control plane's first
+# migration could run before the role exists and skip its conditional
+# GRANTs (ADR-0020 item 6).
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}-init
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+type: Opaque
+stringData:
+  roles.sql: |
+    CREATE ROLE zeroray_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '{{ include "zeroray.generated" (list . "app-password") }}';
+    ALTER SCHEMA public OWNER TO zeroray_migrate;
+    REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+    GRANT USAGE ON SCHEMA public TO zeroray_app;
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  instances: {{ int $db.instances }}
+  imageName: {{ include "zeroray.image" (dict "root" . "image" .Values.images.cloudnativepg) }}
+  imagePullPolicy: {{ .Values.images.pullPolicy }}
+  {{- with .Values.images.pullSecrets }}
+  imagePullSecrets:
+    {{- range . }}
+    - name: {{ . }}
+    {{- end }}
+  {{- end }}
+  # Replicas on different nodes where possible; a single-node cluster still
+  # starts (the rule is preferred, not required).
+  affinity:
+    enablePodAntiAffinity: true
+    topologyKey: kubernetes.io/hostname
+    podAntiAffinityType: preferred
+  # A failed primary is replaced at once (failoverDelay 0, the default); the
+  # control plane reconnects through <name>-rw.
+  primaryUpdateStrategy: unsupervised
+  {{- if $db.synchronous.enabled }}
+  # Quorum-based synchronous replication: a commit (an audit record among
+  # them) returns only once it is on the primary and on at least
+  # synchronous.number replicas, so a failover loses no committed write.
+  postgresql:
+    synchronous:
+      method: any
+      number: {{ int $db.synchronous.number }}
+      dataDurability: {{ $db.synchronous.dataDurability }}
+  {{- end }}
+  # A replica is ready only while it streams from the primary.
+  probes:
+    readiness:
+      type: streaming
+  enableSuperuserAccess: false
+  bootstrap:
+    initdb:
+      database: zeroray
+      owner: zeroray_migrate
+      secret:
+        name: {{ $name }}-migrate
+      postInitApplicationSQLRefs:
+        secretRefs:
+          - name: {{ $name }}-init
+            key: roles.sql
+  storage:
+    size: {{ $db.storage.size }}
+    {{- with $db.storage.storageClass }}
+    storageClass: {{ . }}
+    {{- end }}
+  resources:
+    {{- toYaml $db.resources | nindent 4 }}
+  inheritedMetadata:
+    labels:
+      {{- include "zeroray.selectorLabels" $labels | nindent 6 }}
+{{- end }}

@@ -1,0 +1,28 @@
+{
+  "name": "@zeroray/api",
+  "version": "0.0.0",
+  "private": true,
+  "description": "TypeScript types and typed fetch clients generated from the ZeroRay OpenAPI contracts (api/openapi). make generate writes src/<contract>.ts; do not edit those files.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./admin": "./src/admin.ts",
+    "./enroll": "./src/enroll.ts",
+    "./portal": "./src/portal.ts",
+    "./webhook": "./src/webhook.ts",
+    "./client": "./src/client.ts"
+  },
+  "scripts": {
+    "generate": "node generate.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "openapi-fetch": "0.17.0"
+  }
+}

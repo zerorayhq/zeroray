@@ -1,0 +1,45 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": [
+      "ES2023",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "skipLibCheck": true,
+    "types": ["guacamole-common-js"],
+    "paths": {
+      "@zeroray/api": [
+        "../../api/gen/ts/src/index.ts"
+      ],
+      "openapi-fetch": [
+        "./node_modules/openapi-fetch"
+      ],
+      "@zeroray/remote-client": [
+        "../remote-client/src/index.ts"
+      ],
+      "guacamole-common-js": [
+        "./node_modules/@types/guacamole-common-js"
+      ]
+    }
+  },
+  "include": [
+    "src"
+  ],
+  "exclude": [
+    "src/**/*.test.ts"
+  ]
+}

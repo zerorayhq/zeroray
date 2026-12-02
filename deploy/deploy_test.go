@@ -1,0 +1,2653 @@
+// Package deploy_test checks the rendered Helm chart and the ray Compose
+// file (WS12, issue #38). The chart tests need the helm binary; they skip
+// without it unless ZERORAY_REQUIRE_HELM=1, which deploy/ci/k3d-install.sh
+// sets.
+package deploy_test
+
+import (
+	"bytes"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"go.yaml.in/yaml/v3"
+)
+
+const (
+	cpNS  = "zeroray-controlplane"
+	dpNS  = "zeroray-dataplane"
+	idpNS = "zeroray-idp"
+)
+
+type object map[string]any
+
+func (o object) kind() string { return str(o, "kind") }
+func (o object) name() string { return str(o, "metadata", "name") }
+func (o object) ns() string   { return str(o, "metadata", "namespace") }
+
+// get walks nested maps; a missing key yields nil.
+func get(v any, path ...string) any {
+	for _, p := range path {
+		m, ok := v.(map[string]any)
+		if !ok {
+			if o, ok2 := v.(object); ok2 {
+				m = o
+			} else {
+				return nil
+			}
+		}
+		v = m[p]
+	}
+	return v
+}
+
+func str(v any, path ...string) string {
+	s, _ := get(v, path...).(string)
+	return s
+}
+
+func list(v any, path ...string) []any {
+	l, _ := get(v, path...).([]any)
+	return l
+}
+
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	_, file, _, _ := runtime.Caller(0)
+	return filepath.Dir(filepath.Dir(file))
+}
+
+func helmBinary(t *testing.T) string {
+	t.Helper()
+	bin, err := exec.LookPath("helm")
+	if err != nil {
+		if os.Getenv("ZERORAY_REQUIRE_HELM") == "1" {
+			t.Fatal("helm not found and ZERORAY_REQUIRE_HELM=1")
+		}
+		t.Skip("helm not found; set ZERORAY_REQUIRE_HELM=1 to make this a failure")
+	}
+	return bin
+}
+
+// render runs helm template with the k3d values plus extra arguments.
+func render(t *testing.T, extra ...string) ([]object, error) {
+	t.Helper()
+	return renderChart(t, filepath.Join(repoRoot(t), "deploy/helm/zeroray"), extra...)
+}
+
+// renderChart runs helm template on the chart in dir.
+func renderChart(t *testing.T, dir string, extra ...string) ([]object, error) {
+	t.Helper()
+	args := []string{"template", "zeroray", dir,
+		"--namespace", "zeroray", "--kube-version", "1.31.0"}
+	args = append(args, extra...)
+	cmd := exec.Command(helmBinary(t), args...)
+	var out, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, errors.New(strings.TrimSpace(stderr.String()))
+	}
+	var objs []object
+	dec := yaml.NewDecoder(&out)
+	for {
+		var o map[string]any
+		err := dec.Decode(&o)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("decode rendered manifests: %v", err)
+		}
+		if o != nil {
+			objs = append(objs, o)
+		}
+	}
+	return objs, nil
+}
+
+func renderK3d(t *testing.T, extra ...string) []object {
+	t.Helper()
+	root := repoRoot(t)
+	args := append([]string{
+		"-f", filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml"),
+		"--set-file", "keycloak.bundled.realmTemplate=" + filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl"),
+	}, extra...)
+	objs, err := render(t, args...)
+	if err != nil {
+		t.Fatalf("helm template: %v", err)
+	}
+	return objs
+}
+
+func find(t *testing.T, objs []object, kind, ns, name string) object {
+	t.Helper()
+	for _, o := range objs {
+		if o.kind() == kind && o.name() == name && (ns == "" || o.ns() == ns) {
+			return o
+		}
+	}
+	t.Fatalf("%s %s/%s not rendered", kind, ns, name)
+	return nil
+}
+
+func podSpec(o object) map[string]any {
+	m, _ := get(o, "spec", "template", "spec").(map[string]any)
+	return m
+}
+
+// TestK3dProfileComponents_NFR_OPS_01 checks that the documented values file
+// installs every component of the M1 profile: the control plane, two data
+// plane replicas, PostgreSQL, the SoftHSM2 token and Keycloak.
+func TestK3dProfileComponents_NFR_OPS_01(t *testing.T) {
+	objs := renderK3d(t)
+	cp := find(t, objs, "Deployment", cpNS, "zeroray-controlplane")
+	dp := find(t, objs, "Deployment", dpNS, "zeroray-dataplane")
+	find(t, objs, "StatefulSet", cpNS, "zeroray-postgresql")
+	find(t, objs, "Deployment", idpNS, "zeroray-keycloak")
+	find(t, objs, "PersistentVolumeClaim", cpNS, "zeroray-controlplane-token")
+	if r, _ := get(dp, "spec", "replicas").(int); r != 2 {
+		t.Errorf("data plane replicas = %v, want 2", get(dp, "spec", "replicas"))
+	}
+	inits := list(podSpec(cp), "initContainers")
+	if len(inits) == 0 || str(inits[0], "name") != "token-init" {
+		t.Errorf("control plane has no token-init container first: %v", inits)
+	}
+	edge := find(t, objs, "Service", dpNS, "zeroray-dataplane-edge")
+	if str(edge, "spec", "clusterIP") != "None" || get(edge, "spec", "publishNotReadyAddresses") != true {
+		t.Error("edge discovery service must be headless and publish not-ready replicas (section 5.13)")
+	}
+	find(t, objs, "PodDisruptionBudget", dpNS, "zeroray-dataplane")
+	for _, ns := range []string{cpNS, dpNS, idpNS} {
+		n := find(t, objs, "Namespace", "", ns)
+		if str(n, "metadata", "labels", "pod-security.kubernetes.io/enforce") != "restricted" {
+			t.Errorf("namespace %s does not enforce the restricted Pod Security Standard", ns)
+		}
+		// Deleting the namespace would delete the kept token volume and
+		// generated Secret with it.
+		if str(n, "metadata", "annotations", "helm.sh/resource-policy") != "keep" {
+			t.Errorf("namespace %s is not kept on uninstall", ns)
+		}
+	}
+}
+
+// TestZeroRayContainersHardened_NFR_OPS_01 checks the WS12 hardening
+// criteria: every ZeroRay container (including init containers) runs as
+// non-root with a read-only root filesystem and no capabilities, and the
+// probes run the binary's healthcheck command (ADR-0008).
+func TestZeroRayContainersHardened_NFR_OPS_01(t *testing.T) {
+	objs := renderK3d(t)
+	// The data plane has no startup probe: it stays not ready until the
+	// control plane sends a configuration snapshot, which can take longer
+	// than any fixed startup budget, and a failed startup probe would
+	// restart it in a loop.
+	for _, name := range []struct {
+		ns, name, binary string
+		probes           []string
+	}{
+		{cpNS, "zeroray-controlplane", "/usr/local/bin/controlplane", []string{"startupProbe", "readinessProbe"}},
+		{dpNS, "zeroray-dataplane", "/usr/local/bin/dataplane", []string{"readinessProbe"}},
+	} {
+		spec := podSpec(find(t, objs, "Deployment", name.ns, name.name))
+		if get(spec, "securityContext", "runAsNonRoot") != true || get(spec, "securityContext", "runAsUser") != 65532 {
+			t.Errorf("%s: pod does not run as UID 65532 with runAsNonRoot", name.name)
+		}
+		if get(spec, "automountServiceAccountToken") != false {
+			t.Errorf("%s: service account token is mounted", name.name)
+		}
+		containers := append(list(spec, "initContainers"), list(spec, "containers")...)
+		for _, c := range containers {
+			cn := str(c, "name")
+			if get(c, "securityContext", "readOnlyRootFilesystem") != true {
+				t.Errorf("%s/%s: root filesystem is writable", name.name, cn)
+			}
+			if get(c, "securityContext", "allowPrivilegeEscalation") != false {
+				t.Errorf("%s/%s: privilege escalation allowed", name.name, cn)
+			}
+			drop := list(c, "securityContext", "capabilities", "drop")
+			if len(drop) != 1 || drop[0] != "ALL" {
+				t.Errorf("%s/%s: capabilities not dropped", name.name, cn)
+			}
+		}
+		main := list(spec, "containers")[0]
+		for _, probe := range name.probes {
+			cmd := list(main, probe, "exec", "command")
+			if len(cmd) != 2 || cmd[0] != name.binary || cmd[1] != "healthcheck" {
+				t.Errorf("%s: %s is %v, want [%s healthcheck]", name.name, probe, cmd, name.binary)
+			}
+		}
+	}
+}
+
+// TestNetworkPolicies_NFR_SEC_05 checks that the policies allow only the
+// flows of section 4.1: every chart namespace denies by default, the data
+// plane may only resolve names and reach its peers, and PostgreSQL accepts
+// only the control plane.
+func TestNetworkPolicies_NFR_SEC_05(t *testing.T) {
+	objs := renderK3d(t)
+	for _, ns := range []string{cpNS, dpNS, idpNS} {
+		deny := find(t, objs, "NetworkPolicy", ns, "zeroray-default-deny")
+		if len(get(deny, "spec", "podSelector").(map[string]any)) != 0 || len(list(deny, "spec", "policyTypes")) != 2 {
+			t.Errorf("%s: default deny must select every pod for ingress and egress", ns)
+		}
+	}
+	// Data plane egress: only the peer relay to its own replicas (DNS is a
+	// separate policy that allows kube-dns only).
+	dp := find(t, objs, "NetworkPolicy", dpNS, "zeroray-dataplane")
+	egress := list(dp, "spec", "egress")
+	if len(egress) != 1 {
+		t.Fatalf("data plane egress rules = %d, want 1 (peer relay)", len(egress))
+	}
+	to := list(egress[0], "to")
+	if len(to) != 1 || get(to[0], "namespaceSelector") != nil || get(to[0], "ipBlock") != nil {
+		t.Errorf("data plane egress must stay inside its own namespace: %v", to)
+	}
+	dns := find(t, objs, "NetworkPolicy", dpNS, "zeroray-allow-dns")
+	for _, rule := range list(dns, "spec", "egress") {
+		for _, p := range list(rule, "to") {
+			if str(p, "podSelector", "matchLabels", "k8s-app") != "kube-dns" {
+				t.Errorf("DNS policy allows more than kube-dns: %v", p)
+			}
+		}
+	}
+	// Edge link: only the control plane may open 8443 on the data plane.
+	var edgeFrom []any
+	for _, rule := range list(dp, "spec", "ingress") {
+		if p := list(rule, "ports"); len(p) == 1 && get(p[0], "port") == 8443 {
+			edgeFrom = list(rule, "from")
+		}
+	}
+	if len(edgeFrom) != 1 || str(edgeFrom[0], "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name") != cpNS ||
+		str(edgeFrom[0], "podSelector", "matchLabels", "app.kubernetes.io/component") != "controlplane" {
+		t.Errorf("edge link ingress must come from control plane pods only: %v", edgeFrom)
+	}
+	// Ports open to clients exclude the data plane namespace by default, so
+	// a policy added there later cannot open a path into management.
+	cp := find(t, objs, "NetworkPolicy", cpNS, "zeroray-controlplane")
+	kc := find(t, objs, "NetworkPolicy", idpNS, "zeroray-keycloak")
+	for _, rules := range [][]any{list(cp, "spec", "ingress"), list(kc, "spec", "ingress")} {
+		if len(rules) == 0 {
+			t.Fatal("no ingress rules")
+		}
+		for _, rule := range rules {
+			// The k3d profile admits the K3s ServiceLB pods of the Keycloak
+			// Service on 8080 (issue #102); TestKeycloakLoadBalancerPath_NFR_SEC_05
+			// checks those peers.
+			if !excludesNamespace(withoutLoadBalancerPeers(list(rule, "from")), dpNS) {
+				t.Errorf("ingress rule %v does not exclude %s", rule, dpNS)
+			}
+		}
+	}
+	pg := find(t, objs, "NetworkPolicy", cpNS, "zeroray-postgresql")
+	ing := list(pg, "spec", "ingress")
+	if len(ing) != 1 {
+		t.Fatalf("PostgreSQL ingress rules = %d, want 1", len(ing))
+	}
+	from := list(ing[0], "from")
+	if len(from) != 1 || get(from[0], "namespaceSelector") != nil ||
+		str(from[0], "podSelector", "matchLabels", "app.kubernetes.io/component") != "controlplane" {
+		t.Errorf("PostgreSQL must accept only the control plane: %v", from)
+	}
+}
+
+// withoutLoadBalancerPeers drops the load balancer peers of the Keycloak
+// policy: svclb pods in kube-system and single-address ipBlocks.
+func withoutLoadBalancerPeers(from []any) []any {
+	var out []any
+	for _, p := range from {
+		if str(p, "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name") == "kube-system" &&
+			str(p, "podSelector", "matchLabels", "svccontroller.k3s.cattle.io/svcname") != "" {
+			continue
+		}
+		if strings.HasSuffix(str(p, "ipBlock", "cidr"), "/32") {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// TestKeycloakLoadBalancerPath_NFR_SEC_05 checks the narrow rule that lets
+// browsers reach the bundled Keycloak through k3d's load balancer (issue
+// #102): only the svclb pods of the Keycloak Service and single node
+// addresses are added, only to port 8080, never to the management port, and
+// anything but an IPv4 address is rejected.
+func TestKeycloakLoadBalancerPath_NFR_SEC_05(t *testing.T) {
+	objs := renderK3d(t, "--set-json", `keycloak.bundled.loadBalancerSources.ips=["10.42.0.0","10.42.0.1","172.18.0.3"]`)
+	kc := find(t, objs, "NetworkPolicy", idpNS, "zeroray-keycloak")
+	var svclb, cidrs []string
+	for _, rule := range list(kc, "spec", "ingress") {
+		port := get(list(rule, "ports")[0], "port")
+		for _, p := range list(rule, "from") {
+			sel := str(p, "podSelector", "matchLabels", "svccontroller.k3s.cattle.io/svcname")
+			cidr := str(p, "ipBlock", "cidr")
+			if sel == "" && cidr == "" {
+				continue
+			}
+			if port != 8080 {
+				t.Errorf("load balancer peer %v on port %v, want 8080 only", p, port)
+			}
+			if sel != "" {
+				if str(p, "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name") != "kube-system" ||
+					str(p, "podSelector", "matchLabels", "svccontroller.k3s.cattle.io/svcnamespace") != idpNS {
+					t.Errorf("svclb peer %v must select the Keycloak Service's pods in kube-system", p)
+				}
+				svclb = append(svclb, sel)
+			}
+			if cidr != "" {
+				cidrs = append(cidrs, cidr)
+			}
+		}
+	}
+	if !slices.Equal(svclb, []string{"zeroray-keycloak"}) {
+		t.Errorf("svclb peers = %v, want the zeroray-keycloak Service's", svclb)
+	}
+	if !slices.Equal(cidrs, []string{"10.42.0.0/32", "10.42.0.1/32", "172.18.0.3/32"}) {
+		t.Errorf("ipBlock peers = %v, want the three node addresses as /32", cidrs)
+	}
+	// Without the k3d values nothing is added.
+	plain := renderK3d(t, "--set", "keycloak.bundled.loadBalancerSources.k3sServiceLB=false")
+	for _, rule := range list(find(t, plain, "NetworkPolicy", idpNS, "zeroray-keycloak"), "spec", "ingress") {
+		if len(withoutLoadBalancerPeers(list(rule, "from"))) != len(list(rule, "from")) {
+			t.Errorf("load balancer peers rendered without loadBalancerSources: %v", rule)
+		}
+	}
+	for _, bad := range []string{`["10.42.0.0/16"]`, `["0.0.0.0/0"]`, `["keycloak"]`} {
+		root := repoRoot(t)
+		if _, err := render(t, "-f", filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml"),
+			"--set-file", "keycloak.bundled.realmTemplate="+filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl"),
+			"--set-json", "keycloak.bundled.loadBalancerSources.ips="+bad); err == nil {
+			t.Errorf("loadBalancerSources.ips=%s rendered, want an error", bad)
+		}
+	}
+}
+
+// excludesNamespace reports whether every peer is a namespace selector that
+// excludes ns with NotIn.
+func excludesNamespace(from []any, ns string) bool {
+	if len(from) == 0 {
+		return false
+	}
+	for _, peer := range from {
+		ok := false
+		for _, e := range list(peer, "namespaceSelector", "matchExpressions") {
+			if str(e, "key") == "kubernetes.io/metadata.name" && str(e, "operator") == "NotIn" {
+				for _, v := range list(e, "values") {
+					ok = ok || v == ns
+				}
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// TestGeneratedSecretsConsistent_NFR_OPS_01 checks that generated values are
+// shared between the objects that need them (database role passwords,
+// OIDC client secret in the realm) and that no realm placeholder is left.
+func TestGeneratedSecretsConsistent_NFR_OPS_01(t *testing.T) {
+	objs := renderK3d(t)
+	gen := find(t, objs, "Secret", cpNS, "zeroray-generated")
+	decode := func(o object, key string) string {
+		b, err := base64.StdEncoding.DecodeString(str(o, "data", key))
+		if err != nil {
+			t.Fatalf("%s: %v", key, err)
+		}
+		return string(b)
+	}
+	db := find(t, objs, "Secret", cpNS, "zeroray-controlplane-database")
+	if !strings.Contains(str(db, "stringData", "url"), ":"+decode(gen, "app-password")+"@") {
+		t.Error("database URL does not use the generated runtime role password")
+	}
+	if !strings.Contains(str(db, "stringData", "migrations-url"), ":"+decode(gen, "migrate-password")+"@") {
+		t.Error("migrations URL does not use the generated migration role password")
+	}
+	kc := find(t, objs, "Secret", idpNS, "zeroray-keycloak")
+	realm := decode(kc, "zeroray-dev-realm.json")
+	if strings.Contains(realm, "_PASSWORD@") || strings.Contains(realm, "@CLIENT_SECRET@") {
+		t.Error("realm still contains placeholders")
+	}
+	if !strings.Contains(realm, decode(gen, "oidc-client-secret")) {
+		t.Error("realm client secret differs from the generated OIDC client secret")
+	}
+	if gen["metadata"].(map[string]any)["annotations"].(map[string]any)["helm.sh/resource-policy"] != "keep" {
+		t.Error("generated secret must be kept on uninstall")
+	}
+}
+
+// TestInvalidValuesRejected_NFR_OPS_01 checks that contradictory values fail
+// at render time instead of producing a broken install.
+func TestInvalidValuesRejected_NFR_OPS_01(t *testing.T) {
+	root := repoRoot(t)
+	k3d := filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml")
+	cases := map[string]struct {
+		args []string
+		want string
+	}{
+		"bundled and external database":    {[]string{"-f", k3d, "--set", "keycloak.bundled.enabled=false", "--set", "database.external.existingSecret=db"}, "mutually exclusive"},
+		"keycloak without realm":           {[]string{"-f", k3d}, "needs keycloak.bundled.realmTemplate"},
+		"two control planes with a token":  {[]string{"--set", "controlplane.replicas=2"}, "controlplane.replicas must be 1"},
+		"key provider without token":       {[]string{"--set", "controlplane.pkcs11.enabled=false", "--set", "controlplane.pkcs11.keyProvider=true"}, "keyProvider needs"},
+		"upgrade without generated secret": {[]string{"--is-upgrade"}, "not found during an upgrade"},
+		"edge without join token":          {[]string{"--set", "dataplane.edge.enabled=true", "--set", "dataplane.edge.joinCAFingerprint=" + strings.Repeat("ab", 32)}, "needs dataplane.edge.joinTokenSecret"},
+		"edge without join token key":      {[]string{"--set", "dataplane.edge.enabled=true", "--set", "dataplane.edge.joinTokenSecret=join", "--set", "dataplane.edge.joinTokenKey=", "--set", "dataplane.edge.joinCAFingerprint=" + strings.Repeat("ab", 32)}, "joinTokenKey must name"},
+		"edge with a bad CA fingerprint":   {[]string{"--set", "dataplane.edge.enabled=true", "--set", "dataplane.edge.joinTokenSecret=join", "--set", "dataplane.edge.joinCAFingerprint=abc"}, "joinCAFingerprint must be"},
+		// The control plane refuses edge_link targets without a database,
+		// and without the internal CA or static edge_link files.
+		"edge without a database":            {[]string{"--set", "dataplane.edge.enabled=true", "--set", "dataplane.edge.joinTokenSecret=join", "--set", "dataplane.edge.joinCAFingerprint=" + strings.Repeat("ab", 32), "--set", "controlplane.pkcs11.keyProvider=true"}, "needs the control plane database"},
+		"edge without an edge link identity": {[]string{"--set", "dataplane.edge.enabled=true", "--set", "dataplane.edge.joinTokenSecret=join", "--set", "dataplane.edge.joinCAFingerprint=" + strings.Repeat("ab", 32), "--set", "database.external.existingSecret=db"}, "needs controlplane.pkcs11.keyProvider"},
+		// WS2 authenticates Admin API callers only with the key store, so
+		// the token would be refused.
+		"break-glass token without key store":  {[]string{"--set", "controlplane.breakGlassToken.generate=true"}, "breakGlassToken needs controlplane.pkcs11.keyProvider"},
+		"break-glass secret without key store": {[]string{"--set", "controlplane.breakGlassToken.existingSecret=bg"}, "breakGlassToken needs controlplane.pkcs11.keyProvider"},
+		// The API server rejects the field on a ClusterIP service.
+		"traffic policy on ClusterIP": {[]string{"--set", "controlplane.service.externalTrafficPolicy=Local"}, "externalTrafficPolicy applies only"},
+		// The control plane's edge link hardcodes the peer relay port.
+		"peer relay port other than 8444": {[]string{"--set", "dataplane.ports.peer=9444"}, "dataplane.ports.peer must be 8444"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := render(t, c.args...)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("render error = %v, want one containing %q", err, c.want)
+			}
+		})
+	}
+	if _, err := render(t); err != nil {
+		t.Errorf("default values do not render: %v", err)
+	}
+}
+
+// TestRayCompose_FR_CON_01 checks the ray Compose file: one
+// hardened service that needs only the data plane URL and the enrollment
+// token, publishes no port and keeps its state in a volume.
+func TestRayCompose_FR_CON_01(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "deploy/ray/compose.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	svc, ok := get(doc, "services", "ray").(map[string]any)
+	if !ok {
+		t.Fatal("service ray missing")
+	}
+	if svc["read_only"] != true {
+		t.Error("root filesystem is writable")
+	}
+	if user, _ := svc["user"].(string); user == "" || strings.HasPrefix(user, "0") || strings.HasPrefix(user, "root") {
+		t.Errorf("user = %q, want a non-root UID", user)
+	}
+	if drop := list(svc, "cap_drop"); len(drop) != 1 || drop[0] != "ALL" {
+		t.Error("capabilities not dropped")
+	}
+	if _, ok := svc["ports"]; ok {
+		t.Error("the ray must not publish ports (it only dials out, NFR-SEC-02)")
+	}
+	// The binary reads enrollment.dataplane_url and the env-only
+	// enrollment.token (cmd/ray).
+	env, _ := svc["environment"].(map[string]any)
+	for key, input := range map[string]string{
+		"ZERORAY_ENROLLMENT_DATAPLANE_URL": "${ZERORAY_DATAPLANE_URL",
+		"ZERORAY_ENROLLMENT_TOKEN":         "${ZERORAY_ENROLLMENT_TOKEN",
+	} {
+		if s, _ := env[key].(string); !strings.HasPrefix(s, input) {
+			t.Errorf("environment %s = %q, want it from %s}", key, s, input)
+		}
+	}
+	if vols := list(svc, "volumes"); len(vols) != 1 || !strings.HasSuffix(vols[0].(string), ":/var/lib/zeroray/ray") {
+		t.Errorf("ray state volume = %v, want one at the default state_dir /var/lib/zeroray/ray", vols)
+	}
+	if test := list(svc, "healthcheck", "test"); len(test) < 2 || test[len(test)-1] != "healthcheck" ||
+		test[len(test)-2] != "/usr/local/bin/zeroray-ray-entrypoint" {
+		t.Errorf("healthcheck = %v, want the entry point's healthcheck (guacd and ray)", test)
+	}
+}
+
+// TestRayImageGuacd_FR_CON_01 checks the ray image with guacd
+// (ADR-0035, FR-ACC-03): guacd comes from a digest-pinned upstream image,
+// listens on the loopback interface only, and the image runs as the same
+// non-root user as the static image.
+func TestRayImageGuacd_FR_CON_01(t *testing.T) {
+	root := repoRoot(t)
+	df, err := os.ReadFile(filepath.Join(root, "deploy/ray/Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep, err := os.ReadFile(filepath.Join(root, "deploy/ray/entrypoint.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := string(df)
+	if !strings.Contains(d, "guacamole/guacd:1.6.0@sha256:") {
+		t.Error("guacd image is not pinned to a release and digest")
+	}
+	for _, want := range []string{"USER 65532:65532", "COPY --from=ray /usr/local/bin/ray",
+		`ENTRYPOINT ["/usr/local/bin/zeroray-ray-entrypoint"]`} {
+		if !strings.Contains(d, want) {
+			t.Errorf("Dockerfile lacks %q", want)
+		}
+	}
+	e := string(ep)
+	if !strings.Contains(e, "GUACD_ADDR=127.0.0.1") || !strings.Contains(e, `-b "$GUACD_ADDR"`) || strings.Contains(e, "0.0.0.0") {
+		t.Error("guacd must bind 127.0.0.1 only")
+	}
+	if !strings.Contains(e, `-l "$GUACD_PORT"`) || !strings.Contains(e, "GUACD_PORT=4822") {
+		t.Error("guacd must listen on 4822, where internal/ray/remote dials it")
+	}
+}
+
+// TestRemoteTargetsCompose_FR_ACC_03 checks the sample remote-access targets
+// for WS6 (issue #115): one service per protocol, reachable only through the
+// ray, with dropped capabilities and the password from the
+// environment, never from the file.
+func TestRemoteTargetsCompose_FR_ACC_03(t *testing.T) {
+	doc := readCompose(t, "compose.targets.yaml")
+	for name, target := range map[string]string{"target-ssh": "ssh", "target-telnet": "telnet", "target-vnc": "vnc", "target-rdp": "rdp"} {
+		svc, ok := get(doc, "services", name).(map[string]any)
+		if !ok {
+			t.Errorf("service %s missing", name)
+			continue
+		}
+		if _, ok := svc["ports"]; ok {
+			t.Errorf("%s publishes a port; targets must be reachable only through the ray", name)
+		}
+		if drop := list(svc, "cap_drop"); len(drop) != 1 || drop[0] != "ALL" {
+			t.Errorf("%s: capabilities not dropped", name)
+		}
+		for _, c := range list(svc, "cap_add") {
+			if c == "SYS_ADMIN" || c == "NET_ADMIN" || c == "ALL" {
+				t.Errorf("%s adds %v", name, c)
+			}
+		}
+		if opts := list(svc, "security_opt"); len(opts) != 1 || opts[0] != "no-new-privileges:true" {
+			t.Errorf("%s: security_opt = %v", name, opts)
+		}
+		if pw := str(svc, "environment", "TARGET_PASSWORD"); !strings.HasPrefix(pw, "${ZERORAY_TARGET_PASSWORD:?") {
+			t.Errorf("%s: TARGET_PASSWORD = %q, want it required from ZERORAY_TARGET_PASSWORD", name, pw)
+		}
+		if str(svc, "build", "context") != "../targets" || str(svc, "build", "target") != target {
+			t.Errorf("%s: build = %v, want ../targets target %s", name, svc["build"], target)
+		}
+	}
+	df, err := os.ReadFile(filepath.Join(repoRoot(t), "deploy/targets/Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(df), "ubuntu:24.04@sha256:") {
+		t.Error("target base image is not pinned by digest")
+	}
+}
+
+func readCompose(t *testing.T, name string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "deploy/ray", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
+// TestRayComposeK3dTarget_FR_CON_01 checks the k3d overlay: the
+// ray resolves the tunnel host to the Docker host, and the sample web
+// target that the end-to-end tests reach through the ray is hardened,
+// sits on the ray's private network and publishes no port.
+func TestRayComposeK3dTarget_FR_CON_01(t *testing.T) {
+	doc := readCompose(t, "compose.k3d.yaml")
+	hosts := list(doc, "services", "ray", "extra_hosts")
+	if len(hosts) != 1 || !strings.HasSuffix(hosts[0].(string), ":host-gateway") {
+		t.Errorf("ray extra_hosts = %v, want the tunnel host on host-gateway", hosts)
+	}
+	target, ok := get(doc, "services", "target-web").(map[string]any)
+	if !ok {
+		t.Fatal("service target-web missing")
+	}
+	if img, _ := target["image"].(string); !strings.Contains(img, ":v") || !strings.Contains(img, "@sha256:") {
+		t.Errorf("target image %q is not pinned to a release and digest", img)
+	}
+	if cmd := list(target, "command"); len(cmd) != 2 || cmd[0] != "--port" || cmd[1] != "8080" {
+		t.Errorf("target command = %v, want [--port 8080] (ZERORAY_E2E_TARGET_PORT)", cmd)
+	}
+	if target["read_only"] != true || target["user"] != "65532:65532" {
+		t.Error("target must run read-only as 65532")
+	}
+	if drop := list(target, "cap_drop"); len(drop) != 1 || drop[0] != "ALL" {
+		t.Error("target capabilities not dropped")
+	}
+	if _, ok := target["ports"]; ok {
+		t.Error("the target must be reachable only through the ray")
+	}
+	ca := readCompose(t, "compose.server-ca.yaml")
+	if s := str(ca, "services", "ray", "environment", "ZERORAY_RAY_SERVER_CA_FILE"); s == "" {
+		t.Error("server CA overlay does not set ZERORAY_RAY_SERVER_CA_FILE")
+	}
+}
+
+// TestDataplaneEdgeStatelessJoin_NFR_HA_01 checks the chart side of
+// stateless data plane replicas (issue #64): dataplane.edge.enabled renders
+// the edge listener configuration the WS4 binary validates, every replica
+// joins under its pod name with the shared reusable token from a Secret
+// file, and the identity sits on a per-pod volume, so a rescheduled pod
+// joins again. Rendering only: two replicas becoming ready and a rolling
+// restart on k3d are still pending, because they need the WS1 edge link
+// dialer and the WS11 data plane tokens (issue #64).
+func TestDataplaneEdgeStatelessJoin_NFR_HA_01(t *testing.T) {
+	fp := strings.Repeat("ab", 32)
+	objs := renderK3d(t, "--set", "dataplane.edge.enabled=true",
+		"--set", "dataplane.edge.joinTokenSecret=join", "--set", "dataplane.edge.joinCAFingerprint="+fp)
+	cm := find(t, objs, "ConfigMap", dpNS, "zeroray-dataplane")
+	var cfg map[string]any
+	if err := yaml.Unmarshal([]byte(str(cm, "data", "config.yaml")), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if str(cfg, "edge", "listen_addr") != ":8443" || str(cfg, "edge", "join_ca_fingerprint") != fp {
+		t.Errorf("edge config = %v", get(cfg, "edge"))
+	}
+	// The peer relay (ADR-0039) listens on the port the Service, the
+	// containerPort and the NetworkPolicy open; without it a request on a
+	// replica that does not hold the tunnel fails (target_unreachable).
+	if str(cfg, "edge", "peer_listen_addr") != ":8444" {
+		t.Errorf("edge.peer_listen_addr = %q, want :8444", str(cfg, "edge", "peer_listen_addr"))
+	}
+	for _, k := range []string{"cert_file", "key_file", "client_ca_file"} {
+		if !strings.HasPrefix(str(cfg, "edge", "tls", k), "/var/lib/zeroray/edge/") {
+			t.Errorf("edge.tls.%s = %q, want it on the identity volume", k, str(cfg, "edge", "tls", k))
+		}
+	}
+	spec := podSpec(find(t, objs, "Deployment", dpNS, "zeroray-dataplane"))
+	main := list(spec, "containers")[0]
+	env := map[string]any{}
+	for _, e := range list(main, "env") {
+		env[str(e, "name")] = e
+	}
+	if str(env["ZERORAY_EDGE_REPLICA"], "valueFrom", "fieldRef", "fieldPath") != "metadata.name" {
+		t.Error("ZERORAY_EDGE_REPLICA must come from the pod name")
+	}
+	if str(env["ZERORAY_EDGE_JOIN_TOKEN_FILE"], "value") == "" {
+		t.Error("join token file not passed")
+	}
+	mounts := map[string]bool{}
+	for _, m := range list(main, "volumeMounts") {
+		mounts[str(m, "mountPath")] = true
+	}
+	if !mounts["/var/lib/zeroray/edge"] {
+		t.Error("edge identity volume not mounted")
+	}
+	// Without a static certificate the public listener still runs, with
+	// certificates from the control plane.
+	dobjs, err := render(t, "--set", "dataplane.edge.enabled=true",
+		"--set", "dataplane.edge.joinTokenSecret=join", "--set", "dataplane.edge.joinCAFingerprint="+fp,
+		"--set", "database.external.existingSecret=db", "--set", "controlplane.pkcs11.keyProvider=true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dcfg map[string]any
+	if err := yaml.Unmarshal([]byte(str(find(t, dobjs, "ConfigMap", dpNS, "zeroray-dataplane"), "data", "config.yaml")), &dcfg); err != nil {
+		t.Fatal(err)
+	}
+	if str(dcfg, "server", "listen_addr") != ":10443" || get(dcfg, "server", "tls") != nil {
+		t.Errorf("server config without a static certificate = %v, want the public listener without tls", get(dcfg, "server"))
+	}
+	// Off by default: no edge block, so the binary does not ask for a token.
+	objs = renderK3d(t)
+	cm = find(t, objs, "ConfigMap", dpNS, "zeroray-dataplane")
+	if strings.Contains(str(cm, "data", "config.yaml"), "edge:") {
+		t.Error("edge configuration rendered while dataplane.edge.enabled=false")
+	}
+}
+
+// controlplaneEnv returns the control plane container's environment by name.
+func controlplaneEnv(t *testing.T, objs []object) map[string]any {
+	t.Helper()
+	main := list(podSpec(find(t, objs, "Deployment", cpNS, "zeroray-controlplane")), "containers")[0]
+	env := map[string]any{}
+	for _, e := range list(main, "env") {
+		env[str(e, "name")] = e
+	}
+	return env
+}
+
+// TestBreakGlassTokenForCI_NFR_OPS_01 checks the bootstrap admin
+// credential for CI (WS2 identity.break_glass_token): the k3d profile
+// generates it once into the kept Secret and passes it as a file; the
+// default values leave this standing admin credential off.
+func TestBreakGlassTokenForCI_NFR_OPS_01(t *testing.T) {
+	objs := renderK3d(t)
+	gen := find(t, objs, "Secret", cpNS, "zeroray-generated")
+	tok, err := base64.StdEncoding.DecodeString(str(gen, "data", "break-glass-token"))
+	if err != nil || len(tok) < 32 {
+		t.Fatalf("generated break-glass token has %d characters, want at least 32", len(tok))
+	}
+	env := controlplaneEnv(t, objs)
+	if str(env["ZERORAY_IDENTITY_BREAK_GLASS_TOKEN_FILE"], "value") != "/etc/zeroray/secrets/break-glass-token" {
+		t.Error("control plane does not get the break-glass token file")
+	}
+	if _, ok := env["ZERORAY_IDENTITY_BREAK_GLASS_TOKEN"]; ok {
+		t.Error("the token must not be passed as a plain environment value")
+	}
+	tokenItem := func(objs []object) map[string]any {
+		for _, v := range list(podSpec(find(t, objs, "Deployment", cpNS, "zeroray-controlplane")), "volumes") {
+			for _, src := range list(v, "projected", "sources") {
+				for _, it := range list(src, "secret", "items") {
+					if str(it, "path") == "break-glass-token" {
+						return map[string]any{"secret": str(src, "secret", "name"), "key": str(it, "key")}
+					}
+				}
+			}
+		}
+		return nil
+	}
+	if it := tokenItem(objs); it == nil || it["secret"] != "zeroray-generated" || it["key"] != "break-glass-token" {
+		t.Errorf("projected break-glass token item = %v, want key break-glass-token from zeroray-generated", it)
+	}
+	// An operator Secret wins over generate, and no token is generated then.
+	objs = renderK3d(t, "--set", "controlplane.breakGlassToken.existingSecret=bg")
+	if it := tokenItem(objs); it == nil || it["secret"] != "bg" || it["key"] != "token" {
+		t.Errorf("projected break-glass token item = %v, want key token from bg", it)
+	}
+	if str(find(t, objs, "Secret", cpNS, "zeroray-generated"), "data", "break-glass-token") != "" {
+		t.Error("break-glass token generated although existingSecret is set")
+	}
+	objs, err = render(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := controlplaneEnv(t, objs)["ZERORAY_IDENTITY_BREAK_GLASS_TOKEN_FILE"]; ok {
+		t.Error("default values must not enable the break-glass token")
+	}
+}
+
+// TestAdminAPIServiceOptions_NFR_OPS_01 checks the Admin API service
+// options that keep the client address and a certificate usable through a
+// local port-forward: externalTrafficPolicy Local on a LoadBalancer (the
+// failed-login rate limit is per client address, section 8.3), and the
+// localhost name in the self-signed certificate.
+func TestAdminAPIServiceOptions_NFR_OPS_01(t *testing.T) {
+	objs, err := render(t, "--set", "controlplane.service.type=LoadBalancer", "--set", "controlplane.service.externalTrafficPolicy=Local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if str(find(t, objs, "Service", cpNS, "zeroray-controlplane"), "spec", "externalTrafficPolicy") != "Local" {
+		t.Error("externalTrafficPolicy not rendered for a LoadBalancer service")
+	}
+	objs, err = render(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if get(find(t, objs, "Service", cpNS, "zeroray-controlplane"), "spec", "externalTrafficPolicy") != nil {
+		t.Error("externalTrafficPolicy rendered by default")
+	}
+	raw, err := base64.StdEncoding.DecodeString(str(find(t, renderK3d(t), "Secret", cpNS, "zeroray-controlplane-api-tls"), "data", "tls.crt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(raw)
+	if block == nil {
+		t.Fatal("API certificate is not PEM")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(cert.DNSNames, "localhost") {
+		t.Errorf("API certificate names %v, want localhost for the port-forward", cert.DNSNames)
+	}
+}
+
+// TestControlPlaneEdgeLinkTargets_NFR_HA_01 checks that enabling the data
+// plane edge also points the control plane's edge link dialer at the
+// headless service, so it keeps one link per replica (section 5.13), and
+// that the k3d profile uses the PKCS#11 master key WS2 and WS3 need.
+func TestControlPlaneEdgeLinkTargets_NFR_HA_01(t *testing.T) {
+	cfgOf := func(objs []object) map[string]any {
+		var cfg map[string]any
+		if err := yaml.Unmarshal([]byte(str(find(t, objs, "ConfigMap", cpNS, "zeroray-controlplane"), "data", "config.yaml")), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	off := cfgOf(renderK3d(t))
+	if get(off, "edge_link") != nil {
+		t.Error("edge_link rendered while dataplane.edge.enabled=false")
+	}
+	if str(off, "key_provider", "type") != "pkcs11" {
+		t.Error("k3d profile does not use the PKCS#11 master key")
+	}
+	on := cfgOf(renderK3d(t, "--set", "dataplane.edge.enabled=true", "--set", "dataplane.edge.joinTokenSecret=join",
+		"--set", "dataplane.edge.joinCAFingerprint="+strings.Repeat("ab", 32)))
+	targets := list(on, "edge_link", "targets")
+	if len(targets) != 1 || targets[0] != "zeroray-dataplane-edge.zeroray-dataplane.svc.cluster.local:8443" {
+		t.Errorf("edge_link.targets = %v, want the headless edge service on 8443", targets)
+	}
+}
+
+func controlPlaneConfig(t *testing.T, objs []object) map[string]any {
+	t.Helper()
+	var cfg map[string]any
+	if err := yaml.Unmarshal([]byte(str(find(t, objs, "ConfigMap", cpNS, "zeroray-controlplane"), "data", "config.yaml")), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+// The control plane derives the portal, tunnel and application hostnames
+// from base_domain (section 5.4). Without it the data planes get no tunnel
+// route, so an installation from the chart cannot serve rays
+// (issue #90).
+func TestControlPlaneBaseDomain_NFR_OPS_01(t *testing.T) {
+	if got := str(controlPlaneConfig(t, renderK3d(t)), "base_domain"); got != "zeroray.localhost" {
+		t.Errorf("k3d base_domain = %q, want zeroray.localhost", got)
+	}
+	objs, err := render(t, "--set", "baseDomain=access.example.test")
+	if err != nil {
+		t.Fatalf("helm template: %v", err)
+	}
+	if got := str(controlPlaneConfig(t, objs), "base_domain"); got != "access.example.test" {
+		t.Errorf("base_domain = %q, want access.example.test", got)
+	}
+}
+
+// The bundled Keycloak of the k3d profile is a plain HTTP OIDC issuer, so
+// only that development profile accepts insecure issuers.
+func TestK3dKeycloakIssuer_FR_IDN_01(t *testing.T) {
+	if get(controlPlaneConfig(t, renderK3d(t)), "identity", "allow_insecure_issuers") != true {
+		t.Error("k3d profile does not set identity.allow_insecure_issuers")
+	}
+	objs, err := render(t)
+	if err != nil {
+		t.Fatalf("helm template: %v", err)
+	}
+	if get(controlPlaneConfig(t, objs), "identity", "allow_insecure_issuers") != nil {
+		t.Error("identity.allow_insecure_issuers rendered outside the k3d profile")
+	}
+}
+
+// TestControlPlaneUpstreamTrust_FR_CRT_03 checks the private ACME root for
+// upstream HTTPS targets: unset by default, and with a ConfigMap or a Secret
+// it is mounted read-only and named in upstream_trust.private_ca_file.
+func TestControlPlaneUpstreamTrust_FR_CRT_03(t *testing.T) {
+	if get(controlPlaneConfig(t, renderK3d(t, "--set", "acmeCA.enabled=false")), "upstream_trust") != nil {
+		t.Error("upstream_trust set without controlplane.upstreamTrust.privateCA or acmeCA")
+	}
+	for _, src := range []string{"configMap", "secret"} {
+		objs := renderK3d(t, "--set", "controlplane.upstreamTrust.privateCA."+src+"=external-root")
+		file := str(controlPlaneConfig(t, objs), "upstream_trust", "private_ca_file")
+		if file != "/etc/zeroray/upstream-trust/private-ca.crt" {
+			t.Fatalf("%s: private_ca_file = %q", src, file)
+		}
+		dep := find(t, objs, "Deployment", cpNS, "zeroray-controlplane")
+		var mounted, vol bool
+		for _, c := range list(dep, "spec", "template", "spec", "containers") {
+			for _, m := range list(c, "volumeMounts") {
+				if str(m, "name") == "upstream-trust" && str(m, "mountPath") == "/etc/zeroray/upstream-trust" && get(m, "readOnly") == true {
+					mounted = true
+				}
+			}
+		}
+		for _, v := range list(dep, "spec", "template", "spec", "volumes") {
+			if str(v, "name") != "upstream-trust" {
+				continue
+			}
+			name := str(v, "configMap", "name")
+			if src == "secret" {
+				name = str(v, "secret", "secretName")
+			}
+			items := list(v, map[string]string{"configMap": "configMap", "secret": "secret"}[src], "items")
+			vol = name == "external-root" && len(items) == 1 && str(items[0], "key") == "ca.crt" && str(items[0], "path") == "private-ca.crt"
+		}
+		if !mounted || !vol {
+			t.Errorf("%s: private CA volume mounted=%v volume=%v", src, mounted, vol)
+		}
+	}
+	root := repoRoot(t)
+	if _, err := render(t, "-f", filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml"),
+		"--set-file", "keycloak.bundled.realmTemplate="+filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl"),
+		"--set", "controlplane.upstreamTrust.privateCA.configMap=a", "--set", "controlplane.upstreamTrust.privateCA.secret=b"); err == nil {
+		t.Error("both configMap and secret rendered, want an error")
+	}
+}
+
+// TestKeycloakRealmAMR_FR_IDN_04 checks that the bundled realm issues the
+// "amr" claim for MFA-per-policy rules (issue #127): the client has one AMR
+// mapper, the realm's browser flow runs the password and OTP forms with the
+// reference values pwd and otp, kept for the SSO session's lifetime, also
+// when the realm file brings its own flow without a max age (WS0 fixture,
+// #126), and keycloak.bundled.amr.enabled=false leaves the realm file as it
+// is.
+func TestKeycloakRealmAMR_FR_IDN_04(t *testing.T) {
+	root := repoRoot(t)
+	fixture := filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl")
+	realmOf := func(objs []object) map[string]any {
+		kc := find(t, objs, "Secret", idpNS, "zeroray-keycloak")
+		b, err := base64.StdEncoding.DecodeString(str(kc, "data", "zeroray-dev-realm.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r map[string]any
+		if err := yaml.Unmarshal(b, &r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	renderRealm := func(file string, extra ...string) map[string]any {
+		args := append([]string{"-f", filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml"),
+			"--set-file", "keycloak.bundled.realmTemplate=" + file}, extra...)
+		objs, err := render(t, args...)
+		if err != nil {
+			t.Fatalf("helm template: %v", err)
+		}
+		return realmOf(objs)
+	}
+	// isFlow reads Keycloak's export key "autheticatorFlow" (sic) as well
+	// as the corrected "authenticatorFlow".
+	isFlow := func(e any) bool { return get(e, "autheticatorFlow") == true || get(e, "authenticatorFlow") == true }
+	check := func(name string, r map[string]any) {
+		t.Helper()
+		var amrMappers int
+		for _, c := range list(r, "clients") {
+			if str(c, "clientId") != "zeroray-controlplane" {
+				continue
+			}
+			for _, m := range list(c, "protocolMappers") {
+				if str(m, "protocolMapper") == "oidc-amr-mapper" {
+					amrMappers++
+					for _, k := range []string{"id.token.claim", "access.token.claim"} {
+						if str(m, "config", k) != "true" {
+							t.Errorf("%s: AMR mapper %s = %q, want true", name, k, str(m, "config", k))
+						}
+					}
+				}
+			}
+		}
+		if amrMappers != 1 {
+			t.Errorf("%s: zeroray-controlplane has %d AMR mappers, want 1", name, amrMappers)
+		}
+		flows := map[string]any{}
+		for _, f := range list(r, "authenticationFlows") {
+			flows[str(f, "alias")] = f
+		}
+		configs := map[string]any{}
+		for _, c := range list(r, "authenticatorConfig") {
+			configs[str(c, "alias")] = c
+		}
+		refs := map[string]string{}
+		var walk func(alias string)
+		walk = func(alias string) {
+			f, ok := flows[alias]
+			if !ok {
+				t.Fatalf("%s: flow %q missing", name, alias)
+			}
+			for _, e := range list(f, "authenticationExecutions") {
+				if isFlow(e) {
+					walk(str(e, "flowAlias"))
+					continue
+				}
+				a := str(e, "authenticator")
+				if a != "auth-username-password-form" && a != "auth-otp-form" {
+					continue
+				}
+				if str(e, "requirement") != "REQUIRED" {
+					t.Errorf("%s: %s is %s, want REQUIRED", name, a, str(e, "requirement"))
+				}
+				cfg := configs[str(e, "authenticatorConfig")]
+				refs[a] = str(cfg, "config", "default.reference.value")
+				if got := str(cfg, "config", "default.reference.maxAge"); got != "36000" {
+					t.Errorf("%s: %s maxAge = %q, want the SSO session maximum 36000", name, a, got)
+				}
+			}
+		}
+		walk(str(r, "browserFlow"))
+		if refs["auth-username-password-form"] != "pwd" || refs["auth-otp-form"] != "otp" {
+			t.Errorf("%s: reference values = %v, want pwd and otp", name, refs)
+		}
+	}
+	check("fixture", renderRealm(fixture))
+
+	// A realm file with its own flow (as WS0's fixture has it) whose
+	// reference values lack a max age: the flow is kept and the max age
+	// added.
+	raw, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var own map[string]any
+	if err := yaml.Unmarshal(raw, &own); err != nil {
+		t.Fatal(err)
+	}
+	stripped := renderRealm(fixture)
+	for _, c := range list(stripped, "authenticatorConfig") {
+		delete(get(c, "config").(map[string]any), "default.reference.maxAge")
+	}
+	own["browserFlow"] = stripped["browserFlow"]
+	own["authenticationFlows"] = stripped["authenticationFlows"]
+	own["authenticatorConfig"] = stripped["authenticatorConfig"]
+	b, err := yaml.Marshal(own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// helm's --set-file wants JSON for the realm; YAML 1.2 flow output of
+	// the decoded document is not JSON, so convert through encoding/json.
+	ownFile := filepath.Join(t.TempDir(), "realm.json")
+	if err := os.WriteFile(ownFile, yamlToJSON(t, b), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	kept := renderRealm(ownFile)
+	if len(list(kept, "authenticationFlows")) != len(list(own, "authenticationFlows")) {
+		t.Errorf("own flows not kept: %d flows, want %d", len(list(kept, "authenticationFlows")), len(list(own, "authenticationFlows")))
+	}
+	check("own flow without maxAge", kept)
+
+	// Disabled: the realm file's flows and browser flow are untouched.
+	off := renderRealm(fixture, "--set", "keycloak.bundled.amr.enabled=false")
+	var fix map[string]any
+	if err := yaml.Unmarshal(raw, &fix); err != nil {
+		t.Fatal(err)
+	}
+	if off["browserFlow"] != fix["browserFlow"] || len(list(off, "authenticationFlows")) != len(list(fix, "authenticationFlows")) ||
+		len(list(off, "authenticatorConfig")) != len(list(fix, "authenticatorConfig")) {
+		t.Error("amr.enabled=false changes the realm's flows")
+	}
+}
+
+// yamlToJSON converts a YAML document with string keys to JSON.
+func yamlToJSON(t *testing.T, b []byte) []byte {
+	t.Helper()
+	var v any
+	if err := yaml.Unmarshal(b, &v); err != nil {
+		t.Fatal(err)
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// TestControlPlaneGeoIP_FR_POL_02 checks the optional GeoIP country database:
+// off by default, and with a volume it is mounted read-only and named in
+// policy.geoip_database; a path instead of a file name is rejected.
+func TestControlPlaneGeoIP_FR_POL_02(t *testing.T) {
+	if get(controlPlaneConfig(t, renderK3d(t)), "policy") != nil {
+		t.Error("policy.geoip_database set without controlplane.geoip.volume")
+	}
+	objs := renderK3d(t, "--set", "controlplane.geoip.volume.persistentVolumeClaim.claimName=geoip")
+	if got := str(controlPlaneConfig(t, objs), "policy", "geoip_database"); got != "/etc/zeroray/geoip/GeoLite2-Country.mmdb" {
+		t.Errorf("policy.geoip_database = %q", got)
+	}
+	dep := find(t, objs, "Deployment", cpNS, "zeroray-controlplane")
+	var mounted, vol bool
+	for _, c := range list(dep, "spec", "template", "spec", "containers") {
+		for _, m := range list(c, "volumeMounts") {
+			if str(m, "name") == "geoip" && str(m, "mountPath") == "/etc/zeroray/geoip" && get(m, "readOnly") == true {
+				mounted = true
+			}
+		}
+	}
+	for _, v := range list(dep, "spec", "template", "spec", "volumes") {
+		if str(v, "name") == "geoip" && str(v, "persistentVolumeClaim", "claimName") == "geoip" {
+			vol = true
+		}
+	}
+	if !mounted || !vol {
+		t.Errorf("GeoIP volume mounted=%v volume=%v", mounted, vol)
+	}
+	root := repoRoot(t)
+	if _, err := render(t, "-f", filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml"),
+		"--set-file", "keycloak.bundled.realmTemplate="+filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl"),
+		"--set", "controlplane.geoip.volume.emptyDir.medium=", "--set", "controlplane.geoip.file=../etc/passwd"); err == nil {
+		t.Error("controlplane.geoip.file with a path rendered, want an error")
+	}
+}
+
+// TestBackupDrillWired keeps the backup and restore drill (section 10 WS12,
+// M3, ADR-0055) in the k3d job: on by default, called by main, and run with
+// separate data and secrets directories.
+func TestBackupDrillWired(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "deploy/ci/k3d-install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	for _, want := range []string{
+		"BACKUP_DRILL=${BACKUP_DRILL:-1}",
+		"\n  check_backup_restore\n",
+		`backup.sh" --same-place "$WORK/backup/data" "$WORK/backup/secrets"`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("deploy/ci/k3d-install.sh does not contain %q", want)
+		}
+	}
+}
+
+// TestPrivateACMECA_FR_CRT_03 checks the chart's private ACME CA (FR-CRT-03,
+// FR-CRT-04, ADR-0056): step-ca with its keys in its own PKCS#11 token, an
+// ACME provisioner without EAB, the root published to the ConfigMap that the
+// control plane mounts as upstream trust, Kubernetes API access only for the
+// init container and only to that ConfigMap, and no access from the data
+// plane namespace.
+func TestPrivateACMECA_FR_CRT_03(t *testing.T) {
+	objs := renderK3d(t)
+	cm := find(t, objs, "ConfigMap", cpNS, "zeroray-acme-ca")
+	var ca map[string]any
+	if err := json.Unmarshal([]byte(str(cm, "data", "ca.json")), &ca); err != nil {
+		t.Fatalf("ca.json: %v", err)
+	}
+	if str(ca, "kms", "type") != "pkcs11" || !strings.Contains(str(ca, "kms", "uri"), "token=zeroray-acme-ca?pin-source=") {
+		t.Errorf("ca.json kms = %v, want pkcs11 on token zeroray-acme-ca with a pin-source", get(ca, "kms"))
+	}
+	if key := str(ca, "key"); !strings.HasPrefix(key, "pkcs11:") {
+		t.Errorf("intermediate key %q is not a PKCS#11 URI (FR-CRT-04)", key)
+	}
+	provs := list(ca, "authority", "provisioners")
+	if len(provs) != 1 || str(provs[0], "type") != "ACME" || str(provs[0], "name") != "acme" || get(provs[0], "requireEAB") != nil {
+		t.Fatalf("provisioners = %v, want one ACME provisioner \"acme\" without EAB", provs)
+	}
+	if got := fmt.Sprint(get(provs[0], "challenges")); got != "[http-01 dns-01 tls-alpn-01]" {
+		t.Errorf("challenges = %s", got)
+	}
+	if d := str(provs[0], "claims", "defaultTLSCertDuration"); d != "720h" {
+		t.Errorf("default certificate duration = %q, want 720h", d)
+	}
+	if !strings.Contains(fmt.Sprint(get(ca, "dnsNames")), "zeroray-acme-ca."+cpNS+".svc") {
+		t.Errorf("dnsNames = %v, want the Service name", get(ca, "dnsNames"))
+	}
+
+	svc := find(t, objs, "Service", cpNS, "zeroray-acme-ca")
+	if p := list(svc, "spec", "ports"); len(p) != 1 || fmt.Sprint(get(p[0], "port")) != "443" {
+		t.Errorf("Service ports = %v, want 443", p)
+	}
+
+	dep := find(t, objs, "Deployment", cpNS, "zeroray-acme-ca")
+	spec := podSpec(dep)
+	if get(spec, "automountServiceAccountToken") != false {
+		t.Error("acme-ca pod mounts the service account token in every container")
+	}
+	inits := list(spec, "initContainers")
+	if len(inits) != 1 || fmt.Sprint(get(inits[0], "command")) != "[/usr/local/bin/zeroray-acme-ca-init]" {
+		t.Fatalf("init containers = %v", inits)
+	}
+	mounts := func(c any) string {
+		var names []string
+		for _, m := range list(c, "volumeMounts") {
+			names = append(names, str(m, "name"))
+		}
+		return strings.Join(names, ",")
+	}
+	if !strings.Contains(mounts(inits[0]), "kube-api") {
+		t.Error("init container lacks the projected API token it needs to publish the root")
+	}
+	for _, c := range list(spec, "containers") {
+		if strings.Contains(mounts(c), "kube-api") {
+			t.Errorf("container %s mounts the Kubernetes API token", str(c, "name"))
+		}
+	}
+
+	role := find(t, objs, "Role", cpNS, "zeroray-acme-ca-publish-root")
+	rules := list(role, "rules")
+	if len(rules) != 1 || fmt.Sprint(get(rules[0], "resourceNames")) != "[zeroray-acme-ca-root]" ||
+		fmt.Sprint(get(rules[0], "verbs")) != "[get patch]" {
+		t.Errorf("publish-root role rules = %v, want get and patch on zeroray-acme-ca-root only", rules)
+	}
+	if str(find(t, objs, "ConfigMap", cpNS, "zeroray-acme-ca-root"), "metadata", "annotations", "helm.sh/resource-policy") != "keep" {
+		t.Error("root ConfigMap is not kept on uninstall")
+	}
+	if str(find(t, objs, "PersistentVolumeClaim", cpNS, "zeroray-acme-ca"), "metadata", "annotations", "helm.sh/resource-policy") != "keep" {
+		t.Error("CA volume is not kept on uninstall")
+	}
+
+	if f := str(controlPlaneConfig(t, objs), "upstream_trust", "private_ca_file"); f != "/etc/zeroray/upstream-trust/private-ca.crt" {
+		t.Errorf("control plane private_ca_file = %q, want the ACME CA root", f)
+	}
+	var trust bool
+	for _, v := range list(podSpec(find(t, objs, "Deployment", cpNS, "zeroray-controlplane")), "volumes") {
+		if str(v, "name") == "upstream-trust" && str(v, "configMap", "name") == "zeroray-acme-ca-root" {
+			trust = true
+		}
+	}
+	if !trust {
+		t.Error("control plane does not mount zeroray-acme-ca-root as upstream trust")
+	}
+
+	gen := find(t, objs, "Secret", cpNS, "zeroray-generated")
+	for _, k := range []string{"acme-ca-pin", "acme-ca-so-pin"} {
+		if str(gen, "data", k) == "" {
+			t.Errorf("generated Secret lacks %s", k)
+		}
+	}
+
+	np := find(t, objs, "NetworkPolicy", cpNS, "zeroray-acme-ca")
+	ingress := list(np, "spec", "ingress")
+	if len(ingress) != 1 || !excludesNamespace(list(ingress[0], "from"), dpNS) {
+		t.Errorf("acme-ca ingress = %v, want every namespace except %s", ingress, dpNS)
+	}
+}
+
+// TestPrivateACMECAModuleSwitch_FR_CRT_04: another PKCS#11 module replaces
+// SoftHSM2 by configuration only (FR-CRT-04, ADR-0056): step-ca and the init
+// container load the configured module from the mounted volume, the init
+// container does not create a SoftHSM2 token, and no SO PIN is needed.
+func TestPrivateACMECAModuleSwitch_FR_CRT_04(t *testing.T) {
+	objs := renderK3d(t,
+		"--set", "acmeCA.pkcs11.modulePath=/opt/pkcs11/libvendor-pkcs11.so",
+		"--set", "acmeCA.pkcs11.initSoftHSM=false",
+		"--set", "acmeCA.pkcs11.tokenLabel=hsm-acme",
+		"--set", "acmeCA.pkcs11.existingSecret=hsm-pin",
+		"--set-json", `acmeCA.pkcs11.moduleVolume={"hostPath":{"path":"/opt/vendor-pkcs11","type":"Directory"}}`,
+		"--set-json", `acmeCA.pkcs11.moduleEnv=[{"name":"VENDOR_PKCS11_CONF","value":"/opt/pkcs11/vendor.conf"}]`)
+	var ca map[string]any
+	if err := json.Unmarshal([]byte(str(find(t, objs, "ConfigMap", cpNS, "zeroray-acme-ca"), "data", "ca.json")), &ca); err != nil {
+		t.Fatal(err)
+	}
+	if uri := str(ca, "kms", "uri"); !strings.HasPrefix(uri, "pkcs11:module-path=/opt/pkcs11/libvendor-pkcs11.so;token=hsm-acme?") {
+		t.Errorf("kms uri = %q, want the vendor module and token", uri)
+	}
+	spec := podSpec(find(t, objs, "Deployment", cpNS, "zeroray-acme-ca"))
+	containers := append(list(spec, "initContainers"), list(spec, "containers")...)
+	for _, c := range containers {
+		var mounted, env bool
+		for _, m := range list(c, "volumeMounts") {
+			if str(m, "name") == "pkcs11-module" && str(m, "mountPath") == "/opt/pkcs11" && get(m, "readOnly") == true {
+				mounted = true
+			}
+		}
+		for _, e := range list(c, "env") {
+			if str(e, "name") == "VENDOR_PKCS11_CONF" {
+				env = true
+			}
+			if str(e, "name") == "INIT_SOFTHSM" && str(e, "value") != "0" {
+				t.Errorf("%s: INIT_SOFTHSM = %q, want 0", str(c, "name"), str(e, "value"))
+			}
+		}
+		if !mounted || !env {
+			t.Errorf("%s: module mounted=%v env=%v", str(c, "name"), mounted, env)
+		}
+	}
+	for _, v := range list(spec, "volumes") {
+		switch str(v, "name") {
+		case "pkcs11-module":
+			if str(v, "hostPath", "path") != "/opt/vendor-pkcs11" {
+				t.Errorf("module volume = %v", v)
+			}
+		case "secrets":
+			if items := list(v, "secret", "items"); str(v, "secret", "secretName") != "hsm-pin" || len(items) != 1 || str(items[0], "key") != "pin" {
+				t.Errorf("PIN volume = %v, want only key pin of hsm-pin", v)
+			}
+		}
+	}
+	gen := find(t, objs, "Secret", cpNS, "zeroray-generated")
+	if str(gen, "data", "acme-ca-pin") != "" {
+		t.Error("PINs generated although acmeCA.pkcs11.existingSecret is set")
+	}
+}
+
+// TestPrivateACMECANamePolicy_FR_CRT_03: acmeCA.allowedDNSNames limits what
+// the root that rays trust can vouch for (ADR-0056).
+func TestPrivateACMECANamePolicy_FR_CRT_03(t *testing.T) {
+	read := func(objs []object) map[string]any {
+		var ca map[string]any
+		if err := json.Unmarshal([]byte(str(find(t, objs, "ConfigMap", cpNS, "zeroray-acme-ca"), "data", "ca.json")), &ca); err != nil {
+			t.Fatal(err)
+		}
+		return ca
+	}
+	if p := get(read(renderK3d(t)), "authority", "policy"); p != nil {
+		t.Errorf("policy = %v without allowedDNSNames", p)
+	}
+	ca := read(renderK3d(t, "--set-json", `acmeCA.allowedDNSNames=["*.internal.example"]`))
+	if got := fmt.Sprint(get(ca, "authority", "policy", "x509", "allow", "dns")); got != "[*.internal.example]" {
+		t.Errorf("policy.x509.allow.dns = %s", got)
+	}
+}
+
+// TestControlPlaneACMEValues_FR_CRT_02 maps controlplane.pki.acme to the
+// control plane's pki.acme keys (ADR-0045 decision 7) and renders nothing
+// when unset, because the control plane rejects unknown keys.
+func TestControlPlaneACMEValues_FR_CRT_02(t *testing.T) {
+	if get(controlPlaneConfig(t, renderK3d(t)), "pki") != nil {
+		t.Error("pki rendered without controlplane.pki.acme values")
+	}
+	objs := renderK3d(t,
+		"--set", "controlplane.pki.acme.googleCloudDNS.project=p",
+		"--set", "controlplane.pki.acme.googleCloudDNS.managedZone=z",
+		"--set", "controlplane.pki.acme.googleCloudDNS.credentialsSecret=dns-key",
+		"--set", "controlplane.pki.acme.dnsPropagationDelay=30s")
+	cfg := controlPlaneConfig(t, objs)
+	gcd := get(cfg, "pki", "acme", "dns_providers", "google-cloud-dns")
+	if str(gcd, "project") != "p" || str(gcd, "managed_zone") != "z" || str(gcd, "credentials_file") != "/var/run/secrets/zeroray/dns/key.json" {
+		t.Errorf("google-cloud-dns = %v", gcd)
+	}
+	if str(cfg, "pki", "acme", "dns_propagation_delay") != "30s" {
+		t.Errorf("dns_propagation_delay = %v", get(cfg, "pki", "acme", "dns_propagation_delay"))
+	}
+	var vol bool
+	for _, v := range list(podSpec(find(t, objs, "Deployment", cpNS, "zeroray-controlplane")), "volumes") {
+		if str(v, "name") == "dns-credentials" && str(v, "secret", "secretName") == "dns-key" {
+			vol = true
+		}
+	}
+	if !vol {
+		t.Error("DNS credentials Secret not mounted")
+	}
+	if _, err := render(t, "--set", "controlplane.pki.acme.googleCloudDNS.project=p"); err == nil {
+		t.Error("project without managedZone rendered, want an error")
+	}
+}
+
+// TestMetricsExposure_FR_MON_02 checks the opt-in scraping of the
+// observability listener (api/spec/observability.md section 1): off, the
+// listener stays on loopback; on, it listens on every address with TLS, the
+// certificate is mounted, a headless Service lists the pods and the
+// NetworkPolicies admit the port only from metrics.scrapeFrom.
+func TestMetricsExposure_FR_MON_02(t *testing.T) {
+	cfgOf := func(objs []object, ns, name string) map[string]any {
+		t.Helper()
+		var cfg map[string]any
+		if err := yaml.Unmarshal([]byte(str(find(t, objs, "ConfigMap", ns, name), "data", "config.yaml")), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	off := renderK3d(t)
+	for _, c := range []struct{ ns, name string }{{cpNS, "zeroray-controlplane"}, {dpNS, "zeroray-dataplane"}} {
+		if got := fmt.Sprint(get(cfgOf(off, c.ns, c.name), "observability")); got != "map[listen_addr:127.0.0.1:9090]" {
+			t.Errorf("%s observability without metrics = %s, want loopback only", c.name, got)
+		}
+	}
+	for _, o := range off {
+		if strings.HasSuffix(o.name(), "-metrics") || strings.HasSuffix(o.name(), "-metrics-tls") {
+			t.Errorf("metrics off renders %s %s", o.kind(), o.name())
+		}
+	}
+
+	scrape := `metrics.scrapeFrom=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"monitoring"}}}]`
+	on := renderK3d(t, "--set", "metrics.enabled=true", "--set", "metrics.tls.selfSigned=true", "--set-json", scrape)
+	for _, c := range []struct{ ns, comp, kind string }{{cpNS, "controlplane", "Deployment"}, {dpNS, "dataplane", "Deployment"}} {
+		name := "zeroray-" + c.comp
+		obs := get(cfgOf(on, c.ns, name), "observability")
+		if str(obs, "listen_addr") != ":9090" || str(obs, "tls", "cert_file") != "/etc/zeroray/tls/metrics/tls.crt" ||
+			str(obs, "tls", "key_file") != "/etc/zeroray/tls/metrics/tls.key" || get(obs, "tls", "client_ca_file") != nil {
+			t.Errorf("%s observability = %v", name, obs)
+		}
+		secret := find(t, on, "Secret", c.ns, name+"-metrics-tls")
+		block, _ := pem.Decode(mustB64(t, str(secret, "data", "tls.crt")))
+		if block == nil {
+			t.Fatalf("%s metrics certificate is not PEM", name)
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := name + "-metrics." + c.ns + ".svc"; !slices.Contains(cert.DNSNames, want) {
+			t.Errorf("%s metrics certificate names %v, want %s", name, cert.DNSNames, want)
+		}
+		svc := find(t, on, "Service", c.ns, name+"-metrics")
+		if str(svc, "spec", "clusterIP") != "None" || str(list(svc, "spec", "ports")[0], "targetPort") != "metrics" {
+			t.Errorf("%s metrics Service = %v", name, get(svc, "spec"))
+		}
+		spec := podSpec(find(t, on, c.kind, c.ns, name))
+		main := list(spec, "containers")[0]
+		var port, mount, volume bool
+		for _, p := range list(main, "ports") {
+			port = port || (str(p, "name") == "metrics" && get(p, "containerPort") == 9090)
+		}
+		for _, m := range list(main, "volumeMounts") {
+			mount = mount || (str(m, "name") == "metrics-tls" && str(m, "mountPath") == "/etc/zeroray/tls/metrics")
+		}
+		for _, v := range list(spec, "volumes") {
+			volume = volume || (str(v, "name") == "metrics-tls" && str(v, "secret", "secretName") == name+"-metrics-tls")
+		}
+		if !port || !mount || !volume {
+			t.Errorf("%s pod: metrics port %v, mount %v, volume %v", name, port, mount, volume)
+		}
+		policy := find(t, on, "NetworkPolicy", c.ns, name)
+		found := false
+		for _, r := range list(policy, "spec", "ingress") {
+			if len(list(r, "ports")) == 1 && get(list(r, "ports")[0], "port") == 9090 {
+				found = true
+				if got := str(list(r, "from")[0], "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name"); got != "monitoring" || len(list(r, "from")) != 1 {
+					t.Errorf("%s metrics ingress from = %v, want only metrics.scrapeFrom", name, list(r, "from"))
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s NetworkPolicy has no ingress rule for 9090", name)
+		}
+	}
+	// Existing Secrets replace the generated certificates.
+	own := renderK3d(t, "--set", "metrics.enabled=true", "--set", "metrics.tls.controlplaneSecret=cp-metrics",
+		"--set", "metrics.tls.dataplaneSecret=dp-metrics", "--set-json", scrape)
+	for _, o := range own {
+		if strings.HasSuffix(o.name(), "-metrics-tls") {
+			t.Errorf("existing metrics Secrets still render %s", o.name())
+		}
+	}
+
+	root := repoRoot(t)
+	base := []string{"-f", filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml"),
+		"--set-file", "keycloak.bundled.realmTemplate=" + filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl"),
+		"--set", "metrics.enabled=true"}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--set", "metrics.tls.selfSigned=true"}, "metrics.scrapeFrom"},
+		{[]string{"--set-json", scrape}, "listener certificate per component"},
+		{[]string{"--set-json", scrape, "--set", "metrics.tls.controlplaneSecret=cp-metrics"}, "listener certificate per component"},
+		{[]string{"--set-json", scrape, "--set", "metrics.tls.selfSigned=true", "--set", "metrics.port=8443"}, "metrics.port"},
+	} {
+		if _, err := render(t, append(append([]string{}, base...), c.args...)...); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%v: err = %v, want %q", c.args, err, c.want)
+		}
+	}
+}
+
+func mustB64(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// TestDataplaneProxyProtocol_Issue55 checks the chart side of PROXY
+// protocol on the public listener (section 4.4, issue #55): off by default
+// and in the k3d profile (K3s ServiceLB adds no header), rendered from
+// dataplane.proxyProtocol.trustedCIDRs, and never trusting every address.
+func TestDataplaneProxyProtocol_Issue55(t *testing.T) {
+	dpConfig := func(objs []object) map[string]any {
+		t.Helper()
+		var cfg map[string]any
+		if err := yaml.Unmarshal([]byte(str(find(t, objs, "ConfigMap", dpNS, "zeroray-dataplane"), "data", "config.yaml")), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	if got := get(dpConfig(renderK3d(t)), "server", "proxy_protocol"); got != nil {
+		t.Errorf("k3d profile enables PROXY protocol: %v", got)
+	}
+	objs := renderK3d(t, "--set-json", `dataplane.proxyProtocol.trustedCIDRs=["10.0.0.5","192.168.0.0/24","fd00::/8"]`)
+	if got := fmt.Sprint(get(dpConfig(objs), "server", "proxy_protocol", "trusted_cidrs")); got != "[10.0.0.5 192.168.0.0/24 fd00::/8]" {
+		t.Errorf("server.proxy_protocol.trusted_cidrs = %s", got)
+	}
+	root := repoRoot(t)
+	base := []string{"-f", filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml"),
+		"--set-file", "keycloak.bundled.realmTemplate=" + filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl")}
+	for _, bad := range []string{`["0.0.0.0/0"]`, `["::/0"]`, `["10.0.0.0/8 x"]`, `["node-network"]`} {
+		if _, err := render(t, append(append([]string{}, base...), "--set-json", "dataplane.proxyProtocol.trustedCIDRs="+bad)...); err == nil ||
+			!strings.Contains(err.Error(), "dataplane.proxyProtocol.trustedCIDRs") {
+			t.Errorf("trustedCIDRs=%s: err = %v, want a refusal", bad, err)
+		}
+	}
+	if _, err := render(t, "--set-json", `dataplane.proxyProtocol.trustedCIDRs=["10.0.0.5"]`); err == nil {
+		t.Error("PROXY protocol without a public listener rendered, want an error")
+	}
+}
+
+// TestDataplaneExternalTrafficPolicy_NFR_HA_01 checks that the public data
+// plane Service keeps the client address by default (Local for LoadBalancer
+// and NodePort), that the k3d profile uses Cluster for k3d's load balancer,
+// and that invalid values are refused.
+func TestDataplaneExternalTrafficPolicy_NFR_HA_01(t *testing.T) {
+	policy := func(objs []object) string {
+		return str(find(t, objs, "Service", dpNS, "zeroray-dataplane"), "spec", "externalTrafficPolicy")
+	}
+	if got := policy(renderK3d(t)); got != "Cluster" {
+		t.Errorf("k3d externalTrafficPolicy = %q, want Cluster", got)
+	}
+	base := []string{"--set", "database.external.existingSecret=db"}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--set", "dataplane.service.type=LoadBalancer"}, "Local"},
+		{[]string{"--set", "dataplane.service.type=NodePort"}, "Local"},
+		{[]string{"--set", "dataplane.service.type=LoadBalancer", "--set", "dataplane.service.externalTrafficPolicy=Cluster"}, "Cluster"},
+		{nil, ""},
+	} {
+		objs, err := render(t, append(append([]string{}, base...), c.args...)...)
+		if err != nil {
+			t.Fatalf("%v: %v", c.args, err)
+		}
+		if got := policy(objs); got != c.want {
+			t.Errorf("%v: externalTrafficPolicy = %q, want %q", c.args, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--set", "dataplane.service.externalTrafficPolicy=Local"}, "applies only to service type"},
+		{[]string{"--set", "dataplane.service.type=LoadBalancer", "--set", "dataplane.service.externalTrafficPolicy=local"}, "must be Local or Cluster"},
+	} {
+		if _, err := render(t, append(append([]string{}, base...), c.args...)...); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%v: err = %v, want %q", c.args, err, c.want)
+		}
+	}
+}
+
+// TestRecordingObjectStore_FR_REC_03 checks that the control plane gets an
+// object store for encrypted recordings: the bundled MinIO in the k3d profile,
+// or an operator endpoint with its own key pair, and nothing without a key
+// provider to wrap the recording keys.
+func TestRecordingObjectStore_FR_REC_03(t *testing.T) {
+	objs := renderK3d(t)
+	cfg := controlPlaneConfig(t, objs)
+	if got := str(cfg, "recordings", "object_storage", "endpoint"); got != "zeroray-minio."+cpNS+".svc.cluster.local:9000" {
+		t.Errorf("recordings.object_storage.endpoint = %q", got)
+	}
+	if get(cfg, "recordings", "object_storage", "insecure") != true || str(cfg, "recordings", "object_storage", "bucket") != "recordings" {
+		t.Errorf("recordings.object_storage = %v", get(cfg, "recordings", "object_storage"))
+	}
+	env := controlplaneEnv(t, objs)
+	for _, k := range []string{"ZERORAY_RECORDINGS_OBJECT_STORAGE_ACCESS_KEY_ID_FILE", "ZERORAY_RECORDINGS_OBJECT_STORAGE_SECRET_ACCESS_KEY_FILE"} {
+		if env[k] == nil {
+			t.Errorf("control plane env %s missing", k)
+		}
+	}
+	sts := find(t, objs, "StatefulSet", cpNS, "zeroray-minio")
+	ps := podSpec(sts)
+	if get(ps, "securityContext", "runAsNonRoot") != true {
+		t.Error("MinIO pod does not run as non-root")
+	}
+	for _, c := range list(ps, "containers") {
+		if get(c, "securityContext", "readOnlyRootFilesystem") != true {
+			t.Error("MinIO container root filesystem is writable")
+		}
+		users := map[string]string{}
+		for _, e := range list(c, "env") {
+			users[str(e, "name")] = str(e, "valueFrom", "secretKeyRef", "key")
+		}
+		if users["MINIO_ROOT_USER"] != "minio-access-key" || users["MINIO_ROOT_PASSWORD"] != "minio-secret-key" {
+			t.Errorf("MinIO credentials not from the generated secret: %v", users)
+		}
+		if cmd := list(c, "command"); len(cmd) != 1 || cmd[0] != "/opt/bitnami/minio/bin/minio" {
+			t.Errorf("MinIO command = %v, want the server binary of images.minio", cmd)
+		}
+	}
+	np := find(t, objs, "NetworkPolicy", cpNS, "zeroray-minio")
+	ingress := list(np, "spec", "ingress")
+	if q := str(list(find(t, objs, "StatefulSet", cpNS, "zeroray-minio"), "spec", "volumeClaimTemplates")[0], "spec", "resources", "requests", "storage"); q != "1Gi" {
+		t.Errorf("k3d MinIO volume = %q, want 1Gi", q)
+	}
+	if q := str(list(find(t, objs, "StatefulSet", cpNS, "zeroray-postgresql"), "spec", "volumeClaimTemplates")[0], "spec", "resources", "requests", "storage"); q != "1Gi" {
+		t.Errorf("k3d PostgreSQL volume = %q, want 1Gi (immutable on upgrade)", q)
+	}
+	if len(ingress) != 1 || len(list(ingress[0], "from")) != 1 ||
+		str(list(ingress[0], "from")[0], "podSelector", "matchLabels", "app.kubernetes.io/component") != "controlplane" {
+		t.Errorf("MinIO ingress = %v, want the control plane only", ingress)
+	}
+	cpEgress9000 := false
+	for _, e := range list(find(t, objs, "NetworkPolicy", cpNS, "zeroray-controlplane"), "spec", "egress") {
+		for _, p := range list(e, "ports") {
+			if fmt.Sprint(get(p, "port")) == "9000" {
+				cpEgress9000 = true
+			}
+		}
+	}
+	if !cpEgress9000 {
+		t.Error("control plane has no egress to the bundled object store")
+	}
+
+	ext := renderK3d(t, "--set", "objectStorage.bundled.enabled=false",
+		"--set", "controlplane.recordings.objectStorage.endpoint=s3.example.test",
+		"--set", "controlplane.recordings.objectStorage.existingSecret=recordings-s3",
+		"--set", "controlplane.recordings.objectStorage.caConfigMap=recordings-ca")
+	for _, o := range ext {
+		if strings.Contains(o.name(), "minio") {
+			t.Errorf("external object store still renders %s %s", o.kind(), o.name())
+		}
+	}
+	if got := str(controlPlaneConfig(t, ext), "recordings", "object_storage", "ca_file"); got != "/etc/zeroray/recordings-ca/ca.crt" {
+		t.Errorf("recordings.object_storage.ca_file = %q", got)
+	}
+	if !strings.Contains(fmt.Sprint(podSpec(find(t, ext, "Deployment", cpNS, "zeroray-controlplane"))["volumes"]), "recordings-s3") {
+		t.Error("control plane does not project the operator's recording key pair")
+	}
+
+	root := repoRoot(t)
+	base := []string{"-f", filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml"),
+		"--set-file", "keycloak.bundled.realmTemplate=" + filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl")}
+	for name, extra := range map[string][]string{
+		"endpoint without key pair": {"--set", "objectStorage.bundled.enabled=false", "--set", "controlplane.recordings.objectStorage.endpoint=s3.example.test"},
+		"without key provider":      {"--set", "controlplane.pkcs11.keyProvider=false", "--set", "controlplane.breakGlassToken.generate=false"},
+		"bundled and endpoint":      {"--set", "controlplane.recordings.objectStorage.endpoint=s3.example.test", "--set", "controlplane.recordings.objectStorage.existingSecret=recordings-s3"},
+	} {
+		if _, err := render(t, append(append([]string{}, base...), extra...)...); err == nil || !strings.Contains(err.Error(), "recordings.objectStorage") {
+			t.Errorf("%s: err = %v, want a recordings.objectStorage error", name, err)
+		}
+	}
+}
+
+// TestCloudNativePG_NFR_HA_03 checks the highly available database: a
+// CloudNativePG cluster of three instances with the two roles of ADR-0006,
+// TLS-verified connection URLs, and NetworkPolicies that admit only the
+// control plane, the other instances and the operator.
+func TestCloudNativePG_NFR_HA_03(t *testing.T) {
+	objs := renderK3d(t, "--set", "database.bundled.enabled=false", "--set", "database.cloudnativepg.enabled=true")
+	for _, o := range objs {
+		if o.name() == "zeroray-postgresql" {
+			t.Errorf("bundled PostgreSQL %s still rendered", o.kind())
+		}
+	}
+	c := find(t, objs, "Cluster", cpNS, "zeroray-pg")
+	if fmt.Sprint(get(c, "spec", "instances")) != "3" {
+		t.Errorf("instances = %v, want 3", get(c, "spec", "instances"))
+	}
+	if str(c, "spec", "bootstrap", "initdb", "owner") != "zeroray_migrate" || str(c, "spec", "bootstrap", "initdb", "database") != "zeroray" {
+		t.Errorf("initdb = %v", get(c, "spec", "bootstrap", "initdb"))
+	}
+	if get(c, "spec", "enableSuperuserAccess") != false {
+		t.Error("superuser access enabled")
+	}
+	if str(c, "spec", "postgresql", "synchronous", "method") != "any" || fmt.Sprint(get(c, "spec", "postgresql", "synchronous", "number")) != "1" ||
+		str(c, "spec", "postgresql", "synchronous", "dataDurability") != "required" {
+		t.Errorf("synchronous replication = %v", get(c, "spec", "postgresql", "synchronous"))
+	}
+	if str(c, "spec", "probes", "readiness", "type") != "streaming" {
+		t.Error("replica readiness does not require streaming")
+	}
+	for _, o := range []object{c, find(t, objs, "Secret", cpNS, "zeroray-pg-migrate"), find(t, objs, "Secret", cpNS, "zeroray-pg-init")} {
+		if str(o, "metadata", "annotations", "helm.sh/resource-policy") != "keep" {
+			t.Errorf("%s %s is deleted on helm uninstall", o.kind(), o.name())
+		}
+	}
+	if strings.Contains(fmt.Sprint(c), "PASSWORD") {
+		t.Error("the Cluster resource contains a password")
+	}
+	sec := find(t, objs, "Secret", cpNS, "zeroray-controlplane-database")
+	for _, k := range []string{"url", "migrations-url"} {
+		u := str(sec, "stringData", k)
+		if !strings.Contains(u, "@zeroray-pg-rw."+cpNS+".svc:5432/") || !strings.Contains(u, "sslmode=verify-full") ||
+			!strings.Contains(u, "sslrootcert=/etc/zeroray/database-ca/ca.crt") {
+			t.Errorf("%s does not use the verified read-write service", k)
+		}
+	}
+	rolesSQL := str(find(t, objs, "Secret", cpNS, "zeroray-pg-init"), "stringData", "roles.sql")
+	if !strings.Contains(rolesSQL, "CREATE ROLE zeroray_app LOGIN NOSUPERUSER") || !strings.Contains(rolesSQL, "REVOKE CREATE ON SCHEMA public FROM PUBLIC") {
+		t.Errorf("roles.sql = %q", rolesSQL)
+	}
+	if str(find(t, objs, "Secret", cpNS, "zeroray-pg-migrate"), "type") != "kubernetes.io/basic-auth" {
+		t.Error("initdb secret is not of type basic-auth")
+	}
+	if !strings.Contains(fmt.Sprint(podSpec(find(t, objs, "Deployment", cpNS, "zeroray-controlplane"))["volumes"]), "zeroray-pg-ca") {
+		t.Error("control plane does not mount the cluster CA")
+	}
+	np := find(t, objs, "NetworkPolicy", cpNS, "zeroray-cloudnativepg")
+	ingress := list(np, "spec", "ingress")
+	if len(ingress) != 2 || len(list(ingress[0], "from")) != 2 ||
+		str(list(ingress[1], "from")[0], "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name") != "cnpg-system" {
+		t.Errorf("CloudNativePG ingress = %v", ingress)
+	}
+	if strings.Contains(fmt.Sprint(ingress), dpNS) {
+		t.Error("CloudNativePG admits the data plane namespace")
+	}
+
+	root := repoRoot(t)
+	base := []string{"-f", filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml"),
+		"--set-file", "keycloak.bundled.realmTemplate=" + filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl")}
+	for name, extra := range map[string][]string{
+		"bundled and cloudnativepg": {"--set", "database.cloudnativepg.enabled=true"},
+		"no instances":              {"--set", "database.bundled.enabled=false", "--set", "database.cloudnativepg.enabled=true", "--set", "database.cloudnativepg.instances=0"},
+		"synchronous single":        {"--set", "database.bundled.enabled=false", "--set", "database.cloudnativepg.enabled=true", "--set", "database.cloudnativepg.instances=1"},
+	} {
+		if _, err := render(t, append(append([]string{}, base...), extra...)...); err == nil || !strings.Contains(err.Error(), "database.") {
+			t.Errorf("%s: err = %v, want a database error", name, err)
+		}
+	}
+}
+
+// TestImagesPinnedByDigest_SupplyChain checks section 8.4 (supply chain,
+// ADR-0048): every third-party image of the chart and of the deploy/
+// Dockerfiles is pinned by digest, the rendered reference carries the
+// digest, and a malformed digest is refused.
+func TestImagesPinnedByDigest_SupplyChain(t *testing.T) {
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "deploy/helm/zeroray/values.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values map[string]any
+	if err := yaml.Unmarshal(raw, &values); err != nil {
+		t.Fatal(err)
+	}
+	digestRE := regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	images := get(values, "images").(map[string]any)
+	for name, v := range images {
+		img, ok := v.(map[string]any)
+		if !ok || name == "controlplane" || name == "dataplane" || name == "acmeCA" {
+			// Built by this project: controlplane and dataplane in CI (built
+			// and signed); acmeCA from the digest-pinned base in
+			// deploy/acme-ca/Dockerfile (checked below), built and signed in CI (#162).
+			continue
+		}
+		if !digestRE.MatchString(str(img, "digest")) {
+			t.Errorf("images.%s is not pinned by digest: %q", name, str(img, "digest"))
+		}
+	}
+	objs, err := render(t, "--set", "database.bundled.enabled=true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := str(images, "postgresql", "repository") + ":" + str(images, "postgresql", "tag") + "@" + str(images, "postgresql", "digest")
+	if got := str(list(podSpec(find(t, objs, "StatefulSet", cpNS, "zeroray-postgresql")), "containers")[0], "image"); got != want {
+		t.Errorf("PostgreSQL image = %q, want %q", got, want)
+	}
+	if _, err := render(t, "--set", "database.bundled.enabled=true", "--set", "images.postgresql.digest=sha256:short"); err == nil {
+		t.Error("malformed digest rendered, want an error")
+	}
+	argRE := regexp.MustCompile(`(?m)^ARG [A-Z_]+_IMAGE=(\S+)$`)
+	fromRE := regexp.MustCompile(`(?m)^FROM (\S+)`)
+	b, err := os.ReadFile(filepath.Join(root, "deploy/acme-ca/Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	froms := fromRE.FindAllStringSubmatch(string(b), -1)
+	if len(froms) == 0 {
+		t.Error("deploy/acme-ca/Dockerfile: no FROM found")
+	}
+	for _, m := range froms {
+		if !regexp.MustCompile(`@sha256:[0-9a-f]{64}$`).MatchString(m[1]) {
+			t.Errorf("deploy/acme-ca/Dockerfile: base %s is not pinned by digest", m[1])
+		}
+	}
+	for _, f := range []string{"deploy/ray/Dockerfile", "deploy/targets/Dockerfile"} {
+		b, err := os.ReadFile(filepath.Join(root, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := argRE.FindAllStringSubmatch(string(b), -1)
+		if len(m) == 0 {
+			t.Errorf("%s: no base image ARG found", f)
+		}
+		for _, a := range m {
+			if !regexp.MustCompile(`@sha256:[0-9a-f]{64}$`).MatchString(a[1]) {
+				t.Errorf("%s: %s is not pinned by digest", f, a[1])
+			}
+		}
+	}
+}
+
+// TestThirdPartyNotices_SupplyChain runs the unit tests of the licence
+// notice generator (deploy/supply-chain/notices.py, ADR-0048).
+func TestThirdPartyNotices_SupplyChain(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	cmd := exec.Command(py, "-m", "unittest", "discover", "-s", filepath.Join(repoRoot(t), "deploy/supply-chain"), "-p", "test_*.py")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("notices.py tests: %v\n%s", err, out)
+	}
+}
+
+// splitBase returns the k3d values with the edge enabled, the base of the
+// split topology renders (ADR-0051).
+func splitBase(t *testing.T) []string {
+	t.Helper()
+	root := repoRoot(t)
+	return []string{"-f", filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml"),
+		"--set-file", "keycloak.bundled.realmTemplate=" + filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl"),
+		"--set", "dataplane.edge.enabled=true", "--set", "dataplane.edge.joinTokenSecret=join",
+		"--set", "dataplane.edge.joinCAFingerprint=" + strings.Repeat("ab", 32)}
+}
+
+// TestSplitTopology_NFR_OPS_03 checks the two halves of the split topology
+// (ADR-0051): topology management renders only the control plane side and
+// dials the DMZ replica addresses; topology dmz renders only the data plane
+// as a StatefulSet with one LoadBalancer Service per replica, and each side's
+// NetworkPolicy opens the edge link only for the other cluster's CIDRs.
+func TestSplitTopology_NFR_OPS_03(t *testing.T) {
+	mgmt, err := render(t, append(splitBase(t), "--set", "topology=management",
+		"--set-json", `controlplane.edgeLink.targets=["172.18.0.200:8443","172.18.0.201:8443"]`,
+		"--set-json", `controlplane.networkPolicy.edgeTo=["172.18.0.200/31"]`)...)
+	if err != nil {
+		t.Fatalf("management: %v", err)
+	}
+	for _, o := range mgmt {
+		if o.ns() == dpNS || o.name() == dpNS {
+			t.Errorf("management renders data plane object %s %s/%s", o.kind(), o.ns(), o.name())
+		}
+	}
+	find(t, mgmt, "Deployment", cpNS, "zeroray-controlplane")
+	if got := fmt.Sprint(get(controlPlaneConfig(t, mgmt), "edge_link", "targets")); got != "[172.18.0.200:8443 172.18.0.201:8443]" {
+		t.Errorf("management edge_link.targets = %s", got)
+	}
+	cpPolicy := find(t, mgmt, "NetworkPolicy", cpNS, "zeroray-controlplane")
+	if !egressToCIDR(cpPolicy, "172.18.0.200/31", 8443) {
+		t.Errorf("control plane NetworkPolicy has no egress to the DMZ CIDR on 8443: %v", get(cpPolicy, "spec", "egress"))
+	}
+
+	dmz, err := render(t, append(splitBase(t), "--set", "topology=dmz",
+		"--set-json", `dataplane.networkPolicy.edgeFrom=["172.19.0.0/16"]`,
+		"--set-json", `dataplane.perReplicaService.addresses=["172.18.0.200","172.18.0.201"]`)...)
+	if err != nil {
+		t.Fatalf("dmz: %v", err)
+	}
+	for _, o := range dmz {
+		if ns := o.ns(); ns == cpNS || ns == idpNS || o.name() == cpNS || o.name() == idpNS {
+			t.Errorf("dmz renders control plane object %s %s/%s", o.kind(), ns, o.name())
+		}
+		if o.kind() == "Deployment" {
+			t.Errorf("dmz renders Deployment %s/%s, want the data plane as a StatefulSet", o.ns(), o.name())
+		}
+	}
+	sts := find(t, dmz, "StatefulSet", dpNS, "zeroray-dataplane")
+	if str(sts, "spec", "serviceName") != "zeroray-dataplane-edge" {
+		t.Errorf("StatefulSet serviceName = %q", str(sts, "spec", "serviceName"))
+	}
+	env := map[string]any{}
+	for _, e := range list(list(podSpec(sts), "containers")[0], "env") {
+		env[str(e, "name")] = e
+	}
+	// A replica name that already holds a certificate is refused, so a
+	// restarted StatefulSet pod (same name) needs the pod UID in it.
+	if str(env["ZERORAY_EDGE_REPLICA"], "value") != "$(POD_NAME)-$(POD_UID)" ||
+		str(env["POD_UID"], "valueFrom", "fieldRef", "fieldPath") != "metadata.uid" {
+		t.Errorf("dmz replica name env = %v / %v", env["ZERORAY_EDGE_REPLICA"], env["POD_UID"])
+	}
+	for i, addr := range []string{"172.18.0.200", "172.18.0.201"} {
+		svc := find(t, dmz, "Service", dpNS, fmt.Sprintf("zeroray-dataplane-%d", i))
+		if str(svc, "spec", "type") != "LoadBalancer" || str(svc, "spec", "externalTrafficPolicy") != "Local" {
+			t.Errorf("replica %d Service type/policy = %s/%s", i, str(svc, "spec", "type"), str(svc, "spec", "externalTrafficPolicy"))
+		}
+		if str(svc, "metadata", "annotations", "metallb.universe.tf/loadBalancerIPs") != addr {
+			t.Errorf("replica %d address annotation = %v", i, get(svc, "metadata", "annotations"))
+		}
+		if str(svc, "spec", "selector", "statefulset.kubernetes.io/pod-name") != fmt.Sprintf("zeroray-dataplane-%d", i) {
+			t.Errorf("replica %d Service selector = %v", i, get(svc, "spec", "selector"))
+		}
+		ports := map[any]bool{}
+		for _, p := range list(svc, "spec", "ports") {
+			ports[get(p, "port")] = true
+		}
+		if !ports[8443] || !ports[8444] {
+			t.Errorf("replica %d Service ports = %v, want 8443 and 8444", i, list(svc, "spec", "ports"))
+		}
+	}
+	dpPolicy := find(t, dmz, "NetworkPolicy", dpNS, "zeroray-dataplane")
+	if !ingressFromCIDR(dpPolicy, "172.19.0.0/16", 8443) {
+		t.Errorf("data plane NetworkPolicy has no ingress from the management CIDR on 8443: %v", get(dpPolicy, "spec", "ingress"))
+	}
+	if strings.Contains(fmt.Sprint(get(dpPolicy, "spec", "ingress")), cpNS) {
+		t.Error("dmz data plane NetworkPolicy still names the control plane namespace")
+	}
+
+	// Single topology is unchanged: a Deployment, no per-replica Services.
+	single := renderK3d(t)
+	find(t, single, "Deployment", dpNS, "zeroray-dataplane")
+	for _, o := range single {
+		if o.kind() == "Service" && strings.HasPrefix(o.name(), "zeroray-dataplane-") && o.name() != "zeroray-dataplane-edge" {
+			t.Errorf("single topology renders per-replica Service %s", o.name())
+		}
+	}
+
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--set", "topology=both"}, "topology must be"},
+		{[]string{"--set", "topology=management", "--set-json", `controlplane.networkPolicy.edgeTo=["10.0.0.0/24"]`}, "controlplane.edgeLink.targets"},
+		{[]string{"--set", "topology=management", "--set-json", `controlplane.edgeLink.targets=["10.0.0.1:8443"]`}, "controlplane.networkPolicy.edgeTo"},
+		{[]string{"--set", "topology=dmz"}, "dataplane.networkPolicy.edgeFrom"},
+		{[]string{"--set", "topology=dmz", "--set-json", `dataplane.networkPolicy.edgeFrom=["dmz-net"]`}, "is not a CIDR"},
+		{[]string{"--set", "topology=dmz", "--set-json", `dataplane.networkPolicy.edgeFrom=["10.0.0.0/8"]`,
+			"--set-json", `dataplane.perReplicaService.addresses=["10.1.0.1","10.1.0.2","10.1.0.3"]`}, "more entries than dataplane.replicas"},
+	} {
+		if _, err := render(t, append(splitBase(t), c.args...)...); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%v: err = %v, want %q", c.args, err, c.want)
+		}
+	}
+}
+
+// egressToCIDR reports whether a NetworkPolicy allows egress to cidr on port.
+func egressToCIDR(policy object, cidr string, port int) bool {
+	return ruleWithCIDR(list(policy, "spec", "egress"), "to", cidr, port)
+}
+
+// ingressFromCIDR reports whether a NetworkPolicy allows ingress from cidr on port.
+func ingressFromCIDR(policy object, cidr string, port int) bool {
+	return ruleWithCIDR(list(policy, "spec", "ingress"), "from", cidr, port)
+}
+
+func ruleWithCIDR(rules []any, peers, cidr string, port int) bool {
+	for _, r := range rules {
+		hasPort := false
+		for _, p := range list(r, "ports") {
+			if get(p, "port") == port {
+				hasPort = true
+			}
+		}
+		if !hasPort {
+			continue
+		}
+		for _, peer := range list(r, peers) {
+			if str(peer, "ipBlock", "cidr") == cidr {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// TestWrapperCharts_NFR_OPS_03 checks the thin wrapper charts of the split
+// topology (ADR-0051): zeroray-controlplane installs only the control
+// plane side, zeroray-dataplane only the data plane StatefulSet with its
+// per-replica Services, and both refuse to render without the cross-cluster
+// values.
+func TestWrapperCharts_NFR_OPS_03(t *testing.T) {
+	root := repoRoot(t)
+	helm := helmBinary(t)
+	// The wrappers depend on file://../zeroray; build the dependency in
+	// a copy so the test leaves no charts/ directory in the source tree.
+	dir := t.TempDir()
+	for _, c := range []string{"zeroray", "zeroray-controlplane", "zeroray-dataplane"} {
+		if err := os.CopyFS(filepath.Join(dir, c), os.DirFS(filepath.Join(root, "deploy/helm", c))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []string{"zeroray-controlplane", "zeroray-dataplane"} {
+		if out, err := exec.Command(helm, "dependency", "update", filepath.Join(dir, c)).CombinedOutput(); err != nil {
+			t.Fatalf("helm dependency update %s: %v\n%s", c, err, out)
+		}
+	}
+	cp := filepath.Join(dir, "zeroray-controlplane")
+	cpArgs := []string{"--set", "zeroray.database.bundled.enabled=true",
+		"--set", "zeroray.controlplane.pkcs11.enabled=true", "--set", "zeroray.controlplane.pkcs11.keyProvider=true"}
+	if _, err := renderChart(t, cp, cpArgs...); err == nil || !strings.Contains(err.Error(), "controlplane.edgeLink.targets") {
+		t.Errorf("controlplane wrapper without edge link targets: err = %v, want a refusal", err)
+	}
+	mgmt, err := renderChart(t, cp, append(cpArgs,
+		"--set-json", `zeroray.controlplane.edgeLink.targets=["10.20.0.10:8443"]`,
+		"--set-json", `zeroray.controlplane.networkPolicy.edgeTo=["10.20.0.10/32"]`)...)
+	if err != nil {
+		t.Fatalf("controlplane wrapper: %v", err)
+	}
+	find(t, mgmt, "Deployment", cpNS, "zeroray-controlplane")
+	for _, o := range mgmt {
+		if o.ns() == dpNS {
+			t.Errorf("controlplane wrapper renders %s %s/%s", o.kind(), o.ns(), o.name())
+		}
+	}
+	if got := fmt.Sprint(get(controlPlaneConfig(t, mgmt), "edge_link", "targets")); got != "[10.20.0.10:8443]" {
+		t.Errorf("controlplane wrapper edge_link.targets = %s", got)
+	}
+
+	dp := filepath.Join(dir, "zeroray-dataplane")
+	if _, err := renderChart(t, dp); err == nil || !strings.Contains(err.Error(), "dataplane.networkPolicy.edgeFrom") {
+		t.Errorf("dataplane wrapper without edgeFrom: err = %v, want a refusal", err)
+	}
+	dmz, err := renderChart(t, dp, "--set", "zeroray.dataplane.tls.selfSigned=true",
+		"--set", "zeroray.dataplane.edge.joinTokenSecret=join",
+		"--set", "zeroray.dataplane.edge.joinCAFingerprint="+strings.Repeat("ab", 32),
+		"--set-json", `zeroray.dataplane.networkPolicy.edgeFrom=["10.30.0.0/24"]`,
+		"--set-json", `zeroray.dataplane.perReplicaService.addresses=["10.20.0.10","10.20.0.11"]`)
+	if err != nil {
+		t.Fatalf("dataplane wrapper: %v", err)
+	}
+	find(t, dmz, "StatefulSet", dpNS, "zeroray-dataplane")
+	find(t, dmz, "Service", dpNS, "zeroray-dataplane-1")
+	for _, o := range dmz {
+		if ns := o.ns(); ns == cpNS || ns == idpNS {
+			t.Errorf("dataplane wrapper renders %s %s/%s", o.kind(), ns, o.name())
+		}
+	}
+}
+
+// TestSplitImportsLocalImages guards deploy/ci/k3d-split.sh (NFR-OPS-03,
+// ADR-0051): import_images skips the zeroray/* images of a render, so
+// the management release's import line must name every locally built image
+// that the k3d profile renders with topology management.
+func TestSplitImportsLocalImages(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "deploy/ci/k3d-split.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var line string
+	for _, l := range strings.Split(string(raw), "\n") {
+		if strings.Contains(l, `import_images "$MGMT"`) {
+			line = l
+		}
+	}
+	if line == "" {
+		t.Fatal("k3d-split.sh has no import_images line for the management cluster")
+	}
+	seen := map[string]bool{}
+	for _, o := range renderK3d(t, "--set", "topology=management") {
+		spec := podSpec(o)
+		if spec == nil {
+			continue
+		}
+		for _, key := range []string{"initContainers", "containers"} {
+			for _, c := range list(spec, key) {
+				img := str(c, "image")
+				repo, _, _ := strings.Cut(img, ":")
+				if !strings.HasPrefix(repo, "zeroray/") || seen[repo] {
+					continue
+				}
+				seen[repo] = true
+				if !strings.Contains(line, `"`+repo+`:$IMAGE_TAG"`) {
+					t.Errorf("management release renders %s but k3d-split.sh does not import %s:$IMAGE_TAG", img, repo)
+				}
+			}
+		}
+	}
+	if !seen["zeroray/acme-ca"] {
+		t.Error("k3d profile with topology management renders no ACME CA; update this test")
+	}
+}
+
+// TestAdminURL_FR_ADM_02 checks that controlplane.identity.adminURL becomes
+// identity.admin_url (ADR-0044, admin login through OIDC), that the k3d
+// profile's value matches the redirect URI registered in the test realm, that
+// it is absent by default, and that a value with a path is refused.
+func TestAdminURL_FR_ADM_02(t *testing.T) {
+	cpCfg := func(objs []object) map[string]any {
+		t.Helper()
+		var cfg map[string]any
+		if err := yaml.Unmarshal([]byte(str(find(t, objs, "ConfigMap", cpNS, "zeroray-controlplane"), "data", "config.yaml")), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	k3d := str(cpCfg(renderK3d(t)), "identity", "admin_url")
+	if k3d != "https://admin.zeroray.localhost" {
+		t.Errorf("k3d identity.admin_url = %q", k3d)
+	}
+	realm, err := os.ReadFile(filepath.Join(repoRoot(t), "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(realm), `"`+k3d+`/api/admin/v1/auth/callback"`) {
+		t.Errorf("the test realm does not register %s/api/admin/v1/auth/callback", k3d)
+	}
+	if got := str(cpCfg(renderK3d(t, "--set", "controlplane.identity.adminURL=https://admin.example.com/")), "identity", "admin_url"); got != "https://admin.example.com" {
+		t.Errorf("trailing slash: admin_url = %q", got)
+	}
+	if get(cpCfg(renderK3d(t, "--set", "controlplane.identity.adminURL=")), "identity", "admin_url") != nil {
+		t.Error("empty adminURL renders identity.admin_url")
+	}
+	root := repoRoot(t)
+	if _, err := render(t, "-f", filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml"),
+		"--set-file", "keycloak.bundled.realmTemplate="+filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl"),
+		"--set", "controlplane.identity.adminURL=https://admin.example.com/ui"); err == nil || !strings.Contains(err.Error(), "adminURL") {
+		t.Errorf("adminURL with a path: err = %v, want an adminURL error", err)
+	}
+	k3dArgs := []string{"-f", filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml"),
+		"--set-file", "keycloak.bundled.realmTemplate=" + filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl"),
+		"--set", "controlplane.identity.adminURL=http://localhost:18444"}
+	if _, err := render(t, append(k3dArgs, "--set", "controlplane.config.identity.allow_insecure_issuers=false")...); err == nil || !strings.Contains(err.Error(), "http://") {
+		t.Errorf("http adminURL without allow_insecure_issuers: err = %v, want an http:// error", err)
+	}
+	if _, err := render(t, k3dArgs...); err != nil {
+		t.Errorf("http adminURL with allow_insecure_issuers (k3d profile): %v", err)
+	}
+}
+
+// The bundled Keycloak keeps its data on an existing claim when one is named
+// (demo MFA login survives restarts, FR-IDN-01); otherwise an emptyDir.
+func TestKeycloakPersistence_FR_IDN_01(t *testing.T) {
+	dataVolume := func(d object) map[string]any {
+		t.Helper()
+		vols, _ := get(d, "spec", "template", "spec", "volumes").([]any)
+		for _, v := range vols {
+			if m, ok := v.(map[string]any); ok && m["name"] == "data" {
+				return m
+			}
+		}
+		t.Fatal("keycloak has no data volume")
+		return nil
+	}
+	d := find(t, renderK3d(t), "Deployment", idpNS, "zeroray-keycloak")
+	if v := dataVolume(d); v["emptyDir"] == nil || v["persistentVolumeClaim"] != nil {
+		t.Errorf("default data volume = %v, want emptyDir only", v)
+	}
+	if get(d, "spec", "strategy") != nil {
+		t.Errorf("default strategy = %v, want unset", get(d, "spec", "strategy"))
+	}
+	d = find(t, renderK3d(t, "--set", "keycloak.bundled.persistence.existingClaim=kc-data"), "Deployment", idpNS, "zeroray-keycloak")
+	v := dataVolume(d)
+	if v["emptyDir"] != nil || str(v, "persistentVolumeClaim", "claimName") != "kc-data" {
+		t.Errorf("data volume = %v, want claim kc-data only", v)
+	}
+	if got := str(d, "spec", "strategy", "type"); got != "Recreate" {
+		t.Errorf("strategy = %q, want Recreate", got)
+	}
+}
+
+// TestKeycloakChartClaimAndProxy_FR_IDN_01 checks the values the single-node
+// install uses instead of patching the Deployment: a chart-created data
+// claim kept on uninstall, the forwarded headers of a TLS-terminating front
+// and the separate admin console URL.
+func TestKeycloakChartClaimAndProxy_FR_IDN_01(t *testing.T) {
+	objs := renderK3d(t, "--set", "keycloak.bundled.persistence.size=2Gi",
+		"--set", "keycloak.bundled.proxyHeaders=xforwarded",
+		"--set", "keycloak.bundled.adminHostname=http://localhost:8080")
+	pvc := find(t, objs, "PersistentVolumeClaim", idpNS, "zeroray-keycloak-data")
+	if got := str(pvc, "spec", "resources", "requests", "storage"); got != "2Gi" {
+		t.Errorf("claim size = %q, want 2Gi", got)
+	}
+	if got := str(pvc, "metadata", "annotations", "helm.sh/resource-policy"); got != "keep" {
+		t.Errorf("claim resource-policy = %q, want keep", got)
+	}
+	d := find(t, objs, "Deployment", idpNS, "zeroray-keycloak")
+	if got := str(d, "spec", "strategy", "type"); got != "Recreate" {
+		t.Errorf("strategy = %q, want Recreate", got)
+	}
+	var claim string
+	for _, v := range list(podSpec(d), "volumes") {
+		if str(v, "name") == "data" {
+			claim = str(v, "persistentVolumeClaim", "claimName")
+		}
+	}
+	if claim != "zeroray-keycloak-data" {
+		t.Errorf("data volume claim = %q, want zeroray-keycloak-data", claim)
+	}
+	env := map[string]string{}
+	for _, e := range list(list(podSpec(d), "containers")[0], "env") {
+		env[str(e, "name")] = str(e, "value")
+	}
+	if env["KC_PROXY_HEADERS"] != "xforwarded" || env["KC_HOSTNAME_ADMIN"] != "http://localhost:8080" {
+		t.Errorf("KC_PROXY_HEADERS = %q, KC_HOSTNAME_ADMIN = %q", env["KC_PROXY_HEADERS"], env["KC_HOSTNAME_ADMIN"])
+	}
+	// An existing claim wins; no claim is created then.
+	objs = renderK3d(t, "--set", "keycloak.bundled.persistence.size=2Gi", "--set", "keycloak.bundled.persistence.existingClaim=kc-data")
+	for _, o := range objs {
+		if o.kind() == "PersistentVolumeClaim" && o.ns() == idpNS {
+			t.Errorf("claim %s rendered although existingClaim is set", o.name())
+		}
+	}
+	if e := keycloakEnvNames(objs); e["KC_PROXY_HEADERS"] {
+		t.Error("KC_PROXY_HEADERS set without keycloak.bundled.proxyHeaders")
+	}
+}
+
+func keycloakEnvNames(objs []object) map[string]bool {
+	out := map[string]bool{}
+	for _, o := range objs {
+		if o.kind() == "Deployment" && o.name() == "zeroray-keycloak" {
+			for _, e := range list(list(podSpec(o), "containers")[0], "env") {
+				out[str(e, "name")] = true
+			}
+		}
+	}
+	return out
+}
+
+// TestSingleNodeProfile_NFR_OPS_01 checks values-single-node.yaml, the
+// profile of deploy/single-node/install.sh (ADR-0058): one data plane
+// replica and Keycloak as ClusterIP behind the front, Keycloak trusting the
+// front's forwarded headers with its data on a claim, the break-glass token
+// off by default, the bundled dependencies and the private ACME CA, and the
+// k3d-only Keycloak load balancer sources off.
+func TestSingleNodeProfile_NFR_OPS_01(t *testing.T) {
+	root := repoRoot(t)
+	objs, err := render(t, "-f", filepath.Join(root, "deploy/helm/zeroray/values-single-node.yaml"),
+		"--set", "baseDomain=demo.example.com",
+		"--set-file", "keycloak.bundled.realmTemplate="+filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl"))
+	if err != nil {
+		t.Fatalf("helm template: %v", err)
+	}
+	dp := find(t, objs, "Deployment", dpNS, "zeroray-dataplane")
+	if r := fmt.Sprint(get(dp, "spec", "replicas")); r != "1" {
+		t.Errorf("data plane replicas = %s, want 1", r)
+	}
+	for _, s := range []object{find(t, objs, "Service", dpNS, "zeroray-dataplane"), find(t, objs, "Service", idpNS, "zeroray-keycloak")} {
+		if got := str(s, "spec", "type"); got != "ClusterIP" {
+			t.Errorf("Service %s/%s type = %q, want ClusterIP (the front owns the node ports)", s.ns(), s.name(), got)
+		}
+	}
+	find(t, objs, "PersistentVolumeClaim", idpNS, "zeroray-keycloak-data")
+	find(t, objs, "StatefulSet", cpNS, "zeroray-postgresql")
+	find(t, objs, "Deployment", cpNS, "zeroray-acme-ca")
+	if e := keycloakEnvNames(objs); !e["KC_PROXY_HEADERS"] || !e["KC_HOSTNAME_ADMIN"] {
+		t.Errorf("Keycloak env %v lacks KC_PROXY_HEADERS or KC_HOSTNAME_ADMIN", e)
+	}
+	if env := controlplaneEnv(t, objs); env["ZERORAY_IDENTITY_BREAK_GLASS_TOKEN_FILE"] != nil {
+		t.Error("break-glass token is on by default; install.sh enables it only during setup (ADR-0058)")
+	}
+	for _, o := range objs {
+		if o.kind() == "NetworkPolicy" && o.ns() == idpNS && strings.Contains(fmt.Sprint(o), "svccontroller.k3s.cattle.io") {
+			t.Errorf("NetworkPolicy %s admits K3s ServiceLB pods; loadBalancerSources is development and CI only", o.name())
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(root, "deploy/single-node/install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"values-single-node.yaml", "controlplane.breakGlassToken.generate=$BREAK_GLASS", "disable_break_glass", "dataplane.edge.enabled=true", "@sha256:",
+		// The front sees real client addresses only on host ports; K3s
+		// ServiceLB masquerades (ADR-0058 decision 5).
+		"hostPort: 80", "hostPort: 443", "type: ClusterIP",
+		// Bundle mode: integrity check and no pull fallback (decision 3).
+		"sha256sum -c", "images.pullPolicy=Never", "io.cri-containerd.pinned=pinned", "disable-network-policy",
+		// The pod network bridge address is not a trusted proxy (ADR-0058
+		// decision 6): locally forwarded requests keep a client address.
+		"address_exclude(ipaddress.ip_network(net[1]))"} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("deploy/single-node/install.sh does not contain %q", want)
+		}
+	}
+	for _, unwanted := range []string{"type: LoadBalancer", "externalTrafficPolicy: Local"} {
+		if strings.Contains(string(raw), unwanted) {
+			t.Errorf("deploy/single-node/install.sh contains %q: the front must not sit behind K3s ServiceLB", unwanted)
+		}
+	}
+}
+
+// TestBundleImages_NFR_OPS_01 checks that build-bundle.sh finds every
+// third-party image the single-node installation runs, each pinned by
+// digest exactly as values.yaml and install.sh pin it (ADR-0058), so a
+// layout change cannot silently drop an image from the bundle.
+func TestBundleImages_NFR_OPS_01(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	root := repoRoot(t)
+	cmd := exec.Command("bash", filepath.Join(root, "deploy/single-node/build-bundle.sh"), "--print-images")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("build-bundle.sh --print-images: %v\n%s", err, out)
+	}
+	values, err := os.ReadFile(filepath.Join(root, "deploy/helm/zeroray/values.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v map[string]any
+	if err := yaml.Unmarshal(values, &v); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{}
+	for _, name := range []string{"postgresql", "keycloak", "minio"} {
+		img := get(v, "images", name)
+		want[name] = fmt.Sprintf("%s:%s %s", str(img, "repository"), str(img, "tag"), str(img, "digest"))
+	}
+	script, err := os.ReadFile(filepath.Join(root, "deploy/single-node/install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^FRONT_IMAGE=\$\{FRONT_IMAGE:-([^@}]+)@(sha256:[0-9a-f]{64})\}$`).FindStringSubmatch(string(script))
+	if m == nil {
+		t.Fatal("install.sh: FRONT_IMAGE is not pinned by digest")
+	}
+	want["traefik"] = m[1] + " " + m[2]
+	got := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 {
+			t.Fatalf("unexpected line %q", line)
+		}
+		got[f[0]] = f[1] + " " + f[2]
+	}
+	for name, w := range want {
+		if got[name] != w {
+			t.Errorf("bundle image %s = %q, want %q", name, got[name], w)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("bundle images %v, want exactly %v", got, want)
+	}
+}
+
+// TestDataplaneForwardedProxies_FR_POL_02 checks the chart side of trusted
+// X-Forwarded-For proxies (FR-POL-02 client address conditions, ADR-0059,
+// #173): off by default and in the k3d
+// profile, rendered from dataplane.forwarded.trustedCIDRs into
+// server.forwarded.trusted_cidrs, never trusting every address, and in the
+// single-node profile paired with a public port open only to the front.
+func TestDataplaneForwardedProxies_FR_POL_02(t *testing.T) {
+	dpConfig := func(objs []object) map[string]any {
+		t.Helper()
+		var cfg map[string]any
+		if err := yaml.Unmarshal([]byte(str(find(t, objs, "ConfigMap", dpNS, "zeroray-dataplane"), "data", "config.yaml")), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	if got := get(dpConfig(renderK3d(t)), "server", "forwarded"); got != nil {
+		t.Errorf("k3d profile trusts forwarding proxies: %v", got)
+	}
+	objs := renderK3d(t, "--set-json", `dataplane.forwarded.trustedCIDRs=["10.42.0.0/24","fd00::/64"]`)
+	if got := fmt.Sprint(get(dpConfig(objs), "server", "forwarded", "trusted_cidrs")); got != "[10.42.0.0/24 fd00::/64]" {
+		t.Errorf("server.forwarded.trusted_cidrs = %s", got)
+	}
+	root := repoRoot(t)
+	realm := "keycloak.bundled.realmTemplate=" + filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl")
+	for _, bad := range []string{`["0.0.0.0/0"]`, `["::/0"]`, `["pod-network"]`} {
+		if _, err := render(t, "-f", filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml"), "--set-file", realm,
+			"--set-json", "dataplane.forwarded.trustedCIDRs="+bad); err == nil || !strings.Contains(err.Error(), "dataplane.forwarded.trustedCIDRs") {
+			t.Errorf("trustedCIDRs=%s: err = %v, want a refusal", bad, err)
+		}
+	}
+	sn, err := render(t, "-f", filepath.Join(root, "deploy/helm/zeroray/values-single-node.yaml"), "--set", "baseDomain=demo.example.com",
+		"--set-file", realm, "--set-json", `dataplane.forwarded.trustedCIDRs=["10.42.0.0/24"]`)
+	if err != nil {
+		t.Fatalf("helm template: %v", err)
+	}
+	np := find(t, sn, "NetworkPolicy", dpNS, "zeroray-dataplane")
+	rules := list(np, "spec", "ingress")
+	if len(rules) == 0 {
+		t.Fatal("data plane NetworkPolicy has no ingress rules")
+	}
+	from := fmt.Sprint(list(rules[0], "from"))
+	if !strings.Contains(from, "zeroray-front") || strings.Contains(from, "ipBlock") {
+		t.Errorf("single-node public port admits %s, want only the front namespace", from)
+	}
+}
+
+// TestSingleNodeTrustedProxies_FR_POL_02 runs the installer's computation
+// of dataplane.forwarded.trustedCIDRs on fixed node data: each pod CIDR is
+// trusted except its bridge address (cni0, the first host address), which
+// stays untrusted so that locally forwarded requests keep a client address
+// (ADR-0058 decision 6), and nothing outside the pod CIDRs is trusted.
+func TestSingleNodeTrustedProxies_FR_POL_02(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "deploy/single-node/install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?s)trustedCIDRs=\$\(kubectl get nodes -o json \| python3 -c '\n(.*?)'\)"\)`).FindSubmatch(raw)
+	if m == nil {
+		t.Fatal("install.sh: trustedCIDRs computation not found")
+	}
+	cmd := exec.Command(py, "-c", string(m[1]))
+	cmd.Stdin = strings.NewReader(`{"items": [{"spec": {"podCIDR": "10.42.0.0/24"}}, {"spec": {"podCIDR": "fd00:42::/120"}}, {"spec": {}}]}`)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("trustedCIDRs computation: %v", err)
+	}
+	var list []string
+	if err := json.Unmarshal(out, &list); err != nil {
+		t.Fatalf("output %q: %v", out, err)
+	}
+	var trusted []netip.Prefix
+	for _, c := range list {
+		p, err := netip.ParsePrefix(c)
+		if err != nil {
+			t.Fatalf("prefix %q: %v", c, err)
+		}
+		trusted = append(trusted, p)
+	}
+	covered := func(a netip.Addr) bool {
+		for _, p := range trusted {
+			if p.Contains(a) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, pod := range []string{"10.42.0.0/24", "fd00:42::/120"} {
+		p := netip.MustParsePrefix(pod)
+		bridge := p.Addr().Next()
+		for a := p.Addr(); p.Contains(a); a = a.Next() {
+			if got, want := covered(a), a != bridge; got != want {
+				t.Errorf("%s: trusted = %v, want %v", a, got, want)
+			}
+		}
+	}
+	for _, a := range []string{"10.42.1.1", "10.41.255.255", "10.43.0.1", "fd00:42::100", "192.0.2.1"} {
+		if covered(netip.MustParseAddr(a)) {
+			t.Errorf("%s outside the pod CIDRs is trusted", a)
+		}
+	}
+}
+
+// TestSingleNodeGeoIP_FR_POL_02 checks that the single-node installer
+// provisions a GeoIP country database for country rules (ADR-0058 decision
+// 9, ADR-0032): DB-IP Lite by default, refreshed by a timer, format-checked,
+// mounted through a claim (restricted Pod Security) and configured only when
+// the file exists.
+func TestSingleNodeGeoIP_FR_POL_02(t *testing.T) {
+	root := repoRoot(t)
+	script, err := os.ReadFile(filepath.Join(root, "deploy/single-node/install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"GEOIP=${GEOIP:-dbip}",
+		"https://download.db-ip.com/free/dbip-country-lite-$m.mmdb.gz",
+		"GeoLite2-Country",
+		`$'\xab\xcd\xefMaxMind.com'`, // format check before the replace
+		"zeroray-geoip-update.timer",
+		"--proto '=https' --proto-redir '=https'", // no downgrade to HTTP
+		`"$url.sha256"`,                           // MaxMind checksum
+		"User=zeroray-geoip", "ProtectSystem=strict", "CapabilityBoundingSet=\n", "NoNewPrivileges=yes",
+		"--no-same-owner", `! -L "$f"`, // archive member is a regular file
+		`rm -f "$STATE_DIR/maxmind-account"`,
+		"systemctl disable --now zeroray-geoip-update.timer",
+		"hostPath: {path: $GEOIP_DIR, type: Directory}",
+		`"persistentVolumeClaim":{"claimName":"zeroray-geoip","readOnly":true}`,
+		`[[ "$GEOIP" != off && -s "$GEOIP_DIR/country.mmdb" ]] || return 0`,
+	} {
+		if !strings.Contains(string(script), want) {
+			t.Errorf("install.sh does not contain %q", want)
+		}
+	}
+	guide, err := os.ReadFile(filepath.Join(root, "deploy/single-node/README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.ReplaceAll(string(guide), "\n", " "), "IP Geolocation by DB-IP") {
+		t.Error("guide lacks the DB-IP attribution")
+	}
+}
+
+// TestSingleNodeSecondFactor_FR_IDN_04 checks that the single-node
+// installer keeps a second factor mandatory with security keys first by
+// default and TOTP as the alternative (ADR-0058 decision 7), and that the
+// guide tells operators to accept the security key's amr value hwk in
+// policy MFA rules.
+func TestSingleNodeSecondFactor_FR_IDN_04(t *testing.T) {
+	root := repoRoot(t)
+	script, err := os.ReadFile(filepath.Join(root, "deploy/single-node/install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"SECOND_FACTOR=${SECOND_FACTOR:-webauthn}",
+		"webauthn-register", "CONFIGURE_TOTP", "default=false", // enrolment comes from the flow
+		`\"requirement\":\"REQUIRED\"`, // conditional-user-configured: a second factor is mandatory
+		"webauthn-authenticator", "auth-otp-form",
+		"zeroraySecondFactor", // switch users only when the setting is new or changed
+		"webAuthnPolicyAuthenticatorAttachment=cross-platform",  // a YubiKey, not Apple Passwords
+		"webAuthnPolicyUserVerificationRequirement=discouraged", // a touch, no key PIN
+		"delete_credential",                            // users can remove credentials
+		"zeroray browser second factor setup",          // users without a second factor set one up
+		"conditional-credential", `"included":"false"`, // ... when no second factor was used in the login
+		"zeroray-totp", "zeroray-security-key", // per-user alternative role
+		"deny-access-authenticator", `directGrantFlow="$DG"`, // password grants refused
+		"directAccessGrantsEnabled=false",                                     // ... on every client
+		`--rolename "default-roles-$REALM"`,                                   // account console roles
+		`-o "$first" -l 100`,                                                  // every page of users
+		`"group_id":"zeroray-policy-admins"`, `"role":"Policy Administrator"`, // separation of duties (FR-ADM-02)
+		"k create groups $R -s name=zeroray-policy-admins",
+	} {
+		if !strings.Contains(string(script), want) {
+			t.Errorf("install.sh does not contain %q", want)
+		}
+	}
+	guide, err := os.ReadFile(filepath.Join(root, "deploy/single-node/README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(guide), "Users without a security key") {
+		t.Error("guide does not describe the fallback for users without a security key")
+	}
+	if !strings.Contains(string(guide), "must therefore list `hwk` and `otp`") {
+		t.Error("guide does not tell operators to accept hwk in policy MFA rules")
+	}
+}
+
+// TestExistingClusterProfile_NFR_OPS_01 checks values-existing-cluster.yaml,
+// the values of the manual installation into an existing cluster
+// (deploy/kubernetes/README.md): namespaces and Secrets created by the
+// operator, the data plane and the admin UI on their own load balancer
+// addresses with the client address kept, the admin UI limited to the
+// administrators' networks, the wildcard certificate on both listeners,
+// Keycloak behind the operator's ingress controller, and the break-glass
+// token off unless the setup turns it on.
+func TestExistingClusterProfile_NFR_OPS_01(t *testing.T) {
+	root := repoRoot(t)
+	objs, err := render(t, "-f", filepath.Join(root, "deploy/kubernetes/values-existing-cluster.yaml"),
+		"--set", "baseDomain=demo.example.com",
+		"--set", "controlplane.identity.adminURL=https://admin.demo.example.com",
+		"--set", "keycloak.bundled.hostname=https://keycloak.demo.example.com",
+		"--set-file", "keycloak.bundled.realmTemplate="+filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl"))
+	if err != nil {
+		t.Fatalf("helm template: %v", err)
+	}
+	for _, o := range objs {
+		if o.kind() == "Namespace" {
+			t.Errorf("Namespace %s rendered; the guide creates the namespaces before the install (step 4)", o.name())
+		}
+	}
+	for _, s := range []object{find(t, objs, "Service", dpNS, "zeroray-dataplane"), find(t, objs, "Service", cpNS, "zeroray-controlplane")} {
+		if got := str(s, "spec", "type"); got != "LoadBalancer" {
+			t.Errorf("Service %s/%s type = %q, want LoadBalancer", s.ns(), s.name(), got)
+		}
+		if got := str(s, "spec", "externalTrafficPolicy"); got != "Local" {
+			t.Errorf("Service %s/%s externalTrafficPolicy = %q, want Local (client address for policies and rate limits)", s.ns(), s.name(), got)
+		}
+	}
+	if got := str(find(t, objs, "Service", idpNS, "zeroray-keycloak"), "spec", "type"); got != "ClusterIP" {
+		t.Errorf("Keycloak Service type = %q, want ClusterIP (published through the ingress controller)", got)
+	}
+	if e := keycloakEnvNames(objs); !e["KC_PROXY_HEADERS"] || !e["KC_HOSTNAME_ADMIN"] {
+		t.Errorf("Keycloak env %v lacks KC_PROXY_HEADERS or KC_HOSTNAME_ADMIN", e)
+	}
+	find(t, objs, "PersistentVolumeClaim", idpNS, "zeroray-keycloak-data")
+	find(t, objs, "Deployment", cpNS, "zeroray-acme-ca")
+	if env := controlplaneEnv(t, objs); env["ZERORAY_IDENTITY_BREAK_GLASS_TOKEN_FILE"] != nil {
+		t.Error("break-glass token is on by default; the guide turns it on only for the setup (steps 6 to 10)")
+	}
+	adminLimited := false
+	for _, o := range objs {
+		switch o.kind() {
+		case "Deployment", "StatefulSet":
+			if !strings.Contains(fmt.Sprint(get(o, "spec", "template", "spec", "imagePullSecrets")), "zeroray-registry") {
+				t.Errorf("%s %s/%s has no pull Secret zeroray-registry", o.kind(), o.ns(), o.name())
+			}
+		case "NetworkPolicy":
+			if o.ns() == cpNS && strings.Contains(fmt.Sprint(o), "203.0.113.0/24") {
+				adminLimited = true
+			}
+		}
+	}
+	if !adminLimited {
+		t.Error("no NetworkPolicy limits the Admin API to the administrators' networks (adminIngressFrom ipBlock)")
+	}
+	if !strings.Contains(fmt.Sprint(objs), "zeroray-tls") {
+		t.Error("rendered chart does not use the wildcard certificate Secret zeroray-tls")
+	}
+}
+
+// TestExistingClusterKeycloakSetup_FR_IDN_04 checks the realm script of the
+// manual installation (ADR-0060 decision 6): besides the security key next
+// to TOTP (amr hwk), a login that used no second factor must pass a
+// conditional subflow whose authenticator is REQUIRED (so a user without a
+// credential registers one before the login completes), and the realm's
+// direct grant flow only denies, so a password alone yields no token. The
+// script itself was run against Keycloak 26.8.2 (ADR-0060, Consequences);
+// this test guards those pieces against removal.
+func TestExistingClusterKeycloakSetup_FR_IDN_04(t *testing.T) {
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "deploy/kubernetes/keycloak-realm-setup.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(raw)
+	for _, want := range []string{
+		// Setup subflow: conditional, "no webauthn or otp used", then the
+		// chosen authenticator as REQUIRED.
+		`SETUP_ALIAS="zeroray second factor setup"`,
+		`\"requirement\":\"CONDITIONAL\",\"priority\":30`,
+		"provider=conditional-credential", "config.credentials=webauthn##otp", "config.included=false",
+		`\"id\":\"$(sx "$want_auth")\",\"requirement\":\"REQUIRED\"`,
+		// Password grant denied for every client.
+		"provider=deny-access-authenticator", `directGrantFlow="$DG"`,
+		// Security key policy and the second factor's amr value.
+		`default.reference.value"=hwk`, "webAuthnPolicyAuthenticatorAttachment=cross-platform",
+		"webAuthnPolicyUserVerificationRequirement=discouraged",
+		"default-roles-$REALM", "zeroray-policy-admins",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("keycloak-realm-setup.sh does not contain %q", want)
+		}
+	}
+	// The second-factor subflow must never be made optional or disabled.
+	for _, unwanted := range []string{`\"requirement\":\"DISABLED\"`, `\"requirement\":\"OPTIONAL\"`} {
+		if strings.Contains(script, unwanted) {
+			t.Errorf("keycloak-realm-setup.sh sets %s on a flow execution", unwanted)
+		}
+	}
+	guide, err := os.ReadFile(filepath.Join(root, "deploy/kubernetes/README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"keycloak-realm-setup.sh", "Policy Administrator", "values-existing-cluster.yaml",
+		"`hwk` and `otp`", "*Reset password* with *Temporary* on", "Access denied", "ADR-0060"} {
+		if !strings.Contains(string(guide), want) {
+			t.Errorf("deploy/kubernetes/README.md does not mention %q", want)
+		}
+	}
+}
+
+// TestExistingClusterKeycloakIngress_FR_IDN_01 checks that in the manual
+// installation only the configured ingress controller reaches Keycloak,
+// which trusts forwarded headers (ADR-0060 decision 3, ADR-0059): the
+// rendered policy admits exactly the values' peer and not every namespace.
+func TestExistingClusterKeycloakIngress_FR_IDN_01(t *testing.T) {
+	root := repoRoot(t)
+	objs, err := render(t, "-f", filepath.Join(root, "deploy/kubernetes/values-existing-cluster.yaml"),
+		"--set", "baseDomain=demo.example.com",
+		"--set", "keycloak.bundled.hostname=https://keycloak.demo.example.com",
+		"--set-file", "keycloak.bundled.realmTemplate="+filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl"))
+	if err != nil {
+		t.Fatalf("helm template: %v", err)
+	}
+	found := false
+	for _, o := range objs {
+		if o.kind() != "NetworkPolicy" || o.ns() != idpNS {
+			continue
+		}
+		for _, rule := range list(o, "spec", "ingress") {
+			for _, port := range list(rule, "ports") {
+				if fmt.Sprint(get(port, "port")) != "8080" {
+					continue
+				}
+				from := list(rule, "from")
+				found = true
+				if len(from) != 1 || str(from[0], "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name") != "ingress-controller-namespace" ||
+					str(from[0], "podSelector", "matchLabels", "app.kubernetes.io/name") != "ingress-controller-pod-label" {
+					t.Errorf("Keycloak port 8080 admits %v, want only the ingress controller from keycloak.bundled.ingressFrom", from)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Error("no NetworkPolicy rule for Keycloak port 8080")
+	}
+}

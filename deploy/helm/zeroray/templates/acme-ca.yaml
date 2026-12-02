@@ -1,0 +1,335 @@
+{{- /*
+Private ACME CA for the published internal applications (FR-CRT-03,
+FR-CRT-04, ADR-0056): step-ca, unmodified upstream (HSM build), with its
+root and intermediate keys in its own SoftHSM2 token. The init container
+creates the token, the keys and the two CA certificates on first start and
+writes the root to the ConfigMap zeroray-acme-ca-root, which the control
+plane mounts as its upstream trust (and hands to every ray).
+*/}}
+{{- if and (include "zeroray.hasCP" .) .Values.acmeCA.enabled }}
+{{- $ns := include "zeroray.cpNamespace" . }}
+{{- $name := include "zeroray.acme.name" . }}
+{{- $rootCM := include "zeroray.acme.rootConfigMap" . }}
+{{- $labels := dict "root" . "component" "acme-ca" }}
+{{- $ca := .Values.acmeCA }}
+{{- $home := "/home/step" }}
+{{- $pinFile := "/etc/zeroray/acme-ca/secrets/pin" }}
+{{- $kms := printf "pkcs11:module-path=%s;token=%s?pin-source=%s" $ca.pkcs11.modulePath $ca.pkcs11.tokenLabel $pinFile }}
+{{- $dns := list $name (printf "%s.%s" $name $ns) (printf "%s.%s.svc" $name $ns) (printf "%s.%s.svc.cluster.local" $name $ns) }}
+{{- $dns = concat $dns ($ca.dnsNames | default list) }}
+{{- $claims := dict "minTLSCertDuration" "1h" "maxTLSCertDuration" $ca.certificateDuration.max "defaultTLSCertDuration" $ca.certificateDuration.default }}
+{{- $authority := dict "enableAdmin" false "claims" $claims "provisioners" (list (dict "type" "ACME" "name" "acme" "challenges" $ca.challenges "claims" $claims)) }}
+{{- with $ca.allowedDNSNames }}
+{{- $_ := set $authority "policy" (dict "x509" (dict "allow" (dict "dns" .))) }}
+{{- end }}
+{{- $caJSON := dict
+  "root" (printf "%s/certs/root_ca.crt" $home)
+  "crt" (printf "%s/certs/intermediate_ca.crt" $home)
+  "key" "pkcs11:id=7302;object=zeroray-acme-intermediate"
+  "kms" (dict "type" "pkcs11" "uri" $kms)
+  "address" ":9000"
+  "dnsNames" $dns
+  "logger" (dict "format" "json")
+  "db" (dict "type" "badgerv2" "dataSource" (printf "%s/db" $home))
+  "authority" $authority
+  "tls" (dict "minVersion" 1.2 "maxVersion" 1.3 "renegotiation" false) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+data:
+  ca.json: |
+    {{- toPrettyJson $caJSON | nindent 4 }}
+  softhsm2.conf: |
+    directories.tokendir = {{ $home }}/tokens
+    objectstore.backend = file
+    log.level = ERROR
+---
+# Filled by the CA's init container on every start; kept on uninstall so a
+# reinstall keeps trusting the same root, and carried across upgrades through
+# Helm lookup. Tools that render without cluster access (helm template,
+# Argo CD) apply it empty; the next CA start writes the root again.
+{{- $existing := lookup "v1" "ConfigMap" $ns $rootCM }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $rootCM }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+{{- with ($existing.data | default dict) }}
+data:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with $ca.storage.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $ca.storage.size }}
+---
+# Used only by the init container (projected token below); the step-ca
+# container gets no Kubernetes API credentials.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-publish-root
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: [{{ $rootCM | quote }}]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-publish-root
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}-publish-root
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $ns }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+spec:
+  type: {{ $ca.service.type }}
+  {{- with $ca.service.loadBalancerIP }}
+  loadBalancerIP: {{ . }}
+  {{- end }}
+  {{- if and $ca.service.externalTrafficPolicy (ne $ca.service.type "ClusterIP") }}
+  externalTrafficPolicy: {{ $ca.service.externalTrafficPolicy }}
+  {{- end }}
+  selector:
+    {{- include "zeroray.selectorLabels" $labels | nindent 4 }}
+  ports:
+    - name: https
+      port: {{ $ca.service.port }}
+      targetPort: acme
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+spec:
+  # One instance: the token and the database are on one ReadWriteOnce volume.
+  replicas: {{ $ca.replicas }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "zeroray.selectorLabels" $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "zeroray.labels" $labels | nindent 8 }}
+      annotations:
+        checksum/config: {{ toPrettyJson $caJSON | sha256sum }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      {{- include "zeroray.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        {{- include "zeroray.podSecurityContext" (dict "uid" 1000) | nindent 8 }}
+      initContainers:
+        - name: init
+          image: {{ include "zeroray.image" (dict "root" . "image" .Values.images.acmeCA) }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: ["/usr/local/bin/zeroray-acme-ca-init"]
+          env:
+            - name: SOFTHSM2_CONF
+              value: /etc/zeroray/acme-ca/softhsm2.conf
+            - name: STEPPATH
+              value: {{ $home }}
+            - name: TOKEN_LABEL
+              value: {{ $ca.pkcs11.tokenLabel | quote }}
+            - name: MODULE_PATH
+              value: {{ $ca.pkcs11.modulePath | quote }}
+            - name: PIN_FILE
+              value: {{ $pinFile }}
+            - name: SO_PIN_FILE
+              value: /etc/zeroray/acme-ca/secrets/so-pin
+            - name: CA_NAME
+              value: {{ $ca.name | quote }}
+            - name: ROOT_VALIDITY
+              value: {{ $ca.rootValidity | quote }}
+            - name: INTERMEDIATE_VALIDITY
+              value: {{ $ca.intermediateValidity | quote }}
+            - name: ROOT_CONFIGMAP
+              value: {{ $rootCM }}
+            - name: INIT_SOFTHSM
+              value: {{ ternary "1" "0" $ca.pkcs11.initSoftHSM | quote }}
+            {{- with $ca.pkcs11.moduleEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          securityContext:
+            {{- include "zeroray.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ $home }}
+            - name: config
+              mountPath: /etc/zeroray/acme-ca/softhsm2.conf
+              subPath: softhsm2.conf
+            - name: secrets
+              mountPath: /etc/zeroray/acme-ca/secrets
+              readOnly: true
+            - name: kube-api
+              mountPath: /var/run/secrets/zeroray/serviceaccount
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            {{- if $ca.pkcs11.moduleVolume }}
+            - name: pkcs11-module
+              mountPath: {{ $ca.pkcs11.moduleMountPath }}
+              readOnly: true
+            {{- end }}
+      containers:
+        - name: step-ca
+          image: {{ include "zeroray.image" (dict "root" . "image" .Values.images.acmeCA) }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          env:
+            - name: SOFTHSM2_CONF
+              value: /etc/zeroray/acme-ca/softhsm2.conf
+            - name: STEPPATH
+              value: {{ $home }}
+            {{- with $ca.pkcs11.moduleEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: acme
+              containerPort: 9000
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: acme
+              scheme: HTTPS
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: acme
+              scheme: HTTPS
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          resources:
+            {{- toYaml $ca.resources | nindent 12 }}
+          securityContext:
+            {{- include "zeroray.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ $home }}
+            - name: config
+              mountPath: /etc/zeroray/acme-ca/ca.json
+              subPath: ca.json
+            - name: config
+              mountPath: /etc/zeroray/acme-ca/softhsm2.conf
+              subPath: softhsm2.conf
+            - name: secrets
+              mountPath: /etc/zeroray/acme-ca/secrets
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            {{- if $ca.pkcs11.moduleVolume }}
+            - name: pkcs11-module
+              mountPath: {{ $ca.pkcs11.moduleMountPath }}
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $name }}
+        - name: config
+          configMap:
+            name: {{ $name }}
+        - name: secrets
+          secret:
+            secretName: {{ include "zeroray.acme.secretName" . }}
+            defaultMode: 0440
+            items:
+              - key: {{ include "zeroray.acme.pinKey" . }}
+                path: pin
+              {{- if $ca.pkcs11.initSoftHSM }}
+              - key: {{ include "zeroray.acme.soPinKey" . }}
+                path: so-pin
+              {{- end }}
+        - name: kube-api
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+        {{- with $ca.pkcs11.moduleVolume }}
+        - name: pkcs11-module
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+      {{- with $ca.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $ca.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $ca.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

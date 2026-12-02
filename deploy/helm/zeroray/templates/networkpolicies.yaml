@@ -1,0 +1,445 @@
+{{- /*
+NetworkPolicies that allow exactly the flows of specification section 4.1
+inside one cluster. Every namespace of the chart starts from "deny all",
+and each flow is opened from the side that initiates it:
+
+  user browser, ray  -> data plane          public port (Service 443)
+  control plane            -> data plane          edge link, 8443
+  data plane               -> data plane          peer relay, 8444
+  admin browser            -> control plane       Admin API (Service 443)
+  control plane            -> PostgreSQL          5432
+  CloudNativePG instances  -> each other 5432, Kubernetes API; operator -> instances 8000
+  control plane            -> bundled object      9000 (test dependency)
+                              store (MinIO)
+  control plane            -> identity provider,  configurable external ports (443)
+                              ACME, SIEM, webhooks
+  user browser             -> bundled Keycloak    8080 (test dependency)
+  control plane, targets   -> private ACME CA     9000 (Service 443, ADR-0056)
+  private ACME CA          -> targets             80, 443 (ACME validation)
+
+Nothing may open a connection from the data plane namespace to the control
+plane namespace (NFR-SEC-05 within one cluster).
+*/}}
+{{- $cpNs := include "zeroray.cpNamespace" . }}
+{{- $dpNs := include "zeroray.dpNamespace" . }}
+{{- $idpNs := include "zeroray.idpNamespace" . }}
+{{- $cpSel := include "zeroray.selectorLabels" (dict "root" . "component" "controlplane") }}
+{{- $dpSel := printf "%s: dataplane" (include "zeroray.networkRoleLabel" .) }}
+{{- /* Default "from" for ports open to clients: every source except the data
+plane namespace, so that no policy added there later can open a path from
+the DMZ into management (NFR-SEC-05). Outside sources need explicit
+ipBlock entries in the values. */}}
+{{- $notFromDMZ := list (dict "namespaceSelector" (dict "matchExpressions" (list (dict "key" "kubernetes.io/metadata.name" "operator" "NotIn" "values" (list $dpNs))))) }}
+{{- $pgSel := include "zeroray.selectorLabels" (dict "root" . "component" "postgresql") }}
+{{- $kcSel := include "zeroray.selectorLabels" (dict "root" . "component" "keycloak") }}
+{{- $acmeSel := include "zeroray.selectorLabels" (dict "root" . "component" "acme-ca") }}
+{{- $minioSel := include "zeroray.selectorLabels" (dict "root" . "component" "minio") }}
+{{- $hasCP := include "zeroray.hasCP" . }}
+{{- $hasDP := include "zeroray.hasDP" . }}
+{{- $namespaces := list }}
+{{- if $hasCP }}{{ $namespaces = append $namespaces $cpNs }}{{ end }}
+{{- if $hasDP }}{{ $namespaces = append $namespaces $dpNs }}{{ end }}
+{{- if and $hasCP .Values.keycloak.bundled.enabled }}
+{{- $namespaces = append $namespaces $idpNs }}
+{{- end }}
+{{- range $namespaces }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: zeroray-default-deny
+  namespace: {{ . }}
+  labels:
+    {{- include "zeroray.labels" (dict "root" $ "component" "networkpolicy") | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: zeroray-allow-dns
+  namespace: {{ . }}
+  labels:
+    {{- include "zeroray.labels" (dict "root" $ "component" "networkpolicy") | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+{{- end }}
+{{- if $hasDP }}
+---
+# Data plane: public port from users and rays, edge link from the
+# control plane, peer relay between replicas. Its only egress is DNS and the
+# peer relay. In the DMZ cluster (topology dmz) the edge link comes from the
+# management cluster's addresses (dataplane.networkPolicy.edgeFrom), and
+# nothing may leave the DMZ towards management (NFR-SEC-05).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: zeroray-dataplane
+  namespace: {{ $dpNs }}
+  labels:
+    {{- include "zeroray.labels" (dict "root" . "component" "networkpolicy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- $dpSel | nindent 6 }}
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.dataplane.ports.public }}
+      {{- with .Values.dataplane.networkPolicy.publicIngressFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.dataplane.ports.edge }}
+      from:
+        {{- if eq .Values.topology "dmz" }}
+        {{- range .Values.dataplane.networkPolicy.edgeFrom }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+        {{- else }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $cpNs }}
+          podSelector:
+            matchLabels:
+              {{- $cpSel | nindent 14 }}
+        {{- end }}
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.dataplane.ports.peer }}
+      from:
+        - podSelector:
+            matchLabels:
+              {{- $dpSel | nindent 14 }}
+    {{- if .Values.metrics.enabled }}
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.metrics.port }}
+      from:
+        {{- toYaml .Values.metrics.scrapeFrom | nindent 8 }}
+    {{- end }}
+  egress:
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.dataplane.ports.peer }}
+      to:
+        - podSelector:
+            matchLabels:
+              {{- $dpSel | nindent 14 }}
+{{- end }}
+{{- if $hasCP }}
+---
+# Control plane: Admin API from admin browsers; it opens the edge link to the
+# data planes and reaches PostgreSQL, the identity provider and the external
+# services of section 4.1.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: zeroray-controlplane
+  namespace: {{ $cpNs }}
+  labels:
+    {{- include "zeroray.labels" (dict "root" . "component" "networkpolicy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- $cpSel | nindent 6 }}
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.controlplane.apiPort }}
+      from:
+        {{- toYaml (.Values.controlplane.networkPolicy.adminIngressFrom | default $notFromDMZ) | nindent 8 }}
+    {{- if .Values.metrics.enabled }}
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.metrics.port }}
+      from:
+        {{- toYaml .Values.metrics.scrapeFrom | nindent 8 }}
+    {{- end }}
+  egress:
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.dataplane.ports.edge }}
+      to:
+        {{- if eq .Values.topology "management" }}
+        {{- range .Values.controlplane.networkPolicy.edgeTo }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+        {{- else }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $dpNs }}
+          podSelector:
+            matchLabels:
+              {{- $dpSel | nindent 14 }}
+        {{- end }}
+    {{- if .Values.database.bundled.enabled }}
+    - ports:
+        - protocol: TCP
+          port: 5432
+      to:
+        - podSelector:
+            matchLabels:
+              {{- $pgSel | nindent 14 }}
+    {{- else if .Values.database.cloudnativepg.enabled }}
+    - ports:
+        - protocol: TCP
+          port: 5432
+      to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ include "zeroray.cnpg.name" . }}
+    {{- else if .Values.database.external.existingSecret }}
+    - ports:
+        - protocol: TCP
+          port: 5432
+    {{- end }}
+    {{- if .Values.objectStorage.bundled.enabled }}
+    - ports:
+        - protocol: TCP
+          port: 9000
+      to:
+        - podSelector:
+            matchLabels:
+              {{- $minioSel | nindent 14 }}
+    {{- end }}
+    {{- if .Values.keycloak.bundled.enabled }}
+    - ports:
+        - protocol: TCP
+          port: 8080
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $idpNs }}
+          podSelector:
+            matchLabels:
+              {{- $kcSel | nindent 14 }}
+    {{- end }}
+    {{- if .Values.acmeCA.enabled }}
+    - ports:
+        - protocol: TCP
+          port: 9000
+      to:
+        - podSelector:
+            matchLabels:
+              {{- $acmeSel | nindent 14 }}
+    {{- end }}
+    {{- with .Values.controlplane.networkPolicy.externalEgressPorts }}
+    - ports:
+        {{- range . }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    {{- end }}
+{{- if .Values.acmeCA.enabled }}
+---
+# Private ACME CA: the ACME API for the control plane and the target servers
+# (never the data plane namespace by default), and validation connections to
+# the targets (http-01, tls-alpn-01) and to the Kubernetes API server (the
+# init container publishes the root). DNS lookups for dns-01 go through the
+# cluster DNS (zeroray-allow-dns).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: zeroray-acme-ca
+  namespace: {{ $cpNs }}
+  labels:
+    {{- include "zeroray.labels" (dict "root" . "component" "networkpolicy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- $acmeSel | nindent 6 }}
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 9000
+      from:
+        {{- toYaml (.Values.acmeCA.networkPolicy.acmeIngressFrom | default $notFromDMZ) | nindent 8 }}
+  {{- $egressPorts := concat (.Values.acmeCA.networkPolicy.validationEgressPorts | default list) (.Values.acmeCA.networkPolicy.apiServerEgressPorts | default list) | uniq }}
+  {{- with $egressPorts }}
+  egress:
+    - ports:
+        {{- range . }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+  {{- end }}
+{{- end }}
+{{- if .Values.database.bundled.enabled }}
+---
+# Bundled PostgreSQL: reachable from the control plane only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: zeroray-postgresql
+  namespace: {{ $cpNs }}
+  labels:
+    {{- include "zeroray.labels" (dict "root" . "component" "networkpolicy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- $pgSel | nindent 6 }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 5432
+      from:
+        - podSelector:
+            matchLabels:
+              {{- $cpSel | nindent 14 }}
+{{- end }}
+{{- if .Values.database.cloudnativepg.enabled }}
+{{- $cnpg := .Values.database.cloudnativepg }}
+{{- $cnpgSel := printf "cnpg.io/cluster: %s" (include "zeroray.cnpg.name" .) }}
+---
+# CloudNativePG instances (and the operator's initdb and join jobs, which
+# carry the same cluster label): the control plane and the other instances
+# on 5432, the operator on the status port 8000; out to the other instances
+# and the Kubernetes API.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: zeroray-cloudnativepg
+  namespace: {{ $cpNs }}
+  labels:
+    {{- include "zeroray.labels" (dict "root" . "component" "networkpolicy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{ $cnpgSel }}
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 5432
+      from:
+        - podSelector:
+            matchLabels:
+              {{- $cpSel | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{ $cnpgSel }}
+    - ports:
+        - protocol: TCP
+          port: 8000
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $cnpg.networkPolicy.operatorNamespace }}
+  egress:
+    - ports:
+        - protocol: TCP
+          port: 5432
+      to:
+        - podSelector:
+            matchLabels:
+              {{ $cnpgSel }}
+    {{- with $cnpg.networkPolicy.apiServerPorts }}
+    - ports:
+        {{- range . }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    {{- end }}
+{{- end }}
+{{- if .Values.objectStorage.bundled.enabled }}
+---
+# Bundled object store: reachable from the control plane only. Kubelet probes
+# come from the node and are not subject to these rules on K3s.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: zeroray-minio
+  namespace: {{ $cpNs }}
+  labels:
+    {{- include "zeroray.labels" (dict "root" . "component" "networkpolicy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- $minioSel | nindent 6 }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 9000
+      from:
+        - podSelector:
+            matchLabels:
+              {{- $cpSel | nindent 14 }}
+{{- end }}
+{{- if .Values.keycloak.bundled.enabled }}
+---
+# Bundled Keycloak: browsers log in on 8080; 9000 serves health checks.
+# Kubelet probes come from the node and are not subject to these rules on K3s.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: zeroray-keycloak
+  namespace: {{ $idpNs }}
+  labels:
+    {{- include "zeroray.labels" (dict "root" . "component" "networkpolicy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- $kcSel | nindent 6 }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8080
+      from:
+        {{- toYaml (.Values.keycloak.bundled.ingressFrom | default $notFromDMZ) | nindent 8 }}
+        {{- /* Load balancer path (issue #102): the service load balancer and
+        kube-proxy replace the browser's address with an svclb pod address or
+        a node address, which the namespace selectors above never match. Only
+        those sources are added, and only for 8080. A pod that dials the node
+        port is masqueraded the same way, which exposes no more than the
+        public login page this port serves anyway. */}}
+        {{- $lb := .Values.keycloak.bundled.loadBalancerSources | default dict }}
+        {{- if $lb.k3sServiceLB }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              svccontroller.k3s.cattle.io/svcname: {{ include "zeroray.kc.name" . }}
+              svccontroller.k3s.cattle.io/svcnamespace: {{ $idpNs }}
+        {{- end }}
+        {{- range $lb.ips }}
+        {{- if not (regexMatch "^[0-9]{1,3}(\\.[0-9]{1,3}){3}$" .) }}
+        {{- fail (printf "keycloak.bundled.loadBalancerSources.ips: %q is not an IPv4 address" .) }}
+        {{- end }}
+        - ipBlock:
+            cidr: {{ . }}/32
+        {{- end }}
+    # Management port (health): kubelet probes and nothing from the DMZ.
+    - ports:
+        - protocol: TCP
+          port: 9000
+      from:
+        {{- toYaml $notFromDMZ | nindent 8 }}
+{{- end }}
+{{- end }}

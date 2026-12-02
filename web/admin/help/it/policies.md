@@ -1,0 +1,11 @@
+# Policy
+
+Una policy è un albero di regole combinate con **tutte** (AND), **almeno una** (OR) e **non**. Le sotto-policy sono alberi riutilizzabili a cui fanno riferimento altre policy.
+
+- Costruisci l'albero nella vista **Albero** oppure modifica il documento direttamente nella vista **JSON**. Gli alberi non validi non possono essere salvati; il problema viene mostrato accanto al nodo.
+- Tipi di regola: utente, gruppo, browser, versione minima del browser, sistema operativo, intervallo di date, fascia oraria settimanale, paese, intervalli IP e webhook.
+- La **simulazione** valuta la policy per un utente e un contesto descritti e indica quali regole erano vere, false o in sospeso.
+- Le **versioni** conservano le revisioni precedenti per poterle confrontare.
+- Le modifiche raggiungono le sessioni attive entro 10 secondi; una sessione non più consentita termina.
+
+Se qualcun altro ha salvato la policy mentre la stavi modificando, ti viene chiesto come unire le due versioni.

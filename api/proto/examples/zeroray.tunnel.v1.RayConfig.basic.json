@@ -1,0 +1,33 @@
+{
+  "revision": "42",
+  "rayGroupId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a74",
+  "issuedAt": "2026-11-23T10:00:00Z",
+  "drainTimeout": "300s",
+  "applications": [
+    {
+      "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a72",
+      "protocol": "APPLICATION_PROTOCOL_HTTPS",
+      "targetHost": "crm.internal.example.net",
+      "targetPort": 443,
+      "tlsVerify": true,
+      "tlsServerName": "crm.internal.example.net"
+    },
+    {
+      "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a73",
+      "protocol": "APPLICATION_PROTOCOL_RDP",
+      "targetHost": "10.20.1.15",
+      "targetPort": 3389
+    }
+  ],
+  "grantKeys": [
+    {
+      "keyId": "Zm9yLWV4YW1wbGVzLW9ubA",
+      "publicKey": "ZXhhbXBsZS1vbmx5OmVkMjU1MTktcHVibGljLWtleWU=",
+      "notBefore": "2026-11-23T00:00:00Z",
+      "notAfter": "2026-11-25T00:00:00Z"
+    }
+  ],
+  "upstreamCaCertificates": [
+    "ZXhhbXBsZS1vbmx5OnByaXZhdGUtYWNtZS1yb290LWRlcg=="
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "schema": "zeroray.policy/v1",
+  "root": {
+    "rule": "browser_min_version",
+    "min": {
+      "chrome": 140,
+      "firefox": 140,
+      "edge": 140,
+      "safari": 18
+    }
+  }
+}

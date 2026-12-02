@@ -1,0 +1,123 @@
+syntax = "proto3";
+
+package zeroray.tunnel.v1;
+
+import "zeroray/common/v1/common.proto";
+
+// StreamType is the kind of data stream (section 6.3).
+enum StreamType {
+  // Not set; rejected with STREAM_REJECT_CODE_UNSUPPORTED_STREAM_TYPE.
+  STREAM_TYPE_UNSPECIFIED = 0;
+  // Raw TCP to the application target (HTTP and HTTPS applications).
+  STREAM_TYPE_TCP = 1;
+  // Remote session: the ray hands the stream to its local protocol
+  // gateway, which speaks the Guacamole display protocol back (section 4.4,
+  // 5.6, IF-7).
+  STREAM_TYPE_REMOTE = 2;
+}
+
+// StreamOpen is the header frame the data plane writes first on every data
+// stream (section 6.3, flow A step 7, flow B step 3). The ray verifies
+// the access grant (signature, expiry with 30 seconds skew, application
+// binding, ray group, revocation list; IF-5) and the target allow-list
+// from its signed configuration before it dials anything (FR-CON-04,
+// NFR-SEC-03).
+message StreamOpen {
+  // Stream type.
+  StreamType stream_type = 1;
+  // Application ID; must equal the grant's `app` claim and be in the
+  // ray's configuration.
+  string application_id = 2;
+  // The access grant: the complete PASETO v4.public token (IF-5).
+  string access_grant = 3;
+  // Request ID that follows the request across components (section 5.11):
+  // an opaque token matching ^[A-Za-z0-9._:-]{1,128}$.
+  string request_id = 4;
+  // Only for STREAM_TYPE_REMOTE: control-plane-signed connection parameters,
+  // payload type `zeroray.tunnel.v1.RemoteConnectionParameters`, copied
+  // unchanged from the Edge API AuthorizeResponse. The ray rejects a
+  // remote stream without valid parameters, or whose parameters name another
+  // application or grant (STREAM_REJECT_CODE_PARAMETERS_INVALID).
+  zeroray.common.v1.SignedMessage remote_parameters = 5;
+}
+
+// StreamOpenResult is the ray's answer frame to StreamOpen. After an
+// accept the stream carries raw bytes in both directions; after a reject the
+// ray closes the stream.
+message StreamOpenResult {
+  // The answer.
+  oneof result {
+    // The target is connected.
+    StreamAccept accept = 1;
+    // The stream is refused.
+    StreamReject reject = 2;
+  }
+}
+
+// StreamAccept says that the ray verified the grant and connected to
+// the target.
+message StreamAccept {
+  // Ray ID that accepted the stream, for logs.
+  string ray_id = 1;
+}
+
+// StreamRejectCode says why a ray refused a stream. The grant
+// verification codes match `api/spec/access-grant.md` (IF-5).
+enum StreamRejectCode {
+  // Not set; treated as STREAM_REJECT_CODE_INTERNAL.
+  STREAM_REJECT_CODE_UNSPECIFIED = 0;
+  // StreamOpen carried no grant.
+  STREAM_REJECT_CODE_GRANT_MISSING = 1;
+  // The grant is not a well-formed v4.public token (IF-5 `malformed`).
+  STREAM_REJECT_CODE_MALFORMED = 2;
+  // Claims missing or invalid (IF-5 `invalid_claims`).
+  STREAM_REJECT_CODE_INVALID_CLAIMS = 3;
+  // The footer `kid` names no current verification key (IF-5 `unknown_key`).
+  STREAM_REJECT_CODE_UNKNOWN_KEY = 4;
+  // Signature verification failed (IF-5 `bad_signature`).
+  STREAM_REJECT_CODE_BAD_SIGNATURE = 5;
+  // The grant expired (IF-5 `expired`).
+  STREAM_REJECT_CODE_EXPIRED = 6;
+  // The application is not in the ray's allow-list, differs from the
+  // grant's `app` claim, or the grant's `cg` is not the ray's group
+  // (IF-5 `application_not_allowed`, FR-CON-04).
+  STREAM_REJECT_CODE_APPLICATION_NOT_ALLOWED = 7;
+  // The grant's `jti` is on the revocation list (IF-5 `revoked`).
+  STREAM_REJECT_CODE_REVOKED = 8;
+  // Remote connection parameters missing, unverifiable or not bound to this
+  // application and grant.
+  STREAM_REJECT_CODE_PARAMETERS_INVALID = 9;
+  // The target could not be reached.
+  STREAM_REJECT_CODE_TARGET_UNREACHABLE = 10;
+  // The ray is draining.
+  STREAM_REJECT_CODE_DRAINING = 11;
+  // The ray is at its stream limit.
+  STREAM_REJECT_CODE_OVERLOADED = 12;
+  // The stream type is unset or not supported by this ray or
+  // application.
+  STREAM_REJECT_CODE_UNSUPPORTED_STREAM_TYPE = 13;
+  // Any other failure.
+  STREAM_REJECT_CODE_INTERNAL = 14;
+  // The footer `kid` names a held key, but the verifier's clock is outside
+  // that key's validity window (IF-5 `key_not_valid`).
+  STREAM_REJECT_CODE_KEY_NOT_VALID = 15;
+  // A stream with stored credentials carries no SealedCredentials copy for
+  // this ray and one of its current credential keys, or the copy does
+  // not open. The data plane re-authorizes to obtain parameters sealed to the
+  // current keys of the group (api/spec/remote-channel.md section 6.1).
+  STREAM_REJECT_CODE_CREDENTIALS_UNAVAILABLE = 16;
+  // SSH only: the target presented a host key other than the pinned
+  // RemoteConnectionParameters.ssh_host_key (section 5.6). The ray
+  // refuses before the protocol gateway connects and emits the audit event
+  // `system.host_key_mismatch`; an administrator must clear or replace the
+  // pinned key (IF-1 application `ssh_host_key`).
+  STREAM_REJECT_CODE_HOST_KEY_MISMATCH = 17;
+}
+
+// StreamReject refuses a stream.
+message StreamReject {
+  // Reason.
+  StreamRejectCode code = 1;
+  // Short non-sensitive detail for logs; never contains the grant.
+  string message = 2;
+}

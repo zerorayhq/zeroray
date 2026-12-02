@@ -1,0 +1,9 @@
+{
+  "schema": "zeroray.policy/v1",
+  "root": {
+    "rule": "ip_range",
+    "in": [
+      "10.20.0.1"
+    ]
+  }
+}

@@ -1,0 +1,482 @@
+package observability
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
+	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
+)
+
+const (
+	conA    = "0193a6f0-0000-7000-8000-00000000f001"
+	conB    = "0193a6f0-0000-7000-8000-00000000f002"
+	groupA  = "0193a6f0-0000-7000-8000-00000000c001"
+	certID  = "0193a6f0-0000-7000-8000-00000000a001"
+	hookID  = "0193a6f0-0000-7000-8000-00000000e001"
+	siemID  = "0193a6f0-0000-7000-8000-00000000d001"
+	replica = "dataplane-0"
+)
+
+// detectionLimit is the acceptance criterion of WS10: each issue type is
+// raised within 60 seconds of its fault and clears after recovery.
+const detectionLimit = 60 * time.Second
+
+// TestObservability runs every scenario against one PostgreSQL container.
+// It covers the dashboard data and open issues of FR-ADM-04, the
+// /status.json summary of FR-MON-03 and the WS10 acceptance criterion that
+// each issue type is raised within 60 seconds of its fault and clears after
+// recovery.
+func TestObservability(t *testing.T) {
+	c := startCluster(t)
+
+	// FR-ADM-04, FR-MON-02, FR-MON-03: tunnel reports register the data plane and its
+	// rays; the dashboard and /status.json show them online.
+	t.Run("registry and dashboard FR-ADM-04 FR-MON-03", func(t *testing.T) {
+		e := c.newEnv(t)
+		e.conns.put(conA, "ray-a-01", false)
+		e.conns.put(conB, "ray-b-01", true)
+		e.revision.Store(7)
+		e.sessions.Store(42) // Publish sets sessions_active from Options.Sessions
+		e.m.RecordingsActive.Set(3)
+		e.report(replica, 7, tunnel{id: "t1", ray: conA, group: groupA, revision: 7})
+		if err := e.svc.ReportComponentState(t.Context(), []*edgev1.ComponentState{{
+			Kind: edgev1.ComponentKind_COMPONENT_KIND_RAY, ComponentId: conB, Version: "0.9.0",
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.svc.PublishOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := e.svc.GetDashboard(t.Context(), adminapi.GetDashboardRequestObject{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := adminapi.Dashboard(resp.(adminapi.GetDashboard200JSONResponse))
+		if d.ConfigRevision != 7 || d.Sessions.Active != 42 || *d.Sessions.Recording != 3 {
+			t.Errorf("dashboard revision/sessions = %d/%d/%d", d.ConfigRevision, d.Sessions.Active, *d.Sessions.Recording)
+		}
+		if d.Rays.Total != 2 || d.Rays.Online != 1 || *d.Rays.Revoked != 1 || d.Rays.Offline != 0 {
+			t.Errorf("rays = %+v", d.Rays)
+		}
+		kinds := map[adminapi.ComponentKind]adminapi.ComponentState{}
+		for _, comp := range d.Components {
+			if comp.Kind == adminapi.ComponentKindRay && *comp.Name != "ray-a-01" {
+				continue
+			}
+			kinds[comp.Kind] = comp.State
+		}
+		for _, k := range []adminapi.ComponentKind{adminapi.ComponentKindControlplane, adminapi.ComponentKindDataplane, adminapi.ComponentKindRay} {
+			if kinds[k] != adminapi.Healthy {
+				t.Errorf("%s state = %q, want healthy (%+v)", k, kinds[k], d.Components)
+			}
+		}
+		if d.RecentDenials == nil || d.Components == nil {
+			t.Error("lists must be [] rather than null")
+		}
+
+		rec := httptest.NewRecorder()
+		e.svc.StatusHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/status.json", nil))
+		if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("Content-Type") != "application/json" {
+			t.Fatalf("status.json = %d %v", rec.Code, rec.Header())
+		}
+		var st Status
+		if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+			t.Fatal(err)
+		}
+		if st.Component != "controlplane" || st.SessionsActive != 42 || len(st.Dataplanes) != 1 || st.Dataplanes[0].State != "online" {
+			t.Errorf("status = %+v", st)
+		}
+		states := map[string]string{}
+		for _, cs := range st.Rays {
+			states[cs.ID] = cs.State
+		}
+		if states[conA] != "online" || states[conB] != "revoked" {
+			t.Errorf("ray states = %v", states)
+		}
+		if got := testGauge(t, e.m.IssuesOpen); got != 0 {
+			t.Errorf("issues_open = %v", got)
+		}
+	})
+
+	// Ray down: raised within 60 s of the tunnel closing, cleared
+	// when the ray reconnects. A revoked ray raises nothing.
+	t.Run("ray offline", func(t *testing.T) {
+		e := c.newEnv(t)
+		e.conns.put(conA, "ray-a-01", false)
+		e.conns.put(conB, "ray-b-01", false)
+		up := func() {
+			e.report(replica, 0, tunnel{id: "t1", ray: conA, group: groupA}, tunnel{id: "t2", ray: conB, group: groupA})
+		}
+		up()
+		e.until(30*time.Second, up, func() bool { return len(e.openIssues()) == 0 })
+		e.conns.put(conB, "ray-b-01", true) // revoked: its tunnel goes away without an issue
+		down := func() { e.report(replica, 0) }
+		key := CategoryRayOffline + ":" + conA
+		took := e.until(detectionLimit, down, e.hasOpen(key))
+		t.Logf("ray_offline raised after %s", took)
+		is := e.openIssues()
+		if _, ok := is[CategoryRayOffline+":"+conB]; ok {
+			t.Error("revoked ray raised ray_offline")
+		}
+		if got := is[key]; got.Severity != adminapi.IssueSeverityWarning || got.Subject.Type != adminapi.IssueSubjectTypeRay || *got.Subject.Name != "ray-a-01" {
+			t.Errorf("issue = %+v", got)
+		}
+		if err := e.svc.PublishOnce(t.Context()); err != nil { // issues_open follows on the next publish
+			t.Fatal(err)
+		}
+		if got := testGauge(t, e.m.IssuesOpen); got != 1 {
+			t.Errorf("issues_open = %v, want 1", got)
+		}
+		e.until(detectionLimit, up, e.notOpen(key))
+		resolved := adminapi.ListIssuesParamsStateResolved
+		resp, _ := e.svc.ListIssues(t.Context(), adminapi.ListIssuesRequestObject{Params: adminapi.ListIssuesParams{State: &resolved}})
+		items := resp.(adminapi.ListIssues200JSONResponse).Items
+		if len(items) != 1 || items[0].ResolvedAt == nil {
+			t.Errorf("resolved issues = %+v", items)
+		}
+	})
+
+	// A data plane that stops reporting raises component_down, and its
+	// rays count as offline; both clear when it reports again.
+	t.Run("data plane down", func(t *testing.T) {
+		e := c.newEnv(t)
+		e.conns.put(conA, "ray-a-01", false)
+		up := func() { e.report(replica, 0, tunnel{id: "t1", ray: conA, group: groupA}) }
+		up()
+		dp := e.componentID(kindDataPlane, replica)
+		took := e.until(detectionLimit, nil, e.hasOpen(CategoryComponentDown+":"+dp))
+		t.Logf("component_down raised after %s", took)
+		e.until(detectionLimit, nil, e.hasOpen(CategoryRayOffline+":"+conA))
+		if is := e.openIssues()[CategoryComponentDown+":"+dp]; is.Severity != adminapi.IssueSeverityCritical {
+			t.Errorf("severity = %s", is.Severity)
+		}
+		e.until(detectionLimit, up, func() bool { return len(e.openIssues()) == 0 })
+	})
+
+	// Certificate expiring: warning within 30 days, critical within 7,
+	// resolved after renewal.
+	t.Run("certificate expiring", func(t *testing.T) {
+		e := c.newEnv(t)
+		key := CategoryCertificateExpiry + ":" + certID
+		e.certs.set(certID, "portal", start.Add(20*24*time.Hour))
+		e.until(detectionLimit, nil, e.hasOpen(key))
+		if is := e.openIssues()[key]; is.Severity != adminapi.IssueSeverityWarning {
+			t.Errorf("20 days: severity %s", is.Severity)
+		}
+		e.certs.set(certID, "portal", start.Add(3*24*time.Hour))
+		e.until(detectionLimit, nil, func() bool { return e.openIssues()[key].Severity == adminapi.IssueSeverityCritical })
+		// A failing source keeps the issue open rather than resolving it.
+		e.certs.mu.Lock()
+		e.certs.err = errTest
+		e.certs.mu.Unlock()
+		e.clock.Advance(15 * time.Second)
+		if err := e.svc.DetectOnce(t.Context()); err == nil {
+			t.Error("DetectOnce hid the source error")
+		}
+		if !e.hasOpen(key)() {
+			t.Error("issue resolved while its source failed")
+		}
+		e.certs.mu.Lock()
+		e.certs.err = nil
+		e.certs.mu.Unlock()
+		e.certs.set(certID, "portal", start.Add(90*24*time.Hour))
+		e.until(detectionLimit, nil, e.notOpen(key))
+	})
+
+	// Webhook failing: raised within 60 s of calls starting to fail,
+	// cleared by the first successful call.
+	t.Run("webhook failing", func(t *testing.T) {
+		e := c.newEnv(t)
+		key := CategoryWebhookOutage + ":" + hookID
+		ok := func() { e.m.WebhookCalls.WithLabelValues(hookID, "success").Inc() }
+		e.until(30*time.Second, ok, func() bool { return len(e.openIssues()) == 0 })
+		fail := func() { e.m.WebhookCalls.WithLabelValues(hookID, "failure").Inc() }
+		took := e.until(detectionLimit, fail, e.hasOpen(key))
+		t.Logf("webhook_outage raised after %s", took)
+		if is := e.openIssues()[key]; is.Subject.Type != adminapi.IssueSubjectTypeWebhookEndpoint {
+			t.Errorf("subject = %+v", is.Subject)
+		}
+		e.until(detectionLimit, ok, e.notOpen(key))
+	})
+
+	// A leader change or restart starts the detector with an empty history.
+	// An open webhook_outage stays open (same issue) instead of flapping,
+	// also when no replica has published the endpoint's counters yet, and it
+	// clears only after a success or WebhookQuiet without failures.
+	t.Run("webhook outage survives a leader change", func(t *testing.T) {
+		e := c.newEnv(t)
+		key := CategoryWebhookOutage + ":" + hookID
+		fail := func() { e.m.WebhookCalls.WithLabelValues(hookID, "failure").Inc() }
+		e.until(detectionLimit, fail, e.hasOpen(key))
+		first := e.openIssues()[key]
+
+		// New leader with an empty history; failures continue.
+		e.svc.det = newDetector()
+		for range 4 {
+			e.clock.Advance(e.svc.DetectInterval())
+			fail()
+			if err := e.svc.PublishOnce(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.svc.DetectOnce(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := e.openIssues()[key]; !ok || got.Id != first.Id {
+				t.Fatalf("issue flapped after a leader change: open=%v id %v -> %v", ok, first.Id, got.Id)
+			}
+		}
+
+		// Restart where no replica has published the endpoint yet.
+		if _, err := e.owner.Exec(t.Context(), `DELETE FROM observability_samples`); err != nil {
+			t.Fatal(err)
+		}
+		e.svc.det = newDetector()
+		e.clock.Advance(e.svc.DetectInterval())
+		if err := e.svc.DetectOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := e.openIssues()[key]; !ok || got.Id != first.Id || got.Title != first.Title {
+			t.Fatalf("issue without samples not kept: open=%v %+v", ok, got)
+		}
+
+		// This replica regains leadership after another one held it for
+		// longer than WebhookQuiet: its old history must not count as
+		// covering the gap.
+		e.clock.Advance(4 * time.Minute)
+		for range 21 { // more than WebhookQuiet of runs by this replica
+			e.clock.Advance(e.svc.DetectInterval())
+			fail()
+			if err := e.svc.PublishOnce(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.svc.DetectOnce(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e.clock.Advance(10 * time.Minute) // another replica leads meanwhile
+		if err := e.svc.PublishOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.svc.DetectOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := e.openIssues()[key]; !ok || got.Id != first.Id {
+			t.Fatalf("issue resolved when leadership came back after a gap: open=%v", ok)
+		}
+
+		// No more calls at all: it clears once WebhookQuiet has passed
+		// without a failure, not before.
+		e.svc.det = newDetector()
+		took := e.until(10*time.Minute, nil, e.notOpen(key))
+		if took < 5*time.Minute {
+			t.Errorf("cleared after %s, before WebhookQuiet without failures", took)
+		}
+	})
+
+	// SIEM backlog: raised within 60 s when the backlog stops draining,
+	// cleared once it drains.
+	t.Run("siem backlog", func(t *testing.T) {
+		e := c.newEnv(t)
+		key := CategorySIEMLag + ":" + siemID
+		n := 0.0
+		e.m.SIEMBacklog.WithLabelValues(siemID).Set(0)
+		e.until(20*time.Second, nil, func() bool { return len(e.openIssues()) == 0 })
+		grow := func() { n += 25; e.m.SIEMBacklog.WithLabelValues(siemID).Set(n) }
+		took := e.until(detectionLimit, grow, e.hasOpen(key))
+		t.Logf("siem_lag raised after %s", took)
+		drain := func() { n = max(0, n-200); e.m.SIEMBacklog.WithLabelValues(siemID).Set(n) }
+		e.until(detectionLimit, drain, e.notOpen(key))
+		// A huge backlog is critical at once.
+		e.m.SIEMBacklog.WithLabelValues(siemID).Set(250000)
+		e.until(20*time.Second, nil, func() bool { return e.openIssues()[key].Severity == adminapi.IssueSeverityCritical })
+	})
+
+	// Recording integrity (recording.md section 5): a failed integrity
+	// check on any replica raises a critical issue within 60 s. It stays
+	// open while failures continue, survives a leader change without being
+	// raised again, and resolves IntegrityClear after the last failure.
+	t.Run("recording integrity", func(t *testing.T) {
+		e := c.newEnv(t)
+		key := CategoryRecordingIntegrity
+		e.until(20*time.Second, nil, func() bool { return len(e.openIssues()) == 0 })
+		failed := false
+		fail := func() {
+			if !failed {
+				e.m.RecordingIntegrity.Inc()
+				failed = true
+			}
+		}
+		took := e.until(detectionLimit, fail, e.hasOpen(key))
+		t.Logf("recording_integrity raised after %s", took)
+		first := e.openIssues()[key]
+		if first.Severity != adminapi.IssueSeverityCritical || first.Subject != nil {
+			t.Errorf("issue = %+v", first)
+		}
+
+		// A new leader neither resolves nor re-counts the old failure.
+		e.svc.det = newDetector()
+		e.until(time.Minute, nil, func() bool { return true })
+		got, ok := e.openIssues()[key]
+		if !ok || got.Id != first.Id || !got.LastSeenAt.Equal(*first.LastSeenAt) {
+			t.Fatalf("after leader change: open=%v %+v, want %+v", ok, got, first)
+		}
+
+		// Another failure an hour later refreshes the same issue.
+		e.clock.Advance(time.Hour)
+		failed = false
+		e.until(detectionLimit, fail, func() bool {
+			is := e.openIssues()[key]
+			return is.LastSeenAt != nil && is.LastSeenAt.After(*first.LastSeenAt)
+		})
+		if got := e.openIssues()[key]; got.Id != first.Id {
+			t.Fatalf("second failure opened a new issue")
+		}
+
+		// Not resolved before IntegrityClear after the last failure ...
+		e.clock.Advance(23 * time.Hour)
+		e.until(20*time.Second, nil, e.hasOpen(key))
+		// ... and resolved after it, listed as resolved.
+		e.clock.Advance(time.Hour)
+		e.until(20*time.Second, nil, e.notOpen(key))
+		resolved := adminapi.ListIssuesParamsStateResolved
+		resp, err := e.svc.ListIssues(t.Context(), adminapi.ListIssuesRequestObject{Params: adminapi.ListIssuesParams{State: &resolved}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, is := range resp.(adminapi.ListIssues200JSONResponse).Items {
+			found = found || is.Id == first.Id
+		}
+		if !found {
+			t.Error("resolved recording_integrity issue not listed")
+		}
+
+		// The accounted count survives: no new issue without a new failure.
+		e.svc.det = newDetector()
+		e.until(time.Minute, nil, func() bool { return true })
+		if _, ok := e.openIssues()[key]; ok {
+			t.Error("old failure raised again")
+		}
+	})
+
+	// Revision drift: a data plane or ray stuck on an older
+	// revision raises revision_drift within 60 s; it clears once it catches
+	// up.
+	t.Run("revision drift", func(t *testing.T) {
+		e := c.newEnv(t)
+		e.conns.put(conA, "ray-a-01", false)
+		e.revision.Store(5)
+		cur := uint64(5)
+		conRev := uint64(5)
+		rep := func() { e.report(replica, cur, tunnel{id: "t1", ray: conA, group: groupA, revision: conRev}) }
+		e.until(30*time.Second, rep, func() bool { return len(e.openIssues()) == 0 })
+		e.revision.Store(6) // new revision; data plane catches up, ray does not
+		cur = 6
+		took := e.until(detectionLimit, rep, e.hasOpen(CategoryRevisionDrift+":"+conA))
+		t.Logf("revision_drift raised after %s", took)
+		if _, ok := e.openIssues()[CategoryRevisionDrift+":"+e.componentID(kindDataPlane, replica)]; ok {
+			t.Error("data plane on the current revision raised revision_drift")
+		}
+		conRev = 6
+		e.until(detectionLimit, rep, e.notOpen(CategoryRevisionDrift+":"+conA))
+	})
+
+	// FR-ADM-04: the issues API filters, pages, orders open and critical
+	// issues first and answers 404 and 400 as IF-1 defines.
+	t.Run("issues API FR-ADM-04", func(t *testing.T) {
+		e := c.newEnv(t)
+		var want []issue
+		for i := range 5 {
+			id := uuid.New()
+			sev := "warning"
+			if i == 3 {
+				sev = "critical"
+			}
+			want = append(want, issue{dedup: "test:" + id.String(), category: "test", severity: sev, title: "t", subjectType: "ray", subjectID: &id, subjectName: "n"})
+			e.clock.Advance(time.Second)
+		}
+		if err := e.svc.syncIssues(t.Context(), e.clock.Now(), nil, want); err != nil {
+			t.Fatal(err)
+		}
+		limit := 2
+		resp, err := e.svc.ListIssues(t.Context(), adminapi.ListIssuesRequestObject{Params: adminapi.ListIssuesParams{Limit: &limit}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		page := resp.(adminapi.ListIssues200JSONResponse)
+		if len(page.Items) != 2 || page.NextCursor == nil || page.Items[0].Severity != adminapi.IssueSeverityCritical {
+			t.Fatalf("page 1 = %+v", page)
+		}
+		seen := map[uuid.UUID]bool{}
+		cur := page.NextCursor
+		n := len(page.Items)
+		for _, it := range page.Items {
+			seen[it.Id] = true
+		}
+		for cur != nil {
+			resp, _ := e.svc.ListIssues(t.Context(), adminapi.ListIssuesRequestObject{Params: adminapi.ListIssuesParams{Limit: &limit, Cursor: cur}})
+			p := resp.(adminapi.ListIssues200JSONResponse)
+			for _, it := range p.Items {
+				if seen[it.Id] {
+					t.Errorf("issue %s on two pages", it.Id)
+				}
+				seen[it.Id] = true
+			}
+			n += len(p.Items)
+			cur = p.NextCursor
+		}
+		if n != 5 {
+			t.Errorf("paged %d issues, want 5", n)
+		}
+		sev := adminapi.ListIssuesParamsSeverityCritical
+		resp, _ = e.svc.ListIssues(t.Context(), adminapi.ListIssuesRequestObject{Params: adminapi.ListIssuesParams{Severity: &sev}})
+		crit := resp.(adminapi.ListIssues200JSONResponse).Items
+		if len(crit) != 1 {
+			t.Fatalf("critical = %d", len(crit))
+		}
+		got, err := e.svc.GetIssue(t.Context(), adminapi.GetIssueRequestObject{Id: crit[0].Id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g := adminapi.Issue(got.(adminapi.GetIssue200JSONResponse)); g.Id != crit[0].Id || g.ResolvedAt != nil || g.Subject == nil {
+			t.Errorf("get = %+v", g)
+		}
+		if r, _ := e.svc.GetIssue(t.Context(), adminapi.GetIssueRequestObject{Id: uuid.New()}); r == nil {
+			t.Error("nil response")
+		} else if _, ok := r.(adminapi.GetIssue404ApplicationProblemPlusJSONResponse); !ok {
+			t.Errorf("unknown id: %T", r)
+		}
+		bad := "not-a-cursor"
+		if r, _ := e.svc.ListIssues(t.Context(), adminapi.ListIssuesRequestObject{Params: adminapi.ListIssuesParams{Cursor: &bad}}); r == nil {
+			t.Error("nil response")
+		} else if _, ok := r.(adminapi.ListIssues400ApplicationProblemPlusJSONResponse); !ok {
+			t.Errorf("bad cursor: %T", r)
+		}
+		zero := 0
+		if r, _ := e.svc.ListIssues(t.Context(), adminapi.ListIssuesRequestObject{Params: adminapi.ListIssuesParams{Limit: &zero}}); r == nil {
+			t.Error("nil response")
+		} else if _, ok := r.(adminapi.ListIssues400ApplicationProblemPlusJSONResponse); !ok {
+			t.Errorf("limit 0: %T", r)
+		}
+		// Re-raising an open issue refreshes it instead of duplicating it.
+		e.clock.Advance(time.Minute)
+		if err := e.svc.syncIssues(t.Context(), e.clock.Now(), []string{"test"}, want[:1]); err != nil {
+			t.Fatal(err)
+		}
+		open := e.openIssues()
+		if len(open) != 1 {
+			t.Errorf("open after sync = %d, want 1", len(open))
+		}
+		for _, is := range open {
+			if !is.LastSeenAt.After(is.OpenedAt) {
+				t.Errorf("last_seen_at not refreshed: %+v", is)
+			}
+		}
+	})
+}

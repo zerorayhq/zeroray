@@ -1,0 +1,4 @@
+{
+  "code": "STREAM_REJECT_CODE_APPLICATION_NOT_ALLOWED",
+  "message": "application not in allow-list"
+}

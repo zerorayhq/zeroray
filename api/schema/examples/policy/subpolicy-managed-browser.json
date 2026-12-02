@@ -1,0 +1,31 @@
+{
+  "schema": "zeroray.policy/v1",
+  "root": {
+    "label": "Managed browser hygiene",
+    "all": [
+      {
+        "rule": "browser",
+        "in": [
+          "chrome",
+          "edge"
+        ]
+      },
+      {
+        "rule": "browser_min_version",
+        "min": {
+          "chrome": 140,
+          "edge": 140
+        }
+      },
+      {
+        "not": {
+          "rule": "os",
+          "in": [
+            "ios",
+            "android"
+          ]
+        }
+      }
+    ]
+  }
+}

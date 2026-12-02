@@ -1,0 +1,11 @@
+{
+  "schema": "zeroray.policy/v1",
+  "root": {
+    "rule": "browser",
+    "in": [
+      "chrome",
+      "firefox",
+      "edge"
+    ]
+  }
+}

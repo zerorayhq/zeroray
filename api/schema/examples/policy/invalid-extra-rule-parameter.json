@@ -1,0 +1,10 @@
+{
+  "schema": "zeroray.policy/v1",
+  "root": {
+    "rule": "os",
+    "in": [
+      "linux"
+    ],
+    "version": "6"
+  }
+}

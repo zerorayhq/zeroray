@@ -1,0 +1,123 @@
+# Values for installing ZeroRay into an existing Kubernetes cluster by
+# hand, following deploy/kubernetes/README.md. Like the single-node profile it
+# runs the bundled test dependencies (PostgreSQL, Keycloak, MinIO), so it suits
+# evaluations, pilots and internal use, not production (see the guide's
+# "Towards production").
+#
+# The host names come from the helm command (--set baseDomain=...,
+# controlplane.identity.adminURL=..., keycloak.bundled.hostname=...), so this
+# file has no domain in it. Change only the lines marked CHANGE.
+#
+# Decisions: ADR-0060.
+#
+# What the guide expects in the cluster:
+#   - namespaces zeroray-controlplane, zeroray-dataplane and
+#     zeroray-idp, created by you (step 4) with the restricted Pod Security
+#     level, so that the Secrets below can exist before the install;
+#   - the Secret zeroray-tls (kubernetes.io/tls, a publicly trusted
+#     certificate for *.<domain>) in all three namespaces;
+#   - with images from the project's registry: the pull Secret
+#     zeroray-registry in all three namespaces;
+#   - a LoadBalancer implementation with two free addresses (data plane and
+#     admin UI) and an ingress controller for Keycloak.
+
+namespaces:
+  # The guide creates the namespaces itself (with the pull and TLS Secrets).
+  create: false
+
+images:
+  pullPolicy: IfNotPresent
+  # Pull Secret for ghcr.io (guide step 3, option A).
+  # Repositories, tags and digests come from my-images.yaml, which step 3
+  # generates from the bundle's images/images.txt; with option B it also
+  # clears this list when your registry needs no credentials.
+  pullSecrets: [zeroray-registry]
+
+controlplane:
+  pkcs11:
+    enabled: true
+    # Master key in the SoftHSM2 token; the edge link, the break-glass token
+    # and the policy engine need it.
+    keyProvider: true
+  tls:
+    # The admin UI at https://admin.<domain>/ serves the wildcard certificate.
+    existingSecret: zeroray-tls
+  # On only during the first setup (guide step 7), with --set on the command
+  # line; off again in step 10.
+  breakGlassToken:
+    generate: false
+  # Admin UI and Admin API on their own load balancer address. Local keeps
+  # the client address (the failed-login rate limit is per address).
+  service:
+    type: LoadBalancer
+    externalTrafficPolicy: Local
+  networkPolicy:
+    # Who may open the admin UI. CHANGE to the networks of your
+    # administrators (office, VPN). Nothing else reaches it; kubectl
+    # port-forward still works.
+    adminIngressFrom:
+      - ipBlock:
+          cidr: 203.0.113.0/24
+    # The control plane fetches Keycloak's https issuer through the ingress
+    # controller. Inside the cluster that connection may go straight to the
+    # controller's pod port: 443 for most controllers, 8443 for Traefik.
+    externalEgressPorts: [443, 8443]
+
+# Private ACME CA for the certificates of internal HTTPS applications
+# (ADR-0056); its root reaches the rays automatically.
+acmeCA:
+  enabled: true
+  networkPolicy:
+    # The Kubernetes API (to publish the CA root): 6443 on K3s, RKE2 and
+    # kubeadm clusters, 443 on most managed clusters.
+    apiServerEgressPorts: [443, 6443]
+
+dataplane:
+  replicas: 2
+  tls:
+    # Portal, tunnel and application hosts.
+    existingSecret: zeroray-tls
+  # Portal, applications and ray tunnels on a load balancer address of
+  # their own (externalTrafficPolicy defaults to Local: the data plane sees
+  # the real client address for policies and the audit log).
+  service:
+    type: LoadBalancer
+
+database:
+  bundled:
+    enabled: true
+    storage:
+      size: 5Gi
+
+# Recording store (session recording) on the bundled MinIO.
+objectStorage:
+  bundled:
+    enabled: true
+    storage:
+      size: 10Gi
+
+keycloak:
+  bundled:
+    enabled: true
+    service:
+      type: ClusterIP
+    # TLS ends at your ingress controller, which sets X-Forwarded-*.
+    proxyHeaders: xforwarded
+    # The ingress publishes only the login pages; the admin console runs over
+    # kubectl port-forward on http://localhost:8080/admin/.
+    adminHostname: http://localhost:8080
+    # Only the ingress controller may reach Keycloak: it trusts the
+    # X-Forwarded-* headers of every peer that reaches port 8080, so no other
+    # pod of the cluster may. CHANGE to the namespace (and pod labels) of
+    # your ingress controller (guide step 5). A controller with hostNetwork
+    # connects from the node addresses: use an ipBlock with the node network.
+    ingressFrom:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress-controller-namespace
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: ingress-controller-pod-label
+    # Users, passwords and second factors survive restarts.
+    persistence:
+      size: 1Gi

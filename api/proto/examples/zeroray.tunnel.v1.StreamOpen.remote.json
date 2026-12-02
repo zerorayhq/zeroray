@@ -1,0 +1,15 @@
+{
+  "streamType": "STREAM_TYPE_REMOTE",
+  "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a73",
+  "accessGrant": "v4.public.ZXhhbXBsZS1vbmx5LW5vdC1hLXJlYWwtZ3JhbnQ.eyJraWQiOiJabTl5TFdWNGFXMXdiR1Z6TFc5dWJBIn0",
+  "requestId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a78",
+  "remoteParameters": {
+    "payloadType": "zeroray.tunnel.v1.RemoteConnectionParameters",
+    "payload": "ZXhhbXBsZS1vbmx5OnJlbW90ZS1wYXJhbWV0ZXJzLXNlcmlhbGl6ZWQtcGF5bG9hZA==",
+    "keyId": "Zm9yLWV4YW1wbGVzLW9ubA",
+    "signature": "ZXhhbXBsZS1vbmx5OmVkMjU1MTktc2lnbmF0dXJlZXhhbXBsZS1vbmx5OmVkMjU1MTktc2lnbmF0dXJlZXhhbQ==",
+    "signerCertificateChain": [
+      "ZXhhbXBsZS1vbmx5OnNpZ25lci1jZXJ0aWZpY2F0ZS1kZXI="
+    ]
+  }
+}

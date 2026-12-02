@@ -1,0 +1,388 @@
+package audit
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+
+	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
+	"github.com/zerorayhq/zeroray/internal/contracts"
+	"github.com/zerorayhq/zeroray/internal/platform/telemetry"
+)
+
+// ChainLockKey is the pg_advisory_xact_lock key that serializes appends, so
+// the chain has one total order across control plane replicas ("opalaudt"
+// in ASCII).
+const ChainLockKey int64 = 0x6f70616c61756474
+
+// Store is the audit store: the AuditSink every control plane component
+// appends to and the Admin API audit handlers (IF-1) on top of the
+// audit_events table.
+type Store struct {
+	pool     *pgxpool.Pool
+	log      *slog.Logger
+	appended prometheus.Counter
+	rejected prometheus.Counter
+
+	signer             contracts.CheckpointSigner
+	trustAnchors       func(context.Context) (*x509.CertPool, error)
+	checkpointInterval time.Duration
+	verifyInterval     time.Duration
+	pruneInterval      time.Duration
+	retention          int
+	settings           contracts.SettingsReader
+	now                func() time.Time
+
+	// pruneStep, when set (tests only), runs before each audit_prune call
+	// of Prune.
+	pruneStep func(ctx context.Context, checkpointID string)
+
+	// verified is where the periodic verification job stopped (job.go).
+	verifiedMu sync.Mutex
+	verified   *chainState
+}
+
+var (
+	_ contracts.AuditSink           = (*Store)(nil)
+	_ contracts.AuditEventsHandlers = (*Store)(nil)
+)
+
+// Options configures a Store.
+type Options struct {
+	// Logger receives rejected events (ID and violations, never content).
+	Logger *slog.Logger
+	// AuditEvents is zeroray_controlplane_audit_events_total{outcome}
+	// from WS10's metric set (metrics.ControlPlane.AuditEvents, ADR-0030),
+	// which owns its registration. When nil, the store creates the counter
+	// itself and registers it with Metrics.
+	AuditEvents *prometheus.CounterVec
+	// Metrics registers the store's own counter when AuditEvents is nil
+	// (tests and hosts without the WS10 metric set). Nil registers nothing.
+	Metrics prometheus.Registerer
+
+	// Signer signs checkpoints (ADR-0009). Without it WriteCheckpoint
+	// returns ErrNoSigner and Run writes no checkpoints.
+	Signer contracts.CheckpointSigner
+	// TrustAnchors returns the component CA roots that checkpoint
+	// signatures are verified against (api/spec/audit-cef-mapping.md
+	// section 2.1), for example pki.Service.ComponentCAPool. Without it
+	// every checkpoint fails verification with reason checkpoint_signature.
+	TrustAnchors func(context.Context) (*x509.CertPool, error)
+	// CheckpointInterval is how often Run writes a checkpoint (default
+	// DefaultCheckpointInterval).
+	CheckpointInterval time.Duration
+	// VerifyInterval is how often Run verifies the events appended since
+	// its last run (default DefaultVerifyInterval).
+	VerifyInterval time.Duration
+	// Settings gives audit.retention_days (WS1); optional.
+	Settings contracts.SettingsReader
+	// RetentionDays is the retention without Settings (default
+	// DefaultRetentionDays, at least MinRetentionDays).
+	RetentionDays int
+	// PruneInterval is how often Run prunes expired events (default
+	// DefaultPruneInterval).
+	PruneInterval time.Duration
+	// Now is the clock; nil means time.Now.
+	Now func() time.Time
+}
+
+// New returns a Store on a pool whose role has INSERT and SELECT on
+// audit_events (migration 0002).
+func New(pool *pgxpool.Pool, opts Options) (*Store, error) {
+	if pool == nil {
+		return nil, errors.New("audit: no database pool")
+	}
+	if _, err := eventSchema(); err != nil {
+		return nil, fmt.Errorf("audit: IF-8 schema: %w", err)
+	}
+	log := opts.Logger
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	total := opts.AuditEvents
+	if total == nil {
+		total = prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: telemetry.Name("controlplane", "audit_events", "total"),
+			Help: "Audit events appended (success) or rejected as invalid (failure).",
+		}, []string{"outcome"})
+	}
+	if opts.AuditEvents == nil && opts.Metrics != nil {
+		if err := opts.Metrics.Register(total); err != nil {
+			return nil, fmt.Errorf("audit: register metrics: %w", err)
+		}
+	}
+	st := &Store{
+		pool:               pool,
+		log:                log,
+		appended:           total.WithLabelValues(OutcomeSuccess),
+		rejected:           total.WithLabelValues(OutcomeFailure),
+		signer:             opts.Signer,
+		trustAnchors:       opts.TrustAnchors,
+		checkpointInterval: opts.CheckpointInterval,
+		verifyInterval:     opts.VerifyInterval,
+		pruneInterval:      opts.PruneInterval,
+		retention:          opts.RetentionDays,
+		settings:           opts.Settings,
+		now:                opts.Now,
+	}
+	if st.pruneInterval <= 0 {
+		st.pruneInterval = DefaultPruneInterval
+	}
+	if st.checkpointInterval <= 0 {
+		st.checkpointInterval = DefaultCheckpointInterval
+	}
+	if st.verifyInterval <= 0 {
+		st.verifyInterval = DefaultVerifyInterval
+	}
+	if st.now == nil {
+		st.now = time.Now
+	}
+	return st, nil
+}
+
+// RejectedError reports the records of an Append batch that were not
+// stored because they do not conform to IF-8. Every other record of the
+// batch is durable when Append returns it, so a caller must not retry the
+// batch because of this error: the rejected records would be rejected
+// again, and the stored ones are already acknowledged.
+type RejectedError struct {
+	Rejected []Rejection
+}
+
+// Rejection is one rejected record.
+type Rejection struct {
+	// EventID is the record's event_id as sent, shortened for logging.
+	EventID string
+	Err     *ValidationError
+}
+
+func (e *RejectedError) Error() string {
+	ids := make([]string, len(e.Rejected))
+	for i, r := range e.Rejected {
+		ids[i] = r.EventID
+	}
+	return fmt.Sprintf("audit: %d event(s) rejected as invalid IF-8: %s", len(e.Rejected), strings.Join(ids, ", "))
+}
+
+// pending is a validated event waiting for its place in the chain.
+type pending struct {
+	id string
+	ev map[string]any
+}
+
+// Append implements contracts.AuditSink. It validates every record against
+// IF-8, drops events whose ID is already stored (at-least-once delivery),
+// links the rest into the hash chain in batch order and returns after they
+// are committed. Invalid records are counted, logged and reported in a
+// *RejectedError; they never block the valid records of the same batch.
+// system.checkpoint events are rejected too: only WriteCheckpoint writes
+// them, so no emitter can place a checkpoint in the chain (ADR-0033).
+func (s *Store) Append(ctx context.Context, records []*commonv1.AuditRecord) error {
+	return s.appendRecords(ctx, records, false)
+}
+
+// appendRecords is Append; allowCheckpoints lets tests store the IF-8
+// example checkpoint as given.
+func (s *Store) appendRecords(ctx context.Context, records []*commonv1.AuditRecord, allowCheckpoints bool) error {
+	return s.appendIn(ctx, nil, records, allowCheckpoints)
+}
+
+// AppendTx appends records like Append, but inside the caller's
+// transaction: the events become durable, and visible, only when tx
+// commits, and disappear with it on rollback. Use it to audit a change in
+// the same transaction as the change without needing a second pool
+// connection (FR-AUD-02). tx holds the chain lock from this call until it
+// ends, which serializes every other append: keep the rest of tx short.
+// The appended-events metric counts the events when they are inserted,
+// also when tx is rolled back later.
+func (s *Store) AppendTx(ctx context.Context, tx pgx.Tx, records []*commonv1.AuditRecord) error {
+	if tx == nil {
+		return errors.New("audit: AppendTx without a transaction")
+	}
+	return s.appendIn(ctx, tx, records, false)
+}
+
+func (s *Store) appendIn(ctx context.Context, tx pgx.Tx, records []*commonv1.AuditRecord, allowCheckpoints bool) error {
+	var rejected []Rejection
+	var batch []pending
+	seen := map[string]bool{}
+	for _, r := range records {
+		ev, err := parseRecord(r)
+		if err == nil && !allowCheckpoints && isCheckpoint(ev) {
+			err = invalid("/action: checkpoints are written only by the audit store")
+		}
+		if err != nil {
+			var ve *ValidationError
+			if !errors.As(err, &ve) {
+				return err
+			}
+			rejected = append(rejected, Rejection{EventID: truncate(r.GetEventId(), 64), Err: ve})
+			continue
+		}
+		id := ev["id"].(string) // validated by the schema
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		batch = append(batch, pending{id: id, ev: ev})
+	}
+	if len(batch) > 0 {
+		var n int
+		var err error
+		if tx != nil {
+			n, err = insertTx(ctx, tx, batch)
+		} else {
+			n, err = s.insert(ctx, batch)
+		}
+		if err != nil {
+			return err // nothing stored; the caller retries the batch
+		}
+		s.appended.Add(float64(n))
+	}
+	// Counted only once the batch is settled, so a retried batch does not
+	// count its rejections twice.
+	for _, r := range rejected {
+		s.rejected.Inc()
+		s.log.WarnContext(ctx, "audit event rejected", "event_id", r.EventID, "violations", r.Err.Violations)
+	}
+	if len(rejected) > 0 {
+		return &RejectedError{Rejected: rejected}
+	}
+	return nil
+}
+
+func parseRecord(r *commonv1.AuditRecord) (map[string]any, error) {
+	if r == nil {
+		return nil, invalid("nil record")
+	}
+	ev, err := parseEmitted(r.GetEventJson())
+	if err != nil {
+		return nil, err
+	}
+	if ev["id"] != r.GetEventId() {
+		return nil, invalid("/id: differs from the record's event_id")
+	}
+	return ev, nil
+}
+
+// insert appends the batch under the chain lock and returns how many
+// events were new.
+func (s *Store) insert(ctx context.Context, batch []pending) (int, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("audit: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	n, err := insertTx(ctx, tx, batch)
+	if err != nil || n == 0 {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("audit: commit: %w", err)
+	}
+	return n, nil
+}
+
+// insertTx chains and inserts the batch in tx under the chain lock, which
+// tx holds until it ends.
+func insertTx(ctx context.Context, tx pgx.Tx, batch []pending) (int, error) {
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", ChainLockKey); err != nil {
+		return 0, fmt.Errorf("audit: chain lock: %w", err)
+	}
+	ids := make([]string, len(batch))
+	for i, p := range batch {
+		ids[i] = p.id
+	}
+	stored := map[string]bool{}
+	rows, err := tx.Query(ctx, "SELECT id::text FROM audit_events WHERE id = ANY($1::uuid[])", ids)
+	if err != nil {
+		return 0, fmt.Errorf("audit: read stored IDs: %w", err)
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("audit: read stored IDs: %w", err)
+		}
+		stored[id] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("audit: read stored IDs: %w", err)
+	}
+
+	prev := ZeroHash
+	err = tx.QueryRow(ctx, "SELECT hash FROM audit_events ORDER BY seq DESC LIMIT 1").Scan(&prev)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("audit: read chain head: %w", err)
+	}
+
+	var out [][]any
+	for _, p := range batch {
+		if stored[p.id] {
+			continue
+		}
+		row, hash, err := chainRow(p.ev, prev)
+		if err != nil {
+			return 0, err
+		}
+		out = append(out, row)
+		prev = hash
+	}
+	if len(out) == 0 {
+		return 0, nil
+	}
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"audit_events"}, insertColumns, pgx.CopyFromRows(out)); err != nil {
+		return 0, fmt.Errorf("audit: insert: %w", err)
+	}
+	return len(out), nil
+}
+
+var insertColumns = []string{
+	"id", "time", "class", "action", "outcome", "actor_type", "actor_id", "target_type", "target_id",
+	"session_id", "request_id", "component", "prev_hash", "hash", "event",
+}
+
+// chainRow links a validated event to prev and returns its row and hash.
+func chainRow(ev map[string]any, prev string) ([]any, string, error) {
+	ev["prev_hash"] = prev
+	hash, err := chainHash(ev)
+	if err != nil {
+		return nil, "", fmt.Errorf("audit: hash: %w", err)
+	}
+	ev["hash"] = hash
+	canon, err := canonicalJSON(ev)
+	if err != nil {
+		return nil, "", fmt.Errorf("audit: canonical JSON: %w", err)
+	}
+	t, err := time.Parse(time.RFC3339Nano, ev["time"].(string))
+	if err != nil {
+		return nil, "", fmt.Errorf("audit: time: %w", err)
+	}
+	actor := ev["actor"].(map[string]any)
+	var targetType, targetID *string
+	if tg, ok := ev["target"].(map[string]any); ok {
+		tt, ti := tg["type"].(string), tg["id"].(string)
+		targetType, targetID = &tt, &ti
+	}
+	return []any{
+		ev["id"], t, ev["class"], ev["action"], ev["outcome"], actor["type"], actor["id"], targetType, targetID,
+		optString(ev, "session_id"), optString(ev, "request_id"), ev["component"], prev, hash, string(canon),
+	}, hash, nil
+}
+
+func optString(ev map[string]any, k string) *string {
+	if v, ok := ev[k].(string); ok {
+		return &v
+	}
+	return nil
+}

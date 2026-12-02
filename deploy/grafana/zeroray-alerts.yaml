@@ -1,0 +1,163 @@
+# Sample Prometheus alerting rules for ZeroRay (api/spec/observability.md,
+# FR-MON-02). Load with `rule_files:` in Prometheus or as a PrometheusRule
+# spec. The control plane raises its own dashboard issues without any of
+# this (ADR-0030); these rules are for operators who already run Prometheus.
+groups:
+  - name: zeroray-health
+    rules:
+      - alert: ZeroRayControlPlaneNotReady
+        expr: zeroray_controlplane_ready == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Control plane readiness check {{ $labels.check }} fails on {{ $labels.instance }}"
+          description: "See /readyz on the observability listener for the reason."
+      - alert: ZeroRayDataPlaneNotReady
+        expr: zeroray_dataplane_ready == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Data plane readiness check {{ $labels.check }} fails on {{ $labels.instance }}"
+          description: "A failing config check means the replica lost every edge link more than 5 minutes ago (NFR-HA-02)."
+      - alert: ZeroRayRayNotReady
+        expr: zeroray_ray_ready == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ray readiness check {{ $labels.check }} fails on {{ $labels.instance }}"
+          description: "Applications behind this ray may be unreachable."
+      - alert: ZeroRayCertificateExpiring
+        expr: |
+          (zeroray_controlplane_certificate_expiry_timestamp_seconds > 0 and zeroray_controlplane_certificate_expiry_timestamp_seconds - time() < 14 * 86400)
+          or (zeroray_dataplane_certificate_expiry_timestamp_seconds > 0 and zeroray_dataplane_certificate_expiry_timestamp_seconds - time() < 14 * 86400)
+          or (zeroray_ray_certificate_expiry_timestamp_seconds > 0 and zeroray_ray_certificate_expiry_timestamp_seconds - time() < 14 * 86400)
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Own mTLS certificate of {{ $labels.instance }} expires within 14 days"
+          description: "Component certificates renew automatically; an expiring one means renewal fails."
+      - alert: ZeroRayOpenIssues
+        expr: max(zeroray_controlplane_issues_open) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} open issues on the ZeroRay dashboard"
+          description: "The control plane detected issues such as an offline ray or an expiring certificate. See the dashboard in the admin UI."
+
+  - name: zeroray-connectivity
+    rules:
+      - alert: ZeroRayNoEdgeLink
+        expr: sum(zeroray_controlplane_edge_links) == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No control plane replica holds an edge link to a data plane"
+          description: "Data planes receive no configuration or decisions and run on their last snapshot."
+      - alert: ZeroRayDataPlaneEdgeDown
+        expr: zeroray_dataplane_edge_connected == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Data plane {{ $labels.instance }} has no edge link"
+          description: "The replica runs in degraded mode on its last configuration (NFR-HA-02)."
+      - alert: ZeroRayRayNoTunnel
+        expr: zeroray_ray_tunnels == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ray {{ $labels.instance }} has no tunnel to any data plane"
+          description: "Applications behind it are unreachable unless another ray of its group is online."
+      - alert: ZeroRayRayGraceStreams
+        expr: sum by (instance) (rate(zeroray_ray_grace_streams_total[5m])) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ray {{ $labels.instance }} accepts streams in the degraded grace period"
+          description: "The ray accepts grants past their expiry because it has no recent configuration from the control plane, for example after a broken edge link or a data plane that withholds configuration (IF-5 section 2.3, ADR-0042). The stream log carries each jti."
+      - alert: ZeroRayRaysOffline
+        expr: sum by (ray_group) (zeroray_controlplane_rays{outcome="success"}) == 0 and sum by (ray_group) (zeroray_controlplane_rays{outcome="failure"}) > 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Every ray of group {{ $labels.ray_group }} is offline"
+          description: "Applications published through this ray group are unreachable."
+
+  - name: zeroray-performance
+    rules:
+      - alert: ZeroRayProxyLatencyHigh
+        expr: histogram_quantile(0.95, sum by (le) (rate(zeroray_dataplane_http_request_duration_seconds_bucket[5m]))) > 0.02
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "95th percentile of added proxy latency is above 20 ms"
+          description: "NFR-PERF-02 targets at most 20 ms of added latency."
+      - alert: ZeroRayPolicyDecisionSlow
+        expr: histogram_quantile(0.95, sum by (le) (rate(zeroray_controlplane_policy_decision_duration_seconds_bucket[5m]))) > 0.01
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "95th percentile of policy decision time is above 10 ms"
+          description: "NFR-PERF-03 targets at most 10 ms without webhook waits."
+      - alert: ZeroRayDataPlaneErrors
+        expr: sum(rate(zeroray_dataplane_http_requests_total{code=~"5.."}[5m])) / sum(rate(zeroray_dataplane_http_requests_total[5m])) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than 5 % of data plane responses are server errors"
+          description: "Check ray reachability and the stream reject reasons on the dashboard."
+
+  - name: zeroray-integrations
+    rules:
+      - alert: ZeroRayWebhookFailing
+        expr: sum by (endpoint) (rate(zeroray_controlplane_webhook_calls_total{outcome="failure"}[5m])) > 0 unless sum by (endpoint) (rate(zeroray_controlplane_webhook_calls_total{outcome="success"}[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Webhook endpoint {{ $labels.endpoint }} fails every call"
+          description: "Rules that depend on it fall back to their configured default (IF-9)."
+      - alert: ZeroRaySIEMBacklog
+        expr: max by (endpoint) (zeroray_controlplane_siem_backlog_events) > 10000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "SIEM destination {{ $labels.endpoint }} has {{ $value }} undelivered audit events"
+          description: "The syslog destination is unreachable or too slow."
+      - alert: ZeroRayAuditEventsDropped
+        expr: sum by (reason) (increase(zeroray_dataplane_audit_events_dropped_total[5m])) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "A data plane dropped audit events ({{ $labels.reason }})"
+          description: "Events are missing from the audit log (FR-AUD-01). refused: the control plane rejected an event twice; buffer_full: the control plane was unreachable longer than the pending buffer lasts. The data plane log names the events."
+      - alert: ZeroRayRecordingIntegrityFailed
+        expr: sum(increase(zeroray_controlplane_recording_integrity_failures_total[5m])) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "A session recording failed its integrity check"
+          description: "A replay, stream or export found a hash, chunk list or authentication mismatch (recording.md section 5). The audit log names the recording; the dashboard shows a recording_integrity issue."
+      - alert: ZeroRayRecordingChunksFailing
+        expr: sum(rate(zeroray_dataplane_recording_chunks_total{outcome="failure"}[5m])) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Session recording chunks fail to store"
+          description: "Sessions with recording mode required are blocked or ended (section 5.12)."

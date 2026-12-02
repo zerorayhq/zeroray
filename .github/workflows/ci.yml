@@ -1,0 +1,104 @@
+# Checks for every pull request and every push to main (ci/README.md).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  go:
+    name: Go (generate, lint, test, build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install SoftHSM2
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq softhsm2
+      - name: Generated code is committed
+        run: make check-generated
+      - name: Lint
+        run: make lint
+      # Testcontainers starts PostgreSQL on the runner's Docker daemon; with
+      # CI set, the PostgreSQL tests fail instead of skipping without Docker.
+      - name: Unit and contract tests
+        run: make test TEST_JSON=bin/ci/go-test.json
+      - name: PKCS#11 tests against SoftHSM2
+        run: make test-pkcs11 PKCS11_TEST_JSON=bin/ci/go-test-pkcs11.json
+      - name: Build
+        run: |
+          make build
+          CGO_ENABLED=0 go build -o /dev/null ./cmd/dataplane
+          CGO_ENABLED=0 go build -o /dev/null ./cmd/ray
+      - name: Requirement traceability (informational)
+        run: make trace
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: go-test-events
+          path: bin/ci/
+          retention-days: 7
+
+  web:
+    name: Web (${{ matrix.app }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [portal, admin]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Checks (strings, types, unit tests, build)
+        working-directory: web/${{ matrix.app }}
+        run: |
+          npm ci --prefix ../../api/gen/ts --no-audit --no-fund
+          npm ci --no-audit --no-fund
+          npm run check
+      - name: Playwright in Chromium
+        working-directory: web/${{ matrix.app }}
+        run: |
+          go test -count=1 -run '^$' ./e2e/server
+          npx playwright install --with-deps chromium
+          E2E_BROWSERS=chromium npm run e2e -- --timeout=120000
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report-${{ matrix.app }}
+          path: web/${{ matrix.app }}/playwright-report/
+          retention-days: 7
+
+  remote-client:
+    name: Web (remote client, e2e suite types)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Remote client type check and unit tests
+        working-directory: web/remote-client
+        run: npm ci --no-audit --no-fund && npm run check
+      - name: End-to-end browser suite type check
+        working-directory: test/e2e/browser
+        run: npm ci --no-audit --no-fund && npm run typecheck

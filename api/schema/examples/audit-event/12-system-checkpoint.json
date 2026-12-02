@@ -1,0 +1,27 @@
+{
+  "id": "0193a6f1-1000-7000-8000-00000000000c",
+  "time": "2026-11-24T00:00:00.000Z",
+  "class": "system",
+  "action": "checkpoint",
+  "outcome": "success",
+  "actor": {
+    "type": "system",
+    "id": "audit-checkpoint-job"
+  },
+  "component": "controlplane",
+  "details": {
+    "through_event_id": "0193a6f1-1000-7000-8000-00000000000b",
+    "through_hash": "51761d7d90ee7aa998db6c4d56881ccf3e39ff8c08da8dc714286243b3ee211e",
+    "event_count": 11,
+    "signature": {
+      "alg": "Ed25519",
+      "key_id": "VdjFMTC-7ntIcl81lXcZEw",
+      "value": "vlwv0iboU6Q29mlg7v6bJaC37QbiCc1qRpgUrC5KhTioZDxHfLwm2sBWyrxaXtTaM9ycO43jJT4Y44Ti7krEDQ",
+      "signer_certificate_chain": [
+        "MIIBgTCCATOgAwIBAgIBCjAFBgMrZXAwNjE0MDIGA1UEAxMrWmVyb1JheSBURVNULU9OTFkgY29tcG9uZW50IENBIGNvbXBvbmVudC1jYTAeFw0yNjExMjMwOTAwMDBaFw0yNjExMjUwOTAwMDBaMCoxKDAmBgNVBAMTH1plcm9SYXkgVEVTVC1PTkxZIHNpZ25lciBzaWduZXIwKjAFBgMrZXADIQBUQfT65oIJ65zldpTa1KfZ3NtX9vBh0UJY-qgZLlXeJaNyMHAwDgYDVR0PAQH_BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMkMB8GA1UdIwQYMBaAFNa9T7sjpbAG_e6SPu_P5w0HWB-xMCgGA1UdEQQhMB-GHXNwaWZmZTovL3plcm9yYXkvc2lnbmVyL2dyYW50MAUGAytlcANBAJHwyxcryhYgbWd2bev__H9YsYwFC01i4c36mUEUYJ06pdFlaAnNRwlZQaH16X8Yr3DFXL4fzMYU7xsyhHueRgc"
+      ]
+    }
+  },
+  "prev_hash": "51761d7d90ee7aa998db6c4d56881ccf3e39ff8c08da8dc714286243b3ee211e",
+  "hash": "3066180e25d3b3c134d8e76ea8c3cfe4cec21b099f47c3694f502eb78d490850"
+}

@@ -1,0 +1,226 @@
+// Package observability is the control plane's component registry, issue
+// detection, dashboard data and Zabbix status summary (WS10; specification
+// sections 5.11 and 7.1, api/spec/observability.md, IF-1 dashboard and
+// issues; FR-MON-02, FR-MON-03, FR-ADM-04).
+//
+// Data flow (ADR-0030):
+//
+//   - WS1's Edge API forwards ComponentState events and tunnel reports to
+//     the Service, which implements contracts.ComponentStateSink and keeps
+//     the components and component_tunnels tables.
+//   - Every control plane replica runs Publish: it registers itself as a
+//     component and copies a few of its own metrics (webhook call counters,
+//     SIEM backlog, active sessions and recordings) into
+//     observability_samples, so the leader sees what every replica observed.
+//   - The leader runs DetectJob every 15 seconds. It derives the open issues
+//     from the registry, the samples and the certificate and revision
+//     sources, opens new ones and resolves those whose condition cleared.
+//   - The Admin API handlers (GetDashboard, ListIssues, GetIssue) and
+//     StatusHandler (/status.json) read the same tables. None of this needs a
+//     Prometheus server (section 5.11).
+package observability
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+
+	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
+	"github.com/zerorayhq/zeroray/internal/contracts"
+	"github.com/zerorayhq/zeroray/internal/platform/metrics"
+)
+
+// RayLookup reads one ray (WS1). contracts.RayReader
+// satisfies it.
+type RayLookup interface {
+	GetRay(ctx context.Context, id string) (adminapi.Ray, error)
+}
+
+// CertificateLister lists server certificates (WS11).
+// contracts.CertificateReader satisfies it.
+type CertificateLister interface {
+	ListCertificates(ctx context.Context, opts contracts.ListOptions) (contracts.Page[adminapi.Certificate], error)
+}
+
+// RevisionSource returns the current configuration revision (WS1,
+// table config_revisions). It is wiring inside the control plane binary,
+// not a cross-component contract (ADR-0030).
+type RevisionSource interface {
+	CurrentRevision(ctx context.Context) (uint64, error)
+}
+
+// RevisionFunc adapts a function to RevisionSource.
+type RevisionFunc func(ctx context.Context) (uint64, error)
+
+// CurrentRevision calls f.
+func (f RevisionFunc) CurrentRevision(ctx context.Context) (uint64, error) { return f(ctx) }
+
+// Denial is one entry of the dashboard's recent denials.
+type Denial = struct {
+	ApplicationId adminapi.ResourceId  `json:"application_id"`
+	AuditEventId  *adminapi.ResourceId `json:"audit_event_id,omitempty"`
+	Reason        string               `json:"reason"`
+	Time          time.Time            `json:"time"`
+	User          *adminapi.UserRef    `json:"user,omitempty"`
+}
+
+// DenialSource returns the most recent access denials, newest first (WS9,
+// from the audit store). Optional: without it the dashboard lists none.
+type DenialSource interface {
+	RecentDenials(ctx context.Context, limit int) ([]Denial, error)
+}
+
+// RemoteSessionCounter returns the number of active remote sessions.
+// Optional: without it active_remote is 0.
+type RemoteSessionCounter interface {
+	ActiveRemoteSessions(ctx context.Context) (int, error)
+}
+
+// SessionCounter returns the number of active user sessions in the shared
+// session store (WS2). Optional: without it
+// zeroray_controlplane_sessions_active stays 0 unless another package
+// sets it.
+type SessionCounter interface {
+	ActiveSessions(ctx context.Context) (int, error)
+}
+
+// Thresholds tune issue detection. Zero values take the defaults, chosen so
+// that every issue is raised within 60 seconds of its fault (ADR-0030).
+type Thresholds struct {
+	// DetectInterval is the period of DetectJob. Default 15 s.
+	DetectInterval time.Duration
+	// PublishInterval is the period of Publish. Default 10 s.
+	PublishInterval time.Duration
+	// ReportStale marks a data plane or control plane replica down when it
+	// has not reported for this long, and stops counting its tunnels and
+	// samples. Data planes report at least every 10 s. Default 30 s.
+	ReportStale time.Duration
+	// RayGrace is how long a known ray may have no tunnel before
+	// ray_offline is raised, so reconnects do not flap. Default 15 s.
+	RayGrace time.Duration
+	// DriftGrace is how long a component may run an older configuration
+	// revision before revision_drift is raised. Default 30 s.
+	DriftGrace time.Duration
+	// CertificateWarning and CertificateCritical are the remaining lifetimes
+	// that raise certificate_expiry as warning and critical. Defaults 30 and
+	// 7 days.
+	CertificateWarning  time.Duration
+	CertificateCritical time.Duration
+	// WebhookWindow and WebhookMinFailures: webhook_outage is raised when an
+	// endpoint had at least WebhookMinFailures failed and no successful calls
+	// in the last WebhookWindow. It clears on the first success or after
+	// WebhookQuiet without failures. Defaults 60 s, 3, 5 min.
+	WebhookWindow      time.Duration
+	WebhookMinFailures float64
+	WebhookQuiet       time.Duration
+	// SIEMWindow: siem_lag is raised when a destination's backlog stayed
+	// above zero without decreasing for this long; SIEMCritical raises it as
+	// critical at once. It clears when the backlog decreases or reaches
+	// zero. Defaults 30 s and 100000 events.
+	SIEMWindow   time.Duration
+	SIEMCritical float64
+	// IntegrityClear: recording_integrity is raised on any increase of
+	// zeroray_controlplane_recording_integrity_failures_total on any
+	// replica and resolves this long after the last failure. A tampered
+	// recording stays tampered, but the Admin API has no acknowledge
+	// operation, so the resolved issue remains listed for ResolvedRetention
+	// and the audit log keeps every failure. Default 24 h.
+	IntegrityClear time.Duration
+	// ResolvedRetention is how long resolved issues are kept. Default 30 days.
+	ResolvedRetention time.Duration
+}
+
+func (t Thresholds) withDefaults() Thresholds {
+	def := func(d *time.Duration, v time.Duration) {
+		if *d <= 0 {
+			*d = v
+		}
+	}
+	def(&t.DetectInterval, 15*time.Second)
+	def(&t.PublishInterval, 10*time.Second)
+	def(&t.ReportStale, 30*time.Second)
+	def(&t.RayGrace, 15*time.Second)
+	def(&t.DriftGrace, 30*time.Second)
+	def(&t.CertificateWarning, 30*24*time.Hour)
+	def(&t.CertificateCritical, 7*24*time.Hour)
+	def(&t.WebhookWindow, 60*time.Second)
+	def(&t.WebhookQuiet, 5*time.Minute)
+	def(&t.SIEMWindow, 30*time.Second)
+	def(&t.IntegrityClear, 24*time.Hour)
+	def(&t.ResolvedRetention, 30*24*time.Hour)
+	if t.WebhookMinFailures <= 0 {
+		t.WebhookMinFailures = 3
+	}
+	if t.SIEMCritical <= 0 {
+		t.SIEMCritical = 100000
+	}
+	return t
+}
+
+// Options configure a Service.
+type Options struct {
+	// Pool connects as the runtime role. Required.
+	Pool *pgxpool.Pool
+	// Replica is this control plane replica's name. Required.
+	Replica string
+	// Version is the control plane software version.
+	Version string
+	// Metrics is this replica's metric set; Publish reads the samples it
+	// shares from Gatherer and sets IssuesOpen. Optional.
+	Metrics  *metrics.ControlPlane
+	Gatherer prometheus.Gatherer
+
+	Rays         RayLookup
+	Certificates CertificateLister
+	Revisions    RevisionSource
+	Denials      DenialSource
+	Remote       RemoteSessionCounter
+	// Sessions feeds zeroray_controlplane_sessions_active, which Publish
+	// sets before it gathers the shared samples.
+	Sessions SessionCounter
+
+	Thresholds Thresholds
+	Logger     *slog.Logger
+	// Now returns the current time; tests replace it.
+	Now func() time.Time
+}
+
+// Service implements the component registry, issue detection and the
+// dashboard and issues parts of the Admin API.
+type Service struct {
+	o   Options
+	th  Thresholds
+	log *slog.Logger
+	det *detector
+}
+
+// New returns a Service.
+func New(o Options) (*Service, error) {
+	if o.Pool == nil {
+		return nil, errors.New("observability: Pool is required")
+	}
+	if o.Replica == "" {
+		return nil, errors.New("observability: Replica is required")
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Logger == nil {
+		o.Logger = slog.New(slog.DiscardHandler)
+	}
+	s := &Service{o: o, th: o.Thresholds.withDefaults(), log: o.Logger}
+	s.det = newDetector()
+	return s, nil
+}
+
+var (
+	_ contracts.ComponentStateSink = (*Service)(nil)
+	_ contracts.DashboardHandlers  = (*Service)(nil)
+	_ contracts.IssuesHandlers     = (*Service)(nil)
+)
+
+func (s *Service) now() time.Time { return s.o.Now().UTC() }

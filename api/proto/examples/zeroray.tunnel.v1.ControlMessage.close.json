@@ -1,0 +1,6 @@
+{
+  "close": {
+    "code": "CLOSE_CODE_VERSION_UNSUPPORTED",
+    "message": "no common protocol version"
+  }
+}

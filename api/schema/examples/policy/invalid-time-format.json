@@ -1,0 +1,11 @@
+{
+  "schema": "zeroray.policy/v1",
+  "root": {
+    "rule": "time_period",
+    "days": [
+      "mon"
+    ],
+    "from": "7:00",
+    "to": "19:00"
+  }
+}

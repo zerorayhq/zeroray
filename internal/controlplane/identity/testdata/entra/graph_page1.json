@@ -1,0 +1,8 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#directoryObjects(id)",
+  "@odata.nextLink": "{{graph}}/v1.0/me/transitiveMemberOf/microsoft.graph.group?$select=id&$top=999&$skiptoken=RFNwdAIAAQAAAB0",
+  "value": [
+    {"@odata.type": "#microsoft.graph.group", "id": "0b8f8b5e-55b4-4d6c-9a43-1d1f6d3c2a01"},
+    {"@odata.type": "#microsoft.graph.group", "id": "1c9a9c6f-66c5-4e7d-8b54-2e2a7e4d3b02"}
+  ]
+}

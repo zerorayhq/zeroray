@@ -1,0 +1,41 @@
+{
+  "id": "0193a6f1-1000-7000-8000-000000000009",
+  "time": "2026-11-23T11:00:00.000Z",
+  "class": "admin",
+  "action": "update",
+  "outcome": "success",
+  "actor": {
+    "type": "admin",
+    "id": "0193a6f0-0000-7000-8000-00000000e009",
+    "name": "bob@example.test",
+    "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71"
+  },
+  "source": {
+    "ip": "10.20.1.15",
+    "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
+  },
+  "target": {
+    "type": "application",
+    "id": "0193a6f0-0000-7000-8000-00000000a001",
+    "name": "crm.example.test"
+  },
+  "session_id": "0193a6f0-0000-7000-8000-00000000d009",
+  "request_id": "req-a0d1",
+  "component": "controlplane",
+  "details": {
+    "before": {
+      "clipboard": false,
+      "upstream_tls_verify": true,
+      "credentials": "[redacted]"
+    },
+    "after": {
+      "clipboard": true,
+      "upstream_tls_verify": true,
+      "credentials": "[redacted]"
+    },
+    "etag_before": "\"r41\"",
+    "etag_after": "\"r42\""
+  },
+  "prev_hash": "265b6d859db0ed66639047dae9b47b530f987937858184a427c103501afb9d86",
+  "hash": "e5d2280d1aac30dff3a4de1f27511efde67f5c099868ce6bb805bd823a8fe34c"
+}

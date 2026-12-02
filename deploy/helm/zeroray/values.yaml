@@ -1,0 +1,617 @@
+# Default values of the ZeroRay chart (single-cluster profile, specification
+# section 5.13). Production-like defaults: no bundled test dependencies, no
+# self-signed certificates. values-k3d.yaml is the documented profile for
+# development and CI.
+
+# Where this release runs (section 5.13, NFR-OPS-03, ADR-0051):
+#   single      control plane and data plane in one cluster, separated by
+#               namespaces and NetworkPolicies (development, CI, demo)
+#   management  the control plane side only: control plane, its database,
+#               object store and identity provider (management cluster)
+#   dmz         the data planes only (DMZ cluster), as a StatefulSet with one
+#               load balancer address per replica for the edge link
+# The wrapper charts zeroray-controlplane and zeroray-dataplane set
+# management and dmz.
+topology: single
+
+# Base domain of the public hostnames: portal.<baseDomain>,
+# tunnel.<baseDomain> and one <name>.<baseDomain> per application.
+baseDomain: zeroray.example
+
+# Generated values (database passwords, PKCS#11 PINs, bundled Keycloak
+# credentials) live in the Secret zeroray-generated. An upgrade fails when
+# that Secret is missing, because new values would lock out the database and
+# the token. Pass --set secrets.allowRegenerate=true for that one upgrade
+# only (never in a values file or with --reuse-values), and only when nothing
+# depends on the old values, for example when a first bundled feature is
+# switched on.
+secrets:
+  allowRegenerate: false
+
+namespaces:
+  # Create the namespaces below. They are kept on uninstall (they hold the
+  # kept token volume and generated Secret); delete them by hand to start
+  # over. Set false when other tooling creates them before the install.
+  create: true
+  controlplane: zeroray-controlplane
+  dataplane: zeroray-dataplane
+  # Bundled Keycloak (test dependency) only.
+  idp: zeroray-idp
+  # Pod Security Admission level enforced on every namespace the chart creates.
+  podSecurity: restricted
+
+images:
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+  controlplane:
+    repository: ghcr.io/zerorayhq/zeroray/controlplane
+    # Empty means the chart's appVersion.
+    tag: ""
+  dataplane:
+    repository: ghcr.io/zerorayhq/zeroray/dataplane
+    tag: ""
+  # Test dependencies; pinned upstream releases, operated unmodified. Each
+  # is pinned by tag and digest (ADR-0048): the digest is what the node
+  # pulls, the tag documents the release. An empty digest falls back to the
+  # tag (deploy/ci/k3d-install.sh imports images by tag, so the k3d profile
+  # clears the digests).
+  postgresql:
+    repository: docker.io/library/postgres
+    tag: 16.16-alpine
+    digest: sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+  # Keycloak publishes the same images on quay.io and Docker Hub; Docker
+  # Hub is used so that the digest can be checked from every build host.
+  keycloak:
+    repository: docker.io/keycloak/keycloak
+    tag: 26.8.2
+    digest: sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
+  # Private ACME CA: upstream step-ca (HSM build) with SoftHSM2 added
+  # (deploy/acme-ca/Dockerfile, ADR-0056). Empty tag means appVersion.
+  acmeCA:
+    repository: ghcr.io/zerorayhq/zeroray/acme-ca
+    tag: ""
+  # Bundled object store (test dependency, MinIO, AGPL-3.0, run unmodified
+  # over the network only). MinIO no longer publishes community images and
+  # docker.io/minio/minio is gone; this is the last Bitnami build of the
+  # MinIO server (frozen in the Bitnami legacy repository, no updates).
+  # objectStorage.bundled.command must match the binary path in the image.
+  minio:
+    repository: docker.io/bitnamilegacy/minio
+    tag: 2025.7.23-debian-12-r5
+    digest: sha256:6dabb4a2088c9a79908de3bc05f4586c23ad2182c8908e7e3acbf61c1467fb20
+  # PostgreSQL operand image of the CloudNativePG cluster (operator 1.30).
+  cloudnativepg:
+    repository: ghcr.io/cloudnative-pg/postgresql
+    tag: 16.16-minimal-bookworm
+    digest: sha256:d5544dd2296e14c9141abce3942f05e55d42f02c621286a6e2ce2c5b0e61cdbf
+
+controlplane:
+  # One replica in M1: the SoftHSM2 token lives on a ReadWriteOnce volume.
+  # Highly available control planes follow with the external token service
+  # in M2 (NFR-HA-02).
+  replicas: 1
+  logLevel: info
+  # Extra configuration merged over the chart's config.yaml for the control
+  # plane (keys as in the binary's YAML configuration). Values are rendered
+  # with tpl, so {{ include "zeroray.dataplane.edgeServiceFQDN" . }}
+  # gives the headless service that resolves to every data plane replica.
+  config: {}
+  extraEnv: []
+  # Session recording store (FR-REC-03, ADR-0034): the S3-compatible bucket
+  # for the encrypted recording chunks. Empty endpoint means no recording
+  # storage; applications that require recording are then unusable. With
+  # objectStorage.bundled.enabled the endpoint must stay empty and the chart
+  # points it at the bundled MinIO. Needs controlplane.pkcs11.keyProvider (recording
+  # keys are wrapped by the master key).
+  recordings:
+    objectStorage:
+      # host[:port] of the S3 API, for example s3.eu-central-1.amazonaws.com.
+      endpoint: ""
+      bucket: recordings
+      region: ""
+      # Plain HTTP; development and the bundled test store only.
+      insecure: false
+      # Secret in the control plane namespace with the access key pair
+      # (keys below); mounted as files, never put into the configuration.
+      existingSecret: ""
+      accessKeyIdKey: access-key-id
+      secretAccessKeyKey: secret-access-key
+      # ConfigMap with a PEM bundle that becomes the only trust for the
+      # endpoint's TLS certificate (key ca.crt); empty uses the system roots.
+      caConfigMap: ""
+  # GeoIP country database (MaxMind DB format, .mmdb) for country rules in
+  # policies (section 5.3, ADR-0032). Off by default: no database ships with
+  # ZeroRay. A country database is larger than the 1 MiB limit of a
+  # ConfigMap or Secret, so name any Kubernetes volume source that holds the
+  # file, for example a PersistentVolumeClaim:
+  #   volume: {persistentVolumeClaim: {claimName: geoip}}
+  # It is mounted read-only at /etc/zeroray/geoip and "file" is set as
+  # policy.geoip_database. Without it, country conditions evaluate as unknown.
+  # The policy engine (and so this file) runs only with a database and
+  # controlplane.pkcs11.keyProvider; otherwise the control plane ignores it
+  # with a warning.
+  geoip:
+    volume: {}
+    file: GeoLite2-Country.mmdb
+  # Root certificate of the private ACME CA that issues the certificates of
+  # upstream HTTPS targets (FR-CRT-03). The control plane adds it to every
+  # ray's upstream trust bundle; it refuses to start when the file is
+  # set but unreadable, and logs a warning when unset. Name a ConfigMap or a
+  # Secret (not both) in the control plane namespace that holds the PEM
+  # under "key". Left empty with acmeCA.enabled, the chart uses the root
+  # ConfigMap of its own CA (zeroray-acme-ca-root).
+  # ACME client of the control plane (FR-CRT-01, FR-CRT-02; ADR-0045):
+  # rendered into pki.acme only when set. Certificates choose their DNS
+  # provider by name ("google-cloud-dns").
+  pki:
+    acme:
+      # Wait after presenting a DNS-01 record, for example 30s; empty is none.
+      dnsPropagationDelay: ""
+      googleCloudDNS:
+        project: ""
+        managedZone: ""
+        # Secret in the control plane namespace with a service account key
+        # (credentialsKey). Empty uses the pod's default credentials, for
+        # example GKE Workload Identity.
+        credentialsSecret: ""
+        credentialsKey: key.json
+  upstreamTrust:
+    privateCA:
+      configMap: ""
+      secret: ""
+      key: ca.crt
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+  pkcs11:
+    # SoftHSM2 token on a persistent volume, initialized by an init
+    # container on first start (section 5.14). A hardware HSM replaces it by
+    # changing modulePath and mounting its module.
+    enabled: true
+    modulePath: /usr/lib/softhsm/libsofthsm2.so
+    tokenLabel: zeroray
+    # Label of the master key the envelope encryption uses.
+    keyLabel: zeroray-master-1
+    # Use the token for the master key (key_provider.type pkcs11). The
+    # control plane creates the key at the first start (ADR-0025); it lives
+    # on the token volume, which is kept on uninstall, and a later start
+    # without it refuses to run.
+    keyProvider: false
+    # Existing Secret in the control plane namespace with the keys "pin" and
+    # "so-pin". Empty means the chart generates them once and keeps them.
+    existingSecret: ""
+    storage:
+      size: 64Mi
+      # Empty uses the cluster's default storage class.
+      storageClass: ""
+  identity:
+    # Origin of the admin UI and Admin API (identity.admin_url, ADR-0044),
+    # for example https://admin.example.com. Admin login through the
+    # identity provider's admin client redirects to
+    # <adminURL>/api/admin/v1/auth/callback, which must be registered at the
+    # provider. Empty disables admin login through OIDC; API tokens and the
+    # break-glass token keep working.
+    adminURL: ""
+  # WS2's bootstrap bearer token with the System Administrator role
+  # (identity.break_glass_token, sent as "Authorization: Bearer <token>"),
+  # for CI and the first setup. Off by default: it is a standing admin
+  # credential.
+  breakGlassToken:
+    # Generate a random 32-character token once into zeroray-generated
+    # (key break-glass-token).
+    generate: false
+    # Existing Secret in the control plane namespace instead (32 or more
+    # characters). Takes precedence over generate.
+    existingSecret: ""
+    key: token
+  service:
+    # Admin UI and Admin API (section 4.1: admin browser to control plane, TCP 443).
+    type: ClusterIP
+    port: 443
+    # Set Local with NodePort or LoadBalancer: WS2 rate-limits failed admin
+    # logins per client address, and Cluster rewrites the source address,
+    # so every admin would share one bucket (see README).
+    externalTrafficPolicy: ""
+  # Container port of the Admin API listener (non-root, so above 1024).
+  apiPort: 10443
+  tls:
+    # Development and CI only: a self-signed certificate for the Admin API
+    # listener, generated once and kept across upgrades.
+    selfSigned: false
+    # Existing kubernetes.io/tls Secret in the control plane namespace. Takes
+    # precedence over selfSigned. Without either, the listener stays off.
+    existingSecret: ""
+  networkPolicy:
+    # Peers allowed to reach the Admin API (NetworkPolicy "from" entries).
+    # Empty allows every namespace of the cluster except the data plane
+    # namespace; add ipBlock entries for admin networks outside the cluster.
+    adminIngressFrom: []
+    # TCP ports the control plane may open to destinations outside the
+    # cluster: identity providers, ACME, SIEM and webhook targets (section 4.1).
+    externalEgressPorts: [443]
+    # topology management: CIDRs of the DMZ replica addresses the control
+    # plane dials on the edge port (required with dataplane.edge.enabled).
+    edgeTo: []
+  # topology management: the data plane replicas in the DMZ cluster, as
+  # host:port of each replica's own load balancer address (port 8443), or a
+  # name that resolves to all of them (section 5.13). The peer relay uses
+  # the same hosts on port 8444 (ADR-0039).
+  edgeLink:
+    targets: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Private ACME CA for the published internal applications (FR-CRT-03,
+# ADR-0056): step-ca with its root and intermediate keys in a SoftHSM2 token
+# (FR-CRT-04), in the control plane namespace. Target web servers get and
+# renew certificates with any standard ACME client (certbot, lego, ...) from
+#   https://zeroray-acme-ca.<controlplane namespace>.svc/acme/acme/directory
+# and trust the root from the ConfigMap zeroray-acme-ca-root (key ca.crt),
+# which the control plane hands to every ray.
+acmeCA:
+  enabled: false
+  # 0 keeps the CA stopped (restore, deploy/backup/restore.sh).
+  replicas: 1
+  # Subject prefix of the root ("<name> Root") and intermediate certificates.
+  name: ZeroRay Private ACME
+  rootValidity: 87600h
+  intermediateValidity: 43800h
+  # Lifetime of issued certificates; clients may ask for less, down to 1h.
+  certificateDuration:
+    default: 720h
+    max: 2160h
+  # Challenge types of the "acme" provisioner. No External Account Binding:
+  # who may reach the CA is limited by networkPolicy.acmeIngressFrom.
+  challenges: [http-01, dns-01, tls-alpn-01]
+  # Names this CA may issue for (step-ca x509 name policy). Empty allows any
+  # name that passes validation; set the internal domains, for example
+  # ["*.internal.example"], so the root that rays trust vouches for
+  # nothing else. IP identifiers are refused whenever a list is set.
+  allowedDNSNames: []
+  pkcs11:
+    # Its own token, separate from the control plane's token (ADR-0056).
+    tokenLabel: zeroray-acme-ca
+    modulePath: /usr/lib/softhsm/libsofthsm2.so
+    # Initialize the SoftHSM2 token on first start. Set false for another
+    # module (hardware HSM): its token must exist, set up with the vendor's
+    # tools, and the init container only creates the keys in it.
+    initSoftHSM: true
+    # Volume with another module and its files, mounted read-only at
+    # moduleMountPath in both containers (for example a hostPath or an image
+    # volume); set modulePath inside it.
+    moduleVolume: {}
+    moduleMountPath: /opt/pkcs11
+    # Extra environment for the module (for example its config file path).
+    moduleEnv: []
+    # Existing Secret in the control plane namespace with the keys "pin" and
+    # (with initSoftHSM) "so-pin". Empty means the chart generates them once
+    # and keeps them.
+    existingSecret: ""
+  # Further names for the CA's own TLS certificate, for example the
+  # load balancer name that targets outside the cluster use.
+  dnsNames: []
+  service:
+    type: ClusterIP
+    port: 443
+    loadBalancerIP: ""
+    externalTrafficPolicy: ""
+  networkPolicy:
+    # Peers allowed to use the ACME API (NetworkPolicy "from" entries).
+    # Empty allows every namespace except the data plane namespace; add
+    # ipBlock entries for the internal networks of the target servers.
+    acmeIngressFrom: []
+    # Ports the CA may connect to for validation: http-01 (80) and
+    # tls-alpn-01 (443) on the target servers.
+    validationEgressPorts: [80, 443]
+    # Ports of the Kubernetes API server behind kubernetes.default.svc
+    # (6443 on K3s), for the init container that publishes the root.
+    apiServerEgressPorts: [6443]
+  # Token, certificates and the step-ca database (BadgerDB), on one volume
+  # that is kept on uninstall and covered by deploy/backup (ADR-0055).
+  storage:
+    size: 256Mi
+    storageClass: ""
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+dataplane:
+  # Stateless; two or more replicas (section 4, NFR-HA-01).
+  replicas: 2
+  logLevel: info
+  # Extra configuration merged over the chart's config.yaml for the data
+  # plane, rendered with tpl like controlplane.config.
+  config: {}
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 100m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  # Container ports. The public listener is above 1024 because the
+  # container runs as non-root; the Service maps 443 to it.
+  ports:
+    public: 10443
+    edge: 8443
+    # Fixed: the control plane announces peer relay addresses on 8444
+    # (section 5.4, ADR-0039); the chart refuses other values.
+    peer: 8444
+  service:
+    # Public entry for users and ray tunnels (TCP 443).
+    type: ClusterIP
+    port: 443
+    annotations: {}
+    loadBalancerIP: ""
+    # Empty means Local for type LoadBalancer and NodePort: the data plane
+    # sees the client's address (source address conditions of FR-POL-02,
+    # audit, rate limits; PROXY protocol stays off behind K3s ServiceLB) and
+    # traffic is not forwarded through a second node. With NodePort, a node
+    # without a data plane replica then drops the traffic, so point clients
+    # only at nodes that run one. Cluster only where the load balancer sends
+    # traffic to nodes without a replica and cannot skip them (k3d).
+    # Upgrading from Cluster: entries of networkPolicy.publicIngressFrom that
+    # were written for node addresses (the masqueraded source under Cluster)
+    # must become the real client networks.
+    externalTrafficPolicy: ""
+  # PROXY protocol (v1 and v2) on the public listener, issue #55: addresses
+  # or prefixes of the load balancers that add a PROXY header to every
+  # connection, so the data plane sees the client address. Empty (default)
+  # means PROXY protocol off. Keep it empty with K3s ServiceLB, which adds
+  # no header: never list node or pod ranges, since anything from a listed
+  # range could forge its client address. With ServiceLB set
+  # service.externalTrafficPolicy: Local instead, which keeps the source
+  # address. Only for an external load balancer that adds PROXY headers.
+  proxyProtocol:
+    trustedCIDRs: []
+  # Reverse proxies that terminate TLS in front of the data plane and set
+  # X-Forwarded-For (ADR-0059): the data plane takes the client address of
+  # portal and application requests from that header when the peer is in
+  # these prefixes, refuses such a request without a usable header, and
+  # ignores the header from every other peer. List only proxies that
+  # overwrite the header (Traefik with empty forwardedHeaders.trustedIPs),
+  # and make sure through networkPolicy.publicIngressFrom that nothing else
+  # in the prefixes reaches the public port. Empty (default) ignores it.
+  forwarded:
+    trustedCIDRs: []
+  tls:
+    # Development and CI only: a self-signed certificate for portal,
+    # tunnel and *.<baseDomain>, generated once and kept across upgrades.
+    selfSigned: false
+    # Existing kubernetes.io/tls Secret in the data plane namespace. Takes
+    # precedence over selfSigned.
+    existingSecret: ""
+  edge:
+    # The 8443 listener for the edge link from the control plane and the
+    # replica identity from the data plane join (section 5.13, ADR-0003).
+    # Without it a replica never receives configuration and stays not ready.
+    # Every replica joins with the same reusable data plane join token
+    # (kind dataplane, issue #64) under its pod name; the identity lives in
+    # an emptyDir, so a rescheduled pod joins again.
+    enabled: false
+    # Existing Secret in the data plane namespace with a data plane join
+    # token from the Admin API (required with enabled). The token stays
+    # valid until it expires or is deleted; replicas that already joined
+    # keep their certificates when it is deleted.
+    joinTokenSecret: ""
+    joinTokenKey: token
+    # Hex SHA-256 of the internal CA certificate, pins the control plane
+    # during the join.
+    joinCAFingerprint: ""
+    # Both exist only after the control plane has created its internal CA,
+    # so turn this on with a second step: install, read the CA fingerprint
+    # and create a data plane join token through the Admin API, create the
+    # Secret in the data plane namespace, then helm upgrade with
+    # dataplane.edge.enabled=true. Without tls.selfSigned or
+    # tls.existingSecret the public listener takes its certificates from the
+    # control plane.
+  podDisruptionBudget:
+    minAvailable: 1
+  networkPolicy:
+    # Sources allowed to reach the public port. Empty allows every source
+    # (internet users and rays).
+    publicIngressFrom: []
+    # topology dmz: CIDRs from which the management cluster opens the edge
+    # link (its egress addresses as seen in the DMZ; required with
+    # edge.enabled). Nothing else from outside reaches the edge port.
+    edgeFrom: []
+  # topology dmz: one Service per replica (StatefulSet pod) with the edge and
+  # peer ports, so the control plane in the management cluster can dial
+  # every replica (ADR-0051). Needs an address-pool load balancer in the DMZ
+  # cluster (MetalLB); K3s ServiceLB cannot give several Services the same
+  # ports.
+  perReplicaService:
+    type: LoadBalancer
+    # Optional fixed address per replica index, set as MetalLB's
+    # metallb.universe.tf/loadBalancerIPs annotation; empty entries or a
+    # short list leave the address to the pool. Fixed addresses keep
+    # controlplane.edgeLink.targets stable.
+    addresses: []
+    annotations: {}
+    # Local keeps the management cluster's source address for the
+    # NetworkPolicy and announces each address from the replica's node.
+    externalTrafficPolicy: Local
+  nodeSelector: {}
+  tolerations: []
+  # Empty means: prefer spreading replicas over nodes.
+  affinity: {}
+
+# Opt-in scraping of the observability listener (/metrics, /readyz,
+# /healthz; api/spec/observability.md section 1). Off: the listener stays on
+# 127.0.0.1:9090 and only the exec probes reach it. On: the control plane and
+# the data plane listen on metrics.port on every address with TLS 1.3, a
+# headless Service per component lists the pods for scrapers (Prometheus
+# Kubernetes service discovery, Zabbix), and the NetworkPolicies admit the
+# port only from metrics.scrapeFrom. Scrapers are not authenticated (the
+# contract rejects client certificates); the endpoints return nothing secret.
+metrics:
+  enabled: false
+  port: 9090
+  # NetworkPolicy "from" entries for the scrapers (namespaceSelector,
+  # podSelector, ipBlock); required when enabled.
+  scrapeFrom: []
+  tls:
+    # kubernetes.io/tls Secrets with the listener certificate, one in each
+    # component's namespace. Scrapers trust its issuer and, since they scrape
+    # pod addresses, set the TLS server name to the Service name
+    # (zeroray-<component>-metrics.<namespace>.svc).
+    controlplaneSecret: ""
+    dataplaneSecret: ""
+    # Self-signed certificates for development and CI, generated once (the
+    # scraper trusts the certificate itself).
+    selfSigned: false
+
+database:
+  # Test dependency: a single PostgreSQL 16 instance in the control plane
+  # namespace, for development and CI. For high availability use
+  # database.cloudnativepg (section 5.13, NFR-HA-03).
+  bundled:
+    enabled: false
+    storage:
+      size: 2Gi
+      storageClass: ""
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        memory: 512Mi
+  # Highly available PostgreSQL (section 5.13, NFR-HA-03): a CloudNativePG
+  # Cluster in the control plane namespace with quorum-based synchronous
+  # streaming replication and automated failover. The CloudNativePG
+  # operator (1.30) must already run in the cluster (it owns the CRDs);
+  # deploy/ci/k3d-install.sh installs it with K3D_DATABASE=cloudnativepg.
+  # The chart generates both role passwords; connections use TLS verified
+  # against the cluster's own CA (secret zeroray-pg-ca). "helm uninstall"
+  # keeps the Cluster and its Secrets (the database holds the audit log).
+  cloudnativepg:
+    enabled: false
+    instances: 3
+    # Commits wait for "number" replicas (method any). dataDurability
+    # "required" blocks writes while fewer replicas are healthy; "preferred"
+    # keeps writing and falls back to asynchronous replication. Needs
+    # number < instances; disable for a single instance.
+    synchronous:
+      enabled: true
+      number: 1
+      dataDurability: required
+    storage:
+      size: 5Gi
+      storageClass: ""
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        memory: 1Gi
+    networkPolicy:
+      # Namespace of the CloudNativePG operator, which polls each instance's
+      # status port (8000).
+      operatorNamespace: cnpg-system
+      # Instances talk to the Kubernetes API (leader election, status). The
+      # API is reached on these ports at any address; on K3s the Service
+      # 443 is rewritten to the node's 6443 before policies apply.
+      apiServerPorts: [443, 6443]
+  # External PostgreSQL: an existing Secret in the control plane namespace
+  # with the runtime role's connection URL and the migration role's URL
+  # (ADR-0006).
+  external:
+    existingSecret: ""
+    urlKey: url
+    migrationsUrlKey: migrations-url
+
+objectStorage:
+  # Test dependency: one MinIO server in the control plane namespace for the
+  # recording store, reachable only from the control plane (NetworkPolicy).
+  # Its root key pair is generated and the control plane uses it directly,
+  # which is acceptable for a test dependency only. A production install uses an external
+  # S3-compatible store (controlplane.recordings.objectStorage) that survives
+  # the loss of a node (NFR-HA-03).
+  bundled:
+    enabled: false
+    # The MinIO server binary in images.minio, started directly (the
+    # image's own start scripts need a writable root filesystem). An
+    # upstream MinIO image has it at /usr/bin/minio.
+    command: ["/opt/bitnami/minio/bin/minio"]
+    storage:
+      size: 5Gi
+      storageClass: ""
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        memory: 512Mi
+
+keycloak:
+  # Test dependency: Keycloak in development mode with an imported realm.
+  bundled:
+    enabled: false
+    # Realm import file. Placeholders @ALICE_PASSWORD@, @BOB_PASSWORD@,
+    # @CAROL_PASSWORD@ and @CLIENT_SECRET@ are replaced with generated
+    # values; the realm name is read from the file. Pass with
+    # --set-file keycloak.bundled.realmTemplate=<file>.
+    realmTemplate: ""
+    # Add the "amr" claim to the realm (FR-IDN-04): a browser flow whose
+    # password and OTP forms carry the reference values pwd and otp, and the
+    # AMR mapper on the zeroray-controlplane client. Parts the realm file
+    # already defines are kept.
+    amr:
+      enabled: true
+    # Browser-facing base URL, for example https://keycloak.example.test.
+    # It becomes the token issuer. Empty means the in-cluster URL, which
+    # only clients inside the cluster can use.
+    hostname: ""
+    service:
+      type: ClusterIP
+    # Behind a TLS-terminating reverse proxy, which forwarded headers to
+    # trust (KC_PROXY_HEADERS: "xforwarded" or "forwarded"); empty trusts
+    # none.
+    proxyHeaders: ""
+    # Separate URL for the admin console (KC_HOSTNAME_ADMIN), for example
+    # http://localhost:8080 for a port-forward when the public host blocks
+    # /admin. Empty serves it on hostname.
+    adminHostname: ""
+    # Keycloak's data directory (H2 database: users, credentials, realm
+    # changes). With neither value set it is an emptyDir, so every restart
+    # re-imports the realm and loses changes. Name an existing ReadWriteOnce
+    # PersistentVolumeClaim in the identity provider namespace, or set size
+    # to let the chart create one (zeroray-keycloak-data, kept on
+    # uninstall); the Deployment then uses the Recreate strategy.
+    persistence:
+      existingClaim: ""
+      size: ""
+      storageClass: ""
+    # Peers allowed to reach port 8080. Empty allows every namespace except
+    # the data plane namespace; add ipBlock entries for outside browsers.
+    ingressFrom: []
+    # Development and CI only (k3d), never in the demo profile or a
+    # production install (issue #102). Admits browser traffic that a service
+    # load balancer rewrote to an svclb pod or node address, on port 8080
+    # only, never on the management port 9000. The node addresses also match
+    # pods that dial the node port, so on k3d the data plane namespace can
+    # reach Keycloak's 8080.
+    loadBalancerSources:
+      # K3s ServiceLB (klipper-lb): admit its svclb pods for this Service.
+      k3sServiceLB: false
+      # Single addresses (rendered as /32) that the node masquerades load
+      # balancer traffic to: the node's InternalIP and the flannel.1 and
+      # cni0 addresses of its pod CIDR (x.y.z.0 and x.y.z.1). No pod uses
+      # these addresses. deploy/ci/k3d-install.sh fills them in per cluster.
+      ips: []
+    resources:
+      requests:
+        cpu: 200m
+        memory: 512Mi
+      limits:
+        memory: 1536Mi

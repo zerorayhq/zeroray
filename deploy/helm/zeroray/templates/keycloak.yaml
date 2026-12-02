@@ -1,0 +1,190 @@
+{{- if and (include "zeroray.hasCP" .) .Values.keycloak.bundled.enabled }}
+{{- $ns := include "zeroray.idpNamespace" . }}
+{{- $labels := dict "root" . "component" "keycloak" }}
+{{- $kc := .Values.keycloak.bundled }}
+{{- $persistence := $kc.persistence | default dict }}
+{{- $claim := $persistence.existingClaim }}
+{{- if and (not $claim) $persistence.size }}
+{{- $claim = printf "%s-data" (include "zeroray.kc.name" .) }}
+{{- end }}
+{{- $realmName := include "zeroray.kc.realm" . }}
+{{- $realm := .Values.keycloak.bundled.realmTemplate
+  | replace "@ALICE_PASSWORD@" (include "zeroray.generated" (list . "alice-password"))
+  | replace "@BOB_PASSWORD@" (include "zeroray.generated" (list . "bob-password"))
+  | replace "@CAROL_PASSWORD@" (include "zeroray.generated" (list . "carol-password"))
+  | replace "@CLIENT_SECRET@" (include "zeroray.generated" (list . "oidc-client-secret")) }}
+{{- if $kc.amr.enabled }}
+{{- $realm = include "zeroray.kc.withAMR" $realm }}
+{{- end }}
+# Test dependency: Keycloak in development mode with the test realm imported
+# at start (MFA with TOTP enforced by the realm). It stands in for the
+# customer's identity provider, so it runs in a namespace of its own.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "zeroray.kc.name" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+type: Opaque
+data:
+  admin-password: {{ include "zeroray.generated" (list . "keycloak-admin-password") | b64enc }}
+  {{ $realmName }}-realm.json: {{ $realm | b64enc }}
+{{- if and (not $persistence.existingClaim) $persistence.size }}
+---
+# Keycloak's H2 database (users, credentials, realm changes). Kept on
+# uninstall like the control plane token volume.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $claim }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with $persistence.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $persistence.size }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "zeroray.kc.name" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+spec:
+  type: {{ $kc.service.type }}
+  selector:
+    {{- include "zeroray.selectorLabels" $labels | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "zeroray.kc.name" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+spec:
+  replicas: 1
+  {{- if $claim }}
+  # The claim is ReadWriteOnce: stop the old pod before the new one starts.
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "zeroray.selectorLabels" $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "zeroray.labels" $labels | nindent 8 }}
+      annotations:
+        checksum/realm: {{ $realm | sha256sum | trunc 16 }}
+    spec:
+      {{- include "zeroray.imagePullSecrets" . | nindent 6 }}
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "zeroray.podSecurityContext" (dict "uid" 1000) | nindent 8 }}
+      containers:
+        - name: keycloak
+          image: {{ include "zeroray.image" (dict "root" . "image" .Values.images.keycloak) }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          args:
+            - start-dev
+            - --import-realm
+            - --http-port=8080
+            {{- with $kc.hostname }}
+            # Browsers see this URL, and it is the token issuer; the control
+            # plane reaches Keycloak through the in-cluster Service.
+            - --hostname={{ . }}
+            - --hostname-backchannel-dynamic=true
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            # Third-party test dependency: development mode rebuilds the
+            # server into its installation directory at start.
+            readOnlyRootFilesystem: false
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: KC_BOOTSTRAP_ADMIN_USERNAME
+              value: admin
+            - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "zeroray.kc.name" . }}
+                  key: admin-password
+            - name: KC_HEALTH_ENABLED
+              value: "true"
+            {{- with $kc.proxyHeaders }}
+            # Behind a TLS-terminating reverse proxy: trust its forwarded
+            # headers so Keycloak sees https requests (secure cookies).
+            - name: KC_PROXY_HEADERS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with $kc.adminHostname }}
+            # The admin console on its own URL (for example a port-forward),
+            # off the public hostname.
+            - name: KC_HOSTNAME_ADMIN
+              value: {{ . | quote }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: management
+              containerPort: 9000
+          startupProbe:
+            httpGet:
+              path: /health/started
+              port: management
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: management
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: management
+            periodSeconds: 20
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.keycloak.bundled.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /opt/keycloak/data
+            - name: realm
+              mountPath: /opt/keycloak/data/import
+              readOnly: true
+      volumes:
+        - name: data
+          {{- with $claim }}
+          persistentVolumeClaim:
+            claimName: {{ . }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: realm
+          secret:
+            secretName: {{ include "zeroray.kc.name" . }}
+            items:
+              - key: {{ $realmName }}-realm.json
+                path: {{ $realmName }}-realm.json
+{{- end }}

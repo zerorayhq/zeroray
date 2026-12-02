@@ -1,0 +1,110 @@
+# Release on a tag v<SemVer> (ci/README.md "Releases"): multi-arch images and
+# the Helm chart on ghcr.io, SBOMs, third-party notices and signatures, and a
+# GitHub release with the notes from docs/releases/<tag>.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ghcr.io/zerorayhq/zeroray
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: azure/setup-helm@v4
+      - name: Release metadata
+        id: meta
+        run: |
+          ci/scripts/release_meta.py "$GITHUB_REF_NAME" | tee -a "$GITHUB_ENV"
+          . <(ci/scripts/release_meta.py "$GITHUB_REF_NAME")
+          [ -f "$RELEASE_NOTES" ] || { echo "The tag has no release notes: add $RELEASE_NOTES and tag again."; exit 1; }
+          git fetch --quiet origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD || { echo "$GITHUB_REF_NAME is not on main"; exit 1; }
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Images (linux/amd64, linux/arm64)
+        run: |
+          make web-build
+          make images-multiarch SKIP_WEB_BUILD=1 PLATFORMS=linux/amd64,linux/arm64 \
+            VERSION="$RELEASE_VERSION" IMAGE_PREFIX="$IMAGE_PREFIX" BUILDX_FLAGS=--push
+      - name: Helm chart
+        run: |
+          mkdir -p bin/chart
+          helm lint deploy/helm/zeroray
+          helm package deploy/helm/zeroray --version "$RELEASE_VERSION" --app-version "$RELEASE_VERSION" -d bin/chart
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login -u "${{ github.actor }}" --password-stdin ghcr.io
+          helm push "bin/chart/zeroray-$RELEASE_VERSION.tgz" "oci://$IMAGE_PREFIX/charts"
+      - name: Binaries
+        run: |
+          mkdir -p bin/dist
+          for arch in amd64 arm64; do
+            for b in dataplane ray; do
+              CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath \
+                -ldflags "-s -w -X main.version=$RELEASE_VERSION -X main.revision=$GITHUB_SHA" \
+                -o "bin/dist/zeroray-$b-linux-$arch" "./cmd/$b"
+            done
+          done
+          (cd bin/dist && sha256sum zeroray-* > SHA256SUMS)
+      - name: Single-node installation bundles
+        run: |
+          GOBIN="$PWD/bin" go install github.com/google/go-containerregistry/cmd/crane@v0.20.3
+          export PATH="$PWD/bin:$PATH"
+          echo "${{ secrets.GITHUB_TOKEN }}" | crane auth login ghcr.io -u "${{ github.actor }}" --password-stdin
+          for arch in amd64 arm64; do
+            OUT="$PWD/bin/dist" deploy/single-node/build-bundle.sh "$RELEASE_VERSION" "$arch"
+          done
+      - name: SBOMs, notices and signatures
+        env:
+          CI_REGISTRY: ghcr.io
+          CI_REGISTRY_IMAGE: ${{ env.IMAGE_PREFIX }}
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          ci/scripts/supply-chain.sh supply-chain "$RELEASE_VERSION"
+          tar -czf bin/dist/supply-chain.tar.gz supply-chain
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          {
+            cat "$RELEASE_NOTES"
+            echo
+            echo "## Artifacts"
+            echo
+            for image in controlplane dataplane ray acme-ca; do
+              echo "- \`$IMAGE_PREFIX/$image:$RELEASE_VERSION\` (linux/amd64, linux/arm64)"
+            done
+            echo "- Helm chart \`oci://$IMAGE_PREFIX/charts/zeroray\` version $RELEASE_VERSION"
+            echo "- SBOMs (SPDX) and third-party notices: \`supply-chain.tar.gz\` ($(cat supply-chain/status.txt))"
+          } > release-notes.md
+          flags=""
+          [ "$RELEASE_PRERELEASE" = true ] && flags="--prerelease"
+          gh release create "$GITHUB_REF_NAME" --title "ZeroRay $RELEASE_VERSION" --notes-file release-notes.md $flags \
+            bin/dist/* bin/chart/*.tgz

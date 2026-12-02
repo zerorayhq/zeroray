@@ -1,0 +1,56 @@
+# ZeroRay ray
+
+The ray runs in the internal network next to the targets. It dials out to the data plane on TCP 443
+only, enrolls with a one-time token, verifies the access grant and the target allow-list of every stream,
+and then connects to the target (specification sections 4.5 and 5.5, FR-CON-01 to FR-CON-05). It has no
+listener except the observability endpoints on `127.0.0.1:9090`.
+
+## Configuration
+
+Environment variables (a YAML file named with `-config` or `ZERORAY_CONFIG` works too, ADR-0006). The names
+match the Compose file in `deploy/ray/` (agreed with WS12 on #38):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ZERORAY_ENROLLMENT_DATAPLANE_URL` | required | Tunnel host, `https://tunnel.<base-domain>`. |
+| `ZERORAY_ENROLLMENT_TOKEN` | | One-time token; needed only for the first start. Environment or `_FILE` only. |
+| `ZERORAY_STATE_DIR` | `/var/lib/zeroray/ray` | Key, certificate, CA bundle and configuration. Mount a volume; the image creates it owned by UID 65532. |
+| `ZERORAY_RAY_SERVER_CA_FILE` | | Extra CA certificates for the tunnel host certificate (development installations without a public certificate). |
+| `ZERORAY_RAY_TUNNELS` | `2` | Tunnels kept open. |
+| `ZERORAY_RAY_DRAIN_TIMEOUT` | `30s` | Drain period on SIGTERM when the configuration sets none. |
+| `ZERORAY_RAY_HOSTNAME` | host name | Name shown to administrators. |
+| `ZERORAY_RAY_GUACD_ADDR` | `127.0.0.1:4822` | guacd for RDP, VNC, SSH and telnet sessions. A literal loopback IP and port (not a host name), because guacd receives target credentials; the release image runs guacd next to the ray (ADR-0035). |
+| `ZERORAY_RAY_REMOTE_DISABLED` | `false` | Turn remote sessions off on a ray without guacd: `stream.remote` is not announced and remote streams are rejected as unsupported. |
+
+## Lifecycle
+
+1. First start: the ray generates an ECDSA P-256 key and a credential key, posts the CSR with the
+   token to `/enroll/v1/enroll`, and stores the certificate (30 days) in the state directory.
+2. It opens its tunnels to the endpoints returned at enrollment, receives its signed configuration and the
+   revocation list, and reports health and target probes every 10 seconds.
+3. From two thirds of the certificate lifetime it renews through `/enroll/v1/renew`; established streams
+   continue on the old certificate. The renewed certificate must chain to the CA from enrollment.
+4. Remote streams (`STREAM_TYPE_REMOTE`, RDP, VNC, SSH and telnet applications) pass the same grant and
+   allow-list checks; then WS6's gateway (`internal/ray/remote`) verifies the signed connection
+   parameters, opens stored credentials and runs the guacd session. Revoking the session or the ray,
+   or removing the application from the group, ends the session (ADR-0029).
+5. Degraded grace (ADR-0042, NFR-HA-02): a grant past its expiry is still accepted for its signed `dgr`
+   seconds only while the newest signed configuration the ray holds was issued at or before the
+   grant's expiry, that is while the control plane has not been heard from since. The control plane re-signs
+   the configuration every 60 seconds, so behind a healthy control plane this is off. Every stream accepted
+   this way is logged with its grant `jti`. Remote sessions get the same grace (the gateway accepts the
+   signed parameters for the same extra time).
+6. On SIGTERM it drains: no new streams, running ones until the drain timeout.
+7. A revoked ray stops and does not reconnect; start it with a new token to enroll it again.
+
+## Run
+
+```sh
+docker run -d --name zeroray-ray \
+  -e ZERORAY_ENROLLMENT_DATAPLANE_URL=https://tunnel.access.example.com \
+  -e ZERORAY_ENROLLMENT_TOKEN=<token> \
+  -v zeroray-ray:/var/lib/zeroray/ray \
+  <ray image>
+```
+
+Design notes: ADR-0003, ADR-0010 and ADR-0015.

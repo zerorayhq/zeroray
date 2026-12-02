@@ -1,0 +1,102 @@
+# Identity providers: Keycloak and Microsoft Entra ID
+
+Sources: specification sections 4.3 (flow A) and 5.2, FR-IDN-01 to FR-IDN-06, IF-1 identity providers,
+ADR-0018, the bundled realm fixture `test/fixtures/keycloak/realm-zeroray-dev.json.tmpl`.
+
+ZeroRay signs users in with OpenID Connect (authorization code flow with PKCE, `state` and `nonce`). It stores
+no passwords. Users and groups are kept as shadow records keyed by provider and subject or group ID, so policies
+can name them before the first login.
+
+## What every provider needs
+
+| Item | Value |
+| --- | --- |
+| Client type | Confidential web client, authorization code flow, PKCE with `S256` |
+| Redirect URI | `https://portal.<base-domain>/api/portal/v1/auth/callback` |
+| Post-logout redirect URI | `https://portal.<base-domain>/` |
+| Scopes | `openid profile email` (the default) |
+| Groups | A `groups` claim in the ID token (claim name configurable) |
+| Network | The control plane reaches the issuer's discovery document and token endpoint over TCP 443 (`controlplane.networkPolicy.externalEgressPorts`) |
+
+Register the provider with the Admin API (System Administrator) or in the admin UI under identity providers.
+Read the client secret from a file so it stays out of shell history:
+
+```sh
+jq -n --arg secret "$(cat client-secret.txt)" '{
+  display_name: "Company login", type: "keycloak",
+  issuer: "https://sso.example.com/realms/company",
+  client_id: "zeroray", client_secret: $secret,
+  email_domains: ["example.com"]
+}' | curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d @- "$ADMIN/identity-providers"
+```
+
+The secret is stored sealed and never returned (`client_secret_set: true`). `email_domains` drives home realm
+discovery (FR-IDN-02): a user who enters an address of that domain goes straight to this provider. Without it,
+the login page lists every enabled provider by `display_name`.
+
+Claim mapping defaults: `preferred_username` for the user name, `email`, `name` for the display name, and
+`groups` for the groups. Change them with `claims` if your provider uses other names.
+
+## Keycloak
+
+1. In the realm, create a client `zeroray`: client authentication on, standard flow on, direct access
+   grants off, PKCE method `S256`, and the redirect and post-logout URIs above.
+2. Add a **Group Membership** mapper to the client (or a dedicated client scope) with claim name `groups`,
+   "Full group path" off, and "Add to ID token" on. Policies then refer to groups by name, for example
+   `engineering`.
+3. For MFA rules (FR-IDN-04), the ID token must carry `amr`. Keycloak needs an **Authentication Method
+   Reference (AMR)** mapper on the client, and the authenticators in the browser flow need reference values
+   (`pwd` for the password form, `otp` for the OTP form). The chart's bundled realm shows a working setup
+   (`keycloak.bundled.amr.enabled`, described in the chart README). A TOTP login then yields
+   `amr: ["pwd","otp"]`. A user's first login that enrolls TOTP yields only `["pwd"]`, so a policy requiring
+   `otp` denies that first session.
+4. Register the provider with `type: "keycloak"` and `issuer` set to the realm URL
+   (`https://<keycloak>/realms/<realm>`). The issuer must be the exact URL that browsers see. If the control
+   plane reaches Keycloak under another name, as in the k3d profile, make that name resolve inside the
+   cluster rather than changing the issuer.
+
+The bundled Keycloak of the chart (`keycloak.bundled.enabled`) is a test dependency with a seeded realm and
+TOTP enforced. Use your own Keycloak in production.
+
+## Microsoft Entra ID
+
+1. In the Entra admin center, register an application (single tenant). Add a **Web** platform with the redirect
+   URI above and the front-channel logout URL `https://portal.<base-domain>/`.
+2. Create a client secret and note its expiry. ZeroRay does not warn before an IdP client secret expires,
+   so put the date in your calendar.
+3. Under **Token configuration**, add the groups claim: "Security groups", emitted in the ID token as Group ID.
+   Entra puts group object IDs (GUIDs) in the token, so policies refer to Entra groups by object ID.
+4. API permissions: `openid`, `profile`, `email` and `offline_access` (delegated). Grant admin consent.
+5. Register the provider with `type: "entra"`, `issuer` `https://login.microsoftonline.com/<tenant id>/v2.0`, and
+   `entra.tenant_id` set to the tenant ID, and `scopes` `["openid","profile","email","offline_access"]`, so that
+   Entra issues the refresh token that the claim refresh every 15 minutes needs (section 5.2).
+
+**Group overage.** If a user is in more groups than fit into the token (about 200 for the ID token), Entra
+sends a reference to Microsoft Graph instead of the groups. ZeroRay detects this and logs a warning, but
+does not resolve the groups through Graph yet (see Status). Such a user then has no groups, so group rules deny
+them. Limit the claim to the groups assigned to the application ("Groups assigned to the application" in
+token configuration) to stay under the limit.
+
+**MFA.** Entra puts `amr` values such as `pwd` and `mfa` in the ID token when Conditional Access requires MFA.
+Write MFA rules with the values your tenant sends: check a test session with `GET $ADMIN/sessions/{id}`, which
+shows the session's `amr`.
+
+## Check a provider
+
+1. `GET $ADMIN/identity-providers` shows it `enabled`.
+2. Log in at `https://portal.<base-domain>/`. The audit log has an `auth` / `login` event with the provider, and
+   `GET $ADMIN/sessions?user_id=<user id>` shows the session with its groups and `amr`.
+3. A failed login is audited with its reason (`auth` / `login` with outcome `failure`). The browser only sees a
+   generic error.
+
+## Status
+
+- Microsoft Graph group resolution on overage (`entra.resolve_group_overage`, section 5.2) is not implemented
+  yet: the control plane logs the overage and continues without groups. The Entra ID test fixture that goes
+  with it is planned for M2.
+- Admin login through the identity provider (`admin_client`) and IdP group to role mappings
+  (`/admin-role-mappings`) are in WS2 !134. Until it merges, administrators use API tokens.
+- Claims are refreshed every 15 minutes with the session's refresh token (section 5.2). A provider that issues
+  no refresh token leaves the session's groups as they were at login until it ends, so group changes and
+  disabled accounts take effect only at the next login. Keycloak issues refresh tokens by default. Entra ID
+  issues them only with the `offline_access` scope, so add it to `scopes` for Entra providers.

@@ -1,0 +1,678 @@
+# ZeroRay administrator guide
+
+This guide is for the people who run ZeroRay day to day: they publish applications, decide who may use
+them, watch the audit log and keep the installation healthy. It describes the admin UI and the Admin API as
+they are on `main`.
+
+How to install ZeroRay is not repeated here:
+
+- [Single-node install](../../deploy/single-node/README.md): one Ubuntu server with K3s, Keycloak, Let's Encrypt
+  and a ray, set up by one script. Start here for a demo or a small installation.
+- [Operator guide](../operations/README.md): the Helm chart, the data plane join, certificates, rays
+  with Compose, identity providers, monitoring, SIEM, backup and upgrade in depth.
+
+End users have their own [user guide](user-guide.md).
+
+Contents:
+
+1. [How ZeroRay works](#1-how-zeroray-works)
+2. [Administrator roles](#2-administrator-roles)
+3. [Signing in to the admin UI](#3-signing-in-to-the-admin-ui)
+4. [Working in the admin UI](#4-working-in-the-admin-ui)
+5. [Identity providers](#5-identity-providers)
+6. [Administrator role mappings and API tokens](#6-administrator-role-mappings-and-api-tokens)
+7. [Ray groups, rays and enrollment tokens](#7-ray-groups-rays-and-enrollment-tokens)
+8. [Applications](#8-applications)
+9. [Stored credentials and SSH host keys](#9-stored-credentials-and-ssh-host-keys)
+10. [Policies](#10-policies)
+11. [Webhook endpoints](#11-webhook-endpoints)
+12. [Sessions](#12-sessions)
+13. [Certificates and ACME](#13-certificates-and-acme)
+14. [Audit log and SIEM export](#14-audit-log-and-siem-export)
+15. [Session recordings](#15-session-recordings)
+16. [Dashboard, issues and monitoring](#16-dashboard-issues-and-monitoring)
+17. [System settings](#17-system-settings)
+18. [Emergency access: break-glass token and break-glass account](#18-emergency-access-break-glass-token-and-break-glass-account)
+19. [Backup and restore](#19-backup-and-restore)
+20. [Upgrades](#20-upgrades)
+21. [Troubleshooting](#21-troubleshooting)
+
+Conventions: `<domain>` is your base domain (for example `example.com`). `$ADMIN` is the Admin API base URL
+`https://admin.<domain>/api/admin/v1` and `$TOKEN` an API token (section 6). Every Admin API write that
+changes an existing resource needs `If-Match` with the resource's `etag`. The contract is
+[`api/openapi/admin.yaml`](../../api/openapi/admin.yaml).
+
+## 1. How ZeroRay works
+
+ZeroRay publishes internal applications to browsers without a VPN client. It has three parts:
+
+| Part | Where it runs | What it does |
+| --- | --- | --- |
+| **Control plane** | Management network | Admin UI and Admin API, sign-in through the identity provider, policy decisions, the internal certificate authority, the audit log and the recordings index. Keeps its keys in a PKCS#11 token (SoftHSM2 by default). |
+| **Data plane** | DMZ, public TCP 443 | Serves the portal (`portal.<domain>`), every published web application (`<slug>.<domain>`), the browser side of remote sessions and the ray tunnels (`tunnel.<domain>`). Enforces the control plane's decisions on every request. |
+| **Ray** | Inside each internal network | Opens an outbound tunnel to the data plane and forwards the allowed traffic to the targets next to it. Needs no inbound firewall opening. Also runs the remote desktop gateway for RDP, VNC, SSH and telnet. |
+
+A user signs in at the portal through your identity provider (Keycloak or Microsoft Entra ID). For each
+application, the policy engine evaluates the application's **policy** against the user, their groups and the
+request context (time, location, IP address, browser, operating system, MFA). Access is **denied by
+default**: an application without a policy that allows the user is invisible and unreachable. Decisions are
+re-evaluated continuously: policy changes, revocations and terminated sessions take effect within about 10
+seconds, while time-window and client context changes apply at the next grant renewal, within 5 minutes.
+
+## 2. Administrator roles
+
+ZeroRay has three administrator roles. They separate *making an application reachable* from *deciding who
+may use it*.
+
+| Area | System Administrator | Policy Administrator | Auditor |
+| --- | --- | --- | --- |
+| Identity providers, certificates, system settings, SIEM export | write | read | read |
+| Ray groups, rays, enrollment tokens | write | read | read |
+| Applications (address, protocol, ray group, credentials, recording) | write | read | read |
+| Policies, sub-policies, webhook endpoints, assigning policies to applications | read | write | read |
+| Active sessions: list and terminate | write | write | read |
+| Audit log: read, search, verify | read | read | read |
+| Recordings: search, replay, export | yes | no | yes |
+| Administrator role mappings and API tokens | write | none | read |
+
+A System Administrator can publish an application but cannot grant anyone access to it; a Policy
+Administrator can grant access but cannot change where an application points. A person who needs both holds
+both roles, through two group mappings. The admin UI shows only the areas and buttons your roles allow.
+
+## 3. Signing in to the admin UI
+
+The admin UI is served by the control plane at `https://admin.<domain>/`. It should be reachable from the
+management network only: the chart restricts it with `controlplane.networkPolicy.adminIngressFrom`, and a
+public front end should add an IP allow list.
+
+### With the identity provider (normal case)
+
+1. Open `https://admin.<domain>/`.
+2. Select **Sign in with <provider>**. You sign in at the identity provider with your password and second
+   factor and come back to the dashboard.
+3. Your roles come from your groups at the identity provider and the **Administrator roles** mappings
+   (section 6). They are recomputed on every request, so removing a group or a mapping takes effect without a
+   new login (group changes at the identity provider after the next claim refresh, at most 15 minutes).
+
+If you see **Login failed** with *The identity provider did not complete the login, or your groups map to no
+administrator role.*, either the sign-in at the identity provider failed or your account is in no group that
+is mapped to a role.
+
+With the single-node install, the bundled Keycloak imports the realm `zeroray-dev` with the group
+`zeroray-admins` and the first administrator account `alice` in that group, and the installer maps the group
+to **System Administrator**. Its initial
+password is in the Secret `zeroray-generated` in the namespace `zeroray-controlplane` (key
+`alice-password`); the first login enrolls TOTP. See the [single-node install](../../deploy/single-node/README.md).
+
+Admin login through an identity provider needs two things:
+
+- the control plane's admin origin, Helm value `controlplane.identity.adminURL` (for example
+  `https://admin.example.com`), and
+- an **admin client** on the identity provider (section 5) with the redirect URI
+  `https://admin.<domain>/api/admin/v1/auth/callback`.
+
+Without them the login page says *No identity provider is configured for admin login*; API tokens and
+the break-glass access (section 18) keep working.
+
+### Admin sessions
+
+Admin sessions use the same idle timeout and absolute lifetime as portal sessions (section 17). **Log out**
+in the top bar ends the session. Every change you make is written to the audit log under your name.
+
+## 4. Working in the admin UI
+
+- **Navigation.** The menu groups the areas: *Overview* (Dashboard, Issues), *Access* (Applications,
+  Policies, Webhook endpoints), *Connectivity* (Ray groups, Rays, Enrollment tokens), *Identity*
+  (Identity providers, Sessions), *Certificates*, *Audit* (Audit log, Recordings, SIEM export) and *System*
+  (Settings, Administrator roles, API tokens).
+- **Help.** Every page has a **Help** panel with a short description of the page, in every UI language.
+- **Language.** The admin UI is available in English, German, Italian, Russian, Bulgarian, Czech and
+  Romanian (Moldova). Use the language selector in the top bar.
+- **Lists** have filters (**Apply filters**, **Reset**) and **Load more** for long lists. **New ...** creates
+  a resource.
+- **Secrets** (client secrets, passwords, private keys, HMAC secrets) are write-only. After saving you see
+  *A value is stored*; leave the field empty to keep it, or type a new value to replace it.
+- **One-time values** (API tokens, enrollment tokens) are shown once in *Copy the token now*. Copy them
+  before you select **I have copied it**.
+- **Concurrent edits.** If another administrator saved the same item while you were editing, you see
+  *Someone else changed this in the meantime* with a field-by-field comparison. **Apply my changes to the
+  latest version** keeps their changes to fields you did not touch; **Discard my changes and reload** drops
+  yours.
+- **Deleting** asks for confirmation. Every create, change and delete is audited with the values before and
+  after (secrets redacted).
+
+## 5. Identity providers
+
+*Identity > Identity providers* (System Administrator). ZeroRay signs users and administrators in with
+OpenID Connect and stores no passwords. Users and groups are kept as shadow records, so policies can name them
+before their first login.
+
+To add a provider, select **New identity provider** and fill in:
+
+| Field | Meaning |
+| --- | --- |
+| Display name | Shown on the login page (**Sign in with ...**) |
+| Type | **Keycloak** or **Microsoft Entra ID** (Entra adds *Tenant ID* and *Resolve group overage*) |
+| Issuer URL | The OIDC issuer exactly as browsers see it, for example `https://keycloak.example.com/realms/zeroray` |
+| Client ID, Client secret | The confidential client for the **portal**, with redirect URI `https://portal.<domain>/api/portal/v1/auth/callback` |
+| Scopes | Default `openid profile email`. Add `offline_access` for Entra ID so that claims can be refreshed |
+| Claims | User name, email, display name and groups claims (defaults `preferred_username`, `email`, `name`, `groups`) |
+| Email domains | Users who enter an address in one of these domains go straight to this provider |
+| Admin client ID, Admin client secret | A separate client for **admin** login, redirect URI `https://admin.<domain>/api/admin/v1/auth/callback`. Leave empty to disallow admin login through this provider |
+| Enabled | Disable to stop new sign-ins; existing sessions end at their next claim refresh, within 15 minutes |
+
+With one enabled provider, the portal sends users straight to it. With several, the portal asks for the email
+address or offers a list.
+
+**Groups.** Policies and role mappings use the group IDs the provider sends in the groups claim: group names
+for Keycloak with the *Group Membership* mapper and "Full group path" off (for example `engineering`), object
+IDs (GUIDs) for Entra ID.
+
+**MFA.** For MFA rules (section 10) the ID token must carry `amr`. The bundled Keycloak realm sends `pwd` and
+`otp` for a TOTP login. Security keys (WebAuthn, `amr` value `hwk`) are not part of the chart's bundled realm;
+the single-node installer enables them as an alternative to TOTP. Check the values your provider actually sends
+in a session's *Authentication methods*.
+
+Provider set-up steps on the Keycloak and Entra ID side are in
+[identity-providers.md](../operations/identity-providers.md).
+
+### Managing users in the bundled Keycloak
+
+ZeroRay does not manage user accounts. With the bundled Keycloak, use its admin console. In the
+single-node install it is not published; reach it with a port-forward:
+
+```sh
+kubectl -n zeroray-idp port-forward svc/zeroray-keycloak 8080:8080   # then open http://localhost:8080/admin/
+```
+
+The Keycloak admin user is `admin`; its password is in the Secret `zeroray-generated` in the namespace
+`zeroray-controlplane`, key `keycloak-admin-password`. Use
+the console to create users, put them in groups, reset passwords, and remove a lost TOTP device or security
+key (*Users > user > Credentials*). The user is asked to set up a new factor at the next login. The bundled
+Keycloak is meant for demos and tests; connect your own Keycloak or Entra ID in production.
+
+## 6. Administrator role mappings and API tokens
+
+### Administrator roles
+
+*System > Administrator roles* (System Administrator writes, Auditor reads). A mapping gives every member of
+an identity provider group one role:
+
+1. Select **New role mapping**.
+2. Choose the **Identity provider**, enter the **Group ID at the identity provider** (the value in the groups
+   claim, not a display label), optionally a display name, and the **Role**.
+
+A user's roles are the union of all mapped groups. Typical set-up with Keycloak groups (the single-node
+installer creates only the `zeroray-admins` mapping; create the others yourself):
+
+| Group | Role |
+| --- | --- |
+| `zeroray-admins` | System Administrator |
+| `zeroray-policy-admins` | Policy Administrator |
+| `zeroray-auditors` | Auditor |
+
+Create the groups in the identity provider first. The last System Administrator mapping cannot be changed or
+deleted unless the break-glass account is enabled (section 18), so you cannot lock everyone out by accident.
+
+Because a System Administrator cannot write policies, map a Policy Administrator group before you publish the
+first application through the UI.
+
+### API tokens
+
+*System > API tokens* (System Administrator). An API token lets a script or another system use the Admin
+API with one role. Creating a token is a role assignment and is audited with the creator and the role.
+
+1. Select **New API token**, enter a name and choose the role.
+2. Copy the value from *Copy the token now*. It is never shown again; store it in a secret store.
+3. Use it as `Authorization: Bearer <token>`.
+
+Every change made with a token is attributed to the token in the audit log. Delete a token to revoke it.
+Never keep tokens in shell history on shared hosts; read them from a file.
+
+## 7. Ray groups, rays and enrollment tokens
+
+*Connectivity* (System Administrator). A **ray group** is a set of rays in the same network
+segment. An application names one group, and each new connection goes to the least-loaded healthy ray
+in it. Run at least two rays per group, on different hosts. The single-node installer creates the group
+`local` with one ray in the cluster.
+
+To roll out a ray:
+
+1. **Ray groups > New ray group**: name it after the network, for example `dc1-web`.
+2. **Enrollment tokens > New enrollment token**: kind **Ray enrollment**, the group, a description and
+   the validity (at most 24 hours). Copy the token; it is shown once and works for one enrollment.
+3. Start the ray on a host in that network with Docker Compose from `deploy/ray/`, with
+   `ZERORAY_DATAPLANE_URL=https://tunnel.<domain>` and the token. Details, firewall rules and private CA
+   trust: [rays.md](../operations/rays.md).
+4. **Rays** shows it **Online** with its version, last contact, tunnels, certificate and open streams.
+
+States: **Online**, **Offline** (no tunnel), **Draining** (stopping, takes no new streams), **Revoked**.
+
+- **Revoke** a ray whose host may be compromised. Its certificate is revoked and its tunnels close at
+  once. Rebuild the host and enroll a new ray with a new token; never reuse the old state volume.
+- Delete an unused or leaked enrollment token. If a leaked token was already used, revoke the ray that
+  used it.
+- Upgrade rays one at a time per group, after the cluster (see [rays.md](../operations/rays.md)).
+
+Enrollment tokens of kind **Data plane join** are for data plane replicas, not rays. See
+[data-plane-join-tokens.md](../operations/data-plane-join-tokens.md).
+
+## 8. Applications
+
+*Access > Applications*. A System Administrator defines where an application points; a Policy Administrator
+assigns the policy that decides who may use it.
+
+### Creating an application (System Administrator)
+
+Select **New application**:
+
+| Field | Meaning |
+| --- | --- |
+| Name, Description | Shown to users in the portal |
+| Hostname label | The application's public name: label `wiki` becomes `https://wiki.<domain>/`. Lowercase letters, digits and hyphens |
+| Protocol | **HTTP** or **HTTPS** for web applications; **RDP**, **VNC**, **SSH** or **Telnet** for remote access in the browser |
+| Target host, Target port | The address as the ray sees it (host name or IP) |
+| Ray group | The group whose rays reach the target |
+| Enabled | A disabled application cannot be opened |
+
+**Web applications (HTTP, HTTPS):**
+
+- *Verify the target certificate* (HTTPS, on by default). Turning it off is audited. Prefer adding the
+  target's CA under *Trusted CA certificates (PEM)* or setting the *TLS server name*. Without a per-application
+  bundle, the default trust from the settings applies, plus the private ACME CA (section 13).
+- *Request timeout* (default 60 s) and *Maximum request body* (default 100 MiB).
+- *Send identity headers*: passes the user and their groups to the target in request headers, for
+  applications that use header-based single sign-on.
+- *Send the public hostname as Host*: forwards `wiki.<domain>` instead of the target host name, for
+  applications that check the Host header.
+
+**Remote applications (RDP, VNC, SSH, telnet):**
+
+- *Allow clipboard*, *Allow file transfer*: both off by default.
+- *Target credentials*: **Ask the user** (the user types them for each session; nothing is stored) or
+  **Stored credentials** (section 9).
+- RDP: *RDP security mode* (Network Level Authentication by default, TLS, Standard RDP or Negotiate), *RDP
+  domain*, *Ignore the RDP server certificate*.
+- *Session recording*: **Off**, **On** (the session continues if recording fails) or **Required** (the
+  session does not start, or ends, if it cannot be recorded). *Recording retention (days)* overrides the
+  default from the settings. See section 15.
+
+### Assigning a policy (Policy Administrator)
+
+On the application's page, the **Access policy** box shows *No policy* until one is assigned: nobody can open
+the application then. Choose a policy and select **Assign policy**. Only policies of kind *Policy* can be
+assigned; sub-policies cannot.
+
+A published application is reachable at `https://<slug>.<domain>/` and appears in the portal of every user the
+policy allows. Check it by signing in at the portal as such a user and finding the `access` / `allow` entry in
+the audit log.
+
+## 9. Stored credentials and SSH host keys
+
+### Stored credentials
+
+With *Target credentials* set to **Stored credentials**, ZeroRay signs users in to the target with a
+shared account, so users never learn the password or key:
+
+- *User name* and *Password* for RDP, VNC, SSH and telnet.
+- For SSH also *SSH private key (PEM)* and *Private key passphrase*. A key is the better choice: put its
+  public half in the target account's `authorized_keys`, ideally restricted to the ray network
+  (`from="<ray network>"`).
+
+Credentials are stored encrypted with the control plane's master key, are never shown again, and never reach
+the browser; only the ray receives them for the session.
+
+**Changing the target host or port clears the stored credentials.** Enter them again after you move an
+application to another host or port, so a password never goes to a host it was not meant for.
+
+### SSH host keys
+
+ZeroRay protects SSH sessions against a changed or impersonated target:
+
+1. The first SSH connection to an application learns the target's host key and pins it. The application page
+   then shows *Pinned SSH host key* with its SHA-256 fingerprint, and the audit log has
+   `system.host_key_pin`.
+2. Later connections to a target that presents another key are refused before any login, and the audit log
+   has `system.host_key_mismatch`. The user sees that the target cannot be reached.
+
+If the target's key changed legitimately (re-installed server), verify the new fingerprint with the server's
+owner and clear the pin through the Admin API, so that the next connection pins again; or set the new key
+directly:
+
+```sh
+# clear the pin
+curl -sS -X PATCH -H "Authorization: Bearer $TOKEN" -H "If-Match: <etag>" -H 'Content-Type: application/json' \
+  -d '{"remote":{"ssh_host_key":null}}' "$ADMIN/applications/<id>"
+# or set it: {"remote":{"ssh_host_key":{"public_key":"ssh-ed25519 AAAA..."}}}
+```
+
+Changing the target host, port or protocol also clears the pin. To avoid any first-use window, create the
+application disabled, set the key, then enable it.
+
+## 10. Policies
+
+*Access > Policies* (Policy Administrator writes; everyone else reads). A policy is a tree of conditions. A
+**sub-policy** is a reusable tree that other policies include; it is never assigned to an application.
+
+### Building a policy
+
+1. Select **New policy**, give it a name and choose the kind (*Policy* or *Sub-policy*).
+2. Build the tree in the **Tree** view, or edit the document (format `zeroray.policy/v1`) in the **JSON**
+   view.
+3. Combine conditions with **All of (AND)**, **Any of (OR)** and **Not**, and include sub-policies with
+   **Sub-policy**. Use **Add condition**, **Move up**, **Move down** and **Remove**; give nodes an optional label
+   so that the decision trace is readable.
+4. Set the policy's **Time zone** (IANA name such as `Europe/Prague`; default UTC) for date and time rules.
+5. Save. Invalid trees cannot be saved; the problem is shown next to the node.
+
+Condition types:
+
+| Condition | Matches when |
+| --- | --- |
+| **Users** | The user's subject ID at the chosen identity provider is listed |
+| **Groups** | The user is in one of the listed group IDs |
+| **Multi-factor authentication** | The login carries one of the listed methods (`amr`, for example `otp` or `hwk`) or levels (`acr`) |
+| **Browser** | The browser family is Chrome, Firefox, Edge or Safari as listed |
+| **Minimum browser version** | The browser's major version is at least the given one; a browser left empty is denied |
+| **Operating system** | Windows, macOS, Linux, iOS, Android or ChromeOS as listed |
+| **Date range** | The request falls between two dates (inclusive) |
+| **Time window** | The request falls on the listed days between two times; a window that ends before it starts runs past midnight |
+| **Country** | The client's country (ISO codes such as `CZ`) is listed. Needs the GeoIP database (`controlplane.geoip`); unknown locations never match |
+| **IP range** | The client address is in one of the CIDR ranges |
+| **External check (webhook)** | An external system says allow (section 11). *While no verdict is known* and *On error or timeout* choose what the rule counts as |
+
+Browser and operating system are reported by the user's device and can be forged. Use them as hygiene
+signals, not as proof of device state.
+
+A typical policy for an internal application: **All of** { *Groups* `engineering`, *Multi-factor
+authentication* `otp`, `hwk` }. Keep group names and MFA methods exactly as your identity provider sends them.
+
+### Testing with a dry run
+
+**Dry-run** (on a saved policy) describes a user and a request: identity provider, subject, groups, `amr` and
+`acr`, client IP, country, user agent, time, and an assumed verdict for each webhook. **Run dry-run** shows the
+decision and a decision trace that marks every node as *matches*, *does not match*, *pending* or *skipped*.
+Nothing is changed and no webhook is called. *Evaluate my unsaved changes* tests the draft before saving.
+
+### Versions and changes
+
+- Every save creates a version. **Version history** shows earlier versions; **Load into the editor** brings an
+  old version back, and saving makes it current.
+- **Used by** lists the applications and policies that use this policy.
+- Changes reach active sessions within about 10 seconds; a session that is no longer allowed ends.
+  Conditions that depend on time or on the client context (time window, date range, IP range, country, browser)
+  are re-checked at the next grant renewal, within 5 minutes.
+- If another administrator saved a newer version while you edited, you are offered to merge your edits into
+  it.
+
+## 11. Webhook endpoints
+
+*Access > Webhook endpoints* (Policy Administrator). A webhook rule asks an external system (for example a
+ticketing or approval system, or a device posture service) for a verdict.
+
+| Field | Meaning |
+| --- | --- |
+| URL | The external system's endpoint |
+| HMAC secret | Signs ZeroRay's calls (at least 32 characters); stored encrypted |
+| Trusted CA certificates | For an endpoint with a private certificate |
+| Timeout | Default 3000 ms |
+| Default verdict lifetime | How long a verdict is cached when the external system sends no lifetime (default 300 s) |
+| Callback authentication | How the external system authenticates when it pushes verdict changes: HMAC signature or mutual TLS |
+
+While a verdict is pending, users see the *Waiting for approval* page, which retries for the *Waiting page
+timeout* from the settings. Verdict changes pushed by the external system take effect on active sessions. The
+list shows the last successful call and the last error.
+
+## 12. Sessions
+
+*Identity > Sessions* lists users' portal sessions with user, email, identity provider, client IP and
+country, start and end. The detail shows the authentication methods (`amr`), browser, idle timeout,
+absolute expiry and the applications used.
+
+**Terminate session** (System Administrator or Policy Administrator) ends a session at once, with an optional
+reason. All of the user's application sessions in that portal session end within seconds, and the user must
+sign in again and is checked against the current policies. Use it, for example, when a device is lost or an
+employee leaves (also disable the account at the identity provider).
+
+Sessions also end on logout, idle timeout, absolute lifetime, a failed claim refresh (for example a disabled
+account at the identity provider), and when the client's IP address or browser changes.
+
+## 13. Certificates and ACME
+
+*Certificates* (System Administrator). ZeroRay uses three kinds of certificates:
+
+| Kind | Certificates | Handled by |
+| --- | --- | --- |
+| Public | `portal.<domain>`, `tunnel.<domain>`, `*.<domain>` on the data plane; the Admin API host | You: Kubernetes Secret, ACME or upload |
+| Internal applications | Server certificates of HTTPS targets | Your private CA, or the bundled private ACME CA |
+| ZeroRay components | Mutual TLS between control plane, data planes and rays | The built-in internal CA, automatically |
+
+The **Certificates** list shows each certificate's source, host names, status (**Pending**, **Valid**,
+**Expiring soon**, **Expired**, **Failed**) and expiry. A certificate close to expiry also raises an issue on
+the dashboard.
+
+Sources:
+
+- **Kubernetes secret**: the data plane certificate from `dataplane.tls.existingSecret`. Replace the Secret to
+  renew it; it cannot be changed in the UI.
+- **ACME**: ZeroRay obtains and renews the certificate itself. Enter the *Hostnames* (one per line,
+  wildcards allowed), the *ACME directory URL* (for example Let's Encrypt
+  `https://acme-v02.api.letsencrypt.org/directory`), the *Challenge type* and an *ACME account email*.
+  **DNS-01** (default, required for wildcards) needs a *DNS provider* configured on the control plane,
+  currently `google-cloud-dns` (Helm values `controlplane.pki.acme.googleCloudDNS`). HTTP-01 and TLS-ALPN-01
+  are answered by the data plane replicas where the installation supports it; otherwise the form answers
+  that the challenge is not available. Certificates renew automatically at two thirds of their lifetime.
+- **Upload**: paste the certificate chain and the private key (PEM). Renew by uploading a new one.
+- **Self-signed**: for tests only.
+
+**Renew now** requests a new certificate at once, for example after a key compromise; the current certificate
+stays in use until the new one is issued. Failed orders show *Last error* and retry with back-off.
+
+The single-node install obtains the public certificates with Let's Encrypt in its front end; see the
+[single-node install](../../deploy/single-node/README.md).
+
+**Private ACME CA.** With `acmeCA.enabled`, the chart runs a private ACME CA (step-ca with its keys in
+SoftHSM2) for the internal HTTPS targets. Target web servers get certificates with any ACME client from
+`https://zeroray-acme-ca.<control plane namespace>.svc/acme/acme/directory`, and every ray trusts its
+root automatically. Restrict the names it may issue with `acmeCA.allowedDNSNames`.
+
+More detail: [certificates.md](../operations/certificates.md).
+
+## 14. Audit log and SIEM export
+
+### Audit log
+
+*Audit > Audit log* (all roles). Every access decision, sign-in and administrative change is recorded, in four
+classes: **Access** (allow and deny, application sessions), **Authentication** (login, logout, lockouts),
+**Administration** (every change with the values before and after, secrets redacted, attributed to the
+administrator or API token), and **System** (ray enrollment, data plane joins, certificates, host keys,
+component state).
+
+- Filter by class, actor, application, outcome and time range; open an entry for the **Complete entry**.
+- A denial names the reason (*Denied by the policy*, *No policy assigned*, *Policy not usable*, *Application
+  disabled*, *Client context changed*, *Waiting for an external check*, *Evaluation error*) and links to the
+  decision trace that shows which rule decided.
+- Users see a **request ID** on error and denial pages. Search for it to find the matching entry.
+
+**Verify the audit chain.** Entries are hash-chained and cannot be changed or deleted by the application.
+**Verify** checks that no entry was changed, removed or inserted (leave the times empty for the whole log).
+The result is *The chain is intact*, or *The chain is broken* with the first problem. Old entries are pruned
+after the audit retention (section 17); a signed checkpoint keeps the remaining chain verifiable. Verify after
+every restore and upgrade.
+
+### SIEM export
+
+*Audit > SIEM export* (System Administrator). Audit entries are forwarded over syslog to your SIEM:
+
+| Field | Meaning |
+| --- | --- |
+| Host, Port | The syslog receiver (default port 6514) |
+| Transport | **TCP with TLS** (recommended) or UDP, which can lose messages |
+| Format | **ArcSight CEF** or **Key-value (Splunk)** |
+| TLS server name, Trusted CA certificates | For the TLS connection |
+| Exported classes | Which classes to send (default all four) |
+
+Delivery is at least once: after an outage the export continues where it stopped. The list shows *Events not
+yet sent*, the last delivery and the last error. More detail: [siem.md](../operations/siem.md).
+
+## 15. Session recordings
+
+Remote sessions (RDP, VNC, SSH, telnet) are recorded when the application's *Session recording* is **On** or
+**Required** (section 8). Users see a notice before the session and an indicator during it. Web applications
+are not recorded.
+
+*Audit > Recordings* (Auditor and System Administrator only):
+
+- Search by user, application and time. The state is **Recording**, **Complete** or **Failed**.
+- **Start replay** plays a completed recording in the browser, with play, pause, seek and speed. Starting a
+  replay is audited.
+- The integrity status shows whether the recording was *Verified against the audit chain*.
+- **Export file** downloads the recording; exports are audited too.
+- Recordings are deleted automatically after the retention period (90 days by default, per application
+  configurable). A System Administrator can delete one earlier; the deletion is audited.
+
+Recordings are stored in the S3-compatible object store configured in the chart (the bundled MinIO is a test
+dependency). The notice text users see is set in the settings (section 17).
+
+## 16. Dashboard, issues and monitoring
+
+**Dashboard** (*Overview*): component health of the control plane, the data plane replicas and the
+rays; active sessions, remote sessions and sessions being recorded; rays online and offline;
+critical issues and warnings; and the recent denials with a link to their audit entry. It refreshes
+automatically.
+
+**Issues**: problems the installation detects by itself, such as a ray that stopped reporting, a data
+plane replica that is down, a failing target or a certificate close to expiry. Filter by severity
+(**Critical**, **Warning**, **Information**) and state. An issue closes on its own when the cause is gone.
+
+For Prometheus, Grafana and Zabbix integration and what to alert on first, see
+[monitoring.md](../operations/monitoring.md).
+
+## 17. System settings
+
+*System > Settings* (System Administrator writes, others read):
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| Session idle timeout | 1800 s (30 min) | A portal or admin session ends after this long without activity (300 to 86400 s) |
+| Absolute session lifetime | 36000 s (10 h) | A session ends after this long regardless of activity (900 to 604800 s) |
+| Default recording retention | 90 days | For applications without their own retention |
+| Recording notice (English), (German) | | Text users must accept before a recorded session. German is shown in the German portal, English in every other language |
+| Audit retention | 400 days | Older audit entries are pruned (at least 30) |
+| Waiting page timeout | 10 s | How long the waiting page retries a pending webhook decision |
+| Default trust for HTTPS targets (PEM) | | CA certificates trusted for every HTTPS target; the private ACME root is always trusted too |
+| Allow emergency login | off | Enables the break-glass account (section 18) |
+
+## 18. Emergency access: break-glass token and break-glass account
+
+There are two separate emergency mechanisms. Keep both off in normal operation.
+
+### Break-glass token (bootstrap)
+
+A bearer token with the System Administrator role, generated by the chart with
+`controlplane.breakGlassToken.generate=true` (stored in the Secret `zeroray-generated`, key
+`break-glass-token`) or provided with `controlplane.breakGlassToken.existingSecret`. It exists for the first
+setup and automation:
+
+```sh
+TOKEN=$(kubectl -n zeroray-controlplane get secret zeroray-generated -o jsonpath='{.data.break-glass-token}' | base64 -d)
+curl -sS -H "Authorization: Bearer $TOKEN" "$ADMIN/me"
+```
+
+Use it to create the first role mappings or role-scoped API tokens, then turn it off
+(`controlplane.breakGlassToken.generate=false` and `helm upgrade`). The control plane reads the token only at
+start, so restart it after rotating the token. Details: chart README, section "Break-glass token".
+
+### Break-glass account (identity provider outage)
+
+A local System Administrator account with password and TOTP for the case that no identity provider works.
+It is configured only through environment variables of the control plane and can log in only while
+**Allow emergency login** is on in the settings.
+
+1. Choose a strong password and create its Argon2id hash in PHC format, for example with the `argon2` tool
+   (Debian/Ubuntu package `argon2`; `-m 16` means 64 MiB):
+
+   ```sh
+   printf '%s' "$PASSWORD" | argon2 "$(openssl rand -hex 16)" -id -t 3 -m 16 -p 4 -l 32 -e
+   ```
+
+   The minimum is 19 MiB memory, one pass and a 16-byte salt.
+2. Create a TOTP secret (base32, at least 128 bits, for example `openssl rand 20 | base32`) and add it to an
+   authenticator app as a 6-digit, 30-second SHA-1 TOTP.
+3. Store both in a Secret in the control plane namespace and pass them with `controlplane.extraEnv`:
+
+   ```yaml
+   controlplane:
+     extraEnv:
+       - name: ZERORAY_IDENTITY_BREAK_GLASS_PASSWORD_HASH
+         valueFrom: {secretKeyRef: {name: zeroray-break-glass, key: password-hash}}
+       - name: ZERORAY_IDENTITY_BREAK_GLASS_TOTP_SECRET
+         valueFrom: {secretKeyRef: {name: zeroray-break-glass, key: totp-secret}}
+   ```
+
+   The user name is `breakglass` unless `identity.break_glass_username` is set.
+4. Keep the password and the TOTP device in a sealed, access-controlled place (for example a safe), apart
+   from each other.
+
+During an identity provider outage nobody can sign in to the admin UI to change the setting, so turn on
+**Allow emergency login** with a System Administrator API token or the break-glass token:
+
+```sh
+ETAG=$(curl -sSi -H "Authorization: Bearer $TOKEN" "$ADMIN/settings" | awk 'tolower($1)=="etag:"{print $2}' | tr -d '\r')
+curl -sS -X PATCH -H "Authorization: Bearer $TOKEN" -H "If-Match: $ETAG" -H 'Content-Type: application/json' \
+  -d '{"break_glass":{"enabled":true}}' "$ADMIN/settings"
+```
+
+The admin login page then shows **Emergency login** with user name, password and
+one-time code. Every attempt is audited. Five failed attempts lock the account for 15 minutes. Turn the
+setting off as soon as the identity provider works again: that also ends all break-glass sessions, which do
+not appear in the sessions list.
+
+## 19. Backup and restore
+
+Back up three things, and store the secrets apart from the data:
+
+- the **PostgreSQL database** (configuration, users, policies, audit log, encrypted credentials),
+- the **PKCS#11 token volume** `zeroray-controlplane-token` (master key, internal CA, grant signing key;
+  without it the encrypted data in the database cannot be read),
+- the generated **Secrets** (`zeroray-generated` and the data plane join token Secret).
+
+`deploy/backup/backup.sh <data-dir> <secrets-dir>` takes all three; `deploy/backup/restore.sh` restores them
+into a new installation. Back up after installing, before every upgrade, and after rotating keys. Recordings
+live in the object store and are backed up with its own tools. Test a restore regularly.
+
+The full procedure: [backup-and-restore.md](../operations/backup-and-restore.md).
+
+## 20. Upgrades
+
+1. Read the release notes in [`docs/releases/`](../releases/) for the target version.
+2. Back up (section 19) and check that the dashboard shows no open critical issue.
+3. Upgrade the chart with `helm upgrade` and your values file. The control plane restarts and migrates the
+   database; meanwhile established sessions continue for up to 5 minutes and new logins wait. The data plane
+   rolls without downtime.
+4. Upgrade the rays afterwards, one per group at a time.
+5. Sign in at the portal, open an application, and **Verify** the audit chain.
+
+`helm rollback` does not undo database migrations; if the upgrade migrated the database, roll back together
+with the backup. The full procedure: [upgrade.md](../operations/upgrade.md). For the single-node install,
+follow its [upgrade section](../../deploy/single-node/README.md#upgrade).
+
+## 21. Troubleshooting
+
+Start with the user's **request ID** and time: search the audit log for it.
+
+| Symptom | Check |
+| --- | --- |
+| A user sees no applications | Is a policy assigned to the application, and does it allow the user? Use **Dry-run** with the user's subject and groups (from *Sessions*). Check that the groups claim carries the expected values. |
+| Access denied with *No policy assigned* | Assign a policy (Policy Administrator). |
+| Access denied with *Denied by the policy* | Open the audit entry and its decision trace to see which condition failed. Common causes: missing group, no MFA in `amr` (for example the first login that enrolled TOTP), time window time zone, country without GeoIP data. |
+| Users lose access when switching networks | Expected: sessions are bound to the client IP address and browser. |
+| Admin login: *your groups map to no administrator role* | Add a role mapping for one of the user's groups, with the group ID exactly as in the groups claim. |
+| Admin login page offers no provider | Set `controlplane.identity.adminURL` and the provider's admin client, and register the admin redirect URI at the identity provider. |
+| A web application shows an error page, or a remote session says *The target system cannot be reached right now.* | Its ray group has no online ray, or the ray cannot reach the target. Check *Rays* and *Issues*. |
+| SSH application suddenly unreachable | Look for `system.host_key_mismatch` in the audit log (section 9). |
+| A remote session ends with a recording error | The application's recording is *Required* and the object store is unavailable. Check the issues and the object store. |
+| Ray stays offline | See [rays.md](../operations/rays.md) (expired or used token, wrong tunnel URL, untrusted certificate). |
+| ACME certificate **Failed** | Open it for *Last error*: DNS provider credentials, DNS propagation (`controlplane.pki.acme.dnsPropagationDelay`), or rate limits at the CA. Then **Renew now**. |
+| SIEM *Events not yet sent* grows | Check the receiver, the TLS settings and *Last error*. Nothing is lost; delivery resumes. |
+| *The chain is broken* | Treat it as a security incident: secure the database, compare with the SIEM copy, and restore from a known good backup if needed. |

@@ -1,0 +1,12 @@
+{
+  "revocations": [
+    {
+      "sequence": "106",
+      "sessionTokenSha256": "ZXhhbXBsZS1vbmx5OnNoYTI1Ni1vZi1zZXNzaW9uLWk=",
+      "reason": "REVOCATION_REASON_SESSION_TERMINATED",
+      "revokedAt": "2026-11-23T10:02:00Z",
+      "keepUntil": "2026-11-23T10:07:30Z",
+      "sessionId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71"
+    }
+  ]
+}

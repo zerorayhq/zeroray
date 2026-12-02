@@ -1,0 +1,23 @@
+{
+  "health": {
+    "status": "COMPONENT_STATUS_READY",
+    "rayVersion": "1.0.0",
+    "openStreams": 12,
+    "configRevision": "42",
+    "targetProbes": [
+      {
+        "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a72",
+        "reachable": true,
+        "latencyMicroseconds": "850",
+        "checkedAt": "2026-11-23T10:00:00Z"
+      },
+      {
+        "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a73",
+        "reachable": false,
+        "checkedAt": "2026-11-23T10:00:00Z",
+        "error": "connection_refused"
+      }
+    ],
+    "sentAt": "2026-11-23T10:00:00Z"
+  }
+}

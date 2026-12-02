@@ -1,0 +1,272 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zeroray.dev/schema/policy.json",
+  "title": "ZeroRay policy document (IF-9)",
+  "description": "A policy or sub-policy: a tree of logical nodes (all, any, not), sub-policy references (ref) and rules. Semantics in api/spec/policy-evaluation.md and specification sections 7.2 to 7.4. Checks that need more than one document (missing references, cycles, depth across references) and semantic checks (valid CIDR, from <= to dates, valid IANA zone) are done when the policy is saved.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "root"],
+  "properties": {
+    "schema": {
+      "description": "Document format identifier.",
+      "const": "zeroray.policy/v1"
+    },
+    "timezone": {
+      "description": "IANA time zone name used by date_range and time_period rules in this document. Default UTC.",
+      "type": "string",
+      "pattern": "^(UTC|[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){1,2})$",
+      "default": "UTC"
+    },
+    "root": { "$ref": "#/$defs/node" }
+  },
+  "$defs": {
+    "node": {
+      "description": "Exactly one of: a logical node, a reference or a rule.",
+      "oneOf": [
+        { "$ref": "#/$defs/all" },
+        { "$ref": "#/$defs/any" },
+        { "$ref": "#/$defs/not" },
+        { "$ref": "#/$defs/ref" },
+        { "$ref": "#/$defs/rule" }
+      ]
+    },
+    "label": {
+      "description": "Optional text shown in the editor and in decision traces. Ignored by evaluation.",
+      "type": "string",
+      "maxLength": 200
+    },
+    "all": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["all"],
+      "properties": {
+        "all": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "$ref": "#/$defs/node" } },
+        "label": { "$ref": "#/$defs/label" }
+      }
+    },
+    "any": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["any"],
+      "properties": {
+        "any": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "$ref": "#/$defs/node" } },
+        "label": { "$ref": "#/$defs/label" }
+      }
+    },
+    "not": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["not"],
+      "properties": {
+        "not": { "$ref": "#/$defs/node" },
+        "label": { "$ref": "#/$defs/label" }
+      }
+    },
+    "ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ref"],
+      "properties": {
+        "ref": { "$ref": "#/$defs/policy_id" },
+        "label": { "$ref": "#/$defs/label" }
+      }
+    },
+    "resource_id": {
+      "description": "Server-assigned resource ID: a UUIDv7 in canonical lowercase form, identical to ResourceId in the OpenAPI contracts (ADR-0005). Display names are not references.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "policy_id": {
+      "description": "ID of a policy of kind sub-policy (Admin API policies resource).",
+      "$ref": "#/$defs/resource_id"
+    },
+    "idp_id": {
+      "description": "Identity provider ID (Admin API identity-providers resource).",
+      "$ref": "#/$defs/resource_id"
+    },
+    "browser_family": { "enum": ["chrome", "firefox", "edge", "safari"] },
+    "rule": {
+      "type": "object",
+      "required": ["rule"],
+      "properties": {
+        "rule": {
+          "enum": ["user", "group", "browser", "browser_min_version", "os", "date_range", "time_period", "country", "ip_range", "mfa", "webhook"]
+        }
+      },
+      "oneOf": [
+        { "$ref": "#/$defs/rule_user" },
+        { "$ref": "#/$defs/rule_group" },
+        { "$ref": "#/$defs/rule_browser" },
+        { "$ref": "#/$defs/rule_browser_min_version" },
+        { "$ref": "#/$defs/rule_os" },
+        { "$ref": "#/$defs/rule_date_range" },
+        { "$ref": "#/$defs/rule_time_period" },
+        { "$ref": "#/$defs/rule_country" },
+        { "$ref": "#/$defs/rule_ip_range" },
+        { "$ref": "#/$defs/rule_mfa" },
+        { "$ref": "#/$defs/rule_webhook" }
+      ]
+    },
+    "rule_user": {
+      "description": "Matches when the session's IdP is idp and the user's IdP subject is in the list.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule", "idp", "in"],
+      "properties": {
+        "rule": { "const": "user" },
+        "idp": { "$ref": "#/$defs/idp_id" },
+        "in": { "type": "array", "minItems": 1, "maxItems": 1000, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 256 } },
+        "label": { "$ref": "#/$defs/label" }
+      }
+    },
+    "rule_group": {
+      "description": "Matches when the session's IdP is idp and the user is a member of at least one listed group (group IDs as the IdP sends them).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule", "idp", "in"],
+      "properties": {
+        "rule": { "const": "group" },
+        "idp": { "$ref": "#/$defs/idp_id" },
+        "in": { "type": "array", "minItems": 1, "maxItems": 1000, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 256 } },
+        "label": { "$ref": "#/$defs/label" }
+      }
+    },
+    "rule_browser": {
+      "description": "Matches when the parsed browser family is listed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule", "in"],
+      "properties": {
+        "rule": { "const": "browser" },
+        "in": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/browser_family" } },
+        "label": { "$ref": "#/$defs/label" }
+      }
+    },
+    "rule_browser_min_version": {
+      "description": "Matches when the parsed browser family is a key of min and its major version is at least the value. A family that is not a key does not match.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule", "min"],
+      "properties": {
+        "rule": { "const": "browser_min_version" },
+        "min": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": { "$ref": "#/$defs/browser_family" },
+          "additionalProperties": { "type": "integer", "minimum": 1, "maximum": 10000 }
+        },
+        "label": { "$ref": "#/$defs/label" }
+      }
+    },
+    "rule_os": {
+      "description": "Matches when the parsed operating system family is listed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule", "in"],
+      "properties": {
+        "rule": { "const": "os" },
+        "in": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["windows", "macos", "linux", "ios", "android", "chromeos"] } },
+        "label": { "$ref": "#/$defs/label" }
+      }
+    },
+    "rule_date_range": {
+      "description": "Matches when the current date in the document time zone is from..to, both inclusive.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule", "from", "to"],
+      "properties": {
+        "rule": { "const": "date_range" },
+        "from": { "type": "string", "format": "date" },
+        "to": { "type": "string", "format": "date" },
+        "label": { "$ref": "#/$defs/label" }
+      }
+    },
+    "rule_time_period": {
+      "description": "Matches when the current local time is inside [from, to) on a listed day. A window with from > to wraps midnight and belongs to the day it starts on. from == to means the whole 24 hours starting at from.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule", "days", "from", "to"],
+      "properties": {
+        "rule": { "const": "time_period" },
+        "days": { "type": "array", "minItems": 1, "maxItems": 7, "uniqueItems": true, "items": { "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] } },
+        "from": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" },
+        "to": { "type": "string", "pattern": "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$" },
+        "label": { "$ref": "#/$defs/label" }
+      }
+    },
+    "rule_country": {
+      "description": "Matches when the client IP geolocates to a listed ISO 3166-1 alpha-2 country. Unknown location does not match.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule", "in"],
+      "properties": {
+        "rule": { "const": "country" },
+        "in": { "type": "array", "minItems": 1, "maxItems": 300, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z]{2}$" } },
+        "label": { "$ref": "#/$defs/label" }
+      }
+    },
+    "rule_ip_range": {
+      "description": "Matches when the client IP is inside one of the IPv4 or IPv6 CIDR ranges. Host bits must be zero (checked on save).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule", "in"],
+      "properties": {
+        "rule": { "const": "ip_range" },
+        "in": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1000,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "anyOf": [
+              { "pattern": "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/(3[0-2]|[12]?[0-9])$" },
+              { "pattern": "^[0-9a-fA-F:.]{2,45}/(12[0-8]|1[01][0-9]|[1-9]?[0-9])$", "not": { "pattern": "^[0-9.]+/" } }
+            ]
+          }
+        },
+        "label": { "$ref": "#/$defs/label" }
+      }
+    },
+    "rule_mfa": {
+      "description": "Matches when the session's amr claim contains one of methods, or its acr claim equals one of acr. At least one list is required.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule"],
+      "anyOf": [
+        { "required": ["methods"] },
+        { "required": ["acr"] }
+      ],
+      "properties": {
+        "rule": { "const": "mfa" },
+        "methods": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 64 } },
+        "acr": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 256 } },
+        "label": { "$ref": "#/$defs/label" }
+      }
+    },
+    "rule_webhook": {
+      "description": "Asks an external system (api/openapi/webhook.yaml). Evaluates to true for an allow verdict, false for deny; without a cached verdict it starts a call and yields on_pending; errors and timeouts yield on_error.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule", "endpoint"],
+      "properties": {
+        "rule": { "const": "webhook" },
+        "endpoint": {
+          "description": "ID of a webhook endpoint (Admin API webhook-endpoints resource).",
+          "$ref": "#/$defs/resource_id"
+        },
+        "on_pending": {
+          "description": "Node value while no verdict is cached: pending (default; the user waits), allow (true) or deny (false).",
+          "enum": ["pending", "allow", "deny"],
+          "default": "pending"
+        },
+        "on_error": {
+          "description": "Node value on error or timeout.",
+          "enum": ["allow", "deny"],
+          "default": "deny"
+        },
+        "label": { "$ref": "#/$defs/label" }
+      }
+    }
+  }
+}

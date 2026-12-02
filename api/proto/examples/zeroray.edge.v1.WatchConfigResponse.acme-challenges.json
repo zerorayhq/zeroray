@@ -1,0 +1,31 @@
+{
+  "revision": "44",
+  "delta": {
+    "changes": [
+      {
+        "upsertAcmeChallenge": {
+          "host": "crm.example.org",
+          "token": "evaGxfADs6pSRb2LAv9IZf17Dt3juxGJ-PCt92wr-oA",
+          "type": "ACME_CHALLENGE_TYPE_TLS_ALPN_01",
+          "keyAuthorization": "evaGxfADs6pSRb2LAv9IZf17Dt3juxGJ-PCt92wr-oA.nP1qzpXGymHBrUEepNY9HCsQk7K8KhOypzEt62jcerQ",
+          "expiresAt": "2026-12-03T09:00:00Z"
+        }
+      },
+      {
+        "upsertAcmeChallenge": {
+          "host": "wiki.example.org",
+          "token": "DGyRejmCefe7v4NfDGDKfA",
+          "type": "ACME_CHALLENGE_TYPE_TLS_ALPN_01",
+          "keyAuthorization": "DGyRejmCefe7v4NfDGDKfA.nP1qzpXGymHBrUEepNY9HCsQk7K8KhOypzEt62jcerQ",
+          "expiresAt": "2026-12-03T09:00:00Z"
+        }
+      },
+      {
+        "deleteAcmeChallenge": {
+          "host": "old.example.org",
+          "token": "LoqXcYV8q5ONbJQxbmR7SCTNo3tiAXDfowyjxAjEuX0"
+        }
+      }
+    ]
+  }
+}

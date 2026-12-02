@@ -1,0 +1,6 @@
+{
+  "certificatePem": "-----BEGIN CERTIFICATE-----\nZXhhbXBsZS1vbmx5LWNlcnQ=\n-----END CERTIFICATE-----\n",
+  "caBundlePem": "-----BEGIN CERTIFICATE-----\nZXhhbXBsZS1vbmx5LWNh\n-----END CERTIFICATE-----\n",
+  "notAfter": "2027-01-12T10:00:00Z",
+  "renewAfter": "2027-01-02T10:00:00Z"
+}

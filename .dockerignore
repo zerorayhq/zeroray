@@ -1,0 +1,9 @@
+# Build context of the images (cmd/*/Dockerfile, deploy/ray). The web
+# builds under web/*/dist/ stay in the context: the binaries embed them.
+.git
+bin/
+**/node_modules
+**/test-results
+**/playwright-report
+**/.vite
+*.log

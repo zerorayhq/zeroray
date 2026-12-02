@@ -1,0 +1,8 @@
+{
+  "recordingId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7c",
+  "sequence": "0",
+  "ciphertext": "ZXhhbXBsZS1vbmx5OmFlcy0yNTYtZ2NtLWNpcGhlcnRleHQtYW5kLXRhZw==",
+  "plaintextSha256": "ZXhhbXBsZS1vbmx5OnNoYTI1NmV4YW1wbGUtb25seTo=",
+  "firstFrameAt": "2026-11-23T10:00:00Z",
+  "lastFrameAt": "2026-11-23T10:00:05Z"
+}

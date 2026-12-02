@@ -1,0 +1,25 @@
+{
+  "id": "0193a6f1-1000-7000-8000-00000000000a",
+  "time": "2026-11-23T11:05:00.000Z",
+  "class": "admin",
+  "action": "replay",
+  "outcome": "success",
+  "actor": {
+    "type": "admin",
+    "id": "0193a6f0-0000-7000-8000-00000000e00a",
+    "name": "carol@example.test",
+    "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71"
+  },
+  "source": {
+    "ip": "10.20.1.16"
+  },
+  "target": {
+    "type": "recording",
+    "id": "0193a6f1-1000-7000-8000-0000000000e1"
+  },
+  "request_id": "req-a0d2",
+  "component": "controlplane",
+  "details": {
+    "range": "bytes=1-"
+  }
+}

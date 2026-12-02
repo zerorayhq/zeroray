@@ -1,0 +1,112 @@
+syntax = "proto3";
+
+// Package zeroray.edge.v1 is the Edge API (IF-2, section 6.2) between the
+// data plane (gRPC client) and the control plane (gRPC server), including the
+// RecordingService of IF-10 (section 6.10). It runs over the edge link that
+// the control plane opens to every data plane replica on TCP 8443 with mutual
+// TLS (sections 4.1, 5.13, NFR-SEC-01, NFR-SEC-05); see README.md in this
+// directory and ADR-0003.
+//
+// Conventions for the whole package:
+// - Resource IDs (applications, ray groups, rays, identity
+//   providers, users, groups, sessions, recordings, certificates, grants,
+//   decisions, audit events) are server-assigned UUIDv7 strings in canonical
+//   lower-case form, the same IDs as in every other contract (ADR-0005).
+//   Names and slugs are display values only.
+// - `session_token` is the opaque session secret from the session cookie;
+//   `session_id` is always the session record ID (a UUID), never the secret.
+// - `request_id` is an opaque token of 1 to 128 characters from
+//   [A-Za-z0-9._:-] (api/spec/observability.md section 4.1); ZeroRay
+//   generates UUIDv7 values.
+// - Cryptographic material is `bytes` (DER for certificates and keys).
+// - The calling replica is identified by its client certificate
+//   (`spiffe://zeroray/dataplane/<replica>`), never by a request field.
+// - Errors are gRPC status codes; the mapping per RPC is in README.md.
+package zeroray.edge.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// RequestContext is the client context that the data plane collects for a
+// browser request (section 5.3). The control plane enriches it (country,
+// parsed browser and OS, policy time zone) before policy evaluation
+// (section 7.3) and derives the IF-5 `ctx` claim from it.
+message RequestContext {
+  // Client IP address (IPv4 or IPv6, textual), taken from PROXY protocol v2
+  // when present (section 5.4).
+  string client_ip = 1;
+  // Raw User-Agent header.
+  string user_agent = 2;
+  // User-Agent Client Hints headers, keyed by lower-case header name, for
+  // example `sec-ch-ua-platform`.
+  map<string, string> client_hints = 3;
+  // Accept-Language header, used for localized texts (FR-UI-01).
+  string accept_language = 4;
+  // Request ID that follows the request across components (section 5.11):
+  // an opaque token matching ^[A-Za-z0-9._:-]{1,128}$. The control plane
+  // logs and audits it.
+  string request_id = 5;
+}
+
+// User is the session user as seen by the data plane. It contains no IdP
+// token or secret (section 6.2, WS2 acceptance criteria).
+message User {
+  // ZeroRay user ID of the shadow record keyed by (IdP, subject)
+  // (section 5.2).
+  string user_id = 1;
+  // Identity provider ID the user authenticated with.
+  string idp_id = 2;
+  // Subject claim at that identity provider.
+  string subject = 3;
+  // Display name for the portal and the `X-Zeroray-User` header.
+  string display_name = 4;
+  // E-mail address, when the identity provider supplies one.
+  string email = 5;
+}
+
+// Group is one group membership of the session user (FR-IDN-03).
+message Group {
+  // ZeroRay group ID of the shadow record.
+  string group_id = 1;
+  // Group ID at the identity provider.
+  string external_id = 2;
+  // Display name, used for the `X-Zeroray-Groups` header.
+  string display_name = 3;
+}
+
+// Session is a user session as returned to the data plane (sections 4.3, 5.2,
+// FR-IDN-05, FR-IDN-06). The opaque session token itself is only returned by
+// CompleteLogin.
+message Session {
+  // The session user.
+  User user = 1;
+  // Current group memberships, refreshed at every token refresh.
+  repeated Group groups = 2;
+  // Authentication method references (`amr`) of the login (FR-IDN-04).
+  repeated string amr = 3;
+  // Authentication context class (`acr`), when supplied.
+  string acr = 4;
+  // When the session was created.
+  google.protobuf.Timestamp created_at = 5;
+  // Absolute end of the session (default 10 hours after creation).
+  google.protobuf.Timestamp expires_at = 6;
+  // When the session ends unless used again (idle timeout, default 30
+  // minutes after last use).
+  google.protobuf.Timestamp idle_expires_at = 7;
+  // Session record ID (UUID), the `sid` claim of grants and the
+  // `session_id` of IF-8 audit events and logs. Not a secret.
+  string session_id = 8;
+}
+
+// RecordingMode is the per-application recording mode (FR-REC-01).
+enum RecordingMode {
+  // Not set; treated as off.
+  RECORDING_MODE_UNSPECIFIED = 0;
+  // Sessions are not recorded.
+  RECORDING_MODE_OFF = 1;
+  // Sessions are recorded; a recording failure is audited but does not end
+  // the session.
+  RECORDING_MODE_ON = 2;
+  // A session starts only after the first chunk is acknowledged and ends when
+  // acknowledgements stop for more than 10 seconds (section 5.12).
+  RECORDING_MODE_REQUIRED = 3;
+}

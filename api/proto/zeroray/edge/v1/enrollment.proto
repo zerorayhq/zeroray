@@ -1,0 +1,168 @@
+syntax = "proto3";
+
+package zeroray.edge.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// EnrollmentService is the relay target for the ray Enrollment API
+// (IF-4, `api/openapi/enroll.yaml`, sections 4.5, 6.4, FR-CON-02) and the
+// renewal path for the data plane's own certificate (section 5.13). For the
+// ray RPCs the data plane terminates the HTTPS request on
+// `tunnel.<base-domain>` and relays its fields unchanged; it never decides on
+// enrollment itself. Field names follow the IF-4 JSON bodies. The caller of
+// every RPC is a data plane replica authenticated by its edge link identity
+// `spiffe://zeroray/dataplane/<replica>`.
+service EnrollmentService {
+  // Enroll validates the single-use enrollment token, issues a ray
+  // client certificate from the internal CA (30 days) and records the
+  // ray with its credential key (flow C steps 3 and 4). Errors map to
+  // IF-4 responses: UNAUTHENTICATED (invalid, used or expired token) to 401,
+  // INVALID_ARGUMENT (bad CSR, credential key or proof) to 400,
+  // RESOURCE_EXHAUSTED (rate limit) to 429. Every outcome is audited (WS11).
+  rpc Enroll(EnrollRequest) returns (EnrollResponse);
+  // RenewCertificate issues a new certificate for an enrolled ray that
+  // authenticated with its current certificate (IF-4 `POST /enroll/v1/renew`,
+  // renewed at two thirds of lifetime) and records its new credential key.
+  // Rays only: the ray identity comes from the relayed
+  // `client_certificate_chain`, never from the edge link peer. The control
+  // plane accepts renewal only from the newest certificate it issued to that
+  // ray, so an older certificate or a replayed request cannot roll the
+  // credential key back. Errors: PERMISSION_DENIED for a revoked ray or
+  // a leaf that is not the ray's newest certificate, INVALID_ARGUMENT
+  // for a malformed CSR or credential key, UNAUTHENTICATED for a missing or
+  // invalid `credential_key_proof`.
+  rpc RenewCertificate(RenewCertificateRequest) returns (RenewCertificateResponse);
+  // RenewDataplaneCertificate issues a new 7-day certificate for the calling
+  // data plane replica itself (sections 5.13, 8.2; renewed at two thirds of
+  // lifetime). The control plane identifies the replica only by the
+  // certificate the data plane presented on this edge link (the TLS peer,
+  // `spiffe://zeroray/dataplane/<replica>`); the new certificate keeps
+  // that identity. Data planes have no credential key. Errors:
+  // PERMISSION_DENIED for a revoked replica or a peer certificate that is not
+  // the newest one issued to the replica, INVALID_ARGUMENT for a malformed
+  // CSR.
+  rpc RenewDataplaneCertificate(RenewDataplaneCertificateRequest) returns (RenewDataplaneCertificateResponse);
+}
+
+// EnrollRequest relays IF-4 `POST /enroll/v1/enroll`.
+message EnrollRequest {
+  // Enrollment token (single use, 24 hours). A secret: never logged.
+  string token = 1;
+  // PKCS#10 certificate signing request, PEM. The key is ECDSA P-256
+  // (section 8.2).
+  string csr_pem = 2;
+  // Hostname reported by the ray.
+  string hostname = 3;
+  // Ray software version.
+  string version = 4;
+  // Client IP of the enrollment request, for rate limiting and audit
+  // (section 8.3).
+  string client_ip = 5;
+  // Ray credential public key: 65-byte uncompressed P-256 point of a
+  // key pair the ray generated for this certificate, used only to
+  // receive sealed target credentials (IF-3 SealedCredentials, IF-4
+  // `credential_public_key`).
+  bytes credential_public_key = 7;
+  // Proof that the requester holds the CSR key and binds the credential key
+  // to the CSR: ASN.1 DER ECDSA P-256 SHA-256 signature by the CSR key over
+  // ASCII "zeroray/ray-credential-key/v1", 0x00, the 65-byte
+  // credential public key, SHA-256 of the CSR DER (IF-4
+  // `credential_key_proof`).
+  bytes credential_key_proof = 8;
+  // Request ID (section 5.11), an opaque token matching
+  // ^[A-Za-z0-9._:-]{1,128}$.
+  string request_id = 6;
+}
+
+// EnrollResponse is relayed as the IF-4 response body.
+message EnrollResponse {
+  // Assigned ray ID (server-assigned UUIDv7).
+  string ray_id = 1;
+  // Issued client certificate chain, PEM, leaf first.
+  string certificate_pem = 2;
+  // Internal component CA bundle, PEM. Also the trust anchor for
+  // SignedMessage signer certificates (IF-3 ConfigUpdate).
+  string ca_bundle_pem = 3;
+  // Tunnel endpoints `host:port` the ray dials, normally
+  // `tunnel.<base-domain>:443`.
+  repeated string tunnel_endpoints = 4;
+  // Expiry of the issued certificate.
+  google.protobuf.Timestamp not_after = 5;
+  // Ray group the ray is bound to (from the token).
+  string ray_group_id = 6;
+  // Two thirds of the certificate lifetime; renew from this time on.
+  google.protobuf.Timestamp renew_after = 7;
+}
+
+// RenewCertificateRequest relays IF-4 `POST /enroll/v1/renew`.
+message RenewCertificateRequest {
+  // New PKCS#10 certificate signing request, PEM.
+  string csr_pem = 1;
+  // DER-encoded client certificate chain the ray presented in the
+  // mutual TLS handshake with the data plane, leaf first. The control plane
+  // verifies it against the internal CA and the revocation list itself.
+  repeated bytes client_certificate_chain = 2;
+  // Client IP of the request.
+  string client_ip = 3;
+  // Request ID (section 5.11), an opaque token matching
+  // ^[A-Za-z0-9._:-]{1,128}$.
+  string request_id = 4;
+  // New ray credential public key (65-byte uncompressed P-256 point),
+  // generated together with the new CSR.
+  bytes credential_public_key = 5;
+  // ASN.1 DER ECDSA P-256 SHA-256 signature by the key of the currently
+  // certified leaf in `client_certificate_chain` over ASCII
+  // "zeroray/ray-credential-key-renew/v1", 0x00, the 65-byte
+  // credential public key, SHA-256 of the new CSR DER, and the serial number
+  // of that leaf as unsigned big-endian bytes without leading zero bytes
+  // (the content octets of the X.509 serialNumber INTEGER without a leading
+  // 0x00). A data plane that relays the request cannot produce it, so it can
+  // neither substitute the credential key nor renew a certificate for a
+  // ray by replaying its public certificate; the serial binds the proof
+  // to one certificate, so a proof captured earlier is useless once that
+  // certificate has been renewed.
+  bytes credential_key_proof = 6;
+  // Ray software version.
+  string version = 7;
+}
+
+// RenewDataplaneCertificateRequest asks for a new certificate for the calling
+// data plane replica. It carries no certificate chain and no credential key:
+// the edge link peer certificate authenticates the caller.
+message RenewDataplaneCertificateRequest {
+  // New PKCS#10 certificate signing request, PEM, for a fresh ECDSA P-256
+  // key (section 8.2). Subject and SANs are ignored; the identity is copied
+  // from the peer certificate.
+  string csr_pem = 1;
+  // Data plane software version.
+  string version = 2;
+  // Request ID (section 5.11), an opaque token matching
+  // ^[A-Za-z0-9._:-]{1,128}$.
+  string request_id = 3;
+}
+
+// RenewDataplaneCertificateResponse carries the renewed data plane
+// certificate.
+message RenewDataplaneCertificateResponse {
+  // New certificate chain, PEM, leaf first, with the unchanged identity
+  // `spiffe://zeroray/dataplane/<replica>`.
+  string certificate_pem = 1;
+  // Current internal component CA bundle, PEM.
+  string ca_bundle_pem = 2;
+  // Expiry of the new certificate (7 days, section 8.2).
+  google.protobuf.Timestamp not_after = 3;
+  // Two thirds of the certificate lifetime; renew from this time on.
+  google.protobuf.Timestamp renew_after = 4;
+}
+
+// RenewCertificateResponse is relayed as the IF-4 response body.
+message RenewCertificateResponse {
+  // New client certificate chain, PEM, leaf first.
+  string certificate_pem = 1;
+  // Current internal component CA bundle, PEM.
+  string ca_bundle_pem = 2;
+  // Expiry of the new certificate.
+  google.protobuf.Timestamp not_after = 3;
+  // Two thirds of the certificate lifetime; renew from this time on.
+  google.protobuf.Timestamp renew_after = 4;
+}

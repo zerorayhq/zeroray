@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Saves what is needed to debug a failed "Helm install on k3d" run as job
+# artifacts (ci/README.md): the logs of every container of the ZeroRay
+# pods, including the previous instance of restarted containers,
+# "kubectl describe" of pods that are not healthy, the cluster events, and
+# the logs of the ray containers that run in Docker next to the
+# cluster.
+#
+#   ci/scripts/k3d-diagnostics.sh STAGE   writes bin/e2e/diagnostics/STAGE/
+#
+# Each stage of the job (install, live, browsers) has its own directory, so
+# a later failure is captured after an earlier one; a second call for the
+# same stage does nothing. It runs inside the job's script, not in
+# after_script: the job's Docker daemon, and with it the k3d cluster, is gone
+# by then. It never fails the job. Every kubectl and docker call has a
+# timeout, each log keeps its last DIAG_LOG_BYTES bytes, and collection stops
+# once bin/e2e/diagnostics/ holds DIAG_TOTAL_KB kilobytes. Environment
+# variables of containers are not saved (the ray's enrollment token is
+# one).
+set -uo pipefail
+
+stage=${1:?usage: $0 STAGE}
+root=${DIAG_ROOT:-bin/e2e/diagnostics}
+out="$root/$stage"
+KUBECTL=${KUBECTL:-kubectl}
+LOG_BYTES=${DIAG_LOG_BYTES:-2000000}
+TOTAL_KB=${DIAG_TOTAL_KB:-200000}
+T=${DIAG_TIMEOUT:-30s}
+
+if [ -e "$out" ]; then
+  echo "k3d-diagnostics: $out already exists, skipped"
+  exit 0
+fi
+mkdir -p "$out"
+echo "k3d-diagnostics: collecting into $out"
+
+full() {
+  local used
+  used=$(du -sk "$root" 2>/dev/null | cut -f1)
+  if [ "${used:-0}" -ge "$TOTAL_KB" ]; then
+    echo "k3d-diagnostics: size cap of $TOTAL_KB KB reached, the rest is skipped" | tee -a "$out/TRUNCATED.txt"
+    return 0
+  fi
+  return 1
+}
+
+k() { timeout "$T" "$KUBECTL" --request-timeout="$T" "$@"; }
+
+# container_log <ns> <pod> <container> <file> [--previous]
+container_log() {
+  local ns=$1 pod=$2 c=$3 file=$4
+  shift 4
+  k -n "$ns" logs "$pod" -c "$c" --timestamps "$@" 2>&1 | tail -c "$LOG_BYTES" >"$file"
+}
+
+collect_cluster() {
+  k get pods -A -o wide >"$out/pods.txt" 2>&1
+  k get events -A --sort-by=.lastTimestamp 2>&1 | tail -n 500 >"$out/events.txt"
+  local ns pod c json restarted
+  for ns in $(k get ns -o jsonpath='{.items[*].metadata.name}' 2>/dev/null | tr ' ' '\n' | grep '^zeroray'); do
+    json=$(k -n "$ns" get pods -o json 2>/dev/null) || continue
+    # One line per container: pod, container, restart count (init containers
+    # included; ephemeral ones are not).
+    while read -r pod c restarted; do
+      full && return
+      container_log "$ns" "$pod" "$c" "$out/$ns.$pod.$c.log"
+      if [ "${restarted:-0}" -gt 0 ]; then
+        container_log "$ns" "$pod" "$c" "$out/$ns.$pod.$c.previous.log" --previous
+      fi
+    done < <(jq -r '.items[] | .metadata.name as $p
+        | ((.status.initContainerStatuses // []) + (.status.containerStatuses // []))[]
+        | "\($p) \(.name) \(.restartCount)"' <<<"$json")
+    # Describe pods that are not Succeeded and not Running with every
+    # container ready, and pods with restarted containers.
+    while read -r pod; do
+      full && return
+      k -n "$ns" describe pod "$pod" >"$out/$ns.$pod.describe.txt" 2>&1
+    done < <(jq -r '.items[]
+        | select(
+            (.status.phase != "Succeeded") and (
+              (.status.phase != "Running")
+              or any((.status.containerStatuses // [])[]; (.ready | not) or .restartCount > 0)
+              or any((.status.initContainerStatuses // [])[]; .restartCount > 0)))
+        | .metadata.name' <<<"$json")
+  done
+}
+
+collect_docker() {
+  timeout "$T" docker ps -a --format '{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Label "com.docker.compose.project"}}' >"$out/docker-ps.txt" 2>&1
+  local name project
+  while read -r name project; do
+    case "$project" in
+      zeroray-ray-*)
+        full && return
+        timeout "$T" docker logs --timestamps "$name" 2>&1 | tail -c "$LOG_BYTES" >"$out/docker.$name.log"
+        timeout "$T" docker inspect --format '{{json .State}}' "$name" >"$out/docker.$name.state.json" 2>&1
+        ;;
+    esac
+  done < <(timeout "$T" docker ps -a --format '{{.Names}} {{.Label "com.docker.compose.project"}}' 2>/dev/null)
+}
+
+if k version >/dev/null 2>&1; then
+  collect_cluster
+else
+  echo "k3d-diagnostics: the cluster does not answer, no pod logs" | tee "$out/cluster-unreachable.txt"
+fi
+if command -v docker >/dev/null 2>&1 && timeout "$T" docker info >/dev/null 2>&1; then
+  collect_docker
+fi
+
+du -sh "$out" 2>/dev/null || true
+exit 0

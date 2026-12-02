@@ -1,0 +1,33 @@
+{
+  "name": "@zeroray/admin",
+  "version": "0.0.0",
+  "private": true,
+  "description": "ZeroRay admin UI (WS7): every admin area of specification section 5.8 over the Admin API (IF-1).",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "build": "npm run check:strings && npm run check:help && npm run typecheck && vite build",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
+    "check:strings": "node scripts/check-strings.mjs src ../ui-kit/src",
+    "check:help": "node scripts/check-help.mjs",
+    "test": "node --test --experimental-strip-types --no-warnings=ExperimentalWarning \"src/**/*.test.ts\" \"../ui-kit/src/**/*.test.ts\"",
+    "e2e": "playwright test",
+    "check": "npm run check:strings && npm run check:help && npm run typecheck && npm run test && vite build"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "5.107.1",
+    "openapi-fetch": "0.17.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.11.0",
+    "@playwright/test": "1.63.0",
+    "@types/node": "22.19.1",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.2.1",
+    "typescript": "5.9.3",
+    "vite": "8.3.6"
+  }
+}

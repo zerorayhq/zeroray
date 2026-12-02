@@ -1,0 +1,38 @@
+# Optional (deploy/kubernetes/README.md, step 4, option B): the wildcard
+# certificate from cert-manager instead of a file. Needs cert-manager in the
+# cluster and a ClusterIssuer that can solve DNS-01 for your domain (a
+# wildcard certificate cannot be validated over HTTP-01). One Certificate per
+# namespace, each writing the Secret zeroray-tls; cert-manager renews them,
+# and the data plane picks up a renewed certificate by itself.
+#
+# Replace demo.example.com with your domain and CHANGE-ME with the name of
+# your ClusterIssuer ("kubectl get clusterissuer").
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: zeroray-tls
+  namespace: zeroray-dataplane
+spec:
+  secretName: zeroray-tls
+  dnsNames: ["demo.example.com", "*.demo.example.com"]
+  issuerRef: {kind: ClusterIssuer, name: CHANGE-ME}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: zeroray-tls
+  namespace: zeroray-controlplane
+spec:
+  secretName: zeroray-tls
+  dnsNames: ["demo.example.com", "*.demo.example.com"]
+  issuerRef: {kind: ClusterIssuer, name: CHANGE-ME}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: zeroray-tls
+  namespace: zeroray-idp
+spec:
+  secretName: zeroray-tls
+  dnsNames: ["demo.example.com", "*.demo.example.com"]
+  issuerRef: {kind: ClusterIssuer, name: CHANGE-ME}

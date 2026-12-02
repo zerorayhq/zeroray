@@ -1,0 +1,60 @@
+/*
+ * Styles for the on-screen keyboard element that RemoteClient.showKeyboard
+ * returns. Class names are the ones Guacamole.OnScreenKeyboard generates;
+ * colors come from custom properties so the portal theme can override them.
+ */
+.guac-keyboard {
+  --osk-bg: #1f2328;
+  --osk-key: #3a4048;
+  --osk-key-text: #f2f4f7;
+  --osk-active: #4f7cff;
+  display: inline-block;
+  background: var(--osk-bg);
+  padding: 4px;
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+  font-family: system-ui, sans-serif;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.guac-keyboard .guac-keyboard-group { display: block; line-height: 0; }
+.guac-keyboard .guac-keyboard-key-container,
+.guac-keyboard .guac-keyboard-gap { display: inline-block; vertical-align: top; padding: 2px; box-sizing: border-box; }
+.guac-keyboard .guac-keyboard-key {
+  height: 100%;
+  border-radius: 6px;
+  background: var(--osk-key);
+  color: var(--osk-key-text);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  cursor: pointer;
+  /* The library sets the keyboard font size to one key unit. */
+  font-size: 0.45em;
+  overflow: hidden;
+}
+.guac-keyboard .guac-keyboard-key-esc,
+.guac-keyboard .guac-keyboard-key-ctrl,
+.guac-keyboard .guac-keyboard-key-alt,
+.guac-keyboard .guac-keyboard-key-altgr,
+.guac-keyboard .guac-keyboard-key-del { font-size: 0.3em; }
+.guac-keyboard .guac-keyboard-key.guac-keyboard-pressed { background: var(--osk-active); }
+.guac-keyboard .guac-keyboard-cap { display: none; }
+.guac-keyboard .guac-keyboard-cap:not([class*="guac-keyboard-requires-"]) { display: block; }
+.guac-keyboard.guac-keyboard-modifier-shift .guac-keyboard-uses-shift .guac-keyboard-cap:not(.guac-keyboard-requires-shift) { display: none; }
+.guac-keyboard.guac-keyboard-modifier-shift .guac-keyboard-cap.guac-keyboard-requires-shift { display: block; }
+.guac-keyboard.guac-keyboard-modifier-altgr .guac-keyboard-uses-altgr .guac-keyboard-cap:not(.guac-keyboard-requires-altgr) { display: none; }
+.guac-keyboard.guac-keyboard-modifier-altgr .guac-keyboard-cap.guac-keyboard-requires-altgr { display: block; }
+.guac-keyboard.guac-keyboard-modifier-shift .guac-keyboard-key-shift-l,
+.guac-keyboard.guac-keyboard-modifier-shift .guac-keyboard-key-shift-r,
+.guac-keyboard.guac-keyboard-modifier-control .guac-keyboard-key-ctrl,
+.guac-keyboard.guac-keyboard-modifier-alt .guac-keyboard-key-alt,
+.guac-keyboard.guac-keyboard-modifier-altgr .guac-keyboard-key-altgr {
+  background: var(--osk-active);
+  /* A latched modifier stays visibly on until it is tapped again. */
+  outline: 2px solid var(--osk-key-text);
+  outline-offset: -2px;
+}

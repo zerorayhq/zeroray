@@ -1,0 +1,19 @@
+{
+  "applications": [
+    {
+      "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a72",
+      "name": "CRM",
+      "description": "Customer relationship management",
+      "protocol": "APPLICATION_PROTOCOL_HTTPS",
+      "launchUrl": "https://crm.example.org/",
+      "recordingMode": "RECORDING_MODE_OFF"
+    },
+    {
+      "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a73",
+      "name": "Jump host",
+      "protocol": "APPLICATION_PROTOCOL_RDP",
+      "launchUrl": "https://portal.example.org/remote/0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a73",
+      "recordingMode": "RECORDING_MODE_REQUIRED"
+    }
+  ]
+}

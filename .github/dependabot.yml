@@ -1,0 +1,12 @@
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule: {interval: weekly}
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}
+  - package-ecosystem: npm
+    directories: [/web/portal, /web/admin, /web/remote-client, /web/ui-kit, /api/gen/ts, /test/e2e/browser]
+    schedule: {interval: weekly}
+    open-pull-requests-limit: 5

@@ -1,0 +1,203 @@
+// Portal flows against the IF-6 fake (WS8 acceptance criteria, issue #35).
+import { expect, signIn, test } from "./fixtures.ts";
+
+test.describe("one identity provider", () => {
+  test("FR-IDN-05 FR-IDN-01: with one identity provider the portal goes straight to it and on to the launcher (#146)", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator("#idp")).toHaveText("0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71");
+    await page.locator("#continue").click();
+    await expect(page.getByRole("heading", { name: "Applications" })).toBeVisible();
+    await expect(page.getByTestId("session-button")).toContainText("Alice Novak");
+  });
+
+  test("FR-IDN-05: a visit soon after an automatic attempt shows the login page instead of looping", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator("#idp")).toBeVisible();
+    // Back without a session, as after a sign-in that did not complete.
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+    await expect(page.getByTestId("provider")).toHaveCount(1);
+    await expect(page.getByTestId("login-email")).toHaveCount(0);
+    await page.getByRole("button", { name: "Sign in with Company login" }).click();
+    await page.locator("#continue").click();
+    await expect(page.getByRole("heading", { name: "Applications" })).toBeVisible();
+  });
+
+  test("FR-ACC-04: the launcher lists exactly the allowed applications and searches them", async ({ page }) => {
+    await signIn(page);
+    const apps = page.getByTestId("app");
+    await expect(apps).toHaveCount(6);
+    await expect(apps.locator(".app-name")).toHaveText(["CRM", "Design desktop", "Finance", "Ops bastion", "Payroll", "Wiki"]);
+    await expect(page.getByTestId("recorded-tag")).toHaveCount(1);
+    await page.getByTestId("search").fill("ledger");
+    await expect(apps).toHaveCount(1);
+    await expect(apps.first()).toContainText("Finance");
+    await page.getByTestId("search").fill("nothing like this");
+    await expect(page.getByText("No application matches “nothing like this”.")).toBeVisible();
+  });
+
+  test("FR-ACC-03: launching a remote application opens the remote session shell", async ({ page }) => {
+    await signIn(page);
+    await page.getByRole("link", { name: "Open Design desktop" }).click();
+    await expect(page).toHaveURL(/\/session\/0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a77$/);
+    await expect(page.getByTestId("remote-shell")).toHaveAttribute("data-status", "connected");
+    await expect(page.getByTestId("recording-indicator")).toHaveCount(0);
+  });
+
+  test("FR-ACC-02: launching a web application hands off to the application host", async ({ page }) => {
+    await signIn(page);
+    await page.getByRole("link", { name: "Open CRM" }).click();
+    await expect(page.locator("#app-home")).toHaveText("crm");
+    await expect(page.locator("#ticket")).toHaveText("e2e-ticket");
+  });
+
+  test("denied launch shows the access-denied page with reason and request ID", async ({ page }) => {
+    await signIn(page);
+    await page.getByRole("link", { name: "Open Finance" }).click();
+    await expect(page.getByRole("heading", { name: "Access denied" })).toBeVisible();
+    await expect(page.getByText("You are not allowed to open Finance right now.")).toBeVisible();
+    await expect(page.getByTestId("denied-reason")).toHaveAttribute("data-reason", "policy_denied");
+    await expect(page.getByTestId("request-id")).toContainText("req-e2e-access_denied");
+    await page.getByRole("link", { name: "Back to applications" }).click();
+    await expect(page.getByRole("heading", { name: "Applications" })).toBeVisible();
+  });
+
+  test("pending decision shows the waiting page, which resolves", async ({ page }) => {
+    await signIn(page);
+    await page.getByRole("link", { name: "Open Payroll" }).click();
+    await expect(page.getByRole("heading", { name: "Waiting for approval" })).toBeVisible();
+    await expect(page.locator("#app-home")).toHaveText("payroll", { timeout: 10_000 });
+  });
+
+  test("FR-REC-02: a recorded remote application shows the notice before start and the indicator throughout", async ({ page }) => {
+    await signIn(page);
+    await page.getByRole("link", { name: "Open Ops bastion" }).click();
+    await expect(page.getByRole("heading", { name: "This session will be recorded" })).toBeVisible();
+    await expect(page.getByTestId("recording-notice-text")).toHaveText("This session is recorded for audit purposes.");
+    const before = await (await page.request.get("/__e2e/session")).json();
+    expect(before.session.launches).toEqual([]);
+    await page.getByTestId("recording-accept").click();
+    await expect(page.getByTestId("remote-shell")).toBeVisible();
+    await expect(page.getByTestId("recording-indicator")).toBeVisible();
+    await expect(page.getByTestId("recording-indicator")).toContainText("Recording");
+    await expect(page.getByTestId("remote-shell")).toHaveAttribute("data-status", "connected");
+    await expect(page.getByTestId("recording-indicator")).toBeVisible();
+    await page.getByTestId("remote-close").click();
+    await expect(page.getByRole("heading", { name: "Applications" })).toBeVisible();
+  });
+
+  test("declining the recording notice does not launch", async ({ page }) => {
+    await signIn(page);
+    await page.getByRole("link", { name: "Open Ops bastion" }).click();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect(page.getByRole("heading", { name: "Applications" })).toBeVisible();
+    const after = await (await page.request.get("/__e2e/session")).json();
+    expect(after.session.launches).toEqual([]);
+  });
+
+  test("FR-IDN-06: logout ends the session and shows the signed-out page", async ({ page }) => {
+    await signIn(page);
+    await page.getByTestId("session-button").click();
+    await expect(page.getByTestId("session-panel")).toContainText("alice@example.com");
+    await page.getByTestId("logout").click();
+    await expect(page.getByRole("heading", { name: "You are signed out" })).toBeVisible();
+    const after = await (await page.request.get("/__e2e/session")).json();
+    expect(after.session.logged_in).toBe(false);
+    // The session reset the automatic attempt: the next visit signs in again.
+    await page.goto("/");
+    await expect(page.locator("#idp")).toBeVisible();
+  });
+
+  test("FR-IDN-05: an application opened without a session returns to the application after login (#146)", async ({ page, baseURL }) => {
+    const app = new URL("/__app/opened-directly", baseURL).href;
+    const binding = "q3cZ8m1Yy0n6E2kT9vB4hW7xL5rJ0dA1sF3gH6jK8lM";
+    await page.goto(`/?return_to=${encodeURIComponent(app)}&binding=${binding}`);
+    await page.locator("#continue").click();
+    await expect(page.locator("#app-home")).toHaveText("opened-directly");
+    // The handoff binding reached auth/start with the return address (#147).
+    await expect(page.locator("#binding")).toHaveText(binding);
+  });
+
+  test("a deep link returns to the requested page after login", async ({ page }) => {
+    await page.goto("/launch/0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a74");
+    await page.locator("#continue").click();
+    await expect(page.getByRole("heading", { name: "Access denied" })).toBeVisible();
+  });
+});
+
+test.describe("two identity providers", () => {
+  test.use({ scenario: "two-idps" });
+
+  test("FR-IDN-02: login with two identity providers offers both and routes by email domain", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.getByTestId("provider")).toHaveCount(2);
+    await page.getByTestId("login-email").fill("bob@partner.example");
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(page.locator("#idp")).toHaveText("0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f");
+    await page.locator("#continue").click();
+    await expect(page.getByTestId("session-button")).toContainText("Bob Partner");
+  });
+
+  test("FR-IDN-02: an unknown email domain asks the user to pick a provider", async ({ page }) => {
+    await page.goto("/");
+    await page.getByTestId("login-email").fill("carol@elsewhere.example");
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(page.getByRole("alert")).toContainText("No sign-in method matches this address");
+    await page.getByRole("button", { name: "Sign in with Partner login" }).click();
+    await expect(page.locator("#idp")).toHaveText("0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f");
+  });
+
+  test("FR-IDN-02: an unrouted login_hint from auth/start fills the email field and goes on to the provider", async ({ page }) => {
+    await page.goto("/?login_hint=carol%40elsewhere.example");
+    await expect(page.getByTestId("login-email")).toHaveValue("carol@elsewhere.example");
+    await page.getByRole("button", { name: "Sign in with Partner login" }).click();
+    await expect(page.locator("#login-hint")).toHaveText("carol@elsewhere.example");
+  });
+
+  test("FR-IDN-06: logout continues to the identity provider's end-session page", async ({ page }) => {
+    await signIn(page, "Partner login");
+    await page.getByTestId("session-button").click();
+    await page.getByTestId("logout").click();
+    await expect(page.locator("#idp-logged-out")).toBeVisible();
+  });
+});
+
+test.describe("no applications", () => {
+  test.use({ scenario: "no-apps" });
+
+  test("FR-ACC-04: the launcher says so when nothing is allowed", async ({ page }) => {
+    await signIn(page);
+    await expect(page.getByTestId("launcher-empty")).toBeVisible();
+  });
+});
+
+test.describe("pages without a session", () => {
+  test("login callback failure shows the error page", async ({ page }) => {
+    await page.goto("/api/portal/v1/auth/callback?state=x");
+    await expect(page.getByRole("heading", { name: "Something went wrong" })).toBeVisible();
+    await expect(page.getByText("Signing in did not succeed. Try again.")).toBeVisible();
+  });
+
+  test("application host denied page renders without the Portal API", async ({ page }) => {
+    // Navigations wait for "commit" only (fixtures.ts, issue #84); the status
+    // and the rendered page are what this test checks.
+    const response = await page.goto("/.zeroray/denied?reason=no_policy&request_id=req-1");
+    expect(response?.status()).toBe(403);
+    await expect(page.getByRole("heading", { name: "Access denied" })).toBeVisible();
+    await expect(page.getByTestId("denied-reason")).toHaveAttribute("data-reason", "no_policy");
+    // "/" on an application host is the application; the way back goes through the portal.
+    await expect(page.getByRole("link", { name: "Back to applications" })).toHaveAttribute("href", "/.zeroray/logout");
+  });
+
+  test("FR-IDN-05: a handoff ticket opened in another browser explains what to do", async ({ page }) => {
+    await page.goto("/.zeroray/error?code=handoff_binding_mismatch&request_id=req-1");
+    await expect(page.getByRole("heading", { name: "Something went wrong" })).toBeVisible();
+    await expect(page.getByText("The sign-in link was opened in another browser or its sign-in data is missing.", { exact: false })).toBeVisible();
+  });
+
+  test("a malformed path shows the not-found page instead of crashing", async ({ page }) => {
+    await signIn(page);
+    await page.goto("/launch/%E0");
+    await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+  });
+});

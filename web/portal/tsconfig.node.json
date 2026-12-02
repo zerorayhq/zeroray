@@ -1,0 +1,40 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": [
+      "ES2023",
+      "DOM"
+    ],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "skipLibCheck": true,
+    "types": [
+      "node"
+    ],
+    "paths": {
+      "@zeroray/api": [
+        "../../api/gen/ts/src/index.ts"
+      ],
+      "openapi-fetch": [
+        "./node_modules/openapi-fetch"
+      ]
+    }
+  },
+  "include": [
+    "e2e",
+    "vite.config.ts",
+    "playwright.config.ts",
+    "src/**/*.test.ts"
+  ]
+}

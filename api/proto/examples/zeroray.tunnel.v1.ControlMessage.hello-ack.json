@@ -1,0 +1,9 @@
+{
+  "helloAck": {
+    "selectedVersion": 1,
+    "tunnelId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7b",
+    "replicaId": "dataplane-0",
+    "keepaliveInterval": "15s",
+    "keepaliveTimeout": "45s"
+  }
+}

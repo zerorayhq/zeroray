@@ -1,0 +1,86 @@
+# A ray inside the cluster (deploy/kubernetes/README.md, step 12). It
+# reaches the applications that pods of this cluster can reach and dials
+# out to tunnel.<domain>:443 only; it publishes no port.
+#
+# Before applying:
+#   - replace demo.example.com with your domain and IMAGE with the ray
+#     image of the bundle's version, for example
+#     ghcr.io/zerorayhq/zeroray/ray:<VERSION>
+#     (or your own registry's copy);
+#   - create the Secret ray-enrollment with the enrollment token from
+#     the admin UI, and with images from the project's registry the pull
+#     Secret zeroray-registry, both in the namespace zeroray-ray.
+# The enrollment token is single use: after the first start the ray
+# keeps its identity on the volume ray-state.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ray-state
+  namespace: zeroray-ray
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 64Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ray
+  namespace: zeroray-ray
+spec:
+  # One replica per volume; for more rays in the same group, apply
+  # this again under another name with its own token.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: zeroray-ray
+  template:
+    metadata:
+      labels:
+        app: zeroray-ray
+    spec:
+      automountServiceAccountToken: false
+      # Remove with images from your own registry (no pull Secret).
+      imagePullSecrets:
+        - name: zeroray-registry
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ray
+          image: IMAGE
+          env:
+            - name: ZERORAY_ENROLLMENT_DATAPLANE_URL
+              value: https://tunnel.demo.example.com
+            - name: ZERORAY_ENROLLMENT_TOKEN_FILE
+              value: /etc/zeroray/enrollment/token
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/zeroray/ray
+            - name: tmp
+              mountPath: /tmp
+            - name: enrollment
+              mountPath: /etc/zeroray/enrollment
+              readOnly: true
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: ray-state
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: enrollment
+          secret:
+            secretName: ray-enrollment

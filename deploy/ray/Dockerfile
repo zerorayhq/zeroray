@@ -1,0 +1,42 @@
+# syntax=docker/dockerfile:1.10
+#
+# ZeroRay ray image with guacd (specification sections 4.5 and 5.6,
+# WS12 scope "ray image with guacd", FR-CON-01, FR-ACC-03, ADR-0035).
+#
+# The ray binary comes from the static image of cmd/ray/Dockerfile
+# (RAY_BASE); guacd comes from the Apache Guacamole server image
+# (Apache License 2.0), pinned by the digest of its multi-arch index
+# (linux/amd64 and linux/arm64). Both run in one container: guacd listens on
+# 127.0.0.1:4822 only, so nothing outside the container can reach it, and the
+# ray performs the Guacamole handshake itself (ADR-0029).
+#
+#   docker build -f cmd/ray/Dockerfile -t zeroray/ray-static:dev .
+#   docker build -f deploy/ray/Dockerfile \
+#     --build-arg RAY_BASE=zeroray/ray-static:dev \
+#     -t zeroray/ray:dev deploy/ray
+
+ARG RAY_BASE=zeroray/ray-static:dev
+ARG GUACD_IMAGE=docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
+
+FROM ${RAY_BASE} AS ray
+
+FROM ${GUACD_IMAGE}
+COPY --from=ray /usr/local/bin/ray /usr/local/bin/ray
+# State volume (key, certificate, configuration and the per-grant RDP drives
+# under drive/), owned by the same non-root user as in the static image.
+COPY --from=ray --chown=65532:65532 --chmod=0700 /var/lib/zeroray/ray /var/lib/zeroray/ray
+COPY --chmod=0555 entrypoint.sh /usr/local/bin/zeroray-ray-entrypoint
+# Third-party licence notice (issue #124, ADR-0048); the full package list is
+# the image's SBOM.
+COPY --chmod=0444 LICENSES.md /licenses/THIRD_PARTY.md
+# guacd and FreeRDP write their runtime files below HOME and TMPDIR; with a
+# read-only root filesystem only the /tmp mount is writable.
+ENV HOME=/tmp \
+    TMPDIR=/tmp \
+    ZERORAY_GUACD_LOG_LEVEL=info
+USER 65532:65532
+VOLUME ["/var/lib/zeroray/ray"]
+# No inbound port is needed (FR-CON-01, NFR-SEC-02); guacd binds loopback only.
+EXPOSE 9090
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s CMD ["/usr/local/bin/zeroray-ray-entrypoint", "healthcheck"]
+ENTRYPOINT ["/usr/local/bin/zeroray-ray-entrypoint"]

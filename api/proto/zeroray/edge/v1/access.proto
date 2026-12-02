@@ -1,0 +1,288 @@
+syntax = "proto3";
+
+package zeroray.edge.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "zeroray/common/v1/common.proto";
+import "zeroray/edge/v1/types.proto";
+
+// AccessService is the policy decision point as seen by the data plane, which
+// is the policy enforcement point (sections 4.3 to 4.4, 5.3, 7.4, 7.5,
+// FR-ACC-04, FR-POL-01, FR-POL-04, FR-POL-07, FR-AUD-01). The control plane
+// writes the audit entry of every decision.
+service AccessService {
+  // ListApplications evaluates every application's policy for the session
+  // and context and returns only the allowed ones (flow A step 4, FR-ACC-04,
+  // FR-POL-01). Errors: UNAUTHENTICATED for an invalid session.
+  rpc ListApplications(ListApplicationsRequest) returns (ListApplicationsResponse);
+  // Authorize decides access of a session to one application (flow A steps 5
+  // and 6). On allow it returns a signed access grant (IF-5, 5 minutes,
+  // renewable); on deny a reason category. Errors: UNAUTHENTICATED for an
+  // invalid session; NOT_FOUND is never returned for an unknown application,
+  // which is denied like an application without policy (FR-POL-01).
+  rpc Authorize(AuthorizeRequest) returns (AuthorizeResponse);
+  // RenewGrant re-evaluates the full policy with fresh context and returns a
+  // new grant or a deny (section 7.5, FR-POL-04). The data plane calls it
+  // before the current grant expires; a deny or failure closes all streams of
+  // the session for that application (flow A step 9).
+  rpc RenewGrant(RenewGrantRequest) returns (RenewGrantResponse);
+  // WatchRevocations streams revocations to the data plane: first the
+  // revocations still in effect, then live ones within the 10-second target
+  // (section 7.5, FR-POL-07, FR-CON-05, FR-IDN-06). The data plane forwards
+  // grant and ray revocations to rays with the tunnel `Revoke`
+  // message (IF-3).
+  rpc WatchRevocations(WatchRevocationsRequest) returns (stream WatchRevocationsResponse);
+}
+
+// PortalApplication is one entry of the portal launcher (section 5.7,
+// IF-6 `GET /applications`).
+message PortalApplication {
+  // Application ID (UUID); the portal uses it in launch URLs.
+  string application_id = 1;
+  // Display name.
+  string name = 2;
+  // Short description shown in the launcher; may be empty.
+  string description = 3;
+  // Protocol of the application.
+  zeroray.common.v1.ApplicationProtocol protocol = 4;
+  // Launch URL: `https://<slug>.<base-domain>/` for HTTP applications, the
+  // portal remote session URL
+  // `wss://portal.<base-domain>/remote/v1/connect?application=<application_id>`
+  // (IF-7) for remote applications.
+  string launch_url = 5;
+  // Recording mode; the portal shows the recording notice when it is not off
+  // (FR-REC-02).
+  RecordingMode recording_mode = 6;
+}
+
+// ListApplicationsRequest asks for the applications a session may open.
+message ListApplicationsRequest {
+  // Opaque session token from the session cookie. A secret: never logged.
+  string session_token = 1;
+  // Client context of the portal request.
+  RequestContext context = 2;
+}
+
+// ListApplicationsResponse lists the allowed applications.
+message ListApplicationsResponse {
+  // Allowed applications, sorted by name. Pending and denied applications are
+  // omitted (FR-POL-01).
+  repeated PortalApplication applications = 1;
+}
+
+// AccessGrant is a control-plane-signed access grant (IF-5, section 6.5) plus
+// the decoded claims the data plane needs for caching and renewal. The data
+// plane treats `token` as opaque and puts it into StreamOpen.access_grant.
+message AccessGrant {
+  // The complete PASETO v4.public token `v4.public.<payload>.<footer>`.
+  string token = 1;
+  // Grant ID (`jti`).
+  string jti = 2;
+  // Application ID (`app`).
+  string application_id = 3;
+  // Ray group the stream must go to (`cg`).
+  string ray_group_id = 4;
+  // Issue time (`iat`).
+  google.protobuf.Timestamp issued_at = 5;
+  // Expiry (`exp`, 5 minutes after issue).
+  google.protobuf.Timestamp expires_at = 6;
+  // Time after which the data plane should call RenewGrant.
+  google.protobuf.Timestamp renew_after = 7;
+  // Remote session flags (`flags`).
+  zeroray.common.v1.GrantFlags flags = 8;
+}
+
+// DenyReason is the reason category of a deny decision (section 7.4, flow A
+// step 6). The same categories appear as `details.reason` in IF-8 audit
+// events (api/spec/access-grant.md, api/schema/audit-event.json).
+enum DenyReason {
+  // Not set; receivers treat it as DENY_REASON_ERROR.
+  DENY_REASON_UNSPECIFIED = 0;
+  // The policy evaluated to false (`policy_denied`).
+  DENY_REASON_POLICY_DENIED = 1;
+  // The policy evaluated to pending, waiting for a webhook verdict
+  // (`pending`); the portal shows the waiting page and retries.
+  DENY_REASON_PENDING = 2;
+  // The application has no policy, or does not exist (`no_policy`,
+  // FR-POL-01, section 7.4 rule 5).
+  DENY_REASON_NO_POLICY = 3;
+  // The policy is disabled, references a missing sub-policy or contains a
+  // cycle (`policy_invalid`, section 7.4 rule 5).
+  DENY_REASON_POLICY_INVALID = 4;
+  // The application is disabled (`application_disabled`).
+  DENY_REASON_APPLICATION_DISABLED = 5;
+  // The client IP or user agent changed within the session and the session
+  // must be re-authorized (`context_changed`, section 7.5).
+  DENY_REASON_CONTEXT_CHANGED = 6;
+  // Evaluation failed; fail closed (`error`).
+  DENY_REASON_ERROR = 7;
+}
+
+// Denial is a deny decision.
+message Denial {
+  // Reason category.
+  DenyReason reason = 1;
+  // Decision ID, referenced by the audit entry and the decision trace
+  // (section 7.4 rule 6); shown on the access-denied page for support.
+  string decision_id = 2;
+  // For DENY_REASON_PENDING: when the data plane should retry (default
+  // webhook timeout 10 seconds, section 7.4 rule 2).
+  google.protobuf.Duration retry_after = 3;
+}
+
+// Decision is the outcome of a policy decision: exactly one of grant or deny.
+message Decision {
+  // The outcome.
+  oneof outcome {
+    // Allow, with the signed grant.
+    AccessGrant grant = 1;
+    // Deny, with the reason category.
+    Denial denial = 2;
+  }
+}
+
+// AuthorizeRequest asks for access of a session to an application.
+message AuthorizeRequest {
+  // Opaque session token from the session cookie. A secret: never logged.
+  string session_token = 1;
+  // Application ID.
+  string application_id = 2;
+  // Client context of the request.
+  RequestContext context = 3;
+}
+
+// AuthorizeResponse carries the decision.
+message AuthorizeResponse {
+  // The decision.
+  Decision decision = 1;
+  // For allowed remote applications (RDP, VNC, SSH, telnet) only: the
+  // control-plane-signed connection parameters, payload type
+  // `zeroray.tunnel.v1.RemoteConnectionParameters`, bound to the grant's
+  // `jti`. The data plane copies it unchanged into StreamOpen (IF-3,
+  // section 4.4 step 3, section 5.6). Stored target credentials inside are
+  // HPKE-sealed to the rays of the group, so the data plane cannot read
+  // them (FR-ACC-06, section 8.1, ADR-0003 decision 9); it still does not log
+  // the parameters.
+  zeroray.common.v1.SignedMessage remote_parameters = 2;
+}
+
+// RenewGrantRequest asks for a fresh grant before the current one expires.
+message RenewGrantRequest {
+  // Opaque session token from the session cookie. A secret: never logged.
+  string session_token = 1;
+  // Application ID.
+  string application_id = 2;
+  // `jti` of the grant being renewed.
+  string previous_jti = 3;
+  // Client context of the most recent request of the session.
+  RequestContext context = 4;
+}
+
+// RenewGrantResponse carries the re-evaluated decision.
+message RenewGrantResponse {
+  // The decision; on allow a new grant with a new `jti`.
+  Decision decision = 1;
+  // For remote applications: signed connection parameters bound to the new
+  // grant, as in AuthorizeResponse.remote_parameters. Running streams are not
+  // reopened; the parameters are used for reconnects.
+  zeroray.common.v1.SignedMessage remote_parameters = 2;
+}
+
+// RevocationReason says why grants were revoked (section 7.5). The values,
+// lower-cased without the prefix, are exactly the `details.reason` values of
+// IF-8 `access.revoke` audit events (api/schema/audit-event.json).
+enum RevocationReason {
+  // Not set; the revocation is applied anyway.
+  REVOCATION_REASON_UNSPECIFIED = 0;
+  // The user logged out (FR-IDN-06).
+  REVOCATION_REASON_LOGOUT = 1;
+  // An administrator terminated the session (FR-IDN-07).
+  REVOCATION_REASON_SESSION_TERMINATED = 2;
+  // The session reached its idle timeout or absolute lifetime, or a claim
+  // refresh failed (section 5.2) (`session_expired`).
+  REVOCATION_REASON_SESSION_EXPIRED = 3;
+  // A policy assigned to the application changed (FR-POL-07).
+  REVOCATION_REASON_POLICY_CHANGED = 4;
+  // The application changed or was disabled or deleted.
+  REVOCATION_REASON_APPLICATION_CHANGED = 5;
+  // A user or group change was detected at token refresh (FR-IDN-03).
+  REVOCATION_REASON_USER_CHANGED = 6;
+  // An external system pushed a deny verdict (IF-9, FR-POL-05).
+  REVOCATION_REASON_WEBHOOK_DENY = 7;
+  // An administrator revoked a ray (FR-CON-05).
+  REVOCATION_REASON_RAY_REVOKED = 8;
+  // The client IP or user agent changed within the session and the data
+  // plane dropped the grants to re-authorize (section 7.5). Recorded by the
+  // data plane in IF-8 `access.revoke`; the control plane does not send it in
+  // WatchRevocations.
+  REVOCATION_REASON_CONTEXT_CHANGED = 9;
+  // RenewGrant returned a deny and the data plane closed the streams of the
+  // grant (section 4.3 step 9). Recorded by the data plane in IF-8
+  // `access.revoke`; the control plane does not send it in WatchRevocations.
+  REVOCATION_REASON_RENEWAL_DENIED = 10;
+}
+
+// Revocation invalidates grants or a ray. Every grant of a revoked
+// session, and every grant of a revoked user or application issued at or
+// before `revoked_at`, is invalid (api/spec/access-grant.md section 3, which
+// also defines how the control plane chooses `revoked_at`); the data plane
+// closes the affected streams within 2 seconds (WS4) and drops cached grants,
+// so later requests go through Authorize again.
+message Revocation {
+  // Monotonically increasing sequence number of this revocation, per control
+  // plane cluster; used to resume the stream.
+  uint64 sequence = 1;
+  // What is revoked.
+  oneof target {
+    // A session, by SHA-256 of the opaque session token (32 raw bytes); the
+    // control plane stores only the hash (section 8.2).
+    bytes session_token_sha256 = 2;
+    // All sessions of a user.
+    string user_id = 3;
+    // All grants for an application.
+    string application_id = 4;
+    // One grant, by `jti`.
+    string grant_jti = 5;
+    // A ray: the data plane closes its tunnels and refuses it
+    // (FR-CON-05).
+    string ray_id = 6;
+  }
+  // Why.
+  RevocationReason reason = 7;
+  // Grants of a revoked user or application issued at or before this time
+  // are invalid; for a session it marks the revocation (api/spec/access-grant.md
+  // section 3 defines how it is chosen).
+  google.protobuf.Timestamp revoked_at = 8;
+  // Until when the revocation must be kept (api/spec/access-grant.md section
+  // 3): for `grant_jti` the grant's `exp` plus 330 seconds (the longest
+  // degraded grace plus the 30-second skew, ADR-0042); for a session, user or application `revoked_at` plus
+  // 630 seconds, the longest grant lifetime, the longest degraded grace and
+  // the skew (ADR-0042), after which every affected grant has expired.
+  // Ray revocations have no end and leave it unset.
+  google.protobuf.Timestamp keep_until = 9;
+  // Record ID of the revoked session (the `sid` claim of its grants). The
+  // control plane MUST set it whenever `session_token_sha256` is set, so
+  // that verifiers that see only grants, such as rays (IF-3
+  // RevokedScope), can match them. A data plane that receives a session
+  // revocation without it logs a protocol error and raises a dashboard issue.
+  string session_id = 10;
+}
+
+// WatchRevocationsRequest opens the revocation stream.
+message WatchRevocationsRequest {
+  // Highest Revocation.sequence the data plane has applied, or 0. The control
+  // plane always replays every revocation still in effect; this value only
+  // lets it skip ones the data plane has already seen.
+  uint64 after_sequence = 1;
+}
+
+// WatchRevocationsResponse is one message of the revocation stream.
+message WatchRevocationsResponse {
+  // Revocations in ascending sequence order.
+  repeated Revocation revocations = 1;
+  // True on the message that completes the replay of revocations still in
+  // effect. Until then the data plane keeps its previous revocation list in
+  // addition to the replayed entries.
+  bool replay_complete = 2;
+}

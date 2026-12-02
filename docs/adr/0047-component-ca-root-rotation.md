@@ -1,0 +1,128 @@
+# ADR-0047: Component CA root rotation
+
+- **Status:** accepted
+- **Date:** 2026-11-25
+- **Workstream:** WS11
+- **Issue:** #114, #52; WS1 wiring in #132. The design in #114 note 1819 was approved by the orchestrator.
+
+## Context
+
+Section 5.11 says the internal CA "rotation is automatic". ADR-0014 decision 1 left root rotation for M2. The
+component CA is a single-level root with `MaxPathLen 0`. A new root therefore cannot be cross-signed under the old
+one, because an intermediate under a pathlen-0 root does not verify, so the new root has to reach every peer before
+anything presents a certificate that the new root issued. Peers learn the roots in different ways:
+
+- Data planes get every valid root in each configuration revision (`TrustBundle`).
+- Rays get `ca_bundle_pem` only at enrollment and renewal (IF-4). They renew at two thirds of 30 days.
+- A data plane joins by pinning one root's SHA-256 (`dataplane.edge.joinCAFingerprint` in the chart, ADR-0003
+  decision 3), and that root must be in the join response bundle.
+- IF-3 has no message for a root update yet (#52 item 3).
+
+## Decision
+
+1. **Phases.** A root is in one of these phases, shown by `ComponentCAs`:
+   - `published`: trusted, but not signing until `sign_from`;
+   - `current`: signs new certificates;
+   - `previous`: trusted until its leaves expire;
+   - `retired`: removed from the bundle and its token key destroyed;
+   - `expired`.
+   The phases are derived from `ca_state` (`sign_from`, `destroyed_at`, `not_after`), so no migration is needed.
+   `currentCA` picks the live root with the latest `sign_from` that has passed.
+2. **Publish.** `RotateComponentCA` (planned) creates the new root in the token under the CA advisory lock, with
+   `sign_from = now + CAPublishWindow`. The default window is 21 days, longer than the 20-day ray renewal
+   point. The new root is in the trust bundle, the data plane configuration and every enrollment, join and renewal
+   response at once, while the old root keeps signing. The step is audited as `key_rotate` with
+   `details.key = "component_ca"`, `phase = "publish"`, `fingerprint`, `sign_from` and `new_root_certificate`, and
+   a configuration revision is published. It is refused while another root is `published`
+   (`component_ca_rotation_in_progress`) or a `previous` root has not retired (`component_ca_retire_pending`).
+3. **Switch.** When `sign_from` passes, new leaves, renewals and signer certificates come from the new root. Peers
+   trust both roots meanwhile:
+   - Data planes get both roots in every configuration revision, and they store the renewal response bundle in their
+     edge link CA pool. They renew at two thirds of 7 days, which is inside the publish window.
+   - Rays learn the new root at their renewal inside the publish window.
+   - Control plane replica certificates move to the new root at their regular renewal (two thirds of 7 days).
+   - The control plane's edge link reads the roots and the presented chain from the current trust bundle on each
+     handshake (`ComponentCAPool`, `TrustBundle`; WS1 change in `cmd/controlplane`). Before that change, a control
+     plane that started before the publish phase cannot verify data planes that renewed onto the new root, and must
+     be restarted during the publish window.
+4. **Retire.** A `previous` root retires once `RetireAfter` has passed and no unexpired, unrevoked certificate it
+   issued is recorded (`ca_issued_certificates`, signer certificates). `RetireAfter` is the switch plus the longest
+   leaf lifetime (ray, component or signer) plus twice the clock skew. Retiring destroys the token key, sets
+   `destroyed_at`, which removes the root from the bundle, audits `phase = "retire"`, and publishes a revision. A
+   root with valid leaves past `RetireAfter` is logged and retried. This happens to a ray that never renewed,
+   which then has to enroll again.
+5. **Automatic.** `MaintainComponentCA` runs from the existing signer job (`RotateSignerIfDue`) on every replica,
+   so no WS1 change is needed for the automatic path.
+   - It retires due roots.
+   - It starts a rotation when the current root expires within `CARotateBefore` (default one year; roots live 10
+     years), audited with `trigger = "automatic"`.
+   - `DisableCAAutoRotate` turns the automatic start off; retirement stays automatic.
+   - `New` refuses configurations where rotations could overlap. `CARotateBefore` must exceed the publish window
+     plus the retirement delay, and `CARotateBefore` plus that cycle must stay below `CALifetime`.
+6. **Operator.** WS1 adds subcommands under `controlplane pki`. Operator steps carry `CAOperatorAction{Operator,
+   Reason}`, and the audit entry names the operator (`actor.type = "admin"`) and the reason.
+   - `ca-status` prints `ComponentCAs`: fingerprint, phase, sign_from, not_after, retire_after, valid_leaves.
+   - `rotate-ca [--emergency --reason ...]` calls `RotateComponentCA`.
+   - `retire-ca <id> [--force --confirm-fingerprint <fp> --reason ...]` calls `RetireComponentCA`.
+   Rules for `RetireComponentCA`:
+   - Without force it applies the automatic rules: it is refused before `RetireAfter`
+     (`component_ca_retire_too_early`) and while recorded leaves are valid (`component_ca_leaves_valid`). The time
+     rule also covers control plane replica certificates, which are issued in memory and never recorded.
+   - A forced retirement needs the operator, a reason, and the root's fingerprint typed as confirmation
+     (`confirmation_required`).
+   - The current root and published roots are never retired (`component_ca_in_use`).
+   - Retiring runs under the CA lock and is audited only by the replica that changed the row.
+7. **Emergency (compromise).** `RotateComponentCA` with `Emergency` needs an operator and a reason, and is allowed
+   at any time. Its new root signs at once, a root that was only published is retired (otherwise it would take
+   over at its `sign_from`), and this replica's cached control plane certificates are dropped. The operator then retires the compromised root
+   with a forced `RetireComponentCA`. Its certificates stop verifying everywhere, so rays must enroll again
+   and data planes join again with the new pin, and the other control plane replicas are restarted to drop their
+   cached certificates. The fast path that keeps rays through a compromise is #52 item 3: a signed root
+   update on IF-3, verified with the signer key. Once that contract exists, the publish window for rays can
+   shrink to the revision delay.
+
+## Data plane join pin
+
+A joining data plane pins one root by fingerprint (`dataplane.edge.joinCAFingerprint`). It accepts only a control
+plane leaf that chains to that root (`internal/dataplane/edge` `verifyJoinPeer`). A single control plane leaf
+chains to one root, so `ControlPlaneJoinCertificates(ctx, replica)` returns one join certificate per live root:
+current, then published, then previous. Each one carries every live root in its chain. The WS1 edge link dialer
+offers them in turn on the join connection until the replica accepts one. A join leaf is shown only to a replica
+that pinned its root, so a published root may issue it before its `sign_from`. A previous root's join leaf ends at
+`RetireAfter`. With this in place, the old pin works until the old root retires, and the new pin works from the
+publish phase on. `TestComponentCAJoinPinAcrossRotation_FR_CRT_04` checks every phase against the real data plane
+verification.
+
+Operator procedure:
+
+1. After a rotation starts, read the new root's `fingerprint` from `controlplane pki ca-status` or from the
+   `key_rotate` audit event. The rotation may have been started by the operator or automatically.
+2. Between publish and `retire_after`, set `dataplane.edge.joinCAFingerprint` to the new fingerprint and run
+   `helm upgrade`. Data plane replicas are stateless and join again on restart, so the rolling restart picks up the
+   new pin. The chart needs no new values.
+3. In an emergency, do step 2 right away, before the forced retirement of the compromised root.
+
+Until WS1 offers the join certificates in turn, the dialer presents only the current root's leaf. The operator then
+has to change the pin exactly at the switch, so the WS1 change (#132) is required before relying on a planned rotation.
+
+## Alternatives considered
+
+- **An intermediate CA with the root offline.** This would allow cross-signing and quick intermediate rotation.
+  But it changes the trust model of every peer, ADR-0003 and IF-4 chain handling, and the spec keeps a single
+  internal CA. It was not chosen for V1.
+- **Immediate switch for every rotation.** This would cut off rays until #52 item 3 lands, so it is reserved
+  for compromise.
+- **Retiring on `RetireAfter` alone.** This could drop the root of a ray that never renewed without notice.
+  The recorded-leaf check makes that visible in the log and in `ca-status`.
+
+## Consequences
+
+- Once WS1 has the two edge link changes (#132: current roots per handshake and join certificates in turn), planned and
+  automatic rotations keep rays, data planes and control plane replicas working with no restart and no
+  contract change (`TestComponentCARootRotation_FR_CRT_04`, `TestComponentCAJoinPinAcrossRotation_FR_CRT_04`).
+- An emergency rotation is disruptive by design until #52 item 3 (`TestComponentCAEmergencyRotation_FR_CRT_04`,
+  `TestComponentCAEmergencySupersedesPublished_FR_CRT_04`).
+- `TestComponentCAAutomaticRotation_FR_CRT_04` covers the automatic start, and `TestComponentCARotationConfig_FR_CRT_04`
+  covers the off switch and the configuration validation. `TestComponentCARootRotationSoftHSM2`
+  (`make test-pkcs11`) checks the new root key's token attributes and the destruction of the retired key in the
+  token.

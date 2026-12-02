@@ -1,0 +1,40 @@
+{
+  "revision": "43",
+  "delta": {
+    "changes": [
+      {
+        "replaceTunnelMap": {
+          "generation": "78",
+          "replicas": [
+            {
+              "replicaId": "dataplane-0",
+              "peerAddress": "dataplane-0.dataplane.zeroray-dmz.svc:8444"
+            },
+            {
+              "replicaId": "dataplane-1",
+              "peerAddress": "dataplane-1.dataplane.zeroray-dmz.svc:8444"
+            }
+          ],
+          "entries": [
+            {
+              "replicaId": "dataplane-0",
+              "rayId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a75",
+              "rayGroupId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a74",
+              "tunnelCount": 1,
+              "status": "COMPONENT_STATUS_READY",
+              "openStreams": 12
+            },
+            {
+              "replicaId": "dataplane-1",
+              "rayId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a75",
+              "rayGroupId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a74",
+              "tunnelCount": 1,
+              "status": "COMPONENT_STATUS_READY",
+              "openStreams": 12
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

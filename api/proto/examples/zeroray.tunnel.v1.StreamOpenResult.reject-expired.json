@@ -1,0 +1,6 @@
+{
+  "reject": {
+    "code": "STREAM_REJECT_CODE_EXPIRED",
+    "message": "grant expired"
+  }
+}

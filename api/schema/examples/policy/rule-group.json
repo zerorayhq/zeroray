@@ -1,0 +1,11 @@
+{
+  "schema": "zeroray.policy/v1",
+  "root": {
+    "rule": "group",
+    "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+    "in": [
+      "grp-ops",
+      "grp-sre"
+    ]
+  }
+}

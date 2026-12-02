@@ -1,0 +1,9 @@
+{
+  "recordingId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7c",
+  "encapsulatedKey": "ZXhhbXBsZS1vbmx5Omhwa2UtZW5jZXhhbXBsZS1vbmw=",
+  "sealedKey": "ZXhhbXBsZS1vbmx5Omhwa2Utc2VhbGVkLWtleWV4YW1wbGUtb25seTpocGtlLXNl",
+  "mode": "RECORDING_MODE_REQUIRED",
+  "maxChunkBytes": 4194304,
+  "maxChunkDuration": "5s",
+  "ackTimeout": "10s"
+}

@@ -1,0 +1,63 @@
+# ZeroRay ray (specification sections 4.5 and 5.5, FR-CON-01).
+#
+# The ray only dials out: it needs outbound TCP 443 to the data plane
+# and its own network path to the targets of its group. It publishes no port.
+#
+#   cp .env.example .env    # set ZERORAY_DATAPLANE_URL and ZERORAY_ENROLLMENT_TOKEN
+#   docker compose up -d
+#
+# The enrollment token is single use and valid for 24 hours. After the first
+# start the ray keeps its key and certificate in the "ray-state"
+# volume, so the token can be removed from .env. For a data plane with a
+# self-signed certificate, add compose.server-ca.yaml (see the file).
+#
+# The image runs guacd next to the ray for RDP, VNC, SSH and telnet
+# (section 5.6): guacd listens on the container's loopback interface only and
+# needs no extra configuration (deploy/ray/Dockerfile, ADR-0035).
+#
+# Uses only plain Compose features, so it also works with docker run
+# equivalents (section 9).
+
+name: zeroray-ray
+
+services:
+  ray:
+    image: ${ZERORAY_RAY_IMAGE:-ghcr.io/zerorayhq/zeroray/ray}:${ZERORAY_RAY_TAG:-0.1.0}
+    restart: unless-stopped
+    # Hardening: non-root, read-only root filesystem, no capabilities.
+    user: "65532:65532"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      # HOME and TMPDIR of guacd and FreeRDP.
+      - /tmp:size=64m,mode=1777
+    environment:
+      # Tunnel host of the data plane, for example https://tunnel.example.com.
+      ZERORAY_ENROLLMENT_DATAPLANE_URL: ${ZERORAY_DATAPLANE_URL:?set ZERORAY_DATAPLANE_URL to the data plane URL}
+      # Single use and valid for 24 hours: once the ray has enrolled,
+      # the token is worthless and can be removed from .env.
+      ZERORAY_ENROLLMENT_TOKEN: ${ZERORAY_ENROLLMENT_TOKEN:-}
+      ZERORAY_LOG_LEVEL: ${ZERORAY_LOG_LEVEL:-info}
+    volumes:
+      # Key, certificate, CA bundle and configuration (the image's state
+      # directory, owned by the nonroot user), and the per-grant RDP drives
+      # below drive/ when file transfer is allowed (ADR-0029).
+      - ray-state:/var/lib/zeroray/ray
+    healthcheck:
+      # guacd must accept connections on 127.0.0.1:4822 and the ray
+      # binary probes its own /readyz on the loopback observability listener
+      # (ADR-0008).
+      test: ["CMD", "/usr/local/bin/zeroray-ray-entrypoint", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  ray-state: {}

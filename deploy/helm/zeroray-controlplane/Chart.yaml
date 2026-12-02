@@ -1,0 +1,17 @@
+apiVersion: v2
+name: zeroray-controlplane
+description: >-
+  ZeroRay control plane for the management cluster of the split topology
+  (specification section 5.13, ADR-0051): the zeroray chart with
+  topology management. Values of the zeroray chart go under "zeroray:".
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.29.0-0"
+home: https://github.com/zerorayhq/zeroray
+sources:
+  - https://github.com/zerorayhq/zeroray
+dependencies:
+  - name: zeroray
+    version: 0.1.0
+    repository: file://../zeroray

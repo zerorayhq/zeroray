@@ -1,0 +1,9 @@
+{
+  "sessionToken": "kA5x0uRZ7bS1oV3mW8qY2cE6tH9jL4nP0rT3vX6zB1d",
+  "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a73",
+  "grantJti": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a76",
+  "protocol": "APPLICATION_PROTOCOL_RDP",
+  "recipientPublicKey": "ZXhhbXBsZS1vbmx5OngyNTUxOS1wdWJsaWMta2V5ZXg=",
+  "startedAt": "2026-11-23T10:00:00Z",
+  "requestId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a78"
+}

@@ -1,0 +1,24 @@
+ZeroRay {{ .Chart.AppVersion }} installed (release {{ .Release.Name }}, topology {{ .Values.topology }}).
+
+{{- if include "zeroray.hasCP" . }}
+  Control plane:  namespace {{ include "zeroray.cpNamespace" . }}, deployment {{ include "zeroray.cp.name" . }}
+{{- end }}
+{{- if include "zeroray.hasDP" . }}
+  Data plane:     namespace {{ include "zeroray.dpNamespace" . }}, deployment {{ include "zeroray.dp.name" . }} ({{ .Values.dataplane.replicas }} replicas)
+  Edge discovery: {{ include "zeroray.dataplane.edgeServiceFQDN" . }}:{{ .Values.dataplane.ports.edge }}
+{{- end }}
+{{- if and (include "zeroray.hasCP" .) .Values.database.bundled.enabled }}
+  PostgreSQL:     {{ include "zeroray.pg.name" . }}.{{ include "zeroray.cpNamespace" . }} (bundled test dependency)
+{{- end }}
+{{- if and (include "zeroray.hasCP" .) .Values.keycloak.bundled.enabled }}
+  Keycloak:       {{ include "zeroray.kc.name" . }}.{{ include "zeroray.idpNamespace" . }}:8080, realm {{ include "zeroray.kc.realm" . }} (bundled test dependency)
+                  Generated credentials: Secret {{ include "zeroray.generatedSecretName" . }} in {{ include "zeroray.cpNamespace" . }}
+{{- end }}
+
+Check readiness:
+{{- if include "zeroray.hasCP" . }}
+  kubectl -n {{ include "zeroray.cpNamespace" . }} rollout status deployment/{{ include "zeroray.cp.name" . }}
+{{- end }}
+{{- if include "zeroray.hasDP" . }}
+  kubectl -n {{ include "zeroray.dpNamespace" . }} rollout status {{ if eq .Values.topology "dmz" }}statefulset{{ else }}deployment{{ end }}/{{ include "zeroray.dp.name" . }}
+{{- end }}

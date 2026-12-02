@@ -1,0 +1,23 @@
+{
+  "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a73",
+  "grantJti": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a76",
+  "expiresAt": "2026-11-23T10:05:00Z",
+  "protocol": "APPLICATION_PROTOCOL_SSH",
+  "flags": {
+    "clipboard": false,
+    "fileTransfer": false
+  },
+  "credentialsMode": "REMOTE_CREDENTIALS_MODE_STORED",
+  "sshHostKey": "ssh-ed25519 ZXhhbXBsZS1vbmx5LWhvc3Qta2V5",
+  "sealedCredentials": {
+    "ciphertext": "ZXhhbXBsZS1vbmx5OmFlcy0yNTYtZ2NtKFJlbW90ZUNyZWRlbnRpYWxzIHdpdGggU1NIIGtleSk=",
+    "recipients": [
+      {
+        "rayId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a75",
+        "recipientKeyId": "dGVzdC1vbmx5LWtleS1pZA",
+        "encapsulatedKey": "ZXhhbXBsZS1vbmx5Omhwa2UtZW5jLXAyNTYtcmF5LTE=",
+        "sealedContentKey": "ZXhhbXBsZS1vbmx5Omhwa2Utc2VhbGVkLWNvbnRlbnQta2V5LTE="
+      }
+    ]
+  }
+}

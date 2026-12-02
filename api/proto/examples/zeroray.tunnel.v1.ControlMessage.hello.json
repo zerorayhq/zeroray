@@ -1,0 +1,19 @@
+{
+  "hello": {
+    "supportedVersions": [
+      1
+    ],
+    "rayId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a75",
+    "rayVersion": "1.0.0",
+    "capabilities": [
+      "stream.tcp",
+      "stream.remote",
+      "remote.rdp",
+      "remote.vnc",
+      "remote.ssh",
+      "remote.telnet"
+    ],
+    "hostname": "conn-a1.internal.example.net",
+    "configRevision": "41"
+  }
+}

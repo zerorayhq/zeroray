@@ -1,0 +1,3 @@
+{
+  "endSessionUrl": "https://idp.example.org/realms/zeroray/protocol/openid-connect/logout"
+}

@@ -1,0 +1,121 @@
+# Install
+
+Sources: specification sections 4.1 and 5.13, [`deploy/helm/zeroray/README.md`](../../deploy/helm/zeroray/README.md),
+[`deploy/README.md`](../../deploy/README.md), ADR-0021.
+
+## What you install
+
+| Component | Where | Notes |
+| --- | --- | --- |
+| Control plane | management network, namespace `zeroray-controlplane` | Admin API and admin UI, identity, policy, PKI, audit. Talks to PostgreSQL and the PKCS#11 token, and dials the data planes. |
+| Data plane | DMZ, namespace `zeroray-dataplane`, two or more replicas | Public TCP 443 for browsers and ray tunnels. Opens no connection to the management network. |
+| Ray | internal networks, next to the applications | Container started with Compose ([rays.md](rays.md)). Dials out to the data plane on TCP 443 only. |
+| PostgreSQL 16 | management network | Bundled (test dependency) or external, see below |
+| Identity provider | anywhere the browsers and the control plane reach | Keycloak or Microsoft Entra ID ([identity-providers.md](identity-providers.md)) |
+
+The chart `deploy/helm/zeroray` installs the control plane and the data plane into one cluster, in
+separate namespaces, with NetworkPolicies that allow only the flows of section 4.1. Every namespace enforces
+the `restricted` Pod Security Standard.
+
+## Prerequisites
+
+- A Kubernetes cluster (K3s on Ubuntu 22.04 or 24.04 is the reference) with a load balancer for the data
+  plane Service (`dataplane.service.type=LoadBalancer`; the default is `ClusterIP`): K3s ServiceLB or an
+  external one. The data plane needs the real client address for the policy context and the session binding.
+  With an external TCP load balancer that adds a PROXY protocol header (v1 or v2), list exactly that load
+  balancer's addresses in `server.proxy_protocol.trusted_cidrs` of the data plane configuration
+  (`dataplane.config`). Only listed peers have a header parsed. Never list a NAT hop, K3s ServiceLB (it adds no
+  header) or a range shared with clients, because those could choose their own client address. Prefixes that
+  cover every address are refused.
+- DNS for `portal.<base-domain>`, `tunnel.<base-domain>` and `*.<base-domain>` pointing at the data plane
+  load balancer. Applications are published as `<slug>.<base-domain>`.
+- Access to the image registry. Release images are public at `ghcr.io/zerorayhq/zeroray/*`; for a mirror
+  or private registry, create a pull Secret and set `images.pullSecrets`.
+- A server certificate for the data plane hosts ([certificates.md](certificates.md)) and one for the Admin
+  API listener.
+- PostgreSQL: either `database.bundled.enabled=true` (single instance, for tests and demos) or an external
+  PostgreSQL 16 with two roles, a runtime role and a migration role, given as a Secret with `url` and
+  `migrations-url` (`database.external.existingSecret`).
+
+## Step 1: install the chart
+
+Start from a values file of your own. [`values-k3d.yaml`](../../deploy/helm/zeroray/values-k3d.yaml) is
+the documented example for development and CI. It enables test dependencies (bundled PostgreSQL and
+Keycloak, self-signed certificates, a break-glass token) that a production installation replaces.
+
+```sh
+helm upgrade --install zeroray oci://ghcr.io/zerorayhq/zeroray/charts/zeroray \
+  --version <chart version> \
+  --namespace zeroray --create-namespace \
+  -f my-values.yaml --timeout 10m
+```
+
+Values that every installation sets:
+
+| Value | Meaning |
+| --- | --- |
+| `baseDomain` | Base domain for `portal.`, `tunnel.` and the application hosts |
+| `images.pullSecrets` | Pull Secret for the private registry |
+| `controlplane.tls.existingSecret` | Certificate of the Admin API listener. Without one, the Admin API is off. |
+| `dataplane.tls.existingSecret` | Server certificate for `portal`, `tunnel` and `*.<baseDomain>` |
+| `controlplane.pkcs11.keyProvider` | `true` to keep the master key in the PKCS#11 token. The edge link, the break-glass token and the policy engine need it. |
+| `controlplane.networkPolicy.adminIngressFrom` | Who may reach the Admin API, as NetworkPolicy peers (for example the administrators' network as an `ipBlock`) |
+| `database.*` | Bundled or external PostgreSQL, see above |
+
+Do not install with `--wait`: the data plane replicas become ready only after step 2.
+
+The first start of the control plane initializes the SoftHSM2 token on its volume and creates the internal
+CA, the master key and the grant signing key inside it. The volume (`zeroray-controlplane-token`) and the
+Secret `zeroray-generated` are kept on uninstall. Back them up now ([backup-and-restore.md](backup-and-restore.md)):
+without the token, the encrypted data in the database cannot be read.
+
+**Token PIN.** The control plane logs in to the token with the PIN from its PIN Secret (`zeroray-generated`
+for the bundled SoftHSM2 token). A wrong PIN makes the control plane exit, and Kubernetes restarts it in
+CrashLoopBackOff: every restart costs one login attempt. On a hardware HSM with a PIN retry counter this can
+lock the PIN. Fix the PIN Secret before the pod restarts again, or scale the control plane to zero while you
+fix it. If the token rejects the PIN while the control plane is running, the provider stops logging in until
+the control plane is restarted.
+
+## Step 2: join the data plane
+
+The data plane replicas join the control plane with a reusable data plane join token, on connections that
+the control plane dials (section 5.13). This needs two values that exist only after step 1:
+
+1. Read the internal CA fingerprint in the control plane container:
+   `kubectl -n zeroray-controlplane exec deploy/zeroray-controlplane -- controlplane pki trust-bundle -fingerprint`.
+2. Create a data plane join token with the Admin API (System Administrator) and store it in a Secret in the
+   data plane namespace. The procedure and the token's lifetime are in
+   [data-plane-join-tokens.md](data-plane-join-tokens.md).
+3. Upgrade with `dataplane.edge.enabled=true`, `dataplane.edge.joinTokenSecret` and
+   `dataplane.edge.joinCAFingerprint`. This also points the control plane's edge link at the headless edge
+   Service.
+4. Wait until every replica is ready:
+   `kubectl -n zeroray-dataplane rollout status deployment/zeroray-dataplane`.
+
+`deploy/ci/k3d-install.sh` (function `enable_edge`) does these four steps for the k3d profile and is a
+working reference.
+
+## Step 3: first configuration
+
+1. **First administrator.** For the first setup, use the break-glass token
+   (`controlplane.breakGlassToken.generate=true`, read from `zeroray-generated`) to call the Admin API.
+   Create an API token for each role you need (`POST /api-tokens`), then turn the break-glass token off
+   (`controlplane.breakGlassToken.generate=false` and `helm upgrade`). The chart README explains why it
+   must not stay on.
+2. **Identity provider.** Register Keycloak or Entra ID ([identity-providers.md](identity-providers.md)).
+3. **Rays.** Create a ray group and enroll a ray ([rays.md](rays.md)).
+4. **Applications.** A System Administrator publishes an application (`POST /applications`) with its target
+   and ray group. A Policy Administrator then writes a policy and assigns it
+   (`PUT /applications/{id}/policy`). An application without a policy is invisible and unreachable
+   (FR-POL-01).
+5. **Check.** Log in at `https://portal.<base-domain>/` as a user the policy allows, open the application,
+   and find the `access` / `allow` entry in the audit log (`GET /audit-events`).
+
+## Status
+
+- The split topology with two charts (`zeroray-controlplane`, `zeroray-dataplane`) on two clusters,
+  CloudNativePG with three instances (WS12 !199), Boulder and the object store are not on `main` yet. The
+  single-cluster chart runs one control plane replica (its token volume is ReadWriteOnce).
+- Admin login through the identity provider and the break-glass account with password and TOTP are in WS2
+  !134. Until it merges, administration uses API tokens.
+- The demo profile (single-node K3s with one command) is a WS12 deliverable that is not on `main` yet.

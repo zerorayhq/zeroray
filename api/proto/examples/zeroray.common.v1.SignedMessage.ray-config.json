@@ -1,0 +1,9 @@
+{
+  "payloadType": "zeroray.tunnel.v1.RayConfig",
+  "payload": "ZXhhbXBsZS1vbmx5OnJheS1jb25maWctc2VyaWFsaXplZC1wYXlsb2Fk",
+  "keyId": "Zm9yLWV4YW1wbGVzLW9ubA",
+  "signature": "ZXhhbXBsZS1vbmx5OmVkMjU1MTktc2lnbmF0dXJlZXhhbXBsZS1vbmx5OmVkMjU1MTktc2lnbmF0dXJlZXhhbQ==",
+  "signerCertificateChain": [
+    "ZXhhbXBsZS1vbmx5OnNpZ25lci1jZXJ0aWZpY2F0ZS1kZXI="
+  ]
+}

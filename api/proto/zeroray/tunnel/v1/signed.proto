@@ -1,0 +1,186 @@
+syntax = "proto3";
+
+package zeroray.tunnel.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "zeroray/common/v1/common.proto";
+
+// This file holds the payloads that the control plane signs and the
+// ray verifies (common.v1.SignedMessage). The data plane only forwards
+// them, so a compromised data plane cannot change what a ray dials or
+// how a remote session is set up (section 8.1, NFR-SEC-03). Stored target
+// credentials are additionally encrypted to the rays of the group
+// (SealedCredentials), so the data plane cannot read them either.
+
+// RayConfig is the signed configuration of one ray group
+// (section 4.5 step 5, section 5.5). Payload type
+// `zeroray.tunnel.v1.RayConfig`.
+message RayConfig {
+  // Configuration revision; rays never apply a lower revision than the
+  // one they run, which stops replay of older configurations. The ray
+  // persists the revision and issued_at it applies, so this also holds after
+  // a restart (api/spec/access-grant.md section 2.3).
+  uint64 revision = 1;
+  // Ray group this configuration is for; the ray rejects a
+  // configuration for any other group (its group is bound to its
+  // certificate at enrollment, section 8.4).
+  string ray_group_id = 2;
+  // When the control plane issued this configuration. The control plane
+  // re-signs the configuration at least every 60 seconds while it runs (new
+  // revision, same content when nothing changed). issued_at never decreases
+  // as revision grows; the ray rejects an earlier issued_at than the
+  // one it applies. The ray uses the issued_at of the configuration it
+  // applies to decide whether it may honor the degraded grace of an access
+  // grant, and uses no grace while it holds no configuration
+  // (api/spec/access-grant.md section 2.3, ADR-0042).
+  google.protobuf.Timestamp issued_at = 3;
+  // The target allow-list: the applications of the group (FR-CON-04). The
+  // ray dials only these targets.
+  repeated RayApplication applications = 4;
+  // Access grant verification keys, current and previous (IF-5).
+  repeated zeroray.common.v1.GrantKey grant_keys = 5;
+  // DER-encoded CA certificates trusted for upstream HTTPS targets: the
+  // private ACME root and any configured additional CAs (FR-ACC-07,
+  // FR-CRT-03).
+  repeated bytes upstream_ca_certificates = 6;
+  // How long existing streams may continue after a drain starts
+  // (section 5.5).
+  google.protobuf.Duration drain_timeout = 7;
+}
+
+// RayApplication is one target the ray may dial.
+message RayApplication {
+  // Application ID.
+  string application_id = 1;
+  // Protocol; HTTP and HTTPS accept STREAM_TYPE_TCP, the remote protocols
+  // accept STREAM_TYPE_REMOTE.
+  zeroray.common.v1.ApplicationProtocol protocol = 2;
+  // Target host name or IP address.
+  string target_host = 3;
+  // Target TCP port.
+  uint32 target_port = 4;
+  // HTTPS only: verify the target certificate against the trust bundle
+  // (`ca_certificates`, else `upstream_ca_certificates`) and the system
+  // roots. Disabling it is audited
+  // by the control plane when configured (FR-ACC-07).
+  bool tls_verify = 5;
+  // HTTPS only: server name for SNI and verification; empty means
+  // `target_host`.
+  string tls_server_name = 6;
+  // HTTPS only: DER CA certificates of this application's trust bundle
+  // (Admin API `http.ca_bundle_pem`, FR-ACC-07). The control plane always
+  // includes the private ACME root (FR-CRT-03), as in
+  // `upstream_ca_certificates`. When non-empty, the target
+  // certificate is verified against these and the system roots instead of
+  // `upstream_ca_certificates`, so one application's CA is never trusted for
+  // another application of the group. Empty means `upstream_ca_certificates`.
+  repeated bytes ca_certificates = 7;
+}
+
+// RemoteCredentialsMode says where remote session credentials come from
+// (FR-ACC-06).
+enum RemoteCredentialsMode {
+  // Not set; treated as REMOTE_CREDENTIALS_MODE_PROMPT.
+  REMOTE_CREDENTIALS_MODE_UNSPECIFIED = 0;
+  // The remote client prompts the user (IF-7).
+  REMOTE_CREDENTIALS_MODE_PROMPT = 1;
+  // Stored credentials from `credentials` are injected.
+  REMOTE_CREDENTIALS_MODE_STORED = 2;
+}
+
+// RemoteCredentials are stored target credentials injected by the control
+// plane (section 5.6). They are never sent to the browser and never logged,
+// and they never cross the data plane in plain text: the control plane
+// serializes this message and encrypts it into SealedCredentials, which only
+// the rays of the application's group can open (sections 4.2, 8.1,
+// ADR-0003 decision 9).
+message RemoteCredentials {
+  // User name.
+  string username = 1;
+  // Password; empty when a private key is used.
+  string password = 2;
+  // SSH only: private key in OpenSSH or PKCS#8 PEM form.
+  string ssh_private_key_pem = 3;
+  // SSH only: passphrase of the private key, when it has one.
+  string ssh_private_key_passphrase = 4;
+  // RDP only: Windows domain.
+  string domain = 5;
+}
+
+// RemoteConnectionParameters are the signed parameters of a remote stream
+// (sections 4.4 step 3, 5.6, 6.3). Payload type
+// `zeroray.tunnel.v1.RemoteConnectionParameters`. The ray drives the
+// protocol gateway handshake only from these parameters and its own
+// configuration, never from the browser (WS6).
+message RemoteConnectionParameters {
+  // Application ID; must equal StreamOpen.application_id.
+  string application_id = 1;
+  // `jti` of the grant the parameters are bound to; must equal the `jti` of
+  // StreamOpen.access_grant.
+  string grant_jti = 2;
+  // Expiry; equals the grant expiry.
+  google.protobuf.Timestamp expires_at = 3;
+  // Remote protocol (RDP, VNC, SSH or telnet).
+  zeroray.common.v1.ApplicationProtocol protocol = 4;
+  // Clipboard and file transfer flags; equal to the grant's `flags`
+  // (FR-ACC-05).
+  zeroray.common.v1.GrantFlags flags = 5;
+  // Protocol options from the application settings, as protocol gateway
+  // parameter names and values, for example `color-depth` or `security`.
+  // The ray passes only names on its allow-list per protocol.
+  map<string, string> protocol_options = 6;
+  // Source of the credentials.
+  RemoteCredentialsMode credentials_mode = 7;
+  // Field 8 carried plaintext credentials in a draft of this contract.
+  reserved 8;
+  reserved "credentials";
+  // SSH only: pinned host key of the target, as `<algorithm> <base64>` in
+  // OpenSSH known_hosts form; empty before first use, in which case the
+  // ray learns the key and reports it with SshHostKeyReport. A
+  // different host key is refused with STREAM_REJECT_CODE_HOST_KEY_MISMATCH
+  // (section 5.6).
+  string ssh_host_key = 9;
+  // Stored credentials for REMOTE_CREDENTIALS_MODE_STORED, encrypted to the
+  // rays of the application's group; unset for the prompt mode. The
+  // ray rejects a stored-mode stream without a copy for its own
+  // ray ID and one of its credential keys with
+  // STREAM_REJECT_CODE_CREDENTIALS_UNAVAILABLE.
+  SealedCredentials sealed_credentials = 10;
+}
+
+// SealedCredentials carries one serialized RemoteCredentials message
+// encrypted once under a fresh content key, and that content key sealed with
+// HPKE to every ray of the application's ray group
+// (api/spec/remote-channel.md section 6.1, ADR-0003 decision 9). The control
+// plane builds it at every Authorize and RenewGrant from the credential keys
+// the rays reported at enrollment and renewal (IF-4). The data plane
+// cannot open it: it holds no ray credential key.
+message SealedCredentials {
+  // AES-256-GCM output (ciphertext followed by the 16-byte tag) of the
+  // serialized RemoteCredentials under the content key, with a nonce of 12
+  // zero bytes (the content key is random and used exactly once) and
+  // additional data ASCII "zeroray/remote-credentials/v1", 0x00, the
+  // grant `jti`, 0x00, the application ID.
+  bytes ciphertext = 1;
+  // One sealed copy of the content key per ray of the group.
+  repeated CredentialKeyRecipient recipients = 2;
+}
+
+// CredentialKeyRecipient is the 32-byte content key of SealedCredentials
+// sealed with HPKE (RFC 9180, base mode, DHKEM(P-256, HKDF-SHA256),
+// HKDF-SHA256, AES-256-GCM; Go crypto/hpke) to one ray credential key.
+message CredentialKeyRecipient {
+  // Ray the copy is sealed to (UUID); a ray looks for its own ID.
+  string ray_id = 1;
+  // Key ID of the ray credential key: base64url without padding of the
+  // first 16 bytes of SHA-256 over the 65-byte uncompressed public key
+  // (22 characters), as reported in IF-4.
+  string recipient_key_id = 2;
+  // HPKE encapsulated key `enc` (65-byte uncompressed P-256 point).
+  bytes encapsulated_key = 3;
+  // HPKE ciphertext of the content key (32 bytes plus 16-byte tag), sealed
+  // with info ASCII "zeroray/remote-credentials-key/v1" and additional
+  // data: the grant `jti`, 0x00, the application ID, 0x00, `ray_id`.
+  bytes sealed_content_key = 4;
+}

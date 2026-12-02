@@ -1,0 +1,79 @@
+syntax = "proto3";
+
+package zeroray.edge.v1;
+
+import "google/protobuf/timestamp.proto";
+import "zeroray/common/v1/common.proto";
+
+// TunnelRegistryService collects which ray tunnels each data plane
+// replica holds, with ray health and load (sections 5.4, 5.5, 6.2,
+// FR-CON-03). The control plane merges the reports into the TunnelMap that
+// ConfigService distributes.
+service TunnelRegistryService {
+  // ReportTunnels is a client stream of reports from one replica. The first
+  // report on a stream and every report after a reconnect is a full report;
+  // later reports may be full or incremental. The replica sends a report on
+  // every tunnel change and at least every 10 seconds (ray health
+  // interval, section 5.5). When the stream ends, the control plane marks the
+  // replica's tunnels as unknown after 30 seconds.
+  rpc ReportTunnels(stream ReportTunnelsRequest) returns (ReportTunnelsResponse);
+}
+
+// TunnelState is the state of one tunnel as seen by the data plane.
+enum TunnelState {
+  // Not set.
+  TUNNEL_STATE_UNSPECIFIED = 0;
+  // Hello exchange completed; streams may be opened.
+  TUNNEL_STATE_CONNECTED = 1;
+  // The ray or the data plane sent Drain; no new streams.
+  TUNNEL_STATE_DRAINING = 2;
+  // The tunnel closed; reported once, then omitted.
+  TUNNEL_STATE_CLOSED = 3;
+}
+
+// TunnelStatus describes one tunnel held by the reporting replica.
+message TunnelStatus {
+  // Tunnel ID assigned by the data plane in HelloAck (IF-3).
+  string tunnel_id = 1;
+  // Ray ID from the tunnel client certificate.
+  string ray_id = 2;
+  // Ray group of the ray.
+  string ray_group_id = 3;
+  // Tunnel state.
+  TunnelState state = 4;
+  // Negotiated IF-3 protocol version.
+  uint32 protocol_version = 5;
+  // Ray software version from Hello.
+  string ray_version = 6;
+  // When the tunnel was established.
+  google.protobuf.Timestamp connected_at = 7;
+  // Status from the latest ray Health message.
+  zeroray.common.v1.ComponentStatus status = 8;
+  // Open streams from the latest ray Health message.
+  uint32 open_streams = 9;
+  // Configuration revision the ray runs (from Health).
+  uint64 ray_config_revision = 10;
+  // Target reachability probes from the latest Health message.
+  repeated zeroray.common.v1.TargetProbe target_probes = 11;
+  // Time of the latest Health message.
+  google.protobuf.Timestamp last_health_at = 12;
+}
+
+// ReportTunnelsRequest is one report of the reporting replica.
+message ReportTunnelsRequest {
+  // When the report was produced.
+  google.protobuf.Timestamp observed_at = 1;
+  // True when `tunnels` is the complete list; false when it holds only
+  // tunnels that changed since the previous report on this stream.
+  bool full = 2;
+  // Tunnels.
+  repeated TunnelStatus tunnels = 3;
+  // Configuration revision the replica runs (section 5.1).
+  uint64 config_revision = 4;
+}
+
+// ReportTunnelsResponse is sent when the stream ends.
+message ReportTunnelsResponse {
+  // Number of reports the control plane processed on this stream.
+  uint64 reports_processed = 1;
+}

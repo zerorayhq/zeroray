@@ -1,0 +1,10 @@
+{
+  "events": {
+    "audit": [
+      {
+        "eventId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7e",
+        "eventJson": "eyJpZCI6IjAxOTNhM2U1LTZjMWUtN2E0MC05YjZlLTJmMWM0ZDVlNmE3ZSIsInRpbWUiOiIyMDI2LTExLTIzVDEwOjAwOjAwWiIsImNsYXNzIjoiYWNjZXNzIiwiYWN0aW9uIjoic3RyZWFtX3JlamVjdGVkIiwib3V0Y29tZSI6ImZhaWx1cmUiLCJjb21wb25lbnQiOiJyYXkiLCJyZXF1ZXN0X2lkIjoiMDE5M2EzZTUtNmMxZS03YTQwLTliNmUtMmYxYzRkNWU2YTc4IiwiZGV0YWlscyI6eyJyZWFzb24iOiJleHBpcmVkIn19"
+      }
+    ]
+  }
+}

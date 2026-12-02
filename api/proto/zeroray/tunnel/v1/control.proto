@@ -1,0 +1,284 @@
+syntax = "proto3";
+
+// Package zeroray.tunnel.v1 is the tunnel protocol between ray and
+// data plane (IF-3, section 6.3, FR-CON-01 to FR-CON-05, NFR-SEC-01,
+// NFR-SEC-02, NFR-SEC-03). Transport: TLS 1.3 with mutual authentication to
+// `tunnel.<base-domain>:443`, ALPN `zeroray-tunnel/1`, then yamux. The
+// ray is the TLS client and the yamux client; the data plane opens the
+// data streams. Framing, the control stream, keepalive and version
+// negotiation are specified in README.md in this directory.
+package zeroray.tunnel.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "zeroray/common/v1/common.proto";
+
+// ControlMessage is the envelope of every frame on the control stream
+// (section 6.3). Each frame holds exactly one ControlMessage.
+message ControlMessage {
+  // The message. Receivers close the tunnel with CLOSE_CODE_PROTOCOL_ERROR
+  // on an unset oneof; unknown fields are ignored.
+  oneof message {
+    // Ray to data plane, first frame: versions, identity, capabilities.
+    Hello hello = 1;
+    // Data plane to ray, answer to Hello: negotiated version.
+    HelloAck hello_ack = 2;
+    // Data plane to ray: control-plane-signed ray configuration.
+    ConfigUpdate config_update = 3;
+    // Ray to data plane, every 10 seconds: health, load, probes.
+    Health health = 4;
+    // Either direction: keepalive request.
+    Ping ping = 5;
+    // Either direction: keepalive answer.
+    Pong pong = 6;
+    // Either direction: graceful drain.
+    Drain drain = 7;
+    // Data plane to ray: revoked grants or revoked ray.
+    Revoke revoke = 8;
+    // Ray to data plane: audit events for relay to the control plane.
+    Events events = 9;
+    // Either direction: last frame before closing the tunnel.
+    Close close = 10;
+    // Ray to data plane: an SSH host key learned on first use (#138).
+    SshHostKeyReport ssh_host_key_report = 11;
+  }
+}
+
+// SshHostKeyReport reports the SSH host key a ray learned for an SSH
+// application whose RemoteConnectionParameters carried no `ssh_host_key`
+// (trust on first use, section 5.6, ADR-0050). The ray learns the key
+// with its own SSH key exchange with the target right before it starts the
+// protocol gateway, passes that key to the gateway as the session's host
+// key, and sends this report once the stream is accepted. It sends at most
+// one report per stream and none when the parameters carried a key; when
+// they carried a key and the target presents another one, it refuses the
+// stream with STREAM_REJECT_CODE_HOST_KEY_MISMATCH instead. The ray
+// signs the report with its tunnel certificate key. The data plane accepts
+// a report only for a remote stream it opened on a tunnel to that ray
+// with the same `application_id` and a grant with this `jti`, and relays it
+// unchanged through the Edge API TelemetryService with
+// `relayed_from_ray_id` set from the tunnel's client certificate. The
+// control plane's pinning rules are on the Edge API SshHostKeyReport.
+message SshHostKeyReport {
+  // Application ID; equals StreamOpen.application_id of the stream.
+  string application_id = 1;
+  // `jti` of the stream's access grant; binds the report to an authorized
+  // session.
+  string grant_jti = 2;
+  // The target's host key as `<key type> <base64>` in OpenSSH known_hosts
+  // form, at most 16384 bytes. The key type is `ssh-ed25519`,
+  // `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521` or
+  // `ssh-rsa`, and equals the key type encoded inside the blob.
+  string host_key = 3;
+  // When the ray completed the key exchange.
+  google.protobuf.Timestamp observed_at = 4;
+  // Serial number of the ray's tunnel client certificate whose key
+  // made `signature` (the certificate of the tunnel that carried the
+  // stream), as lower-case hex of its big-endian bytes, two digits per byte
+  // (the form of TrustBundle.revoked_certificate_serials).
+  string certificate_serial = 5;
+  // ECDSA P-256 SHA-256 signature (ASN.1 DER) by the key of that
+  // certificate over: ASCII `zeroray/ssh-host-key-report/v1`, a 0x00
+  // byte, then `application_id`, `grant_jti`, `host_key` and
+  // `certificate_serial`, each as a 4-byte big-endian length followed by its
+  // UTF-8 bytes, then `observed_at` as 8-byte big-endian Unix seconds and
+  // 4-byte big-endian nanoseconds. It lets the control plane verify the
+  // report without trusting the relaying data plane (ADR-0050).
+  bytes signature = 6;
+}
+
+// Hello is the first frame the ray sends on the control stream
+// (section 6.3).
+message Hello {
+  // IF-3 protocol versions the ray supports. The current version is 1.
+  repeated uint32 supported_versions = 1;
+  // Ray ID; must equal the ID in the client certificate URI SAN
+  // `spiffe://zeroray/ray/<ray_id>`, otherwise the data plane
+  // closes with CLOSE_CODE_IDENTITY_MISMATCH.
+  string ray_id = 2;
+  // Ray software version (semantic version).
+  string ray_version = 3;
+  // Capabilities, from the registry in README.md, for example `stream.tcp`,
+  // `stream.remote`, `remote.rdp`, `remote.vnc`, `remote.ssh`,
+  // `remote.telnet`. Unknown values are ignored.
+  repeated string capabilities = 4;
+  // Hostname of the ray host, informational.
+  string hostname = 5;
+  // Revision of the ray configuration the ray currently runs, or
+  // 0 when it has none.
+  uint64 config_revision = 6;
+}
+
+// HelloAck is the data plane's answer to Hello.
+message HelloAck {
+  // Selected protocol version: the highest version both sides support. The
+  // data plane supports the current and the previous version (section 6.3).
+  uint32 selected_version = 1;
+  // Tunnel ID assigned by the data plane (UUID), for logs and the tunnel
+  // registry.
+  string tunnel_id = 2;
+  // Data plane replica ID.
+  string replica_id = 3;
+  // Keepalive interval: 15 seconds (section 6.3).
+  google.protobuf.Duration keepalive_interval = 4;
+  // Keepalive timeout: 45 seconds without a Pong closes the tunnel.
+  google.protobuf.Duration keepalive_timeout = 5;
+}
+
+// ConfigUpdate delivers the control-plane-signed ray configuration
+// (section 4.5 step 5). The data plane sends it after HelloAck when the
+// ray's revision differs, and on every change.
+message ConfigUpdate {
+  // Signed envelope with payload type `zeroray.tunnel.v1.RayConfig`
+  // (common.v1.SignedMessage). The ray rejects an envelope that fails
+  // verification, a configuration for another ray group, a revision
+  // lower than the one it runs and an issued_at earlier than the one it runs
+  // (also after a restart, from its persisted state), and keeps its current
+  // configuration (section 5.5, api/spec/access-grant.md section 2.3).
+  zeroray.common.v1.SignedMessage config = 1;
+}
+
+// Health is the ray's periodic report, every 10 seconds (section 5.5,
+// FR-CON-03).
+message Health {
+  // Overall status.
+  zeroray.common.v1.ComponentStatus status = 1;
+  // Ray software version.
+  string ray_version = 2;
+  // Open streams on this ray across all its tunnels (load).
+  uint32 open_streams = 3;
+  // Revision of the ray configuration in use.
+  uint64 config_revision = 4;
+  // Reachability of the targets in its configuration.
+  repeated zeroray.common.v1.TargetProbe target_probes = 5;
+  // When the report was produced.
+  google.protobuf.Timestamp sent_at = 6;
+}
+
+// Ping is a keepalive request; the receiver answers with Pong at once.
+message Ping {
+  // Arbitrary value echoed in Pong.
+  uint64 nonce = 1;
+  // Sender clock when sent.
+  google.protobuf.Timestamp sent_at = 2;
+}
+
+// Pong answers a Ping.
+message Pong {
+  // Nonce of the Ping being answered.
+  uint64 nonce = 1;
+  // `sent_at` of the Ping being answered, for round-trip measurement.
+  google.protobuf.Timestamp ping_sent_at = 2;
+}
+
+// Drain announces a graceful drain (section 5.5). Sent by the ray on
+// SIGTERM, or by the data plane before it shuts down. After Drain no new data
+// streams are opened on the tunnel; existing streams continue until they end
+// or the deadline passes.
+message Drain {
+  // Time after which the sender closes the tunnel and its remaining streams.
+  google.protobuf.Timestamp deadline = 1;
+}
+
+// RevokedGrant is one revoked access grant.
+message RevokedGrant {
+  // Grant ID (`jti`).
+  string jti = 1;
+  // Until when the ray keeps the entry: the grant's `exp` plus 330
+  // seconds, the longest degraded grace plus the 30-second skew
+  // (api/spec/access-grant.md section 3, ADR-0042). Copied from the
+  // Edge API Revocation.keep_until.
+  google.protobuf.Timestamp keep_until = 2;
+}
+
+// RevokedScope revokes grants of one session, user or application
+// (api/spec/access-grant.md section 3, step 9): a session scope every grant
+// with that `sid`, a user or application scope every grant of that `sub` or
+// `app` with `iat` at or before `revoked_at`. The ray matches it against
+// the claims of the grant itself, so it needs no translation to `jti`s and
+// also catches grants that another data plane replica authorized. An entry
+// without a target, `revoked_at` or `keep_until` is a protocol error.
+message RevokedScope {
+  // What is revoked.
+  oneof target {
+    // A session, by record ID (the `sid` claim).
+    string session_id = 1;
+    // All sessions of a user (the `sub` claim).
+    string user_id = 2;
+    // All grants for an application (the `app` claim).
+    string application_id = 3;
+  }
+  // For user and application scopes, grants with `iat` at or before this
+  // time are revoked; session scopes revoke regardless of `iat`. Required.
+  google.protobuf.Timestamp revoked_at = 4;
+  // Until when the ray keeps the entry: `revoked_at` plus 630 seconds
+  // (the longest grant lifetime, the longest degraded grace and the skew,
+  // ADR-0042).
+  google.protobuf.Timestamp keep_until = 5;
+}
+
+// Revoke forwards revocations from the control plane (Edge API
+// WatchRevocations) to the ray (sections 6.5, 7.5, FR-CON-05). The
+// ray adds the entries to its revocation list, closes streams whose
+// grant an entry matches and rejects such grants in later StreamOpen
+// messages (STREAM_REJECT_CODE_REVOKED).
+//
+// The data plane forwards every Revocation it receives, as follows:
+// `grant_jti` becomes a RevokedGrant; `session_token_sha256` (with its
+// `session_id`), `user_id` and `application_id` become a RevokedScope;
+// `ray_id` sets `ray_revoked` on that ray's tunnels only.
+// Scopes go to every connected ray, because the data plane cannot know
+// which grants a ray holds or in which group an application was when a
+// grant was issued.
+//
+// Initial revocation list: right after HelloAck, and before it opens any data
+// stream on the tunnel, the data plane sends one Revoke with every entry whose
+// `keep_until` has not passed, even when there is none. A data plane that has
+// not yet received `replay_complete` from WatchRevocations waits for it first.
+// Until the ray has applied this first Revoke it rejects every
+// StreamOpen with STREAM_REJECT_CODE_REVOKED, so a reconnecting ray
+// never accepts a grant revoked while it was away.
+message Revoke {
+  // Revoked grants.
+  repeated RevokedGrant grants = 1;
+  // True when this ray itself is revoked: the ray closes all
+  // streams and tunnels and does not reconnect with its current certificate
+  // (FR-CON-05, within 10 seconds).
+  bool ray_revoked = 2;
+  // Revoked sessions, users and applications.
+  repeated RevokedScope scopes = 3;
+}
+
+// Events carries audit events from the ray, for example rejected
+// streams, which the data plane relays through the Edge API TelemetryService
+// (section 6.2).
+message Events {
+  // Audit events (IF-8).
+  repeated zeroray.common.v1.AuditRecord audit = 1;
+}
+
+// CloseCode says why a tunnel is closed.
+enum CloseCode {
+  // Not set.
+  CLOSE_CODE_UNSPECIFIED = 0;
+  // Normal shutdown, for example after Drain.
+  CLOSE_CODE_SHUTDOWN = 1;
+  // No common protocol version; the ray must be upgraded.
+  CLOSE_CODE_VERSION_UNSUPPORTED = 2;
+  // Hello ray_id differs from the client certificate.
+  CLOSE_CODE_IDENTITY_MISMATCH = 3;
+  // The ray is revoked or disabled.
+  CLOSE_CODE_REVOKED = 4;
+  // Malformed frame, frame too large, or unexpected message.
+  CLOSE_CODE_PROTOCOL_ERROR = 5;
+  // Keepalive timeout.
+  CLOSE_CODE_KEEPALIVE_TIMEOUT = 6;
+}
+
+// Close is the last frame before a side closes the tunnel.
+message Close {
+  // Reason.
+  CloseCode code = 1;
+  // Short non-sensitive detail for logs.
+  string message = 2;
+}

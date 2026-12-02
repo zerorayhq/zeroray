@@ -1,0 +1,14 @@
+# Secret scanning (gitleaks). The allowlisted paths hold documented example
+# values and deterministic test vectors only, never real credentials.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Contract examples and test vectors"
+paths = [
+  '''^api/proto/examples/''',
+  '''^api/openapi/.*\.yaml$''',
+  '''^api/gen/''',
+  '''^api/spec/testdata/''',
+  '''_test\.go$''',
+]

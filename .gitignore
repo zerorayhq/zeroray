@@ -1,0 +1,10 @@
+/bin/
+/coverage.out
+*.test
+node_modules/
+.env
+.env.*
+__pycache__/
+
+# CI caches inside the project directory
+/.cache/

@@ -1,0 +1,179 @@
+# End-to-end suite (WS13)
+
+Flows A and C of the specification (sections 4.3 and 4.5) as automated scenarios, the browser variant of
+flow A, and the requirement traceability report for gate M1 (NFR-QA-01). Design: [ADR-0012](../../docs/adr/0012-end-to-end-harness.md).
+
+| Path | Content |
+| --- | --- |
+| `flow_a_test.go`, `flow_c_test.go` | Go scenarios, run against the simulated or a live system |
+| `security_test.go` | Security tests of the threat model ([docs/security/threat-model.md](../../docs/security/threat-model.md)): stolen session cookie replayed from another browser, MFA required by policy (FR-IDN-04) |
+| `harness/` | Configuration, login driver (password and TOTP), API clients, flow helpers |
+| `harness/sim/` | Real data plane (edge, tunnel server) and ray with a simulated control plane and identity provider |
+| `browser/` | Playwright: flows A and B in chrome, firefox, edge and webkit (FR-ACC-01, FR-ACC-03) |
+| `cmd/e2eprepare/` | Prepares a live installation for the browser suite |
+| `cmd/tracereport/` | Traceability report: every requirement of a gate with its passing tests |
+| `traceability/` | Report logic and its tests |
+| `load/`, `cmd/loadtest/` | Load test at the NFR-PERF-01 sizing with the NFR-PERF-02 and NFR-PERF-03 checks |
+
+## Simulated runs
+
+`make test` (or `go test ./test/e2e/...`) runs both flows against the simulated system: the real WS4 edge
+and WS5 tunnel server in process, the real ray binary (built from `cmd/ray` on first use, so the
+Go toolchain must be on `PATH`), and a simulated control plane and identity provider behind the Admin and
+Edge API contract fakes. It needs nothing else and takes a few seconds. Component logs are printed when a
+test fails, or always with `ZERORAY_E2E_SIM_LOG=1`. These runs check the scenarios and the data path
+through the merged components; they are not evidence for the gate, because the control plane is
+simulated, and the report says so.
+
+## Live runs
+
+Set `ZERORAY_E2E_TARGET=live` and describe the installation. Values are read from the environment and
+never logged; keep them out of the repository.
+
+| Variable | Required | Meaning |
+| --- | --- | --- |
+| `ZERORAY_E2E_ADMIN_URL` | yes | Admin API base URL, for example `https://admin.zeroray.localhost/api/admin/v1` |
+| `ZERORAY_E2E_ADMIN_TOKEN` | yes | API token of a System Administrator (or the bootstrap token from WS2) |
+| `ZERORAY_E2E_POLICY_ADMIN_TOKEN` | no | API token of a Policy Administrator, used to create and assign policies (section 5.9); default `ZERORAY_E2E_ADMIN_TOKEN`. The k3d install writes it to the env file (WS12) |
+| `ZERORAY_E2E_PORTAL_URL` | yes | `https://portal.<base-domain>` |
+| `ZERORAY_E2E_ALLOWED_PASSWORD`, `ZERORAY_E2E_DENIED_PASSWORD` | yes | Passwords of the test users (`bin/dev/credentials.env` for the development realm) |
+| `ZERORAY_E2E_ALLOWED_USER`, `ZERORAY_E2E_DENIED_USER` | no | Default `bob` (group `engineering`) and `carol` (group `contractors`) |
+| `ZERORAY_E2E_ALLOWED_GROUP` | no | Group the allowed user is in, default `engineering` |
+| `ZERORAY_E2E_TOTP_FILE` | yes | File for the TOTP secrets the harness enrolls, outside the repository (for example `bin/e2e/totp.env`) |
+| `ZERORAY_E2E_RAY_CMD` | yes | Shell command that starts a ray; gets `ZERORAY_E2E_ENROLLMENT_TOKEN`, `ZERORAY_E2E_RAY_NAME` and `ZERORAY_E2E_ENROLL_URL` in its environment |
+| `ZERORAY_E2E_RAY_STOP_CMD` | no | Removes the ray again; gets `ZERORAY_E2E_RAY_NAME` |
+| `ZERORAY_E2E_TARGET_HOST`, `ZERORAY_E2E_TARGET_PORT` | host yes, port 80 | Sample web application as seen from the ray |
+| `ZERORAY_E2E_TARGET_EXPECT` | no | Text the target's response contains, default `X-Zeroray-User` (the development web target echoes request headers) |
+| `ZERORAY_E2E_APP_DOMAIN`, `ZERORAY_E2E_ENROLL_URL` | no | Default: the portal host without `portal.`, and `tunnel.<domain>` |
+| `ZERORAY_E2E_CA_FILE` | no | Extra CA bundle, for self-signed certificates (FR-CRT-01) |
+| `ZERORAY_E2E_RESOLVE` | no | Host overrides, for example `*.zeroray.localhost=127.0.0.1:8443` |
+| `ZERORAY_E2E_IDP_ID` | no | Identity provider ID; default the first enabled one |
+| `ZERORAY_E2E_REMOTE_TARGETS` | no | Sample remote-access targets as seen from the ray, for flow B in the browsers, for example `ssh=target-ssh:22,telnet=target-telnet:23,vnc=target-vnc:5900,rdp=target-rdp:3389` (the k3d install writes it) |
+| `ZERORAY_E2E_REMOTE_USER`, `ZERORAY_E2E_REMOTE_PASSWORD` | with remote targets | Account on the sample remote targets; `e2eprepare` stores it on each remote application (FR-ACC-06) |
+| `ZERORAY_E2E_TIMEOUT` | no | Wait for eventual states, default `60s` |
+| `ZERORAY_E2E_CONTROLPLANE_STOP_CMD`, `ZERORAY_E2E_CONTROLPLANE_START_CMD` | for the control plane drill | Make the control plane unreachable for the data plane and bring it back; each returns once the state is reached |
+| `ZERORAY_E2E_DATAPLANE_KILL_CMD` | for the replica drill | Kills one data plane replica without a graceful shutdown |
+| `ZERORAY_E2E_DATAPLANE_REPLICAS` | for the replica drill | Number of data plane replicas behind the public address; the drill needs 2 or more |
+| `ZERORAY_E2E_DATABASE_KILL_CMD` | for the database drill | Kills the PostgreSQL primary without a graceful shutdown (NFR-HA-03) |
+| `ZERORAY_E2E_OUTAGE_HOLD` | no | How long the control plane drill keeps the outage, default `5m`; a live run refuses less than 5 minutes (NFR-HA-02) |
+
+The test users must either be new to TOTP (the harness enrolls them on the first login and stores the
+secret) or have their secret in the TOTP file already. A user enrolled elsewhere cannot be used.
+
+```sh
+go test -count=1 -v ./test/e2e/
+```
+
+### Browsers
+
+```sh
+go run ./test/e2e/cmd/e2eprepare -out bin/e2e/browser-fixture.json
+cd test/e2e/browser
+npm ci
+npx playwright install --with-deps chromium firefox webkit msedge
+npx playwright test             # writes results.json
+```
+
+`e2eprepare` publishes the sample web application and, with `ZERORAY_E2E_REMOTE_TARGETS`, one remote-access
+application per sample target. Flow B logs in once per browser and launches each of them from the portal; it
+passes when the IF-7 channel delivers the first Guacamole `sync` instruction from the target. Without the live
+settings and the fixture the browser tests skip; without remote targets flow B skips.
+
+## Fault injection drills
+
+`drill_test.go` injects the faults of the WS13 scope and checks the high-availability requirements from a user's
+point of view:
+
+- `TestDrill_ControlPlaneUnreachable` (NFR-HA-02, section 6.5): a session opens an application, then the control
+  plane goes away. For the outage hold (5 minutes by default) the session keeps reaching that application, while a
+  new login and the session's first request to a second application fail closed. After the control plane returns,
+  a new login works again.
+- `TestDrill_DataPlaneReplicaLoss` (NFR-HA-01): one session sends requests over eight kept-alive connections,
+  which the load balancer spreads over the replicas, and one replica is killed. At least one connection must carry
+  on without an error or a reconnect, at least one must break (otherwise the run is inconclusive: every connection
+  was on the surviving replica, or the hook killed nothing), and every request later than 30 seconds after the kill
+  must succeed.
+- `TestDrill_DatabasePrimaryLoss` (NFR-HA-03): the PostgreSQL primary is killed, and the two test users log in in
+  turn for 90 seconds after a 30-second failover window. No login after the window may fail, and a new session
+  then still reaches an application.
+
+The simulated system runs the control plane drill with a 3-second hold (no evidence, ADR-0012) and skips the
+replica and database drills, because it has one replica and no database. Against a live installation each drill skips without its hooks. The
+drills disturb the installation, so against it they also need `ZERORAY_E2E_DRILLS=1` and run in a `go test`
+invocation of their own after the flows:
+
+```sh
+ZERORAY_E2E_DRILLS=1 go test -count=1 -v -run TestDrill -timeout 30m ./test/e2e/
+```
+
+Hooks for the k3d install, as a starting point (names from `deploy/ci/k3d-install.sh`; the start hook also has to
+restore anything that reached the control plane pod directly, such as the Admin API port-forward):
+
+```sh
+ZERORAY_E2E_CONTROLPLANE_STOP_CMD='kubectl -n zeroray-controlplane scale deployment/zeroray-controlplane --replicas=0 &&
+  kubectl -n zeroray-controlplane wait --for=delete pod -l app.kubernetes.io/component=controlplane --timeout=120s'
+ZERORAY_E2E_CONTROLPLANE_START_CMD='kubectl -n zeroray-controlplane scale deployment/zeroray-controlplane --replicas=1 &&
+  kubectl -n zeroray-controlplane rollout status deployment/zeroray-controlplane --timeout=300s'
+ZERORAY_E2E_DATAPLANE_KILL_CMD='kubectl -n zeroray-dataplane get pod -l app.kubernetes.io/component=dataplane -o name |
+  head -n1 | xargs kubectl -n zeroray-dataplane delete --grace-period=0 --force'
+ZERORAY_E2E_DATAPLANE_REPLICAS=2
+# with CloudNativePG: k3d-install.sh with K3D_DATABASE=cloudnativepg writes this to E2E_ENV_FILE (WS12 !248);
+# the script force-deletes the primary and returns at once
+ZERORAY_E2E_DATABASE_KILL_CMD=deploy/ci/e2e-database-kill.sh
+```
+
+## Traceability report
+
+```sh
+go test -json -count=1 ./... > bin/e2e/go-test.json            # with ZERORAY_E2E_TARGET=live for the e2e package
+go run ./test/e2e/cmd/tracereport -gate M \
+  -go-json bin/e2e/go-test.json -playwright test/e2e/browser/results.json \
+  -out bin/e2e/traceability-M.md
+```
+
+The report lists every requirement of the gate (`M`, or `V1` which includes M) with the tests that name it
+(`make trace` rules) and their outcome, and exits 1 when one has no passing test. Several `-go-json` files
+can be given; a failure in any of them wins. End-to-end runs against the simulated system and contract
+self-tests (`api/`, `internal/contracts/`) are shown but do not count unless `-allow-simulated` or
+`-allow-contract` is given. A browser test counts only when it passed in all of `-browser-projects`
+(default chrome, firefox, edge, webkit), merged over every `-playwright` report.
+
+## Load test
+
+`go run ./test/e2e/cmd/loadtest` runs the load test against a live installation (same `ZERORAY_E2E_*`
+settings). It enrolls `-rays` rays (default 50, one group each, through
+`ZERORAY_E2E_RAY_CMD`), publishes `-apps` applications (default 200) spread over them, logs in
+`-sessions` sessions (default 500), warms each session up on `-apps-per-session` applications through single
+sign-on, and then runs every session on a fixed schedule of one request per `-think` (default 1 s) for
+`-duration` (default 5 minutes). The schedule is open: a request that is due while the session's previous one is
+still in flight is missed and counts as a failure, each request has `-request-timeout` (default 2 s), and requests
+in flight at the end are waited for and counted, so a stalling installation cannot pass by receiving fewer
+requests. Requests do not follow redirects, so a session that loses its application cookie counts as a failure.
+
+| Check | Source | Limit |
+| --- | --- | --- |
+| Achieved request rate | client | at least 95 % of sessions / think |
+| Error rate | client: failed, timed out and missed requests over all scheduled ones | at most 0.1 % |
+| Added latency p95 (NFR-PERF-02) | `zeroray_dataplane_http_request_duration_seconds` from `-dataplane-metrics`, difference between the scrapes before and after the measured phase | under 20 ms |
+| Policy decision p95 (NFR-PERF-03) | `zeroray_controlplane_policy_decision_duration_seconds` from `-controlplane-metrics` | under 10 ms |
+| Sizing (NFR-PERF-01) | the run's own parameters | at least 500 sessions, 200 applications, 50 rays |
+
+The result is pass, incomplete or fail. A scaled-down run always fails the sizing check, so only a full-size run
+can pass. A run without metrics URLs is at best incomplete, which is not evidence. The p95 values are
+interpolated inside a histogram bucket like Prometheus' `histogram_quantile`, and the report prints the bucket
+bounds (20 ms falls in the 10 to 25 ms bucket of the contract), so a borderline pass is visible. The report also
+lists the client latency (p50, p95, p99), which includes the network and the target, and states that the 2,000
+named users of NFR-PERF-01 are not covered.
+
+Each login needs a fresh TOTP code, so the logins of one user run 30 seconds apart. Give many users in
+`ZERORAY_LOAD_USERS_FILE` (one `username:password` per line, all in the allowed group, never printed): with
+50 users, 500 sessions take about five minutes to log in. The run refuses to start when the logins would take
+more than an hour, which includes the default of 500 sessions from the single allowed test user. The users enroll
+TOTP on their first login like the other test users.
+
+The run leaves its applications, ray groups and allow policy behind (rays are stopped), so it needs
+`-disposable` to confirm that the target is a test installation. The exit status is 0 for a pass, 1 for a failed
+or incomplete report and 2 when the run could not complete.
+
+`go test ./test/e2e/load` runs a scaled-down smoke test against the simulated system; it checks the harness, not
+the sizing.

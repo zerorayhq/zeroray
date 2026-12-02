@@ -1,0 +1,144 @@
+{{- if and (include "zeroray.hasCP" .) .Values.database.bundled.enabled }}
+{{- $ns := include "zeroray.cpNamespace" . }}
+{{- $labels := dict "root" . "component" "postgresql" }}
+# Test dependency: one PostgreSQL 16 instance for development and CI. It is
+# reachable only from the control plane (NetworkPolicy below). The highly
+# available CloudNativePG cluster replaces it in M2 (section 5.13).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "zeroray.pg.name" . }}-init
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+data:
+  10-zeroray-roles.sh: |
+    #!/bin/sh
+    # The migration role owns the schema; the runtime role only uses it
+    # (ADR-0006). Runs once, when the data directory is initialized.
+    set -eu
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
+      -v migrate_pw="$ZERORAY_MIGRATE_PASSWORD" -v app_pw="$ZERORAY_APP_PASSWORD" <<'SQL'
+    CREATE ROLE zeroray_migrate LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'migrate_pw';
+    CREATE ROLE zeroray_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'app_pw';
+    CREATE DATABASE zeroray OWNER zeroray_migrate;
+    \connect zeroray
+    ALTER SCHEMA public OWNER TO zeroray_migrate;
+    REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+    GRANT USAGE ON SCHEMA public TO zeroray_app;
+    SQL
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "zeroray.pg.name" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "zeroray.selectorLabels" $labels | nindent 4 }}
+  ports:
+    - name: postgresql
+      port: 5432
+      targetPort: postgresql
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "zeroray.pg.name" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+spec:
+  serviceName: {{ include "zeroray.pg.name" . }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "zeroray.selectorLabels" $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "zeroray.labels" $labels | nindent 8 }}
+    spec:
+      {{- include "zeroray.imagePullSecrets" . | nindent 6 }}
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "zeroray.podSecurityContext" (dict "uid" 70) | nindent 8 }}
+      containers:
+        - name: postgresql
+          image: {{ include "zeroray.image" (dict "root" . "image" .Values.images.postgresql) }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          securityContext:
+            {{- include "zeroray.containerSecurityContext" . | nindent 12 }}
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "zeroray.generatedSecretName" . }}
+                  key: postgres-password
+            - name: ZERORAY_MIGRATE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "zeroray.generatedSecretName" . }}
+                  key: migrate-password
+            - name: ZERORAY_APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "zeroray.generatedSecretName" . }}
+                  key: app-password
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - name: postgresql
+              containerPort: 5432
+          startupProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-h", "127.0.0.1"]
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-h", "127.0.0.1"]
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-h", "127.0.0.1"]
+            periodSeconds: 10
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.database.bundled.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: init
+          configMap:
+            name: {{ include "zeroray.pg.name" . }}-init
+            defaultMode: 0555
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "zeroray.selectorLabels" $labels | nindent 10 }}
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with .Values.database.bundled.storage.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.database.bundled.storage.size }}
+{{- end }}

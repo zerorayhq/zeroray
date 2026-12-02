@@ -1,0 +1,114 @@
+{{- if and (include "zeroray.hasCP" .) .Values.objectStorage.bundled.enabled }}
+{{- $ns := include "zeroray.cpNamespace" . }}
+{{- $labels := dict "root" . "component" "minio" }}
+# Test dependency: one S3-compatible object store (MinIO, unmodified, used over
+# the network only) that holds encrypted session recordings in development, CI
+# and the demo profile (FR-REC-03). It is reachable only from the control plane
+# (NetworkPolicy zeroray-minio). Production points
+# controlplane.recordings.objectStorage at the operator's own object storage.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "zeroray.minio.name" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "zeroray.selectorLabels" $labels | nindent 4 }}
+  ports:
+    - name: s3
+      port: 9000
+      targetPort: s3
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "zeroray.minio.name" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+spec:
+  serviceName: {{ include "zeroray.minio.name" . }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "zeroray.selectorLabels" $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "zeroray.labels" $labels | nindent 8 }}
+    spec:
+      {{- include "zeroray.imagePullSecrets" . | nindent 6 }}
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "zeroray.podSecurityContext" (dict "uid" 1000) | nindent 8 }}
+      containers:
+        - name: minio
+          image: {{ include "zeroray.image" (dict "root" . "image" .Values.images.minio) }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command:
+            {{- toYaml .Values.objectStorage.bundled.command | nindent 12 }}
+          args: ["server", "/data", "--address", ":9000"]
+          securityContext:
+            {{- include "zeroray.containerSecurityContext" . | nindent 12 }}
+          env:
+            - name: HOME
+              value: /tmp
+            - name: MINIO_BROWSER
+              value: "off"
+            - name: MINIO_ROOT_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "zeroray.generatedSecretName" . }}
+                  key: minio-access-key
+            - name: MINIO_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "zeroray.generatedSecretName" . }}
+                  key: minio-secret-key
+          ports:
+            - name: s3
+              containerPort: 9000
+          startupProbe:
+            httpGet:
+              path: /minio/health/live
+              port: s3
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /minio/health/ready
+              port: s3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /minio/health/live
+              port: s3
+            periodSeconds: 10
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.objectStorage.bundled.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "zeroray.selectorLabels" $labels | nindent 10 }}
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with .Values.objectStorage.bundled.storage.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.objectStorage.bundled.storage.size }}
+{{- end }}

@@ -1,0 +1,11 @@
+{
+  "csrPem": "-----BEGIN CERTIFICATE REQUEST-----\nZXhhbXBsZS1vbmx5LWNzcg==\n-----END CERTIFICATE REQUEST-----\n",
+  "clientCertificateChain": [
+    "ZXhhbXBsZS1vbmx5OnJheS1jZXJ0aWZpY2F0ZS1kZXI="
+  ],
+  "clientIp": "203.0.113.10",
+  "requestId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a78",
+  "credentialPublicKey": "ZXhhbXBsZS1vbmx5OjY1LWJ5dGUtdW5jb21wcmVzc2VkLXAyNTYtcG9pbnQtbmV3",
+  "credentialKeyProof": "ZXhhbXBsZS1vbmx5OmVjZHNhLXAyNTYtc2lnbmF0dXJlLWJ5LWN1cnJlbnQta2V5",
+  "version": "1.0.1"
+}

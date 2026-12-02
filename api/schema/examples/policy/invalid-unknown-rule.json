@@ -1,0 +1,9 @@
+{
+  "schema": "zeroray.policy/v1",
+  "root": {
+    "rule": "device_posture",
+    "in": [
+      "managed"
+    ]
+  }
+}

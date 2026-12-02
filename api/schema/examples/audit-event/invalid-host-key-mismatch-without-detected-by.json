@@ -1,0 +1,24 @@
+{
+  "id": "0193a6f1-1000-7000-8000-000000000010",
+  "time": "2026-11-23T12:10:00.000Z",
+  "class": "system",
+  "action": "host_key_mismatch",
+  "outcome": "failure",
+  "actor": {
+    "type": "ray",
+    "id": "0193a6f0-0000-7000-8000-00000000f002",
+    "name": "ray-b-01"
+  },
+  "target": {
+    "type": "application",
+    "id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a76",
+    "name": "ops-ssh"
+  },
+  "request_id": "req-e002",
+  "component": "ray",
+  "details": {
+    "algorithm": "ssh-ed25519",
+    "fingerprint_sha256": "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU",
+    "pinned_fingerprint_sha256": "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU"
+  }
+}

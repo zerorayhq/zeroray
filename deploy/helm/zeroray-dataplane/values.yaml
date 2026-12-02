@@ -1,0 +1,32 @@
+# Preset of the DMZ cluster (ADR-0051). Every value of the zeroray chart
+# (deploy/helm/zeroray/values.yaml) can be set under "zeroray:".
+zeroray:
+  topology: dmz
+  dataplane:
+    edge:
+      enabled: true
+      # A Secret in the data plane namespace with a data plane join token
+      # from the management cluster's Admin API, and the SHA-256 of the
+      # internal CA certificate ("controlplane pki trust-bundle -fingerprint").
+      joinTokenSecret: ""
+      joinCAFingerprint: ""
+    networkPolicy:
+      # The management cluster's egress CIDRs (its node or NAT addresses):
+      # the only sources allowed on the edge link port.
+      edgeFrom: []
+    perReplicaService:
+      type: LoadBalancer
+      # Fixed address per replica from the MetalLB pool; they are the
+      # control plane's edgeLink.targets in the management release.
+      addresses: []
+      externalTrafficPolicy: Local
+  # The control plane side does not exist in the DMZ cluster.
+  database:
+    bundled:
+      enabled: false
+  objectStorage:
+    bundled:
+      enabled: false
+  keycloak:
+    bundled:
+      enabled: false

@@ -1,0 +1,28 @@
+{
+  "session": {
+    "user": {
+      "userId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a70",
+      "idpId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71",
+      "subject": "f3b1c2d4-0000-4000-8000-000000000001",
+      "displayName": "Alice Example",
+      "email": "alice@example.org"
+    },
+    "groups": [
+      {
+        "groupId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a79",
+        "externalId": "grp-ops",
+        "displayName": "Operations"
+      }
+    ],
+    "amr": [
+      "pwd",
+      "otp"
+    ],
+    "acr": "1",
+    "createdAt": "2026-11-23T10:00:00Z",
+    "expiresAt": "2026-11-23T20:00:00Z",
+    "idleExpiresAt": "2026-11-23T10:30:00Z",
+    "sessionId": "0193a6f0-0000-7000-8000-00000000d001"
+  },
+  "contextChanged": false
+}

@@ -1,0 +1,104 @@
+# The documented values file for a single-cluster install on k3d or a
+# single K3s cluster, used by CI (deploy/ci/k3d-install.sh) and by
+# development (specification section 5.13, issue #38).
+#
+#   helm upgrade --install zeroray deploy/helm/zeroray \
+#     --namespace zeroray --create-namespace \
+#     -f deploy/helm/zeroray/values-k3d.yaml \
+#     --set-file keycloak.bundled.realmTemplate=test/fixtures/keycloak/realm-zeroray-dev.json.tmpl
+#
+# It bundles the test dependencies (PostgreSQL, Keycloak with the test realm)
+# and uses self-signed certificates. Never use it for anything reachable from
+# the internet.
+
+# Matches the redirect URIs of the test realm (test/fixtures/keycloak).
+baseDomain: zeroray.localhost
+
+images:
+  # deploy/ci/k3d-install.sh imports every image into the cluster, so with
+  # IfNotPresent the nodes pull nothing.
+  pullPolicy: IfNotPresent
+  controlplane:
+    repository: zeroray/controlplane
+    tag: ci
+  dataplane:
+    repository: zeroray/dataplane
+    tag: ci
+  acmeCA:
+    repository: zeroray/acme-ca
+    tag: ci
+  # Imported images carry no registry digest, so the nodes could not match a
+  # digest reference: the k3d profile uses tags. k3d-install.sh pulls each
+  # image on the host by the digest pinned in values.yaml and tags it, so
+  # the pins are still checked (ADR-0048).
+  postgresql: {digest: ""}
+  keycloak: {digest: ""}
+  minio: {digest: ""}
+  cloudnativepg: {digest: ""}
+
+controlplane:
+  # Admin login through Keycloak's zeroray client (redirect URI registered
+  # in the test realm, ADR-0044).
+  identity:
+    adminURL: https://admin.zeroray.localhost
+  pkcs11:
+    enabled: true
+    # The master key is created in the token on first start; WS2 and WS3
+    # need it.
+    keyProvider: true
+  tls:
+    selfSigned: true
+  # deploy/ci/k3d-install.sh calls the Admin API with it and hands it to
+  # the end-to-end suite (ZERORAY_E2E_ADMIN_TOKEN).
+  breakGlassToken:
+    generate: true
+  config:
+    identity:
+      # The bundled Keycloak listens on plain HTTP in this profile
+      # (http://keycloak.zeroray.localhost:8080). Development only.
+      allow_insecure_issuers: true
+
+# Private ACME CA (ADR-0056); deploy/ci/k3d-install.sh checks that a sample
+# target gets a certificate from it (check_acme_ca).
+acmeCA:
+  enabled: true
+
+dataplane:
+  replicas: 2
+  tls:
+    selfSigned: true
+  service:
+    # k3d's service load balancer publishes it on the node addresses.
+    type: LoadBalancer
+    # k3d's own load balancer sends connections to every node, also to a
+    # node without a data plane replica, where Local would drop them. The
+    # client address does not matter in CI; production keeps the Local
+    # default.
+    externalTrafficPolicy: Cluster
+
+database:
+  bundled:
+    enabled: true
+    storage:
+      size: 1Gi
+
+# Recording store on the bundled MinIO (controlplane.recordings.objectStorage
+# points at it automatically).
+objectStorage:
+  bundled:
+    enabled: true
+    storage:
+      size: 1Gi
+
+keycloak:
+  bundled:
+    enabled: true
+    # Browsers reach Keycloak through k3d's service load balancer.
+    hostname: http://keycloak.zeroray.localhost:8080
+    service:
+      type: LoadBalancer
+    # k3d's load balancer reaches Keycloak through K3s ServiceLB, which
+    # masquerades the browser's address (issue #102); k3d-install.sh adds
+    # the node addresses in loadBalancerSources.ips.
+    loadBalancerSources:
+      k3sServiceLB: true

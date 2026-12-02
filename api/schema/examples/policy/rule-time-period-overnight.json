@@ -1,0 +1,14 @@
+{
+  "schema": "zeroray.policy/v1",
+  "timezone": "Europe/Berlin",
+  "root": {
+    "rule": "time_period",
+    "days": [
+      "fri",
+      "sat"
+    ],
+    "from": "22:00",
+    "to": "06:00",
+    "label": "Weekend maintenance window"
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "id": "0193a6f1-1000-7000-8000-000000000006",
+  "time": "2026-11-23T10:21:00.510Z",
+  "class": "access",
+  "action": "session_end",
+  "outcome": "success",
+  "actor": {
+    "type": "user",
+    "id": "0193a6f0-0000-7000-8000-00000000e001",
+    "name": "alice@example.test",
+    "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71"
+  },
+  "source": {
+    "ip": "203.0.113.7",
+    "country": "CZ",
+    "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
+  },
+  "target": {
+    "type": "application",
+    "id": "0193a6f0-0000-7000-8000-00000000a002",
+    "name": "ssh-bastion.example.test"
+  },
+  "session_id": "0193a6f0-0000-7000-8000-00000000d001",
+  "request_id": "req-7f3a9c30",
+  "component": "dataplane",
+  "details": {
+    "reason": "user_disconnect",
+    "duration_ms": 1.5
+  },
+  "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+  "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+}

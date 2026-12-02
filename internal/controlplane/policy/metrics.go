@@ -1,0 +1,67 @@
+package policy
+
+import (
+	"context"
+	"strings"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
+	platformmetrics "github.com/zerorayhq/zeroray/internal/platform/metrics"
+)
+
+// metrics are the policy engine's control plane metrics
+// (api/spec/observability.md section 3.4). WS10 defines them in
+// internal/platform/metrics; the control plane builds the set once and
+// passes it as Config.Metrics, and WS3 updates these fields.
+type metrics struct {
+	decisions        *prometheus.CounterVec // outcome: allow, deny, pending
+	decisionDuration prometheus.Histogram
+	webhookCalls     *prometheus.CounterVec // endpoint, outcome: success, failure
+	grantsIssued     prometheus.Counter
+	revocations      *prometheus.CounterVec // reason
+}
+
+// newMetrics takes the policy engine fields of the control plane set. Nil
+// uses an unregistered set, so the counters still work in tests and tools.
+func newMetrics(cp *platformmetrics.ControlPlane) *metrics {
+	if cp == nil {
+		cp = platformmetrics.NewControlPlane(prometheus.NewRegistry())
+	}
+	return &metrics{
+		decisions: cp.PolicyDecisions, decisionDuration: cp.PolicyDecisionTime, webhookCalls: cp.WebhookCalls,
+		grantsIssued: cp.GrantsIssued, revocations: cp.Revocations,
+	}
+}
+
+// revocationReason is the reason label: the IF-2 RevocationReason name
+// without its prefix, in lower case (session_terminated, policy_changed,
+// webhook_deny, ...).
+func revocationReason(r int32) string {
+	return strings.ToLower(strings.TrimPrefix(edgev1.RevocationReason(r).String(), "REVOCATION_REASON_"))
+}
+
+// countingStore counts revocations where they are committed, once per
+// revocation whichever replica commits it.
+type countingStore struct {
+	Store
+	m *metrics
+}
+
+func (c countingStore) InsertRevocation(ctx context.Context, r RevocationRecord) (uint64, error) {
+	seq, err := c.Store.InsertRevocation(ctx, r)
+	if err == nil {
+		c.m.revocations.WithLabelValues(revocationReason(r.Reason)).Inc()
+	}
+	return seq, err
+}
+
+func (c countingStore) UpdatePolicy(ctx context.Context, p PolicyRecord, newVersion bool, revs []RevocationRecord) error {
+	err := c.Store.UpdatePolicy(ctx, p, newVersion, revs)
+	if err == nil {
+		for _, r := range revs {
+			c.m.revocations.WithLabelValues(revocationReason(r.Reason)).Inc()
+		}
+	}
+	return err
+}

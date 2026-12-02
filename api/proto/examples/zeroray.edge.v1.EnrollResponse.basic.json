@@ -1,0 +1,11 @@
+{
+  "rayId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a75",
+  "certificatePem": "-----BEGIN CERTIFICATE-----\nZXhhbXBsZS1vbmx5LWNlcnQ=\n-----END CERTIFICATE-----\n",
+  "caBundlePem": "-----BEGIN CERTIFICATE-----\nZXhhbXBsZS1vbmx5LWNh\n-----END CERTIFICATE-----\n",
+  "tunnelEndpoints": [
+    "tunnel.example.org:443"
+  ],
+  "notAfter": "2026-12-23T10:00:00Z",
+  "rayGroupId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a74",
+  "renewAfter": "2026-12-13T10:00:00Z"
+}

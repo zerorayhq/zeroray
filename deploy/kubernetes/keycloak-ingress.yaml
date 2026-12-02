@@ -1,0 +1,38 @@
+# Publishes the bundled Keycloak's login pages at https://keycloak.<domain>/
+# through your cluster's ingress controller (deploy/kubernetes/README.md,
+# step 6). Replace demo.example.com with your domain and set
+# ingressClassName to a class from "kubectl get ingressclass".
+#
+# Only /realms/ and /resources/ are published, which is what browsers and the
+# control plane need; the admin console (/admin/) stays reachable only over
+# kubectl port-forward. TLS ends here with the wildcard certificate in the
+# Secret zeroray-tls of the namespace zeroray-idp; Keycloak trusts the
+# controller's X-Forwarded-* headers (keycloak.bundled.proxyHeaders).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: zeroray-keycloak
+  namespace: zeroray-idp
+spec:
+  ingressClassName: CHANGE-ME
+  tls:
+    - hosts: [keycloak.demo.example.com]
+      secretName: zeroray-tls
+  rules:
+    - host: keycloak.demo.example.com
+      http:
+        paths:
+          - path: /realms/
+            pathType: Prefix
+            backend:
+              service:
+                name: zeroray-keycloak
+                port:
+                  number: 8080
+          - path: /resources/
+            pathType: Prefix
+            backend:
+              service:
+                name: zeroray-keycloak
+                port:
+                  number: 8080

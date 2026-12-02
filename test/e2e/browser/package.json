@@ -1,0 +1,16 @@
+{
+  "name": "@zeroray/e2e-browser",
+  "private": true,
+  "description": "Flows A and B of the ZeroRay specification in Chrome, Firefox, Edge and WebKit (FR-ACC-01, FR-ACC-03).",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@types/node": "22.19.0",
+    "typescript": "5.9.3"
+  }
+}

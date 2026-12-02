@@ -1,0 +1,40 @@
+{
+  "revocations": [
+    {
+      "sequence": "101",
+      "sessionTokenSha256": "ZXhhbXBsZS1vbmx5OnNoYTI1Ni1vZi1zZXNzaW9uLWk=",
+      "reason": "REVOCATION_REASON_LOGOUT",
+      "revokedAt": "2026-11-23T10:00:00Z",
+      "keepUntil": "2026-11-23T10:05:30Z",
+      "sessionId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71"
+    },
+    {
+      "sequence": "102",
+      "userId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a70",
+      "reason": "REVOCATION_REASON_USER_CHANGED",
+      "revokedAt": "2026-11-23T10:00:00Z",
+      "keepUntil": "2026-11-23T10:05:30Z"
+    },
+    {
+      "sequence": "103",
+      "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a72",
+      "reason": "REVOCATION_REASON_POLICY_CHANGED",
+      "revokedAt": "2026-11-23T10:00:00Z",
+      "keepUntil": "2026-11-23T10:05:30Z"
+    },
+    {
+      "sequence": "104",
+      "grantJti": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a76",
+      "reason": "REVOCATION_REASON_WEBHOOK_DENY",
+      "revokedAt": "2026-11-23T10:00:00Z",
+      "keepUntil": "2026-11-23T10:04:30Z"
+    },
+    {
+      "sequence": "105",
+      "rayId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a75",
+      "reason": "REVOCATION_REASON_RAY_REVOKED",
+      "revokedAt": "2026-11-23T10:00:00Z"
+    }
+  ],
+  "replayComplete": true
+}

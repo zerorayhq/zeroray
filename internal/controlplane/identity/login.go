@@ -1,0 +1,528 @@
+package identity
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/jackc/pgx/v5"
+	"golang.org/x/oauth2"
+
+	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
+	"github.com/zerorayhq/zeroray/internal/contracts"
+	"github.com/zerorayhq/zeroray/internal/platform/problem"
+)
+
+// loginStart is the result of startLogin.
+type loginStart struct {
+	AuthorizationURL string
+	BrowserBinding   string
+	IdpID            string
+	ExpiresAt        time.Time
+}
+
+// startLogin creates a login transaction for the portal (flow A step 1).
+func (s *Service) startLogin(ctx context.Context, idpID, loginHint, returnURL string, rc *edgev1.RequestContext) (*loginStart, error) {
+	if !s.limiter.allow("start/" + rc.GetClientIp()) {
+		return nil, problem.New(problem.KindTooManyRequests, "too many login attempts")
+	}
+	var (
+		p   *idpRow
+		err error
+	)
+	switch {
+	case idpID != "":
+		if !validResourceID(idpID) {
+			return nil, problem.New(problem.KindInvalidArgument, "idp_id is not a resource ID")
+		}
+		p, err = s.loadIdP(ctx, s.db, idpID)
+	case loginHint != "":
+		at := strings.LastIndexByte(loginHint, '@')
+		if at < 0 || at == len(loginHint)-1 {
+			return nil, problem.New(problem.KindInvalidArgument, "login_hint is not an email address")
+		}
+		p, err = s.idpByDomain(ctx, loginHint[at+1:])
+	default:
+		return nil, problem.New(problem.KindInvalidArgument, "idp_id or login_hint is required")
+	}
+	if errors.Is(err, contracts.ErrNotFound) || (err == nil && !p.Enabled) {
+		return nil, problem.New(problem.KindInvalidArgument, "unknown or disabled identity provider")
+	}
+	if err != nil {
+		return nil, err
+	}
+	portal, err := s.portalOrigin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ret, err := s.validateReturnURL(ctx, returnURL, portal)
+	if err != nil {
+		return nil, err
+	}
+	redirectURI := portal.String() + portalCallbackPath
+	return s.newLoginTransaction(ctx, p, sessionKindPortal, redirectURI, ret, loginHint)
+}
+
+func (s *Service) newLoginTransaction(ctx context.Context, p *idpRow, kind, redirectURI, returnURL, loginHint string) (*loginStart, error) {
+	cl, err := s.providers.get(ctx, p)
+	if err != nil {
+		s.log.Error("identity: identity provider unavailable", slog.String("idp_id", p.ID), slog.Any("error", err))
+		return nil, problem.Wrap(err, problem.KindUnavailable, "identity provider unavailable")
+	}
+	cfg, err := s.oauthConfig(ctx, p, cl, kind == sessionKindAdmin, redirectURI)
+	if err != nil {
+		return nil, err
+	}
+	state, nonce, binding := newSecret(), newSecret(), newSecret()
+	verifier := oauth2.GenerateVerifier()
+	stateHash := hashSecret(state)
+	sealedVerifier, err := s.env.Seal(ctx, []byte(verifier), loginAAD(stateHash))
+	if err != nil {
+		return nil, fmt.Errorf("identity: seal PKCE verifier: %w", err)
+	}
+	now := s.now()
+	expires := now.Add(s.cfg.LoginTTL)
+	if _, err := s.db.Exec(ctx, `INSERT INTO login_transactions (state_sha256, browser_binding_sha256, nonce_sha256,
+		code_verifier_sealed, kind, idp_id, redirect_uri, return_url, created_at, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		stateHash, hashSecret(binding), hashSecret(nonce), sealedVerifier, kind, p.ID, redirectURI, returnURL, now, expires); err != nil {
+		return nil, fmt.Errorf("identity: store login transaction: %w", err)
+	}
+	opts := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier), oidc.Nonce(nonce)}
+	if loginHint != "" {
+		opts = append(opts, oauth2.SetAuthURLParam("login_hint", loginHint))
+	}
+	return &loginStart{
+		AuthorizationURL: cfg.AuthCodeURL(state, opts...),
+		BrowserBinding:   binding,
+		IdpID:            p.ID,
+		ExpiresAt:        expires,
+	}, nil
+}
+
+func loginAAD(stateHash []byte) []byte {
+	return append([]byte("zeroray/identity/login_transactions/code_verifier/"), stateHash...)
+}
+
+// validateReturnURL accepts the portal and the hostnames of configured,
+// enabled applications only (open redirect prevention, section 8.3).
+func (s *Service) validateReturnURL(ctx context.Context, raw string, portal *url.URL) (string, error) {
+	if raw == "" {
+		return portal.String() + "/", nil
+	}
+	bad := problem.New(problem.KindInvalidArgument, "return_url is not the portal or a configured application")
+	u, err := url.Parse(raw)
+	if err != nil || !u.IsAbs() || u.User != nil || u.Opaque != "" || u.Scheme != portal.Scheme {
+		return "", bad
+	}
+	host := strings.ToLower(u.Host)
+	if host == strings.ToLower(portal.Host) {
+		return u.String(), nil
+	}
+	if s.apps == nil || u.Port() != "" {
+		return "", bad
+	}
+	ok, err := s.isApplicationHost(ctx, host)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", bad
+	}
+	return u.String(), nil
+}
+
+func (s *Service) isApplicationHost(ctx context.Context, host string) (bool, error) {
+	opts := contracts.ListOptions{Limit: 200}
+	for {
+		page, err := s.apps.ListApplications(ctx, opts)
+		if err != nil {
+			return false, fmt.Errorf("identity: list applications: %w", err)
+		}
+		for _, a := range page.Items {
+			if a.Enabled && a.Hostname != nil && strings.EqualFold(*a.Hostname, host) {
+				return true, nil
+			}
+		}
+		if page.NextCursor == "" {
+			return false, nil
+		}
+		opts.Cursor = page.NextCursor
+	}
+}
+
+// loginTx is a consumed login transaction.
+type loginTx struct {
+	BindingHash    []byte
+	NonceHash      []byte
+	VerifierSealed []byte
+	Kind           string
+	IdpID          string
+	RedirectURI    string
+	ReturnURL      string
+	ExpiresAt      time.Time
+}
+
+// errLoginFailed is the single error the data plane sees for any failed
+// callback; the reason goes to the audit log only.
+var errLoginFailed = problem.New(problem.KindUnauthenticated, "login failed")
+
+// loginResult is a created session.
+type loginResult struct {
+	Token     string
+	Session   *edgev1.Session
+	Row       *sessionRow
+	ReturnURL string
+}
+
+// completeLogin consumes the login transaction, exchanges the code and
+// creates the session (flow A step 3).
+func (s *Service) completeLogin(ctx context.Context, kind, code, state, binding, idpErr, idpErrDesc string, src requestSource, contextSHA []byte) (*loginResult, error) {
+	if !s.limiter.allow("complete/" + src.ClientIP) {
+		return nil, problem.New(problem.KindTooManyRequests, "too many login attempts")
+	}
+	fail := func(idpID, reason string, cause error) error {
+		if cause != nil {
+			s.log.Warn("identity: login failed", slog.String("reason", reason), slog.String("idp_id", idpID), slog.Any("error", cause))
+		}
+		ev := s.newEvent(classAuth, "login", outcomeFailure, auditActor{Type: actorUser, ID: "unknown"}, src)
+		if validResourceID(idpID) {
+			ev.Actor.IdP = idpID
+		}
+		ev.Details["reason"] = reason
+		if err := s.inTx(ctx, func(tx *txn) error { return tx.event(ctx, ev) }); err != nil {
+			s.log.Error("identity: queue login failure event", slog.Any("error", err))
+		}
+		return errLoginFailed
+	}
+	if state == "" {
+		return nil, fail("", "invalid_state", nil)
+	}
+	stateHash := hashSecret(state)
+	var lt loginTx
+	err := s.db.QueryRow(ctx, `DELETE FROM login_transactions WHERE state_sha256 = $1
+		RETURNING browser_binding_sha256, nonce_sha256, code_verifier_sealed, kind, idp_id, redirect_uri, return_url, expires_at`,
+		stateHash).Scan(&lt.BindingHash, &lt.NonceHash, &lt.VerifierSealed, &lt.Kind, &lt.IdpID, &lt.RedirectURI, &lt.ReturnURL, &lt.ExpiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fail("", "invalid_state", nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case lt.Kind != kind:
+		return nil, fail(lt.IdpID, "invalid_state", nil)
+	case !s.now().Before(lt.ExpiresAt):
+		return nil, fail(lt.IdpID, "expired", nil)
+	case !equalHash(hashSecret(binding), lt.BindingHash):
+		return nil, fail(lt.IdpID, "browser_binding_mismatch", nil)
+	case idpErr != "":
+		ev := idpErr
+		if len(ev) > 64 {
+			ev = ev[:64]
+		}
+		_ = idpErrDesc // free text from the IdP; not trusted, not stored
+		return nil, fail(lt.IdpID, "idp_error:"+ev, nil)
+	case code == "":
+		return nil, fail(lt.IdpID, "missing_code", nil)
+	}
+	p, err := s.loadIdP(ctx, s.db, lt.IdpID)
+	if err != nil || !p.Enabled {
+		return nil, fail(lt.IdpID, "idp_unavailable", err)
+	}
+	cl, err := s.providers.get(ctx, p)
+	if err != nil {
+		return nil, fail(p.ID, "idp_unavailable", err)
+	}
+	admin := kind == sessionKindAdmin
+	cfg, err := s.oauthConfig(ctx, p, cl, admin, lt.RedirectURI)
+	if err != nil {
+		return nil, fail(p.ID, "idp_unavailable", err)
+	}
+	verifier, err := s.env.Open(ctx, lt.VerifierSealed, loginAAD(stateHash))
+	if err != nil {
+		return nil, fail(p.ID, "internal", err)
+	}
+	octx := oidc.ClientContext(ctx, s.http)
+	tok, err := cfg.Exchange(octx, code, oauth2.VerifierOption(string(verifier)))
+	if err != nil {
+		return nil, fail(p.ID, "code_exchange_failed", err)
+	}
+	rawID, _ := tok.Extra("id_token").(string)
+	if rawID == "" {
+		return nil, fail(p.ID, "missing_id_token", nil)
+	}
+	idt, err := cl.verifier(cfg.ClientID, s.now).Verify(octx, rawID)
+	if err != nil {
+		return nil, fail(p.ID, "invalid_id_token", err)
+	}
+	if !equalHash(hashSecret(idt.Nonce), lt.NonceHash) {
+		return nil, fail(p.ID, "nonce_mismatch", nil)
+	}
+	var raw map[string]json.RawMessage
+	if err := idt.Claims(&raw); err != nil {
+		return nil, fail(p.ID, "invalid_id_token", err)
+	}
+	claims := parseClaims(raw, p.Claims)
+	if claims.Subject == "" {
+		return nil, fail(p.ID, "invalid_id_token", nil)
+	}
+	if err := checkTenant(p, claims); err != nil {
+		return nil, fail(p.ID, "tenant_mismatch", nil)
+	}
+	if err := s.resolveOverage(ctx, p, &claims, tok.AccessToken); err != nil {
+		return nil, fail(p.ID, "group_resolution_failed", err)
+	}
+
+	token := newSecret()
+	var res *loginResult
+	err = s.inTx(ctx, func(tx *txn) error {
+		userID, err := s.upsertUser(ctx, tx, p.ID, claims)
+		if err != nil {
+			return err
+		}
+		changed, err := s.syncGroups(ctx, tx, p.ID, userID, claims.Groups)
+		if err != nil {
+			return err
+		}
+		if changed {
+			// The user's other sessions hold grants issued for the old
+			// groups (section 5.3).
+			var active bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM sessions WHERE user_id = $1 AND ended_at IS NULL)`,
+				userID).Scan(&active); err != nil {
+				return err
+			}
+			if active {
+				if err := tx.revokeUser(ctx, userID, revokeUserChanged); err != nil {
+					return err
+				}
+			}
+		}
+		if admin {
+			// Admin login needs a mapped group (FR-ADM-02); no session is
+			// created otherwise.
+			roles, err := adminRoles(ctx, tx, userID, p.ID)
+			if err != nil {
+				return err
+			}
+			if len(roles) == 0 {
+				return errNoAdminRole
+			}
+		}
+		x, err := s.createSession(ctx, tx, kind, userID, p, claims, tok, src, contextSHA, token)
+		if err != nil {
+			return err
+		}
+		groups, err := s.sessionGroups(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		ev := s.newEvent(classAuth, "login", outcomeSuccess, sessionActor(x), src)
+		ev.Target = &auditTarget{Type: "session", ID: x.ID}
+		ev.SessionID = x.ID
+		ev.Details["amr"] = stringsOrEmpty(claims.AMR)
+		if claims.ACR != "" {
+			ev.Details["acr"] = claims.ACR
+		}
+		ev.Details["groups_count"] = len(groups)
+		ev.Details["session_kind"] = kind
+		if err := tx.event(ctx, ev); err != nil {
+			return err
+		}
+		res = &loginResult{Token: token, Session: toEdgeSession(x, groups), Row: x, ReturnURL: lt.ReturnURL}
+		return nil
+	})
+	if errors.Is(err, errNoAdminRole) {
+		_ = fail(p.ID, "no_admin_role", nil)
+		return nil, errNoAdminRole
+	}
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func stringsOrEmpty(v []string) []any {
+	out := make([]any, 0, len(v))
+	for _, s := range v {
+		out = append(out, s)
+	}
+	return out
+}
+
+// upsertUser creates or updates the shadow user keyed by (idp_id, subject)
+// and returns its ID.
+func (s *Service) upsertUser(ctx context.Context, tx *txn, idpID string, c idClaims) (string, error) {
+	now := s.now()
+	var id string
+	err := tx.QueryRow(ctx, `INSERT INTO users (id, idp_id, subject, username, display_name, email, created_at, last_seen_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
+		ON CONFLICT (idp_id, subject) DO UPDATE SET username = EXCLUDED.username,
+			display_name = EXCLUDED.display_name, email = EXCLUDED.email, last_seen_at = EXCLUDED.last_seen_at
+		RETURNING id`,
+		newID(), idpID, c.Subject, c.Username, displayName(c), c.Email, now).Scan(&id)
+	return id, err
+}
+
+func displayName(c idClaims) string {
+	for _, v := range []string{c.DisplayName, c.Username, c.Email, c.Subject} {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// syncGroups makes the user's memberships equal to the groups claim,
+// creating shadow groups as needed (FR-IDN-03). It reports whether the
+// memberships changed.
+func (s *Service) syncGroups(ctx context.Context, tx *txn, idpID, userID string, external []string) (bool, error) {
+	now := s.now()
+	slices.Sort(external)
+	external = slices.Compact(external)
+	ids := make([]string, 0, len(external))
+	for _, ext := range external {
+		if ext == "" {
+			continue
+		}
+		var gid string
+		err := tx.QueryRow(ctx, `INSERT INTO groups (id, idp_id, external_id, display_name, created_at, last_seen_at)
+			VALUES ($1, $2, $3, $4, $5, $5)
+			ON CONFLICT (idp_id, external_id) DO UPDATE SET last_seen_at = EXCLUDED.last_seen_at
+			RETURNING id`, newID(), idpID, ext, groupDisplayName(ext), now).Scan(&gid)
+		if err != nil {
+			return false, err
+		}
+		ids = append(ids, gid)
+	}
+	del, err := tx.Exec(ctx, `DELETE FROM user_groups WHERE user_id = $1 AND NOT (group_id = ANY($2))`, userID, ids)
+	if err != nil {
+		return false, err
+	}
+	ins, err := tx.Exec(ctx, `INSERT INTO user_groups (user_id, group_id) SELECT $1, unnest($2::uuid[])
+		ON CONFLICT DO NOTHING`, userID, ids)
+	if err != nil {
+		return false, err
+	}
+	return del.RowsAffected() > 0 || ins.RowsAffected() > 0, nil
+}
+
+// groupDisplayName derives a display name from an external group ID: the
+// last path element for Keycloak full paths, otherwise the ID itself.
+func groupDisplayName(ext string) string {
+	if i := strings.LastIndexByte(ext, '/'); i >= 0 && i < len(ext)-1 {
+		return ext[i+1:]
+	}
+	return ext
+}
+
+// createSession inserts a session for a completed login.
+func (s *Service) createSession(ctx context.Context, tx *txn, kind, userID string, p *idpRow, c idClaims, tok *oauth2.Token, src requestSource, contextSHA []byte, token string) (*sessionRow, error) {
+	now := s.now()
+	idle, absolute := s.sessionLimits(ctx)
+	x := &sessionRow{
+		ID:            newID(),
+		Kind:          kind,
+		UserID:        userID,
+		IdpID:         p.ID,
+		AMR:           c.AMR,
+		ACR:           c.ACR,
+		ClientIP:      src.ClientIP,
+		UserAgent:     src.UserAgent,
+		ContextSHA:    contextSHA,
+		CreatedAt:     now,
+		LastSeenAt:    now,
+		ExpiresAt:     now.Add(absolute),
+		LastRefreshAt: now,
+		Subject:       c.Subject,
+		Username:      c.Username,
+		DisplayName:   displayName(c),
+		Email:         c.Email,
+	}
+	x.IdleExpiresAt = now.Add(idle)
+	if x.IdleExpiresAt.After(x.ExpiresAt) {
+		x.IdleExpiresAt = x.ExpiresAt
+	}
+	if x.AMR == nil {
+		x.AMR = []string{}
+	}
+	if tok.RefreshToken != "" {
+		sealed, err := s.sealSecret(ctx, "sessions", x.ID, "refresh_token", tok.RefreshToken)
+		if err != nil {
+			return nil, err
+		}
+		x.RefreshSealed = sealed
+		next := now.Add(s.cfg.RefreshInterval)
+		x.NextRefreshAt = &next
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO sessions (id, token_sha256, kind, user_id, idp_id, amr, acr, client_ip, user_agent,
+		context_sha256, created_at, last_seen_at, idle_expires_at, expires_at, refresh_token_sealed, next_refresh_at,
+		last_refresh_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $12, $13, $14, $15, $11)`,
+		x.ID, hashSecret(token), kind, userID, p.ID, x.AMR, x.ACR, x.ClientIP, x.UserAgent, x.ContextSHA,
+		now, x.IdleExpiresAt, x.ExpiresAt, x.RefreshSealed, x.NextRefreshAt)
+	if err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// logout ends the session of a token. Unknown and ended sessions succeed
+// (idempotent, IF-2).
+func (s *Service) logout(ctx context.Context, token, reason string, src requestSource) (endSessionURL string, err error) {
+	var x *sessionRow
+	err = s.inTx(ctx, func(tx *txn) error {
+		x, err = s.loadPortalSessionByToken(ctx, tx, token, true)
+		if errors.Is(err, contracts.ErrNotFound) {
+			x = nil
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if x.EndedAt != nil {
+			return nil
+		}
+		return s.endSessionTx(ctx, tx, x, reason, endInfo{src: src})
+	})
+	if err != nil || x == nil {
+		return "", err
+	}
+	return s.endSessionURL(ctx, x), nil
+}
+
+// endSessionURL builds the RP-initiated logout URL. It names the client
+// instead of sending an ID token hint, so no IdP token reaches the data
+// plane (section 6.2).
+func (s *Service) endSessionURL(ctx context.Context, x *sessionRow) string {
+	p, err := s.loadIdP(ctx, s.db, x.IdpID)
+	if err != nil {
+		return ""
+	}
+	cl, err := s.providers.get(ctx, p)
+	if err != nil || cl.endSession == "" {
+		return ""
+	}
+	u, err := url.Parse(cl.endSession)
+	if err != nil {
+		return ""
+	}
+	q := u.Query()
+	clientID := p.ClientID
+	if x.Kind == sessionKindAdmin && p.AdminClientID != nil {
+		clientID = *p.AdminClientID
+	}
+	q.Set("client_id", clientID)
+	if portal, err := s.portalOrigin(ctx); err == nil && x.Kind == sessionKindPortal {
+		q.Set("post_logout_redirect_uri", portal.String()+"/")
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}

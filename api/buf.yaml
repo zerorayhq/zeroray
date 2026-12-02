@@ -1,0 +1,18 @@
+# buf configuration for the ZeroRay Protobuf contracts (IF-2 Edge API,
+# IF-3 tunnel protocol, IF-10 RecordingService). See api/proto/README.md and
+# docs/adr/0003-edge-link-reversed-grpc.md.
+version: v2
+modules:
+  - path: proto
+lint:
+  # STANDARD plus COMMENTS: every service, RPC, message, field, enum and enum
+  # value must carry a comment, because the comments are the contract text.
+  use:
+    - STANDARD
+    - COMMENTS
+breaking:
+  # FILE is the strictest category. Before gate G0 the contracts may still
+  # change freely; after G0, `buf breaking --against '.git#branch=main'` is
+  # mandatory for every pull request that touches api/proto (CONTRACTS.md).
+  use:
+    - FILE

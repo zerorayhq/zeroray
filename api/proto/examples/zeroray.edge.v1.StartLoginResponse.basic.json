@@ -1,0 +1,6 @@
+{
+  "authorizationUrl": "https://idp.example.org/realms/zeroray/protocol/openid-connect/auth?client_id=zeroray-portal&response_type=code&redirect_uri=https%3A%2F%2Fportal.example.org%2Fauth%2Fcallback&scope=openid&state=example-state&nonce=example-nonce&code_challenge=example-challenge&code_challenge_method=S256",
+  "browserBinding": "example-browser-binding",
+  "idpId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71",
+  "expiresAt": "2026-11-23T10:10:00Z"
+}

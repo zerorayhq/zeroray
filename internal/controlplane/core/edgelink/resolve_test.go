@@ -1,0 +1,257 @@
+package edgelink_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"errors"
+	"log/slog"
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/zerorayhq/zeroray/internal/controlplane/core/edgelink"
+	"github.com/zerorayhq/zeroray/internal/platform/mtls"
+	"github.com/zerorayhq/zeroray/internal/platform/mtls/mtlstest"
+)
+
+// switchResolver answers the current address list for every host.
+type switchResolver struct {
+	mu    sync.Mutex
+	addrs []string
+	err   error
+}
+
+func (r *switchResolver) set(a ...string) { r.mu.Lock(); r.addrs = a; r.mu.Unlock() }
+
+func (r *switchResolver) LookupHost(context.Context, string) ([]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil {
+		return nil, r.err
+	}
+	return append([]string(nil), r.addrs...), nil
+}
+
+func (r *switchResolver) fail(err error) { r.mu.Lock(); r.err = err; r.mu.Unlock() }
+
+// podReplica listens on ip:port like a data plane pod, counts the
+// connections it accepts and serves the edge link with its own trusted
+// certificate.
+type podReplica struct {
+	accepted atomic.Int64
+	ln       net.Listener
+	mu       sync.Mutex
+	conns    []net.Conn
+}
+
+// kill stops the pod: its listener and every connection close.
+func (p *podReplica) kill() {
+	_ = p.ln.Close()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.conns {
+		_ = c.Close()
+	}
+}
+
+func startPod(t *testing.T, ca *mtlstest.CA, ip string, port int, name string) *podReplica {
+	t.Helper()
+	ln, err := net.Listen("tcp", net.JoinHostPort(ip, strconv.Itoa(port)))
+	if err != nil {
+		t.Skipf("listen on %s: %v", ip, err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	cert := ca.Issue(t, mtlstest.Options{URIs: []*url.URL{mtls.ID{Role: mtls.RoleDataPlane, Name: name}.URL()}, Server: true})
+	cfg := &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{edgelink.ALPN}, ClientAuth: tls.RequireAnyClientCert, Certificates: []tls.Certificate{cert}}
+	p := &podReplica{ln: ln}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			p.accepted.Add(1)
+			p.mu.Lock()
+			p.conns = append(p.conns, c)
+			p.mu.Unlock()
+			go func() {
+				tc := tls.Server(c, cfg)
+				if tc.Handshake() == nil {
+					_, _ = tc.Read(make([]byte, 1))
+				}
+				_ = tc.Close()
+			}()
+		}
+	}()
+	return p
+}
+
+// TestDialerDropsReplacedPodAddresses (NFR-HA-01) reproduces #144: the data plane pods
+// behind the headless service are replaced (new pod IPs). Section 5.13
+// discovers replicas from a DNS name that resolves to all of them, so the
+// name stops resolving to the old pods; the failed dials to the old
+// addresses ask for an early resolution (well before the 30-second
+// interval, here set to a minute), each old address is logged as removed
+// once and never dialed again, and the links go to the new pods. Repeated
+// dial failures are logged as a warning only once.
+func TestDialerDropsReplacedPodAddresses(t *testing.T) {
+	ca := mtlstest.NewCA(t, "internal CA")
+	probe, err := net.Listen("tcp", "127.0.0.2:0")
+	if err != nil {
+		t.Skipf("no 127.0.0.2: %v", err)
+	}
+	port := probe.Addr().(*net.TCPAddr).Port
+	_ = probe.Close()
+	old0 := startPod(t, ca, "127.0.0.2", port, "dataplane-0")
+	old1 := startPod(t, ca, "127.0.0.3", port, "dataplane-1")
+	new0 := startPod(t, ca, "127.0.0.4", port, "dataplane-0")
+	new1 := startPod(t, ca, "127.0.0.5", port, "dataplane-1")
+
+	logs := &syncBuffer{}
+	r := &switchResolver{}
+	r.set("127.0.0.2", "127.0.0.3")
+	cp := ca.Issue(t, mtlstest.Options{URIs: []*url.URL{mtls.ID{Role: mtls.RoleControlPlane, Name: "cp-0"}.URL()}, Client: true, Server: true})
+	cfg, err := mtls.MutualClientConfig(func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &cp, nil }, ca.Pool, mtls.AllowRoles(mtls.RoleDataPlane))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lis := edgelink.NewListener()
+	go func() {
+		for {
+			c, err := lis.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _, _ = c.Read(make([]byte, 1)); _ = c.Close() }()
+		}
+	}()
+	d := &edgelink.Dialer{Targets: []string{"dataplane-edge.zeroray.svc.cluster.local:" + strconv.Itoa(port)},
+		TLS: cfg, Listener: lis, Resolver: r, ResolveInterval: time.Minute, Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = d.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done; _ = lis.Close() })
+	waitFor(t, "links to the old pods", func() bool { return len(d.Up()) == 2 })
+
+	// The pods are replaced: the old ones are gone (connections refused)
+	// and the name resolves to the new pod IPs.
+	old0.kill()
+	old1.kill()
+	r.set("127.0.0.4", "127.0.0.5")
+	waitFor(t, "links to the new pods", func() bool {
+		up := d.Up()
+		return len(up) == 2 && new0.accepted.Load() > 0 && new1.accepted.Load() > 0
+	})
+	for _, a := range d.Up() {
+		if h, _, _ := net.SplitHostPort(a); h != "127.0.0.4" && h != "127.0.0.5" {
+			t.Fatalf("link up to a replaced pod address %s", a)
+		}
+	}
+	waitFor(t, "both old addresses removed", func() bool { return strings.Count(logs.String(), "edge link target removed") >= 2 })
+	// Restart listeners on the old addresses to count any further dial.
+	again0 := startPod(t, ca, "127.0.0.2", port, "stale")
+	again1 := startPod(t, ca, "127.0.0.3", port, "stale")
+	time.Sleep(2 * time.Second) // several resolve intervals and redial backoffs
+	if n := again0.accepted.Load() + again1.accepted.Load(); n != 0 {
+		t.Fatalf("the dialer dialed replaced pod addresses %d times after they left DNS", n)
+	}
+	out := logs.String()
+	for _, a := range []string{"127.0.0.2", "127.0.0.3"} {
+		if n := strings.Count(out, `msg="edge link target removed" address=`+a); n != 1 {
+			t.Fatalf("%s logged as removed %d times, want once:\n%s", a, n, out)
+		}
+		if n := strings.Count(out, `level=WARN msg="edge link dial failed" address=`+a); n > 1 {
+			t.Fatalf("%s: %d dial failure warnings, want at most one:\n%s", a, n, out)
+		}
+	}
+	for _, a := range []string{"127.0.0.4", "127.0.0.5"} {
+		if !strings.Contains(out, `msg="edge link target added" address=`+a) {
+			t.Fatalf("new pod %s not logged as added:\n%s", a, out)
+		}
+	}
+}
+
+// syncBuffer is a bytes.Buffer safe for the dialer's goroutines.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *syncBuffer) String() string { b.mu.Lock(); defer b.mu.Unlock(); return b.b.String() }
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestDialerResolutionFailureWarnsOnce (NFR-HA-01, #144): while the name
+// does not resolve, the early resolutions that failed dials ask for repeat
+// every ResolveMinInterval; the failure is a warning once, then debug
+// messages, and the recovery is logged once. The links stay as they are.
+func TestDialerResolutionFailureWarnsOnce(t *testing.T) {
+	ca := mtlstest.NewCA(t, "internal CA")
+	probe, err := net.Listen("tcp", "127.0.0.2:0")
+	if err != nil {
+		t.Skipf("no 127.0.0.2: %v", err)
+	}
+	port := probe.Addr().(*net.TCPAddr).Port
+	_ = probe.Close()
+	pod := startPod(t, ca, "127.0.0.2", port, "dataplane-0")
+	logs := &syncBuffer{}
+	r := &switchResolver{}
+	r.set("127.0.0.2")
+	cp := ca.Issue(t, mtlstest.Options{URIs: []*url.URL{mtls.ID{Role: mtls.RoleControlPlane, Name: "cp-0"}.URL()}, Client: true, Server: true})
+	cfg, err := mtls.MutualClientConfig(func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &cp, nil }, ca.Pool, mtls.AllowRoles(mtls.RoleDataPlane))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lis := edgelink.NewListener()
+	go func() {
+		for {
+			c, err := lis.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _, _ = c.Read(make([]byte, 1)); _ = c.Close() }()
+		}
+	}()
+	d := &edgelink.Dialer{Targets: []string{"dataplane-edge.zeroray.svc.cluster.local:" + strconv.Itoa(port)},
+		TLS: cfg, Listener: lis, Resolver: r, ResolveInterval: time.Minute,
+		Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = d.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done; _ = lis.Close() })
+	waitFor(t, "the link", func() bool { return len(d.Up()) == 1 })
+
+	// DNS breaks and the pod goes away: dials fail and ask for early
+	// resolutions, which fail too.
+	r.fail(errors.New("lookup dataplane-edge: no such host"))
+	pod.kill()
+	waitFor(t, "repeated resolution failures", func() bool {
+		return strings.Count(logs.String(), "edge link target resolution failed again") >= 2
+	})
+	if n := strings.Count(logs.String(), `level=WARN msg="edge link target resolution failed"`); n != 1 {
+		t.Fatalf("%d resolution failure warnings, want one:\n%s", n, logs.String())
+	}
+	r.fail(nil)
+	waitFor(t, "the recovery", func() bool { return strings.Contains(logs.String(), "edge link target resolution recovered") })
+}
