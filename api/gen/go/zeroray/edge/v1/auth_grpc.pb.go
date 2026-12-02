@@ -45,8 +45,12 @@ type AuthServiceClient interface {
 	StartLogin(ctx context.Context, in *StartLoginRequest, opts ...grpc.CallOption) (*StartLoginResponse, error)
 	// CompleteLogin exchanges the authorization code at the identity provider,
 	// validates the ID token, resolves groups and creates the session (flow A
-	// step 3). Errors: UNAUTHENTICATED for a failed, expired, replayed or
-	// unbound login transaction or an identity provider error;
+	// step 3). For a transaction started with `prompt` `login` it also checks
+	// the forced re-authentication and ends the previous portal session (see
+	// StartLoginRequest.prompt and CompleteLoginRequest.previous_session_token).
+	// Errors: UNAUTHENTICATED for a failed, expired, replayed or unbound login
+	// transaction or an identity provider error; FAILED_PRECONDITION when a
+	// `prompt` `login` transaction's ID token shows no new authentication;
 	// RESOURCE_EXHAUSTED when rate limited.
 	CompleteLogin(ctx context.Context, in *CompleteLoginRequest, opts ...grpc.CallOption) (*CompleteLoginResponse, error)
 	// GetSession resolves an opaque session token to the session and, unless
@@ -128,8 +132,12 @@ type AuthServiceServer interface {
 	StartLogin(context.Context, *StartLoginRequest) (*StartLoginResponse, error)
 	// CompleteLogin exchanges the authorization code at the identity provider,
 	// validates the ID token, resolves groups and creates the session (flow A
-	// step 3). Errors: UNAUTHENTICATED for a failed, expired, replayed or
-	// unbound login transaction or an identity provider error;
+	// step 3). For a transaction started with `prompt` `login` it also checks
+	// the forced re-authentication and ends the previous portal session (see
+	// StartLoginRequest.prompt and CompleteLoginRequest.previous_session_token).
+	// Errors: UNAUTHENTICATED for a failed, expired, replayed or unbound login
+	// transaction or an identity provider error; FAILED_PRECONDITION when a
+	// `prompt` `login` transaction's ID token shows no new authentication;
 	// RESOURCE_EXHAUSTED when rate limited.
 	CompleteLogin(context.Context, *CompleteLoginRequest) (*CompleteLoginResponse, error)
 	// GetSession resolves an opaque session token to the session and, unless

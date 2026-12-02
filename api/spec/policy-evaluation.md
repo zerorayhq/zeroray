@@ -118,21 +118,6 @@ The suite lists the expected calls per case under `webhook_calls`, sorted by end
 The reason categories are the same values as the Edge API `Authorize` deny reasons and the audit event
 `details.reason` of `access.deny` (IF-8).
 
-### 4.2 Second factor required
-
-`second_factor_required` (FR-IDN-04) is a refinement of `policy_denied` that lets the portal tell the user
-that their sign-in did not use a second factor and offer a fresh login (`/auth/start?prompt=login`, IF-6).
-A deny whose root value is false has the reason `second_factor_required` when the root would evaluate to
-true if every `mfa` rule that evaluated to false evaluated to true instead, with every other rule and
-every webhook value (verdict or `on_pending` value) unchanged. The policy has at least one such `mfa` rule;
-otherwise the reason is `policy_denied`. A root value of pending stays `pending`.
-
-Every consumer of a deny reason (Edge API, portal API, audit events, admin dry-run) treats a value it does
-not know as `policy_denied`, so producers and consumers can adopt the value independently. The shared
-suite (section 7) still records `policy_denied` for the cases this rule refines (`mfa_method_absent`,
-`mfa_no_claims`); their expected reason changes to `second_factor_required` together with the control
-plane engine that implements the rule (#90).
-
 ### 4.1 Evaluation context
 
 The engine evaluates against this context (the suite uses the same shape):
@@ -148,6 +133,45 @@ The engine evaluates against this context (the suite uses the same shape):
 | `client.browser` | `{family, major}` parsed from User-Agent and Client Hints, or null when not recognized. |
 | `client.os` | OS family, or null when not recognized. |
 | `webhooks` | Per endpoint: `allow` or `deny` (cached verdict), `none` (no verdict; absent means the same) or `error` (the call failed or timed out). Suite only; the engine reads its cache. |
+
+### 4.2 Second factor required
+
+`second_factor_required` (FR-IDN-04) is a refinement of `policy_denied` that lets the portal tell the user
+that their sign-in did not use a second factor and offer a fresh login (`/auth/start?prompt=login`, IF-6).
+It is computed only for a deny whose root value is false; every other outcome keeps its reason from the
+table above. The rule is independent of evaluation order and short-circuiting (section 3 item 1):
+
+1. **Expanded tree.** The policy is expanded into a tree in which every `ref` node is replaced by a copy of
+   the referenced sub-policy's root, recursively. A rule of a sub-policy referenced from several places is a
+   separate occurrence at each place.
+2. **Pure values.** Every rule occurrence other than `webhook` has its value computed from the evaluation
+   context, whether or not the engine evaluated it while deciding. These rules have no side effects.
+3. **Polarity.** An occurrence has positive polarity when the path from the root to it, references followed,
+   passes through an even number of NOT nodes (zero included).
+4. **Counterfactual root.** Every `mfa` occurrence with positive polarity and pure value false is taken as
+   true. Every other non-webhook rule takes its value from the evaluation context. Every webhook rule takes
+   the value section 2.2 gives for the cache state the decision saw, with the `on_pending` value when there
+   is no verdict (section 3 item 4), whether or not the engine evaluated it. AND, OR and NOT nodes are
+   recomputed as in section 1.1. No webhook call is started for the counterfactual.
+5. **Reason.** If at least one occurrence was taken as true in step 4 and the counterfactual root is not
+   false (true or pending), the reason is `second_factor_required`; otherwise it is `policy_denied`.
+
+Examples: `{"rule":"mfa","methods":["hwk"]}` alone, false, gives `second_factor_required`;
+`{"all":[group, mfa]}` with the group rule false gives `policy_denied`; `{"all":[mfa, webhook]}` with the
+`mfa` rule false and the webhook pending gives `second_factor_required` (counterfactual pending); an `mfa`
+rule under a NOT is never taken as true, so `{"all":[{"not":mfa(otp)}, mfa(hwk)]}` with `amr: ["otp"]` gives
+`policy_denied`.
+
+Every consumer of a deny reason (Edge API, portal API, audit events, admin dry-run) treats a value it does
+not know as `policy_denied`, so producers and consumers can adopt the value independently. Consumers that
+use generated code with closed enums or unions (for example the TypeScript types generated from the
+OpenAPI documents) must be regenerated, and map the value to `policy_denied` until they handle it.
+
+The shared suite (section 7) still records `policy_denied` for the cases this rule refines
+(`mfa_method_absent`, `mfa_no_claims`). Together with the control plane engine that implements the rule
+(#90), their expected reason changes to `second_factor_required`, and vectors are added for an AND with a
+pending webhook, an `mfa` rule under a NOT, a sub-policy referenced at both polarities, and an `mfa` rule
+that short-circuiting skips.
 
 ## 5. Structural rules
 

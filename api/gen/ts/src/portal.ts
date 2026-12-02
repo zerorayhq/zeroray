@@ -136,6 +136,13 @@ export type paths = {
          *     the code; no provider secret or token reaches the data plane (flow A, step 3). On success the
          *     session cookie is set and the browser is redirected to the stored `return_to` or the launcher.
          *     Provider errors and failed validation redirect to the portal error page.
+         *     For a login started with `prompt=login` (FR-IDN-04) the data plane passes the browser's current
+         *     portal session cookie as `CompleteLoginRequest.previous_session_token`; on success the control
+         *     plane ends that session on the server (logout semantics, audited) and the new session cookie
+         *     replaces it. When the ID token shows no new authentication (`auth_time` missing or older than the
+         *     login transaction, `CompleteLogin` fails with `FAILED_PRECONDITION`), no session is created, the
+         *     previous session stays, and the browser is redirected to the portal error page
+         *     `/error?code=reauthentication_failed`.
          */
         get: operations["completeLogin"];
         put?: never;
@@ -174,9 +181,12 @@ export type paths = {
          *     With `prompt=login` (FR-IDN-04): always starts an identity provider login, even with a portal
          *     session and an application `return_to`, and the authorization request carries the OIDC
          *     parameters `prompt=login` and `max_age=0`, so the provider authenticates the user again instead of
-         *     reusing its SSO session. The session cookie set after `/auth/callback` replaces the previous portal
-         *     session cookie. A redirect to the portal login page (several providers, none selected) carries
-         *     `prompt=login` too, and the login page sends it back with the chosen `idp`.
+         *     reusing its SSO session (`StartLoginRequest.prompt`, IF-1). A redirect to the portal login page
+         *     (several providers, none selected) carries `prompt=login` too, and the login page sends it back
+         *     to `/auth/start` with the chosen `idp`, like `return_to` and `binding`; this round trip is part of
+         *     this contract. The outcome is decided at `/auth/callback`: a new session that ends the previous
+         *     one, or the error page with code `reauthentication_failed`. A `prompt` other than `login` fails
+         *     with 400 and code `prompt_invalid`.
          */
         get: operations["startLogin"];
         put?: never;
@@ -750,7 +760,7 @@ export interface operations {
                 /** @description Identity provider ID. */
                 idp?: components["schemas"]["ResourceId"];
                 login_hint?: string;
-                /** @description `login` forces a new authentication at the identity provider even when a portal session or an identity provider SSO session exists (FR-IDN-04). Other values fail with 400. */
+                /** @description `login` forces a new authentication at the identity provider even when a portal session or an identity provider SSO session exists (FR-IDN-04). Other values fail with 400 and code `prompt_invalid`. */
                 prompt?: "login";
                 /** @description Absolute URL on the portal host or a configured application hostname. */
                 return_to?: string;
