@@ -3,10 +3,36 @@ updates:
   - package-ecosystem: gomod
     directory: /
     schedule: {interval: weekly}
+    groups:
+      go-minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # Pre-releases (for example protobuf release candidates) are not taken.
+      - dependency-name: google.golang.org/protobuf
+        versions: ["*-rc*"]
   - package-ecosystem: github-actions
     directory: /
     schedule: {interval: weekly}
+    groups:
+      actions:
+        patterns: ["*"]
   - package-ecosystem: npm
     directories: [/web/portal, /web/admin, /web/remote-client, /web/ui-kit, /api/gen/ts, /test/e2e/browser]
     schedule: {interval: weekly}
     open-pull-requests-limit: 5
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # TypeScript major versions are migrated deliberately, in their own change.
+      - dependency-name: typescript
+        update-types: [version-update:semver-major]
+      # Node.js type definitions follow the Node.js major used by the project (22).
+      - dependency-name: "@types/node"
+        update-types: [version-update:semver-major]
+  - package-ecosystem: docker
+    directories: [/cmd/controlplane, /cmd/dataplane, /cmd/ray, /deploy/acme-ca, /deploy/ray, /deploy/targets]
+    schedule: {interval: weekly}
+    groups:
+      base-images:
+        patterns: ["*"]
