@@ -10,6 +10,7 @@ flow A, and the requirement traceability report for gate M1 (NFR-QA-01). Design:
 | `harness/` | Configuration, login driver (password and TOTP), API clients, flow helpers |
 | `harness/sim/` | Real data plane (edge, tunnel server) and ray with a simulated control plane and identity provider |
 | `browser/` | Playwright: flows A and B in chrome, firefox, edge and webkit (FR-ACC-01, FR-ACC-03) |
+| `tour/`, `cmd/tourcoverage/` | Feature tour: a catalogue of user-visible features and a Playwright scenario for each, run against any installation; the tour-coverage guard ([tour/README.md](tour/README.md), ADR-0061) |
 | `cmd/e2eprepare/` | Prepares a live installation for the browser suite |
 | `cmd/tracereport/` | Traceability report: every requirement of a gate with its passing tests |
 | `traceability/` | Report logic and its tests |

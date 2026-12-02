@@ -1,0 +1,48 @@
+area: audit
+title: Audit log
+owner: { ws: 9, agent: audit-engineer }
+features:
+  - id: audit.access-trail
+    title: Allowed and denied access attempts are in the audit log
+    requirements: [FR-AUD-01]
+    status: active
+    level: smoke
+    roles: [user-allowed, user-denied, auditor]
+    needs: [existing-http-app]
+    covers:
+      pages: [/audit-events]
+      operations: [listAuditEvents, getAuditEvent]
+    steps:
+      - The allowed user opens the existing HTTP application and the denied user is refused.
+      - The Auditor filters the audit log by class access and opens an entry of this run.
+    expect:
+      - Within 60 seconds both attempts are audited with the user, the application and the outcome.
+      - The entry's detail shows the same data as the Admin API.
+    spec: scenarios/audit/access-trail.spec.ts
+
+  - id: audit.chain-verifies
+    title: The audit hash chain verifies
+    requirements: [FR-AUD-03]
+    status: active
+    level: smoke
+    roles: [auditor]
+    covers:
+      operations: [verifyAuditChain]
+    steps:
+      - The Auditor runs the chain verification on the audit page.
+    expect:
+      - The screen and the Admin API both report an intact chain with checked entries.
+    spec: scenarios/audit/chain-verifies.spec.ts
+
+  - id: audit.immutable
+    title: Audit entries cannot be changed or deleted through the API
+    requirements: [FR-AUD-03]
+    status: active
+    level: full
+    roles: [system-admin]
+    covers: {}
+    steps:
+      - System Administrator tries to change and to delete an audit entry through the Admin API.
+    expect:
+      - Both requests are refused and the entry is unchanged.
+    spec: scenarios/audit/immutable.spec.ts

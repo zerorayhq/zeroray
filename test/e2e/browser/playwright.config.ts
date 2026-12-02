@@ -14,6 +14,10 @@ export default defineConfig({
   reporter: [['list'], ['json', { outputFile: 'results.json' }]],
   use: {
     ignoreHTTPSErrors: process.env.ZERORAY_E2E_IGNORE_TLS === '1',
+    // Bound every click and navigation, so a missed redirect fails with a
+    // message instead of waiting for the test timeout.
+    actionTimeout: 30_000,
+    navigationTimeout: 60_000,
     trace: 'off',
     // No screenshots: a failure on the TOTP setup page would capture the
     // secret (QR code) into test-results and CI artifacts.

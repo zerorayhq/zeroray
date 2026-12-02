@@ -9,6 +9,8 @@ export interface Fixture {
   app_id: string;
   ray_name: string;
   expect: string;
+  /** Identity provider the policy names; the sign-in goes through it. Older fixtures lack it. */
+  idp_id?: string;
   /** Remote-access applications for flow B; empty when the installation has no sample remote targets. */
   remote_apps?: RemoteApp[];
 }

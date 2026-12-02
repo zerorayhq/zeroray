@@ -1,0 +1,136 @@
+// Page objects for the admin UI and the portal on a live installation. They
+// use the data-testid hooks the products' own suites use (web/admin/e2e,
+// web/portal/e2e), so a markup change breaks those suites first.
+import { expect, type Locator, type Page } from '@playwright/test';
+
+export class AdminUi {
+  constructor(
+    readonly page: Page,
+    readonly base: string,
+  ) {}
+
+  async goto(path: string): Promise<void> {
+    await this.page.goto(this.base + path, { waitUntil: 'commit' });
+    await this.ready();
+  }
+
+  /** The shell (signed in) and the page heading are shown and nothing is loading. */
+  async ready(): Promise<void> {
+    await expect(this.page.getByTestId('principal')).toBeVisible({ timeout: 30_000 });
+    await expect(this.page.locator('#page-title, [data-testid="permission-page"]').first()).toBeVisible({ timeout: 30_000 });
+    await this.settled();
+  }
+
+  async settled(): Promise<void> {
+    await expect(this.page.locator('.ok-spinner')).toHaveCount(0, { timeout: 30_000 });
+  }
+
+  field(path: string, scope: Page | Locator = this.page): Locator {
+    return scope.locator(`[data-testid="field-${path}"]`);
+  }
+
+  /** Fills a resource form field by its path; "@first" picks the first real option of a select. */
+  async fill(path: string, value: string | boolean, scope: Page | Locator = this.page): Promise<void> {
+    const el = this.field(path, scope);
+    await expect(el).toBeVisible();
+    // A reference field is a text input until its options load and then
+    // becomes a select, so decide per attempt and check the value stuck.
+    await expect(async () => {
+      const tag = await el.evaluate((n) => `${n.tagName.toLowerCase()}:${(n as HTMLInputElement).type ?? ''}`);
+      if (typeof value === 'boolean' || tag === 'input:checkbox') {
+        await el.setChecked(value === true || value === 'true', { timeout: 5_000 });
+        return;
+      }
+      let want = value;
+      if (tag.startsWith('select')) {
+        if (value === '@first') want = (await el.locator("option:not([value=''])").first().getAttribute('value', { timeout: 5_000 })) ?? '';
+        await el.selectOption(want, { timeout: 5_000 });
+      } else {
+        await el.fill(value, { timeout: 5_000 });
+      }
+      expect(await el.inputValue({ timeout: 5_000 })).toBe(want);
+    }).toPass({ timeout: 30_000 });
+  }
+
+  /** Visible navigation entries (hrefs relative to the admin UI). */
+  async navHrefs(): Promise<string[]> {
+    const nav = this.page.getByTestId('nav');
+    await expect(nav).toBeVisible();
+    const hrefs = await nav.locator('a[href]').evaluateAll((as) => as.map((a) => new URL((a as HTMLAnchorElement).href).pathname));
+    return [...new Set(hrefs)];
+  }
+
+  /** Opens the create form of a resource page, fills it and saves; returns the new ID from the URL. */
+  async create(resource: string, values: Record<string, string | boolean>, opts: { token?: boolean } = {}): Promise<string> {
+    await this.goto(`/${resource}`);
+    await this.page.getByTestId('create').click();
+    await expect(this.page.getByTestId(`create-${resource}`)).toBeVisible();
+    for (const [path, value] of Object.entries(values)) await this.fill(path, value);
+    await this.page.getByTestId('save').click();
+    if (opts.token) {
+      await expect(this.page.getByTestId('token-dialog')).toBeVisible();
+      await expect(this.page.getByTestId('issued-token')).not.toHaveValue('');
+    }
+    return this.createdId(resource, opts.token);
+  }
+
+  private async createdId(resource: string, token?: boolean): Promise<string> {
+    if (token) {
+      // The token is shown once; the dialog is closed by the caller after reading it.
+      return '';
+    }
+    await expect(this.page.getByTestId(`detail-${resource}`)).toBeVisible({ timeout: 30_000 });
+    return this.idFromUrl(resource);
+  }
+
+  idFromUrl(resource: string): string {
+    const m = new RegExp(`/${resource}/([0-9a-f-]{36})`).exec(this.page.url());
+    if (!m) throw new Error(`no ${resource} ID in ${new URL(this.page.url()).pathname}`);
+    return m[1]!;
+  }
+
+  /** Reads the one-time token from the dialog and closes it. */
+  async takeIssuedToken(): Promise<string> {
+    const value = await this.page.getByTestId('issued-token').inputValue();
+    await this.page.getByTestId('token-done').click();
+    return value;
+  }
+
+  async save(): Promise<void> {
+    await this.page.getByTestId('save').click();
+    await expect(this.page.getByTestId('action-result')).toBeVisible({ timeout: 30_000 });
+  }
+
+  async deleteCurrent(resource: string): Promise<void> {
+    await this.page.getByTestId('delete').click();
+    await expect(this.page.getByTestId('delete-dialog')).toBeVisible();
+    await this.page.getByTestId('delete-confirm').click();
+    await expect(this.page.getByTestId(`list-${resource}`)).toBeVisible({ timeout: 30_000 });
+  }
+
+  /** The list row link that shows text. */
+  row(text: string): Locator {
+    return this.page.getByTestId('row-link').filter({ hasText: text });
+  }
+}
+
+export class PortalUi {
+  constructor(
+    readonly page: Page,
+    readonly base: string,
+  ) {}
+
+  async launcher(): Promise<void> {
+    await this.page.goto(this.base + '/', { waitUntil: 'commit' });
+    await expect(this.page.locator('[data-testid="app-list"], [data-testid="launcher-empty"]').first()).toBeVisible({ timeout: 30_000 });
+  }
+
+  tile(name: string): Locator {
+    return this.page.getByTestId('app').filter({ has: this.page.locator('.app-name', { hasText: name }) });
+  }
+
+  async logout(): Promise<void> {
+    await this.page.getByTestId('session-button').click();
+    await this.page.getByTestId('logout').click();
+  }
+}
