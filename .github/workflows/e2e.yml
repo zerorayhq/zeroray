@@ -66,8 +66,16 @@ jobs:
           cd test/e2e/browser
           npm ci --ignore-scripts --no-audit --no-fund
           npx playwright install --with-deps chromium
+          rc=0
           ZERORAY_E2E_IGNORE_TLS=1 ZERORAY_E2E_BROWSER_FIXTURE="$GITHUB_WORKSPACE/bin/e2e/browser-fixture.json" \
-            npx playwright test --project=chrome
+            npx playwright test --project=chrome || rc=$?
+          if [ "$rc" != 0 ]; then
+            # Keep pod, ray and guacd logs and print the remote-access lines
+            # to the job log (issue #107).
+            cd "$GITHUB_WORKSPACE"
+            DIAG_SUMMARY=1 ci/scripts/k3d-diagnostics.sh browsers
+            exit "$rc"
+          fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:

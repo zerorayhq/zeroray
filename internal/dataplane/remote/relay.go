@@ -312,6 +312,9 @@ func (c *channel) serverLoop(stream net.Conn) {
 		}
 		if !v.Forward {
 			m.dropped(in.Opcode)
+			if in.Opcode == "required" {
+				c.noteDroppedPrompt(in)
+			}
 			continue
 		}
 		if in.Opcode == "error" {
@@ -597,6 +600,32 @@ func targetStatus(arg string) (int, string) {
 		return code, name
 	}
 	return statusServerError, guacStatusNames[statusServerError]
+}
+
+// noteDroppedPrompt logs a `required` the filter dropped (IF-7 section
+// 3.2): guacd then waits for an answer that never comes, so the session
+// shows nothing although the channel stays open. With stored credentials
+// this means guacd did not get a value it needs, usually an empty stored
+// password (FR-ACC-06). Only parameter names from the promptable set are
+// logged, never values.
+func (c *channel) noteDroppedPrompt(in guac.Instruction) {
+	c.mu.Lock()
+	first := !c.promptLogged
+	c.promptLogged = true
+	c.mu.Unlock()
+	if !first {
+		return
+	}
+	names := make([]string, 0, len(in.Args))
+	for _, a := range in.Args {
+		if promptable[a] {
+			names = append(names, a)
+		} else {
+			names = append(names, "other")
+		}
+	}
+	c.h.log.Warn("remote: target asked for credentials, prompt dropped (stored credentials incomplete or prompting not allowed)",
+		"channel_id", c.id, "application_id", c.app.GetApplicationId(), "parameters", names)
 }
 
 // noteTargetError keeps the first `error` instruction from the ray

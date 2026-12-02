@@ -420,6 +420,26 @@ func TestNoSecretsInLogsOrBrowser_FR_ACC_06(t *testing.T) {
 	}
 }
 
+// With stored credentials a `required` from guacd never reaches the
+// browser (IF-7 section 3.2); the data plane logs it once, with parameter
+// names only, because guacd then waits and the session draws nothing
+// (FR-ACC-06, issue #107).
+func TestStoredModeDroppedPromptIsLogged_FR_ACC_06(t *testing.T) {
+	hs := newHarness(t, edgev1.RecordingMode_RECORDING_MODE_OFF)
+	b := hs.connect()
+	hs.conn.send(t, guac.New("required", "password", "TEST-ONLY-odd-name"))
+	hs.conn.send(t, guac.New("required", "password"))
+	hs.conn.send(t, guac.New("sync", "1"))
+	b.expect("sync", "1")
+	logs := hs.logs.String()
+	if n := strings.Count(logs, "target asked for credentials"); n != 1 {
+		t.Fatalf("dropped prompt logged %d times, want 1:\n%s", n, logs)
+	}
+	if !strings.Contains(logs, "parameters=\"[password other]\"") || strings.Contains(logs, "TEST-ONLY-odd-name") {
+		t.Fatalf("dropped prompt log does not name only promptable parameters:\n%s", logs)
+	}
+}
+
 // Shutdown and registration share one critical section: a channel that
 // passed the draining check just before Shutdown is refused at
 // registration instead of escaping the drain without its end, and new

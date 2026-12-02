@@ -180,6 +180,8 @@ type channel struct {
 	// ADR-0029 decision 6). A session that then ends is a target failure.
 	targetErr    string
 	targetStatus int
+	// promptLogged is set once a dropped `required` was logged.
+	promptLogged bool
 	ended        chan struct{}
 	grant        *edgev1.AccessGrant
 	session      *edgev1.Session

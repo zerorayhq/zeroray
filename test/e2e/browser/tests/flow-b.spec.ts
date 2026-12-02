@@ -107,12 +107,27 @@ async function openRemote(page: Page, portalURL: string, app: RemoteApp): Promis
   return last;
 }
 
-/** Resolves '' once a server frame holds a sync instruction, else an error text. */
+/**
+ * Resolves '' once a server frame holds a sync instruction, else an error
+ * text. The error text says how far the channel got (the last
+ * zeroray-status, target errors and the opcodes the server sent), so a
+ * failure in CI shows where the session stopped (issue #107). It holds no
+ * instruction arguments other than status names and codes.
+ */
 function waitForSync(ws: WebSocket, timeout: number): Promise<string> {
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(`no sync instruction within ${timeout} ms`), timeout);
+    let status = 'none';
+    const errors: string[] = [];
+    const opcodes = new Set<string>();
+    const seen = () =>
+      ` (last zeroray-status ${status}; target errors [${errors.join(', ')}]; server opcodes [${[...opcodes].join(' ')}])`;
+    const timer = setTimeout(() => resolve(`no sync instruction within ${timeout} ms${seen()}`), timeout);
     ws.on('framereceived', ({ payload }) => {
       const text = typeof payload === 'string' ? payload : payload.toString('utf8');
+      for (const m of text.matchAll(/(?:^|;)\d+\.([a-z-]*)[,;]/g)) opcodes.add(m[1] || '(internal)');
+      for (const m of text.matchAll(/14\.zeroray-status,\d+\.([a-z-]+);/g)) status = m[1];
+      // error,<name>,<code>: the ray replaces guacd's text by the status name.
+      for (const m of text.matchAll(/5\.error,\d+\.([A-Za-z ]{0,40}),\d+\.(\d{1,5});/g)) errors.push(`${m[2]} ${m[1]}`);
       if (text.includes('8.required,')) {
         clearTimeout(timer);
         resolve('credential prompt (Guacamole required instruction) although credentials are stored');
@@ -125,7 +140,7 @@ function waitForSync(ws: WebSocket, timeout: number): Promise<string> {
     });
     ws.on('close', () => {
       clearTimeout(timer);
-      resolve('the IF-7 channel closed before the first sync instruction');
+      resolve(`the IF-7 channel closed before the first sync instruction${seen()}`);
     });
   });
 }
