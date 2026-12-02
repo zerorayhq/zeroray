@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -177,8 +178,15 @@ func TestEntraGroupOverage(t *testing.T) {
 		t.Errorf("login during Graph outage = %v, want Unauthenticated", err)
 	}
 
-	if _, err := h.client.Logout(ctx, &edgev1.LogoutRequest{SessionToken: res.SessionToken, Context: testContext}); err != nil {
+	// FR-IDN-06 (#192): Entra ID gets logout_hint from the optional
+	// login_hint claim, never an ID token, and returns to /logged-out.
+	out, err := h.client.Logout(ctx, &edgev1.LogoutRequest{SessionToken: res.SessionToken, Context: testContext})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if lu, err := url.Parse(out.EndSessionUrl); err != nil || lu.Query().Get("logout_hint") != "fixture-login-hint" ||
+		lu.Query().Has("id_token_hint") || lu.Query().Get("post_logout_redirect_uri") != portalURL+"/logged-out" {
+		t.Errorf("Entra end session URL = %q", out.EndSessionUrl)
 	}
 	h.flush()
 	var reasons []string

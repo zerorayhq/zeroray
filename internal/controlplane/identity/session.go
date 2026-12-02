@@ -53,6 +53,7 @@ type sessionRow struct {
 	IdleExpiresAt time.Time
 	ExpiresAt     time.Time
 	RefreshSealed []byte
+	LogoutHint    string // Entra ID login_hint for logout_hint (ADR-0062)
 	NextRefreshAt *time.Time
 	LastRefreshAt time.Time
 	EndedAt       *time.Time
@@ -66,13 +67,13 @@ type sessionRow struct {
 
 const sessionColumns = `s.id, s.kind, s.user_id, s.idp_id, s.amr, s.acr, s.client_ip, s.user_agent, s.context_sha256,
 	s.created_at, s.last_seen_at, s.idle_expires_at, s.expires_at, s.refresh_token_sealed, s.next_refresh_at,
-	s.last_refresh_at, s.ended_at, s.ended_reason, u.subject, u.username, u.display_name, u.email`
+	s.last_refresh_at, s.ended_at, s.ended_reason, s.logout_hint, u.subject, u.username, u.display_name, u.email`
 
 func scanSession(r pgx.Row) (*sessionRow, error) {
 	var x sessionRow
 	err := r.Scan(&x.ID, &x.Kind, &x.UserID, &x.IdpID, &x.AMR, &x.ACR, &x.ClientIP, &x.UserAgent, &x.ContextSHA,
 		&x.CreatedAt, &x.LastSeenAt, &x.IdleExpiresAt, &x.ExpiresAt, &x.RefreshSealed, &x.NextRefreshAt,
-		&x.LastRefreshAt, &x.EndedAt, &x.EndedReason, &x.Subject, &x.Username, &x.DisplayName, &x.Email)
+		&x.LastRefreshAt, &x.EndedAt, &x.EndedReason, &x.LogoutHint, &x.Subject, &x.Username, &x.DisplayName, &x.Email)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, contracts.ErrNotFound
 	}

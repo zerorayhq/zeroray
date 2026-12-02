@@ -14,6 +14,9 @@
 // configuration is signed again with a fresh issued_at at least once a
 // minute; rays use it to tell that the control plane is up and stop
 // honoring the degraded grace of expired grants (ADR-0042).
+// The issued_at is the later of the replica's clock and the latest
+// issued_at recorded in config_revisions, so it never decreases as the
+// revision grows, even behind a replica whose clock lags.
 package configdist
 
 import (
@@ -165,6 +168,14 @@ func (b *Builder) Build(ctx context.Context) (*edgev1.ConfigSnapshot, uint64, er
 	if err != nil {
 		return nil, 0, fmt.Errorf("configdist: upstream trust bundle: %w", err)
 	}
+	// One issued_at for every group, never earlier than that of a previous
+	// revision, whichever replica signed it (access-grant.md section 2.3).
+	var issuedAt time.Time
+	if b.Sources.Signer != nil && len(groups) > 0 {
+		if issuedAt, err = store.IssueTime(ctx, b.Store.Pool, rev, b.now()); err != nil {
+			return nil, 0, fmt.Errorf("configdist: issued_at: %w", err)
+		}
+	}
 	for _, g := range groups {
 		eg := &edgev1.RayGroup{RayGroupId: g.ID, Name: g.Name}
 		for _, c := range rays {
@@ -176,7 +187,7 @@ func (b *Builder) Build(ctx context.Context) (*edgev1.ConfigSnapshot, uint64, er
 			cfg := &tunnelv1.RayConfig{
 				Revision:               rev,
 				RayGroupId:             g.ID,
-				IssuedAt:               timestamppb.New(b.now()),
+				IssuedAt:               timestamppb.New(issuedAt),
 				GrantKeys:              snap.GrantKeys.GetKeys(),
 				UpstreamCaCertificates: upstreamCAs,
 				DrainTimeout:           durationpb.New(DrainTimeout),

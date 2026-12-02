@@ -93,6 +93,8 @@ export const roMD = {
   "error.reauthenticationFailed": "Furnizorul de identitate nu v-a cerut să vă autentificați din nou. Închideți browserul și încercați din nou sau contactați administratorul.",
   "error.handoffBindingMismatch": "Linkul de autentificare a fost deschis în alt browser sau datele sale de autentificare lipsesc. Deschideți din nou aplicația din acest browser.",
   "error.ticketExpired": "Linkul către aplicație a expirat. Deschideți din nou aplicația.",
+  "error.loginExpired": "Autentificarea a durat prea mult și a fost oprită din motive de securitate. Începeți din nou.",
+  "error.signInAgain": "Autentificați-vă din nou",
 
   "remote.recording": "Înregistrare",
   "remote.recordingLabel": "Această sesiune este înregistrată.",

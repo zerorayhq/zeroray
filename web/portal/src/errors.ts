@@ -7,6 +7,7 @@ const known: Record<string, MessageKey> = {
   rate_limited: "error.rateLimited",
   not_found: "error.notFound",
   login_failed: "error.loginFailed",
+  login_expired: "error.loginExpired",
   idp_error: "error.loginFailed",
   invalid_state: "error.loginFailed",
   ticket_expired: "error.ticketExpired",

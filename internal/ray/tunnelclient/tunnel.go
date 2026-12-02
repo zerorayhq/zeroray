@@ -1,6 +1,7 @@
 package tunnelclient
 
 import (
+	"crypto/tls"
 	"errors"
 	"net"
 	"sync"
@@ -23,10 +24,11 @@ type Tunnel struct {
 	// Version is the negotiated protocol version.
 	Version uint32
 
-	client  *Client
-	session *yamux.Session
-	control net.Conn
-	writeMu sync.Mutex
+	client     *Client
+	clientCert *tls.Certificate // presented in the TLS handshake; nil with DialSecured
+	session    *yamux.Session
+	control    net.Conn
+	writeMu    sync.Mutex
 
 	revokeReady atomic.Bool
 	draining    atomic.Bool
@@ -38,7 +40,17 @@ type Tunnel struct {
 	done      chan struct{}
 	drainOnce sync.Once
 	peerDrain chan struct{}
+	// rotate is closed by Client.Rotate: the slot opens a replacement and
+	// then retires this tunnel (make-before-break).
+	rotateOnce sync.Once
+	rotate     chan struct{}
+	streams    atomic.Int64 // data streams handed to the Handler and not yet closed
 }
+
+// ClientCertificate returns the client certificate this tunnel presented
+// in its TLS handshake, or nil when it is not known (a DialSecured
+// connection).
+func (t *Tunnel) ClientCertificate() *tls.Certificate { return t.clientCert }
 
 // RevokeReady reports whether the data plane's initial Revoke on this
 // tunnel has been applied. Until then the ray rejects every stream
@@ -195,6 +207,27 @@ func (t *Tunnel) acceptLoop() {
 			t.end(tunnelv1.CloseCode_CLOSE_CODE_UNSPECIFIED)
 			return
 		}
-		go t.client.cfg.Handler.HandleStream(t, s)
+		t.streams.Add(1)
+		go t.client.cfg.Handler.HandleStream(t, &trackedStream{Conn: s, t: t})
 	}
+}
+
+// trackedStream counts a data stream as open on its tunnel until Close.
+type trackedStream struct {
+	net.Conn
+	t    *Tunnel
+	once sync.Once
+}
+
+func (s *trackedStream) Close() error {
+	s.once.Do(func() { s.t.streams.Add(-1) })
+	return s.Conn.Close()
+}
+
+// CloseWrite keeps the half-close of the underlying stream.
+func (s *trackedStream) CloseWrite() error {
+	if cw, ok := s.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return s.Close()
 }

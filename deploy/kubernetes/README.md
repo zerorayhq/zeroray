@@ -38,8 +38,9 @@ internal use. For production, replace them (see [Towards production](#towards-pr
 12. [Step 11: first login](#step-11-first-login)
 13. [Step 12: a ray in the cluster](#step-12-a-ray-in-the-cluster)
 14. [Step 13: publish the first application](#step-13-publish-the-first-application)
-15. [Final check](#final-check)
-16. [Users](#users), [Upgrade](#upgrade), [Backup](#backup), [Uninstall](#uninstall),
+15. [Country database (GeoIP)](#country-database-geoip) (optional)
+16. [Final check](#final-check)
+17. [Users](#users), [Upgrade](#upgrade), [Backup](#backup), [Uninstall](#uninstall),
     [Troubleshooting](#troubleshooting), [Towards production](#towards-production)
 
 ## What you will have at the end
@@ -422,10 +423,16 @@ you can check it in the Keycloak admin console (see [Users](#users) for how to o
 
 | Where in the admin console (realm `zeroray-dev`) | Setting |
 | --- | --- |
-| Authentication > Required actions | *Webauthn Register* on and default action (every new user registers a key at the first login); *Configure OTP*, *Update Password* and *Delete Credential* on (a user who deletes their only key registers a new one at the next login) |
+| Authentication > Required actions | *Webauthn Register*, *Configure OTP*, *Update Password* and *Delete Credential* on, none of them a default action: the login flow below decides when a user enrols a second factor |
 | Authentication > Flows > *zeroray browser otp* | *WebAuthn Authenticator* added as an alternative to the OTP form, first in order, with the reference `hwk` |
-| Authentication > Flows > *zeroray browser forms* | New step *zeroray second factor setup* after it: when a login used no second factor (a user who has none, for example after deleting the last one), the user must register a security key before the login completes. Without it, such a user would get in with the password alone. |
-| Authentication > Flows > *zeroray direct grant denied*, bound as the realm's direct grant flow | No client can trade a password alone for a token (password grant), so nobody can reach the account API without the second factor |
+| Authentication > Flows > *zeroray browser forms* | New step *zeroray browser second factor setup* after it: when a login used no second factor (a new user, or one who deleted the last one), the user must register a security key before the login completes, or an authenticator app if the user holds the realm role `zeroray-totp` (for people without a key). Without this step such a user would get in with the password alone. |
+| Authentication > Flows > *zeroray direct grant denied*, bound as the realm's direct grant flow; Clients > each client > *Direct access grants* off | No client can trade a password alone for a token (password grant), so nobody can reach the account API without the second factor |
+| Realm roles | `zeroray-totp` (with TOTP as the default: `zeroray-security-key`), see above |
+
+**Do not change these by hand.** Never disable or delete the *zeroray browser second factor setup* step or
+the *zeroray direct grant denied* flow, never bind another direct grant flow to the realm, and never give a
+client its own browser or direct grant flow (*Clients > client > Advanced > Authentication flow overrides*): each
+of these lets a password alone in again. The script stops with an error if a client has such an override.
 | Authentication > Policies > Webauthn Policy | Relying party name *ZeroRay*, authenticator attachment *cross-platform* (USB/NFC keys such as a YubiKey), user verification *discouraged* (no PIN; the key is the second factor after the password) |
 | Users > each user > Role mapping | `default-roles-zeroray-dev` (without it the account console shows "Something went wrong", HTTP 403) |
 | Groups | `zeroray-policy-admins`, with `alice` as member |
@@ -613,6 +620,70 @@ the key and so carried no `hwk`; the policy's MFA rule counts only the methods o
 No DNS record or certificate is needed per application: the wildcard record and certificate cover every
 `<label>.<domain>`.
 
+## Country database (GeoIP)
+
+Policies can allow or deny by country (for example "only from CZ and DE"). For that the control plane needs a
+country database; without one, no country condition is ever met. Nothing else depends on it, so this part is
+optional, but do it now if you plan country rules. `kubernetes/geoip.yaml` creates a 256 MiB volume
+`zeroray-geoip` in the control plane namespace and a CronJob that downloads the database on the 5th of every
+month, checks that it really is a MaxMind DB file and only then replaces `country.mmdb`. The control plane picks up
+a replaced file within a minute, without a restart.
+
+The default source is **DB-IP IP to Country Lite**: free, no account, licence CC BY 4.0. If you show its results
+(for example in a report), credit "IP Geolocation by DB-IP (https://db-ip.com)". The CronJob needs outgoing HTTPS
+to `download.db-ip.com` (its NetworkPolicy allows port 443) and pulls `docker.io/curlimages/curl`, pinned by
+digest; copy that image into your registry like the others (step 3) if the cluster cannot pull from Docker Hub.
+
+1. Create everything and run the first download right away instead of waiting for the 5th:
+
+   ```sh
+   kubectl apply -f kubernetes/geoip.yaml
+   kubectl -n zeroray-controlplane create job geoip-first --from=cronjob/zeroray-geoip-update
+   kubectl -n zeroray-controlplane wait --for=condition=complete job/geoip-first --timeout 10m
+   kubectl -n zeroray-controlplane logs job/geoip-first
+   ```
+
+   The log ends with `geoip: /geoip/country.mmdb replaced (... bytes)`. If the job fails, the log says why.
+
+2. Only now tell the chart about the file. In `my-values.yaml`, uncomment the `geoip:` lines at the start of
+   the `controlplane:` block so that they read as below, and run the `helm upgrade` of step 10 again:
+
+   ```yaml
+   controlplane:
+     geoip:
+       volume:
+         persistentVolumeClaim:
+           claimName: zeroray-geoip
+           readOnly: true
+       file: country.mmdb
+   ```
+
+   The order matters: a configured file that does not exist stops the control plane.
+
+3. Check: `kubectl -n zeroray-controlplane logs deploy/zeroray-controlplane | grep -i geoip` prints
+   neither `no GeoIP database configured` nor `is ignored`. After each monthly update it prints
+   `geoip database reloaded`.
+
+**Behind an HTTPS proxy.** The NetworkPolicy `zeroray-geoip-update` allows port 443 to public addresses only.
+If the cluster must go out through a proxy, edit `kubernetes/geoip.yaml` before step 1: in the NetworkPolicy,
+replace the `to:` list with an `ipBlock` for the proxy's address (`cidr: 10.1.2.3/32`) and its port, and add
+`HTTPS_PROXY` (for example `http://10.1.2.3:3128`) next to `GEOIP_SOURCE` under `env:`.
+
+**MaxMind GeoLite2 instead.** Create a free MaxMind account, accept the GeoLite2 licence, create a licence key and
+store both in a Secret, then switch the source and run step 1 again (from `create job`, with a new job name):
+
+```sh
+read -rp 'MaxMind account ID: ' MM_ID; read -rsp 'MaxMind licence key: ' MM_KEY; echo
+kubectl -n zeroray-controlplane create secret generic zeroray-geoip-maxmind \
+  --from-file=account-id=<(printf %s "$MM_ID") --from-file=license-key=<(printf %s "$MM_KEY")
+unset MM_ID MM_KEY
+kubectl -n zeroray-controlplane set env cronjob/zeroray-geoip-update GEOIP_SOURCE=maxmind
+```
+
+**Your own file** (no internet access from the cluster): suspend the CronJob
+(`kubectl -n zeroray-controlplane patch cronjob zeroray-geoip-update -p '{"spec":{"suspend":true}}'`) and
+copy a MaxMind DB format country file into the volume as `country.mmdb` with any pod that mounts it.
+
 ## Final check
 
 - [ ] Every pod is `Running` and ready: `kubectl get pods -A | grep zeroray`.
@@ -623,8 +694,9 @@ No DNS record or certificate is needed per application: the wildcard record and 
       prints nothing.
 - [ ] A first backup exists (below), and `my-values.yaml`, `my-images.yaml`, `my-domain.yaml`, `my-edge.yaml`
       and `my-realm.json.tmpl` are stored safely.
-- [ ] The password grant is refused: `curl -s -d grant_type=password -d client_id=admin-cli -d username=bob -d password=wrong "https://keycloak.$DOMAIN/realms/$REALM/protocol/openid-connect/token" | grep -o 'Access denied'`
-      prints `Access denied`. (The wrong password is on purpose. Without step 8 the answer would be `invalid_grant`.)
+- [ ] The password grant is refused: `curl -s -d grant_type=password -d client_id=admin-cli -d username=bob -d password=wrong "https://keycloak.$DOMAIN/realms/$REALM/protocol/openid-connect/token" | grep -o unauthorized_client`
+      prints `unauthorized_client` (no client may trade a password for a token). The wrong password is on purpose:
+      without step 8 the answer would be `invalid_grant`.
 
 ## Users
 
@@ -640,9 +712,15 @@ Browse to `http://localhost:8080/admin/`, log in as `admin`, switch to the realm
 
 - **New user**: *Users > Add user*, then *Credentials > Set password* (temporary), and *Groups > Join group*:
   `engineering` for users, `zeroray-admins` and `zeroray-policy-admins` for administrators. New users get
-  the default roles and the security key registration automatically.
+  the default roles, and the login flow makes them register a security key at the first login. A user without a
+  security key: *Role mapping > Assign role* `zeroray-totp` before the first login; they set up an
+  authenticator app instead.
+- **Replacing a key** (the user still has the old one): the user adds the new key first in the account console
+  (*Account security > Signing in > Set up Passkey*) and only then deletes the old one, so there is never a
+  moment without a second factor.
 - **Lost security key**: *Users > user > Credentials*, delete the *webauthn* entry, and on the same page
-  *Reset password* with *Temporary* on. Give the user the new password through another channel (phone, in
+  *Reset password* with *Temporary* on. Then *Users > user > Sessions > Sign out*: deleting a credential does
+  not end sessions that already exist. Give the user the new password through another channel (phone, in
   person). At the next login the user sets a password and registers a new key before the login completes. The
   password reset matters: whoever knows the password at that moment can register their own key.
 - **Test users**: once you have your own accounts, delete `alice`, `bob` and `carol` (keep at least one account
@@ -691,7 +769,7 @@ Back up as described in [backup-and-restore.md](../../docs/operations/backup-and
 - the database (PostgreSQL in `zeroray-controlplane`),
 - the private ACME CA volume `zeroray-acme-ca`,
 - the Keycloak volume `zeroray-keycloak-data` (users and their second factors),
-- your `my-*` files and the certificate.
+- your `my-*` files and the certificate. (The GeoIP volume needs no backup: the CronJob downloads it again.)
 
 ## Uninstall
 
@@ -725,6 +803,7 @@ Then delete the DNS records. With cert-manager nothing else is left (the Certifi
 | Security key not accepted, or a PIN is asked | Run step 8 again (cross-platform, no user verification). Platform authenticators (Windows Hello, Touch ID) are deliberately not offered. |
 | Application in the portal, but "Access denied" for a security-key user | The policy's MFA rule lists only `otp`: add `hwk` (step 13). |
 | Ray not **Online** | `kubectl -n zeroray-ray logs deploy/ray`. Token expired or already used: delete the Secret `ray-enrollment` and the PVC `ray-state`, create a new token, repeat step 12. |
+| Country conditions never match | No country database (section above), or `kubectl -n zeroray-controlplane logs job/<name>` of the last GeoIP job shows a failed download: the cluster blocks outgoing HTTPS, or a proxy is required. |
 | Web application 502 | The ray cannot reach the target: check host and port from the ray's network. |
 
 ## Towards production
@@ -736,7 +815,9 @@ This installation runs the test dependencies inside the cluster. For production,
   operator) or your own PostgreSQL 16 (`database.external.existingSecret`), instead of `database.bundled`.
 - **Identity provider**: your organization's Keycloak or Microsoft Entra ID
   ([identity-providers.md](../../docs/operations/identity-providers.md)), instead of the bundled Keycloak and its
-  test realm.
+  test realm. Its client must allow the redirect URI `https://portal.<domain>/api/portal/v1/auth/callback` and
+  the post-logout redirect URI `https://portal.<domain>/logged-out` (the bundled realm allows
+  `https://portal.<domain>/*`); otherwise logging out ends on an error page of the identity provider.
 - **Recordings**: your own S3-compatible store (`controlplane.recordings.objectStorage`) instead of the bundled MinIO.
 - **Two clusters**: the reference topology puts the data plane in a DMZ cluster and everything else in a
   management cluster (chart README, *Split topology*).

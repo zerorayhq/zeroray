@@ -1,0 +1,67 @@
+area: remote-sessions
+title: Remote sessions in the browser
+owner: { ws: 6, agent: remote-access-engineer }
+features:
+  - id: remote-sessions.draws
+    title: A remote session to an existing target opens and draws in the browser
+    requirements: [FR-ACC-03, FR-ACC-06, FR-ACC-01]
+    status: active
+    level: smoke
+    roles: [user-allowed]
+    needs: [existing-remote-app]
+    matrix: { protocol: [ssh, telnet, vnc, rdp] }
+    covers:
+      portal_routes: [/launch/:id, /session/:id]
+    given: The profile names an existing remote application of the protocol with stored credentials; a protocol without one is not run.
+    steps:
+      - The allowed user launches the existing application of this protocol from the portal.
+      - The remote session view opens; a recording notice, if shown, is accepted.
+    expect:
+      - Within 60 seconds the browser channel (IF-7) delivers the first drawing instruction from the target, without asking for credentials.
+      - The session's display is visible on the page.
+    spec: scenarios/remote-sessions/draws.spec.ts
+
+  - id: remote-sessions.denied-launch
+    title: A user outside the policy cannot launch a remote application
+    requirements: [FR-POL-01, FR-AUD-01]
+    status: active
+    level: smoke
+    roles: [user-denied, auditor]
+    needs: [existing-remote-app]
+    covers: {}
+    steps:
+      - The denied user asks the portal to launch the existing remote application.
+    expect:
+      - The portal refuses with access_denied and the reason policy_denied, and the denial is audited.
+    spec: scenarios/remote-sessions/denied-launch.spec.ts
+
+  - id: remote-sessions.prompted-credentials
+    title: The user is asked for target credentials when none are stored
+    requirements: [FR-ACC-06]
+    status: planned
+    level: full
+    roles: [system-admin, user-allowed]
+    needs: [kit-ray, remote-targets]
+    covers: {}
+    steps:
+      - System Administrator publishes the kit's SSH target with credentials prompted from the user.
+      - The allowed user launches it and enters the target account.
+    expect:
+      - The credential dialog is shown, the session draws after the entry, and the credentials are not stored.
+    note: Needs the kit's sample targets with a known account (test/fixtures/targets).
+
+  - id: remote-sessions.clipboard-and-files
+    title: Clipboard and file transfer follow the application's switches
+    requirements: [FR-ACC-05]
+    status: planned
+    level: full
+    roles: [system-admin, user-allowed]
+    needs: [kit-ray, remote-targets]
+    covers: {}
+    matrix: { switch: [off, on] }
+    steps:
+      - System Administrator publishes the kit's RDP target with clipboard and file transfer switched as in the row.
+      - The allowed user opens it, sends clipboard text and uploads a file.
+    expect:
+      - With the switches off neither control is offered and the target receives nothing; with them on both arrive.
+    note: Needs the kit's RDP target with a shared drive.

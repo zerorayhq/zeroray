@@ -96,7 +96,7 @@ jobs:
           retention-days: 7
 
   remote-client:
-    name: Web (remote client, e2e suite types)
+    name: Web (remote client, e2e and tour suite types)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -109,4 +109,9 @@ jobs:
         run: npm ci --no-audit --no-fund && npm run check
       - name: End-to-end browser suite type check
         working-directory: test/e2e/browser
+        run: npm ci --no-audit --no-fund && npm run typecheck
+      - name: Feature tour suite type check
+        working-directory: test/e2e/tour
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
         run: npm ci --no-audit --no-fund && npm run typecheck

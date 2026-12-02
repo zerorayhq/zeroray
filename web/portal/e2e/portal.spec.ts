@@ -196,6 +196,25 @@ test.describe("second factor required", () => {
   });
 });
 
+test.describe("logout through the identity provider", () => {
+  test.use({ scenario: "idp-logout" });
+
+  test("FR-IDN-06: after the identity provider's end-session page the portal shows the signed-out page", async ({ page }) => {
+    await signIn(page);
+    await page.getByTestId("session-button").click();
+    await page.getByTestId("logout").click();
+    await expect(page).toHaveURL(/\/logged-out$/);
+    await expect(page.getByRole("heading", { name: "You are signed out" })).toBeVisible();
+    // The signed-out page does not start a new sign-in on its own (#146).
+    await expect(page.getByTestId("logged-out")).toBeVisible();
+    const after = await (await page.request.get("/__e2e/session")).json();
+    expect(after.session.logged_in).toBe(false);
+    // Signing in again goes straight to the only identity provider.
+    await page.getByRole("link", { name: "Sign in again" }).click();
+    await expect(page.locator("#idp")).toBeVisible();
+  });
+});
+
 test.describe("no applications", () => {
   test.use({ scenario: "no-apps" });
 

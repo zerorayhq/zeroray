@@ -536,11 +536,14 @@ func (s *Service) createSession(ctx context.Context, tx *txn, kind, userID strin
 		next := now.Add(s.cfg.RefreshInterval)
 		x.NextRefreshAt = &next
 	}
+	if kind == sessionKindPortal && p.Type == providerEntra {
+		x.LogoutHint = c.LoginHint
+	}
 	_, err := tx.Exec(ctx, `INSERT INTO sessions (id, token_sha256, kind, user_id, idp_id, amr, acr, client_ip, user_agent,
 		context_sha256, created_at, last_seen_at, idle_expires_at, expires_at, refresh_token_sealed, next_refresh_at,
-		last_refresh_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $12, $13, $14, $15, $11)`,
+		last_refresh_at, logout_hint) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $12, $13, $14, $15, $11, $16)`,
 		x.ID, hashSecret(token), kind, userID, p.ID, x.AMR, x.ACR, x.ClientIP, x.UserAgent, x.ContextSHA,
-		now, x.IdleExpiresAt, x.ExpiresAt, x.RefreshSealed, x.NextRefreshAt)
+		now, x.IdleExpiresAt, x.ExpiresAt, x.RefreshSealed, x.NextRefreshAt, x.LogoutHint)
 	if err != nil {
 		return nil, err
 	}
@@ -571,9 +574,16 @@ func (s *Service) logout(ctx context.Context, token, reason string, src requestS
 	return s.endSessionURL(ctx, x), nil
 }
 
+// loggedOutPath is the portal page the identity provider returns to after
+// logout; unlike the portal root it never starts a login (web/portal).
+const loggedOutPath = "/logged-out"
+
 // endSessionURL builds the RP-initiated logout URL. It names the client
 // instead of sending an ID token hint, so no IdP token reaches the data
-// plane (section 6.2).
+// plane (section 6.2, ADR-0018 decision 5). For Microsoft Entra ID it adds
+// logout_hint, the opaque login_hint claim, so Entra ID does not ask which
+// account to sign out. Portal sessions return to the logged-out page,
+// which does not sign in again (FR-IDN-06, ADR-0062).
 func (s *Service) endSessionURL(ctx context.Context, x *sessionRow) string {
 	p, err := s.loadIdP(ctx, s.db, x.IdpID)
 	if err != nil {
@@ -593,8 +603,11 @@ func (s *Service) endSessionURL(ctx context.Context, x *sessionRow) string {
 		clientID = *p.AdminClientID
 	}
 	q.Set("client_id", clientID)
+	if p.Type == providerEntra && x.LogoutHint != "" {
+		q.Set("logout_hint", x.LogoutHint)
+	}
 	if portal, err := s.portalOrigin(ctx); err == nil && x.Kind == sessionKindPortal {
-		q.Set("post_logout_redirect_uri", portal.String()+"/")
+		q.Set("post_logout_redirect_uri", portal.String()+loggedOutPath)
 	}
 	u.RawQuery = q.Encode()
 	return u.String()

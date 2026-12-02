@@ -394,6 +394,8 @@ SOURCE=$1 DIR=$2
 umask 022
 # HTTPS only, also after redirects.
 get() { curl -sf --proto '=https' --proto-redir '=https' -L --max-time 300 "$@"; }
+# Leftovers of an interrupted run (visible to the control plane's mount).
+find "$DIR" -mindepth 1 -maxdepth 1 -name '.update.*' -type d -mmin +60 -exec rm -rf {} +
 tmp=$(mktemp -d "$DIR/.update.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 case "$SOURCE" in
   dbip)
@@ -860,6 +862,9 @@ done
 # password is the first factor.
 k update "realms/$REALM" -s webAuthnPolicyRpEntityName="ZeroRay" -s webAuthnPolicyRpId="" \
   -s webAuthnPolicyAuthenticatorAttachment=cross-platform -s webAuthnPolicyUserVerificationRequirement=discouraged
+# A first login with a new password and a key registration takes longer
+# than Keycloak's default 5 minutes per step (expired_code, flow restarted).
+k update "realms/$REALM" -s accessCodeLifespanUserAction=900
 # The group whose members get Policy Administrator (enable_admin_login);
 # the test realm has none.
 k get groups $R --fields name --format csv --noquotes | grep -qx zeroray-policy-admins \

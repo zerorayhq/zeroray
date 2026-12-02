@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/zerorayhq/zeroray/internal/contracts"
 	"github.com/zerorayhq/zeroray/internal/controlplane/core/configdist"
 	"github.com/zerorayhq/zeroray/internal/controlplane/core/edgelink"
+	"github.com/zerorayhq/zeroray/internal/controlplane/core/store"
 	"github.com/zerorayhq/zeroray/internal/controlplane/pki"
 	"github.com/zerorayhq/zeroray/internal/platform/mtls"
 )
@@ -129,4 +131,71 @@ func (c *edgeLinkCloser) CloseDataPlaneLinks(_ context.Context, replica string) 
 		return 0, nil
 	}
 	return d.CloseLinks(func(id mtls.ID) bool { return id.Role == mtls.RoleDataPlane && id.Name == replica }), nil
+}
+
+// edgeLinkReportInterval is how often every replica records the edge links
+// it holds (ADR-0063); a link reported less recently than
+// edgeLinkFreshness ago belongs to a replica that stopped. Tests shorten
+// them.
+var (
+	edgeLinkReportInterval = 10 * time.Second
+	edgeLinkFreshness      = 3 * edgeLinkReportInterval
+)
+
+// reportEdgeLinks records the links of this replica every
+// edgeLinkReportInterval until ctx ends, then marks them down, so every
+// replica's Admin API can tell which data plane replicas are online
+// (IF-1 DataPlane state, edge_links, last_seen_at; #190).
+func reportEdgeLinks(ctx context.Context, q store.Querier, replica string, links func() []edgelink.LinkInfo, logger *slog.Logger) {
+	t := time.NewTicker(edgeLinkReportInterval)
+	defer t.Stop()
+	for {
+		held := links()
+		rows := make([]store.EdgeLink, 0, len(held))
+		for _, l := range held {
+			rows = append(rows, store.EdgeLink{DataPlaneReplica: l.Replica, ControlPlaneReplica: replica, ConnectedSince: l.Since})
+		}
+		if err := store.ReportEdgeLinks(ctx, q, replica, rows); err != nil && ctx.Err() == nil {
+			logger.WarnContext(ctx, "recording edge links failed", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if err := store.MarkEdgeLinksDown(dctx, q, replica); err != nil {
+				logger.WarnContext(dctx, "marking edge links down failed", "error", err)
+			}
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// dataPlaneStatus implements pki.DataPlaneStatusSource from the links that
+// every control plane replica records (reportEdgeLinks, ADR-0063).
+type dataPlaneStatus struct {
+	q store.Querier
+}
+
+var _ pki.DataPlaneStatusSource = dataPlaneStatus{}
+
+// DataPlaneStatus implements pki.DataPlaneStatusSource.
+func (s dataPlaneStatus) DataPlaneStatus(ctx context.Context, replicas []string) (map[string]pki.DataPlaneRuntime, error) {
+	states, err := store.EdgeLinkStates(ctx, s.q, replicas, edgeLinkFreshness)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]pki.DataPlaneRuntime, len(states))
+	for name, st := range states {
+		rt := pki.DataPlaneRuntime{}
+		if !st.LastSeen.IsZero() {
+			seen := st.LastSeen.UTC()
+			rt.LastSeen = &seen
+		}
+		for _, l := range st.Links {
+			rt.Links = append(rt.Links, pki.DataPlaneEdgeLink{ControlPlaneReplica: l.ControlPlaneReplica, ConnectedSince: l.ConnectedSince.UTC()})
+		}
+		out[name] = rt
+	}
+	return out, nil
 }

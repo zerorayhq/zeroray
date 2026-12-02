@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
 	"github.com/zerorayhq/zeroray/internal/contracts/fakes"
 	"github.com/zerorayhq/zeroray/internal/dataplane/edge"
@@ -305,5 +308,38 @@ func TestHandoffBindingMismatchPage(t *testing.T) {
 		if !strings.Contains(string(body), want) {
 			t.Errorf("%s error page lacks %q: %s", lang, want, body)
 		}
+	}
+}
+
+// TestCallbackWithoutLoginCookieReportsExpiry covers FR-IDN-01: a callback
+// that arrives after the login cookie (which lives as long as the login
+// transaction) expired sends the user to the portal error page with
+// login_expired, so the page offers to sign in again; a failed callback
+// with the cookie still reports login_failed.
+func TestCallbackWithoutLoginCookieReportsExpiry(t *testing.T) {
+	h := newHarness(t)
+	h.api.Handle(edgev1.AuthService_StartLogin_FullMethodName, fakes.Unary(
+		func(_ context.Context, r *edgev1.StartLoginRequest) (*edgev1.StartLoginResponse, error) {
+			return &edgev1.StartLoginResponse{AuthorizationUrl: "https://idp.example.test/auth?state=s1", BrowserBinding: "b1"}, nil
+		}))
+	h.api.Handle(edgev1.AuthService_CompleteLogin_FullMethodName, fakes.Unary(
+		func(_ context.Context, r *edgev1.CompleteLoginRequest) (*edgev1.CompleteLoginResponse, error) {
+			return nil, status.Error(codes.Unauthenticated, "login failed")
+		}))
+	callback := "https://" + portalHost + "/api/portal/v1/auth/callback?code=c1&state=s1"
+
+	c := h.browser()
+	r, _ := get(t, c, callback)
+	if loc := r.Header.Get("Location"); !strings.HasPrefix(loc, "/error?code=login_expired&") {
+		t.Fatalf("callback without login cookie redirects to %q, want /error?code=login_expired", loc)
+	}
+
+	c = h.browser()
+	if r, _ = get(t, c, "https://"+portalHost+"/api/portal/v1/auth/start"); !strings.HasPrefix(r.Header.Get("Location"), "https://idp.example.test/") {
+		t.Fatalf("/auth/start: %v", r.Header)
+	}
+	r, _ = get(t, c, callback)
+	if loc := r.Header.Get("Location"); !strings.HasPrefix(loc, "/error?code=login_failed&") {
+		t.Fatalf("failed callback with login cookie redirects to %q, want /error?code=login_failed", loc)
 	}
 }

@@ -1,0 +1,168 @@
+# GeoIP country database for country conditions in policies (section 5.3, ADR-0032, ADR-0060 decision 10).
+# Guide section "Country database (GeoIP)" (README.md). A volume zeroray-geoip in the control plane namespace
+# and a monthly CronJob that downloads the database, checks its format and replaces country.mmdb atomically. The
+# control plane reads it read-only through controlplane.geoip in my-values.yaml (set only after the first
+# successful run) and reloads a replaced file within a minute.
+#
+# Source (env GEOIP_SOURCE of the CronJob):
+#   dbip     DB-IP IP to Country Lite, CC BY 4.0, no account (default). Attribution: "IP Geolocation by DB-IP
+#            (https://db-ip.com)".
+#   maxmind  MaxMind GeoLite2 Country. Needs the Secret zeroray-geoip-maxmind with the keys account-id and
+#            license-key, and acceptance of the GeoLite2 licence.
+# The same as GEOIP=dbip|maxmind of the single-node installer (deploy/single-node/install.sh).
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: zeroray-geoip
+  namespace: zeroray-controlplane
+  labels:
+    app.kubernetes.io/name: zeroray-geoip
+spec:
+  # ReadWriteOnce: the CronJob pod runs on the control plane's node (podAffinity below), so both can mount it.
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 256Mi
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: zeroray-geoip-update
+  namespace: zeroray-controlplane
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: zeroray-geoip-update
+  policyTypes: ["Ingress", "Egress"]
+  # No ingress. DNS is allowed by the chart's zeroray-allow-dns. HTTPS goes to public addresses only: the
+  # download hosts are public (the MaxMind download redirects to a storage host, so the range cannot be narrowed
+  # further), and private, shared and link-local ranges are excluded so that the job cannot reach services inside
+  # the cluster or the network (pod and service CIDRs differ per cluster; they fall into these ranges in almost
+  # every cluster). Behind an HTTPS proxy, replace the rule with one to the proxy's address and port and set
+  # HTTPS_PROXY on the CronJob (guide section "Country database (GeoIP)").
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.0/8]
+        - ipBlock:
+            cidr: "::/0"
+            except: ["fc00::/7", "fe80::/10", "::1/128"]
+      ports:
+        - {protocol: TCP, port: 443}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: zeroray-geoip-update
+  namespace: zeroray-controlplane
+  labels:
+    app.kubernetes.io/name: zeroray-geoip-update
+spec:
+  # 03:23 UTC on the 5th of each month: both sources publish at the start of the month.
+  schedule: "23 3 5 * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: zeroray-geoip-update
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          affinity:
+            podAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - topologyKey: kubernetes.io/hostname
+                  labelSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: zeroray
+                      app.kubernetes.io/component: controlplane
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            fsGroupChangePolicy: OnRootMismatch
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: update
+              # curl with a shell, gzip and tar. Pinned by digest; copy it into your registry like the
+              # ZeroRay images if the cluster cannot pull from Docker Hub (guide step 3).
+              image: docker.io/curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40
+              env:
+                - {name: GEOIP_SOURCE, value: dbip}
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  set -eu
+                  umask 022
+                  # Leftovers of a run that was killed (activeDeadlineSeconds) before its cleanup.
+                  rm -rf /geoip/.update.*
+                  tmp=$(mktemp -d /geoip/.update.XXXXXX)
+                  trap 'rm -rf "$tmp"' EXIT
+                  # HTTPS only, also after redirects, and bounded in time.
+                  get() { curl -fsSL --proto '=https' --proto-redir '=https' --max-time 300 --retry 3 "$@"; }
+                  case "$GEOIP_SOURCE" in
+                  dbip)
+                    # DB-IP publishes no checksum: TLS to download.db-ip.com is the only integrity check.
+                    y=$(date -u +%Y); m=$(date -u +%m); m=${m#0}; got=""
+                    for _ in 1 2; do
+                      url=$(printf 'https://download.db-ip.com/free/dbip-country-lite-%s-%02d.mmdb.gz' "$y" "$m")
+                      if get -o "$tmp/db.gz" "$url"; then got=$url; break; fi
+                      m=$((m - 1)); if [ "$m" -lt 1 ]; then m=12; y=$((y - 1)); fi
+                    done
+                    [ -n "$got" ] || { echo "geoip: DB-IP download failed for this and the previous month" >&2; exit 1; }
+                    gunzip -c "$tmp/db.gz" > "$tmp/country.mmdb"
+                    echo "geoip: downloaded $got (IP Geolocation by DB-IP, https://db-ip.com)" ;;
+                  maxmind)
+                    [ -s /maxmind/account-id ] && [ -s /maxmind/license-key ] \
+                      || { echo "geoip: Secret zeroray-geoip-maxmind with account-id and license-key is missing" >&2; exit 1; }
+                    # The key reaches curl on a pipe; it is never written to the shared volume.
+                    auth() { printf 'user = "%s:%s"\n' "$(cat /maxmind/account-id)" "$(cat /maxmind/license-key)"; }
+                    url='https://download.maxmind.com/geoip/databases/GeoLite2-Country/download?suffix=tar.gz'
+                    auth | get -K - -o "$tmp/db.tgz" "$url" || { echo "geoip: MaxMind download failed" >&2; exit 1; }
+                    auth | get -K - -o "$tmp/db.sha256" "$url.sha256" || { echo "geoip: MaxMind checksum download failed" >&2; exit 1; }
+                    [ "$(sha256sum < "$tmp/db.tgz" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$tmp/db.sha256")" ] \
+                      || { echo "geoip: MaxMind archive does not match its SHA-256" >&2; exit 1; }
+                    mkdir "$tmp/x"
+                    tar -xzf "$tmp/db.tgz" -C "$tmp/x" --no-same-owner --no-same-permissions
+                    f=$(find "$tmp/x" -mindepth 2 -maxdepth 2 -name GeoLite2-Country.mmdb -type f | head -n 1)
+                    [ -n "$f" ] && [ -f "$f" ] && [ ! -L "$f" ] \
+                      || { echo "geoip: the archive holds no regular file GeoLite2-Country.mmdb" >&2; exit 1; }
+                    mv "$f" "$tmp/country.mmdb"
+                    echo "geoip: downloaded GeoLite2 Country" ;;
+                  *) echo "geoip: GEOIP_SOURCE must be dbip or maxmind" >&2; exit 1 ;;
+                  esac
+                  # MaxMind DB format: the metadata marker (bytes ab cd ef, then "MaxMind.com") near the end.
+                  [ -f "$tmp/country.mmdb" ] && [ ! -L "$tmp/country.mmdb" ] \
+                    || { echo "geoip: the database is not a regular file" >&2; exit 1; }
+                  tail -c 131072 "$tmp/country.mmdb" | od -An -v -tx1 | tr -d ' \n' | grep -q 'abcdef4d61784d696e642e636f6d' \
+                    || { echo "geoip: the download is not a MaxMind DB file, keeping the old one" >&2; exit 1; }
+                  chmod 0644 "$tmp/country.mmdb"
+                  mv -f "$tmp/country.mmdb" /geoip/country.mmdb
+                  echo "geoip: /geoip/country.mmdb replaced ($(wc -c < /geoip/country.mmdb) bytes)"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: ["ALL"]}
+              resources:
+                requests: {cpu: 10m, memory: 32Mi}
+                limits: {memory: 128Mi}
+              volumeMounts:
+                - {name: geoip, mountPath: /geoip}
+                - {name: maxmind, mountPath: /maxmind, readOnly: true}
+          volumes:
+            - name: geoip
+              persistentVolumeClaim:
+                claimName: zeroray-geoip
+            - name: maxmind
+              secret:
+                secretName: zeroray-geoip-maxmind
+                optional: true

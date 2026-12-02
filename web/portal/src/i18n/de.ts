@@ -92,6 +92,8 @@ export const de = {
   "error.reauthenticationFailed": "Der Identitätsanbieter hat Sie nicht erneut zur Anmeldung aufgefordert. Schließen Sie den Browser und versuchen Sie es erneut, oder wenden Sie sich an Ihren Administrator.",
   "error.handoffBindingMismatch": "Der Anmeldelink wurde in einem anderen Browser geöffnet oder seine Anmeldedaten fehlen. Öffnen Sie die Anwendung in diesem Browser erneut.",
   "error.ticketExpired": "Der Link zur Anwendung ist abgelaufen. Öffnen Sie die Anwendung erneut.",
+  "error.loginExpired": "Die Anmeldung hat zu lange gedauert und wurde aus Sicherheitsgründen abgebrochen. Starten Sie sie erneut.",
+  "error.signInAgain": "Erneut anmelden",
 
   "remote.recording": "Aufnahme",
   "remote.recordingLabel": "Diese Sitzung wird aufgezeichnet.",

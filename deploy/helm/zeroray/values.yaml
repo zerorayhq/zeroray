@@ -195,6 +195,12 @@ controlplane:
     # provider. Empty disables admin login through OIDC; API tokens and the
     # break-glass token keep working.
     adminURL: ""
+    # How long a sign-in may take, from the portal or admin UI redirect to
+    # the identity provider until the callback (identity.login_ttl). A first
+    # login that sets a password and registers a security key takes several
+    # minutes; the control plane's own default is 10m. After it, the user
+    # sees "sign-in took too long" and starts again.
+    loginTTL: 30m
   # WS2's bootstrap bearer token with the System Administrator role
   # (identity.break_glass_token, sent as "Authorization: Bearer <token>"),
   # for CI and the first setup. Off by default: it is a standing admin
