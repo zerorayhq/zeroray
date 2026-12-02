@@ -8,6 +8,7 @@
   "preferred_username": "erin@tenant-a.example",
   "name": "Erin Example",
   "email": "erin@tenant-a.example",
+  "login_hint": "fixture-login-hint",
   "_claim_names": {
     "groups": "src1"
   },
