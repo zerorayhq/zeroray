@@ -41,15 +41,21 @@ recorded.
    configuration digest against `images.txt`, and pins the copy's manifest digest. Both write `my-images.yaml`, so
    ADR-0048 decision 7 holds without exception.
 6. **Second factor on every login.** The realm script makes a security key (WebAuthn) the default second factor
-   with TOTP as the alternative, and adds two safeguards the chart realm lacks (issue #180):
-   - a conditional subflow *zeroray second factor setup* after the second-factor subflow. Its condition
-     "Condition - credential" (no `webauthn` or `otp` used in this login) holds the chosen authenticator as
-     REQUIRED, so a user without any second factor (new, or after deleting the last one) must register one before
-     the login completes. This needs Keycloak 26.4 or later;
-   - the realm's direct grant flow only denies, so no client (including `admin-cli`) trades a password alone for a
-     token that could reach the account API.
-   With both in place, users may delete their own credentials (`delete_credential`), and the lost-key procedure is
-   credential deletion plus a temporary password.
+   with TOTP as the alternative. Its realm part is the same as `keycloak_realm_mfa` of the single-node installer
+   and the two are kept aligned. It adds safeguards the chart realm lacks (issue #68):
+   - a conditional subflow *zeroray browser second factor setup* after the second-factor subflow. Its
+     condition "Condition - credential" (no `otp` or `webauthn` used in this login) leads to two role-conditional
+     subflows that hold the default factor, or for users with the realm role `zeroray-totp`
+     (`zeroray-security-key` when TOTP is the default) the other one, as REQUIRED. A user without any second
+     factor (new, or after deleting the last one) must enrol one before the login completes. Enrolment comes from
+     this flow, so no second-factor required action is a default action. This needs Keycloak 26.4 or later;
+   - the realm's direct grant flow only denies and no client allows direct access grants, so no client (including
+     `admin-cli`) trades a password alone for a token that could reach the account API;
+   - the script refuses to continue while a client has its own browser or direct grant flow binding, which would
+     bypass both.
+   With these in place, users may delete their own credentials (`delete_credential`). The lost-key procedure is
+   credential deletion, a temporary password and signing out the user's sessions; a replacement key is added
+   before the old one is deleted. The setup subflow, the deny flow and its binding must not be changed by hand.
 7. **Security key policy.** Authenticator attachment `cross-platform` and user verification `discouraged`: the key
    is the second factor after the password, platform authenticators (Windows Hello, Touch ID) are not offered, and
    no PIN is asked (owner decision on the play installation, 2026-11-30). Keys report `amr` `hwk`; policies list
@@ -61,6 +67,23 @@ recorded.
    deleted from `zeroray-generated`. The operator keeps it in a mode 0700 directory and passes it to curl as a
    header file; client secrets go from their Secret to the request body on a pipe.
 
+10. **Country database from a CronJob.** `kubernetes/geoip.yaml` holds a volume `zeroray-geoip`, its
+    NetworkPolicy (egress TCP 443 only) and a monthly CronJob that downloads DB-IP IP to Country Lite (CC BY 4.0,
+    no account; falling back to the previous month) or, with a Secret, MaxMind GeoLite2 Country. It checks the
+    MaxMind DB metadata marker before an atomic rename into `country.mmdb`, which the control plane reloads
+    (ADR-0032). Sources, file name and check are the same as `GEOIP=` of the single-node installer. The volume is
+    ReadWriteOnce, so the CronJob pod has a required affinity to the control plane pod. Downloads are HTTPS only,
+    also after redirects, and time-limited. The MaxMind archive is checked against its published SHA-256 and
+    extracted without owners; only a regular file (no symlink) is used. DB-IP publishes no checksum, so TLS to
+    `download.db-ip.com` is the only integrity check for that source, followed by the format check. The MaxMind key
+    reaches curl on a pipe and is never written to the volume, which the control plane (same uid) mounts; leftover
+    temporary directories of a killed run are removed at the next start. The egress rule excludes private,
+    shared and link-local ranges, because pod and service CIDRs differ per cluster; behind an HTTPS proxy the
+    operator replaces it with a rule to the proxy. `controlplane.geoip` stays
+    commented out in the values file and is set only after the first job succeeded, because a configured file
+    that does not exist stops the control plane. The helper image (`curlimages/curl`) is pinned by digest and,
+    like the product images, copied into the operator's registry when Docker Hub is not reachable.
+
 ## Consequences
 
 - A second supported path for evaluations and pilots in shared clusters; production still replaces the bundled
@@ -69,4 +92,5 @@ recorded.
   single-node installer (!330 uses the same pattern).
 - Verified: the realm script against Keycloak 26.8.2 with the chart-rendered realm, in a browser with a virtual
   security key (register, log in with the key, delete the key, log in again: registration is required before the
-  login completes; password grant answers `Access denied`). Not yet verified: the whole guide on a multi-node cluster.
+  login completes; a user with `zeroray-totp` is sent to the authenticator app setup; the password grant is
+  refused). Not yet verified: the whole guide on a multi-node cluster.
