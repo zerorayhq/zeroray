@@ -579,7 +579,7 @@ export const cs: Record<MessageKey, string> = {
   "policy.hint.timeTo": "HH:MM nebo 24:00. Okno, které končí dříve, než začíná, přesahuje přes půlnoc.",
   "policy.hint.countries": "Kódy ISO 3166-1 alpha-2, například CZ nebo DE, jeden na řádek. Neznámá poloha nikdy neodpovídá.",
   "policy.hint.ranges": "Rozsahy IPv4 nebo IPv6, například 10.20.0.0/16, jeden na řádek.",
-  "policy.hint.mfa": "Platí, pokud přihlášení nese některou z metod nebo úrovní. Vyplňte alespoň jeden seznam.",
+  "policy.hint.mfa": "Platí, pokud přihlášení nese některou z metod nebo úrovní. Vyplňte alespoň jeden seznam. Běžné hodnoty amr: otp (jednorázový kód), hwk (bezpečnostní klíč).",
   "policy.family.chrome": "Chrome",
   "policy.family.firefox": "Firefox",
   "policy.family.edge": "Edge",
