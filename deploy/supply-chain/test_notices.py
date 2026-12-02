@@ -3,11 +3,14 @@
     python3 -m unittest discover -s deploy/supply-chain -p 'test_*.py'
 """
 
+import contextlib
+import io
 import json
 import os
 import re
 import tempfile
 import unittest
+from unittest import mock
 
 import notices
 
@@ -109,6 +112,108 @@ class NoticesTest(unittest.TestCase):
             self.assertIn(c["version"], c["source"], c)
         text = notices.render({"registry.test/x/acme-ca@sha256:aa": {}}, extra)
         self.assertIn("| step-kms-plugin (github.com/smallstep/step-kms-plugin) | 0.16.2 | Apache-2.0 |", text)
+
+
+class GoModuleLicenceTest(unittest.TestCase):
+    """FR-CRT-03, ADR-0066: Go modules embedded in the images (the step-ca
+    binaries of the ACME CA image and the project's own binaries) carry
+    their licence, MPL-2.0 modules reach the copyleft section, and a Go
+    module without a licence fails the notice step."""
+
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+    def write(self, packages):
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "a.spdx.json"), "w", encoding="utf-8") as fh:
+            json.dump(spdx(packages), fh)
+        with open(os.path.join(d, "images.txt"), "w", encoding="utf-8") as fh:
+            fh.write("registry.test/x/acme-ca@sha256:aa linux/amd64 sha256:bb a.spdx.json\n")
+        return d
+
+    def run_main(self, d):
+        out = os.path.join(d, "NOTICE.md")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}):
+            code = notices.main(["notices.py", d, out])
+        with open(out, encoding="utf-8") as fh:
+            return code, fh.read(), err.getvalue()
+
+    def test_mpl_go_module_with_concluded_licence_is_copyleft_FR_CRT_03(self):
+        # Syft's Go licence search fills licenseConcluded, not licenseDeclared.
+        d = self.write([])
+        with open(os.path.join(d, "a.spdx.json"), encoding="utf-8") as fh:
+            doc = json.load(fh)
+        doc["packages"].append({"SPDXID": "SPDXRef-v", "name": "github.com/hashicorp/vault/api", "versionInfo": "v1.22.0",
+                                "licenseDeclared": "NOASSERTION", "licenseConcluded": "MPL-2.0",
+                                "externalRefs": [{"referenceType": "purl",
+                                                  "referenceLocator": "pkg:golang/github.com/hashicorp/vault/api@v1.22.0"}]})
+        with open(os.path.join(d, "a.spdx.json"), "w", encoding="utf-8") as fh:
+            json.dump(doc, fh)
+        code, text, _ = self.run_main(d)
+        self.assertEqual(code, 0)
+        section = text.split("## Copyleft components and their source", 1)[1]
+        self.assertIn("| github.com/hashicorp/vault/api | v1.22.0 | MPL-2.0 | "
+                      "https://proxy.golang.org/github.com/hashicorp/vault/api/@v/v1.22.0.zip | acme-ca |", section)
+        self.assertNotIn("without a detected licence", text)
+
+    def test_go_module_without_licence_fails_FR_CRT_03(self):
+        d = self.write([("github.com/hashicorp/go-multierror", "v1.1.1", "NOASSERTION",
+                         "pkg:golang/github.com/hashicorp/go-multierror@v1.1.1")])
+        code, text, err = self.run_main(d)
+        self.assertEqual(code, 1, "an unresolved Go module could be copyleft, so the step must fail")
+        self.assertIn("github.com/hashicorp/go-multierror v1.1.1 has no licence", err)
+        self.assertIn("FAIL", err)
+        section = text.split("## Components without a detected licence", 1)[1]
+        self.assertIn("| github.com/hashicorp/go-multierror | v1.1.1 | "
+                      "https://proxy.golang.org/github.com/hashicorp/go-multierror/@v/v1.1.1.zip | acme-ca |", section)
+
+    def test_other_component_without_licence_warns_FR_CRT_03(self):
+        d = self.write([("libfoo1", "1.0-1", "NOASSERTION", "pkg:deb/debian/libfoo1@1.0-1?distro=debian-13")])
+        code, text, err = self.run_main(d)
+        self.assertEqual(code, 0)
+        self.assertIn("WARNING: acme-ca: libfoo1 1.0-1 has no licence", err)
+        self.assertIn("| libfoo1 | 1.0-1 | https://snapshot.debian.org/package/libfoo1/1.0-1/ | acme-ca |", text)
+
+    def test_github_actions_annotations_FR_CRT_03(self):
+        images = {"registry.test/x/ray@sha256:aa": {
+            ("example.com/m", "v1.0.0"): {"licenseDeclared": "NOASSERTION", "externalRefs": [
+                {"referenceType": "purl", "referenceLocator": "pkg:golang/example.com/m@v1.0.0"}]}}}
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            self.assertEqual(notices.report_unresolved(images, {}, err), 1)
+        self.assertTrue(err.getvalue().startswith("::error::ray: example.com/m v1.0.0 has no licence"))
+
+    def test_overrides_FR_CRT_03(self):
+        def pkg(purl):
+            return {"licenseDeclared": "NOASSERTION", "externalRefs": [{"referenceType": "purl", "referenceLocator": purl}]}
+        overrides = {"pkg:golang/example.com/any": {"license": "MPL-2.0", "reason": "r"},
+                     "pkg:golang/example.com/one@v1.0.0": {"license": "MIT", "reason": "r"}}
+        self.assertEqual(notices.licence_of(pkg("pkg:golang/example.com/any@v9.9.9"), overrides), "MPL-2.0")
+        self.assertEqual(notices.licence_of(pkg("pkg:golang/example.com/one@v1.0.0?type=module"), overrides), "MIT")
+        self.assertEqual(notices.licence_of(pkg("pkg:golang/example.com/one@v1.0.1"), overrides), "NOASSERTION")
+        declared = pkg("pkg:golang/example.com/any@v1.0.0")
+        declared["licenseDeclared"] = "BSD-3-Clause"
+        self.assertEqual(notices.licence_of(declared, overrides), "BSD-3-Clause", "the SBOM's licence wins")
+
+    def test_shipped_overrides_are_valid_FR_CRT_03(self):
+        overrides = notices.load_overrides(os.path.join(self.root, "deploy/supply-chain/licence-overrides.json"))
+        own = notices.licence_of({"licenseDeclared": "NOASSERTION", "externalRefs": [{"referenceType": "purl",
+            "referenceLocator": "pkg:golang/github.com/zerorayhq/zeroray@v0.0.0-20261202000000-000000000000"}]}, overrides)
+        self.assertEqual(own, "AGPL-3.0-only")
+        with open(os.path.join(self.root, "LICENSE"), encoding="utf-8") as fh:
+            self.assertIn("GNU AFFERO GENERAL PUBLIC LICENSE", fh.readline())
+        bad = os.path.join(tempfile.mkdtemp(), "o.json")
+        with open(bad, "w", encoding="utf-8") as fh:
+            json.dump({"pkg:golang/example.com/m": {"license": "MIT"}}, fh)
+        with self.assertRaises(ValueError):
+            notices.load_overrides(bad)
+
+    def test_sbom_script_enables_go_licence_search_FR_CRT_03(self):
+        with open(os.path.join(self.root, "deploy/supply-chain/sbom.sh"), encoding="utf-8") as fh:
+            script = fh.read()
+        for var in ("SYFT_GOLANG_SEARCH_LOCAL_MOD_CACHE_LICENSES", "SYFT_GOLANG_SEARCH_REMOTE_LICENSES"):
+            self.assertRegex(script, r"export %s=\$\{%s:-true\}" % (var, var))
+        self.assertIn("go env GOMODCACHE", script)
 
 
 class ShippedNoticesTest(unittest.TestCase):

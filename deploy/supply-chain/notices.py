@@ -8,6 +8,20 @@ Markdown notice (default <sbom-dir>/THIRD_PARTY_NOTICES.md): per image, every
 package with version and declared licence, and a section with the copyleft
 components and where their corresponding source is published. Standard
 library only, so it runs in the CI image as it is.
+
+Components without a licence (NOASSERTION) cannot be classified, so a
+copyleft component could be missing from the source section (ADR-0066):
+
+- a Go module without a licence fails the run (exit 1). sbom.sh lets Syft
+  read Go module licences from the module cache and the Go module proxy, so
+  every published module resolves; a gap means the lookup failed or the
+  module has no licence file, and a maintainer adds a reviewed entry to
+  licence-overrides.json;
+- any other component without a licence is a warning on stderr, and the
+  notice lists it in its own section with its source location.
+
+Exit status: 0 notice written, 1 notice written but unresolved Go modules,
+2 usage error.
 """
 
 import json
@@ -90,12 +104,61 @@ def source_location(pkg):
     return "upstream project of the package (no location in the SBOM)"
 
 
-def licence_of(pkg):
+def licence_of(pkg, overrides=None):
     for key in ("licenseDeclared", "licenseConcluded"):
         v = pkg.get(key, "")
         if v and v not in ("NOASSERTION", "NONE"):
             return v
+    entry = override_for(pkg, overrides or {})
+    if entry:
+        return entry["license"]
     return "NOASSERTION"
+
+
+def purl_key(pkg):
+    """The purl without qualifiers and subpath, and the same without version."""
+    purl = re.split(r"[?#]", purl_of(pkg), maxsplit=1)[0]
+    return purl, purl.rsplit("@", 1)[0] if "@" in purl else purl
+
+
+def override_for(pkg, overrides):
+    """licence-overrides.json entry for a package: exact purl@version first,
+    then the purl without version (any version)."""
+    for key in purl_key(pkg):
+        if key and key in overrides:
+            return overrides[key]
+    return None
+
+
+def load_overrides(path):
+    """licence-overrides.json -> {purl[@version]: {"license", "reason"}}."""
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    out = {}
+    for k, v in data.items():
+        if k.startswith("_"):
+            continue
+        if not k.startswith("pkg:") or not v.get("license") or not v.get("reason"):
+            raise ValueError(f"{path}: entry {k!r} needs a purl key, a license and a reason")
+        out[k] = v
+    return out
+
+
+def is_go_module(pkg):
+    return purl_of(pkg).startswith("pkg:golang/")
+
+
+def unresolved(images, overrides=None):
+    """[(image, name, version, is_go_module)] of components without a licence."""
+    out = []
+    for image in sorted(images):
+        for (name, version) in sorted(images[image]):
+            pkg = images[image][(name, version)]
+            if licence_of(pkg, overrides) == "NOASSERTION":
+                out.append((image, name, version, is_go_module(pkg)))
+    return out
 
 
 def load_extra(path):
@@ -133,19 +196,22 @@ def load(sbom_dir):
     return images
 
 
-def render(images, extra=None):
+def render(images, extra=None, overrides=None):
     extra = extra or {}
     out = ["# Third-party notices", "", POLICY]
     copyleft = {}
+    unknown = {}
     for image in sorted(images):
         pkgs = images[image]
         out += [f"## {image}", "", "| Package | Version | Licence |", "| --- | --- | --- |"]
         for (name, version) in sorted(pkgs):
             pkg = pkgs[(name, version)]
-            lic = licence_of(pkg)
+            lic = licence_of(pkg, overrides)
             out.append(f"| {name} | {version} | {lic} |")
             if COPYLEFT.search(lic):
                 copyleft.setdefault((name, version, lic), (source_location(pkg), set()))[1].add(image)
+            elif lic == "NOASSERTION":
+                unknown.setdefault((name, version), (source_location(pkg), set()))[1].add(image)
         built = extra.get(image_short(image), [])
         if built:
             out += ["", "Built from source inside the base image (not visible to the SBOM scan):", "",
@@ -165,7 +231,32 @@ def render(images, extra=None):
             names = ", ".join(sorted(image_short(i) for i in imgs))
             out.append(f"| {name} | {version} | {lic} | {src} | {names} |")
         out.append("")
+    if unknown:
+        out += ["## Components without a detected licence", "",
+                "The SBOM scan found no licence for these components. Their terms are those of the source "
+                "listed here; any copyleft obligation is met in the same way as for the section above.", "",
+                "| Package | Version | Source | Images |", "| --- | --- | --- | --- |"]
+        for (name, version) in sorted(unknown):
+            src, imgs = unknown[(name, version)]
+            names = ", ".join(sorted(image_short(i) for i in imgs))
+            out.append(f"| {name} | {version} | {src} | {names} |")
+        out.append("")
     return "\n".join(out)
+
+
+def report_unresolved(images, overrides, stream=None):
+    """Warns about every component without a licence; returns the number of
+    Go modules among them, which fail the run (ADR-0066)."""
+    stream = stream or sys.stderr
+    annotate = os.environ.get("GITHUB_ACTIONS") == "true"
+    gaps = unresolved(images, overrides)
+    for image, name, version, go in gaps:
+        level = "error" if go else "warning"
+        msg = f"{image_short(image)}: {name} {version} has no licence in the SBOM"
+        if go:
+            msg += " (Go module: the Syft module licence lookup failed; see licence-overrides.json)"
+        print(f"::{level}::{msg}" if annotate else f"notices: {level.upper()}: {msg}", file=stream)
+    return sum(1 for g in gaps if g[3])
 
 
 def main(argv):
@@ -174,11 +265,19 @@ def main(argv):
         return 2
     sbom_dir = argv[1]
     target = argv[2] if len(argv) == 3 else os.path.join(sbom_dir, "THIRD_PARTY_NOTICES.md")
-    extra = load_extra(os.path.join(os.path.dirname(os.path.abspath(__file__)), "extra-components.json"))
-    text = render(load(sbom_dir), extra)
+    here = os.path.dirname(os.path.abspath(__file__))
+    extra = load_extra(os.path.join(here, "extra-components.json"))
+    overrides = load_overrides(os.path.join(here, "licence-overrides.json"))
+    images = load(sbom_dir)
+    text = render(images, extra, overrides)
     with open(target, "w", encoding="utf-8") as fh:
         fh.write(text)
     print(f"wrote {target}", file=sys.stderr)
+    failed = report_unresolved(images, overrides)
+    if failed:
+        print(f"notices: FAIL: {failed} Go module(s) without a licence; the notice cannot show whether they "
+              "are copyleft (ADR-0066)", file=sys.stderr)
+        return 1
     return 0
 
 
