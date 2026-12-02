@@ -29,13 +29,17 @@ front terminates TLS with Let's Encrypt certificates, and the installer sets the
 Leave it empty (the default) when the data plane terminates TLS itself, for example behind K3s ServiceLB or a
 TCP load balancer. Empty means the data plane ignores `X-Forwarded-For` from every peer.
 
-The value is a list of CIDR prefixes or single addresses of the proxies. In the chart:
+The value is a list of CIDR prefixes or single addresses of the proxies. A proxy that runs as a pod
+connects from its pod address, which changes when the pod is rescheduled and can later be given to another
+pod. So list a prefix that covers wherever the proxy's pods can run (in this example the pod CIDR of the node
+that runs the proxy) and always pair it with a NetworkPolicy that lets only the proxy's pods reach the
+public port:
 
 ```yaml
 dataplane:
   forwarded:
     trustedCIDRs:
-      - 10.42.0.17/32
+      - 10.42.0.0/24
   networkPolicy:
     publicIngressFrom:
       - namespaceSelector:
@@ -56,9 +60,12 @@ listener is enabled (`dataplane.tls` or `dataplane.edge.enabled`).
 - For a request whose peer address is in the list, the client address is the rightmost `X-Forwarded-For`
   hop that is not itself in the list. It replaces the peer address for that request, so rate limits, the
   policy request context, the grant and the `X-Forwarded-For` sent to the target all use it.
-- A trusted peer must send a usable address. A request from it with no `X-Forwarded-For`, with only trusted
-  hops, with a hop that is not an IP address, or with an IPv6 zone is refused with `400` and never reaches
-  the control plane.
+- A trusted peer must send a usable address. The data plane reads the hops from the right and stops at the
+  first one that is not in the list; hops further left are never parsed. A request from a trusted peer is
+  refused with `400`, and never reaches the control plane, when it has no `X-Forwarded-For`, when every hop
+  is trusted, or when a hop up to and including that first untrusted one is not an IP address or carries an
+  IPv6 zone. For example, `X-Forwarded-For: garbage, 203.0.113.5` from a trusted proxy is served with the
+  client address `203.0.113.5`.
 - From any peer outside the list the header is ignored, and client-supplied forwarding headers are removed
   before the request goes to the target.
 - With PROXY protocol also enabled, the address from the PROXY header is the peer that is checked against
@@ -77,9 +84,10 @@ Every peer in the list can choose the client address of its requests. A prefix t
 would let any client send its own `X-Forwarded-For` and pick its address, bypassing per-IP rate limits and
 address and country conditions. Therefore:
 
-- The data plane refuses to start when an entry covers every address (`0.0.0.0/0`, `::/0`, or an IPv4-mapped
-  IPv6 prefix of `/96` or shorter) or is neither a prefix nor an address.
-- The chart refuses `0.0.0.0/0`, `::/0` and malformed entries when it renders.
+- The chart refuses, when it renders, the literal entries `0.0.0.0/0` and `::/0` and entries that do not
+  look like an address or prefix at all. It does not validate further.
+- The data plane validates every entry at startup and refuses to start when one covers every address (any
+  `/0` prefix, or an IPv4-mapped IPv6 prefix of `/96` or shorter) or is neither a prefix nor an address.
 
 ## Keep the prefix narrower than the pod CIDR, or add a NetworkPolicy
 
@@ -87,7 +95,8 @@ Anything that connects to the data plane's public port from an address in the li
 contains the cluster's pod CIDR, any pod in the cluster could connect directly and choose its client
 address. Use one of these, preferably both:
 
-- List only the proxy's own addresses, a prefix narrower than the pod CIDR.
+- List only the proxy's own addresses, a prefix narrower than the pod CIDR. A pod address alone is not
+  stable (see above), so for a proxy running as a pod the NetworkPolicy is required as well.
 - Restrict `dataplane.networkPolicy.publicIngressFrom` so that only the proxy's pods reach the public port.
   The NetworkPolicy is effective only when the cluster enforces NetworkPolicies.
 
@@ -107,8 +116,8 @@ for `tunnel.<base-domain>`, so rays keep mutual TLS with the data plane. Such a 
 the front's address, but carries the client's own TLS and the client's own `X-Forwarded-For`.
 
 To tell the two apart, the data plane accepts a request from a trusted peer only when the TLS server name of
-the connection equals the request's `Host` (port ignored). Otherwise it answers `421 Misdirected Request`
-and does not serve the request. A request to the portal or an application host through the passthrough route
+the connection equals the request's `Host`, ignoring the port, letter case and a trailing dot. Otherwise it
+answers `421 Misdirected Request` and does not serve the request. A request to the portal or an application host through the passthrough route
 has a TLS server name of `tunnel.<base-domain>` and so gets 421.
 
 Requests from a trusted proxy that reuses one backend connection for several hosts (HTTP/2 connection
