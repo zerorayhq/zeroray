@@ -34,8 +34,10 @@ type ApplicationReader interface {
 }
 
 // IdentityReader reads identity providers (WS2, table identity_providers).
-// The Admin API has no user or group resources; reads of users and groups
-// will be added with the resources that need them (contract change).
+// The Admin API has no user or group resources; the person identity of a
+// users record is read through UserReader (person.go, issue #137). Other
+// reads of users and groups will be added with the resources that need
+// them (contract change).
 type IdentityReader interface {
 	GetIdentityProvider(ctx context.Context, id string) (adminapi.IdentityProvider, error)
 	ListIdentityProviders(ctx context.Context, opts ListOptions) (Page[adminapi.IdentityProvider], error)
