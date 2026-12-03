@@ -72,8 +72,8 @@ var section59 = map[string]areaRule{
 
 // accessApprover is the column of the fourth role, Access Approver (ADR-0069
 // decision 5, FR-ADM-05, priority L): it may use these areas and nothing
-// else. WS1 adds the role to rbac.Roles when it implements FR-ADM-05; until
-// then the middleware test below covers the three version 1 roles only.
+// else. It is the fourth entry of rbac.Roles, so the middleware test below
+// covers it too.
 var accessApprover = map[string]access{
 	"Access requests":      write,
 	"Temporary grants":     write,
@@ -102,13 +102,10 @@ func expectedRoles(op *rbac.Operation) []rbac.Role {
 		need = write
 	}
 	var out []rbac.Role
-	for i, a := range []access{rule.sa, rule.pa, rule.au} {
+	for i, a := range []access{rule.sa, rule.pa, rule.au, accessApprover[op.Tag]} {
 		if a >= need {
 			out = append(out, rbac.Roles[i])
 		}
-	}
-	if a, ok := accessApprover[op.Tag]; ok && a >= need {
-		out = append(out, adminapi.PrincipalRolesAccessApprover)
 	}
 	return out
 }
@@ -161,7 +158,7 @@ func examplePath(path string) string {
 }
 
 // TestMiddlewareEnforcesMatrix proves, for every endpoint and each of the
-// three roles, that the middleware allows or denies exactly as section 5.9
+// four roles (Access Approver: FR-ADM-05), that the middleware allows or denies exactly as section 5.9
 // states (WS1 acceptance criterion, FR-ADM-02), and that unauthenticated
 // calls are refused before anything else.
 func TestMiddlewareEnforcesMatrix(t *testing.T) {

@@ -180,7 +180,7 @@ func startControlPlane(t *testing.T, ca *mtlstest.CA, targets ...string) *contro
 	edgeapi.Register(gs, &configdist.ConfigService{D: d},
 		&edgeapi.TelemetryService{Store: st, States: cp.states, Persisted: func() { cp.audit <- struct{}{} }, HostKeys: cp.keys},
 		&edgeapi.TunnelRegistryService{Store: st, Replica: "cp-0", States: cp.states, Changed: func() { d.Trigger(false) }},
-		contracts.EdgeImplementations{})
+		contracts.EdgeImplementations{AccessRequests: stubAccessRequests{}})
 	wg.Add(1)
 	go func() { defer wg.Done(); _ = gs.Serve(lis) }()
 	t.Cleanup(gs.Stop)
@@ -213,6 +213,14 @@ func TestEdgeAPIContractOverLink(t *testing.T) {
 	})
 	if len(cp.audit) == 0 {
 		t.Error("no audit events persisted")
+	}
+	// WS3's AccessRequestService is served over the edge link when plugged
+	// in (priority L, FR-POL-09, ADR-0069).
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := edgev1.NewAccessRequestServiceClient(conn).ListRequestableApplications(ctx,
+		&edgev1.ListRequestableApplicationsRequest{SessionToken: "token"}); err != nil {
+		t.Errorf("AccessRequestService over the edge link: %v", err)
 	}
 	cp.states.mu.Lock()
 	defer cp.states.mu.Unlock()
@@ -521,5 +529,36 @@ func TestEdgeLinkAcceptsRecordingChunk(t *testing.T) {
 	}
 	if code := send(edgelink.MaxRecvMsgSize + 1); code != codes.ResourceExhausted {
 		t.Fatalf("message above the limit: %v, want ResourceExhausted", code)
+	}
+}
+
+// stubAccessRequests stands in for WS3's AccessRequestService.
+type stubAccessRequests struct {
+	edgev1.UnimplementedAccessRequestServiceServer
+}
+
+func (stubAccessRequests) ListRequestableApplications(context.Context, *edgev1.ListRequestableApplicationsRequest) (*edgev1.ListRequestableApplicationsResponse, error) {
+	return &edgev1.ListRequestableApplicationsResponse{}, nil
+}
+
+// TestRegisterAccessRequestService proves that WS3's AccessRequestService
+// is served on the Edge API when it is plugged in, and absent otherwise
+// (priority L, FR-POL-09, ADR-0069).
+func TestRegisterAccessRequestService(t *testing.T) {
+	type impl struct {
+		edgev1.UnimplementedAccessRequestServiceServer
+	}
+	for _, plugged := range []bool{true, false} {
+		s := grpc.NewServer()
+		var others contracts.EdgeImplementations
+		if plugged {
+			others.AccessRequests = impl{}
+		}
+		edgeapi.Register(s, &configdist.ConfigService{}, &edgeapi.TelemetryService{}, &edgeapi.TunnelRegistryService{}, others)
+		_, ok := s.GetServiceInfo()[edgev1.AccessRequestService_ServiceDesc.ServiceName]
+		if ok != plugged {
+			t.Errorf("plugged %v: service registered %v", plugged, ok)
+		}
+		s.Stop()
 	}
 }

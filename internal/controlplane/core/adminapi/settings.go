@@ -34,6 +34,7 @@ func DefaultSettings() adminapi.Settings {
 	}{De: defaultNoticeDE, En: defaultNoticeEN}
 	s.Audit.RetentionDays = ptr(400)
 	s.Policy.WebhookPendingTimeoutSeconds = ptr(10)
+	s.Policy.AccessRequestPendingTimeoutSeconds = ptr(86400) // priority L, ADR-0069
 	s.BreakGlass.Enabled = ptr(false)
 	return s
 }
