@@ -115,6 +115,13 @@ func (l *live) Target() (string, int, string) {
 	return l.c.TargetHost, l.c.TargetPort, l.c.TargetExpect
 }
 
+// AdminURL is the IF-1 base URL including /api/admin/v1.
+func (l *live) AdminURL() string { return l.c.AdminURL }
+
+// Approver returns the user who decides access requests in the admin UI and
+// a group of theirs (ADR-0069).
+func (l *live) Approver() (User, string) { return l.c.Approver, l.c.ApproverGroup }
+
 // CanStopRay reports whether the ray of a scenario can be
 // stopped (ZERORAY_E2E_RAY_STOP_CMD).
 func (l *live) CanStopRay() bool { return l.c.RayStopCmd != "" }
@@ -149,7 +156,7 @@ func (l *live) StartRay(ctx context.Context, token, name string) (func(), error)
 		"ZERORAY_E2E_RAY_NAME="+name,
 		"ZERORAY_E2E_ENROLL_URL="+l.c.EnrollURL,
 	)
-	if err := runShell(ctx, l.c.RayCmd, env, token, l.c.AdminToken, l.c.PolicyAdminToken, l.c.Allowed.Password, l.c.Denied.Password); err != nil {
+	if err := runShell(ctx, l.c.RayCmd, env, token, l.c.AdminToken, l.c.PolicyAdminToken, l.c.Allowed.Password, l.c.Denied.Password, l.c.Approver.Password); err != nil {
 		return nil, fmt.Errorf("start ray: %w", err)
 	}
 	var once sync.Once
@@ -160,7 +167,7 @@ func (l *live) StartRay(ctx context.Context, token, name string) (func(), error)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
-			if err := runShell(ctx, l.c.RayStopCmd, append(os.Environ(), "ZERORAY_E2E_RAY_NAME="+name), token, l.c.AdminToken, l.c.PolicyAdminToken, l.c.Allowed.Password, l.c.Denied.Password); err != nil {
+			if err := runShell(ctx, l.c.RayStopCmd, append(os.Environ(), "ZERORAY_E2E_RAY_NAME="+name), token, l.c.AdminToken, l.c.PolicyAdminToken, l.c.Allowed.Password, l.c.Denied.Password, l.c.Approver.Password); err != nil {
 				fmt.Fprintf(os.Stderr, "e2e: stop ray %s: %v\n", name, err)
 			}
 		})

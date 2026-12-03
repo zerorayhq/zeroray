@@ -6,6 +6,7 @@ flow A, and the requirement traceability report for gate M1 (NFR-QA-01). Design:
 | Path | Content |
 | --- | --- |
 | `flow_a_test.go`, `flow_c_test.go` | Go scenarios, run against the simulated or a live system |
+| `access_request_test.go` | Time-limited access with approval (ADR-0069, priority L): request, refusals, API-token approval refused, rejection, cancellation, no self-decision, approval by an Access Approver, use, revocation within 10 seconds and, optionally, expiry; live only |
 | `security_test.go` | Security tests of the threat model ([docs/security/threat-model.md](../../docs/security/threat-model.md)): stolen session cookie replayed from another browser, MFA required by policy (FR-IDN-04) |
 | `harness/` | Configuration, login driver (password and TOTP), API clients, flow helpers |
 | `harness/sim/` | Real data plane (edge, tunnel server) and ray with a simulated control plane and identity provider |
@@ -51,6 +52,9 @@ never logged; keep them out of the repository.
 | `ZERORAY_E2E_IDP_ID` | no | Identity provider ID; default the first enabled one |
 | `ZERORAY_E2E_REMOTE_TARGETS` | no | Sample remote-access targets as seen from the ray, for flow B in the browsers, for example `ssh=target-ssh:22,telnet=target-telnet:23,vnc=target-vnc:5900,rdp=target-rdp:3389` (the k3d install writes it) |
 | `ZERORAY_E2E_REMOTE_USER`, `ZERORAY_E2E_REMOTE_PASSWORD` | with remote targets | Account on the sample remote targets; `e2eprepare` stores it on each remote application (FR-ACC-06) |
+| `ZERORAY_E2E_APPROVER_USER`, `ZERORAY_E2E_APPROVER_PASSWORD` | no | Person who approves access requests in the admin UI through the identity provider's `admin_client`; default the allowed user |
+| `ZERORAY_E2E_APPROVER_GROUP` | no | A group of the approver that the access request scenario maps to Access Approver for its run (and removes again); default `ZERORAY_E2E_ALLOWED_GROUP` |
+| `ZERORAY_E2E_ACCESS_EXPIRY` | no | `1` also lets a 15-minute temporary grant expire (FR-POL-10); run `go test` with `-timeout 30m` |
 | `ZERORAY_E2E_TIMEOUT` | no | Wait for eventual states, default `60s` |
 | `ZERORAY_E2E_CONTROLPLANE_STOP_CMD`, `ZERORAY_E2E_CONTROLPLANE_START_CMD` | for the control plane drill | Make the control plane unreachable for the data plane and bring it back; each returns once the state is reached |
 | `ZERORAY_E2E_DATAPLANE_KILL_CMD` | for the replica drill | Kills one data plane replica without a graceful shutdown |
@@ -79,6 +83,22 @@ npx playwright test             # writes results.json
 application per sample target. Flow B logs in once per browser and launches each of them from the portal; it
 passes when the IF-7 channel delivers the first Guacamole `sync` instruction from the target. Without the live
 settings and the fixture the browser tests skip; without remote targets flow B skips.
+
+## Time-limited access
+
+`TestAccessRequest_RequestApproveUseRevoke` (FR-POL-08 to FR-POL-10, FR-ADM-05, FR-AUD-05; ADR-0069) publishes
+two applications: one the allowed group may open and everybody else may request for at most an hour, and one
+nobody may open without a request. The denied user requests access in the portal API and gets the refusals of
+ADR-0069 decision 4 (`access_allowed`, `duration_out_of_range`, `request_pending`); both API tokens are refused
+approval (`approval_requires_user`); the Policy Administrator token rejects a request with a comment the user
+reads; the user cancels one. Then the approver, a person, logs in to the admin UI with the role mapping the test
+creates, is refused a decision on their own request (`self_decision_forbidden`), approves the user's request
+for 30 of the 60 minutes, and the user reaches the target with `temporary_access_until` on the launcher.
+Revoking the grant must refuse the user within 10 seconds. Every step is checked in the audit log.
+
+The approval steps need an identity provider with an `admin_client`. Without one (the k3d install does not
+configure it yet) they skip with that reason, and the steps before them still run. The simulated system skips
+the scenario.
 
 ## Fault injection drills
 

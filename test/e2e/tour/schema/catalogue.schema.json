@@ -24,7 +24,7 @@
       }
     },
     "role": {
-      "enum": ["system-admin", "policy-admin", "auditor", "user-allowed", "user-denied", "user-mfa", "user-totp"]
+      "enum": ["system-admin", "policy-admin", "auditor", "access-approver", "user-allowed", "user-denied", "user-mfa", "user-totp"]
     },
     "capability": {
       "description": "Something the installation or the run must offer. A feature whose capability is missing is reported as not run, never as passed.",
@@ -42,7 +42,8 @@
         "webhook-stub",
         "acme",
         "keycloak-admin",
-        "break-glass"
+        "break-glass",
+        "long-running"
       ]
     },
     "browser": { "enum": ["chrome", "firefox", "edge", "webkit"] },

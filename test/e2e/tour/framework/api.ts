@@ -134,6 +134,30 @@ export interface PortalApp {
   protocol?: 'rdp' | 'vnc' | 'ssh' | 'telnet';
   url: string | null;
   recording: { mode: 'on' | 'required' } | null;
+  /** End of access from an approved access request (ADR-0069). */
+  temporary_access_until?: string | null;
+}
+
+/** An application the user may request time-limited access to (IF-6, ADR-0069). */
+export interface RequestableApp {
+  id: string;
+  name: string;
+  kind: 'http' | 'remote';
+  max_duration_seconds: number;
+  min_duration_seconds: number;
+}
+
+/** The user's own access request as the portal API shows it (IF-6, ADR-0069). */
+export interface PortalAccessRequest {
+  id: string;
+  application_id: string;
+  application_name: string;
+  status: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'expired';
+  duration_seconds: number;
+  justification: string;
+  decision_comment: string | null;
+  decision_deadline: string;
+  grant: { not_before: string; not_after: string; revoked_at: string | null; status: 'active' | 'expired' | 'revoked' } | null;
 }
 
 export class PortalApi extends Client {
@@ -147,6 +171,22 @@ export class PortalApi extends Client {
 
   async launch(id: string): Promise<APIResponse> {
     return this.raw('POST', `/applications/${encodeURIComponent(id)}:launch`, { body: {} });
+  }
+
+  async requestable(): Promise<RequestableApp[]> {
+    return (await this.json<{ items: RequestableApp[] }>('GET', '/requestable-applications')).items;
+  }
+
+  async accessRequests(): Promise<PortalAccessRequest[]> {
+    return (await this.json<{ items: PortalAccessRequest[] }>('GET', '/access-requests')).items;
+  }
+
+  async requestAccess(body: { application_id: string; duration_seconds: number; justification: string }): Promise<APIResponse> {
+    return this.raw('POST', '/access-requests', { body });
+  }
+
+  async cancelRequest(id: string): Promise<APIResponse> {
+    return this.raw('POST', `/access-requests/${encodeURIComponent(id)}:cancel`, { body: {} });
   }
 
   async logout(): Promise<APIResponse> {

@@ -103,3 +103,25 @@ func TestPolicyCallsUseThePolicyAdminToken(t *testing.T) {
 		}
 	}
 }
+
+// The approver of the access request scenario (FR-ADM-05, ADR-0069) defaults
+// to the allowed user and group; a separate approver needs a password.
+func TestApproverDefaultsToTheAllowedUser(t *testing.T) {
+	c, err := LoadConfig(liveEnv(map[string]string{"ZERORAY_E2E_TOTP_FILE": "/tmp/t"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Approver != c.Allowed || c.ApproverGroup != c.AllowedGroup {
+		t.Errorf("default approver %q in %q, want %q in %q", c.Approver.Username, c.ApproverGroup, c.Allowed.Username, c.AllowedGroup)
+	}
+	c, err = LoadConfig(liveEnv(map[string]string{"ZERORAY_E2E_TOTP_FILE": "/tmp/t", "ZERORAY_E2E_APPROVER_USER": "alice", "ZERORAY_E2E_APPROVER_PASSWORD": "p", "ZERORAY_E2E_APPROVER_GROUP": "approvers"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Approver != (User{Username: "alice", Password: "p"}) || c.ApproverGroup != "approvers" {
+		t.Errorf("configured approver %q in %q", c.Approver.Username, c.ApproverGroup)
+	}
+	if _, err := LoadConfig(liveEnv(map[string]string{"ZERORAY_E2E_TOTP_FILE": "/tmp/t", "ZERORAY_E2E_APPROVER_USER": "alice"})); err == nil {
+		t.Error("an approver without password was accepted")
+	}
+}
