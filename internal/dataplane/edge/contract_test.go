@@ -42,7 +42,7 @@ func TestPortalAPIContract(t *testing.T) {
 		RequireSuccess: []string{"getLoginOptions", "startLogin", "completeLogin", "getMe", "listApplications", "launchApplication", "logout",
 			"appHostHandoff", "appHostLogin", "appHostLogout", "appHostError"},
 		// Access request endpoints (FR-POL-08 to FR-POL-10, ADR-0069) are
-		// contract only until WS7 implements them; remove this when it does.
+		// contract only until WS4 implements them; remove this when it does.
 		Skip: []string{"listRequestableApplications", "listAccessRequests", "createAccessRequest", "cancelAccessRequest"},
 	})
 }
