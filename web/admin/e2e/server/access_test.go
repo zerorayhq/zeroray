@@ -85,6 +85,30 @@ func seedTimeLimitedAccess(w *world, now time.Time) {
 	)
 }
 
+// sortNewestFirst orders access requests as the Admin API lists them:
+// newest first by created_at (the UI sorts the pending queue itself).
+func sortNewestFirst(items []item) {
+	slices.SortStableFunc(items, func(a, b item) int { return parseTime(b["created_at"]).Compare(parseTime(a["created_at"])) })
+}
+
+// seedPendingRequests adds n pending requests of a generated user, all
+// created before the seeded ones (so they come last in the API's order) and
+// with deadlines after them; the i-th is created i minutes earlier and has
+// a deadline i minutes later.
+func seedPendingRequests(w *world, n int, now time.Time) {
+	reqs := w.colls["access-requests"]
+	if reqs == nil {
+		return
+	}
+	for i := 1; i <= n; i++ {
+		w.seq++
+		user := item{"id": fmt.Sprintf("0193b2c0-0000-7000-8000-%012d", w.seq), "idp_id": seedIdP, "subject": fmt.Sprintf("bulk-%d", i),
+			"display_name": fmt.Sprintf("Bulk User %03d", i), "email": fmt.Sprintf("bulk%d@example.com", i)}
+		reqs.items = append(reqs.items, pendingRequest(fmt.Sprintf("0193b1c1-0000-7000-8000-%012d", w.seq), user, appFinance, "Finance ledger", 3600,
+			"Bulk request.", now.Add(-5*time.Hour-time.Duration(i)*time.Minute), now.Add(23*time.Hour+time.Duration(i)*time.Minute)))
+	}
+}
+
 // accessView derives the status as the control plane reports it and the
 // actions the caller may take: nobody decides their own request (by user
 // ID here; ADR-0069 decision 5).

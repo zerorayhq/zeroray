@@ -2,7 +2,7 @@
 
 Portal users can ask for time-limited access to an application whose policy contains a **Temporary access** rule. Each request names a duration and a justification.
 
-- The list opens with the pending requests; the one whose decision deadline comes first is at the top. The badge in the navigation shows how many requests wait.
+- The list opens with the pending requests; the one whose decision deadline comes first is at the top. The whole pending queue is loaded before it is sorted, up to 1,000 requests; if more wait, a notice says the list is incomplete; narrow it with the filters. With another status the newest requests come first. The badge in the navigation shows how many requests wait.
 - **Approve** grants access from now for the requested duration. You may shorten it (at least 15 minutes), never lengthen it. Every other rule of the policy, such as a second factor or a time window, still applies when the user opens the application.
 - **Reject** ends the request. An optional comment is shown to the user in the portal.
 - Nobody decides their own request, also not under another login: the buttons are missing on your own requests. An administrator whose sign-in carries no person identifier cannot decide requests.

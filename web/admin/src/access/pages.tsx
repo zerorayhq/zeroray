@@ -16,7 +16,7 @@ import { ResourceDetailPage, ResourceListPage } from "../pages/ResourcePages.tsx
 import { ErrorView } from "../components/ErrorView.tsx";
 import { Link } from "../components/Link.tsx";
 import { RefLabel } from "../components/refs.tsx";
-import { approvalBody, approvalDurationProblem, allows, durationParts, durationSeconds, remainingSeconds, sortAccessRequests, sortTemporaryGrants } from "./model.ts";
+import { approvalBody, approvalDurationProblem, allows, durationParts, durationSeconds, maxCommentLength, remainingSeconds, sentLength, shorten, sortPendingQueue, sortTemporaryGrants } from "./model.ts";
 import { pendingCountKey, usePendingCount } from "./pending.tsx";
 
 type Item = Record<string, unknown>;
@@ -57,7 +57,7 @@ function statusBadge(options: readonly Option[], value: unknown, c: RenderContex
 function Justification({ text, short }: { text: unknown; short?: boolean }) {
   const v = s(text);
   // Plain text as entered in the portal (line feeds kept); never markup.
-  const shown = short && v.length > 140 ? `${v.slice(0, 139)}…` : v;
+  const shown = short ? shorten(v, 140) : v;
   return (
     <span className="justification" title={short && shown !== v ? v : undefined}>
       {shown}
@@ -88,21 +88,29 @@ function NoticeArea({ children }: { children: (notice: ReactNode) => ReactNode }
 
 function useAfterDecision() {
   const qc = useQueryClient();
-  return (id: string) => {
-    void qc.invalidateQueries({ queryKey: ["item", "/access-requests", id] });
+  return (id: string, collection: "/access-requests" | "/temporary-grants" = "/access-requests") => {
+    void qc.invalidateQueries({ queryKey: ["item", collection, id] });
     void qc.invalidateQueries({ queryKey: ["list", "/access-requests"] });
     void qc.invalidateQueries({ queryKey: pendingCountKey });
     void qc.invalidateQueries({ queryKey: ["list", "/temporary-grants"] });
   };
 }
 
-/** The error of a decision, with a reload prompt when the request changed meanwhile (412). */
-function DecisionError({ error, onReload }: { error: unknown; onReload: () => void }) {
+/** Over-long comment or reason: the API counts the trimmed text in code points (maxLength 500). */
+function lengthError(t: T, text: string): string | undefined {
+  return sentLength(text) > maxCommentLength ? t("form.error.maxLength", { max: maxCommentLength }) : undefined;
+}
+
+/**
+ * The error of a decision or revocation, with a reload prompt when the
+ * resource changed meanwhile (412).
+ */
+function DecisionError({ error, onReload, grant }: { error: unknown; onReload: () => void; grant?: boolean }) {
   const { t } = useI18n();
   if (isApiError(error, 412)) {
     return (
-      <Alert tone="warning" title={t("conflict.decisionTitle")} testId="decision-conflict">
-        <p>{t("conflict.decisionText")}</p>
+      <Alert tone="warning" title={t(grant ? "conflict.revokeTitle" : "conflict.decisionTitle")} testId="decision-conflict">
+        <p>{t(grant ? "conflict.revokeText" : "conflict.decisionText")}</p>
         <p>
           <Button variant="primary" onClick={onReload} data-testid="decision-reload">
             {t("conflict.reload")}
@@ -128,8 +136,10 @@ function ApproveDialog({ item, onClose, onDone }: { item: Item; onClose: () => v
   const problem = approvalDurationProblem(seconds, requested);
   const requestedText = formatDuration(t, requested);
   const durationError = problem ? t(`access.durationError.${problem}`, { duration: requestedText }) : undefined;
-  const commentError = comment.length > 500 ? t("form.error.maxLength", { max: 500 }) : undefined;
+  const commentError = lengthError(t, comment);
   const id = s(item.id);
+  const hintId = `approve-hint-${id}`;
+  const errorId = `approve-duration-error-${id}`;
   const run = async () => {
     if (problem || commentError || seconds === null) return;
     setBusy(true);
@@ -170,9 +180,9 @@ function ApproveDialog({ item, onClose, onDone }: { item: Item; onClose: () => v
           }}
         />
       ) : null}
-      <fieldset className="duration-fields">
+      <fieldset className="duration-fields" aria-describedby={durationError ? `${hintId} ${errorId}` : hintId} data-testid="approve-duration">
         <legend>{t("access.durationLegend")}</legend>
-        <p className="muted" id={`approve-hint-${id}`}>
+        <p className="muted" id={hintId}>
           {t("access.durationHint", { duration: requestedText })}
         </p>
         <div className="inline-fields">
@@ -180,7 +190,7 @@ function ApproveDialog({ item, onClose, onDone }: { item: Item; onClose: () => v
           <NumberField label={t("access.minutes")} value={minutes} min={0} max={59} onChange={setMinutes} testId="approve-minutes" />
         </div>
         {durationError ? (
-          <p className="ok-error" role="alert" data-testid="approve-duration-error">
+          <p className="ok-error" role="alert" id={errorId} data-testid="approve-duration-error">
             {durationError}
           </p>
         ) : null}
@@ -196,7 +206,7 @@ function RejectDialog({ item, onClose, onDone }: { item: Item; onClose: () => vo
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const commentError = comment.length > 500 ? t("form.error.maxLength", { max: 500 }) : undefined;
+  const commentError = lengthError(t, comment);
   const id = s(item.id);
   const run = async () => {
     if (commentError) return;
@@ -287,6 +297,94 @@ export function AccessRequestActions({ item, onDone, inRow }: { item: Item; onDo
   );
 }
 
+function RevokeDialog({ item, onClose, onDone }: { item: Item; onClose: () => void; onDone: (message: string) => void }) {
+  const { t } = useI18n();
+  const after = useAfterDecision();
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const reasonError = lengthError(t, reason);
+  const empty = reason.trim() === "";
+  const id = s(item.id);
+  const run = async () => {
+    if (empty || reasonError) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.post(resourcePath("/temporary-grants", id, ":revoke"), { reason: reason.trim() }, s(item.etag) || undefined);
+      after(id, "/temporary-grants");
+      onDone(t("grant.revoked"));
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      open
+      title={t("grant.revoke")}
+      onClose={onClose}
+      testId="action-dialog-revoke"
+      actions={
+        <>
+          <Button variant="danger" busy={busy} disabled={empty || !!reasonError} onClick={() => void run()} data-testid="action-confirm">
+            {t("grant.revoke")}
+          </Button>
+          <Button onClick={onClose}>{t("common.cancel")}</Button>
+        </>
+      }
+    >
+      {error ? (
+        <DecisionError
+          grant
+          error={error}
+          onReload={() => {
+            after(id, "/temporary-grants");
+            onClose();
+          }}
+        />
+      ) : null}
+      <p>{t("grant.revokeConfirm")}</p>
+      <TextAreaField
+        label={t("grant.revokeReasonLabel")}
+        value={reason}
+        onChange={setReason}
+        required
+        requiredMark={t("form.requiredMark")}
+        rows={3}
+        error={reasonError}
+        testId="action-reason"
+      />
+    </Dialog>
+  );
+}
+
+/** The revoke button of an active grant, as allowed_actions offers it to the caller. */
+function RevokeAction({ item, onDone }: { item: Item; onDone: (message: string) => void }) {
+  const { t } = useI18n();
+  const { can } = useSession();
+  const [open, setOpen] = useState(false);
+  if (!can("revokeTemporaryGrant") || !allows(item, "revoke")) return null;
+  return (
+    <>
+      <Button variant="danger" onClick={() => setOpen(true)} data-testid="action-revoke">
+        {t("grant.revoke")}
+      </Button>
+      {open ? (
+        <RevokeDialog
+          item={item}
+          onClose={() => setOpen(false)}
+          onDone={(m) => {
+            setOpen(false);
+            onDone(m);
+          }}
+        />
+      ) : null}
+    </>
+  );
+}
+
 function RowActions({ item }: { item: Item }) {
   const notice = useContext(NoticeContext);
   return <AccessRequestActions item={item} onDone={notice} inRow />;
@@ -324,7 +422,16 @@ export const accessRequests: ResourceDef<Item> = {
   help: "access-requests",
   ops: { list: "listAccessRequests", get: "getAccessRequest" },
   name: (i) => (s(i.application_name) ? `${userName(i)} · ${s(i.application_name)}` : s(i.id)),
-  sortRows: sortAccessRequests,
+  // The pending queue is loaded in full (up to 1,000 rows) and sorted by
+  // decision deadline; the API returns newest first, so a partial load would
+  // miss the requests whose deadline comes first. Other statuses page.
+  loadAll: {
+    when: (v) => v.status === "pending",
+    sort: sortPendingQueue,
+    // pending_count counts the whole installation, so it bounds the list only without other filters.
+    expected: (page, v) => (!v.user_id && !v.application_id && typeof page.pending_count === "number" ? page.pending_count : undefined),
+    incomplete: "access.queueIncomplete",
+  },
   columns: [
     { key: "user", header: "access.requester", render: (i) => userName(i), primary: true },
     { key: "application", header: "field.application", render: (i) => s(i.application_name) },
@@ -420,19 +527,8 @@ export const temporaryGrants: ResourceDef<Item> = {
       ),
     },
   ],
-  actions: [
-    {
-      key: "revoke",
-      label: "grant.revoke",
-      op: "revokeTemporaryGrant",
-      variant: "danger",
-      confirm: "grant.revokeConfirm",
-      reason: { label: "grant.revokeReasonLabel", required: true },
-      when: (i) => allows(i, "revoke"),
-      run: (i, reason) => api.post(resourcePath("/temporary-grants", s(i.id), ":revoke"), { reason }, s(i.etag) || undefined),
-      done: "grant.revoked",
-    },
-  ],
+  // Revoke has its own dialog: the 500-character reason limit and the reload prompt on 412.
+  headerExtra: (item, done) => <RevokeAction key={s(item.etag)} item={item} onDone={done} />,
 };
 
 // --- pages -------------------------------------------------------------------

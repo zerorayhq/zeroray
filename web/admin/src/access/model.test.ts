@@ -10,7 +10,9 @@ import {
   durationParts,
   durationSeconds,
   remainingSeconds,
-  sortAccessRequests,
+  sentLength,
+  shorten,
+  sortPendingQueue,
   sortTemporaryGrants,
 } from "./model.ts";
 
@@ -40,14 +42,32 @@ test("FR-ADM-05: the approval sends the duration only when shortened and a trimm
   assert.deepEqual(approvalBody(14400, 14400, "ok"), { comment: "ok" });
 });
 
-test("FR-ADM-05: the queue lists pending requests first, oldest decision deadline first", () => {
+test("FR-ADM-05: the pending queue lists the oldest decision deadline first", () => {
+  // As the API returns them: newest first.
   const rows = [
-    { id: "a", status: "approved", decision_deadline: "2026-12-01T00:00:00Z" },
+    { id: "new", status: "pending", decision_deadline: "2026-12-04T23:00:00Z" },
     { id: "b", status: "pending", decision_deadline: "2026-12-04T10:00:00Z" },
-    { id: "c", status: "rejected", decision_deadline: "2026-12-02T00:00:00Z" },
-    { id: "d", status: "pending", decision_deadline: "2026-12-04T08:00:00Z" },
+    { id: "tie", status: "pending", decision_deadline: "2026-12-04T10:00:00Z" },
+    { id: "old", status: "pending", decision_deadline: "2026-12-04T08:00:00Z" },
   ];
-  assert.deepEqual(sortAccessRequests(rows).map((r) => r.id), ["d", "b", "a", "c"]);
+  assert.deepEqual(sortPendingQueue(rows).map((r) => r.id), ["old", "b", "tie", "new"]);
+  assert.deepEqual(rows[0]?.id, "new", "the input is not changed");
+});
+
+test("FR-ADM-05: comment length is counted on the trimmed text in code points", () => {
+  assert.equal(sentLength("  ok \n"), 2);
+  assert.equal(sentLength("\u{1F600}".repeat(3)), 3);
+  assert.equal(sentLength(" ".repeat(600)), 0);
+  assert.equal(sentLength(`  ${"a".repeat(500)}  `), 500);
+});
+
+test("FR-ADM-05: a shortened justification never splits a surrogate pair", () => {
+  assert.equal(shorten("abc", 5), "abc");
+  assert.equal(shorten("abcdef", 4), "abc…");
+  const emoji = "\u{1F600}";
+  const cut = shorten("a".repeat(138) + emoji + "tail", 140);
+  assert.equal(cut, "a".repeat(138) + emoji + "…");
+  assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(cut));
 });
 
 test("FR-POL-10: the grant list shows active grants first, the one ending first at the top", () => {

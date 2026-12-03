@@ -33,8 +33,8 @@ go test ./web/admin    # handler, headers, role table matches the contract
 - `src/policy/`: the policy model and validator (mirrors `api/schema/policy.json`), the tree editor and the
   dry run; `src/pages/PolicyPage.tsx` adds the JSON view, versions and the merge prompt.
 - `src/access/`: time-limited access (FR-ADM-05, FR-POL-08 to FR-POL-10, priority L,
-  [ADR-0069](../../docs/adr/0069-time-limited-access-requests.md)): the access request queue (pending first, oldest
-  decision deadline first) with approve (optionally shorter) and reject dialogs, the temporary grants with revoke,
+  [ADR-0069](../../docs/adr/0069-time-limited-access-requests.md)): the access request queue (the pending queue is
+  loaded in full up to 1,000 rows and sorted oldest decision deadline first) with approve (optionally shorter) and reject dialogs, the temporary grants with revoke,
   the pending badge of the navigation (`pending_count`, polled every 30 s for roles that may decide) and the
   pure logic in `model.ts`. Buttons follow each resource's `allowed_actions`, so nobody is offered a decision on
   their own request; an Access Approver sees only these two pages and lands on the queue.

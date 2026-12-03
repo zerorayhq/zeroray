@@ -77,3 +77,40 @@ export function invalidFilters(filters: readonly Filter[], values: FilterValues)
     })
     .map((f) => f.param);
 }
+
+/** One page as the loader needs it; `expected` is the total the server reports, when it reports one. */
+export interface LoadedPage<T> {
+  items: readonly T[];
+  next_cursor?: string | null | undefined;
+  expected?: number | undefined;
+}
+
+export interface LoadAllLimits {
+  /** Most pages fetched. */
+  maxPages: number;
+  /** Most rows kept; each request asks for at most the rows still allowed. */
+  maxRows: number;
+  /** Rows asked for per page. */
+  pageSize: number;
+}
+
+/**
+ * Loads every page of a list up to the limits, for lists whose order the UI
+ * sets itself and that would be wrong on a partial load (the pending access
+ * request queue, oldest decision deadline first). It stops at the last page,
+ * when the rows reach the total the server reported (`expected`), or at a
+ * limit; `complete` is false when it stopped at a limit with more rows left.
+ */
+export async function loadAllPages<T>(fetchPage: (cursor: string | undefined, limit: number) => Promise<LoadedPage<T>>, limits: LoadAllLimits): Promise<{ items: T[]; complete: boolean }> {
+  const items: T[] = [];
+  let cursor: string | undefined;
+  for (let pages = 0; ; ) {
+    const page = await fetchPage(cursor, Math.min(limits.pageSize, limits.maxRows - items.length));
+    pages++;
+    items.push(...page.items.slice(0, limits.maxRows - items.length));
+    const next = page.next_cursor ?? undefined;
+    if (!next || (page.expected !== undefined && items.length >= page.expected)) return { items, complete: true };
+    if (pages >= limits.maxPages || items.length >= limits.maxRows) return { items, complete: false };
+    cursor = next;
+  }
+}

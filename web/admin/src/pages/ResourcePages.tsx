@@ -7,7 +7,7 @@ import { useI18n } from "../i18n/I18nProvider.tsx";
 import { useSession } from "../session.tsx";
 import type { ActionDef, FilterDef, RenderContext, ResourceDef } from "../resources/types.ts";
 import { fromLocalInput, toLocalInput } from "../resources/form.ts";
-import { apiQuery, clearedFilters, filterQueryString, filtersFromQuery, hasActiveFilters, invalidFilters, type FilterValues } from "../resources/listQuery.ts";
+import { apiQuery, clearedFilters, filterQueryString, filtersFromQuery, hasActiveFilters, invalidFilters, loadAllPages, type FilterValues, type LoadAllLimits } from "../resources/listQuery.ts";
 import { PageHeader } from "../components/PageHeader.tsx";
 import { PermissionPage } from "../components/PermissionPage.tsx";
 import { ResourceForm } from "../components/ResourceForm.tsx";
@@ -19,6 +19,9 @@ import { displayValue } from "../resources/display.tsx";
 
 type Item = Record<string, unknown>;
 type AnyDef = ResourceDef<Item>;
+
+/** Cap of a list loaded in full (ResourceDef.loadAll): 20 pages of 50, at most 1,000 rows. */
+const loadAllLimits: LoadAllLimits = { maxPages: 20, maxRows: 1000, pageSize: 50 };
 
 function useCtx(): RenderContext {
   const { t, dt } = useI18n();
@@ -94,27 +97,49 @@ export function ResourceListPage({ def, intro }: { def: AnyDef; intro?: ReactNod
   const { can } = useSession();
   const location = useLocation();
   const search = location.query.toString();
+  // A reference filter whose collection the role may not list (for example
+  // the application filter for an Access Approver) becomes an ID input that
+  // is checked like any other ID filter.
+  const filters = useMemo(
+    () => (def.filters ?? []).map((f): FilterDef => (f.kind === "ref" && f.ref && !can(f.ref.op) ? { ...f, kind: "id" } : f)),
+    [def.filters, can],
+  );
   // The filters live in the URL, so a filtered list can be linked to.
-  const filterValues = useMemo(() => filtersFromQuery(def.filters ?? [], new URLSearchParams(search)), [def.filters, search]);
+  const filterValues = useMemo(() => filtersFromQuery(filters, new URLSearchParams(search)), [filters, search]);
   const applyFilters = (v: FilterValues) => {
-    const target = `/${def.key}${filterQueryString(def.filters ?? [], v)}`;
+    const target = `/${def.key}${filterQueryString(filters, v)}`;
     // Re-applying the same filters adds no history entry.
     if (target !== `${location.path}${search ? `?${search}` : ""}`) navigate(target);
   };
-  const invalid = useMemo(() => invalidFilters(def.filters ?? [], filterValues), [def.filters, filterValues]);
-  const query = apiQuery(def.filters, filterValues);
-  const filtered = hasActiveFilters(def.filters, filterValues);
+  const invalid = useMemo(() => invalidFilters(filters, filterValues), [filters, filterValues]);
+  const query = apiQuery(filters, filterValues);
+  const filtered = hasActiveFilters(filters, filterValues);
+  // Invalid values from the URL would only earn a 400; the form says what is wrong.
+  const enabled = can(def.ops.list) && invalid.length === 0;
+  const loadAll = def.loadAll && def.loadAll.when(filterValues) ? def.loadAll : undefined;
   const list = useInfiniteQuery({
     queryKey: ["list", def.collection, query],
-    // Invalid values from the URL would only earn a 400; the form says what is wrong.
-    enabled: can(def.ops.list) && invalid.length === 0,
+    enabled: enabled && !loadAll,
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam }) => (await api.get<Page<Item>>(def.collection, { ...query, limit: 50, cursor: pageParam })).data,
     getNextPageParam: (last) => last.next_cursor ?? undefined,
   });
+  const all = useQuery({
+    queryKey: ["list", def.collection, query, "all"],
+    enabled: enabled && !!loadAll,
+    queryFn: async () =>
+      loadAllPages(
+        async (cursor, limit) => {
+          const page = (await api.get<Page<Item> & Item>(def.collection, { ...query, limit, cursor })).data;
+          return { items: page.items, next_cursor: page.next_cursor, expected: loadAll?.expected?.(page, filterValues) };
+        },
+        loadAllLimits,
+      ),
+  });
   if (!can(def.ops.list)) return <PermissionPage />;
-  const loaded = list.data?.pages.flatMap((p) => p.items) ?? [];
-  const rows = def.sortRows ? def.sortRows(loaded) : loaded;
+  const current = loadAll ? all : list;
+  const paged = list.data?.pages.flatMap((p) => p.items) ?? [];
+  const rows = loadAll ? loadAll.sort(all.data?.items ?? []) : def.sortRows ? def.sortRows(paged) : paged;
   const columns = def.columns.map((c) => ({
     key: c.key,
     header: t(c.header),
@@ -141,16 +166,19 @@ export function ResourceListPage({ def, intro }: { def: AnyDef; intro?: ReactNod
       />
       <Flash />
       {intro}
-      {def.filters ? <Filters key={search} filters={def.filters} values={filterValues} initialInvalid={invalid} onApply={applyFilters} /> : null}
-      {list.error ? <ErrorView error={list.error} /> : null}
+      {def.filters ? <Filters key={search} filters={filters} values={filterValues} initialInvalid={invalid} onApply={applyFilters} /> : null}
+      {current.error ? <ErrorView error={current.error} /> : null}
+      {loadAll && all.data && !all.data.complete ? (
+        <Alert tone="warning" title={t(loadAll.incomplete, { count: all.data.items.length })} testId="list-incomplete" />
+      ) : null}
       {invalid.length > 0 ? (
         <Alert tone="warning" title={t("list.invalidLink")} testId="invalid-filters" />
-      ) : list.isPending ? (
+      ) : current.isPending ? (
         <Spinner label={t("common.loading")} />
       ) : (
         <DataTable caption={t(def.title)} columns={columns} rows={rows} rowKey={(r) => String(r.id)} empty={filtered ? t("list.emptyFiltered") : t("list.empty")} testId="list-table" />
       )}
-      {list.hasNextPage ? (
+      {!loadAll && list.hasNextPage ? (
         <p>
           <Button onClick={() => void list.fetchNextPage()} busy={list.isFetchingNextPage} data-testid="load-more">
             {t("list.loadMore")}

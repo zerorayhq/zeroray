@@ -67,13 +67,27 @@ const time = (v: unknown): number => {
 };
 
 /**
- * The access request queue: pending requests first, oldest decision
- * deadline first (ADR-0069 UI flow 2); the rest keep the API's order
- * (newest first).
+ * The pending queue, oldest decision deadline first (ADR-0069 UI flow 2).
+ * The list page loads every pending request up to its cap before sorting,
+ * because the API returns newest first; other statuses keep the API's order.
+ * Ties keep the API's order (newest first).
  */
-export function sortAccessRequests<T extends Dated>(rows: readonly T[]): T[] {
-  const pending = rows.filter((r) => r.status === "pending").sort((a, b) => time(a.decision_deadline) - time(b.decision_deadline));
-  return [...pending, ...rows.filter((r) => r.status !== "pending")];
+export function sortPendingQueue<T extends Dated>(rows: readonly T[]): T[] {
+  return [...rows].sort((a, b) => time(a.decision_deadline) - time(b.decision_deadline));
+}
+
+/** Longest comment or reason of a decision or revocation, in code points as JSON Schema counts. */
+export const maxCommentLength = 500;
+
+/** Length of the text the API receives: trimmed, counted in code points (JSON Schema maxLength). */
+export function sentLength(text: string): number {
+  return [...text.trim()].length;
+}
+
+/** The text cut to at most max code points with an ellipsis, never splitting a surrogate pair. */
+export function shorten(text: string, max: number): string {
+  const points = [...text];
+  return points.length > max ? `${points.slice(0, max - 1).join("")}…` : text;
 }
 
 /**

@@ -16,9 +16,16 @@ function current(): Location {
 export function useLocation(): Location {
   const [location, setLocation] = useState(current);
   useEffect(() => {
-    const update = () => setLocation(current());
+    const update = () =>
+      setLocation((prev) => {
+        const next = current();
+        return next.path === prev.path && next.query.toString() === prev.query.toString() ? prev : next;
+      });
     window.addEventListener("popstate", update);
     window.addEventListener(changeEvent, update);
+    // A navigation between this render and the subscription (for example a
+    // child's redirect effect, which runs before this one) is caught up.
+    update();
     return () => {
       window.removeEventListener("popstate", update);
       window.removeEventListener(changeEvent, update);

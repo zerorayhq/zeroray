@@ -91,6 +91,9 @@ type world struct {
 	// (POST /__e2e/fail/<operationId>), for error paths the store cannot
 	// reach, such as a missing person identifier (ADR-0069).
 	failNext map[string]item
+	// pageSize caps the page size of every list (POST /__e2e/page-size), so
+	// a few seeded rows span several pages.
+	pageSize int
 }
 
 type server struct {
@@ -258,6 +261,36 @@ func TestServeAdminE2E(t *testing.T) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.world(cookie(r, worldCookie)).failNext[opID] = p
+		w.WriteHeader(http.StatusNoContent)
+	})
+	// Lists in this world answer at most this many rows per page:
+	// POST /__e2e/page-size {"limit":1}.
+	mux.HandleFunc("/__e2e/page-size", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Limit int `json:"limit"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&b); err != nil || b.Limit < 0 {
+			http.Error(w, "limit must be a non-negative number", http.StatusBadRequest)
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.world(cookie(r, worldCookie)).pageSize = b.Limit
+		w.WriteHeader(http.StatusNoContent)
+	})
+	// More pending access requests in this world, created before the seeded
+	// ones with later deadlines: POST /__e2e/seed/pending-requests {"count":25}.
+	mux.HandleFunc("/__e2e/seed/pending-requests", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Count int `json:"count"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&b); err != nil || b.Count < 1 || b.Count > 2000 {
+			http.Error(w, "count must be from 1 to 2000", http.StatusBadRequest)
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		seedPendingRequests(s.world(cookie(r, worldCookie)), b.Count, time.Now().UTC())
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("/__e2e/health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
@@ -596,9 +629,15 @@ func (s *server) list(wd *world, name string, r *fakes.RESTRequest) fakes.RESTRe
 			out = append(out, v)
 		}
 	}
+	if name == "access-requests" {
+		sortNewestFirst(out)
+	}
 	limit, _ := strconv.Atoi(r.Query.Get("limit"))
 	if limit <= 0 {
 		limit = 50
+	}
+	if wd.pageSize > 0 {
+		limit = min(limit, wd.pageSize)
 	}
 	start := 0
 	if c := r.Query.Get("cursor"); c != "" {

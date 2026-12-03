@@ -1,7 +1,7 @@
 // Routing of the admin UI. Without a session every path shows the login;
 // with one, each route renders inside the shell with its help page.
-import type { ReactNode } from "react";
-import { Spinner, match, useLocation } from "@zeroray/ui-kit";
+import { useEffect, type ReactNode } from "react";
+import { Spinner, match, navigate, useLocation } from "@zeroray/ui-kit";
 import { useI18n } from "./i18n/I18nProvider.tsx";
 import { SessionProvider, useMeQuery } from "./session.tsx";
 import { Shell } from "./components/Shell.tsx";
@@ -21,6 +21,12 @@ import { homePath } from "./auth.ts";
 import "./pages/applicationExtras.tsx";
 import "./pages/sessionExtras.tsx";
 
+/** Replaces the current history entry with another path of the app. */
+function Redirect({ to }: { to: string }) {
+  useEffect(() => navigate(to, { replace: true }), [to]);
+  return null;
+}
+
 interface Route {
   help: HelpKey;
   page: ReactNode;
@@ -29,8 +35,9 @@ interface Route {
 function route(path: string, home: string): Route | null {
   let p: Record<string, string> | null;
   if (path === "/" || path === "") {
-    // An Access Approver may not open the dashboard; their home is the queue.
-    if (home === "/access-requests") return { help: "access-requests", page: <AccessRequestsPage /> };
+    // An Access Approver may not open the dashboard; their home is the
+    // queue. The URL changes to it, so its navigation entry is current.
+    if (home !== "/") return { help: "access-requests", page: <Redirect to={home} /> };
     return { help: "dashboard", page: <Dashboard /> };
   }
   if (match("/access-requests", path)) return { help: "access-requests", page: <AccessRequestsPage /> };

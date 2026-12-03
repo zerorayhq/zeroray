@@ -13,7 +13,19 @@ const approverOwn = "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e05";
 const carol = "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e06";
 const aliceGrant = "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01";
 
-const row = (page: import("@playwright/test").Page, text: string) => page.getByTestId("list-table").locator("tbody tr", { hasText: text });
+type Page = import("@playwright/test").Page;
+
+const row = (page: Page, text: string) => page.getByTestId("list-table").locator("tbody tr", { hasText: text });
+
+/** Every list of this test's world answers at most `limit` rows per page (fake hook). */
+async function pageSize(page: Page, limit: number): Promise<void> {
+  expect((await page.request.post("/__e2e/page-size", { data: { limit } })).status()).toBe(204);
+}
+
+/** Adds pending requests created before the seeded ones, with later deadlines (fake hook). */
+async function seedPending(page: Page, count: number): Promise<void> {
+  expect((await page.request.post("/__e2e/seed/pending-requests", { data: { count } })).status()).toBe(204);
+}
 
 test.describe("Policy Administrator", () => {
   test.use({ role: "Policy Administrator" });
@@ -37,6 +49,44 @@ test.describe("Policy Administrator", () => {
     await expect(rows.nth(3).getByTestId("approve")).toHaveCount(0);
     await expect(rows.nth(3).getByTestId("reject")).toHaveCount(0);
     await expect(rows.nth(2).getByTestId("approve")).toHaveCount(1);
+    await expect(page.getByTestId("list-incomplete")).toHaveCount(0);
+  });
+
+  test("FR-ADM-05: the queue order holds across pages of the newest-first API", async ({ page }) => {
+    // One row per page: the API order (newest first) is the reverse of the deadline order.
+    await pageSize(page, 1);
+    await page.goto("/access-requests");
+    await ready(page);
+    const rows = page.getByTestId("list-table").locator("tbody tr");
+    await expect(rows).toHaveCount(4);
+    await expect(rows.nth(0)).toContainText("E2E Access Approver");
+    await expect(rows.nth(1)).toContainText("Carol Svoboda");
+    await expect(rows.nth(2)).toContainText("Alice Novak");
+    await expect(rows.nth(3)).toContainText("E2E Policy Administrator");
+    // The whole queue is loaded: no "Load more" and no notice.
+    await expect(page.getByTestId("load-more")).toHaveCount(0);
+    await expect(page.getByTestId("list-incomplete")).toHaveCount(0);
+    // Other statuses page in the API's order.
+    await page.getByTestId("filter-status").selectOption("");
+    await page.getByTestId("apply-filters").click();
+    await expect(rows).toHaveCount(1);
+    await expect(page.getByTestId("load-more")).toBeVisible();
+  });
+
+  test("FR-ADM-05: a queue longer than the cap says the list is incomplete", async ({ page }) => {
+    // 4 seeded and 25 more pending requests, one per page: the cap of 20 pages is reached.
+    await pageSize(page, 1);
+    await seedPending(page, 25);
+    await page.goto("/access-requests");
+    await ready(page);
+    await expect(page.getByTestId("list-incomplete")).toBeVisible();
+    await expect(page.getByTestId("list-incomplete")).toContainText("20 newest requests");
+    const rows = page.getByTestId("list-table").locator("tbody tr");
+    await expect(rows).toHaveCount(20);
+    await expect(rows.nth(0)).toContainText("E2E Access Approver");
+    await expect(rows.nth(4)).toContainText("Bulk User 001");
+    await expect(rows.nth(19)).toContainText("Bulk User 016");
+    await expect(page.getByTestId("pending-summary")).toContainText("29");
   });
 
   test("FR-ADM-05: approve a request with a shortened duration", async ({ page }) => {
@@ -89,6 +139,27 @@ test.describe("Policy Administrator", () => {
     expect((await store(page, "access-requests")).find((r) => r.id === alice)!.approved_duration_seconds).toBe(2700);
     // Decided: no more buttons.
     await expect(page.getByTestId("approve")).toHaveCount(0);
+  });
+
+  test("FR-ADM-05: the comment limit counts the trimmed text in characters, not UTF-16 units", async ({ page }) => {
+    await page.goto(`/access-requests/${carol}`);
+    await ready(page);
+    await page.getByTestId("reject").click();
+    const dialog = page.getByTestId("reject-dialog");
+    const comment = dialog.getByTestId("reject-comment");
+    await comment.fill("a".repeat(501));
+    await expect(dialog.locator(".ok-error")).toBeVisible();
+    await expect(dialog.getByTestId("reject-confirm")).toBeDisabled();
+    // Surrounding spaces are not sent, so they do not count.
+    await comment.fill(`   ${"a".repeat(500)}   `);
+    await expect(dialog.getByTestId("reject-confirm")).toBeEnabled();
+    // 300 emoji are 600 UTF-16 units but 300 characters.
+    const emoji = "\u{1F600}".repeat(300);
+    await comment.fill(emoji);
+    await expect(dialog.locator(".ok-error")).toHaveCount(0);
+    await dialog.getByTestId("reject-confirm").click();
+    await expect(page.getByTestId("action-result")).toBeVisible();
+    expect((await store(page, "access-requests")).find((r) => r.id === carol)!.decision_comment).toBe(emoji);
   });
 
   test("FR-ADM-05: reject a request with a comment the user sees", async ({ page }) => {
@@ -185,6 +256,46 @@ test.describe("Policy Administrator", () => {
     await expect(page.getByTestId("details")).toContainText("Close finished early.");
   });
 
+  test("FR-POL-10: revoking a grant changed meanwhile shows the reload prompt (412)", async ({ page }) => {
+    await page.goto(`/temporary-grants/${aliceGrant}`);
+    await ready(page);
+    await page.getByTestId("action-revoke").click();
+    const dialog = page.getByTestId("action-dialog-revoke");
+    await dialog.getByTestId("action-reason").fill("Close finished early.");
+    await changeBehindTheScenes(page, `temporary-grants/${aliceGrant}`, { application_name: "Finance ledger (renamed)" });
+    await dialog.getByTestId("action-confirm").click();
+    await expect(dialog.getByTestId("decision-conflict")).toBeVisible();
+    expect((await store(page, "temporary-grants")).find((g) => g.id === aliceGrant)!.status).toBe("active");
+    await dialog.getByTestId("decision-reload").click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByTestId("details")).toContainText("Finance ledger (renamed)");
+    await page.getByTestId("action-revoke").click();
+    await page.getByTestId("action-reason").fill("Close finished early.");
+    await page.getByTestId("action-confirm").click();
+    await expect(page.getByTestId("action-result")).toBeVisible();
+    expect((await store(page, "temporary-grants")).find((g) => g.id === aliceGrant)!.status).toBe("revoked");
+  });
+
+  test("FR-POL-10: a grant that is no longer active and an over-long reason are refused", async ({ page }) => {
+    await page.goto(`/temporary-grants/${aliceGrant}`);
+    await ready(page);
+    await page.getByTestId("action-revoke").click();
+    const dialog = page.getByTestId("action-dialog-revoke");
+    const reason = dialog.getByTestId("action-reason");
+    // The reason is limited to 500 characters before the request.
+    await reason.fill("r".repeat(501));
+    await expect(dialog.locator(".ok-error")).toBeVisible();
+    await expect(dialog.getByTestId("action-confirm")).toBeDisabled();
+    await reason.fill(`  ${"r".repeat(500)}  `);
+    await expect(dialog.locator(".ok-error")).toHaveCount(0);
+    await reason.fill("Close finished early.");
+    await failNext(page, "revokeTemporaryGrant", { status: 409, type: "conflict", code: "grant_not_active", detail: "Refused: grant_not_active" });
+    await dialog.getByTestId("action-confirm").click();
+    await expect(dialog.getByTestId("error-code")).toHaveAttribute("data-code", "grant_not_active");
+    await expect(dialog.getByTestId("api-error")).not.toContainText("Refused: grant_not_active");
+    expect((await store(page, "temporary-grants")).find((g) => g.id === aliceGrant)!.status).toBe("active");
+  });
+
   test("FR-POL-08: the policy editor adds a temporary access rule and blocks an invalid maximum", async ({ page }) => {
     await page.goto("/policies/new");
     await ready(page);
@@ -222,6 +333,9 @@ test.describe("Access Approver", () => {
   test("FR-ADM-05: an Access Approver sees only access requests and temporary grants", async ({ page }) => {
     await page.goto("/");
     await ready(page);
+    // Home is the queue: the URL changes, so its navigation entry is current.
+    await expect(page).toHaveURL(/\/access-requests$/);
+    await expect(page.getByTestId("nav-access-requests")).toHaveAttribute("aria-current", "page");
     await expect(page.getByTestId("principal-roles")).toHaveText("Access Approver");
     await expect(page.getByTestId("list-access-requests")).toBeVisible();
     const links = page.getByTestId("nav").getByRole("link");
@@ -267,6 +381,43 @@ test.describe("Access Approver", () => {
     await page.getByTestId("action-reason").fill("No longer needed.");
     await page.getByTestId("action-confirm").click();
     await expect(page.getByTestId("action-result")).toBeVisible();
+  });
+
+  test("FR-ADM-05: without the application list the application filter takes a checked ID", async ({ page }) => {
+    await page.goto("/access-requests");
+    await ready(page);
+    const filter = page.getByTestId("filter-application_id");
+    await expect(filter).toHaveJSProperty("tagName", "INPUT");
+    await filter.fill("Finance ledger");
+    await page.getByTestId("apply-filters").click();
+    await expect(page.locator(".ok-field", { has: filter }).locator(".ok-error")).toHaveText("Enter a complete ID (UUID).");
+    await expect(page).toHaveURL(/\/access-requests$/);
+    // A hand-edited link is checked too, before any request.
+    await page.goto("/access-requests?application_id=finance");
+    await ready(page);
+    await expect(page.getByTestId("invalid-filters")).toBeVisible();
+    // The application of Carol's and the approver's own request.
+    await page.goto("/access-requests");
+    await ready(page);
+    await page.getByTestId("filter-application_id").fill("0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a91");
+    await page.getByTestId("apply-filters").click();
+    const rows = page.getByTestId("list-table").locator("tbody tr");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0)).toContainText("E2E Access Approver");
+    await expect(rows.nth(1)).toContainText("Carol Svoboda");
+  });
+
+  test("FR-ADM-05: the duration hint and error describe the duration fields", async ({ page }) => {
+    await page.goto(`/access-requests/${alice}`);
+    await ready(page);
+    await page.getByTestId("approve").click();
+    const group = page.getByTestId("approve-duration");
+    const hintId = `approve-hint-${alice}`;
+    await expect(group).toHaveAttribute("aria-describedby", hintId);
+    await expect(page.locator(`#${hintId}`)).toBeVisible();
+    await expect(group).toHaveAccessibleDescription(/At least 15 minutes/);
+    await page.getByTestId("approve-hours").fill("9");
+    await expect(group).toHaveAttribute("aria-describedby", `${hintId} approve-duration-error-${alice}`);
   });
 
   for (const scheme of ["light", "dark"] as const) {
