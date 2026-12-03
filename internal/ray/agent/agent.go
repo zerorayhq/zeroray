@@ -98,6 +98,8 @@ type Agent struct {
 	streams map[*stream]struct{}
 	probes  map[string]*commonv1.TargetProbe
 	sink    func([]*commonv1.AuditRecord)
+
+	supersededLog logThrottle // "host key report skipped" lines
 }
 
 // stream is a registered stream. target and closed are guarded by Agent.mu;

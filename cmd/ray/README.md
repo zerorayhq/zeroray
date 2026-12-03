@@ -32,8 +32,11 @@ match the Compose file in `deploy/ray/` (agreed with WS12 on #38):
    continue on the old certificate. The renewed certificate must chain to the CA from enrollment. After a
    renewal the tunnels are rotated make-before-break: each slot opens a tunnel with the new certificate, then
    the old tunnel gets `Drain` and closes once its last stream ended (at the latest at the old certificate's
-   expiry). Signed reports (`SshHostKeyReport`) are not sent on a tunnel that still carries a superseded
-   certificate.
+   expiry). A stream counts as ended when its handler returns, not at a half-close. A tunnel whose handshake
+   overlapped the renewal is rotated as soon as it registers. If the data plane refuses the replacement, the
+   old tunnel keeps serving until a replacement is accepted. Signed reports (`SshHostKeyReport`) are not sent
+   on a tunnel that still carries a superseded certificate; each skip is logged at Info, at most once a
+   minute, with the number of skips held back since the last line.
 4. Remote streams (`STREAM_TYPE_REMOTE`, RDP, VNC, SSH and telnet applications) pass the same grant and
    allow-list checks; then WS6's gateway (`internal/ray/remote`) verifies the signed connection
    parameters, opens stored credentials and runs the guacd session. Revoking the session or the ray,

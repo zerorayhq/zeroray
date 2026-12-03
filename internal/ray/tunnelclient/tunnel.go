@@ -44,7 +44,7 @@ type Tunnel struct {
 	// then retires this tunnel (make-before-break).
 	rotateOnce sync.Once
 	rotate     chan struct{}
-	streams    atomic.Int64 // data streams handed to the Handler and not yet closed
+	streams    atomic.Int64 // data streams whose HandleStream has not returned
 }
 
 // ClientCertificate returns the client certificate this tunnel presented
@@ -207,27 +207,14 @@ func (t *Tunnel) acceptLoop() {
 			t.end(tunnelv1.CloseCode_CLOSE_CODE_UNSPECIFIED)
 			return
 		}
+		// A stream counts as open until HandleStream returns, not until
+		// its first Close: Close on a yamux stream is only a half-close,
+		// and a rotated tunnel must not be retired under a live session
+		// (FR-CON-02).
 		t.streams.Add(1)
-		go t.client.cfg.Handler.HandleStream(t, &trackedStream{Conn: s, t: t})
+		go func() {
+			defer t.streams.Add(-1)
+			t.client.cfg.Handler.HandleStream(t, s)
+		}()
 	}
-}
-
-// trackedStream counts a data stream as open on its tunnel until Close.
-type trackedStream struct {
-	net.Conn
-	t    *Tunnel
-	once sync.Once
-}
-
-func (s *trackedStream) Close() error {
-	s.once.Do(func() { s.t.streams.Add(-1) })
-	return s.Conn.Close()
-}
-
-// CloseWrite keeps the half-close of the underlying stream.
-func (s *trackedStream) CloseWrite() error {
-	if cw, ok := s.Conn.(interface{ CloseWrite() error }); ok {
-		return cw.CloseWrite()
-	}
-	return s.Close()
 }
