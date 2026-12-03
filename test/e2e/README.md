@@ -108,9 +108,12 @@ and everybody else may request for at most an hour, and one nobody may open with
   reject, no decision in `allowed_actions`, the queue's `decisions_blocked_reason`, and 409 `in_use` when the
   provider is deleted; naming the approver's own provider allows decisions again. The setting is global: it is
   changed for a few seconds only, a cleanup registered before the first change restores the original value
-  before the provider is deleted, and leftovers of crashed runs are removed at the start. Do not run it at the
-  same time as other approvals on the same installation. The step skips while the control plane does not apply
-  the rule (before #150). The approver then approves the user's request for 30 of the 60 minutes, a new request is refused
+  before the provider is deleted, and the original value is logged first. A `go test` timeout or a kill skips the
+  cleanup and leaves the setting naming the disabled provider (no approvals possible): the next run clears it to
+  `null` and deletes such leftovers once they are older than an hour, so restore any other original value by
+  hand from the log. Do not run it at the same time as other approvals on the same installation. The step skips
+  only when the settings update is refused at `/policy/access_approver_idp_id` (400 or 422) or the queue has no
+  `decisions_blocked_reason` (control plane before #150); any other failure fails the test. The approver then approves the user's request for 30 of the 60 minutes, a new request is refused
   with `access_active`, the user reaches the target with `temporary_access_until` on the launcher, and revoking
   the grant must refuse the user within 10 seconds. With `ZERORAY_E2E_ACCESS_EXPIRY=1` a 15-minute grant also
   expires.

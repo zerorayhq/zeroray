@@ -79,7 +79,10 @@ UXT_SECRETS_FILE=/run/secrets/tour.json npm run tour -- run
    temporary grant. A feature that needs a missing capability is **not run**,
    never passed.
 3. **Sweep** (level full): run-scoped objects (`uxt-<yyyymmddhhmm>-<hex4>-…`)
-   older than 24 hours are deleted.
+   older than 24 hours are deleted, identity providers by `display_name`. Before
+   that, the approver identity provider setting is cleared to null when it names
+   a run-scoped provider of a run that started more than an hour ago, so a
+   crashed `access-requests.approver-idp` run does not leave approvals blocked.
 4. **Features** run one at a time. Every object a feature creates is named
    with the run ID and removed by the feature's cleanup, also when it fails.
 

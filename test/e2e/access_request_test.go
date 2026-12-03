@@ -558,6 +558,13 @@ func checkApproverIdpRule(t *testing.T, ctx context.Context, sys harness.System,
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Logged so that an operator can restore it by hand if the process is
+	// killed before the cleanup runs (the next run clears it to null).
+	if orig == nil {
+		t.Logf("access_approver_idp_id before the check: null")
+	} else {
+		t.Logf("access_approver_idp_id before the check: %s", orig)
+	}
 	disabled := createDisabledIdp(t, ctx, sys, approverIdpPrefix+" "+run)
 	t.Cleanup(func() {
 		// Restore first: the provider cannot be deleted while the setting names it.
@@ -575,8 +582,12 @@ func checkApproverIdpRule(t *testing.T, ctx context.Context, sys harness.System,
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status != http.StatusOK {
+	switch {
+	case status == http.StatusOK:
+	case (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) && bytes.Contains(body, []byte("/policy/access_approver_idp_id")):
 		t.Skipf("the control plane does not accept access_approver_idp_id (status %d: %s); needs the WS1 and WS3 change of #147", status, body)
+	default:
+		t.Fatalf("set access_approver_idp_id to the disabled provider: status %d: %s", status, body)
 	}
 	reason := decisionsBlockedReason(t, ctx, approver)
 	if reason == "" {
@@ -691,7 +702,7 @@ func setApproverIdp(ctx context.Context, sys harness.System, id *uuid.UUID) (int
 			return 0, nil, err
 		}
 		if cur.JSON200 == nil || cur.HTTPResponse == nil {
-			return cur.StatusCode(), cur.Body, nil
+			return 0, nil, fmt.Errorf("get settings: status %d: %s", cur.StatusCode(), cur.Body)
 		}
 		etag := cur.HTTPResponse.Header.Get("ETag")
 		if etag == "" && cur.JSON200.Etag != nil {
@@ -759,8 +770,15 @@ func deleteIdp(ctx context.Context, sys harness.System, id uuid.UUID) error {
 	return nil
 }
 
+// approverIdpStaleAfter is the age after which a disabled "e2e approver idp"
+// provider counts as left over by a crashed run rather than in use by a
+// concurrent one; the check itself takes seconds.
+const approverIdpStaleAfter = time.Hour
+
 // removeApproverIdps removes the disabled providers of earlier runs that did
-// not clean up, and clears the setting first when it names one of them.
+// not clean up (created more than approverIdpStaleAfter ago), and first
+// clears the setting to null when it names one of them: a run killed or timed
+// out before its cleanup leaves the setting naming its provider.
 func removeApproverIdps(t *testing.T, ctx context.Context, sys harness.System) {
 	t.Helper()
 	var leftovers []uuid.UUID
@@ -771,7 +789,8 @@ func removeApproverIdps(t *testing.T, ctx context.Context, sys harness.System) {
 			t.Fatalf("list identity providers: %v", statusOf(res, err))
 		}
 		for _, p := range res.JSON200.Items {
-			if p.Id != nil && !p.Enabled && strings.HasPrefix(p.DisplayName, approverIdpPrefix) {
+			if p.Id != nil && !p.Enabled && strings.HasPrefix(p.DisplayName, approverIdpPrefix) &&
+				p.CreatedAt != nil && time.Since(*p.CreatedAt) > approverIdpStaleAfter {
 				leftovers = append(leftovers, *p.Id)
 			}
 		}
@@ -791,6 +810,7 @@ func removeApproverIdps(t *testing.T, ctx context.Context, sys harness.System) {
 		if status, body, err := setApproverIdp(ctx, sys, nil); err != nil || status != http.StatusOK {
 			t.Fatalf("clear access_approver_idp_id left by an earlier run: status %d, %v: %s", status, err, body)
 		}
+		t.Logf("cleared access_approver_idp_id, which named provider %s left by an earlier run", *cur)
 	}
 	for _, id := range leftovers {
 		if err := deleteIdp(ctx, sys, id); err != nil {
