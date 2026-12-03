@@ -29,6 +29,8 @@ export interface RefSource {
 export type Values = Record<string, unknown>;
 
 export interface FieldDef {
+  /** Cross-field check on the current values; false shows patternMessage. */
+  check?: (v: Values) => boolean;
   /** Dotted path in the API object, for example "target.host". */
   path: string;
   label: MessageKey;
@@ -124,4 +126,8 @@ export interface ResourceDef<T = Record<string, unknown>> {
   deleteLabel?: MessageKey;
   /** Extra content on the detail page (for example the policy assignment). */
   extra?: (item: T, reload: () => void) => ReactNode;
+  /** Extra header controls of the detail page; done shows a message and reloads. */
+  headerExtra?: (item: T, done: (message: string) => void) => ReactNode;
+  /** Order of the loaded rows (for example the pending queue, oldest deadline first). */
+  sortRows?: (rows: readonly T[]) => T[];
 }

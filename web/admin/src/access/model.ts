@@ -1,0 +1,116 @@
+// Pure logic of the access request and temporary grant pages (FR-ADM-05,
+// FR-POL-08 to FR-POL-10, priority L, ADR-0069): durations, the order of
+// the pending queue and of the grant list, the approval duration check and
+// the problem codes the decision actions answer with.
+
+/** Shortest duration an approver may grant (ADR-0069 decision 2). */
+export const minDurationSeconds = 15 * 60;
+/** Longest duration of any request (720 hours). */
+export const maxDurationSeconds = 720 * 3600;
+
+export interface DurationParts {
+  hours: number;
+  minutes: number;
+}
+
+/** Whole hours and the remaining whole minutes of a duration in seconds. */
+export function durationParts(seconds: number): DurationParts {
+  const total = Math.max(0, Math.floor(seconds / 60));
+  return { hours: Math.floor(total / 60), minutes: total % 60 };
+}
+
+/** Seconds of a duration entered as hours and minutes; null when either is not a whole number. */
+export function durationSeconds(hours: number | null, minutes: number | null): number | null {
+  const h = hours ?? 0;
+  const m = minutes ?? 0;
+  if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || m < 0) return null;
+  return (h * 60 + m) * 60;
+}
+
+export type DurationProblem = "invalid" | "tooShort" | "tooLong";
+
+/**
+ * Checks an approved duration against the request: whole minutes, at least
+ * 15 minutes and at most the requested duration (the API answers 422
+ * duration_out_of_range otherwise).
+ */
+export function approvalDurationProblem(seconds: number | null, requestedSeconds: number): DurationProblem | null {
+  if (seconds === null || !Number.isInteger(seconds) || seconds % 60 !== 0) return "invalid";
+  if (seconds < minDurationSeconds) return "tooShort";
+  if (seconds > requestedSeconds || seconds > maxDurationSeconds) return "tooLong";
+  return null;
+}
+
+/**
+ * The approval body: the duration is sent only when the approver shortened
+ * it (the API defaults to the requested duration), the comment only when
+ * one was entered.
+ */
+export function approvalBody(seconds: number, requestedSeconds: number, comment: string): { duration_seconds?: number; comment?: string } {
+  const body: { duration_seconds?: number; comment?: string } = {};
+  if (seconds !== requestedSeconds) body.duration_seconds = seconds;
+  const c = comment.trim();
+  if (c) body.comment = c;
+  return body;
+}
+
+interface Dated {
+  status?: unknown;
+  decision_deadline?: unknown;
+  created_at?: unknown;
+  not_after?: unknown;
+}
+
+const time = (v: unknown): number => {
+  const n = typeof v === "string" ? Date.parse(v) : Number.NaN;
+  return Number.isNaN(n) ? Number.POSITIVE_INFINITY : n;
+};
+
+/**
+ * The access request queue: pending requests first, oldest decision
+ * deadline first (ADR-0069 UI flow 2); the rest keep the API's order
+ * (newest first).
+ */
+export function sortAccessRequests<T extends Dated>(rows: readonly T[]): T[] {
+  const pending = rows.filter((r) => r.status === "pending").sort((a, b) => time(a.decision_deadline) - time(b.decision_deadline));
+  return [...pending, ...rows.filter((r) => r.status !== "pending")];
+}
+
+/**
+ * The temporary grant list: active grants first, the one that ends first at
+ * the top (ADR-0069 UI flow 3); the rest keep the API's order.
+ */
+export function sortTemporaryGrants<T extends Dated>(rows: readonly T[]): T[] {
+  const active = rows.filter((r) => r.status === "active").sort((a, b) => time(a.not_after) - time(b.not_after));
+  return [...active, ...rows.filter((r) => r.status !== "active")];
+}
+
+/** Seconds from now until the end of a grant, never negative; null without a valid end. */
+export function remainingSeconds(notAfter: unknown, now: number = Date.now()): number | null {
+  const end = time(notAfter);
+  if (end === Number.POSITIVE_INFINITY) return null;
+  return Math.max(0, Math.floor((end - now) / 1000));
+}
+
+/** Problem codes of the decision and revocation actions that the UI explains in words. */
+export const decisionProblemCodes = [
+  "self_decision_forbidden",
+  "person_key_missing",
+  "approval_requires_user",
+  "request_not_pending",
+  "request_not_requestable",
+  "access_active",
+  "duration_out_of_range",
+  "grant_not_active",
+] as const;
+export type DecisionProblemCode = (typeof decisionProblemCodes)[number];
+
+/** The known problem code of an API error, or null. */
+export function decisionProblem(code: string | undefined | null): DecisionProblemCode | null {
+  return code && (decisionProblemCodes as readonly string[]).includes(code) ? (code as DecisionProblemCode) : null;
+}
+
+/** Whether the request's allowed_actions offer the action to the caller. */
+export function allows(item: { allowed_actions?: unknown }, action: string): boolean {
+  return Array.isArray(item.allowed_actions) && item.allowed_actions.includes(action);
+}

@@ -17,7 +17,7 @@ export interface PolicyDocument {
 
 export const schemaId = "zeroray.policy/v1";
 
-export const ruleTypes = ["group", "user", "ip_range", "country", "mfa", "time_period", "date_range", "browser", "browser_min_version", "os", "webhook"] as const;
+export const ruleTypes = ["group", "user", "ip_range", "country", "mfa", "time_period", "date_range", "browser", "browser_min_version", "os", "webhook", "temporary_access"] as const;
 export type RuleType = (typeof ruleTypes)[number];
 
 export const logicalKinds = ["all", "any", "not", "ref"] as const;
@@ -29,6 +29,11 @@ export const osFamilies = ["windows", "macos", "linux", "ios", "android", "chrom
 export const weekdays = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 export const onPendingValues = ["pending", "allow", "deny"] as const;
 export const onErrorValues = ["allow", "deny"] as const;
+
+/** Bounds of temporary_access max_hours (priority L, ADR-0069 decision 2). */
+export const maxHoursMin = 1;
+export const maxHoursMax = 720;
+export const maxHoursDefault = 8;
 
 /** Rules a user can forge (User-Agent, Client Hints): shown as hygiene signals only (section 7.3). */
 export const hygieneRules: readonly RuleType[] = ["browser", "browser_min_version", "os"];
@@ -93,6 +98,9 @@ export function newNode(type: NodeType, label?: string): PolicyNode {
       return withLabel({ rule: "mfa", methods: ["otp", "hwk"] });
     case "rule:webhook":
       return withLabel({ rule: "webhook", endpoint: "" });
+    case "rule:temporary_access":
+      // max_hours is optional (default 8); the editor leaves it out until set.
+      return withLabel({ rule: "temporary_access" });
   }
 }
 
@@ -185,7 +193,8 @@ export type IssueCode =
   | "country"
   | "cidr"
   | "minVersion"
-  | "mfaList";
+  | "mfaList"
+  | "maxHours";
 
 export interface Issue {
   /** JSON pointer of the node (or "" for the document). */
@@ -208,6 +217,7 @@ const ruleKeys: Record<RuleType, readonly string[]> = {
   ip_range: ["rule", "in", "label"],
   mfa: ["rule", "methods", "acr", "label"],
   webhook: ["rule", "endpoint", "on_pending", "on_error", "label"],
+  temporary_access: ["rule", "max_hours", "label"],
 };
 
 function validDate(s: string): boolean {
@@ -347,6 +357,13 @@ function validateNode(node: unknown, p: string, issues: Issue[]): void {
       if (node.on_pending !== undefined && oneOf(onPendingValues)(node.on_pending)) issues.push({ node: p, field: "on_pending", code: "enum", params: { value: String(node.on_pending) } });
       if (node.on_error !== undefined && oneOf(onErrorValues)(node.on_error)) issues.push({ node: p, field: "on_error", code: "enum", params: { value: String(node.on_error) } });
       break;
+    case "temporary_access": {
+      const h = node.max_hours;
+      if (h !== undefined && (typeof h !== "number" || !Number.isInteger(h) || h < maxHoursMin || h > maxHoursMax)) {
+        issues.push({ node: p, field: "max_hours", code: "maxHours", params: { min: maxHoursMin, max: maxHoursMax } });
+      }
+      break;
+    }
   }
 }
 

@@ -10,7 +10,7 @@ import { Link } from "./Link.tsx";
  */
 export function PermissionPage() {
   const { t } = useI18n();
-  const { principal } = useSession();
+  const { principal, home } = useSession();
   return (
     <section data-testid="permission-page">
       <PageHeader title={t("permission.title")} />
@@ -18,12 +18,15 @@ export function PermissionPage() {
         <p>{t("permission.roles", { roles: principal.roles.map((r) => t(`role.${roleKey(r)}`)).join(", ") })}</p>
       </Alert>
       <p>
-        <Link href="/">{t("permission.back")}</Link>
+        <Link href={home}>{t(home === "/" ? "permission.back" : "permission.backRequests")}</Link>
       </p>
     </section>
   );
 }
 
-export function roleKey(role: string): "system" | "policy" | "auditor" {
-  return role === "System Administrator" ? "system" : role === "Policy Administrator" ? "policy" : "auditor";
+export function roleKey(role: string): "system" | "policy" | "auditor" | "approver" {
+  if (role === "System Administrator") return "system";
+  if (role === "Policy Administrator") return "policy";
+  if (role === "Access Approver") return "approver";
+  return "auditor";
 }

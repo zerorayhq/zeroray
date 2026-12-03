@@ -28,6 +28,7 @@ export function DryRun({ policyId, draft, draftValid, onResult }: { policyId: st
   const [ua, setUa] = useState("");
   const [time, setTime] = useState("");
   const [useDraft, setUseDraft] = useState(true);
+  const [temporaryAccess, setTemporaryAccess] = useState(false);
   const [verdicts, setVerdicts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -53,6 +54,7 @@ export function DryRun({ policyId, draft, draftValid, onResult }: { policyId: st
       const body: Record<string, unknown> = { subject: subj, context };
       if (Object.keys(wv).length > 0) body.webhook_verdicts = wv;
       if (useDraft) body.document = draft;
+      if (temporaryAccess) body.temporary_access_active = true;
       const r = await api.post<Result>(resourcePath("/policies", policyId, ":evaluate"), body);
       setResult(r.data);
       onResult(r.data);
@@ -104,6 +106,10 @@ export function DryRun({ policyId, draft, draftValid, onResult }: { policyId: st
           <input type="checkbox" checked={useDraft} onChange={(e) => setUseDraft(e.target.checked)} data-testid="dry-use-draft" />
           {t("dryrun.useDraft")}
         </label>
+        <label className="ok-check">
+          <input type="checkbox" checked={temporaryAccess} onChange={(e) => setTemporaryAccess(e.target.checked)} data-testid="dry-temporary-access" />
+          {t("dryrun.temporaryAccess")}
+        </label>
         {useDraft && !draftValid ? (
           <Alert tone="warning">
             <p>{t("dryrun.draftInvalid")}</p>
@@ -124,6 +130,28 @@ export function DryRun({ policyId, draft, draftValid, onResult }: { policyId: st
             <span data-testid="dry-reason">{t(`reason.${result.reason}` as MessageKey)}</span>
             {result.deciding_path ? <span className="muted">{` · ${t("dryrun.decidingPath", { path: result.deciding_path })}`}</span> : null}
           </p>
+          {result.requestable_by_policy !== undefined || result.depends_on_temporary_grant !== undefined ? (
+            <dl className="details" data-testid="dry-temporary">
+              {result.requestable_by_policy !== undefined ? (
+                <div>
+                  <dt>{t("dryrun.requestable")}</dt>
+                  <dd data-testid="dry-requestable">{result.requestable_by_policy ? t("common.yes") : t("common.no")}</dd>
+                </div>
+              ) : null}
+              {result.max_duration_hours !== undefined ? (
+                <div>
+                  <dt>{t("dryrun.maxDuration")}</dt>
+                  <dd data-testid="dry-max-duration">{typeof result.max_duration_hours === "number" ? t("duration.hours", { count: result.max_duration_hours }) : t("common.empty")}</dd>
+                </div>
+              ) : null}
+              {result.depends_on_temporary_grant !== undefined ? (
+                <div>
+                  <dt>{t("dryrun.dependsOnGrant")}</dt>
+                  <dd data-testid="dry-depends">{result.depends_on_temporary_grant ? t("common.yes") : t("common.no")}</dd>
+                </div>
+              ) : null}
+            </dl>
+          ) : null}
           <DataTable
             caption={t("dryrun.trace")}
             columns={[

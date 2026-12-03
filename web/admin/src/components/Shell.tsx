@@ -4,11 +4,12 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, isLanguage, languageNames, languages, useLocation } from "@zeroray/ui-kit";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import { useSession } from "../session.tsx";
-import { navigation, isActive } from "../nav.ts";
+import { navigation, isActive, pendingBadgeHref } from "../nav.ts";
 import type { HelpKey } from "../help.ts";
 import { HelpPanel } from "./HelpPanel.tsx";
 import { Link } from "./Link.tsx";
 import { roleKey } from "./PermissionPage.tsx";
+import { PendingBadge } from "../access/pending.tsx";
 
 const helpStorageKey = "zeroray.admin.help";
 
@@ -22,7 +23,7 @@ function readHelpOpen(): boolean {
 
 export function Shell({ help, children }: { help: HelpKey; children: ReactNode }) {
   const { t, language, setLanguage } = useI18n();
-  const { principal, can, logout } = useSession();
+  const { principal, can, logout, home } = useSession();
   const { path } = useLocation();
   const [helpOpen, setHelpOpen] = useState(readHelpOpen);
   const [navOpen, setNavOpen] = useState(false);
@@ -58,7 +59,7 @@ export function Shell({ help, children }: { help: HelpKey; children: ReactNode }
         <Button variant="ghost" className="nav-toggle" aria-expanded={navOpen} aria-controls="main-nav" onClick={() => setNavOpen((o) => !o)}>
           {t("shell.menu")}
         </Button>
-        <Link className="brand" href="/">
+        <Link className="brand" href={home}>
           <img src="/ui/favicon.svg" alt="" width="24" height="24" />
           <span>{t("app.name")}</span>
         </Link>
@@ -99,6 +100,7 @@ export function Shell({ help, children }: { help: HelpKey; children: ReactNode }
                   <li key={i.href}>
                     <Link href={i.href} aria-current={isActive(i.href, path) ? "page" : undefined} data-testid={`nav-${i.href === "/" ? "dashboard" : i.href.slice(1)}`}>
                       {t(i.label)}
+                      {i.href === pendingBadgeHref && can("approveAccessRequest") ? <PendingBadge /> : null}
                     </Link>
                   </li>
                 ))}

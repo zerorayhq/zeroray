@@ -22,6 +22,8 @@ export const settingsFields: readonly FieldDef[] = [
   { path: "recording.notice.de", label: "field.noticeDe", hint: "hint.notice", kind: "textarea", required: true },
   { path: "audit.retention_days", label: "field.auditRetention", kind: "number", min: 30, max: 3650 },
   { path: "policy.webhook_pending_timeout_seconds", label: "field.pendingTimeout", hint: "hint.pendingTimeout", kind: "number", min: 1, max: 120 },
+  // How long an access request waits for a decision (FR-POL-09, priority L, ADR-0069).
+  { path: "policy.access_request_pending_timeout_seconds", label: "field.accessRequestTimeout", hint: "hint.accessRequestTimeout", kind: "number", min: 3600, max: 604800 },
   { path: "upstream_trust.ca_bundle_pem", label: "field.upstreamTrust", hint: "hint.upstreamTrust", kind: "pem" },
   { path: "break_glass.enabled", label: "field.breakGlass", hint: "hint.breakGlass", kind: "checkbox" },
 ];

@@ -23,6 +23,9 @@ const pages = [
   "/settings",
   "/admin-role-mappings",
   "/api-tokens/new",
+  // Time-limited access (FR-ADM-05, priority L, ADR-0069).
+  "/access-requests",
+  "/temporary-grants",
 ];
 
 // One test per page and scheme, so a loaded CI runner stays within the

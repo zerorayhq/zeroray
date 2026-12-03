@@ -137,6 +137,10 @@ export function validate(fields: readonly FieldDef[], mode: Mode, values: Values
   const errors: FieldErrors = {};
   for (const f of activeFields(fields, mode, values)) {
     const v = values[f.path];
+    if (f.check && !f.check(values)) {
+      errors[f.path] = { kind: "pattern" };
+      continue;
+    }
     const empty =
       v === null ||
       v === undefined ||

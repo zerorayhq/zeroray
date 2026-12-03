@@ -11,6 +11,8 @@ export const helpKeys = [
   "applications",
   "policies",
   "webhook-endpoints",
+  "access-requests",
+  "temporary-grants",
   "ray-groups",
   "rays",
   "enrollment-tokens",

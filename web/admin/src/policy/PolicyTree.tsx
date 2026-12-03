@@ -14,6 +14,9 @@ import {
   hygieneRules,
   isObject,
   logicalKinds,
+  maxHoursDefault,
+  maxHoursMax,
+  maxHoursMin,
   newNode,
   nodeType,
   onErrorValues,
@@ -341,6 +344,26 @@ function RuleParams({ rule, node, set, fieldError, tid }: { rule: RuleType; node
               testId={`onerror${tid}`}
             />
           </div>
+        </div>
+      );
+    case "temporary_access":
+      // Priority L (FR-POL-08, ADR-0069): true while the user holds an
+      // approved temporary grant; makes the application requestable.
+      return (
+        <div className="rule-params">
+          <p className="muted" data-testid="temporary-access-note">
+            {t("policy.hint.temporaryAccess")}
+          </p>
+          <NumberField
+            label={t("policy.param.maxHours")}
+            hint={t("policy.hint.maxHours", { min: maxHoursMin, max: maxHoursMax, default: maxHoursDefault })}
+            value={typeof node.max_hours === "number" ? node.max_hours : null}
+            min={maxHoursMin}
+            max={maxHoursMax}
+            onChange={(v) => set("max_hours", v === null || Number.isNaN(v) ? undefined : v)}
+            error={fieldError("max_hours")}
+            testId={`maxhours${tid}`}
+          />
         </div>
       );
   }

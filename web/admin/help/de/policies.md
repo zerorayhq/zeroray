@@ -9,3 +9,5 @@ Eine Richtlinie ist ein Baum aus Regeln, verknüpft mit **alle** (UND), **eine v
 - Änderungen wirken innerhalb von 10 Sekunden auf aktive Sitzungen; eine nicht mehr erlaubte Sitzung wird beendet.
 
 Hat jemand anderes die Richtlinie während Ihrer Bearbeitung gespeichert, werden Sie gefragt, wie die beiden Fassungen zusammengeführt werden sollen.
+
+- Die Regel **Befristeter Zugriff** ist wahr, solange der Benutzer eine genehmigte befristete Freigabe hat, und lässt berechtigte Benutzer im Portal Zugriff anfragen. **Höchstdauer** begrenzt die Anfrage (Standard 8 Stunden, höchstens 720). Der Probelauf kann eine aktive Freigabe annehmen und zeigt, ob der Benutzer Zugriff anfragen könnte.

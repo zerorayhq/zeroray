@@ -113,7 +113,8 @@ export function ResourceListPage({ def, intro }: { def: AnyDef; intro?: ReactNod
     getNextPageParam: (last) => last.next_cursor ?? undefined,
   });
   if (!can(def.ops.list)) return <PermissionPage />;
-  const rows = list.data?.pages.flatMap((p) => p.items) ?? [];
+  const loaded = list.data?.pages.flatMap((p) => p.items) ?? [];
+  const rows = def.sortRows ? def.sortRows(loaded) : loaded;
   const columns = def.columns.map((c) => ({
     key: c.key,
     header: t(c.header),
@@ -315,6 +316,12 @@ export function ResourceDetailPage({ def, id }: { def: AnyDef; id: string }) {
         title={def.name(item) || t(def.singular)}
         actions={
           <>
+            {def.headerExtra
+              ? def.headerExtra(item, (m) => {
+                  setMessage(m);
+                  reload();
+                })
+              : null}
             {actions.map((a) => (
               <ActionButton
                 key={a.key}

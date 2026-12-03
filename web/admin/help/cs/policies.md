@@ -9,3 +9,5 @@ Pravidlo je strom podmínek spojených pomocí **všechny** (A), **kterákoli** 
 - Změny se do aktivních relací promítnou do 10 sekund; relace, která už není povolena, skončí.
 
 Pokud pravidlo mezitím uložil někdo jiný, budete dotázáni, jak obě verze sloučit.
+
+- Podmínka **Dočasný přístup** platí, dokud má uživatel schválené dočasné oprávnění, a umožní oprávněným uživatelům požádat o přístup v portálu. **Nejdelší doba** omezuje žádost (výchozí 8 hodin, nejvýše 720). Zkušební vyhodnocení může předpokládat aktivní oprávnění a ukáže, zda by uživatel mohl o přístup požádat.

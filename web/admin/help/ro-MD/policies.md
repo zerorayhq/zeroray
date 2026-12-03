@@ -9,3 +9,5 @@ O politică este un arbore de reguli combinate cu **toate** (ȘI), **oricare** (
 - Modificările ajung la sesiunile active în 10 secunde; o sesiune care nu mai este permisă se încheie.
 
 Dacă altcineva a salvat politica în timp ce o editați, veți fi întrebat cum să îmbinați cele două versiuni.
+
+- Regula **Acces temporar** este adevărată cât timp utilizatorul are o permisiune temporară aprobată și le permite utilizatorilor eligibili să solicite acces în portal. **Durata maximă** limitează cererea (implicit 8 ore, cel mult 720). Simularea poate presupune o permisiune activă și arată dacă utilizatorul ar putea solicita acces.

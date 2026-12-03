@@ -1,0 +1,11 @@
+# Access requests
+
+Portal users can ask for time-limited access to an application whose policy contains a **Temporary access** rule. Each request names a duration and a justification.
+
+- The list opens with the pending requests; the one whose decision deadline comes first is at the top. The badge in the navigation shows how many requests wait.
+- **Approve** grants access from now for the requested duration. You may shorten it (at least 15 minutes), never lengthen it. Every other rule of the policy, such as a second factor or a time window, still applies when the user opens the application.
+- **Reject** ends the request. An optional comment is shown to the user in the portal.
+- Nobody decides their own request, also not under another login: the buttons are missing on your own requests. An administrator whose sign-in carries no person identifier cannot decide requests.
+- A request that nobody decides expires at its deadline (System settings).
+- Comments and justifications are written to the audit log and exported to the SIEM; do not enter secrets.
+- Policy Administrators and Access Approvers decide requests. System Administrators and Auditors can only view them.

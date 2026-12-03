@@ -9,3 +9,5 @@ Una policy è un albero di regole combinate con **tutte** (AND), **almeno una** 
 - Le modifiche raggiungono le sessioni attive entro 10 secondi; una sessione non più consentita termina.
 
 Se qualcun altro ha salvato la policy mentre la stavi modificando, ti viene chiesto come unire le due versioni.
+
+- La regola **Accesso temporaneo** è vera finché l'utente ha un'autorizzazione temporanea approvata e permette agli utenti idonei di richiedere l'accesso nel portale. **Durata massima** limita la richiesta (predefinita 8 ore, al massimo 720). La prova può presumere un'autorizzazione attiva e mostra se l'utente potrebbe richiedere l'accesso.

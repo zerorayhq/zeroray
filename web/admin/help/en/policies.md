@@ -9,3 +9,5 @@ A policy is a tree of rules combined with **all of** (AND), **any of** (OR) and 
 - Changes reach active sessions within 10 seconds; a session that is no longer allowed ends.
 
 If someone else saved the policy while you were editing, you are asked how to merge the two versions.
+
+- The **Temporary access** rule is true while the user holds an approved temporary grant and lets eligible users request access in the portal. **Maximum duration** limits the request (default 8 hours, at most 720). The dry-run can assume an active grant and shows whether the user could request access.

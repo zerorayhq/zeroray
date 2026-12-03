@@ -59,7 +59,14 @@ const (
 	breakGlassTOTP     = "123456"
 )
 
-var roleNames = []string{"System Administrator", "Policy Administrator", "Auditor"}
+// roleNames are the admin roles the test identity provider offers; Access
+// Approver is the fourth role of ADR-0069 (priority L).
+var roleNames = []string{"System Administrator", "Policy Administrator", "Auditor", "Access Approver"}
+
+// principalID is the user ID of the e2e principal with a role.
+func principalID(role string) string {
+	return "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a9" + strconv.Itoa(slices.Index(roleNames, role))
+}
 
 type item = map[string]any
 
@@ -80,6 +87,10 @@ type world struct {
 	exports  int
 	// tokens maps a replay token to the recording it was issued for.
 	tokens map[string]string
+	// failNext holds a problem the next call of an operation answers with
+	// (POST /__e2e/fail/<operationId>), for error paths the store cannot
+	// reach, such as a missing person identifier (ADR-0069).
+	failNext map[string]item
 }
 
 type server struct {
@@ -231,6 +242,24 @@ func TestServeAdminE2E(t *testing.T) {
 		c.items[i] = s.patched(wd, c.name, c.items[i], patch)
 		w.WriteHeader(http.StatusNoContent)
 	})
+	// The next call of an operation in this world answers with a problem:
+	// POST /__e2e/fail/<operationId> {"status":403,"type":"forbidden","code":"person_key_missing","detail":"..."}.
+	mux.HandleFunc("/__e2e/fail/", func(w http.ResponseWriter, r *http.Request) {
+		var p item
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		opID := strings.TrimPrefix(r.URL.Path, "/__e2e/fail/")
+		if _, ok := doc.Operation(opID); !ok {
+			http.NotFound(w, r)
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.world(cookie(r, worldCookie)).failNext[opID] = p
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("/__e2e/health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.Handle("/", admin.Handler())
 
@@ -305,7 +334,7 @@ func (s *server) world(id string) *world {
 	if w := s.worlds[id]; w != nil {
 		return w
 	}
-	w := &world{colls: map[string]*collection{}, versions: map[string][]item{}, tokens: map[string]string{}}
+	w := &world{colls: map[string]*collection{}, versions: map[string][]item{}, tokens: map[string]string{}, failNext: map[string]item{}}
 	for name, c := range s.byColl {
 		cc := *c
 		cc.items = clone(c.items).([]item)
@@ -321,6 +350,7 @@ func (s *server) world(id string) *world {
 	for _, p := range w.colls["policies"].items {
 		w.versions[str(p["id"])] = []item{{"version": p["version"], "document": clone(p["document"]), "created_at": p["updated_at"], "created_by": "Seed"}}
 	}
+	seedTimeLimitedAccess(w, time.Now().UTC())
 	s.worlds[id] = w
 	return w
 }
@@ -336,6 +366,12 @@ func (s *server) guard(op *oas.Operation, h fakes.RESTHandler) fakes.RESTHandler
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if wd := s.w(r); wd.failNext[op.ID] != nil {
+			p := wd.failNext[op.ID]
+			delete(wd.failNext, op.ID)
+			status := int(num(p["status"]))
+			return problemCode(status, str(p["type"]), str(p["code"]), str(p["detail"]))
+		}
 		return h(r)
 	}
 }
@@ -353,7 +389,7 @@ func (s *server) handler(op *oas.Operation) fakes.RESTHandler {
 				if it == nil {
 					return resp
 				}
-				return s.ok(http.StatusOK, s.view(wd, name, it))
+				return s.ok(http.StatusOK, s.view(wd, name, it, r.Header.Get(roleHeader)))
 			}
 		case c.create:
 			return func(r *fakes.RESTRequest) fakes.RESTResponse { return s.createItem(s.w(r), name, op, r) }
@@ -369,7 +405,7 @@ func (s *server) handler(op *oas.Operation) fakes.RESTHandler {
 			role := r.Header.Get(roleHeader)
 			short := strings.ToLower(strings.Fields(role)[0])
 			return s.ok(http.StatusOK, item{
-				"type": "admin_user", "id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a9" + strconv.Itoa(slices.Index(roleNames, role)),
+				"type": "admin_user", "id": principalID(role),
 				"display_name": "E2E " + role, "email": short + "@example.com", "idp_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71",
 				"roles": []string{role}, "csrf_token": "e2e-csrf-" + base64.RawURLEncoding.EncodeToString([]byte(r.Header.Get(worldHeader))),
 				"session_expires_at": time.Now().Add(8 * time.Hour).UTC().Format(time.RFC3339),
@@ -493,6 +529,14 @@ func (s *server) handler(op *oas.Operation) fakes.RESTHandler {
 			now := time.Now().UTC().Format(time.RFC3339)
 			return s.action(s.w(r), "sessions", r, http.StatusOK, item{"ended_at": now, "ended_reason": "terminated"})
 		}
+	case "approveAccessRequest":
+		return func(r *fakes.RESTRequest) fakes.RESTResponse { return s.decideAccessRequest(s.w(r), r, true) }
+	case "rejectAccessRequest":
+		return func(r *fakes.RESTRequest) fakes.RESTResponse { return s.decideAccessRequest(s.w(r), r, false) }
+	case "revokeTemporaryGrant":
+		return func(r *fakes.RESTRequest) fakes.RESTResponse { return s.revokeTemporaryGrant(s.w(r), r) }
+	case "evaluatePolicy":
+		return func(r *fakes.RESTRequest) fakes.RESTResponse { return evaluate(op, r) }
 	case "startRecordingReplay":
 		// The audited start of a playback (FR-REC-04): counts the replay and
 		// issues a token bound to the recording.
@@ -545,9 +589,11 @@ func (s *server) w(r *fakes.RESTRequest) *world { return s.world(r.Header.Get(wo
 // by q (name or display name), from and to (time), and paginates.
 func (s *server) list(wd *world, name string, r *fakes.RESTRequest) fakes.RESTResponse {
 	out := []item{}
+	role := r.Header.Get(roleHeader)
 	for _, it := range wd.colls[name].items {
-		if matches(it, r.Query) {
-			out = append(out, s.view(wd, name, it))
+		v := s.view(wd, name, it, role)
+		if matches(v, r.Query) {
+			out = append(out, v)
 		}
 	}
 	limit, _ := strconv.Atoi(r.Query.Get("limit"))
@@ -565,7 +611,18 @@ func (s *server) list(wd *world, name string, r *fakes.RESTRequest) fakes.RESTRe
 	if end < len(out) {
 		next = base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(end)))
 	}
-	return s.ok(http.StatusOK, item{"items": out[start:end], "next_cursor": next})
+	body := item{"items": out[start:end], "next_cursor": next}
+	if name == "access-requests" {
+		// The badge count: pending requests in the installation, whatever the filters (ADR-0069).
+		pending := 0
+		for _, it := range wd.colls[name].items {
+			if s.view(wd, name, it, role)["status"] == "pending" {
+				pending++
+			}
+		}
+		body["pending_count"] = pending
+	}
+	return s.ok(http.StatusOK, body)
 }
 
 func matches(it item, q url.Values) bool {
@@ -631,9 +688,15 @@ func (s *server) lookup(wd *world, name string, r *fakes.RESTRequest) (item, fak
 }
 
 // view adds computed fields: a policy's used_by lists the applications
-// assigned to it and the policies whose document references it.
-func (s *server) view(wd *world, name string, it item) item {
-	if name != "policies" {
+// assigned to it and the policies whose document references it; access
+// requests and temporary grants get their derived status and the caller's
+// allowed_actions (ADR-0069).
+func (s *server) view(wd *world, name string, it item, role string) item {
+	switch name {
+	case "access-requests", "temporary-grants":
+		return accessView(name, it, role, time.Now())
+	case "policies":
+	default:
 		return it
 	}
 	out := clone(it).(item)
@@ -702,7 +765,7 @@ func (s *server) createItem(wd *world, name string, op *oas.Operation, r *fakes.
 	if sch := responseSchemaFor(op, http.StatusCreated); sch != nil {
 		resp = fill(clone(stored).(item), sch, exampleFor(op, http.StatusCreated))
 	}
-	out := s.ok(http.StatusCreated, s.view(wd, name, resp))
+	out := s.ok(http.StatusCreated, s.view(wd, name, resp, r.Header.Get(roleHeader)))
 	out.Header.Set("Location", apiBase+"/"+name+"/"+str(stored["id"]))
 	return out
 }
@@ -719,7 +782,7 @@ func (s *server) updateItem(wd *world, name string, r *fakes.RESTRequest) fakes.
 	if err := r.Decode(&patch); err != nil {
 		return problem(http.StatusBadRequest, "invalid-argument", err.Error())
 	}
-	return s.ok(http.StatusOK, s.view(wd, name, s.replace(wd, name, it, patch)))
+	return s.ok(http.StatusOK, s.view(wd, name, s.replace(wd, name, it, patch), r.Header.Get(roleHeader)))
 }
 
 // replace applies a merge patch to a stored item and returns the new item.
