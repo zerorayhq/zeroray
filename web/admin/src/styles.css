@@ -419,13 +419,106 @@ main#main:focus {
   align-items: center;
   gap: 12px;
 }
+.player-region {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-radius: var(--ok-radius);
+}
 .player-seek {
   flex: 1 1 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.player-seek-label {
   display: flex;
 }
 .player-seek input {
   width: 100%;
   accent-color: var(--ok-accent);
+}
+/* Event marks above the seek slider (decorative; the event list is the accessible way). */
+.player-marks {
+  position: relative;
+  height: 10px;
+  margin: 0 8px;
+}
+.player-mark {
+  position: absolute;
+  top: 0;
+  width: 3px;
+  height: 10px;
+  margin-left: -1px;
+  background: var(--ok-accent);
+  border-radius: 1px;
+  cursor: pointer;
+}
+.player-mark-idle {
+  background: var(--ok-muted);
+}
+.player-mark-error {
+  background: var(--ok-danger);
+}
+.player-mark-start,
+.player-mark-end {
+  background: var(--ok-text);
+}
+.player-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.player-shortcuts {
+  margin: 0;
+  font-size: 0.875rem;
+}
+.player-position-link {
+  margin: 0;
+}
+.player-events h3 {
+  margin: 8px 0 4px;
+  font-size: 1rem;
+}
+.player-event-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--ok-border);
+  border-radius: var(--ok-radius);
+}
+.player-event {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--ok-border);
+  background: transparent;
+  color: var(--ok-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.player-event:hover {
+  background: var(--ok-accent-soft);
+}
+.player-event-current {
+  background: var(--ok-accent-soft);
+  font-weight: 600;
+}
+.player-event-time {
+  display: inline-block;
+  min-width: 4.5em;
+  font-variant-numeric: tabular-nums;
+}
+.link-list {
+  margin: 0;
+  padding-left: 20px;
+}
+.link-list li + li {
+  margin-top: 4px;
 }
 .player-time {
   font-variant-numeric: tabular-nums;

@@ -613,7 +613,7 @@ func lookupField(it item, key string) (any, bool) {
 }
 
 func firstTime(it item) time.Time {
-	for _, k := range []string{"occurred_at", "started_at", "created_at"} {
+	for _, k := range []string{"time", "occurred_at", "started_at", "created_at"} {
 		if t, err := time.Parse(time.RFC3339, str(it[k])); err == nil {
 			return t
 		}

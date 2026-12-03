@@ -17,6 +17,7 @@ import { AuditLog, AuditEventPage } from "./pages/AuditLog.tsx";
 import { RecordingsPage, RecordingPage } from "./pages/Recordings.tsx";
 import { SettingsPage } from "./pages/Settings.tsx";
 import "./pages/applicationExtras.tsx";
+import "./pages/sessionExtras.tsx";
 
 interface Route {
   help: HelpKey;

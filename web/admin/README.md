@@ -26,10 +26,14 @@ go test ./web/admin    # handler, headers, role table matches the contract
   it which controls a role sees (section 5.9).
 - `src/resources/`: one declarative definition per Admin API resource (columns, filters, form fields,
   actions); `src/pages/ResourcePages.tsx` renders list, create and detail pages from it, with the `412`
-  merge prompt in `src/components/ResourceForm.tsx`.
+  merge prompt in `src/components/ResourceForm.tsx`. List filters live in the URL query
+  (`src/resources/listQuery.ts`), so filtered lists can be linked to
+  ([ADR-0068](../../docs/adr/0068-recording-usability-in-the-admin-ui.md)).
 - `src/policy/`: the policy model and validator (mirrors `api/schema/policy.json`), the tree editor and the
   dry run; `src/pages/PolicyPage.tsx` adds the JSON view, versions and the merge prompt.
-- `src/recording/`: the IF-10 parser and canvas player (ADR-0031).
+- `src/recording/`: the IF-10 parser and canvas player (ADR-0031), the event timeline derived from the
+  recording (`events.ts`) and the links between audit events, sessions and recordings (`links.ts`,
+  [ADR-0068](../../docs/adr/0068-recording-usability-in-the-admin-ui.md)).
 - `src/i18n/`: the catalogs in English, German, Italian, Russian, Bulgarian, Czech and Romanian (Moldova); `help/<language>/`: the context help of every page ([ADR-0057](../../docs/adr/0057-additional-ui-languages.md)).
 - `assets.go`: the Go package the control plane mounts
   ([ADR-0031](../../docs/adr/0031-admin-ui-build-routing-and-player.md)).

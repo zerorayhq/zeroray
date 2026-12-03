@@ -95,7 +95,8 @@ export interface ActionDef<T> {
 export interface FilterDef {
   param: string;
   label: MessageKey;
-  kind: "select" | "text" | "ref" | "datetime";
+  /** "id" is a text input for a resource UUID, checked before the request. */
+  kind: "select" | "text" | "ref" | "datetime" | "id";
   options?: readonly Option[];
   ref?: RefSource;
   initial?: string;
