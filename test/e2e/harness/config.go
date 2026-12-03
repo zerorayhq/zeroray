@@ -72,6 +72,13 @@ type Config struct {
 	Allowed      User
 	Denied       User
 	AllowedGroup string
+	// Approver logs in to the admin UI through the identity provider's
+	// admin_client and decides access requests (ADR-0069); ApproverGroup is
+	// an identity provider group the approver is in, which the access
+	// request scenario maps to the Access Approver role for its run. Default:
+	// the allowed user and AllowedGroup.
+	Approver      User
+	ApproverGroup string
 	// TOTPFile stores the TOTP secrets the harness enrolls (mode 0600, outside
 	// the repository); the Playwright suite reads and writes the same file.
 	TOTPFile string
@@ -157,6 +164,14 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	}
 
 	c.AllowedGroup = or(getenv("ZERORAY_E2E_ALLOWED_GROUP"), "engineering")
+	c.Approver = c.Allowed
+	if u := strings.TrimSpace(getenv("ZERORAY_E2E_APPROVER_USER")); u != "" {
+		c.Approver = User{Username: u, Password: getenv("ZERORAY_E2E_APPROVER_PASSWORD")}
+		if c.Approver.Password == "" {
+			return c, errors.New("ZERORAY_E2E_APPROVER_USER needs ZERORAY_E2E_APPROVER_PASSWORD")
+		}
+	}
+	c.ApproverGroup = or(getenv("ZERORAY_E2E_APPROVER_GROUP"), c.AllowedGroup)
 	c.RayStopCmd = getenv("ZERORAY_E2E_RAY_STOP_CMD")
 	c.CAFile = getenv("ZERORAY_E2E_CA_FILE")
 	c.IdPID = getenv("ZERORAY_E2E_IDP_ID")

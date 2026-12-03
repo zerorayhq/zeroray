@@ -7,8 +7,9 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { tourRoot } from './paths';
 
-export type Role = 'system-admin' | 'policy-admin' | 'auditor' | 'user-allowed' | 'user-denied' | 'user-mfa' | 'user-totp';
-export const adminRoles: Role[] = ['system-admin', 'policy-admin', 'auditor'];
+export type Role = 'system-admin' | 'policy-admin' | 'auditor' | 'access-approver' | 'user-allowed' | 'user-denied' | 'user-mfa' | 'user-totp';
+/** Admin roles of section 5.9, plus the Access Approver of ADR-0069 (priority L). */
+export const adminRoles: Role[] = ['system-admin', 'policy-admin', 'auditor', 'access-approver'];
 
 export type Capability =
   | 'existing-http-app'
@@ -24,7 +25,8 @@ export type Capability =
   | 'webhook-stub'
   | 'acme'
   | 'keycloak-admin'
-  | 'break-glass';
+  | 'break-glass'
+  | 'long-running';
 
 export type Browser = 'chrome' | 'firefox' | 'edge' | 'webkit';
 

@@ -88,7 +88,8 @@
           "webhook-stub",
           "acme",
           "keycloak-admin",
-          "break-glass"
+          "break-glass",
+          "long-running"
         ]
       }
     },

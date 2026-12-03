@@ -24,6 +24,7 @@ export const roleNames: Record<string, string> = {
   'system-admin': 'System Administrator',
   'policy-admin': 'Policy Administrator',
   auditor: 'Auditor',
+  'access-approver': 'Access Approver',
 };
 
 export function operations(): Operation[] {
