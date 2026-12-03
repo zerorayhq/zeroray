@@ -54,6 +54,11 @@ message PortalApplication {
   // Recording mode; the portal shows the recording notice when it is not off
   // (FR-REC-02).
   RecordingMode recording_mode = 6;
+  // End of the temporary grant this allow depends on (FR-POL-08, priority L,
+  // ADR-0069): set when the policy allows only because the user holds an
+  // active temporary grant (api/spec/policy-evaluation.md section 4.4), so the
+  // launcher can show how long access lasts. Unset otherwise.
+  google.protobuf.Timestamp temporary_access_until = 7;
 }
 
 // ListApplicationsRequest asks for the applications a session may open.
@@ -229,6 +234,12 @@ enum RevocationReason {
   // grant (section 4.3 step 9). Recorded by the data plane in IF-8
   // `access.revoke`; the control plane does not send it in WatchRevocations.
   REVOCATION_REASON_RENEWAL_DENIED = 10;
+  // A temporary grant ended: it expired or an approver revoked it (FR-POL-10,
+  // priority L, ADR-0069). The control plane revokes, by `grant_jti`, every
+  // unexpired grant whose decision depended on that temporary grant
+  // (api/spec/policy-evaluation.md section 4.4). Receivers that do not know
+  // the value apply the revocation like any other.
+  REVOCATION_REASON_TEMPORARY_ACCESS_ENDED = 11;
 }
 
 // Revocation invalidates grants or a ray. Every grant of a revoked

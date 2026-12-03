@@ -1,0 +1,233 @@
+syntax = "proto3";
+
+package zeroray.edge.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "zeroray/common/v1/common.proto";
+import "zeroray/edge/v1/types.proto";
+
+// AccessRequestService lets portal users request time-limited access to an
+// application and follow their requests (FR-POL-08 to FR-POL-10, priority L,
+// ADR-0069). The data plane relays the IF-6 endpoints `GET
+// /requestable-applications`, `GET /access-requests`, `POST /access-requests`
+// and `POST /access-requests/{id}:cancel` to it; the control plane (WS3)
+// stores the requests, evaluates eligibility
+// (api/spec/policy-evaluation.md section 4.3) and writes the IF-8 audit
+// events. Approval, rejection and revocation are Admin API operations (IF-1),
+// not part of this service.
+//
+// Every RPC authenticates the caller by `session_token`, and a user only ever
+// sees and changes their own requests. Errors: UNAUTHENTICATED for an invalid
+// or ended session; INVALID_ARGUMENT for a malformed field (an ID that is not a
+// UUID, a justification outside 1 to 1000 characters). Refusals that the user
+// can act on are results, not errors (CreateAccessRequestResponse.refusal).
+service AccessRequestService {
+  // ListRequestableApplications returns the applications the session's user
+  // may request access to now (api/spec/policy-evaluation.md section 4.3):
+  // the policy holds a `temporary_access` rule, the user is eligible, the
+  // application is not allowed for the session and context right now, and the
+  // user has neither a pending request nor an active temporary grant for it.
+  rpc ListRequestableApplications(ListRequestableApplicationsRequest) returns (ListRequestableApplicationsResponse);
+  // CreateAccessRequest files a request for one application. The control
+  // plane checks eligibility again, bounds the duration and writes IF-8
+  // `access.request_create`. Errors as for the service.
+  rpc CreateAccessRequest(CreateAccessRequestRequest) returns (CreateAccessRequestResponse);
+  // ListAccessRequests returns the user's own requests: every pending request,
+  // every request whose temporary grant is active, and the other requests
+  // created in the last 30 days, newest first, at most 100.
+  rpc ListAccessRequests(ListAccessRequestsRequest) returns (ListAccessRequestsResponse);
+  // CancelAccessRequest withdraws one of the user's own pending requests and
+  // writes IF-8 `access.request_cancel`. Errors: NOT_FOUND for an unknown
+  // request or a request of another user; FAILED_PRECONDITION for a request
+  // that is no longer pending.
+  rpc CancelAccessRequest(CancelAccessRequestRequest) returns (CancelAccessRequestResponse);
+}
+
+// AccessRequestStatus is the state of an access request (ADR-0069 state
+// machine). Only PENDING changes; every other state is final.
+enum AccessRequestStatus {
+  // Not set; receivers treat it as an unknown, final state.
+  ACCESS_REQUEST_STATUS_UNSPECIFIED = 0;
+  // Waiting for a decision until `decision_deadline`.
+  ACCESS_REQUEST_STATUS_PENDING = 1;
+  // Approved; `temporary_grant` describes the resulting grant.
+  ACCESS_REQUEST_STATUS_APPROVED = 2;
+  // Rejected by an approver.
+  ACCESS_REQUEST_STATUS_REJECTED = 3;
+  // Withdrawn by the user while pending.
+  ACCESS_REQUEST_STATUS_CANCELLED = 4;
+  // Not decided before `decision_deadline` (setting
+  // `policy.access_request_pending_timeout_seconds`, default 24 hours).
+  ACCESS_REQUEST_STATUS_EXPIRED = 5;
+}
+
+// TemporaryGrantStatus is the state of a temporary grant (ADR-0069).
+enum TemporaryGrantStatus {
+  // Not set; receivers treat it as ended.
+  TEMPORARY_GRANT_STATUS_UNSPECIFIED = 0;
+  // Between `not_before` and `not_after` and not revoked: the
+  // `temporary_access` rule is true for this user and application.
+  TEMPORARY_GRANT_STATUS_ACTIVE = 1;
+  // `not_after` has passed.
+  TEMPORARY_GRANT_STATUS_EXPIRED = 2;
+  // Revoked by an approver before `not_after`.
+  TEMPORARY_GRANT_STATUS_REVOKED = 3;
+}
+
+// RequestableApplication is an application the user may request access to.
+message RequestableApplication {
+  // Application ID.
+  string application_id = 1;
+  // Display name.
+  string name = 2;
+  // Short description; may be empty.
+  string description = 3;
+  // Protocol of the application.
+  zeroray.common.v1.ApplicationProtocol protocol = 4;
+  // Longest duration the user may request: the largest `max_hours` of the
+  // policy's `temporary_access` rules (default 8 hours, at most 720 hours,
+  // api/spec/policy-evaluation.md section 2).
+  google.protobuf.Duration max_duration = 5;
+}
+
+// TemporaryGrant is the time-limited grant an approval created (ADR-0069).
+// While active, the `temporary_access` rule of the application's policy is
+// true for the user; every other rule of the policy still applies.
+message TemporaryGrant {
+  // Temporary grant ID (UUIDv7). Not an IF-5 access grant `jti`.
+  string temporary_grant_id = 1;
+  // Start of the grant: the time of approval.
+  google.protobuf.Timestamp not_before = 2;
+  // End of the grant (exclusive): `not_before` plus the approved duration.
+  google.protobuf.Timestamp not_after = 3;
+  // Current state.
+  TemporaryGrantStatus status = 4;
+  // When the grant was revoked; unset unless status is REVOKED.
+  google.protobuf.Timestamp revoked_at = 5;
+}
+
+// UserAccessRequest is one of the user's own access requests as the portal
+// shows it. It carries no approver identity (the portal shows only the
+// decision and its comment).
+message UserAccessRequest {
+  // Access request ID (UUIDv7).
+  string access_request_id = 1;
+  // Application ID.
+  string application_id = 2;
+  // Application display name at the time of the call.
+  string application_name = 3;
+  // Current state.
+  AccessRequestStatus status = 4;
+  // Requested duration.
+  google.protobuf.Duration requested_duration = 5;
+  // Justification the user entered (1 to 1000 characters).
+  string justification = 6;
+  // When the request was created.
+  google.protobuf.Timestamp created_at = 7;
+  // When a pending request expires if nobody decides it.
+  google.protobuf.Timestamp decision_deadline = 8;
+  // When the request left the pending state; unset while pending.
+  google.protobuf.Timestamp decided_at = 9;
+  // Comment of the approver who approved or rejected the request; empty when
+  // none was given.
+  string decision_comment = 10;
+  // The grant the approval created; unset unless status is APPROVED.
+  TemporaryGrant temporary_grant = 11;
+}
+
+// ListRequestableApplicationsRequest asks for the requestable applications.
+message ListRequestableApplicationsRequest {
+  // Opaque session token from the session cookie. A secret: never logged.
+  string session_token = 1;
+  // Client context of the portal request; the current decision that
+  // eligibility excludes is taken in this context.
+  RequestContext context = 2;
+}
+
+// ListRequestableApplicationsResponse lists the requestable applications.
+message ListRequestableApplicationsResponse {
+  // Requestable applications, sorted by name.
+  repeated RequestableApplication applications = 1;
+}
+
+// CreateAccessRequestRequest files an access request.
+message CreateAccessRequestRequest {
+  // Opaque session token from the session cookie. A secret: never logged.
+  string session_token = 1;
+  // Client context of the portal request; audited with the request.
+  RequestContext context = 2;
+  // Application ID.
+  string application_id = 3;
+  // Requested duration: at least 15 minutes and at most the application's
+  // RequestableApplication.max_duration, in whole minutes.
+  google.protobuf.Duration requested_duration = 4;
+  // Why the user needs access, 1 to 1000 characters after trimming white
+  // space; shown to approvers and written to the audit event.
+  string justification = 5;
+}
+
+// AccessRequestRefusal says why a request was not filed. The portal maps it
+// to the IF-6 problem codes named per value.
+enum AccessRequestRefusal {
+  // Not set; receivers treat it as ACCESS_REQUEST_REFUSAL_NOT_REQUESTABLE.
+  ACCESS_REQUEST_REFUSAL_UNSPECIFIED = 0;
+  // The application does not exist, or the user is not eligible to request it
+  // (IF-6 404 `not_found`, so that ineligible users learn nothing about the
+  // application).
+  ACCESS_REQUEST_REFUSAL_NOT_REQUESTABLE = 1;
+  // The user already has a pending request for the application (IF-6 409
+  // `request_pending`).
+  ACCESS_REQUEST_REFUSAL_REQUEST_PENDING = 2;
+  // The user already has an active temporary grant for the application
+  // (IF-6 409 `access_active`).
+  ACCESS_REQUEST_REFUSAL_ACCESS_ACTIVE = 3;
+  // The requested duration is shorter than 15 minutes, longer than the
+  // application's maximum or not in whole minutes (IF-6 422
+  // `duration_out_of_range`).
+  ACCESS_REQUEST_REFUSAL_DURATION_OUT_OF_RANGE = 4;
+  // The application is allowed for the session already (IF-6 409
+  // `access_allowed`).
+  ACCESS_REQUEST_REFUSAL_ACCESS_ALLOWED = 5;
+}
+
+// CreateAccessRequestResponse carries the new request or the refusal.
+message CreateAccessRequestResponse {
+  // The outcome.
+  oneof result {
+    // The filed request, status PENDING.
+    UserAccessRequest access_request = 1;
+    // Why no request was filed; nothing is stored or audited.
+    AccessRequestRefusal refusal = 2;
+  }
+}
+
+// ListAccessRequestsRequest asks for the user's own requests.
+message ListAccessRequestsRequest {
+  // Opaque session token from the session cookie. A secret: never logged.
+  string session_token = 1;
+  // Client context of the portal request.
+  RequestContext context = 2;
+}
+
+// ListAccessRequestsResponse lists the user's own requests.
+message ListAccessRequestsResponse {
+  // Requests, newest first (see ListAccessRequests).
+  repeated UserAccessRequest access_requests = 1;
+}
+
+// CancelAccessRequestRequest withdraws a pending request.
+message CancelAccessRequestRequest {
+  // Opaque session token from the session cookie. A secret: never logged.
+  string session_token = 1;
+  // Client context of the portal request; audited with the cancellation.
+  RequestContext context = 2;
+  // Access request ID.
+  string access_request_id = 3;
+}
+
+// CancelAccessRequestResponse carries the cancelled request.
+message CancelAccessRequestResponse {
+  // The request, status CANCELLED.
+  UserAccessRequest access_request = 1;
+}

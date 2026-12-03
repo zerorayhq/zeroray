@@ -68,7 +68,7 @@
   "allOf": [
     {
       "if": { "properties": { "class": { "const": "access" } } },
-      "then": { "properties": { "action": { "enum": ["allow", "deny", "session_start", "session_end", "revoke", "recording_start", "recording_end"] } } }
+      "then": { "properties": { "action": { "enum": ["allow", "deny", "session_start", "session_end", "revoke", "recording_start", "recording_end", "request_create", "request_approve", "request_reject", "request_cancel", "request_expire", "grant_revoke", "grant_expire", "grant_use"] } } }
     },
     {
       "if": { "properties": { "class": { "const": "auth" } } },
@@ -83,7 +83,7 @@
       "then": { "properties": { "action": { "enum": ["ray_enroll", "dataplane_join", "certificate_issue", "certificate_renew", "certificate_failure", "key_rotate", "component_state", "checkpoint", "prune", "recording_delete", "chain_verify", "siem_delivery", "host_key_pin", "host_key_mismatch", "lockout"] } } }
     },
     {
-      "if": { "properties": { "class": { "enum": ["access", "auth"] } } },
+      "if": { "properties": { "class": { "enum": ["access", "auth"] }, "action": { "not": { "enum": ["request_reject", "grant_revoke"] } } } },
       "then": { "properties": { "actor": { "properties": { "type": { "enum": ["user", "admin", "system", "external"] } } } } }
     },
     {
@@ -93,7 +93,7 @@
         "properties": {
           "outcome": { "const": "success" },
           "target": { "properties": { "type": { "const": "application" } } },
-          "details": { "required": ["decision_id", "grant_jti"], "properties": { "decision_id": { "$ref": "#/$defs/uuid" }, "grant_jti": { "$ref": "#/$defs/uuid" } } }
+          "details": { "required": ["decision_id", "grant_jti"], "properties": { "decision_id": { "$ref": "#/$defs/uuid" }, "grant_jti": { "$ref": "#/$defs/uuid" }, "temporary_grant_id": { "description": "Present when the allow depends on a temporary grant (api/spec/policy-evaluation.md section 4.4, ADR-0069).", "$ref": "#/$defs/resource_id" } } }
         }
       }
     },
@@ -168,6 +168,114 @@
               "size_bytes": { "type": "integer", "minimum": 0 },
               "reason": { "$ref": "#/$defs/session_end_reason" }
             }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "class": { "const": "access" }, "action": { "enum": ["request_create", "request_approve", "request_reject", "request_cancel", "request_expire", "grant_revoke", "grant_expire", "grant_use"] } } },
+      "then": {
+        "required": ["target"],
+        "properties": {
+          "outcome": { "const": "success" },
+          "target": { "properties": { "type": { "const": "application" } } },
+          "details": { "required": ["access_request_id"], "properties": { "access_request_id": { "$ref": "#/$defs/resource_id" } } }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "class": { "const": "access" }, "action": { "enum": ["request_create", "request_cancel", "grant_use"] } } },
+      "then": { "required": ["session_id"], "properties": { "actor": { "properties": { "type": { "const": "user" } } } } }
+    },
+    {
+      "if": { "properties": { "class": { "const": "access" }, "action": { "enum": ["request_expire", "grant_expire"] } } },
+      "then": { "properties": { "actor": { "properties": { "type": { "const": "system" } } } } }
+    },
+    {
+      "if": { "properties": { "class": { "const": "access" }, "action": { "enum": ["request_reject", "grant_revoke"] } } },
+      "then": { "properties": { "actor": { "properties": { "type": { "enum": ["admin", "api_token"] } } } } }
+    },
+    {
+      "if": { "properties": { "class": { "const": "access" }, "action": { "const": "request_create" } } },
+      "then": {
+        "properties": {
+          "details": {
+            "required": ["requested_duration_s", "justification", "decision_deadline"],
+            "properties": {
+              "requested_duration_s": { "type": "integer", "minimum": 900, "maximum": 2592000 },
+              "justification": { "$ref": "#/$defs/justification" },
+              "decision_deadline": { "$ref": "#/$defs/timestamp" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "class": { "const": "access" }, "action": { "const": "request_approve" } } },
+      "then": {
+        "properties": {
+          "actor": { "properties": { "type": { "const": "admin" } } },
+          "details": {
+            "required": ["user_id", "temporary_grant_id", "not_before", "not_after", "before", "after"],
+            "properties": {
+              "user_id": { "$ref": "#/$defs/resource_id" },
+              "temporary_grant_id": { "$ref": "#/$defs/resource_id" },
+              "not_before": { "$ref": "#/$defs/timestamp" },
+              "not_after": { "$ref": "#/$defs/timestamp" },
+              "comment": { "$ref": "#/$defs/decision_comment" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "class": { "const": "access" }, "action": { "const": "request_reject" } } },
+      "then": {
+        "properties": {
+          "details": {
+            "required": ["user_id", "before", "after"],
+            "properties": { "user_id": { "$ref": "#/$defs/resource_id" }, "comment": { "$ref": "#/$defs/decision_comment" } }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "class": { "const": "access" }, "action": { "const": "request_expire" } } },
+      "then": { "properties": { "details": { "required": ["user_id"], "properties": { "user_id": { "$ref": "#/$defs/resource_id" } } } } }
+    },
+    {
+      "if": { "properties": { "class": { "const": "access" }, "action": { "const": "grant_revoke" } } },
+      "then": {
+        "properties": {
+          "details": {
+            "required": ["user_id", "temporary_grant_id", "reason", "before", "after"],
+            "properties": {
+              "user_id": { "$ref": "#/$defs/resource_id" },
+              "temporary_grant_id": { "$ref": "#/$defs/resource_id" },
+              "reason": { "type": "string", "minLength": 1, "maxLength": 500 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "class": { "const": "access" }, "action": { "const": "grant_expire" } } },
+      "then": {
+        "properties": {
+          "details": {
+            "required": ["user_id", "temporary_grant_id", "not_after"],
+            "properties": { "user_id": { "$ref": "#/$defs/resource_id" }, "temporary_grant_id": { "$ref": "#/$defs/resource_id" }, "not_after": { "$ref": "#/$defs/timestamp" } }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "class": { "const": "access" }, "action": { "const": "grant_use" } } },
+      "then": {
+        "properties": {
+          "details": {
+            "required": ["temporary_grant_id", "decision_id", "grant_jti"],
+            "properties": { "temporary_grant_id": { "$ref": "#/$defs/resource_id" }, "decision_id": { "$ref": "#/$defs/uuid" }, "grant_jti": { "$ref": "#/$defs/uuid" } }
           }
         }
       }
@@ -332,13 +440,29 @@
     "protocol": {
       "enum": ["http", "rdp", "vnc", "ssh", "telnet"]
     },
+    "timestamp": {
+      "description": "UTC time in RFC 3339 with exactly millisecond precision, as the time member.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "justification": {
+      "description": "Justification of an access request as the user entered it (ADR-0069).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "decision_comment": {
+      "description": "Optional comment of the approver on an access request decision (ADR-0069).",
+      "type": "string",
+      "maxLength": 500
+    },
     "deny_reason": {
       "description": "Deny reason category, shared with the Edge API Authorize result. second_factor_required (FR-IDN-04) is a refinement of policy_denied; consumers that do not know a value treat it as policy_denied.",
       "enum": ["policy_denied", "pending", "no_policy", "policy_invalid", "application_disabled", "context_changed", "error", "second_factor_required"]
     },
     "revocation_reason": {
       "description": "Why grants were revoked; equal to the Edge API RevocationReason values without the prefix, lowercased.",
-      "enum": ["logout", "session_terminated", "session_expired", "policy_changed", "application_changed", "user_changed", "webhook_deny", "ray_revoked", "context_changed", "renewal_denied"]
+      "enum": ["logout", "session_terminated", "session_expired", "policy_changed", "application_changed", "user_changed", "webhook_deny", "ray_revoked", "context_changed", "renewal_denied", "temporary_access_ended"]
     },
     "session_end_reason": {
       "description": "Why an application session or recording ended, shared with IF-7 close codes and IF-10 CloseRecording.",

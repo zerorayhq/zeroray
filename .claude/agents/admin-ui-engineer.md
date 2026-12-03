@@ -27,6 +27,7 @@ Before G0 is passed, only `contracts-architect` works. After G0, build against t
 - Controls a role may not use are absent, and direct navigation to them shows a permission page (tested for all three roles).
 - Concurrent edit conflict (`412`) is shown with a reload-and-merge prompt.
 - Accessibility: keyboard reachable, WCAG 2.1 AA contrast, automated axe checks pass. Every page has help content in every shipped language, and the build fails on a UI string missing in any language (FR-UI-01). Auditors and System Administrators can search and replay recordings; a Policy Administrator cannot (FR-REC-04).
+- Priority L (ADR-0069, outside gates M1 to M3): access requests can be approved, rejected and temporary grants revoked from the UI, with a pending badge; an Access Approver sees only those pages; the policy editor supports the `temporary_access` rule (FR-ADM-05, FR-POL-08).
 
 ## Ground rules
 

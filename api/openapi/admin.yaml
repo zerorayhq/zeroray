@@ -49,6 +49,10 @@ info:
       specification lists no resource for them.
     - Policy dry-run is open to all roles because it has no side effects.
     - Enrollment tokens also cover data plane join tokens (`kind: dataplane`, section 5.13).
+    - Time-limited access (priority L, ADR-0069): access requests and temporary grants are decided and revoked by
+      Policy Administrators and the fourth role, Access Approver, which can do nothing else; System Administrators
+      and Auditors read them. Only a person approves (API tokens may reject and revoke), and nobody decides their
+      own request. The decision actions take an optional `If-Match`, like the emergency actions.
     - Every resource ID is a server-assigned UUIDv7 (`ResourceId`), used unchanged by every other contract;
       clients cannot choose IDs. Human-readable `name` (and the application `slug`) are display values that
       can change (ADR-0005).
@@ -108,6 +112,13 @@ tags:
   description: Session recordings (IF-10, FR-REC-03, FR-REC-04). Searched, replayed and exported by Auditors and
     System Administrators only (section 5.9); every replay (`admin.replay`), export (`admin.export`) and deletion
     is audited. Owned by WS9.
+- name: Access requests
+  description: Requests for time-limited access filed by portal users, and their approval or rejection (FR-POL-09,
+    FR-ADM-05, priority L, ADR-0069). Decided by Policy Administrators and Access Approvers; nobody decides their own
+    request. Owned by WS3.
+- name: Temporary grants
+  description: Time-limited grants created by approved access requests, and their revocation (FR-POL-08, FR-POL-10,
+    priority L, ADR-0069). Owned by WS3.
 - name: Admin authentication
   description: Admin login through OIDC with the provider's `admin_client`, break-glass login and the current principal
     (section 5.2). Owned by WS2.
@@ -2709,6 +2720,512 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /access-requests:
+    get:
+      operationId: listAccessRequests
+      tags:
+      - Access requests
+      summary: List access requests
+      description: Requests for time-limited access that portal users filed (FR-POL-09, FR-ADM-05, priority L, ADR-0069),
+        newest first. `pending_count` is the number of pending requests in the installation, whatever the filters, for
+        the pending-request badge of the admin UI.
+      x-zeroray-roles:
+      - System Administrator
+      - Policy Administrator
+      - Auditor
+      - Access Approver
+      parameters:
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/FilterAccessRequestStatus'
+      - $ref: '#/components/parameters/FilterUser'
+      - $ref: '#/components/parameters/FilterApplication'
+      responses:
+        '200':
+          description: A page of access requests, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessRequestList'
+              example:
+                items:
+                - id: 0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e01
+                  user:
+                    id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a70
+                    idp_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71
+                    subject: 6f1c2a94-3e0b-4f7e-9b44-2d1e8c0a7b55
+                    display_name: Alice Novak
+                    email: alice@example.com
+                  application_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90
+                  application_name: Finance ledger
+                  status: pending
+                  requested_duration_seconds: 14400
+                  approved_duration_seconds: null
+                  justification: 'Month-end close: reconcile the November accounts (ticket FIN-2211).'
+                  created_at: '2026-12-03T08:00:00Z'
+                  decision_deadline: '2026-12-04T08:00:00Z'
+                  decided_at: null
+                  decided_by: null
+                  decision_comment: null
+                  temporary_grant_id: null
+                  allowed_actions:
+                  - approve
+                  - reject
+                  etag: '"ar1"'
+                next_cursor: null
+                pending_count: 1
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /access-requests/{id}:
+    get:
+      operationId: getAccessRequest
+      tags:
+      - Access requests
+      summary: Get an access request
+      x-zeroray-roles:
+      - System Administrator
+      - Policy Administrator
+      - Auditor
+      - Access Approver
+      parameters:
+      - $ref: '#/components/parameters/ResourceId'
+      responses:
+        '200':
+          description: The access request.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessRequest'
+              example:
+                id: 0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e03
+                user:
+                  id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7a
+                  idp_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71
+                  subject: 2b7d9e10-55aa-4c3e-8f21-0a9b8c7d6e5f
+                  display_name: Petr Dvorak
+                  email: petr@example.com
+                application_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a91
+                application_name: Production database host
+                status: rejected
+                requested_duration_seconds: 28800
+                approved_duration_seconds: null
+                justification: Look around.
+                created_at: '2026-11-28T09:00:00Z'
+                decision_deadline: '2026-11-29T09:00:00Z'
+                decided_at: '2026-11-28T09:30:00Z'
+                decided_by:
+                  type: admin_user
+                  id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7b
+                  name: bob@example.com
+                decision_comment: Please name the ticket you are working on.
+                temporary_grant_id: null
+                allowed_actions: []
+                etag: '"ar7"'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /access-requests/{id}:approve:
+    post:
+      operationId: approveAccessRequest
+      tags:
+      - Access requests
+      summary: Approve an access request
+      description: |
+        Approves a pending request and creates its temporary grant, from now until now plus the approved
+        duration (FR-POL-09, FR-ADM-05, priority L, ADR-0069). The approver may shorten the requested duration,
+        never lengthen it. The user can open the application within 10 seconds. Writes IF-8
+        `access.request_approve` in the same transaction.
+
+        - Only a person may approve: an API token or the break-glass account gets 403 with code
+          `approval_requires_user`.
+        - Nobody approves their own request: a principal whose user ID is the requester's gets 403 with code
+          `self_decision_forbidden`.
+        - A request that is not pending fails with 409 and code `request_not_pending`; a request whose user has
+          meanwhile received another active grant for the application fails with 409 and code `access_active`.
+        - `If-Match` is optional; with it, a stale entity tag fails with 412.
+      x-zeroray-roles:
+      - Policy Administrator
+      - Access Approver
+      security:
+      - adminSession: []
+        csrfToken: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/ResourceId'
+      - $ref: '#/components/parameters/IfMatchOptional'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccessRequestApproval'
+            example:
+              duration_seconds: 7200
+              comment: Approved for two hours; ask again if the close runs late.
+      responses:
+        '200':
+          description: The approved request; `temporary_grant_id` names the new grant.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessRequest'
+              example:
+                id: 0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e01
+                user:
+                  id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a70
+                  idp_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71
+                  subject: 6f1c2a94-3e0b-4f7e-9b44-2d1e8c0a7b55
+                  display_name: Alice Novak
+                  email: alice@example.com
+                application_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90
+                application_name: Finance ledger
+                status: approved
+                requested_duration_seconds: 14400
+                approved_duration_seconds: 7200
+                justification: 'Month-end close: reconcile the November accounts (ticket FIN-2211).'
+                created_at: '2026-12-03T08:00:00Z'
+                decision_deadline: '2026-12-04T08:00:00Z'
+                decided_at: '2026-12-03T08:12:00Z'
+                decided_by:
+                  type: admin_user
+                  id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7b
+                  name: bob@example.com
+                decision_comment: Approved for two hours; ask again if the close runs late.
+                temporary_grant_id: 0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01
+                allowed_actions: []
+                etag: '"ar2"'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Role not permitted, approval by an API token or the break-glass account, or approval of the
+            caller's own request.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:zeroray:problem:forbidden
+                title: Forbidden
+                status: 403
+                detail: You cannot decide your own access request.
+                code: self_decision_forbidden
+                request_id: req-01JD8Q4K2M7N9P3R5T
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The request is not pending, or the user already holds an active grant for the application.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:zeroray:problem:conflict
+                title: Conflict
+                status: 409
+                detail: The access request was already rejected.
+                code: request_not_pending
+                request_id: req-01JD8Q4K2M7N9P3R5T
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          description: The approved duration is not in whole minutes, shorter than 15 minutes or longer than requested.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:zeroray:problem:validation-failed
+                title: Validation failed
+                status: 422
+                detail: The approved duration may not exceed the requested duration.
+                code: duration_out_of_range
+                request_id: req-01JD8Q4K2M7N9P3R5T
+                errors:
+                - pointer: /duration_seconds
+                  detail: must be at most 14400
+  /access-requests/{id}:reject:
+    post:
+      operationId: rejectAccessRequest
+      tags:
+      - Access requests
+      summary: Reject an access request
+      description: Rejects a pending request (FR-ADM-05, priority L, ADR-0069) and writes IF-8 `access.request_reject`.
+        The comment is shown to the user in the portal. API tokens may reject. The requester cannot reject their own
+        request (403, code `self_decision_forbidden`; they cancel it in the portal). A request that is not pending
+        fails with 409 and code `request_not_pending`.
+      x-zeroray-roles:
+      - Policy Administrator
+      - Access Approver
+      security:
+      - adminSession: []
+        csrfToken: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/ResourceId'
+      - $ref: '#/components/parameters/IfMatchOptional'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccessRequestRejection'
+            example:
+              comment: Please name the ticket you are working on.
+      responses:
+        '200':
+          description: The rejected request.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessRequest'
+              example:
+                id: 0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e03
+                user:
+                  id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7a
+                  idp_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71
+                  subject: 2b7d9e10-55aa-4c3e-8f21-0a9b8c7d6e5f
+                  display_name: Petr Dvorak
+                  email: petr@example.com
+                application_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a91
+                application_name: Production database host
+                status: rejected
+                requested_duration_seconds: 28800
+                approved_duration_seconds: null
+                justification: Look around.
+                created_at: '2026-11-28T09:00:00Z'
+                decision_deadline: '2026-11-29T09:00:00Z'
+                decided_at: '2026-11-28T09:30:00Z'
+                decided_by:
+                  type: api_token
+                  id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7c
+                  name: ticket-bridge
+                decision_comment: Please name the ticket you are working on.
+                temporary_grant_id: null
+                allowed_actions: []
+                etag: '"ar8"'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+  /temporary-grants:
+    get:
+      operationId: listTemporaryGrants
+      tags:
+      - Temporary grants
+      summary: List temporary grants
+      description: Time-limited grants created by approved access requests (FR-POL-08, FR-POL-10, priority L,
+        ADR-0069), newest first.
+      x-zeroray-roles:
+      - System Administrator
+      - Policy Administrator
+      - Auditor
+      - Access Approver
+      parameters:
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/FilterTemporaryGrantStatus'
+      - $ref: '#/components/parameters/FilterUser'
+      - $ref: '#/components/parameters/FilterApplication'
+      responses:
+        '200':
+          description: A page of temporary grants, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TemporaryGrantList'
+              example:
+                items:
+                - id: 0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01
+                  access_request_id: 0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e01
+                  user:
+                    id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a70
+                    idp_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71
+                    subject: 6f1c2a94-3e0b-4f7e-9b44-2d1e8c0a7b55
+                    display_name: Alice Novak
+                    email: alice@example.com
+                  application_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90
+                  application_name: Finance ledger
+                  not_before: '2026-12-03T08:12:00Z'
+                  not_after: '2026-12-03T10:12:00Z'
+                  status: active
+                  approved_by:
+                    type: admin_user
+                    id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7b
+                    name: bob@example.com
+                  revoked_at: null
+                  revoked_by: null
+                  revoke_reason: null
+                  allowed_actions:
+                  - revoke
+                  etag: '"tg1"'
+                next_cursor: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /temporary-grants/{id}:
+    get:
+      operationId: getTemporaryGrant
+      tags:
+      - Temporary grants
+      summary: Get a temporary grant
+      x-zeroray-roles:
+      - System Administrator
+      - Policy Administrator
+      - Auditor
+      - Access Approver
+      parameters:
+      - $ref: '#/components/parameters/ResourceId'
+      responses:
+        '200':
+          description: The temporary grant.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TemporaryGrant'
+              example:
+                id: 0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f02
+                access_request_id: 0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e02
+                user:
+                  id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a70
+                  idp_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71
+                  subject: 6f1c2a94-3e0b-4f7e-9b44-2d1e8c0a7b55
+                  display_name: Alice Novak
+                  email: alice@example.com
+                application_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a91
+                application_name: Production database host
+                not_before: '2026-11-30T15:05:00Z'
+                not_after: '2026-11-30T16:05:00Z'
+                status: revoked
+                approved_by:
+                  type: admin_user
+                  id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7b
+                  name: bob@example.com
+                revoked_at: '2026-11-30T15:40:00Z'
+                revoked_by:
+                  type: admin_user
+                  id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7b
+                  name: bob@example.com
+                revoke_reason: Replication restored.
+                allowed_actions: []
+                etag: '"tg5"'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /temporary-grants/{id}:revoke:
+    post:
+      operationId: revokeTemporaryGrant
+      tags:
+      - Temporary grants
+      summary: Revoke a temporary grant
+      description: Ends an active temporary grant at once (FR-POL-10, priority L, ADR-0069). The IF-5 access grants
+        whose decisions depended on it are revoked and their streams close within 10 seconds (FR-POL-07). Writes IF-8
+        `access.grant_revoke`. API tokens may revoke, and so may the grant's own user if they hold a deciding role. A
+        grant that is not active fails with 409 and code `grant_not_active`. `If-Match` is optional.
+      x-zeroray-roles:
+      - Policy Administrator
+      - Access Approver
+      security:
+      - adminSession: []
+        csrfToken: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/ResourceId'
+      - $ref: '#/components/parameters/IfMatchOptional'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RevokeRequest'
+            example:
+              reason: Replication restored.
+      responses:
+        '200':
+          description: The revoked grant.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TemporaryGrant'
+              example:
+                id: 0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f02
+                access_request_id: 0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e02
+                user:
+                  id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a70
+                  idp_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71
+                  subject: 6f1c2a94-3e0b-4f7e-9b44-2d1e8c0a7b55
+                  display_name: Alice Novak
+                  email: alice@example.com
+                application_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a91
+                application_name: Production database host
+                not_before: '2026-11-30T15:05:00Z'
+                not_after: '2026-11-30T16:05:00Z'
+                status: revoked
+                approved_by:
+                  type: admin_user
+                  id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7b
+                  name: bob@example.com
+                revoked_at: '2026-11-30T15:40:00Z'
+                revoked_by:
+                  type: admin_user
+                  id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7b
+                  name: bob@example.com
+                revoke_reason: Replication restored.
+                allowed_actions: []
+                etag: '"tg5"'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
   /audit-events:
     get:
       operationId: listAuditEvents
@@ -4412,6 +4929,7 @@ paths:
       - System Administrator
       - Policy Administrator
       - Auditor
+      - Access Approver
       security:
       - adminSession: []
         csrfToken: []
@@ -4433,6 +4951,7 @@ paths:
       - System Administrator
       - Policy Administrator
       - Auditor
+      - Access Approver
       responses:
         '200':
           description: The principal.
@@ -4679,7 +5198,31 @@ components:
         - System Administrator
         - Policy Administrator
         - Auditor
-        description: Administration role from section 5.9 of the specification.
+        - Access Approver
+        description: Administration role from section 5.9 of the specification; Access Approver is priority L
+          (ADR-0069).
+    FilterAccessRequestStatus:
+      name: status
+      in: query
+      description: Only access requests in this state.
+      schema:
+        type: string
+        enum:
+        - pending
+        - approved
+        - rejected
+        - cancelled
+        - expired
+    FilterTemporaryGrantStatus:
+      name: status
+      in: query
+      description: Only temporary grants in this state.
+      schema:
+        type: string
+        enum:
+        - active
+        - expired
+        - revoked
     FilterIssueState:
       name: state
       in: query
@@ -4873,6 +5416,158 @@ components:
         Retry-After:
           $ref: '#/components/headers/RetryAfter'
   schemas:
+    AccessRequest:
+      type: object
+      description: A request for time-limited access to an application (FR-POL-09, FR-ADM-05, priority L, ADR-0069).
+        Users file requests in the portal (IF-6); approvers decide them here.
+      required:
+      - id
+      - user
+      - application_id
+      - application_name
+      - status
+      - requested_duration_seconds
+      - approved_duration_seconds
+      - justification
+      - created_at
+      - decision_deadline
+      - decided_at
+      - decided_by
+      - decision_comment
+      - temporary_grant_id
+      - allowed_actions
+      - etag
+      properties:
+        id:
+          $ref: '#/components/schemas/ResourceId'
+        user:
+          $ref: '#/components/schemas/UserRef'
+          description: The requester.
+        application_id:
+          $ref: '#/components/schemas/ResourceId'
+        application_name:
+          type: string
+          description: Display name of the application at the time of the call.
+        status:
+          type: string
+          enum:
+          - pending
+          - approved
+          - rejected
+          - cancelled
+          - expired
+          description: Only `pending` changes; every other state is final (ADR-0069 state machine).
+        requested_duration_seconds:
+          type: integer
+          minimum: 900
+          maximum: 2592000
+          multipleOf: 60
+          description: Duration the user asked for, at most the policy's maximum (api/spec/policy-evaluation.md
+            section 4.3).
+        approved_duration_seconds:
+          type:
+          - integer
+          - 'null'
+          minimum: 900
+          maximum: 2592000
+          multipleOf: 60
+          description: Duration the approver granted, at most the requested one; null unless approved.
+        justification:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          description: Why the user needs access, as entered in the portal.
+        created_at:
+          type: string
+          format: date-time
+        decision_deadline:
+          type: string
+          format: date-time
+          description: When a pending request expires (`Settings.policy.access_request_pending_timeout_seconds` after
+            `created_at`).
+        decided_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When the request left the pending state; null while pending.
+        decided_by:
+          oneOf:
+          - $ref: '#/components/schemas/DecisionActor'
+          - type: 'null'
+          description: Who approved or rejected the request; null while pending and for cancelled or expired requests.
+        decision_comment:
+          type:
+          - string
+          - 'null'
+          maxLength: 500
+          description: Comment of the approver, shown to the user in the portal.
+        temporary_grant_id:
+          oneOf:
+          - $ref: '#/components/schemas/ResourceId'
+          - type: 'null'
+          description: The temporary grant an approval created; null unless approved.
+        allowed_actions:
+          type: array
+          items:
+            type: string
+            enum:
+            - approve
+            - reject
+          description: Actions the caller may take on this request now, for the admin UI. Empty unless pending; never
+            contains anything for the requester's own request, and never `approve` for an API token or the
+            break-glass account.
+        etag:
+          type: string
+          readOnly: true
+          description: Current entity tag; the same value as the `ETag` header. `If-Match` on the decision actions is
+            optional.
+    AccessRequestApproval:
+      type: object
+      description: Optional approval details.
+      properties:
+        duration_seconds:
+          type: integer
+          minimum: 900
+          maximum: 2592000
+          multipleOf: 60
+          description: Approved duration, at most the requested one; default the requested duration.
+        comment:
+          type: string
+          maxLength: 500
+          description: Shown to the user in the portal and written to the audit event.
+      additionalProperties: false
+    AccessRequestList:
+      type: object
+      description: One page of AccessRequest resources.
+      required:
+      - items
+      - next_cursor
+      - pending_count
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccessRequest'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Cursor for the next page; null on the last page.
+        pending_count:
+          type: integer
+          minimum: 0
+          description: Number of pending requests in the installation, independent of the filters (in-app
+            notification badge, ADR-0069).
+    AccessRequestRejection:
+      type: object
+      description: Optional rejection details.
+      properties:
+        comment:
+          type: string
+          maxLength: 500
+          description: Shown to the user in the portal and written to the audit event.
+      additionalProperties: false
     AdminLoginOptions:
       type: object
       description: Login choices for the admin UI.
@@ -4916,7 +5611,9 @@ components:
           - System Administrator
           - Policy Administrator
           - Auditor
-          description: Administration role from section 5.9 of the specification.
+          - Access Approver
+          description: Administration role from section 5.9 of the specification; Access Approver is priority L
+            (ADR-0069).
         created_at:
           type: string
           format: date-time
@@ -4957,7 +5654,9 @@ components:
           - System Administrator
           - Policy Administrator
           - Auditor
-          description: Administration role from section 5.9 of the specification.
+          - Access Approver
+          description: Administration role from section 5.9 of the specification; Access Approver is priority L
+            (ADR-0069).
       required:
       - idp_id
       - group_id
@@ -4998,7 +5697,9 @@ components:
           - System Administrator
           - Policy Administrator
           - Auditor
-          description: Administration role from section 5.9 of the specification.
+          - Access Approver
+          description: Administration role from section 5.9 of the specification; Access Approver is priority L
+            (ADR-0069).
       additionalProperties: false
       minProperties: 1
       description: JSON merge patch (RFC 7396) for an AdminRoleMapping. Omitted properties keep their value; write-only
@@ -5020,7 +5721,9 @@ components:
           - System Administrator
           - Policy Administrator
           - Auditor
-          description: Administration role from section 5.9 of the specification.
+          - Access Approver
+          description: Administration role from section 5.9 of the specification; Access Approver is priority L
+            (ADR-0069).
         expires_at:
           type: string
           format: date-time
@@ -5060,7 +5763,9 @@ components:
           - System Administrator
           - Policy Administrator
           - Auditor
-          description: Administration role from section 5.9 of the specification.
+          - Access Approver
+          description: Administration role from section 5.9 of the specification; Access Approver is priority L
+            (ADR-0069).
         expires_at:
           type: string
           format: date-time
@@ -6518,6 +7223,26 @@ components:
           - string
           - 'null'
           description: Cursor for the next page; null on the last page.
+    DecisionActor:
+      type: object
+      description: The administrator, API token or job that decided an access request or revoked a temporary grant.
+      required:
+      - type
+      - id
+      - name
+      properties:
+        type:
+          type: string
+          enum:
+          - admin_user
+          - api_token
+          description: Principal type (Principal.type); break-glass sessions cannot decide access requests.
+        id:
+          $ref: '#/components/schemas/ResourceId'
+          description: User ID, or API token ID for type api_token.
+        name:
+          type: string
+          description: Email address or display name of the user, or the API token name.
     DecisionTraceStep:
       type: object
       description: One evaluated node (section 7.4, step 6).
@@ -6742,6 +7467,11 @@ components:
         document:
           $ref: '#/components/schemas/PolicyDocument'
           description: Optional unsaved draft to evaluate instead of the current version.
+        temporary_access_active:
+          type: boolean
+          default: false
+          description: Assume the described user holds an active temporary grant for the application, so
+            `temporary_access` rules are true (priority L, ADR-0069).
       additionalProperties: false
     EvaluationResult:
       type: object
@@ -6784,6 +7514,22 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/DecisionTraceStep'
+        requestable_by_policy:
+          type: boolean
+          description: The described user could request time-limited access to an application with this policy in
+            this context (api/spec/policy-evaluation.md section 4.3 steps 1 to 3; priority L, ADR-0069). Absent
+            from engines that do not implement `temporary_access` yet.
+        max_duration_hours:
+          type:
+          - integer
+          - 'null'
+          minimum: 1
+          maximum: 720
+          description: Longest duration a user may request under this policy (section 4.3); null when the policy has
+            no `temporary_access` rule with positive polarity.
+        depends_on_temporary_grant:
+          type: boolean
+          description: The allow holds only because of the assumed temporary grant (section 4.4).
     IdentityProvider:
       type: object
       properties:
@@ -7407,7 +8153,9 @@ components:
             - System Administrator
             - Policy Administrator
             - Auditor
-            description: Administration role from section 5.9 of the specification.
+            - Access Approver
+            description: Administration role from section 5.9 of the specification; Access Approver is priority L
+              (ADR-0069).
           description: Effective roles; a user in several mapped groups holds the union.
         csrf_token:
           type:
@@ -7773,6 +8521,13 @@ components:
               description: Degraded grace the control plane writes into every access grant as the `dgr` claim
                 (api/spec/access-grant.md section 2.3, ADR-0042, NFR-HA-02); 0 disables the extension, so only
                 open streams survive a control plane outage.
+            access_request_pending_timeout_seconds:
+              type: integer
+              minimum: 3600
+              maximum: 604800
+              default: 86400
+              description: How long an access request waits for a decision before it expires (FR-POL-09, priority L,
+                ADR-0069).
         upstream_trust:
           type: object
           properties:
@@ -7853,6 +8608,12 @@ components:
               minimum: 1
               maximum: 120
               description: How long the waiting page retries a pending decision (section 7.4).
+            access_request_pending_timeout_seconds:
+              type: integer
+              minimum: 3600
+              maximum: 604800
+              description: How long an access request waits for a decision before it expires (FR-POL-09, priority L,
+                ADR-0069). Applies to requests created after the change.
         upstream_trust:
           type: object
           properties:
@@ -8103,6 +8864,94 @@ components:
             control plane decodes the blob and rejects the value with 422 when the key type inside the blob differs
             from the prefix, when the blob does not parse, or when an RSA key is shorter than 2048 bits.
       additionalProperties: false
+    TemporaryGrant:
+      type: object
+      description: A time-limited grant created by an approved access request (FR-POL-08, FR-POL-10, priority L,
+        ADR-0069). While active, the `temporary_access` rule of the application's policy is true for the user; every
+        other rule still applies. Not an IF-5 access grant.
+      required:
+      - id
+      - access_request_id
+      - user
+      - application_id
+      - application_name
+      - not_before
+      - not_after
+      - status
+      - approved_by
+      - revoked_at
+      - revoked_by
+      - revoke_reason
+      - allowed_actions
+      - etag
+      properties:
+        id:
+          $ref: '#/components/schemas/ResourceId'
+        access_request_id:
+          $ref: '#/components/schemas/ResourceId'
+        user:
+          $ref: '#/components/schemas/UserRef'
+        application_id:
+          $ref: '#/components/schemas/ResourceId'
+        application_name:
+          type: string
+        not_before:
+          type: string
+          format: date-time
+          description: Start, the time of approval.
+        not_after:
+          type: string
+          format: date-time
+          description: End (exclusive).
+        status:
+          type: string
+          enum:
+          - active
+          - expired
+          - revoked
+        approved_by:
+          $ref: '#/components/schemas/DecisionActor'
+        revoked_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        revoked_by:
+          oneOf:
+          - $ref: '#/components/schemas/DecisionActor'
+          - type: 'null'
+        revoke_reason:
+          type:
+          - string
+          - 'null'
+          maxLength: 500
+        allowed_actions:
+          type: array
+          items:
+            type: string
+            enum:
+            - revoke
+          description: Actions the caller may take on this grant now, for the admin UI.
+        etag:
+          type: string
+          readOnly: true
+          description: Current entity tag; the same value as the `ETag` header. `If-Match` on `:revoke` is optional.
+    TemporaryGrantList:
+      type: object
+      description: One page of TemporaryGrant resources.
+      required:
+      - items
+      - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TemporaryGrant'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Cursor for the next page; null on the last page.
     TerminateRequest:
       type: object
       description: Optional reason recorded in the audit entry.

@@ -12,6 +12,7 @@ The Edge API connects the data plane in the DMZ with the control plane in the ma
 | `EnrollmentService` | `Enroll`, `RenewCertificate` (relay target for IF-4, rays), `RenewDataplaneCertificate` (the data plane's own certificate) | `enrollment.proto` |
 | `TelemetryService` | `ReportEvents` (client stream) | `telemetry.proto` |
 | `RecordingService` | `OpenRecording`, `WriteChunks` (bidirectional stream), `CloseRecording` | `recording.proto` |
+| `AccessRequestService` | `ListRequestableApplications`, `CreateAccessRequest`, `ListAccessRequests`, `CancelAccessRequest` (priority L, ADR-0069) | `access_request.proto` |
 
 Shared messages (`RequestContext`, `User`, `Session`, `RecordingMode`) are in `types.proto`.
 
@@ -75,7 +76,8 @@ together with the ray enrollment endpoints.
 ## Error model
 
 RPCs fail with gRPC status codes; each RPC comment lists the codes it uses. Decisions are not errors:
-`Authorize` and `RenewGrant` return a `Decision` with either a grant or a `Denial` and its `DenyReason`.
+`Authorize` and `RenewGrant` return a `Decision` with either a grant or a `Denial` and its `DenyReason`;
+`CreateAccessRequest` returns either the request or an `AccessRequestRefusal`.
 `UNAVAILABLE` and `DEADLINE_EXCEEDED` are the only codes a data plane retries. While the control plane is
 unreachable the data plane serves cached grants until expiry and then in degraded mode for at most
 `EdgeSettings.degraded_mode_max` (NFR-HA-02); new logins fail closed.

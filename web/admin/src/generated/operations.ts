@@ -49,6 +49,13 @@ export const operations = {
   listSessions: { method: "GET", path: "/sessions", roles: ["System Administrator", "Policy Administrator", "Auditor"] },
   getSession: { method: "GET", path: "/sessions/{id}", roles: ["System Administrator", "Policy Administrator", "Auditor"] },
   terminateSession: { method: "POST", path: "/sessions/{id}:terminate", roles: ["System Administrator", "Policy Administrator"] },
+  listAccessRequests: { method: "GET", path: "/access-requests", roles: ["System Administrator", "Policy Administrator", "Auditor", "Access Approver"] },
+  getAccessRequest: { method: "GET", path: "/access-requests/{id}", roles: ["System Administrator", "Policy Administrator", "Auditor", "Access Approver"] },
+  approveAccessRequest: { method: "POST", path: "/access-requests/{id}:approve", roles: ["Policy Administrator", "Access Approver"] },
+  rejectAccessRequest: { method: "POST", path: "/access-requests/{id}:reject", roles: ["Policy Administrator", "Access Approver"] },
+  listTemporaryGrants: { method: "GET", path: "/temporary-grants", roles: ["System Administrator", "Policy Administrator", "Auditor", "Access Approver"] },
+  getTemporaryGrant: { method: "GET", path: "/temporary-grants/{id}", roles: ["System Administrator", "Policy Administrator", "Auditor", "Access Approver"] },
+  revokeTemporaryGrant: { method: "POST", path: "/temporary-grants/{id}:revoke", roles: ["Policy Administrator", "Access Approver"] },
   listAuditEvents: { method: "GET", path: "/audit-events", roles: ["System Administrator", "Policy Administrator", "Auditor"] },
   getAuditEvent: { method: "GET", path: "/audit-events/{id}", roles: ["System Administrator", "Policy Administrator", "Auditor"] },
   verifyAuditChain: { method: "GET", path: "/audit-events:verify", roles: ["System Administrator", "Policy Administrator", "Auditor"] },
@@ -86,8 +93,8 @@ export const operations = {
   startAdminLogin: { method: "GET", path: "/auth/start", roles: [] },
   completeAdminLogin: { method: "GET", path: "/auth/callback", roles: [] },
   breakGlassLogin: { method: "POST", path: "/auth/break-glass", roles: [] },
-  adminLogout: { method: "POST", path: "/auth/logout", roles: ["System Administrator", "Policy Administrator", "Auditor"] },
-  getCurrentPrincipal: { method: "GET", path: "/me", roles: ["System Administrator", "Policy Administrator", "Auditor"] },
+  adminLogout: { method: "POST", path: "/auth/logout", roles: ["System Administrator", "Policy Administrator", "Auditor", "Access Approver"] },
+  getCurrentPrincipal: { method: "GET", path: "/me", roles: ["System Administrator", "Policy Administrator", "Auditor", "Access Approver"] },
 } as const;
 
 export type OperationId = keyof typeof operations;

@@ -2,6 +2,94 @@
 // Regenerate with `make generate`.
 
 export type paths = {
+    "/access-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List access requests
+         * @description Requests for time-limited access that portal users filed (FR-POL-09, FR-ADM-05, priority L, ADR-0069), newest first. `pending_count` is the number of pending requests in the installation, whatever the filters, for the pending-request badge of the admin UI.
+         */
+        get: operations["listAccessRequests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/access-requests/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get an access request */
+        get: operations["getAccessRequest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/access-requests/{id}:approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve an access request
+         * @description Approves a pending request and creates its temporary grant, from now until now plus the approved
+         *     duration (FR-POL-09, FR-ADM-05, priority L, ADR-0069). The approver may shorten the requested duration,
+         *     never lengthen it. The user can open the application within 10 seconds. Writes IF-8
+         *     `access.request_approve` in the same transaction.
+         *
+         *     - Only a person may approve: an API token or the break-glass account gets 403 with code
+         *       `approval_requires_user`.
+         *     - Nobody approves their own request: a principal whose user ID is the requester's gets 403 with code
+         *       `self_decision_forbidden`.
+         *     - A request that is not pending fails with 409 and code `request_not_pending`; a request whose user has
+         *       meanwhile received another active grant for the application fails with 409 and code `access_active`.
+         *     - `If-Match` is optional; with it, a stale entity tag fails with 412.
+         */
+        post: operations["approveAccessRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/access-requests/{id}:reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reject an access request
+         * @description Rejects a pending request (FR-ADM-05, priority L, ADR-0069) and writes IF-8 `access.request_reject`. The comment is shown to the user in the portal. API tokens may reject. The requester cannot reject their own request (403, code `self_decision_forbidden`; they cancel it in the portal). A request that is not pending fails with 409 and code `request_not_pending`.
+         */
+        post: operations["rejectAccessRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin-role-mappings": {
         parameters: {
             query?: never;
@@ -973,6 +1061,63 @@ export type paths = {
         patch: operations["updateSiemDestination"];
         trace?: never;
     };
+    "/temporary-grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List temporary grants
+         * @description Time-limited grants created by approved access requests (FR-POL-08, FR-POL-10, priority L, ADR-0069), newest first.
+         */
+        get: operations["listTemporaryGrants"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/temporary-grants/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a temporary grant */
+        get: operations["getTemporaryGrant"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/temporary-grants/{id}:revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke a temporary grant
+         * @description Ends an active temporary grant at once (FR-POL-10, priority L, ADR-0069). The IF-5 access grants whose decisions depended on it are revoked and their streams close within 10 seconds (FR-POL-07). Writes IF-8 `access.grant_revoke`. API tokens may revoke, and so may the grant's own user if they hold a deciding role. A grant that is not active fails with 409 and code `grant_not_active`. `If-Match` is optional.
+         */
+        post: operations["revokeTemporaryGrant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/webhook-endpoints": {
         parameters: {
             query?: never;
@@ -1017,6 +1162,68 @@ export type paths = {
 export type webhooks = Record<string, never>;
 export type components = {
     schemas: {
+        /** @description A request for time-limited access to an application (FR-POL-09, FR-ADM-05, priority L, ADR-0069). Users file requests in the portal (IF-6); approvers decide them here. */
+        AccessRequest: {
+            /** @description Actions the caller may take on this request now, for the admin UI. Empty unless pending; never contains anything for the requester's own request, and never `approve` for an API token or the break-glass account. */
+            allowed_actions: ("approve" | "reject")[];
+            application_id: components["schemas"]["ResourceId"];
+            /** @description Display name of the application at the time of the call. */
+            application_name: string;
+            /** @description Duration the approver granted, at most the requested one; null unless approved. */
+            approved_duration_seconds: number | null;
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description When the request left the pending state; null while pending.
+             */
+            decided_at: string | null;
+            /** @description Who approved or rejected the request; null while pending and for cancelled or expired requests. */
+            decided_by: components["schemas"]["DecisionActor"] | null;
+            /** @description Comment of the approver, shown to the user in the portal. */
+            decision_comment: string | null;
+            /**
+             * Format: date-time
+             * @description When a pending request expires (`Settings.policy.access_request_pending_timeout_seconds` after `created_at`).
+             */
+            decision_deadline: string;
+            /** @description Current entity tag; the same value as the `ETag` header. `If-Match` on the decision actions is optional. */
+            readonly etag: string;
+            id: components["schemas"]["ResourceId"];
+            /** @description Why the user needs access, as entered in the portal. */
+            justification: string;
+            /** @description Duration the user asked for, at most the policy's maximum (api/spec/policy-evaluation.md section 4.3). */
+            requested_duration_seconds: number;
+            /**
+             * @description Only `pending` changes; every other state is final (ADR-0069 state machine).
+             * @enum {string}
+             */
+            status: "pending" | "approved" | "rejected" | "cancelled" | "expired";
+            /** @description The temporary grant an approval created; null unless approved. */
+            temporary_grant_id: components["schemas"]["ResourceId"] | null;
+            /** @description The requester. */
+            user: components["schemas"]["UserRef"];
+        };
+        /** @description Optional approval details. */
+        AccessRequestApproval: {
+            /** @description Shown to the user in the portal and written to the audit event. */
+            comment?: string;
+            /** @description Approved duration, at most the requested one; default the requested duration. */
+            duration_seconds?: number;
+        };
+        /** @description One page of AccessRequest resources. */
+        AccessRequestList: {
+            items: components["schemas"]["AccessRequest"][];
+            /** @description Cursor for the next page; null on the last page. */
+            next_cursor: string | null;
+            /** @description Number of pending requests in the installation, independent of the filters (in-app notification badge, ADR-0069). */
+            pending_count: number;
+        };
+        /** @description Optional rejection details. */
+        AccessRequestRejection: {
+            /** @description Shown to the user in the portal and written to the audit event. */
+            comment?: string;
+        };
         /** @description Login choices for the admin UI. */
         AdminLoginOptions: {
             break_glass_enabled: boolean;
@@ -1038,10 +1245,10 @@ export type components = {
             /** @description Identity provider with an `admin_client`. */
             idp_id: components["schemas"]["ResourceId"];
             /**
-             * @description Administration role from section 5.9 of the specification.
+             * @description Administration role from section 5.9 of the specification; Access Approver is priority L (ADR-0069).
              * @enum {string}
              */
-            role: "System Administrator" | "Policy Administrator" | "Auditor";
+            role: "System Administrator" | "Policy Administrator" | "Auditor" | "Access Approver";
             /** Format: date-time */
             readonly updated_at: string;
         };
@@ -1053,10 +1260,10 @@ export type components = {
             /** @description Identity provider with an `admin_client`. */
             idp_id: components["schemas"]["ResourceId"];
             /**
-             * @description Administration role from section 5.9 of the specification.
+             * @description Administration role from section 5.9 of the specification; Access Approver is priority L (ADR-0069).
              * @enum {string}
              */
-            role: "System Administrator" | "Policy Administrator" | "Auditor";
+            role: "System Administrator" | "Policy Administrator" | "Auditor" | "Access Approver";
         };
         /** @description One page of AdminRoleMapping resources. */
         AdminRoleMappingList: {
@@ -1072,10 +1279,10 @@ export type components = {
             /** @description Identity provider with an `admin_client`. */
             idp_id?: components["schemas"]["ResourceId"];
             /**
-             * @description Administration role from section 5.9 of the specification.
+             * @description Administration role from section 5.9 of the specification; Access Approver is priority L (ADR-0069).
              * @enum {string}
              */
-            role?: "System Administrator" | "Policy Administrator" | "Auditor";
+            role?: "System Administrator" | "Policy Administrator" | "Auditor" | "Access Approver";
         };
         /** @description ApiToken as returned by the API. */
         ApiToken: {
@@ -1092,10 +1299,10 @@ export type components = {
             readonly last_used_at: string | null;
             name: string;
             /**
-             * @description Administration role from section 5.9 of the specification.
+             * @description Administration role from section 5.9 of the specification; Access Approver is priority L (ADR-0069).
              * @enum {string}
              */
-            role: "System Administrator" | "Policy Administrator" | "Auditor";
+            role: "System Administrator" | "Policy Administrator" | "Auditor" | "Access Approver";
         };
         /** @description Request body for creating an ApiToken. */
         ApiTokenCreate: {
@@ -1106,10 +1313,10 @@ export type components = {
             expires_at: string;
             name: string;
             /**
-             * @description Administration role from section 5.9 of the specification.
+             * @description Administration role from section 5.9 of the specification; Access Approver is priority L (ADR-0069).
              * @enum {string}
              */
-            role: "System Administrator" | "Policy Administrator" | "Auditor";
+            role: "System Administrator" | "Policy Administrator" | "Auditor" | "Access Approver";
         };
         /** @description A newly created token. `token` is returned only in this response. */
         ApiTokenIssued: components["schemas"]["ApiToken"] & {
@@ -1660,6 +1867,18 @@ export type components = {
             /** @description Cursor for the next page; null on the last page. */
             next_cursor: string | null;
         };
+        /** @description The administrator, API token or job that decided an access request or revoked a temporary grant. */
+        DecisionActor: {
+            /** @description User ID, or API token ID for type api_token. */
+            id: components["schemas"]["ResourceId"];
+            /** @description Email address or display name of the user, or the API token name. */
+            name: string;
+            /**
+             * @description Principal type (Principal.type); break-glass sessions cannot decide access requests.
+             * @enum {string}
+             */
+            type: "admin_user" | "api_token";
+        };
         /** @description One evaluated node (section 7.4, step 6). */
         DecisionTraceStep: {
             detail?: string;
@@ -1756,6 +1975,11 @@ export type components = {
                 idp_id: components["schemas"]["ResourceId"];
                 subject: string;
             };
+            /**
+             * @description Assume the described user holds an active temporary grant for the application, so `temporary_access` rules are true (priority L, ADR-0069).
+             * @default false
+             */
+            temporary_access_active: boolean;
             /** @description Assumed verdict per webhook endpoint ID. A dry-run never calls webhooks; an endpoint without an assumed verdict evaluates as pending. */
             webhook_verdicts?: {
                 [key: string]: "allow" | "deny" | "pending" | "error";
@@ -1767,6 +1991,10 @@ export type components = {
             deciding_path?: string | null;
             /** @enum {string} */
             decision: "allow" | "deny";
+            /** @description The allow holds only because of the assumed temporary grant (section 4.4). */
+            depends_on_temporary_grant?: boolean;
+            /** @description Longest duration a user may request under this policy (section 4.3); null when the policy has no `temporary_access` rule with positive polarity. */
+            max_duration_hours?: number | null;
             /** @description Evaluated version; null for a draft. */
             policy_version?: number | null;
             /**
@@ -1774,6 +2002,8 @@ export type components = {
              * @enum {string}
              */
             reason: "allowed" | "policy_denied" | "pending" | "no_policy" | "policy_invalid" | "application_disabled" | "context_changed" | "error" | "second_factor_required";
+            /** @description The described user could request time-limited access to an application with this policy in this context (api/spec/policy-evaluation.md section 4.3 steps 1 to 3; priority L, ADR-0069). Absent from engines that do not implement `temporary_access` yet. */
+            requestable_by_policy?: boolean;
             trace: components["schemas"]["DecisionTraceStep"][];
         };
         /** @description IdentityProvider as returned by the API. */
@@ -2073,7 +2303,7 @@ export type components = {
             id: components["schemas"]["ResourceId"];
             idp_id?: components["schemas"]["ResourceId"] | null;
             /** @description Effective roles; a user in several mapped groups holds the union. */
-            roles: ("System Administrator" | "Policy Administrator" | "Auditor")[];
+            roles: ("System Administrator" | "Policy Administrator" | "Auditor" | "Access Approver")[];
             /** Format: date-time */
             session_expires_at?: string | null;
             /** @enum {string} */
@@ -2304,6 +2534,11 @@ export type components = {
             readonly etag: string;
             policy: {
                 /**
+                 * @description How long an access request waits for a decision before it expires (FR-POL-09, priority L, ADR-0069).
+                 * @default 86400
+                 */
+                access_request_pending_timeout_seconds: number;
+                /**
                  * @description Degraded grace the control plane writes into every access grant as the `dgr` claim (api/spec/access-grant.md section 2.3, ADR-0042, NFR-HA-02); 0 disables the extension, so only open streams survive a control plane outage.
                  * @default 300
                  */
@@ -2350,6 +2585,8 @@ export type components = {
                 enabled?: boolean;
             };
             policy?: {
+                /** @description How long an access request waits for a decision before it expires (FR-POL-09, priority L, ADR-0069). Applies to requests created after the change. */
+                access_request_pending_timeout_seconds?: number;
                 /** @description How long the waiting page retries a pending decision (section 7.4). */
                 webhook_pending_timeout_seconds?: number;
             };
@@ -2475,6 +2712,41 @@ export type components = {
         SshHostKeyUpdate: {
             /** @description The host key as `<key type> <base64>` in OpenSSH known_hosts form. The key type is `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521` or `ssh-rsa` (an RSA key is always `ssh-rsa`; `rsa-sha2-256` and `rsa-sha2-512` are signature algorithms, not key types). The control plane decodes the blob and rejects the value with 422 when the key type inside the blob differs from the prefix, when the blob does not parse, or when an RSA key is shorter than 2048 bits. */
             public_key: string;
+        };
+        /** @description A time-limited grant created by an approved access request (FR-POL-08, FR-POL-10, priority L, ADR-0069). While active, the `temporary_access` rule of the application's policy is true for the user; every other rule still applies. Not an IF-5 access grant. */
+        TemporaryGrant: {
+            access_request_id: components["schemas"]["ResourceId"];
+            /** @description Actions the caller may take on this grant now, for the admin UI. */
+            allowed_actions: "revoke"[];
+            application_id: components["schemas"]["ResourceId"];
+            application_name: string;
+            approved_by: components["schemas"]["DecisionActor"];
+            /** @description Current entity tag; the same value as the `ETag` header. `If-Match` on `:revoke` is optional. */
+            readonly etag: string;
+            id: components["schemas"]["ResourceId"];
+            /**
+             * Format: date-time
+             * @description End (exclusive).
+             */
+            not_after: string;
+            /**
+             * Format: date-time
+             * @description Start, the time of approval.
+             */
+            not_before: string;
+            revoke_reason: string | null;
+            /** Format: date-time */
+            revoked_at: string | null;
+            revoked_by: components["schemas"]["DecisionActor"] | null;
+            /** @enum {string} */
+            status: "active" | "expired" | "revoked";
+            user: components["schemas"]["UserRef"];
+        };
+        /** @description One page of TemporaryGrant resources. */
+        TemporaryGrantList: {
+            items: components["schemas"]["TemporaryGrant"][];
+            /** @description Cursor for the next page; null on the last page. */
+            next_cursor: string | null;
         };
         /** @description Optional reason recorded in the audit entry. */
         TerminateRequest: {
@@ -2819,6 +3091,8 @@ export type components = {
     parameters: {
         /** @description Opaque cursor from `next_cursor` of the previous page. Omit for the first page. */
         Cursor: string;
+        /** @description Only access requests in this state. */
+        FilterAccessRequestStatus: "pending" | "approved" | "rejected" | "cancelled" | "expired";
         /** @description Only active (true) or only ended (false) sessions. */
         FilterActive: boolean;
         FilterActor: string;
@@ -2840,10 +3114,12 @@ export type components = {
         FilterQuery: string;
         FilterRayGroup: components["schemas"]["ResourceId"];
         FilterRayState: "online" | "offline" | "draining" | "revoked";
-        FilterRole: "System Administrator" | "Policy Administrator" | "Auditor";
+        FilterRole: "System Administrator" | "Policy Administrator" | "Auditor" | "Access Approver";
         /** @description Session record ID (never the session secret). */
         FilterSession: components["schemas"]["ResourceId"];
         FilterTarget: string;
+        /** @description Only temporary grants in this state. */
+        FilterTemporaryGrantStatus: "active" | "expired" | "revoked";
         /** @description Exclusive upper time bound. */
         FilterTo: string;
         FilterTokenKind: "ray" | "dataplane";
@@ -2870,6 +3146,10 @@ export type components = {
     };
     pathItems: never;
 };
+export type SchemaAccessRequest = components['schemas']['AccessRequest'];
+export type SchemaAccessRequestApproval = components['schemas']['AccessRequestApproval'];
+export type SchemaAccessRequestList = components['schemas']['AccessRequestList'];
+export type SchemaAccessRequestRejection = components['schemas']['AccessRequestRejection'];
 export type SchemaAdminLoginOptions = components['schemas']['AdminLoginOptions'];
 export type SchemaAdminRoleMapping = components['schemas']['AdminRoleMapping'];
 export type SchemaAdminRoleMappingCreate = components['schemas']['AdminRoleMappingCreate'];
@@ -2896,6 +3176,7 @@ export type SchemaComponent = components['schemas']['Component'];
 export type SchemaDashboard = components['schemas']['Dashboard'];
 export type SchemaDataPlane = components['schemas']['DataPlane'];
 export type SchemaDataPlaneList = components['schemas']['DataPlaneList'];
+export type SchemaDecisionActor = components['schemas']['DecisionActor'];
 export type SchemaDecisionTraceStep = components['schemas']['DecisionTraceStep'];
 export type SchemaEnrollmentToken = components['schemas']['EnrollmentToken'];
 export type SchemaEnrollmentTokenCreate = components['schemas']['EnrollmentTokenCreate'];
@@ -2941,6 +3222,8 @@ export type SchemaSiemDestinationCreate = components['schemas']['SiemDestination
 export type SchemaSiemDestinationList = components['schemas']['SiemDestinationList'];
 export type SchemaSiemDestinationUpdate = components['schemas']['SiemDestinationUpdate'];
 export type SchemaSshHostKeyUpdate = components['schemas']['SshHostKeyUpdate'];
+export type SchemaTemporaryGrant = components['schemas']['TemporaryGrant'];
+export type SchemaTemporaryGrantList = components['schemas']['TemporaryGrantList'];
 export type SchemaTerminateRequest = components['schemas']['TerminateRequest'];
 export type SchemaUserRef = components['schemas']['UserRef'];
 export type SchemaWebhookEndpoint = components['schemas']['WebhookEndpoint'];
@@ -2959,6 +3242,7 @@ export type ResponseTooManyRequests = components['responses']['TooManyRequests']
 export type ResponseUnauthorized = components['responses']['Unauthorized'];
 export type ResponseValidationFailed = components['responses']['ValidationFailed'];
 export type ParameterCursor = components['parameters']['Cursor'];
+export type ParameterFilterAccessRequestStatus = components['parameters']['FilterAccessRequestStatus'];
 export type ParameterFilterActive = components['parameters']['FilterActive'];
 export type ParameterFilterActor = components['parameters']['FilterActor'];
 export type ParameterFilterApplication = components['parameters']['FilterApplication'];
@@ -2980,6 +3264,7 @@ export type ParameterFilterRayState = components['parameters']['FilterRayState']
 export type ParameterFilterRole = components['parameters']['FilterRole'];
 export type ParameterFilterSession = components['parameters']['FilterSession'];
 export type ParameterFilterTarget = components['parameters']['FilterTarget'];
+export type ParameterFilterTemporaryGrantStatus = components['parameters']['FilterTemporaryGrantStatus'];
 export type ParameterFilterTo = components['parameters']['FilterTo'];
 export type ParameterFilterTokenKind = components['parameters']['FilterTokenKind'];
 export type ParameterFilterTokenState = components['parameters']['FilterTokenState'];
@@ -2994,6 +3279,334 @@ export type HeaderRetryAfter = components['headers']['RetryAfter'];
 export type HeaderSetCookie = components['headers']['SetCookie'];
 export type $defs = Record<string, never>;
 export interface operations {
+    listAccessRequests: {
+        parameters: {
+            query?: {
+                application_id?: components["parameters"]["FilterApplication"];
+                /** @description Opaque cursor from `next_cursor` of the previous page. Omit for the first page. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description Maximum number of items in the page. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Only access requests in this state. */
+                status?: components["parameters"]["FilterAccessRequestStatus"];
+                user_id?: components["parameters"]["FilterUser"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of access requests, newest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e01",
+                     *           "user": {
+                     *             "id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a70",
+                     *             "idp_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71",
+                     *             "subject": "6f1c2a94-3e0b-4f7e-9b44-2d1e8c0a7b55",
+                     *             "display_name": "Alice Novak",
+                     *             "email": "alice@example.com"
+                     *           },
+                     *           "application_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90",
+                     *           "application_name": "Finance ledger",
+                     *           "status": "pending",
+                     *           "requested_duration_seconds": 14400,
+                     *           "approved_duration_seconds": null,
+                     *           "justification": "Month-end close: reconcile the November accounts (ticket FIN-2211).",
+                     *           "created_at": "2026-12-03T08:00:00Z",
+                     *           "decision_deadline": "2026-12-04T08:00:00Z",
+                     *           "decided_at": null,
+                     *           "decided_by": null,
+                     *           "decision_comment": null,
+                     *           "temporary_grant_id": null,
+                     *           "allowed_actions": [
+                     *             "approve",
+                     *             "reject"
+                     *           ],
+                     *           "etag": "\"ar1\""
+                     *         }
+                     *       ],
+                     *       "next_cursor": null,
+                     *       "pending_count": 1
+                     *     }
+                     */
+                    "application/json": components["schemas"]["AccessRequestList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    getAccessRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The access request. */
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e03",
+                     *       "user": {
+                     *         "id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7a",
+                     *         "idp_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71",
+                     *         "subject": "2b7d9e10-55aa-4c3e-8f21-0a9b8c7d6e5f",
+                     *         "display_name": "Petr Dvorak",
+                     *         "email": "petr@example.com"
+                     *       },
+                     *       "application_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a91",
+                     *       "application_name": "Production database host",
+                     *       "status": "rejected",
+                     *       "requested_duration_seconds": 28800,
+                     *       "approved_duration_seconds": null,
+                     *       "justification": "Look around.",
+                     *       "created_at": "2026-11-28T09:00:00Z",
+                     *       "decision_deadline": "2026-11-29T09:00:00Z",
+                     *       "decided_at": "2026-11-28T09:30:00Z",
+                     *       "decided_by": {
+                     *         "type": "admin_user",
+                     *         "id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7b",
+                     *         "name": "bob@example.com"
+                     *       },
+                     *       "decision_comment": "Please name the ticket you are working on.",
+                     *       "temporary_grant_id": null,
+                     *       "allowed_actions": [],
+                     *       "etag": "\"ar7\""
+                     *     }
+                     */
+                    "application/json": components["schemas"]["AccessRequest"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    approveAccessRequest: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional entity tag. Actions that must work in an emergency (terminate, revoke, renew) do not require it; when present and stale the action fails with 412. */
+                "If-Match"?: components["parameters"]["IfMatchOptional"];
+            };
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                /**
+                 * @example {
+                 *       "duration_seconds": 7200,
+                 *       "comment": "Approved for two hours; ask again if the close runs late."
+                 *     }
+                 */
+                "application/json": components["schemas"]["AccessRequestApproval"];
+            };
+        };
+        responses: {
+            /** @description The approved request; `temporary_grant_id` names the new grant. */
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e01",
+                     *       "user": {
+                     *         "id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a70",
+                     *         "idp_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71",
+                     *         "subject": "6f1c2a94-3e0b-4f7e-9b44-2d1e8c0a7b55",
+                     *         "display_name": "Alice Novak",
+                     *         "email": "alice@example.com"
+                     *       },
+                     *       "application_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90",
+                     *       "application_name": "Finance ledger",
+                     *       "status": "approved",
+                     *       "requested_duration_seconds": 14400,
+                     *       "approved_duration_seconds": 7200,
+                     *       "justification": "Month-end close: reconcile the November accounts (ticket FIN-2211).",
+                     *       "created_at": "2026-12-03T08:00:00Z",
+                     *       "decision_deadline": "2026-12-04T08:00:00Z",
+                     *       "decided_at": "2026-12-03T08:12:00Z",
+                     *       "decided_by": {
+                     *         "type": "admin_user",
+                     *         "id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7b",
+                     *         "name": "bob@example.com"
+                     *       },
+                     *       "decision_comment": "Approved for two hours; ask again if the close runs late.",
+                     *       "temporary_grant_id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01",
+                     *       "allowed_actions": [],
+                     *       "etag": "\"ar2\""
+                     *     }
+                     */
+                    "application/json": components["schemas"]["AccessRequest"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Role not permitted, approval by an API token or the break-glass account, or approval of the caller's own request. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "urn:zeroray:problem:forbidden",
+                     *       "title": "Forbidden",
+                     *       "status": 403,
+                     *       "detail": "You cannot decide your own access request.",
+                     *       "code": "self_decision_forbidden",
+                     *       "request_id": "req-01JD8Q4K2M7N9P3R5T"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            /** @description The request is not pending, or the user already holds an active grant for the application. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "urn:zeroray:problem:conflict",
+                     *       "title": "Conflict",
+                     *       "status": 409,
+                     *       "detail": "The access request was already rejected.",
+                     *       "code": "request_not_pending",
+                     *       "request_id": "req-01JD8Q4K2M7N9P3R5T"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            412: components["responses"]["PreconditionFailed"];
+            /** @description The approved duration is not in whole minutes, shorter than 15 minutes or longer than requested. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "urn:zeroray:problem:validation-failed",
+                     *       "title": "Validation failed",
+                     *       "status": 422,
+                     *       "detail": "The approved duration may not exceed the requested duration.",
+                     *       "code": "duration_out_of_range",
+                     *       "request_id": "req-01JD8Q4K2M7N9P3R5T",
+                     *       "errors": [
+                     *         {
+                     *           "pointer": "/duration_seconds",
+                     *           "detail": "must be at most 14400"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    rejectAccessRequest: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional entity tag. Actions that must work in an emergency (terminate, revoke, renew) do not require it; when present and stale the action fails with 412. */
+                "If-Match"?: components["parameters"]["IfMatchOptional"];
+            };
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                /**
+                 * @example {
+                 *       "comment": "Please name the ticket you are working on."
+                 *     }
+                 */
+                "application/json": components["schemas"]["AccessRequestRejection"];
+            };
+        };
+        responses: {
+            /** @description The rejected request. */
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e03",
+                     *       "user": {
+                     *         "id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7a",
+                     *         "idp_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71",
+                     *         "subject": "2b7d9e10-55aa-4c3e-8f21-0a9b8c7d6e5f",
+                     *         "display_name": "Petr Dvorak",
+                     *         "email": "petr@example.com"
+                     *       },
+                     *       "application_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a91",
+                     *       "application_name": "Production database host",
+                     *       "status": "rejected",
+                     *       "requested_duration_seconds": 28800,
+                     *       "approved_duration_seconds": null,
+                     *       "justification": "Look around.",
+                     *       "created_at": "2026-11-28T09:00:00Z",
+                     *       "decision_deadline": "2026-11-29T09:00:00Z",
+                     *       "decided_at": "2026-11-28T09:30:00Z",
+                     *       "decided_by": {
+                     *         "type": "api_token",
+                     *         "id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7c",
+                     *         "name": "ticket-bridge"
+                     *       },
+                     *       "decision_comment": "Please name the ticket you are working on.",
+                     *       "temporary_grant_id": null,
+                     *       "allowed_actions": [],
+                     *       "etag": "\"ar8\""
+                     *     }
+                     */
+                    "application/json": components["schemas"]["AccessRequest"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["PreconditionFailed"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
     listAdminRoleMappings: {
         parameters: {
             query?: {
@@ -7257,6 +7870,205 @@ export interface operations {
             412: components["responses"]["PreconditionFailed"];
             422: components["responses"]["ValidationFailed"];
             428: components["responses"]["PreconditionRequired"];
+        };
+    };
+    listTemporaryGrants: {
+        parameters: {
+            query?: {
+                application_id?: components["parameters"]["FilterApplication"];
+                /** @description Opaque cursor from `next_cursor` of the previous page. Omit for the first page. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description Maximum number of items in the page. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Only temporary grants in this state. */
+                status?: components["parameters"]["FilterTemporaryGrantStatus"];
+                user_id?: components["parameters"]["FilterUser"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of temporary grants, newest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01",
+                     *           "access_request_id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e01",
+                     *           "user": {
+                     *             "id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a70",
+                     *             "idp_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71",
+                     *             "subject": "6f1c2a94-3e0b-4f7e-9b44-2d1e8c0a7b55",
+                     *             "display_name": "Alice Novak",
+                     *             "email": "alice@example.com"
+                     *           },
+                     *           "application_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90",
+                     *           "application_name": "Finance ledger",
+                     *           "not_before": "2026-12-03T08:12:00Z",
+                     *           "not_after": "2026-12-03T10:12:00Z",
+                     *           "status": "active",
+                     *           "approved_by": {
+                     *             "type": "admin_user",
+                     *             "id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7b",
+                     *             "name": "bob@example.com"
+                     *           },
+                     *           "revoked_at": null,
+                     *           "revoked_by": null,
+                     *           "revoke_reason": null,
+                     *           "allowed_actions": [
+                     *             "revoke"
+                     *           ],
+                     *           "etag": "\"tg1\""
+                     *         }
+                     *       ],
+                     *       "next_cursor": null
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TemporaryGrantList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    getTemporaryGrant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The temporary grant. */
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f02",
+                     *       "access_request_id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e02",
+                     *       "user": {
+                     *         "id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a70",
+                     *         "idp_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71",
+                     *         "subject": "6f1c2a94-3e0b-4f7e-9b44-2d1e8c0a7b55",
+                     *         "display_name": "Alice Novak",
+                     *         "email": "alice@example.com"
+                     *       },
+                     *       "application_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a91",
+                     *       "application_name": "Production database host",
+                     *       "not_before": "2026-11-30T15:05:00Z",
+                     *       "not_after": "2026-11-30T16:05:00Z",
+                     *       "status": "revoked",
+                     *       "approved_by": {
+                     *         "type": "admin_user",
+                     *         "id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7b",
+                     *         "name": "bob@example.com"
+                     *       },
+                     *       "revoked_at": "2026-11-30T15:40:00Z",
+                     *       "revoked_by": {
+                     *         "type": "admin_user",
+                     *         "id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7b",
+                     *         "name": "bob@example.com"
+                     *       },
+                     *       "revoke_reason": "Replication restored.",
+                     *       "allowed_actions": [],
+                     *       "etag": "\"tg5\""
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TemporaryGrant"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    revokeTemporaryGrant: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional entity tag. Actions that must work in an emergency (terminate, revoke, renew) do not require it; when present and stale the action fails with 412. */
+                "If-Match"?: components["parameters"]["IfMatchOptional"];
+            };
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "reason": "Replication restored."
+                 *     }
+                 */
+                "application/json": components["schemas"]["RevokeRequest"];
+            };
+        };
+        responses: {
+            /** @description The revoked grant. */
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f02",
+                     *       "access_request_id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e02",
+                     *       "user": {
+                     *         "id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a70",
+                     *         "idp_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71",
+                     *         "subject": "6f1c2a94-3e0b-4f7e-9b44-2d1e8c0a7b55",
+                     *         "display_name": "Alice Novak",
+                     *         "email": "alice@example.com"
+                     *       },
+                     *       "application_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a91",
+                     *       "application_name": "Production database host",
+                     *       "not_before": "2026-11-30T15:05:00Z",
+                     *       "not_after": "2026-11-30T16:05:00Z",
+                     *       "status": "revoked",
+                     *       "approved_by": {
+                     *         "type": "admin_user",
+                     *         "id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7b",
+                     *         "name": "bob@example.com"
+                     *       },
+                     *       "revoked_at": "2026-11-30T15:40:00Z",
+                     *       "revoked_by": {
+                     *         "type": "admin_user",
+                     *         "id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7b",
+                     *         "name": "bob@example.com"
+                     *       },
+                     *       "revoke_reason": "Replication restored.",
+                     *       "allowed_actions": [],
+                     *       "etag": "\"tg5\""
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TemporaryGrant"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["PreconditionFailed"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     listWebhookEndpoints: {

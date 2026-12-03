@@ -1,0 +1,11 @@
+{
+  "revocations": [
+    {
+      "sequence": "212",
+      "grantJti": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9b01",
+      "reason": "REVOCATION_REASON_TEMPORARY_ACCESS_ENDED",
+      "revokedAt": "2026-12-03T10:12:00Z",
+      "keepUntil": "2026-12-03T10:21:30Z"
+    }
+  ]
+}

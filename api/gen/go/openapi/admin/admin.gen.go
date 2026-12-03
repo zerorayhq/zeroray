@@ -24,8 +24,54 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for AccessRequestAllowedActions.
+const (
+	Approve AccessRequestAllowedActions = "approve"
+	Reject  AccessRequestAllowedActions = "reject"
+)
+
+// Valid indicates whether the value is a known member of the AccessRequestAllowedActions enum.
+func (e AccessRequestAllowedActions) Valid() bool {
+	switch e {
+	case Approve:
+		return true
+	case Reject:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AccessRequestStatus.
+const (
+	AccessRequestStatusApproved  AccessRequestStatus = "approved"
+	AccessRequestStatusCancelled AccessRequestStatus = "cancelled"
+	AccessRequestStatusExpired   AccessRequestStatus = "expired"
+	AccessRequestStatusPending   AccessRequestStatus = "pending"
+	AccessRequestStatusRejected  AccessRequestStatus = "rejected"
+)
+
+// Valid indicates whether the value is a known member of the AccessRequestStatus enum.
+func (e AccessRequestStatus) Valid() bool {
+	switch e {
+	case AccessRequestStatusApproved:
+		return true
+	case AccessRequestStatusCancelled:
+		return true
+	case AccessRequestStatusExpired:
+		return true
+	case AccessRequestStatusPending:
+		return true
+	case AccessRequestStatusRejected:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AdminRoleMappingRole.
 const (
+	AdminRoleMappingRoleAccessApprover      AdminRoleMappingRole = "Access Approver"
 	AdminRoleMappingRoleAuditor             AdminRoleMappingRole = "Auditor"
 	AdminRoleMappingRolePolicyAdministrator AdminRoleMappingRole = "Policy Administrator"
 	AdminRoleMappingRoleSystemAdministrator AdminRoleMappingRole = "System Administrator"
@@ -34,6 +80,8 @@ const (
 // Valid indicates whether the value is a known member of the AdminRoleMappingRole enum.
 func (e AdminRoleMappingRole) Valid() bool {
 	switch e {
+	case AdminRoleMappingRoleAccessApprover:
+		return true
 	case AdminRoleMappingRoleAuditor:
 		return true
 	case AdminRoleMappingRolePolicyAdministrator:
@@ -47,6 +95,7 @@ func (e AdminRoleMappingRole) Valid() bool {
 
 // Defines values for AdminRoleMappingCreateRole.
 const (
+	AdminRoleMappingCreateRoleAccessApprover      AdminRoleMappingCreateRole = "Access Approver"
 	AdminRoleMappingCreateRoleAuditor             AdminRoleMappingCreateRole = "Auditor"
 	AdminRoleMappingCreateRolePolicyAdministrator AdminRoleMappingCreateRole = "Policy Administrator"
 	AdminRoleMappingCreateRoleSystemAdministrator AdminRoleMappingCreateRole = "System Administrator"
@@ -55,6 +104,8 @@ const (
 // Valid indicates whether the value is a known member of the AdminRoleMappingCreateRole enum.
 func (e AdminRoleMappingCreateRole) Valid() bool {
 	switch e {
+	case AdminRoleMappingCreateRoleAccessApprover:
+		return true
 	case AdminRoleMappingCreateRoleAuditor:
 		return true
 	case AdminRoleMappingCreateRolePolicyAdministrator:
@@ -68,6 +119,7 @@ func (e AdminRoleMappingCreateRole) Valid() bool {
 
 // Defines values for AdminRoleMappingUpdateRole.
 const (
+	AdminRoleMappingUpdateRoleAccessApprover      AdminRoleMappingUpdateRole = "Access Approver"
 	AdminRoleMappingUpdateRoleAuditor             AdminRoleMappingUpdateRole = "Auditor"
 	AdminRoleMappingUpdateRolePolicyAdministrator AdminRoleMappingUpdateRole = "Policy Administrator"
 	AdminRoleMappingUpdateRoleSystemAdministrator AdminRoleMappingUpdateRole = "System Administrator"
@@ -76,6 +128,8 @@ const (
 // Valid indicates whether the value is a known member of the AdminRoleMappingUpdateRole enum.
 func (e AdminRoleMappingUpdateRole) Valid() bool {
 	switch e {
+	case AdminRoleMappingUpdateRoleAccessApprover:
+		return true
 	case AdminRoleMappingUpdateRoleAuditor:
 		return true
 	case AdminRoleMappingUpdateRolePolicyAdministrator:
@@ -89,6 +143,7 @@ func (e AdminRoleMappingUpdateRole) Valid() bool {
 
 // Defines values for ApiTokenRole.
 const (
+	ApiTokenRoleAccessApprover      ApiTokenRole = "Access Approver"
 	ApiTokenRoleAuditor             ApiTokenRole = "Auditor"
 	ApiTokenRolePolicyAdministrator ApiTokenRole = "Policy Administrator"
 	ApiTokenRoleSystemAdministrator ApiTokenRole = "System Administrator"
@@ -97,6 +152,8 @@ const (
 // Valid indicates whether the value is a known member of the ApiTokenRole enum.
 func (e ApiTokenRole) Valid() bool {
 	switch e {
+	case ApiTokenRoleAccessApprover:
+		return true
 	case ApiTokenRoleAuditor:
 		return true
 	case ApiTokenRolePolicyAdministrator:
@@ -110,6 +167,7 @@ func (e ApiTokenRole) Valid() bool {
 
 // Defines values for ApiTokenCreateRole.
 const (
+	ApiTokenCreateRoleAccessApprover      ApiTokenCreateRole = "Access Approver"
 	ApiTokenCreateRoleAuditor             ApiTokenCreateRole = "Auditor"
 	ApiTokenCreateRolePolicyAdministrator ApiTokenCreateRole = "Policy Administrator"
 	ApiTokenCreateRoleSystemAdministrator ApiTokenCreateRole = "System Administrator"
@@ -118,6 +176,8 @@ const (
 // Valid indicates whether the value is a known member of the ApiTokenCreateRole enum.
 func (e ApiTokenCreateRole) Valid() bool {
 	switch e {
+	case ApiTokenCreateRoleAccessApprover:
+		return true
 	case ApiTokenCreateRoleAuditor:
 		return true
 	case ApiTokenCreateRolePolicyAdministrator:
@@ -131,6 +191,7 @@ func (e ApiTokenCreateRole) Valid() bool {
 
 // Defines values for ApiTokenIssuedRole.
 const (
+	ApiTokenIssuedRoleAccessApprover      ApiTokenIssuedRole = "Access Approver"
 	ApiTokenIssuedRoleAuditor             ApiTokenIssuedRole = "Auditor"
 	ApiTokenIssuedRolePolicyAdministrator ApiTokenIssuedRole = "Policy Administrator"
 	ApiTokenIssuedRoleSystemAdministrator ApiTokenIssuedRole = "System Administrator"
@@ -139,6 +200,8 @@ const (
 // Valid indicates whether the value is a known member of the ApiTokenIssuedRole enum.
 func (e ApiTokenIssuedRole) Valid() bool {
 	switch e {
+	case ApiTokenIssuedRoleAccessApprover:
+		return true
 	case ApiTokenIssuedRoleAuditor:
 		return true
 	case ApiTokenIssuedRolePolicyAdministrator:
@@ -696,6 +759,24 @@ func (e DataPlaneState) Valid() bool {
 	}
 }
 
+// Defines values for DecisionActorType.
+const (
+	DecisionActorTypeAdminUser DecisionActorType = "admin_user"
+	DecisionActorTypeApiToken  DecisionActorType = "api_token"
+)
+
+// Valid indicates whether the value is a known member of the DecisionActorType enum.
+func (e DecisionActorType) Valid() bool {
+	switch e {
+	case DecisionActorTypeAdminUser:
+		return true
+	case DecisionActorTypeApiToken:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DecisionTraceStepOutcome.
 const (
 	DecisionTraceStepOutcomeFalse   DecisionTraceStepOutcome = "false"
@@ -1076,6 +1157,7 @@ func (e PolicyDocumentSchema) Valid() bool {
 
 // Defines values for PrincipalRoles.
 const (
+	PrincipalRolesAccessApprover      PrincipalRoles = "Access Approver"
 	PrincipalRolesAuditor             PrincipalRoles = "Auditor"
 	PrincipalRolesPolicyAdministrator PrincipalRoles = "Policy Administrator"
 	PrincipalRolesSystemAdministrator PrincipalRoles = "System Administrator"
@@ -1084,6 +1166,8 @@ const (
 // Valid indicates whether the value is a known member of the PrincipalRoles enum.
 func (e PrincipalRoles) Valid() bool {
 	switch e {
+	case PrincipalRolesAccessApprover:
+		return true
 	case PrincipalRolesAuditor:
 		return true
 	case PrincipalRolesPolicyAdministrator:
@@ -1416,6 +1500,42 @@ func (e SiemDestinationUpdateTransport) Valid() bool {
 	}
 }
 
+// Defines values for TemporaryGrantAllowedActions.
+const (
+	Revoke TemporaryGrantAllowedActions = "revoke"
+)
+
+// Valid indicates whether the value is a known member of the TemporaryGrantAllowedActions enum.
+func (e TemporaryGrantAllowedActions) Valid() bool {
+	switch e {
+	case Revoke:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemporaryGrantStatus.
+const (
+	TemporaryGrantStatusActive  TemporaryGrantStatus = "active"
+	TemporaryGrantStatusExpired TemporaryGrantStatus = "expired"
+	TemporaryGrantStatusRevoked TemporaryGrantStatus = "revoked"
+)
+
+// Valid indicates whether the value is a known member of the TemporaryGrantStatus enum.
+func (e TemporaryGrantStatus) Valid() bool {
+	switch e {
+	case TemporaryGrantStatusActive:
+		return true
+	case TemporaryGrantStatusExpired:
+		return true
+	case TemporaryGrantStatusRevoked:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for WebhookEndpointInboundAuth.
 const (
 	WebhookEndpointInboundAuthHmac      WebhookEndpointInboundAuth = "hmac"
@@ -1464,6 +1584,33 @@ func (e WebhookEndpointUpdateInboundAuth) Valid() bool {
 	case WebhookEndpointUpdateInboundAuthHmac:
 		return true
 	case WebhookEndpointUpdateInboundAuthMutualTls:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FilterAccessRequestStatus.
+const (
+	FilterAccessRequestStatusApproved  FilterAccessRequestStatus = "approved"
+	FilterAccessRequestStatusCancelled FilterAccessRequestStatus = "cancelled"
+	FilterAccessRequestStatusExpired   FilterAccessRequestStatus = "expired"
+	FilterAccessRequestStatusPending   FilterAccessRequestStatus = "pending"
+	FilterAccessRequestStatusRejected  FilterAccessRequestStatus = "rejected"
+)
+
+// Valid indicates whether the value is a known member of the FilterAccessRequestStatus enum.
+func (e FilterAccessRequestStatus) Valid() bool {
+	switch e {
+	case FilterAccessRequestStatusApproved:
+		return true
+	case FilterAccessRequestStatusCancelled:
+		return true
+	case FilterAccessRequestStatusExpired:
+		return true
+	case FilterAccessRequestStatusPending:
+		return true
+	case FilterAccessRequestStatusRejected:
 		return true
 	default:
 		return false
@@ -1658,6 +1805,7 @@ func (e FilterRayState) Valid() bool {
 
 // Defines values for FilterRole.
 const (
+	FilterRoleAccessApprover      FilterRole = "Access Approver"
 	FilterRoleAuditor             FilterRole = "Auditor"
 	FilterRolePolicyAdministrator FilterRole = "Policy Administrator"
 	FilterRoleSystemAdministrator FilterRole = "System Administrator"
@@ -1666,11 +1814,34 @@ const (
 // Valid indicates whether the value is a known member of the FilterRole enum.
 func (e FilterRole) Valid() bool {
 	switch e {
+	case FilterRoleAccessApprover:
+		return true
 	case FilterRoleAuditor:
 		return true
 	case FilterRolePolicyAdministrator:
 		return true
 	case FilterRoleSystemAdministrator:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FilterTemporaryGrantStatus.
+const (
+	FilterTemporaryGrantStatusActive  FilterTemporaryGrantStatus = "active"
+	FilterTemporaryGrantStatusExpired FilterTemporaryGrantStatus = "expired"
+	FilterTemporaryGrantStatusRevoked FilterTemporaryGrantStatus = "revoked"
+)
+
+// Valid indicates whether the value is a known member of the FilterTemporaryGrantStatus enum.
+func (e FilterTemporaryGrantStatus) Valid() bool {
+	switch e {
+	case FilterTemporaryGrantStatusActive:
+		return true
+	case FilterTemporaryGrantStatusExpired:
+		return true
+	case FilterTemporaryGrantStatusRevoked:
 		return true
 	default:
 		return false
@@ -1719,8 +1890,36 @@ func (e FilterTokenState) Valid() bool {
 	}
 }
 
+// Defines values for ListAccessRequestsParamsStatus.
+const (
+	ListAccessRequestsParamsStatusApproved  ListAccessRequestsParamsStatus = "approved"
+	ListAccessRequestsParamsStatusCancelled ListAccessRequestsParamsStatus = "cancelled"
+	ListAccessRequestsParamsStatusExpired   ListAccessRequestsParamsStatus = "expired"
+	ListAccessRequestsParamsStatusPending   ListAccessRequestsParamsStatus = "pending"
+	ListAccessRequestsParamsStatusRejected  ListAccessRequestsParamsStatus = "rejected"
+)
+
+// Valid indicates whether the value is a known member of the ListAccessRequestsParamsStatus enum.
+func (e ListAccessRequestsParamsStatus) Valid() bool {
+	switch e {
+	case ListAccessRequestsParamsStatusApproved:
+		return true
+	case ListAccessRequestsParamsStatusCancelled:
+		return true
+	case ListAccessRequestsParamsStatusExpired:
+		return true
+	case ListAccessRequestsParamsStatusPending:
+		return true
+	case ListAccessRequestsParamsStatusRejected:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ListAdminRoleMappingsParamsRole.
 const (
+	ListAdminRoleMappingsParamsRoleAccessApprover      ListAdminRoleMappingsParamsRole = "Access Approver"
 	ListAdminRoleMappingsParamsRoleAuditor             ListAdminRoleMappingsParamsRole = "Auditor"
 	ListAdminRoleMappingsParamsRolePolicyAdministrator ListAdminRoleMappingsParamsRole = "Policy Administrator"
 	ListAdminRoleMappingsParamsRoleSystemAdministrator ListAdminRoleMappingsParamsRole = "System Administrator"
@@ -1729,6 +1928,8 @@ const (
 // Valid indicates whether the value is a known member of the ListAdminRoleMappingsParamsRole enum.
 func (e ListAdminRoleMappingsParamsRole) Valid() bool {
 	switch e {
+	case ListAdminRoleMappingsParamsRoleAccessApprover:
+		return true
 	case ListAdminRoleMappingsParamsRoleAuditor:
 		return true
 	case ListAdminRoleMappingsParamsRolePolicyAdministrator:
@@ -1742,6 +1943,7 @@ func (e ListAdminRoleMappingsParamsRole) Valid() bool {
 
 // Defines values for ListApiTokensParamsRole.
 const (
+	ListApiTokensParamsRoleAccessApprover      ListApiTokensParamsRole = "Access Approver"
 	ListApiTokensParamsRoleAuditor             ListApiTokensParamsRole = "Auditor"
 	ListApiTokensParamsRolePolicyAdministrator ListApiTokensParamsRole = "Policy Administrator"
 	ListApiTokensParamsRoleSystemAdministrator ListApiTokensParamsRole = "System Administrator"
@@ -1750,6 +1952,8 @@ const (
 // Valid indicates whether the value is a known member of the ListApiTokensParamsRole enum.
 func (e ListApiTokensParamsRole) Valid() bool {
 	switch e {
+	case ListApiTokensParamsRoleAccessApprover:
+		return true
 	case ListApiTokensParamsRoleAuditor:
 		return true
 	case ListApiTokensParamsRolePolicyAdministrator:
@@ -1989,6 +2193,108 @@ func (e ListRaysParamsState) Valid() bool {
 	}
 }
 
+// Defines values for ListTemporaryGrantsParamsStatus.
+const (
+	ListTemporaryGrantsParamsStatusActive  ListTemporaryGrantsParamsStatus = "active"
+	ListTemporaryGrantsParamsStatusExpired ListTemporaryGrantsParamsStatus = "expired"
+	ListTemporaryGrantsParamsStatusRevoked ListTemporaryGrantsParamsStatus = "revoked"
+)
+
+// Valid indicates whether the value is a known member of the ListTemporaryGrantsParamsStatus enum.
+func (e ListTemporaryGrantsParamsStatus) Valid() bool {
+	switch e {
+	case ListTemporaryGrantsParamsStatusActive:
+		return true
+	case ListTemporaryGrantsParamsStatusExpired:
+		return true
+	case ListTemporaryGrantsParamsStatusRevoked:
+		return true
+	default:
+		return false
+	}
+}
+
+// AccessRequest A request for time-limited access to an application (FR-POL-09, FR-ADM-05, priority L, ADR-0069). Users file requests in the portal (IF-6); approvers decide them here.
+type AccessRequest struct {
+	// AllowedActions Actions the caller may take on this request now, for the admin UI. Empty unless pending; never contains anything for the requester's own request, and never `approve` for an API token or the break-glass account.
+	AllowedActions []AccessRequestAllowedActions `json:"allowed_actions"`
+
+	// ApplicationId Identifier of a resource: a UUIDv7 (RFC 9562) in canonical lower-case form, assigned by the server when the resource is created and never changed. Every reference to a resource (policy documents, grants, URLs, audit events, the Edge API) uses this ID; names and slugs are for display only (ADR-0005). The same pattern is used by every ZeroRay contract.
+	ApplicationId ResourceId `json:"application_id"`
+
+	// ApplicationName Display name of the application at the time of the call.
+	ApplicationName string `json:"application_name"`
+
+	// ApprovedDurationSeconds Duration the approver granted, at most the requested one; null unless approved.
+	ApprovedDurationSeconds *int      `json:"approved_duration_seconds"`
+	CreatedAt               time.Time `json:"created_at"`
+
+	// DecidedAt When the request left the pending state; null while pending.
+	DecidedAt *time.Time `json:"decided_at"`
+
+	// DecidedBy Who approved or rejected the request; null while pending and for cancelled or expired requests.
+	DecidedBy *DecisionActor `json:"decided_by"`
+
+	// DecisionComment Comment of the approver, shown to the user in the portal.
+	DecisionComment *string `json:"decision_comment"`
+
+	// DecisionDeadline When a pending request expires (`Settings.policy.access_request_pending_timeout_seconds` after `created_at`).
+	DecisionDeadline time.Time `json:"decision_deadline"`
+
+	// Etag Current entity tag; the same value as the `ETag` header. `If-Match` on the decision actions is optional.
+	Etag *string `json:"etag,omitempty"`
+
+	// Id Identifier of a resource: a UUIDv7 (RFC 9562) in canonical lower-case form, assigned by the server when the resource is created and never changed. Every reference to a resource (policy documents, grants, URLs, audit events, the Edge API) uses this ID; names and slugs are for display only (ADR-0005). The same pattern is used by every ZeroRay contract.
+	Id ResourceId `json:"id"`
+
+	// Justification Why the user needs access, as entered in the portal.
+	Justification string `json:"justification"`
+
+	// RequestedDurationSeconds Duration the user asked for, at most the policy's maximum (api/spec/policy-evaluation.md section 4.3).
+	RequestedDurationSeconds int `json:"requested_duration_seconds"`
+
+	// Status Only `pending` changes; every other state is final (ADR-0069 state machine).
+	Status AccessRequestStatus `json:"status"`
+
+	// TemporaryGrantId The temporary grant an approval created; null unless approved.
+	TemporaryGrantId *ResourceId `json:"temporary_grant_id"`
+
+	// User The requester.
+	User UserRef `json:"user"`
+}
+
+// AccessRequestAllowedActions defines model for AccessRequest.AllowedActions.
+type AccessRequestAllowedActions string
+
+// AccessRequestStatus Only `pending` changes; every other state is final (ADR-0069 state machine).
+type AccessRequestStatus string
+
+// AccessRequestApproval Optional approval details.
+type AccessRequestApproval struct {
+	// Comment Shown to the user in the portal and written to the audit event.
+	Comment *string `json:"comment,omitempty"`
+
+	// DurationSeconds Approved duration, at most the requested one; default the requested duration.
+	DurationSeconds *int `json:"duration_seconds,omitempty"`
+}
+
+// AccessRequestList One page of AccessRequest resources.
+type AccessRequestList struct {
+	Items []AccessRequest `json:"items"`
+
+	// NextCursor Cursor for the next page; null on the last page.
+	NextCursor *string `json:"next_cursor"`
+
+	// PendingCount Number of pending requests in the installation, independent of the filters (in-app notification badge, ADR-0069).
+	PendingCount int `json:"pending_count"`
+}
+
+// AccessRequestRejection Optional rejection details.
+type AccessRequestRejection struct {
+	// Comment Shown to the user in the portal and written to the audit event.
+	Comment *string `json:"comment,omitempty"`
+}
+
 // AdminLoginOptions Login choices for the admin UI.
 type AdminLoginOptions struct {
 	BreakGlassEnabled bool `json:"break_glass_enabled"`
@@ -2015,12 +2321,12 @@ type AdminRoleMapping struct {
 	// IdpId Identity provider with an `admin_client`.
 	IdpId ResourceId `json:"idp_id"`
 
-	// Role Administration role from section 5.9 of the specification.
+	// Role Administration role from section 5.9 of the specification; Access Approver is priority L (ADR-0069).
 	Role      AdminRoleMappingRole `json:"role"`
 	UpdatedAt *time.Time           `json:"updated_at,omitempty"`
 }
 
-// AdminRoleMappingRole Administration role from section 5.9 of the specification.
+// AdminRoleMappingRole Administration role from section 5.9 of the specification; Access Approver is priority L (ADR-0069).
 type AdminRoleMappingRole string
 
 // AdminRoleMappingCreate Request body for creating an AdminRoleMapping.
@@ -2033,11 +2339,11 @@ type AdminRoleMappingCreate struct {
 	// IdpId Identity provider with an `admin_client`.
 	IdpId ResourceId `json:"idp_id"`
 
-	// Role Administration role from section 5.9 of the specification.
+	// Role Administration role from section 5.9 of the specification; Access Approver is priority L (ADR-0069).
 	Role AdminRoleMappingCreateRole `json:"role"`
 }
 
-// AdminRoleMappingCreateRole Administration role from section 5.9 of the specification.
+// AdminRoleMappingCreateRole Administration role from section 5.9 of the specification; Access Approver is priority L (ADR-0069).
 type AdminRoleMappingCreateRole string
 
 // AdminRoleMappingList One page of AdminRoleMapping resources.
@@ -2058,11 +2364,11 @@ type AdminRoleMappingUpdate struct {
 	// IdpId Identity provider with an `admin_client`.
 	IdpId *ResourceId `json:"idp_id,omitempty"`
 
-	// Role Administration role from section 5.9 of the specification.
+	// Role Administration role from section 5.9 of the specification; Access Approver is priority L (ADR-0069).
 	Role *AdminRoleMappingUpdateRole `json:"role,omitempty"`
 }
 
-// AdminRoleMappingUpdateRole Administration role from section 5.9 of the specification.
+// AdminRoleMappingUpdateRole Administration role from section 5.9 of the specification; Access Approver is priority L (ADR-0069).
 type AdminRoleMappingUpdateRole string
 
 // ApiToken ApiToken as returned by the API.
@@ -2076,11 +2382,11 @@ type ApiToken struct {
 	LastUsedAt *time.Time  `json:"last_used_at"`
 	Name       string      `json:"name"`
 
-	// Role Administration role from section 5.9 of the specification.
+	// Role Administration role from section 5.9 of the specification; Access Approver is priority L (ADR-0069).
 	Role ApiTokenRole `json:"role"`
 }
 
-// ApiTokenRole Administration role from section 5.9 of the specification.
+// ApiTokenRole Administration role from section 5.9 of the specification; Access Approver is priority L (ADR-0069).
 type ApiTokenRole string
 
 // ApiTokenCreate Request body for creating an ApiToken.
@@ -2089,11 +2395,11 @@ type ApiTokenCreate struct {
 	ExpiresAt time.Time `json:"expires_at"`
 	Name      string    `json:"name"`
 
-	// Role Administration role from section 5.9 of the specification.
+	// Role Administration role from section 5.9 of the specification; Access Approver is priority L (ADR-0069).
 	Role ApiTokenCreateRole `json:"role"`
 }
 
-// ApiTokenCreateRole Administration role from section 5.9 of the specification.
+// ApiTokenCreateRole Administration role from section 5.9 of the specification; Access Approver is priority L (ADR-0069).
 type ApiTokenCreateRole string
 
 // ApiTokenIssued A newly created token. `token` is returned only in this response.
@@ -2107,12 +2413,12 @@ type ApiTokenIssued struct {
 	LastUsedAt *time.Time  `json:"last_used_at"`
 	Name       string      `json:"name"`
 
-	// Role Administration role from section 5.9 of the specification.
+	// Role Administration role from section 5.9 of the specification; Access Approver is priority L (ADR-0069).
 	Role  ApiTokenIssuedRole `json:"role"`
 	Token string             `json:"token"`
 }
 
-// ApiTokenIssuedRole Administration role from section 5.9 of the specification.
+// ApiTokenIssuedRole Administration role from section 5.9 of the specification; Access Approver is priority L (ADR-0069).
 type ApiTokenIssuedRole string
 
 // ApiTokenList One page of ApiToken resources.
@@ -2705,6 +3011,21 @@ type DataPlaneList struct {
 	NextCursor *string `json:"next_cursor"`
 }
 
+// DecisionActor The administrator, API token or job that decided an access request or revoked a temporary grant.
+type DecisionActor struct {
+	// Id User ID, or API token ID for type api_token.
+	Id ResourceId `json:"id"`
+
+	// Name Email address or display name of the user, or the API token name.
+	Name string `json:"name"`
+
+	// Type Principal type (Principal.type); break-glass sessions cannot decide access requests.
+	Type DecisionActorType `json:"type"`
+}
+
+// DecisionActorType Principal type (Principal.type); break-glass sessions cannot decide access requests.
+type DecisionActorType string
+
 // DecisionTraceStep One evaluated node (section 7.4, step 6).
 type DecisionTraceStep struct {
 	Detail *string `json:"detail,omitempty"`
@@ -2846,6 +3167,9 @@ type EvaluationRequest struct {
 		Subject string     `json:"subject"`
 	} `json:"subject"`
 
+	// TemporaryAccessActive Assume the described user holds an active temporary grant for the application, so `temporary_access` rules are true (priority L, ADR-0069).
+	TemporaryAccessActive *bool `json:"temporary_access_active,omitempty"`
+
 	// WebhookVerdicts Assumed verdict per webhook endpoint ID. A dry-run never calls webhooks; an endpoint without an assumed verdict evaluates as pending.
 	WebhookVerdicts *map[string]EvaluationRequestWebhookVerdicts `json:"webhook_verdicts,omitempty"`
 }
@@ -2859,12 +3183,21 @@ type EvaluationResult struct {
 	DecidingPath *string                  `json:"deciding_path"`
 	Decision     EvaluationResultDecision `json:"decision"`
 
+	// DependsOnTemporaryGrant The allow holds only because of the assumed temporary grant (section 4.4).
+	DependsOnTemporaryGrant *bool `json:"depends_on_temporary_grant,omitempty"`
+
+	// MaxDurationHours Longest duration a user may request under this policy (section 4.3); null when the policy has no `temporary_access` rule with positive polarity.
+	MaxDurationHours *int `json:"max_duration_hours"`
+
 	// PolicyVersion Evaluated version; null for a draft.
 	PolicyVersion *int `json:"policy_version"`
 
 	// Reason `allowed` on allow; otherwise the deny reason category shared with the Edge API `Authorize` and the IF-8 audit schema. A client that does not know a value treats it as `policy_denied`.
 	Reason EvaluationResultReason `json:"reason"`
-	Trace  []DecisionTraceStep    `json:"trace"`
+
+	// RequestableByPolicy The described user could request time-limited access to an application with this policy in this context (api/spec/policy-evaluation.md section 4.3 steps 1 to 3; priority L, ADR-0069). Absent from engines that do not implement `temporary_access` yet.
+	RequestableByPolicy *bool               `json:"requestable_by_policy,omitempty"`
+	Trace               []DecisionTraceStep `json:"trace"`
 }
 
 // EvaluationResultDecision defines model for EvaluationResult.Decision.
@@ -3184,7 +3517,7 @@ type Principal struct {
 	Type             PrincipalType    `json:"type"`
 }
 
-// PrincipalRoles Administration role from section 5.9 of the specification.
+// PrincipalRoles Administration role from section 5.9 of the specification; Access Approver is priority L (ADR-0069).
 type PrincipalRoles string
 
 // PrincipalType defines model for Principal.Type.
@@ -3437,6 +3770,9 @@ type Settings struct {
 	// Etag Current entity tag; the same value as the `ETag` header. Send it in `If-Match` to change or delete the resource.
 	Etag   *string `json:"etag,omitempty"`
 	Policy struct {
+		// AccessRequestPendingTimeoutSeconds How long an access request waits for a decision before it expires (FR-POL-09, priority L, ADR-0069).
+		AccessRequestPendingTimeoutSeconds *int `json:"access_request_pending_timeout_seconds,omitempty"`
+
 		// GrantDegradedGraceSeconds Degraded grace the control plane writes into every access grant as the `dgr` claim (api/spec/access-grant.md section 2.3, ADR-0042, NFR-HA-02); 0 disables the extension, so only open streams survive a control plane outage.
 		GrantDegradedGraceSeconds *int `json:"grant_degraded_grace_seconds,omitempty"`
 
@@ -3476,6 +3812,9 @@ type SettingsUpdate struct {
 		Enabled *bool `json:"enabled,omitempty"`
 	} `json:"break_glass,omitempty"`
 	Policy *struct {
+		// AccessRequestPendingTimeoutSeconds How long an access request waits for a decision before it expires (FR-POL-09, priority L, ADR-0069). Applies to requests created after the change.
+		AccessRequestPendingTimeoutSeconds *int `json:"access_request_pending_timeout_seconds,omitempty"`
+
 		// WebhookPendingTimeoutSeconds How long the waiting page retries a pending decision (section 7.4).
 		WebhookPendingTimeoutSeconds *int `json:"webhook_pending_timeout_seconds,omitempty"`
 	} `json:"policy,omitempty"`
@@ -3622,6 +3961,55 @@ type SshHostKeyUpdate struct {
 	PublicKey string `json:"public_key"`
 }
 
+// TemporaryGrant A time-limited grant created by an approved access request (FR-POL-08, FR-POL-10, priority L, ADR-0069). While active, the `temporary_access` rule of the application's policy is true for the user; every other rule still applies. Not an IF-5 access grant.
+type TemporaryGrant struct {
+	// AccessRequestId Identifier of a resource: a UUIDv7 (RFC 9562) in canonical lower-case form, assigned by the server when the resource is created and never changed. Every reference to a resource (policy documents, grants, URLs, audit events, the Edge API) uses this ID; names and slugs are for display only (ADR-0005). The same pattern is used by every ZeroRay contract.
+	AccessRequestId ResourceId `json:"access_request_id"`
+
+	// AllowedActions Actions the caller may take on this grant now, for the admin UI.
+	AllowedActions []TemporaryGrantAllowedActions `json:"allowed_actions"`
+
+	// ApplicationId Identifier of a resource: a UUIDv7 (RFC 9562) in canonical lower-case form, assigned by the server when the resource is created and never changed. Every reference to a resource (policy documents, grants, URLs, audit events, the Edge API) uses this ID; names and slugs are for display only (ADR-0005). The same pattern is used by every ZeroRay contract.
+	ApplicationId   ResourceId `json:"application_id"`
+	ApplicationName string     `json:"application_name"`
+
+	// ApprovedBy The administrator, API token or job that decided an access request or revoked a temporary grant.
+	ApprovedBy DecisionActor `json:"approved_by"`
+
+	// Etag Current entity tag; the same value as the `ETag` header. `If-Match` on `:revoke` is optional.
+	Etag *string `json:"etag,omitempty"`
+
+	// Id Identifier of a resource: a UUIDv7 (RFC 9562) in canonical lower-case form, assigned by the server when the resource is created and never changed. Every reference to a resource (policy documents, grants, URLs, audit events, the Edge API) uses this ID; names and slugs are for display only (ADR-0005). The same pattern is used by every ZeroRay contract.
+	Id ResourceId `json:"id"`
+
+	// NotAfter End (exclusive).
+	NotAfter time.Time `json:"not_after"`
+
+	// NotBefore Start, the time of approval.
+	NotBefore    time.Time            `json:"not_before"`
+	RevokeReason *string              `json:"revoke_reason"`
+	RevokedAt    *time.Time           `json:"revoked_at"`
+	RevokedBy    *DecisionActor       `json:"revoked_by"`
+	Status       TemporaryGrantStatus `json:"status"`
+
+	// User Reference to a user shadow record (section 5.2).
+	User UserRef `json:"user"`
+}
+
+// TemporaryGrantAllowedActions defines model for TemporaryGrant.AllowedActions.
+type TemporaryGrantAllowedActions string
+
+// TemporaryGrantStatus defines model for TemporaryGrant.Status.
+type TemporaryGrantStatus string
+
+// TemporaryGrantList One page of TemporaryGrant resources.
+type TemporaryGrantList struct {
+	Items []TemporaryGrant `json:"items"`
+
+	// NextCursor Cursor for the next page; null on the last page.
+	NextCursor *string `json:"next_cursor"`
+}
+
 // TerminateRequest Optional reason recorded in the audit entry.
 type TerminateRequest struct {
 	Reason *string `json:"reason,omitempty"`
@@ -3751,6 +4139,9 @@ type WebhookEndpointUpdateInboundAuth string
 // Cursor defines model for Cursor.
 type Cursor = string
 
+// FilterAccessRequestStatus defines model for FilterAccessRequestStatus.
+type FilterAccessRequestStatus string
+
 // FilterActive defines model for FilterActive.
 type FilterActive = bool
 
@@ -3805,7 +4196,7 @@ type FilterRayGroup = ResourceId
 // FilterRayState defines model for FilterRayState.
 type FilterRayState string
 
-// FilterRole Administration role from section 5.9 of the specification.
+// FilterRole Administration role from section 5.9 of the specification; Access Approver is priority L (ADR-0069).
 type FilterRole string
 
 // FilterSession Identifier of a resource: a UUIDv7 (RFC 9562) in canonical lower-case form, assigned by the server when the resource is created and never changed. Every reference to a resource (policy documents, grants, URLs, audit events, the Edge API) uses this ID; names and slugs are for display only (ADR-0005). The same pattern is used by every ZeroRay contract.
@@ -3813,6 +4204,9 @@ type FilterSession = ResourceId
 
 // FilterTarget defines model for FilterTarget.
 type FilterTarget = string
+
+// FilterTemporaryGrantStatus defines model for FilterTemporaryGrantStatus.
+type FilterTemporaryGrantStatus string
 
 // FilterTo defines model for FilterTo.
 type FilterTo = time.Time
@@ -3867,6 +4261,35 @@ type Unauthorized = Problem
 
 // ValidationFailed RFC 9457 problem details. Every error response of this API uses this shape with media type `application/problem+json`.
 type ValidationFailed = Problem
+
+// ListAccessRequestsParams defines parameters for ListAccessRequests.
+type ListAccessRequestsParams struct {
+	// Cursor Opaque cursor from `next_cursor` of the previous page. Omit for the first page.
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+
+	// Limit Maximum number of items in the page.
+	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Status Only access requests in this state.
+	Status        *ListAccessRequestsParamsStatus `form:"status,omitempty" json:"status,omitempty"`
+	UserId        *FilterUser                     `form:"user_id,omitempty" json:"user_id,omitempty"`
+	ApplicationId *FilterApplication              `form:"application_id,omitempty" json:"application_id,omitempty"`
+}
+
+// ListAccessRequestsParamsStatus defines parameters for ListAccessRequests.
+type ListAccessRequestsParamsStatus string
+
+// ApproveAccessRequestParams defines parameters for ApproveAccessRequest.
+type ApproveAccessRequestParams struct {
+	// IfMatch Optional entity tag. Actions that must work in an emergency (terminate, revoke, renew) do not require it; when present and stale the action fails with 412.
+	IfMatch *IfMatchOptional `json:"If-Match,omitempty"`
+}
+
+// RejectAccessRequestParams defines parameters for RejectAccessRequest.
+type RejectAccessRequestParams struct {
+	// IfMatch Optional entity tag. Actions that must work in an emergency (terminate, revoke, renew) do not require it; when present and stale the action fails with 412.
+	IfMatch *IfMatchOptional `json:"If-Match,omitempty"`
+}
 
 // ListAdminRoleMappingsParams defines parameters for ListAdminRoleMappings.
 type ListAdminRoleMappingsParams struct {
@@ -4264,6 +4687,29 @@ type UpdateSiemDestinationParams struct {
 	IfMatch IfMatch `json:"If-Match"`
 }
 
+// ListTemporaryGrantsParams defines parameters for ListTemporaryGrants.
+type ListTemporaryGrantsParams struct {
+	// Cursor Opaque cursor from `next_cursor` of the previous page. Omit for the first page.
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+
+	// Limit Maximum number of items in the page.
+	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Status Only temporary grants in this state.
+	Status        *ListTemporaryGrantsParamsStatus `form:"status,omitempty" json:"status,omitempty"`
+	UserId        *FilterUser                      `form:"user_id,omitempty" json:"user_id,omitempty"`
+	ApplicationId *FilterApplication               `form:"application_id,omitempty" json:"application_id,omitempty"`
+}
+
+// ListTemporaryGrantsParamsStatus defines parameters for ListTemporaryGrants.
+type ListTemporaryGrantsParamsStatus string
+
+// RevokeTemporaryGrantParams defines parameters for RevokeTemporaryGrant.
+type RevokeTemporaryGrantParams struct {
+	// IfMatch Optional entity tag. Actions that must work in an emergency (terminate, revoke, renew) do not require it; when present and stale the action fails with 412.
+	IfMatch *IfMatchOptional `json:"If-Match,omitempty"`
+}
+
 // ListWebhookEndpointsParams defines parameters for ListWebhookEndpoints.
 type ListWebhookEndpointsParams struct {
 	// Cursor Opaque cursor from `next_cursor` of the previous page. Omit for the first page.
@@ -4284,6 +4730,12 @@ type UpdateWebhookEndpointParams struct {
 	// IfMatch Entity tag from the last read of the resource. A mismatch returns 412; a missing header returns 428. The header is marked required so generated clients always send it.
 	IfMatch IfMatch `json:"If-Match"`
 }
+
+// ApproveAccessRequestJSONRequestBody defines body for ApproveAccessRequest for application/json ContentType.
+type ApproveAccessRequestJSONRequestBody = AccessRequestApproval
+
+// RejectAccessRequestJSONRequestBody defines body for RejectAccessRequest for application/json ContentType.
+type RejectAccessRequestJSONRequestBody = AccessRequestRejection
 
 // CreateAdminRoleMappingJSONRequestBody defines body for CreateAdminRoleMapping for application/json ContentType.
 type CreateAdminRoleMappingJSONRequestBody = AdminRoleMappingCreate
@@ -4356,6 +4808,9 @@ type CreateSiemDestinationJSONRequestBody = SiemDestinationCreate
 
 // UpdateSiemDestinationApplicationMergePatchPlusJSONRequestBody defines body for UpdateSiemDestination for application/merge-patch+json ContentType.
 type UpdateSiemDestinationApplicationMergePatchPlusJSONRequestBody = SiemDestinationUpdate
+
+// RevokeTemporaryGrantJSONRequestBody defines body for RevokeTemporaryGrant for application/json ContentType.
+type RevokeTemporaryGrantJSONRequestBody = RevokeRequest
 
 // CreateWebhookEndpointJSONRequestBody defines body for CreateWebhookEndpoint for application/json ContentType.
 type CreateWebhookEndpointJSONRequestBody = WebhookEndpointCreate
@@ -4436,6 +4891,76 @@ func WithRequestEditorFn(fn RequestEditorFn) ClientOption {
 
 // The interface specification for the client above.
 type ClientInterface interface {
+
+	// ListAccessRequests List access requests
+	//
+	// Requests for time-limited access that portal users filed (FR-POL-09, FR-ADM-05, priority L, ADR-0069), newest first. `pending_count` is the number of pending requests in the installation, whatever the filters, for the pending-request badge of the admin UI.
+	//
+	// Corresponds with GET /access-requests (the `ListAccessRequests` operationId).
+	ListAccessRequests(ctx context.Context, params *ListAccessRequestsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetAccessRequest Get an access request
+	//
+	// Corresponds with GET /access-requests/{id} (the `GetAccessRequest` operationId).
+	GetAccessRequest(ctx context.Context, id ResourceId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ApproveAccessRequestWithBody Approve an access request
+	//
+	// Approves a pending request and creates its temporary grant, from now until now plus the approved
+	// duration (FR-POL-09, FR-ADM-05, priority L, ADR-0069). The approver may shorten the requested duration,
+	// never lengthen it. The user can open the application within 10 seconds. Writes IF-8
+	// `access.request_approve` in the same transaction.
+	//
+	// - Only a person may approve: an API token or the break-glass account gets 403 with code
+	//   `approval_requires_user`.
+	// - Nobody approves their own request: a principal whose user ID is the requester's gets 403 with code
+	//   `self_decision_forbidden`.
+	// - A request that is not pending fails with 409 and code `request_not_pending`; a request whose user has
+	//   meanwhile received another active grant for the application fails with 409 and code `access_active`.
+	// - `If-Match` is optional; with it, a stale entity tag fails with 412.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /access-requests/{id}:approve (the `ApproveAccessRequest` operationId).
+	ApproveAccessRequestWithBody(ctx context.Context, id ResourceId, params *ApproveAccessRequestParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ApproveAccessRequest Approve an access request
+	//
+	// Approves a pending request and creates its temporary grant, from now until now plus the approved
+	// duration (FR-POL-09, FR-ADM-05, priority L, ADR-0069). The approver may shorten the requested duration,
+	// never lengthen it. The user can open the application within 10 seconds. Writes IF-8
+	// `access.request_approve` in the same transaction.
+	//
+	// - Only a person may approve: an API token or the break-glass account gets 403 with code
+	//   `approval_requires_user`.
+	// - Nobody approves their own request: a principal whose user ID is the requester's gets 403 with code
+	//   `self_decision_forbidden`.
+	// - A request that is not pending fails with 409 and code `request_not_pending`; a request whose user has
+	//   meanwhile received another active grant for the application fails with 409 and code `access_active`.
+	// - `If-Match` is optional; with it, a stale entity tag fails with 412.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /access-requests/{id}:approve (the `ApproveAccessRequest` operationId).
+	ApproveAccessRequest(ctx context.Context, id ResourceId, params *ApproveAccessRequestParams, body ApproveAccessRequestJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RejectAccessRequestWithBody Reject an access request
+	//
+	// Rejects a pending request (FR-ADM-05, priority L, ADR-0069) and writes IF-8 `access.request_reject`. The comment is shown to the user in the portal. API tokens may reject. The requester cannot reject their own request (403, code `self_decision_forbidden`; they cancel it in the portal). A request that is not pending fails with 409 and code `request_not_pending`.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /access-requests/{id}:reject (the `RejectAccessRequest` operationId).
+	RejectAccessRequestWithBody(ctx context.Context, id ResourceId, params *RejectAccessRequestParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RejectAccessRequest Reject an access request
+	//
+	// Rejects a pending request (FR-ADM-05, priority L, ADR-0069) and writes IF-8 `access.request_reject`. The comment is shown to the user in the portal. API tokens may reject. The requester cannot reject their own request (403, code `self_decision_forbidden`; they cancel it in the portal). A request that is not pending fails with 409 and code `request_not_pending`.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /access-requests/{id}:reject (the `RejectAccessRequest` operationId).
+	RejectAccessRequest(ctx context.Context, id ResourceId, params *RejectAccessRequestParams, body RejectAccessRequestJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListAdminRoleMappings List admin role mappings
 	//
@@ -5149,6 +5674,36 @@ type ClientInterface interface {
 	// Corresponds with PATCH /siem-destinations/{id} (the `UpdateSiemDestination` operationId).
 	UpdateSiemDestinationWithApplicationMergePatchPlusJSONBody(ctx context.Context, id ResourceId, params *UpdateSiemDestinationParams, body UpdateSiemDestinationApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListTemporaryGrants List temporary grants
+	//
+	// Time-limited grants created by approved access requests (FR-POL-08, FR-POL-10, priority L, ADR-0069), newest first.
+	//
+	// Corresponds with GET /temporary-grants (the `ListTemporaryGrants` operationId).
+	ListTemporaryGrants(ctx context.Context, params *ListTemporaryGrantsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetTemporaryGrant Get a temporary grant
+	//
+	// Corresponds with GET /temporary-grants/{id} (the `GetTemporaryGrant` operationId).
+	GetTemporaryGrant(ctx context.Context, id ResourceId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RevokeTemporaryGrantWithBody Revoke a temporary grant
+	//
+	// Ends an active temporary grant at once (FR-POL-10, priority L, ADR-0069). The IF-5 access grants whose decisions depended on it are revoked and their streams close within 10 seconds (FR-POL-07). Writes IF-8 `access.grant_revoke`. API tokens may revoke, and so may the grant's own user if they hold a deciding role. A grant that is not active fails with 409 and code `grant_not_active`. `If-Match` is optional.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /temporary-grants/{id}:revoke (the `RevokeTemporaryGrant` operationId).
+	RevokeTemporaryGrantWithBody(ctx context.Context, id ResourceId, params *RevokeTemporaryGrantParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RevokeTemporaryGrant Revoke a temporary grant
+	//
+	// Ends an active temporary grant at once (FR-POL-10, priority L, ADR-0069). The IF-5 access grants whose decisions depended on it are revoked and their streams close within 10 seconds (FR-POL-07). Writes IF-8 `access.grant_revoke`. API tokens may revoke, and so may the grant's own user if they hold a deciding role. A grant that is not active fails with 409 and code `grant_not_active`. `If-Match` is optional.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /temporary-grants/{id}:revoke (the `RevokeTemporaryGrant` operationId).
+	RevokeTemporaryGrant(ctx context.Context, id ResourceId, params *RevokeTemporaryGrantParams, body RevokeTemporaryGrantJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListWebhookEndpoints List webhook endpoints
 	//
 	// Corresponds with GET /webhook-endpoints (the `ListWebhookEndpoints` operationId).
@@ -5193,6 +5748,136 @@ type ClientInterface interface {
 	//
 	// Corresponds with PATCH /webhook-endpoints/{id} (the `UpdateWebhookEndpoint` operationId).
 	UpdateWebhookEndpointWithApplicationMergePatchPlusJSONBody(ctx context.Context, id ResourceId, params *UpdateWebhookEndpointParams, body UpdateWebhookEndpointApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+}
+
+// ListAccessRequests List access requests
+//
+// Requests for time-limited access that portal users filed (FR-POL-09, FR-ADM-05, priority L, ADR-0069), newest first. `pending_count` is the number of pending requests in the installation, whatever the filters, for the pending-request badge of the admin UI.
+//
+// Corresponds with GET /access-requests (the `ListAccessRequests` operationId).
+func (c *Client) ListAccessRequests(ctx context.Context, params *ListAccessRequestsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListAccessRequestsRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetAccessRequest Get an access request
+//
+// Corresponds with GET /access-requests/{id} (the `GetAccessRequest` operationId).
+func (c *Client) GetAccessRequest(ctx context.Context, id ResourceId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetAccessRequestRequest(c.Server, id)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ApproveAccessRequestWithBody Approve an access request
+//
+// Approves a pending request and creates its temporary grant, from now until now plus the approved
+// duration (FR-POL-09, FR-ADM-05, priority L, ADR-0069). The approver may shorten the requested duration,
+// never lengthen it. The user can open the application within 10 seconds. Writes IF-8
+// `access.request_approve` in the same transaction.
+//
+//   - Only a person may approve: an API token or the break-glass account gets 403 with code
+//     `approval_requires_user`.
+//   - Nobody approves their own request: a principal whose user ID is the requester's gets 403 with code
+//     `self_decision_forbidden`.
+//   - A request that is not pending fails with 409 and code `request_not_pending`; a request whose user has
+//     meanwhile received another active grant for the application fails with 409 and code `access_active`.
+//   - `If-Match` is optional; with it, a stale entity tag fails with 412.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /access-requests/{id}:approve (the `ApproveAccessRequest` operationId).
+func (c *Client) ApproveAccessRequestWithBody(ctx context.Context, id ResourceId, params *ApproveAccessRequestParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewApproveAccessRequestRequestWithBody(c.Server, id, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ApproveAccessRequest Approve an access request
+//
+// Approves a pending request and creates its temporary grant, from now until now plus the approved
+// duration (FR-POL-09, FR-ADM-05, priority L, ADR-0069). The approver may shorten the requested duration,
+// never lengthen it. The user can open the application within 10 seconds. Writes IF-8
+// `access.request_approve` in the same transaction.
+//
+//   - Only a person may approve: an API token or the break-glass account gets 403 with code
+//     `approval_requires_user`.
+//   - Nobody approves their own request: a principal whose user ID is the requester's gets 403 with code
+//     `self_decision_forbidden`.
+//   - A request that is not pending fails with 409 and code `request_not_pending`; a request whose user has
+//     meanwhile received another active grant for the application fails with 409 and code `access_active`.
+//   - `If-Match` is optional; with it, a stale entity tag fails with 412.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /access-requests/{id}:approve (the `ApproveAccessRequest` operationId).
+func (c *Client) ApproveAccessRequest(ctx context.Context, id ResourceId, params *ApproveAccessRequestParams, body ApproveAccessRequestJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewApproveAccessRequestRequest(c.Server, id, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RejectAccessRequestWithBody Reject an access request
+//
+// Rejects a pending request (FR-ADM-05, priority L, ADR-0069) and writes IF-8 `access.request_reject`. The comment is shown to the user in the portal. API tokens may reject. The requester cannot reject their own request (403, code `self_decision_forbidden`; they cancel it in the portal). A request that is not pending fails with 409 and code `request_not_pending`.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /access-requests/{id}:reject (the `RejectAccessRequest` operationId).
+func (c *Client) RejectAccessRequestWithBody(ctx context.Context, id ResourceId, params *RejectAccessRequestParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRejectAccessRequestRequestWithBody(c.Server, id, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RejectAccessRequest Reject an access request
+//
+// Rejects a pending request (FR-ADM-05, priority L, ADR-0069) and writes IF-8 `access.request_reject`. The comment is shown to the user in the portal. API tokens may reject. The requester cannot reject their own request (403, code `self_decision_forbidden`; they cancel it in the portal). A request that is not pending fails with 409 and code `request_not_pending`.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /access-requests/{id}:reject (the `RejectAccessRequest` operationId).
+func (c *Client) RejectAccessRequest(ctx context.Context, id ResourceId, params *RejectAccessRequestParams, body RejectAccessRequestJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRejectAccessRequestRequest(c.Server, id, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
 }
 
 // ListAdminRoleMappings List admin role mappings
@@ -6949,6 +7634,76 @@ func (c *Client) UpdateSiemDestinationWithApplicationMergePatchPlusJSONBody(ctx 
 	return c.Client.Do(req)
 }
 
+// ListTemporaryGrants List temporary grants
+//
+// Time-limited grants created by approved access requests (FR-POL-08, FR-POL-10, priority L, ADR-0069), newest first.
+//
+// Corresponds with GET /temporary-grants (the `ListTemporaryGrants` operationId).
+func (c *Client) ListTemporaryGrants(ctx context.Context, params *ListTemporaryGrantsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListTemporaryGrantsRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetTemporaryGrant Get a temporary grant
+//
+// Corresponds with GET /temporary-grants/{id} (the `GetTemporaryGrant` operationId).
+func (c *Client) GetTemporaryGrant(ctx context.Context, id ResourceId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetTemporaryGrantRequest(c.Server, id)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RevokeTemporaryGrantWithBody Revoke a temporary grant
+//
+// Ends an active temporary grant at once (FR-POL-10, priority L, ADR-0069). The IF-5 access grants whose decisions depended on it are revoked and their streams close within 10 seconds (FR-POL-07). Writes IF-8 `access.grant_revoke`. API tokens may revoke, and so may the grant's own user if they hold a deciding role. A grant that is not active fails with 409 and code `grant_not_active`. `If-Match` is optional.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /temporary-grants/{id}:revoke (the `RevokeTemporaryGrant` operationId).
+func (c *Client) RevokeTemporaryGrantWithBody(ctx context.Context, id ResourceId, params *RevokeTemporaryGrantParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRevokeTemporaryGrantRequestWithBody(c.Server, id, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RevokeTemporaryGrant Revoke a temporary grant
+//
+// Ends an active temporary grant at once (FR-POL-10, priority L, ADR-0069). The IF-5 access grants whose decisions depended on it are revoked and their streams close within 10 seconds (FR-POL-07). Writes IF-8 `access.grant_revoke`. API tokens may revoke, and so may the grant's own user if they hold a deciding role. A grant that is not active fails with 409 and code `grant_not_active`. `If-Match` is optional.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /temporary-grants/{id}:revoke (the `RevokeTemporaryGrant` operationId).
+func (c *Client) RevokeTemporaryGrant(ctx context.Context, id ResourceId, params *RevokeTemporaryGrantParams, body RevokeTemporaryGrantJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRevokeTemporaryGrantRequest(c.Server, id, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // ListWebhookEndpoints List webhook endpoints
 //
 // Corresponds with GET /webhook-endpoints (the `ListWebhookEndpoints` operationId).
@@ -7062,6 +7817,266 @@ func (c *Client) UpdateWebhookEndpointWithApplicationMergePatchPlusJSONBody(ctx 
 		return nil, err
 	}
 	return c.Client.Do(req)
+}
+
+// NewListAccessRequestsRequest constructs an http.Request for the ListAccessRequests method
+func NewListAccessRequestsRequest(server string, params *ListAccessRequestsParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/access-requests"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Status != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "status", *params.Status, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.UserId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "user_id", *params.UserId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "uuid"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.ApplicationId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "application_id", *params.ApplicationId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "uuid"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetAccessRequestRequest constructs an http.Request for the GetAccessRequest method
+func NewGetAccessRequestRequest(server string, id ResourceId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/access-requests/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewApproveAccessRequestRequest calls the generic ApproveAccessRequest builder with application/json body
+func NewApproveAccessRequestRequest(server string, id ResourceId, params *ApproveAccessRequestParams, body ApproveAccessRequestJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewApproveAccessRequestRequestWithBody(server, id, params, "application/json", bodyReader)
+}
+
+// NewApproveAccessRequestRequestWithBody constructs an http.Request for the ApproveAccessRequest method, with any body, and a specified content type
+func NewApproveAccessRequestRequestWithBody(server string, id ResourceId, params *ApproveAccessRequestParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/access-requests/" + pathParam0 + ":approve"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IfMatch != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "If-Match", *params.IfMatch, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("If-Match", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewRejectAccessRequestRequest calls the generic RejectAccessRequest builder with application/json body
+func NewRejectAccessRequestRequest(server string, id ResourceId, params *RejectAccessRequestParams, body RejectAccessRequestJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewRejectAccessRequestRequestWithBody(server, id, params, "application/json", bodyReader)
+}
+
+// NewRejectAccessRequestRequestWithBody constructs an http.Request for the RejectAccessRequest method, with any body, and a specified content type
+func NewRejectAccessRequestRequestWithBody(server string, id ResourceId, params *RejectAccessRequestParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/access-requests/" + pathParam0 + ":reject"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IfMatch != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "If-Match", *params.IfMatch, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("If-Match", headerParam0)
+		}
+
+	}
+
+	return req, nil
 }
 
 // NewListAdminRoleMappingsRequest constructs an http.Request for the ListAdminRoleMappings method
@@ -11346,6 +12361,204 @@ func NewUpdateSiemDestinationRequestWithBody(server string, id ResourceId, param
 	return req, nil
 }
 
+// NewListTemporaryGrantsRequest constructs an http.Request for the ListTemporaryGrants method
+func NewListTemporaryGrantsRequest(server string, params *ListTemporaryGrantsParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/temporary-grants"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Status != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "status", *params.Status, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.UserId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "user_id", *params.UserId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "uuid"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.ApplicationId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "application_id", *params.ApplicationId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "uuid"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetTemporaryGrantRequest constructs an http.Request for the GetTemporaryGrant method
+func NewGetTemporaryGrantRequest(server string, id ResourceId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/temporary-grants/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewRevokeTemporaryGrantRequest calls the generic RevokeTemporaryGrant builder with application/json body
+func NewRevokeTemporaryGrantRequest(server string, id ResourceId, params *RevokeTemporaryGrantParams, body RevokeTemporaryGrantJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewRevokeTemporaryGrantRequestWithBody(server, id, params, "application/json", bodyReader)
+}
+
+// NewRevokeTemporaryGrantRequestWithBody constructs an http.Request for the RevokeTemporaryGrant method, with any body, and a specified content type
+func NewRevokeTemporaryGrantRequestWithBody(server string, id ResourceId, params *RevokeTemporaryGrantParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/temporary-grants/" + pathParam0 + ":revoke"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IfMatch != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "If-Match", *params.IfMatch, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("If-Match", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewListWebhookEndpointsRequest constructs an http.Request for the ListWebhookEndpoints method
 func NewListWebhookEndpointsRequest(server string, params *ListWebhookEndpointsParams) (*http.Request, error) {
 	var err error
@@ -11636,6 +12849,80 @@ func WithBaseURL(baseURL string) ClientOption {
 
 // ClientWithResponsesInterface is the interface specification for the client with responses above.
 type ClientWithResponsesInterface interface {
+
+	// ListAccessRequestsWithResponse List access requests
+	//
+	// Requests for time-limited access that portal users filed (FR-POL-09, FR-ADM-05, priority L, ADR-0069), newest first. `pending_count` is the number of pending requests in the installation, whatever the filters, for the pending-request badge of the admin UI.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /access-requests (the `ListAccessRequests` operationId).
+	ListAccessRequestsWithResponse(ctx context.Context, params *ListAccessRequestsParams, reqEditors ...RequestEditorFn) (*ListAccessRequestsResponse, error)
+
+	// GetAccessRequestWithResponse Get an access request
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /access-requests/{id} (the `GetAccessRequest` operationId).
+	GetAccessRequestWithResponse(ctx context.Context, id ResourceId, reqEditors ...RequestEditorFn) (*GetAccessRequestResponse, error)
+
+	// ApproveAccessRequestWithBodyWithResponse Approve an access request
+	//
+	// Approves a pending request and creates its temporary grant, from now until now plus the approved
+	// duration (FR-POL-09, FR-ADM-05, priority L, ADR-0069). The approver may shorten the requested duration,
+	// never lengthen it. The user can open the application within 10 seconds. Writes IF-8
+	// `access.request_approve` in the same transaction.
+	//
+	// - Only a person may approve: an API token or the break-glass account gets 403 with code
+	//   `approval_requires_user`.
+	// - Nobody approves their own request: a principal whose user ID is the requester's gets 403 with code
+	//   `self_decision_forbidden`.
+	// - A request that is not pending fails with 409 and code `request_not_pending`; a request whose user has
+	//   meanwhile received another active grant for the application fails with 409 and code `access_active`.
+	// - `If-Match` is optional; with it, a stale entity tag fails with 412.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /access-requests/{id}:approve (the `ApproveAccessRequest` operationId).
+	ApproveAccessRequestWithBodyWithResponse(ctx context.Context, id ResourceId, params *ApproveAccessRequestParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ApproveAccessRequestResponse, error)
+
+	// ApproveAccessRequestWithResponse Approve an access request
+	//
+	// Approves a pending request and creates its temporary grant, from now until now plus the approved
+	// duration (FR-POL-09, FR-ADM-05, priority L, ADR-0069). The approver may shorten the requested duration,
+	// never lengthen it. The user can open the application within 10 seconds. Writes IF-8
+	// `access.request_approve` in the same transaction.
+	//
+	// - Only a person may approve: an API token or the break-glass account gets 403 with code
+	//   `approval_requires_user`.
+	// - Nobody approves their own request: a principal whose user ID is the requester's gets 403 with code
+	//   `self_decision_forbidden`.
+	// - A request that is not pending fails with 409 and code `request_not_pending`; a request whose user has
+	//   meanwhile received another active grant for the application fails with 409 and code `access_active`.
+	// - `If-Match` is optional; with it, a stale entity tag fails with 412.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /access-requests/{id}:approve (the `ApproveAccessRequest` operationId).
+	ApproveAccessRequestWithResponse(ctx context.Context, id ResourceId, params *ApproveAccessRequestParams, body ApproveAccessRequestJSONRequestBody, reqEditors ...RequestEditorFn) (*ApproveAccessRequestResponse, error)
+
+	// RejectAccessRequestWithBodyWithResponse Reject an access request
+	//
+	// Rejects a pending request (FR-ADM-05, priority L, ADR-0069) and writes IF-8 `access.request_reject`. The comment is shown to the user in the portal. API tokens may reject. The requester cannot reject their own request (403, code `self_decision_forbidden`; they cancel it in the portal). A request that is not pending fails with 409 and code `request_not_pending`.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /access-requests/{id}:reject (the `RejectAccessRequest` operationId).
+	RejectAccessRequestWithBodyWithResponse(ctx context.Context, id ResourceId, params *RejectAccessRequestParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RejectAccessRequestResponse, error)
+
+	// RejectAccessRequestWithResponse Reject an access request
+	//
+	// Rejects a pending request (FR-ADM-05, priority L, ADR-0069) and writes IF-8 `access.request_reject`. The comment is shown to the user in the portal. API tokens may reject. The requester cannot reject their own request (403, code `self_decision_forbidden`; they cancel it in the portal). A request that is not pending fails with 409 and code `request_not_pending`.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /access-requests/{id}:reject (the `RejectAccessRequest` operationId).
+	RejectAccessRequestWithResponse(ctx context.Context, id ResourceId, params *RejectAccessRequestParams, body RejectAccessRequestJSONRequestBody, reqEditors ...RequestEditorFn) (*RejectAccessRequestResponse, error)
 
 	// ListAdminRoleMappingsWithResponse List admin role mappings
 	//
@@ -12461,6 +13748,40 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with PATCH /siem-destinations/{id} (the `UpdateSiemDestination` operationId).
 	UpdateSiemDestinationWithApplicationMergePatchPlusJSONBodyWithResponse(ctx context.Context, id ResourceId, params *UpdateSiemDestinationParams, body UpdateSiemDestinationApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateSiemDestinationResponse, error)
 
+	// ListTemporaryGrantsWithResponse List temporary grants
+	//
+	// Time-limited grants created by approved access requests (FR-POL-08, FR-POL-10, priority L, ADR-0069), newest first.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /temporary-grants (the `ListTemporaryGrants` operationId).
+	ListTemporaryGrantsWithResponse(ctx context.Context, params *ListTemporaryGrantsParams, reqEditors ...RequestEditorFn) (*ListTemporaryGrantsResponse, error)
+
+	// GetTemporaryGrantWithResponse Get a temporary grant
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /temporary-grants/{id} (the `GetTemporaryGrant` operationId).
+	GetTemporaryGrantWithResponse(ctx context.Context, id ResourceId, reqEditors ...RequestEditorFn) (*GetTemporaryGrantResponse, error)
+
+	// RevokeTemporaryGrantWithBodyWithResponse Revoke a temporary grant
+	//
+	// Ends an active temporary grant at once (FR-POL-10, priority L, ADR-0069). The IF-5 access grants whose decisions depended on it are revoked and their streams close within 10 seconds (FR-POL-07). Writes IF-8 `access.grant_revoke`. API tokens may revoke, and so may the grant's own user if they hold a deciding role. A grant that is not active fails with 409 and code `grant_not_active`. `If-Match` is optional.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /temporary-grants/{id}:revoke (the `RevokeTemporaryGrant` operationId).
+	RevokeTemporaryGrantWithBodyWithResponse(ctx context.Context, id ResourceId, params *RevokeTemporaryGrantParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokeTemporaryGrantResponse, error)
+
+	// RevokeTemporaryGrantWithResponse Revoke a temporary grant
+	//
+	// Ends an active temporary grant at once (FR-POL-10, priority L, ADR-0069). The IF-5 access grants whose decisions depended on it are revoked and their streams close within 10 seconds (FR-POL-07). Writes IF-8 `access.grant_revoke`. API tokens may revoke, and so may the grant's own user if they hold a deciding role. A grant that is not active fails with 409 and code `grant_not_active`. `If-Match` is optional.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /temporary-grants/{id}:revoke (the `RevokeTemporaryGrant` operationId).
+	RevokeTemporaryGrantWithResponse(ctx context.Context, id ResourceId, params *RevokeTemporaryGrantParams, body RevokeTemporaryGrantJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeTemporaryGrantResponse, error)
+
 	// ListWebhookEndpointsWithResponse List webhook endpoints
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -12511,6 +13832,331 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with PATCH /webhook-endpoints/{id} (the `UpdateWebhookEndpoint` operationId).
 	UpdateWebhookEndpointWithApplicationMergePatchPlusJSONBodyWithResponse(ctx context.Context, id ResourceId, params *UpdateWebhookEndpointParams, body UpdateWebhookEndpointApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateWebhookEndpointResponse, error)
+}
+
+type ListAccessRequestsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AccessRequestList
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListAccessRequestsResponse) GetJSON200() *AccessRequestList {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListAccessRequestsResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListAccessRequestsResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListAccessRequestsResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetBody returns the raw response body bytes
+func (r ListAccessRequestsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListAccessRequestsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListAccessRequestsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListAccessRequestsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// GetAccessRequestResponse200Headers the declared response headers of an HTTP 200 response for GetAccessRequest
+type GetAccessRequestResponse200Headers struct {
+	ETag *string
+}
+
+type GetAccessRequestResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AccessRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *GetAccessRequestResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetAccessRequestResponse) GetJSON200() *AccessRequest {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetAccessRequestResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetAccessRequestResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r GetAccessRequestResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r GetAccessRequestResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetAccessRequestResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetAccessRequestResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetAccessRequestResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ApproveAccessRequestResponse200Headers the declared response headers of an HTTP 200 response for ApproveAccessRequest
+type ApproveAccessRequestResponse200Headers struct {
+	ETag *string
+}
+
+type ApproveAccessRequestResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AccessRequest
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Problem
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Problem
+	// ApplicationproblemJSON412 the response for an HTTP 412 `application/problem+json` response
+	ApplicationproblemJSON412 *PreconditionFailed
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Problem
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ApproveAccessRequestResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ApproveAccessRequestResponse) GetJSON200() *AccessRequest {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ApproveAccessRequestResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ApproveAccessRequestResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ApproveAccessRequestResponse) GetApplicationproblemJSON403() *Problem {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ApproveAccessRequestResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ApproveAccessRequestResponse) GetApplicationproblemJSON409() *Problem {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON412 returns the response for an HTTP 412 `application/problem+json` response
+func (r ApproveAccessRequestResponse) GetApplicationproblemJSON412() *PreconditionFailed {
+	return r.ApplicationproblemJSON412
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ApproveAccessRequestResponse) GetApplicationproblemJSON422() *Problem {
+	return r.ApplicationproblemJSON422
+}
+
+// GetBody returns the raw response body bytes
+func (r ApproveAccessRequestResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ApproveAccessRequestResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ApproveAccessRequestResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ApproveAccessRequestResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// RejectAccessRequestResponse200Headers the declared response headers of an HTTP 200 response for RejectAccessRequest
+type RejectAccessRequestResponse200Headers struct {
+	ETag *string
+}
+
+type RejectAccessRequestResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AccessRequest
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON412 the response for an HTTP 412 `application/problem+json` response
+	ApplicationproblemJSON412 *PreconditionFailed
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ValidationFailed
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *RejectAccessRequestResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r RejectAccessRequestResponse) GetJSON200() *AccessRequest {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r RejectAccessRequestResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r RejectAccessRequestResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r RejectAccessRequestResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r RejectAccessRequestResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r RejectAccessRequestResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON412 returns the response for an HTTP 412 `application/problem+json` response
+func (r RejectAccessRequestResponse) GetApplicationproblemJSON412() *PreconditionFailed {
+	return r.ApplicationproblemJSON412
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r RejectAccessRequestResponse) GetApplicationproblemJSON422() *ValidationFailed {
+	return r.ApplicationproblemJSON422
+}
+
+// GetBody returns the raw response body bytes
+func (r RejectAccessRequestResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RejectAccessRequestResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RejectAccessRequestResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RejectAccessRequestResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
 }
 
 type ListAdminRoleMappingsResponse struct {
@@ -18387,6 +20033,234 @@ func (r UpdateSiemDestinationResponse) ContentType() string {
 	return ""
 }
 
+type ListTemporaryGrantsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *TemporaryGrantList
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListTemporaryGrantsResponse) GetJSON200() *TemporaryGrantList {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListTemporaryGrantsResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListTemporaryGrantsResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListTemporaryGrantsResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetBody returns the raw response body bytes
+func (r ListTemporaryGrantsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListTemporaryGrantsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListTemporaryGrantsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListTemporaryGrantsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// GetTemporaryGrantResponse200Headers the declared response headers of an HTTP 200 response for GetTemporaryGrant
+type GetTemporaryGrantResponse200Headers struct {
+	ETag *string
+}
+
+type GetTemporaryGrantResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *TemporaryGrant
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *GetTemporaryGrantResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetTemporaryGrantResponse) GetJSON200() *TemporaryGrant {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetTemporaryGrantResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetTemporaryGrantResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r GetTemporaryGrantResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r GetTemporaryGrantResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetTemporaryGrantResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetTemporaryGrantResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetTemporaryGrantResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// RevokeTemporaryGrantResponse200Headers the declared response headers of an HTTP 200 response for RevokeTemporaryGrant
+type RevokeTemporaryGrantResponse200Headers struct {
+	ETag *string
+}
+
+type RevokeTemporaryGrantResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *TemporaryGrant
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON412 the response for an HTTP 412 `application/problem+json` response
+	ApplicationproblemJSON412 *PreconditionFailed
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ValidationFailed
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *RevokeTemporaryGrantResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r RevokeTemporaryGrantResponse) GetJSON200() *TemporaryGrant {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r RevokeTemporaryGrantResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r RevokeTemporaryGrantResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r RevokeTemporaryGrantResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r RevokeTemporaryGrantResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r RevokeTemporaryGrantResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON412 returns the response for an HTTP 412 `application/problem+json` response
+func (r RevokeTemporaryGrantResponse) GetApplicationproblemJSON412() *PreconditionFailed {
+	return r.ApplicationproblemJSON412
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r RevokeTemporaryGrantResponse) GetApplicationproblemJSON422() *ValidationFailed {
+	return r.ApplicationproblemJSON422
+}
+
+// GetBody returns the raw response body bytes
+func (r RevokeTemporaryGrantResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RevokeTemporaryGrantResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RevokeTemporaryGrantResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RevokeTemporaryGrantResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type ListWebhookEndpointsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -18780,6 +20654,116 @@ func (r UpdateWebhookEndpointResponse) ContentType() string {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
+}
+
+// ListAccessRequestsWithResponse List access requests
+//
+// Requests for time-limited access that portal users filed (FR-POL-09, FR-ADM-05, priority L, ADR-0069), newest first. `pending_count` is the number of pending requests in the installation, whatever the filters, for the pending-request badge of the admin UI.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /access-requests (the `ListAccessRequests` operationId).
+func (c *ClientWithResponses) ListAccessRequestsWithResponse(ctx context.Context, params *ListAccessRequestsParams, reqEditors ...RequestEditorFn) (*ListAccessRequestsResponse, error) {
+	rsp, err := c.ListAccessRequests(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListAccessRequestsResponse(rsp)
+}
+
+// GetAccessRequestWithResponse Get an access request
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /access-requests/{id} (the `GetAccessRequest` operationId).
+func (c *ClientWithResponses) GetAccessRequestWithResponse(ctx context.Context, id ResourceId, reqEditors ...RequestEditorFn) (*GetAccessRequestResponse, error) {
+	rsp, err := c.GetAccessRequest(ctx, id, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetAccessRequestResponse(rsp)
+}
+
+// ApproveAccessRequestWithBodyWithResponse Approve an access request
+//
+// Approves a pending request and creates its temporary grant, from now until now plus the approved
+// duration (FR-POL-09, FR-ADM-05, priority L, ADR-0069). The approver may shorten the requested duration,
+// never lengthen it. The user can open the application within 10 seconds. Writes IF-8
+// `access.request_approve` in the same transaction.
+//
+//   - Only a person may approve: an API token or the break-glass account gets 403 with code
+//     `approval_requires_user`.
+//   - Nobody approves their own request: a principal whose user ID is the requester's gets 403 with code
+//     `self_decision_forbidden`.
+//   - A request that is not pending fails with 409 and code `request_not_pending`; a request whose user has
+//     meanwhile received another active grant for the application fails with 409 and code `access_active`.
+//   - `If-Match` is optional; with it, a stale entity tag fails with 412.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /access-requests/{id}:approve (the `ApproveAccessRequest` operationId).
+func (c *ClientWithResponses) ApproveAccessRequestWithBodyWithResponse(ctx context.Context, id ResourceId, params *ApproveAccessRequestParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ApproveAccessRequestResponse, error) {
+	rsp, err := c.ApproveAccessRequestWithBody(ctx, id, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseApproveAccessRequestResponse(rsp)
+}
+
+// ApproveAccessRequestWithResponse Approve an access request
+//
+// Approves a pending request and creates its temporary grant, from now until now plus the approved
+// duration (FR-POL-09, FR-ADM-05, priority L, ADR-0069). The approver may shorten the requested duration,
+// never lengthen it. The user can open the application within 10 seconds. Writes IF-8
+// `access.request_approve` in the same transaction.
+//
+//   - Only a person may approve: an API token or the break-glass account gets 403 with code
+//     `approval_requires_user`.
+//   - Nobody approves their own request: a principal whose user ID is the requester's gets 403 with code
+//     `self_decision_forbidden`.
+//   - A request that is not pending fails with 409 and code `request_not_pending`; a request whose user has
+//     meanwhile received another active grant for the application fails with 409 and code `access_active`.
+//   - `If-Match` is optional; with it, a stale entity tag fails with 412.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /access-requests/{id}:approve (the `ApproveAccessRequest` operationId).
+func (c *ClientWithResponses) ApproveAccessRequestWithResponse(ctx context.Context, id ResourceId, params *ApproveAccessRequestParams, body ApproveAccessRequestJSONRequestBody, reqEditors ...RequestEditorFn) (*ApproveAccessRequestResponse, error) {
+	rsp, err := c.ApproveAccessRequest(ctx, id, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseApproveAccessRequestResponse(rsp)
+}
+
+// RejectAccessRequestWithBodyWithResponse Reject an access request
+//
+// Rejects a pending request (FR-ADM-05, priority L, ADR-0069) and writes IF-8 `access.request_reject`. The comment is shown to the user in the portal. API tokens may reject. The requester cannot reject their own request (403, code `self_decision_forbidden`; they cancel it in the portal). A request that is not pending fails with 409 and code `request_not_pending`.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /access-requests/{id}:reject (the `RejectAccessRequest` operationId).
+func (c *ClientWithResponses) RejectAccessRequestWithBodyWithResponse(ctx context.Context, id ResourceId, params *RejectAccessRequestParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RejectAccessRequestResponse, error) {
+	rsp, err := c.RejectAccessRequestWithBody(ctx, id, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRejectAccessRequestResponse(rsp)
+}
+
+// RejectAccessRequestWithResponse Reject an access request
+//
+// Rejects a pending request (FR-ADM-05, priority L, ADR-0069) and writes IF-8 `access.request_reject`. The comment is shown to the user in the portal. API tokens may reject. The requester cannot reject their own request (403, code `self_decision_forbidden`; they cancel it in the portal). A request that is not pending fails with 409 and code `request_not_pending`.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /access-requests/{id}:reject (the `RejectAccessRequest` operationId).
+func (c *ClientWithResponses) RejectAccessRequestWithResponse(ctx context.Context, id ResourceId, params *RejectAccessRequestParams, body RejectAccessRequestJSONRequestBody, reqEditors ...RequestEditorFn) (*RejectAccessRequestResponse, error) {
+	rsp, err := c.RejectAccessRequest(ctx, id, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRejectAccessRequestResponse(rsp)
 }
 
 // ListAdminRoleMappingsWithResponse List admin role mappings
@@ -20232,6 +22216,64 @@ func (c *ClientWithResponses) UpdateSiemDestinationWithApplicationMergePatchPlus
 	return ParseUpdateSiemDestinationResponse(rsp)
 }
 
+// ListTemporaryGrantsWithResponse List temporary grants
+//
+// Time-limited grants created by approved access requests (FR-POL-08, FR-POL-10, priority L, ADR-0069), newest first.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /temporary-grants (the `ListTemporaryGrants` operationId).
+func (c *ClientWithResponses) ListTemporaryGrantsWithResponse(ctx context.Context, params *ListTemporaryGrantsParams, reqEditors ...RequestEditorFn) (*ListTemporaryGrantsResponse, error) {
+	rsp, err := c.ListTemporaryGrants(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListTemporaryGrantsResponse(rsp)
+}
+
+// GetTemporaryGrantWithResponse Get a temporary grant
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /temporary-grants/{id} (the `GetTemporaryGrant` operationId).
+func (c *ClientWithResponses) GetTemporaryGrantWithResponse(ctx context.Context, id ResourceId, reqEditors ...RequestEditorFn) (*GetTemporaryGrantResponse, error) {
+	rsp, err := c.GetTemporaryGrant(ctx, id, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetTemporaryGrantResponse(rsp)
+}
+
+// RevokeTemporaryGrantWithBodyWithResponse Revoke a temporary grant
+//
+// Ends an active temporary grant at once (FR-POL-10, priority L, ADR-0069). The IF-5 access grants whose decisions depended on it are revoked and their streams close within 10 seconds (FR-POL-07). Writes IF-8 `access.grant_revoke`. API tokens may revoke, and so may the grant's own user if they hold a deciding role. A grant that is not active fails with 409 and code `grant_not_active`. `If-Match` is optional.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /temporary-grants/{id}:revoke (the `RevokeTemporaryGrant` operationId).
+func (c *ClientWithResponses) RevokeTemporaryGrantWithBodyWithResponse(ctx context.Context, id ResourceId, params *RevokeTemporaryGrantParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokeTemporaryGrantResponse, error) {
+	rsp, err := c.RevokeTemporaryGrantWithBody(ctx, id, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRevokeTemporaryGrantResponse(rsp)
+}
+
+// RevokeTemporaryGrantWithResponse Revoke a temporary grant
+//
+// Ends an active temporary grant at once (FR-POL-10, priority L, ADR-0069). The IF-5 access grants whose decisions depended on it are revoked and their streams close within 10 seconds (FR-POL-07). Writes IF-8 `access.grant_revoke`. API tokens may revoke, and so may the grant's own user if they hold a deciding role. A grant that is not active fails with 409 and code `grant_not_active`. `If-Match` is optional.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /temporary-grants/{id}:revoke (the `RevokeTemporaryGrant` operationId).
+func (c *ClientWithResponses) RevokeTemporaryGrantWithResponse(ctx context.Context, id ResourceId, params *RevokeTemporaryGrantParams, body RevokeTemporaryGrantJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeTemporaryGrantResponse, error) {
+	rsp, err := c.RevokeTemporaryGrant(ctx, id, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRevokeTemporaryGrantResponse(rsp)
+}
+
 // ListWebhookEndpointsWithResponse List webhook endpoints
 //
 // Returns a wrapper object for the known response body format(s).
@@ -20323,6 +22365,289 @@ func (c *ClientWithResponses) UpdateWebhookEndpointWithApplicationMergePatchPlus
 		return nil, err
 	}
 	return ParseUpdateWebhookEndpointResponse(rsp)
+}
+
+// ParseListAccessRequestsResponse parses an HTTP response from a ListAccessRequestsWithResponse call
+func ParseListAccessRequestsResponse(rsp *http.Response) (*ListAccessRequestsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListAccessRequestsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AccessRequestList
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetAccessRequestResponse parses an HTTP response from a GetAccessRequestWithResponse call
+func ParseGetAccessRequestResponse(rsp *http.Response) (*GetAccessRequestResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetAccessRequestResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AccessRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers GetAccessRequestResponse200Headers
+		if values := rsp.Header.Values("ETag"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "ETag", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.ETag = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseApproveAccessRequestResponse parses an HTTP response from a ApproveAccessRequestWithResponse call
+func ParseApproveAccessRequestResponse(rsp *http.Response) (*ApproveAccessRequestResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ApproveAccessRequestResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AccessRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Problem
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Problem
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 412:
+		var dest PreconditionFailed
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON412 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Problem
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ApproveAccessRequestResponse200Headers
+		if values := rsp.Header.Values("ETag"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "ETag", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.ETag = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseRejectAccessRequestResponse parses an HTTP response from a RejectAccessRequestWithResponse call
+func ParseRejectAccessRequestResponse(rsp *http.Response) (*RejectAccessRequestResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RejectAccessRequestResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AccessRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 412:
+		var dest PreconditionFailed
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON412 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ValidationFailed
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers RejectAccessRequestResponse200Headers
+		if values := rsp.Header.Values("ETag"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "ETag", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.ETag = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
 }
 
 // ParseListAdminRoleMappingsResponse parses an HTTP response from a ListAdminRoleMappingsWithResponse call
@@ -25362,6 +27687,201 @@ func ParseUpdateSiemDestinationResponse(rsp *http.Response) (*UpdateSiemDestinat
 	return response, nil
 }
 
+// ParseListTemporaryGrantsResponse parses an HTTP response from a ListTemporaryGrantsWithResponse call
+func ParseListTemporaryGrantsResponse(rsp *http.Response) (*ListTemporaryGrantsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListTemporaryGrantsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TemporaryGrantList
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetTemporaryGrantResponse parses an HTTP response from a GetTemporaryGrantWithResponse call
+func ParseGetTemporaryGrantResponse(rsp *http.Response) (*GetTemporaryGrantResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetTemporaryGrantResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TemporaryGrant
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers GetTemporaryGrantResponse200Headers
+		if values := rsp.Header.Values("ETag"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "ETag", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.ETag = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseRevokeTemporaryGrantResponse parses an HTTP response from a RevokeTemporaryGrantWithResponse call
+func ParseRevokeTemporaryGrantResponse(rsp *http.Response) (*RevokeTemporaryGrantResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RevokeTemporaryGrantResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TemporaryGrant
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 412:
+		var dest PreconditionFailed
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON412 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ValidationFailed
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers RevokeTemporaryGrantResponse200Headers
+		if values := rsp.Header.Values("ETag"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "ETag", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.ETag = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
 // ParseListWebhookEndpointsResponse parses an HTTP response from a ListWebhookEndpointsWithResponse call
 func ParseListWebhookEndpointsResponse(rsp *http.Response) (*ListWebhookEndpointsResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -25711,6 +28231,18 @@ func ParseUpdateWebhookEndpointResponse(rsp *http.Response) (*UpdateWebhookEndpo
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+	// ListAccessRequests List access requests
+	// (GET /access-requests)
+	ListAccessRequests(w http.ResponseWriter, r *http.Request, params ListAccessRequestsParams)
+	// GetAccessRequest Get an access request
+	// (GET /access-requests/{id})
+	GetAccessRequest(w http.ResponseWriter, r *http.Request, id ResourceId)
+	// ApproveAccessRequest Approve an access request
+	// (POST /access-requests/{id}:approve)
+	ApproveAccessRequest(w http.ResponseWriter, r *http.Request, id ResourceId, params ApproveAccessRequestParams)
+	// RejectAccessRequest Reject an access request
+	// (POST /access-requests/{id}:reject)
+	RejectAccessRequest(w http.ResponseWriter, r *http.Request, id ResourceId, params RejectAccessRequestParams)
 	// ListAdminRoleMappings List admin role mappings
 	// (GET /admin-role-mappings)
 	ListAdminRoleMappings(w http.ResponseWriter, r *http.Request, params ListAdminRoleMappingsParams)
@@ -25951,6 +28483,15 @@ type ServerInterface interface {
 	// UpdateSiemDestination Update a siem destination
 	// (PATCH /siem-destinations/{id})
 	UpdateSiemDestination(w http.ResponseWriter, r *http.Request, id ResourceId, params UpdateSiemDestinationParams)
+	// ListTemporaryGrants List temporary grants
+	// (GET /temporary-grants)
+	ListTemporaryGrants(w http.ResponseWriter, r *http.Request, params ListTemporaryGrantsParams)
+	// GetTemporaryGrant Get a temporary grant
+	// (GET /temporary-grants/{id})
+	GetTemporaryGrant(w http.ResponseWriter, r *http.Request, id ResourceId)
+	// RevokeTemporaryGrant Revoke a temporary grant
+	// (POST /temporary-grants/{id}:revoke)
+	RevokeTemporaryGrant(w http.ResponseWriter, r *http.Request, id ResourceId, params RevokeTemporaryGrantParams)
 	// ListWebhookEndpoints List webhook endpoints
 	// (GET /webhook-endpoints)
 	ListWebhookEndpoints(w http.ResponseWriter, r *http.Request, params ListWebhookEndpointsParams)
@@ -25970,6 +28511,30 @@ type ServerInterface interface {
 
 // Unimplemented server implementation that returns http.StatusNotImplemented for each endpoint.
 type Unimplemented struct{}
+
+// ListAccessRequests List access requests
+// (GET /access-requests)
+func (_ Unimplemented) ListAccessRequests(w http.ResponseWriter, r *http.Request, params ListAccessRequestsParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetAccessRequest Get an access request
+// (GET /access-requests/{id})
+func (_ Unimplemented) GetAccessRequest(w http.ResponseWriter, r *http.Request, id ResourceId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ApproveAccessRequest Approve an access request
+// (POST /access-requests/{id}:approve)
+func (_ Unimplemented) ApproveAccessRequest(w http.ResponseWriter, r *http.Request, id ResourceId, params ApproveAccessRequestParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// RejectAccessRequest Reject an access request
+// (POST /access-requests/{id}:reject)
+func (_ Unimplemented) RejectAccessRequest(w http.ResponseWriter, r *http.Request, id ResourceId, params RejectAccessRequestParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
 
 // ListAdminRoleMappings List admin role mappings
 // (GET /admin-role-mappings)
@@ -26451,6 +29016,24 @@ func (_ Unimplemented) UpdateSiemDestination(w http.ResponseWriter, r *http.Requ
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// ListTemporaryGrants List temporary grants
+// (GET /temporary-grants)
+func (_ Unimplemented) ListTemporaryGrants(w http.ResponseWriter, r *http.Request, params ListTemporaryGrantsParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetTemporaryGrant Get a temporary grant
+// (GET /temporary-grants/{id})
+func (_ Unimplemented) GetTemporaryGrant(w http.ResponseWriter, r *http.Request, id ResourceId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// RevokeTemporaryGrant Revoke a temporary grant
+// (POST /temporary-grants/{id}:revoke)
+func (_ Unimplemented) RevokeTemporaryGrant(w http.ResponseWriter, r *http.Request, id ResourceId, params RevokeTemporaryGrantParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // ListWebhookEndpoints List webhook endpoints
 // (GET /webhook-endpoints)
 func (_ Unimplemented) ListWebhookEndpoints(w http.ResponseWriter, r *http.Request, params ListWebhookEndpointsParams) {
@@ -26489,6 +29072,217 @@ type ServerInterfaceWrapper struct {
 }
 
 type MiddlewareFunc func(http.Handler) http.Handler
+
+// ListAccessRequests operation middleware
+func (siw *ServerInterfaceWrapper) ListAccessRequests(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListAccessRequestsParams
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "status" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "status", r.URL.Query(), &params.Status, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "status"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "status", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "user_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "user_id", r.URL.Query(), &params.UserId, runtime.BindQueryParameterOptions{Type: "string", Format: "uuid"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "user_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "application_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "application_id", r.URL.Query(), &params.ApplicationId, runtime.BindQueryParameterOptions{Type: "string", Format: "uuid"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "application_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "application_id", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListAccessRequests(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetAccessRequest operation middleware
+func (siw *ServerInterfaceWrapper) GetAccessRequest(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id ResourceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetAccessRequest(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ApproveAccessRequest operation middleware
+func (siw *ServerInterfaceWrapper) ApproveAccessRequest(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id ResourceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ApproveAccessRequestParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "If-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-Match")]; found {
+		var IfMatch IfMatchOptional
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-Match", valueList[0], &IfMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-Match", Err: err})
+			return
+		}
+
+		params.IfMatch = &IfMatch
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ApproveAccessRequest(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RejectAccessRequest operation middleware
+func (siw *ServerInterfaceWrapper) RejectAccessRequest(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id ResourceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params RejectAccessRequestParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "If-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-Match")]; found {
+		var IfMatch IfMatchOptional
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-Match", valueList[0], &IfMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-Match", Err: err})
+			return
+		}
+
+		params.IfMatch = &IfMatch
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RejectAccessRequest(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
 
 // ListAdminRoleMappings operation middleware
 func (siw *ServerInterfaceWrapper) ListAdminRoleMappings(w http.ResponseWriter, r *http.Request) {
@@ -29898,6 +32692,167 @@ func (siw *ServerInterfaceWrapper) UpdateSiemDestination(w http.ResponseWriter, 
 	handler.ServeHTTP(w, r)
 }
 
+// ListTemporaryGrants operation middleware
+func (siw *ServerInterfaceWrapper) ListTemporaryGrants(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListTemporaryGrantsParams
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "status" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "status", r.URL.Query(), &params.Status, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "status"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "status", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "user_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "user_id", r.URL.Query(), &params.UserId, runtime.BindQueryParameterOptions{Type: "string", Format: "uuid"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "user_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "application_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "application_id", r.URL.Query(), &params.ApplicationId, runtime.BindQueryParameterOptions{Type: "string", Format: "uuid"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "application_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "application_id", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListTemporaryGrants(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetTemporaryGrant operation middleware
+func (siw *ServerInterfaceWrapper) GetTemporaryGrant(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id ResourceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetTemporaryGrant(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RevokeTemporaryGrant operation middleware
+func (siw *ServerInterfaceWrapper) RevokeTemporaryGrant(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id ResourceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params RevokeTemporaryGrantParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "If-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-Match")]; found {
+		var IfMatch IfMatchOptional
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-Match", valueList[0], &IfMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-Match", Err: err})
+			return
+		}
+
+		params.IfMatch = &IfMatch
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RevokeTemporaryGrant(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListWebhookEndpoints operation middleware
 func (siw *ServerInterfaceWrapper) ListWebhookEndpoints(w http.ResponseWriter, r *http.Request) {
 
@@ -30345,6 +33300,27 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Post(options.BaseURL+"/sessions/{id}:terminate", wrapper.TerminateSession)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/access-requests", wrapper.ListAccessRequests)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/access-requests/{id}", wrapper.GetAccessRequest)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/access-requests/{id}:approve", wrapper.ApproveAccessRequest)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/access-requests/{id}:reject", wrapper.RejectAccessRequest)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/temporary-grants", wrapper.ListTemporaryGrants)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/temporary-grants/{id}", wrapper.GetTemporaryGrant)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/temporary-grants/{id}:revoke", wrapper.RevokeTemporaryGrant)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/audit-events", wrapper.ListAuditEvents)
 	})
 	r.Group(func(r chi.Router) {
@@ -30500,6 +33476,460 @@ type TooManyRequestsApplicationProblemPlusJSONResponse struct {
 type UnauthorizedApplicationProblemPlusJSONResponse Problem
 
 type ValidationFailedApplicationProblemPlusJSONResponse Problem
+
+type ListAccessRequestsRequestObject struct {
+	Params ListAccessRequestsParams
+}
+
+type ListAccessRequestsResponseObject interface {
+	VisitListAccessRequestsResponse(w http.ResponseWriter) error
+}
+
+type ListAccessRequests200JSONResponse AccessRequestList
+
+func (response ListAccessRequests200JSONResponse) VisitListAccessRequestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAccessRequests400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ListAccessRequests400ApplicationProblemPlusJSONResponse) VisitListAccessRequestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAccessRequests401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListAccessRequests401ApplicationProblemPlusJSONResponse) VisitListAccessRequestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAccessRequests403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ListAccessRequests403ApplicationProblemPlusJSONResponse) VisitListAccessRequestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAccessRequestRequestObject struct {
+	Id ResourceId `json:"id"`
+}
+
+type GetAccessRequestResponseObject interface {
+	VisitGetAccessRequestResponse(w http.ResponseWriter) error
+}
+
+type GetAccessRequest200ResponseHeaders struct {
+	ETag *string
+}
+
+type GetAccessRequest200JSONResponse struct {
+	Body    AccessRequest
+	Headers GetAccessRequest200ResponseHeaders
+}
+
+func (response GetAccessRequest200JSONResponse) VisitGetAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "ETag", *response.Headers.ETag, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header ETag: %w", err)
+			}
+			w.Header().Set("ETag", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAccessRequest401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetAccessRequest401ApplicationProblemPlusJSONResponse) VisitGetAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAccessRequest403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response GetAccessRequest403ApplicationProblemPlusJSONResponse) VisitGetAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAccessRequest404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetAccessRequest404ApplicationProblemPlusJSONResponse) VisitGetAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveAccessRequestRequestObject struct {
+	Id     ResourceId `json:"id"`
+	Params ApproveAccessRequestParams
+	Body   *ApproveAccessRequestJSONRequestBody
+}
+
+type ApproveAccessRequestResponseObject interface {
+	VisitApproveAccessRequestResponse(w http.ResponseWriter) error
+}
+
+type ApproveAccessRequest200ResponseHeaders struct {
+	ETag *string
+}
+
+type ApproveAccessRequest200JSONResponse struct {
+	Body    AccessRequest
+	Headers ApproveAccessRequest200ResponseHeaders
+}
+
+func (response ApproveAccessRequest200JSONResponse) VisitApproveAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "ETag", *response.Headers.ETag, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header ETag: %w", err)
+			}
+			w.Header().Set("ETag", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveAccessRequest400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveAccessRequest400ApplicationProblemPlusJSONResponse) VisitApproveAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveAccessRequest401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveAccessRequest401ApplicationProblemPlusJSONResponse) VisitApproveAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveAccessRequest403ApplicationProblemPlusJSONResponse Problem
+
+func (response ApproveAccessRequest403ApplicationProblemPlusJSONResponse) VisitApproveAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveAccessRequest404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveAccessRequest404ApplicationProblemPlusJSONResponse) VisitApproveAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveAccessRequest409ApplicationProblemPlusJSONResponse Problem
+
+func (response ApproveAccessRequest409ApplicationProblemPlusJSONResponse) VisitApproveAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveAccessRequest412ApplicationProblemPlusJSONResponse struct {
+	PreconditionFailedApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveAccessRequest412ApplicationProblemPlusJSONResponse) VisitApproveAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PreconditionFailedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(412)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveAccessRequest422ApplicationProblemPlusJSONResponse Problem
+
+func (response ApproveAccessRequest422ApplicationProblemPlusJSONResponse) VisitApproveAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectAccessRequestRequestObject struct {
+	Id     ResourceId `json:"id"`
+	Params RejectAccessRequestParams
+	Body   *RejectAccessRequestJSONRequestBody
+}
+
+type RejectAccessRequestResponseObject interface {
+	VisitRejectAccessRequestResponse(w http.ResponseWriter) error
+}
+
+type RejectAccessRequest200ResponseHeaders struct {
+	ETag *string
+}
+
+type RejectAccessRequest200JSONResponse struct {
+	Body    AccessRequest
+	Headers RejectAccessRequest200ResponseHeaders
+}
+
+func (response RejectAccessRequest200JSONResponse) VisitRejectAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "ETag", *response.Headers.ETag, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header ETag: %w", err)
+			}
+			w.Header().Set("ETag", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectAccessRequest400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response RejectAccessRequest400ApplicationProblemPlusJSONResponse) VisitRejectAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectAccessRequest401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response RejectAccessRequest401ApplicationProblemPlusJSONResponse) VisitRejectAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectAccessRequest403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response RejectAccessRequest403ApplicationProblemPlusJSONResponse) VisitRejectAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectAccessRequest404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response RejectAccessRequest404ApplicationProblemPlusJSONResponse) VisitRejectAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectAccessRequest409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response RejectAccessRequest409ApplicationProblemPlusJSONResponse) VisitRejectAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectAccessRequest412ApplicationProblemPlusJSONResponse struct {
+	PreconditionFailedApplicationProblemPlusJSONResponse
+}
+
+func (response RejectAccessRequest412ApplicationProblemPlusJSONResponse) VisitRejectAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PreconditionFailedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(412)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectAccessRequest422ApplicationProblemPlusJSONResponse struct {
+	ValidationFailedApplicationProblemPlusJSONResponse
+}
+
+func (response RejectAccessRequest422ApplicationProblemPlusJSONResponse) VisitRejectAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationFailedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
 
 type ListAdminRoleMappingsRequestObject struct {
 	Params ListAdminRoleMappingsParams
@@ -38483,6 +41913,314 @@ func (response UpdateSiemDestination428ApplicationProblemPlusJSONResponse) Visit
 	return err
 }
 
+type ListTemporaryGrantsRequestObject struct {
+	Params ListTemporaryGrantsParams
+}
+
+type ListTemporaryGrantsResponseObject interface {
+	VisitListTemporaryGrantsResponse(w http.ResponseWriter) error
+}
+
+type ListTemporaryGrants200JSONResponse TemporaryGrantList
+
+func (response ListTemporaryGrants200JSONResponse) VisitListTemporaryGrantsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListTemporaryGrants400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ListTemporaryGrants400ApplicationProblemPlusJSONResponse) VisitListTemporaryGrantsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListTemporaryGrants401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListTemporaryGrants401ApplicationProblemPlusJSONResponse) VisitListTemporaryGrantsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListTemporaryGrants403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ListTemporaryGrants403ApplicationProblemPlusJSONResponse) VisitListTemporaryGrantsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetTemporaryGrantRequestObject struct {
+	Id ResourceId `json:"id"`
+}
+
+type GetTemporaryGrantResponseObject interface {
+	VisitGetTemporaryGrantResponse(w http.ResponseWriter) error
+}
+
+type GetTemporaryGrant200ResponseHeaders struct {
+	ETag *string
+}
+
+type GetTemporaryGrant200JSONResponse struct {
+	Body    TemporaryGrant
+	Headers GetTemporaryGrant200ResponseHeaders
+}
+
+func (response GetTemporaryGrant200JSONResponse) VisitGetTemporaryGrantResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "ETag", *response.Headers.ETag, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header ETag: %w", err)
+			}
+			w.Header().Set("ETag", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetTemporaryGrant401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetTemporaryGrant401ApplicationProblemPlusJSONResponse) VisitGetTemporaryGrantResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetTemporaryGrant403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response GetTemporaryGrant403ApplicationProblemPlusJSONResponse) VisitGetTemporaryGrantResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetTemporaryGrant404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetTemporaryGrant404ApplicationProblemPlusJSONResponse) VisitGetTemporaryGrantResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeTemporaryGrantRequestObject struct {
+	Id     ResourceId `json:"id"`
+	Params RevokeTemporaryGrantParams
+	Body   *RevokeTemporaryGrantJSONRequestBody
+}
+
+type RevokeTemporaryGrantResponseObject interface {
+	VisitRevokeTemporaryGrantResponse(w http.ResponseWriter) error
+}
+
+type RevokeTemporaryGrant200ResponseHeaders struct {
+	ETag *string
+}
+
+type RevokeTemporaryGrant200JSONResponse struct {
+	Body    TemporaryGrant
+	Headers RevokeTemporaryGrant200ResponseHeaders
+}
+
+func (response RevokeTemporaryGrant200JSONResponse) VisitRevokeTemporaryGrantResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "ETag", *response.Headers.ETag, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header ETag: %w", err)
+			}
+			w.Header().Set("ETag", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeTemporaryGrant400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response RevokeTemporaryGrant400ApplicationProblemPlusJSONResponse) VisitRevokeTemporaryGrantResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeTemporaryGrant401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response RevokeTemporaryGrant401ApplicationProblemPlusJSONResponse) VisitRevokeTemporaryGrantResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeTemporaryGrant403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response RevokeTemporaryGrant403ApplicationProblemPlusJSONResponse) VisitRevokeTemporaryGrantResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeTemporaryGrant404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response RevokeTemporaryGrant404ApplicationProblemPlusJSONResponse) VisitRevokeTemporaryGrantResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeTemporaryGrant409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response RevokeTemporaryGrant409ApplicationProblemPlusJSONResponse) VisitRevokeTemporaryGrantResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeTemporaryGrant412ApplicationProblemPlusJSONResponse struct {
+	PreconditionFailedApplicationProblemPlusJSONResponse
+}
+
+func (response RevokeTemporaryGrant412ApplicationProblemPlusJSONResponse) VisitRevokeTemporaryGrantResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PreconditionFailedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(412)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeTemporaryGrant422ApplicationProblemPlusJSONResponse struct {
+	ValidationFailedApplicationProblemPlusJSONResponse
+}
+
+func (response RevokeTemporaryGrant422ApplicationProblemPlusJSONResponse) VisitRevokeTemporaryGrantResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationFailedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListWebhookEndpointsRequestObject struct {
 	Params ListWebhookEndpointsParams
 }
@@ -39050,6 +42788,18 @@ func (response UpdateWebhookEndpoint428ApplicationProblemPlusJSONResponse) Visit
 
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
+	// ListAccessRequests List access requests
+	// (GET /access-requests)
+	ListAccessRequests(ctx context.Context, request ListAccessRequestsRequestObject) (ListAccessRequestsResponseObject, error)
+	// GetAccessRequest Get an access request
+	// (GET /access-requests/{id})
+	GetAccessRequest(ctx context.Context, request GetAccessRequestRequestObject) (GetAccessRequestResponseObject, error)
+	// ApproveAccessRequest Approve an access request
+	// (POST /access-requests/{id}:approve)
+	ApproveAccessRequest(ctx context.Context, request ApproveAccessRequestRequestObject) (ApproveAccessRequestResponseObject, error)
+	// RejectAccessRequest Reject an access request
+	// (POST /access-requests/{id}:reject)
+	RejectAccessRequest(ctx context.Context, request RejectAccessRequestRequestObject) (RejectAccessRequestResponseObject, error)
 	// ListAdminRoleMappings List admin role mappings
 	// (GET /admin-role-mappings)
 	ListAdminRoleMappings(ctx context.Context, request ListAdminRoleMappingsRequestObject) (ListAdminRoleMappingsResponseObject, error)
@@ -39290,6 +43040,15 @@ type StrictServerInterface interface {
 	// UpdateSiemDestination Update a siem destination
 	// (PATCH /siem-destinations/{id})
 	UpdateSiemDestination(ctx context.Context, request UpdateSiemDestinationRequestObject) (UpdateSiemDestinationResponseObject, error)
+	// ListTemporaryGrants List temporary grants
+	// (GET /temporary-grants)
+	ListTemporaryGrants(ctx context.Context, request ListTemporaryGrantsRequestObject) (ListTemporaryGrantsResponseObject, error)
+	// GetTemporaryGrant Get a temporary grant
+	// (GET /temporary-grants/{id})
+	GetTemporaryGrant(ctx context.Context, request GetTemporaryGrantRequestObject) (GetTemporaryGrantResponseObject, error)
+	// RevokeTemporaryGrant Revoke a temporary grant
+	// (POST /temporary-grants/{id}:revoke)
+	RevokeTemporaryGrant(ctx context.Context, request RevokeTemporaryGrantRequestObject) (RevokeTemporaryGrantResponseObject, error)
 	// ListWebhookEndpoints List webhook endpoints
 	// (GET /webhook-endpoints)
 	ListWebhookEndpoints(ctx context.Context, request ListWebhookEndpointsRequestObject) (ListWebhookEndpointsResponseObject, error)
@@ -39347,6 +43106,132 @@ type strictHandler struct {
 	ssi         StrictServerInterface
 	middlewares []StrictMiddlewareFunc
 	options     StrictHTTPServerOptions
+}
+
+// ListAccessRequests operation middleware
+func (sh *strictHandler) ListAccessRequests(w http.ResponseWriter, r *http.Request, params ListAccessRequestsParams) {
+	var request ListAccessRequestsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListAccessRequests(ctx, request.(ListAccessRequestsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListAccessRequests")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListAccessRequestsResponseObject); ok {
+		if err := validResponse.VisitListAccessRequestsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetAccessRequest operation middleware
+func (sh *strictHandler) GetAccessRequest(w http.ResponseWriter, r *http.Request, id ResourceId) {
+	var request GetAccessRequestRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetAccessRequest(ctx, request.(GetAccessRequestRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetAccessRequest")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetAccessRequestResponseObject); ok {
+		if err := validResponse.VisitGetAccessRequestResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ApproveAccessRequest operation middleware
+func (sh *strictHandler) ApproveAccessRequest(w http.ResponseWriter, r *http.Request, id ResourceId, params ApproveAccessRequestParams) {
+	var request ApproveAccessRequestRequestObject
+
+	request.Id = id
+	request.Params = params
+
+	var body ApproveAccessRequestJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		if !errors.Is(err, io.EOF) {
+			sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+			return
+		}
+	} else {
+		request.Body = &body
+	}
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ApproveAccessRequest(ctx, request.(ApproveAccessRequestRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ApproveAccessRequest")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ApproveAccessRequestResponseObject); ok {
+		if err := validResponse.VisitApproveAccessRequestResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RejectAccessRequest operation middleware
+func (sh *strictHandler) RejectAccessRequest(w http.ResponseWriter, r *http.Request, id ResourceId, params RejectAccessRequestParams) {
+	var request RejectAccessRequestRequestObject
+
+	request.Id = id
+	request.Params = params
+
+	var body RejectAccessRequestJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		if !errors.Is(err, io.EOF) {
+			sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+			return
+		}
+	} else {
+		request.Body = &body
+	}
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RejectAccessRequest(ctx, request.(RejectAccessRequestRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RejectAccessRequest")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RejectAccessRequestResponseObject); ok {
+		if err := validResponse.VisitRejectAccessRequestResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
 }
 
 // ListAdminRoleMappings operation middleware
@@ -41594,6 +45479,92 @@ func (sh *strictHandler) UpdateSiemDestination(w http.ResponseWriter, r *http.Re
 	}
 }
 
+// ListTemporaryGrants operation middleware
+func (sh *strictHandler) ListTemporaryGrants(w http.ResponseWriter, r *http.Request, params ListTemporaryGrantsParams) {
+	var request ListTemporaryGrantsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListTemporaryGrants(ctx, request.(ListTemporaryGrantsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListTemporaryGrants")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListTemporaryGrantsResponseObject); ok {
+		if err := validResponse.VisitListTemporaryGrantsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetTemporaryGrant operation middleware
+func (sh *strictHandler) GetTemporaryGrant(w http.ResponseWriter, r *http.Request, id ResourceId) {
+	var request GetTemporaryGrantRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetTemporaryGrant(ctx, request.(GetTemporaryGrantRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetTemporaryGrant")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetTemporaryGrantResponseObject); ok {
+		if err := validResponse.VisitGetTemporaryGrantResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RevokeTemporaryGrant operation middleware
+func (sh *strictHandler) RevokeTemporaryGrant(w http.ResponseWriter, r *http.Request, id ResourceId, params RevokeTemporaryGrantParams) {
+	var request RevokeTemporaryGrantRequestObject
+
+	request.Id = id
+	request.Params = params
+
+	var body RevokeTemporaryGrantJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RevokeTemporaryGrant(ctx, request.(RevokeTemporaryGrantRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RevokeTemporaryGrant")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RevokeTemporaryGrantResponseObject); ok {
+		if err := validResponse.VisitRevokeTemporaryGrantResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListWebhookEndpoints operation middleware
 func (sh *strictHandler) ListWebhookEndpoints(w http.ResponseWriter, r *http.Request, params ListWebhookEndpointsParams) {
 	var request ListWebhookEndpointsRequestObject
@@ -41743,479 +45714,551 @@ func (sh *strictHandler) UpdateWebhookEndpoint(w http.ResponseWriter, r *http.Re
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"7gVjGqbX3pp3gUDGA4LhzFkfP///AwA=",
+	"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",
+	"GtE4C8mteeQQNHZg/0kO4pf/fwA=",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

@@ -90,7 +90,7 @@
       "required": ["rule"],
       "properties": {
         "rule": {
-          "enum": ["user", "group", "browser", "browser_min_version", "os", "date_range", "time_period", "country", "ip_range", "mfa", "webhook"]
+          "enum": ["user", "group", "browser", "browser_min_version", "os", "date_range", "time_period", "country", "ip_range", "mfa", "webhook", "temporary_access"]
         }
       },
       "oneOf": [
@@ -104,7 +104,8 @@
         { "$ref": "#/$defs/rule_country" },
         { "$ref": "#/$defs/rule_ip_range" },
         { "$ref": "#/$defs/rule_mfa" },
-        { "$ref": "#/$defs/rule_webhook" }
+        { "$ref": "#/$defs/rule_webhook" },
+        { "$ref": "#/$defs/rule_temporary_access" }
       ]
     },
     "rule_user": {
@@ -264,6 +265,23 @@
           "description": "Node value on error or timeout.",
           "enum": ["allow", "deny"],
           "default": "deny"
+        },
+        "label": { "$ref": "#/$defs/label" }
+      }
+    },
+    "rule_temporary_access": {
+      "description": "Priority L (ADR-0069). Matches while the user holds an approved, unexpired, unrevoked temporary grant for the application being decided. It also makes the application requestable from the portal for eligible users (api/spec/policy-evaluation.md sections 4.3 and 4.4). Every other rule of the policy still applies.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule"],
+      "properties": {
+        "rule": { "const": "temporary_access" },
+        "max_hours": {
+          "description": "Longest duration a user may request, in hours. With several temporary_access rules in a policy, the largest value of those with positive polarity applies.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 720,
+          "default": 8
         },
         "label": { "$ref": "#/$defs/label" }
       }

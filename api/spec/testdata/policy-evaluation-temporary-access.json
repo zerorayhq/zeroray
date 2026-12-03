@@ -1,0 +1,1546 @@
+{
+  "subpolicies": {
+    "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6aa1": {
+      "schema": "zeroray.policy/v1",
+      "root": {
+        "rule": "temporary_access",
+        "max_hours": 2,
+        "label": "Approved request, two hours"
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "ta_active_grant_allows",
+      "description": "An active temporary grant makes the rule true; the allow depends on it, so the application is not requestable now.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "temporary_access"
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": [
+          {
+            "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01",
+            "not_before": "2026-12-03T08:12:00Z",
+            "not_after": "2026-12-03T10:12:00Z"
+          }
+        ]
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": [],
+        "requestable_by_policy": false,
+        "max_duration_hours": 8,
+        "depends_on_temporary_grant": true
+      }
+    },
+    {
+      "name": "ta_no_grant_denies",
+      "description": "Without a grant the rule is false; the user is eligible (default max_hours 8).",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "temporary_access"
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": []
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": [],
+        "requestable_by_policy": true,
+        "max_duration_hours": 8,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_grant_not_yet_valid",
+      "description": "Before not_before the grant does not count.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "temporary_access"
+        }
+      },
+      "context": {
+        "time": "2026-12-03T08:11:59Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": [
+          {
+            "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01",
+            "not_before": "2026-12-03T08:12:00Z",
+            "not_after": "2026-12-03T10:12:00Z"
+          }
+        ]
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": [],
+        "requestable_by_policy": true,
+        "max_duration_hours": 8,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_grant_end_exclusive",
+      "description": "not_after is exclusive.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "temporary_access"
+        }
+      },
+      "context": {
+        "time": "2026-12-03T10:12:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": [
+          {
+            "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01",
+            "not_before": "2026-12-03T08:12:00Z",
+            "not_after": "2026-12-03T10:12:00Z"
+          }
+        ]
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": [],
+        "requestable_by_policy": true,
+        "max_duration_hours": 8,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_grant_last_second",
+      "description": "One second before not_after the grant still counts.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "temporary_access"
+        }
+      },
+      "context": {
+        "time": "2026-12-03T10:11:59Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": [
+          {
+            "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01",
+            "not_before": "2026-12-03T08:12:00Z",
+            "not_after": "2026-12-03T10:12:00Z"
+          }
+        ]
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": [],
+        "requestable_by_policy": false,
+        "max_duration_hours": 8,
+        "depends_on_temporary_grant": true
+      }
+    },
+    {
+      "name": "ta_one_of_several_grants_active",
+      "description": "Any listed grant whose window contains the time makes the rule true.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "rule": "temporary_access"
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": [
+          {
+            "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f02",
+            "not_before": "2026-12-01T08:00:00Z",
+            "not_after": "2026-12-01T09:00:00Z"
+          },
+          {
+            "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01",
+            "not_before": "2026-12-03T08:12:00Z",
+            "not_after": "2026-12-03T10:12:00Z"
+          }
+        ]
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": [],
+        "requestable_by_policy": false,
+        "max_duration_hours": 8,
+        "depends_on_temporary_grant": true
+      }
+    },
+    {
+      "name": "ta_grant_does_not_bypass_mfa",
+      "description": "A grant does not replace a second factor: the mfa rule still denies, and the reason is second_factor_required.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "temporary_access"
+            },
+            {
+              "rule": "mfa",
+              "methods": [
+                "hwk"
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": [
+          {
+            "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01",
+            "not_before": "2026-12-03T08:12:00Z",
+            "not_after": "2026-12-03T10:12:00Z"
+          }
+        ]
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "second_factor_required",
+        "webhook_calls": [],
+        "requestable_by_policy": true,
+        "max_duration_hours": 8,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_grant_does_not_bypass_deny_rule",
+      "description": "A grant does not override a NOT rule that denies.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "temporary_access"
+            },
+            {
+              "not": {
+                "rule": "country",
+                "in": [
+                  "CZ"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": [
+          {
+            "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01",
+            "not_before": "2026-12-03T08:12:00Z",
+            "not_after": "2026-12-03T10:12:00Z"
+          }
+        ]
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": [],
+        "requestable_by_policy": true,
+        "max_duration_hours": 8,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_grant_does_not_bypass_time_period",
+      "description": "A grant does not extend a time window: Saturday is outside the weekday window. Eligibility ignores the window.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "timezone": "Europe/Prague",
+        "root": {
+          "all": [
+            {
+              "rule": "temporary_access"
+            },
+            {
+              "rule": "time_period",
+              "days": [
+                "mon",
+                "tue",
+                "wed",
+                "thu",
+                "fri"
+              ],
+              "from": "07:00",
+              "to": "19:00"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-05T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": [
+          {
+            "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01",
+            "not_before": "2026-12-03T08:12:00Z",
+            "not_after": "2026-12-03T10:12:00Z"
+          }
+        ]
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": [],
+        "requestable_by_policy": true,
+        "max_duration_hours": 8,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_eligibility_group_member",
+      "description": "A member of the required group is eligible.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-finance"
+              ]
+            },
+            {
+              "rule": "temporary_access",
+              "max_hours": 4
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": []
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": [],
+        "requestable_by_policy": true,
+        "max_duration_hours": 4,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_eligibility_not_member",
+      "description": "A user outside the required group is not eligible, with or without a grant.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-sales"
+              ]
+            },
+            {
+              "rule": "temporary_access",
+              "max_hours": 4
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": [
+          {
+            "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01",
+            "not_before": "2026-12-03T08:12:00Z",
+            "not_after": "2026-12-03T10:12:00Z"
+          }
+        ]
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": [],
+        "requestable_by_policy": false,
+        "max_duration_hours": 4,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_eligibility_excluded_user",
+      "description": "A user excluded by a NOT user rule is not eligible.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "temporary_access"
+            },
+            {
+              "not": {
+                "rule": "user",
+                "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+                "in": [
+                  "u-alice"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": []
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": [],
+        "requestable_by_policy": false,
+        "max_duration_hours": 8,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_eligibility_other_idp",
+      "description": "Group rules of another identity provider do not match, so the user is not eligible.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71",
+              "in": [
+                "grp-finance"
+              ]
+            },
+            {
+              "rule": "temporary_access"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": []
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": [],
+        "requestable_by_policy": false,
+        "max_duration_hours": 8,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_standing_access_no_dependence",
+      "description": "The user is allowed through a group without the grant, so the allow does not depend on it and the application is not requestable.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "any": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-finance"
+              ]
+            },
+            {
+              "rule": "temporary_access"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": [
+          {
+            "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01",
+            "not_before": "2026-12-03T08:12:00Z",
+            "not_after": "2026-12-03T10:12:00Z"
+          }
+        ]
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": [],
+        "requestable_by_policy": false,
+        "max_duration_hours": 8,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_office_or_grant_at_home",
+      "description": "Away from the office IP range the allow depends on the grant.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-finance"
+              ]
+            },
+            {
+              "any": [
+                {
+                  "rule": "ip_range",
+                  "in": [
+                    "10.20.0.0/16"
+                  ]
+                },
+                {
+                  "rule": "temporary_access"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": [
+          {
+            "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01",
+            "not_before": "2026-12-03T08:12:00Z",
+            "not_after": "2026-12-03T10:12:00Z"
+          }
+        ]
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": [],
+        "requestable_by_policy": false,
+        "max_duration_hours": 8,
+        "depends_on_temporary_grant": true
+      }
+    },
+    {
+      "name": "ta_office_or_grant_in_office",
+      "description": "In the office IP range the allow does not depend on the grant.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-finance"
+              ]
+            },
+            {
+              "any": [
+                {
+                  "rule": "ip_range",
+                  "in": [
+                    "10.20.0.0/16"
+                  ]
+                },
+                {
+                  "rule": "temporary_access"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": [
+          {
+            "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01",
+            "not_before": "2026-12-03T08:12:00Z",
+            "not_after": "2026-12-03T10:12:00Z"
+          }
+        ]
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": [],
+        "requestable_by_policy": false,
+        "max_duration_hours": 8,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_office_or_grant_requestable_at_home",
+      "description": "At home without a grant the application is requestable.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-finance"
+              ]
+            },
+            {
+              "any": [
+                {
+                  "rule": "ip_range",
+                  "in": [
+                    "10.20.0.0/16"
+                  ]
+                },
+                {
+                  "rule": "temporary_access"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": []
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": [],
+        "requestable_by_policy": true,
+        "max_duration_hours": 8,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_office_or_grant_not_requestable_in_office",
+      "description": "In the office the user is allowed already, so the application is not requestable there.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-finance"
+              ]
+            },
+            {
+              "any": [
+                {
+                  "rule": "ip_range",
+                  "in": [
+                    "10.20.0.0/16"
+                  ]
+                },
+                {
+                  "rule": "temporary_access"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": []
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": [],
+        "requestable_by_policy": false,
+        "max_duration_hours": 8,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_only_negative_polarity",
+      "description": "A temporary_access rule under NOT gives no positive occurrence: the application is never requestable.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-finance"
+              ]
+            },
+            {
+              "not": {
+                "rule": "temporary_access"
+              }
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": []
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": [],
+        "requestable_by_policy": false,
+        "max_duration_hours": null,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_max_hours_largest_positive",
+      "description": "The largest max_hours of the positive occurrences applies, whichever branch the user is in; the occurrence under NOT does not count.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "any": [
+                {
+                  "all": [
+                    {
+                      "rule": "group",
+                      "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+                      "in": [
+                        "grp-finance"
+                      ]
+                    },
+                    {
+                      "rule": "temporary_access",
+                      "max_hours": 4
+                    }
+                  ]
+                },
+                {
+                  "all": [
+                    {
+                      "rule": "group",
+                      "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+                      "in": [
+                        "grp-sales"
+                      ]
+                    },
+                    {
+                      "rule": "temporary_access",
+                      "max_hours": 24
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "not": {
+                "rule": "temporary_access",
+                "max_hours": 720
+              }
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": []
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": [],
+        "requestable_by_policy": true,
+        "max_duration_hours": 24,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_in_subpolicy",
+      "description": "A temporary_access rule inside a referenced sub-policy counts like one in the policy.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-finance"
+              ]
+            },
+            {
+              "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6aa1"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": []
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": [],
+        "requestable_by_policy": true,
+        "max_duration_hours": 2,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_in_subpolicy_with_grant",
+      "description": "With a grant, the sub-policy's rule is true and the allow depends on it.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-finance"
+              ]
+            },
+            {
+              "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6aa1"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": [
+          {
+            "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01",
+            "not_before": "2026-12-03T08:12:00Z",
+            "not_after": "2026-12-03T10:12:00Z"
+          }
+        ]
+      },
+      "expected": {
+        "root": "true",
+        "decision": "allow",
+        "reason": null,
+        "webhook_calls": [],
+        "requestable_by_policy": false,
+        "max_duration_hours": 2,
+        "depends_on_temporary_grant": true
+      }
+    },
+    {
+      "name": "ta_webhook_favourable_for_eligibility",
+      "description": "Eligibility takes the webhook rule as true and starts no call; the decision is false without a grant, so no call is started either.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "temporary_access"
+            },
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": []
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": [],
+        "requestable_by_policy": true,
+        "max_duration_hours": 8,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_webhook_pending_with_grant",
+      "description": "With a grant, the webhook rule decides; without a verdict the root is pending and the call is started.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "temporary_access"
+            },
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": [
+          {
+            "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01",
+            "not_before": "2026-12-03T08:12:00Z",
+            "not_after": "2026-12-03T10:12:00Z"
+          }
+        ]
+      },
+      "expected": {
+        "root": "pending",
+        "decision": "deny",
+        "reason": "pending",
+        "webhook_calls": [
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+        ],
+        "requestable_by_policy": true,
+        "max_duration_hours": 8,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_mfa_ignored_for_eligibility",
+      "description": "A user without a second factor is still eligible; the mfa rule is checked when the grant is used.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-finance"
+              ]
+            },
+            {
+              "rule": "mfa",
+              "methods": [
+                "hwk"
+              ]
+            },
+            {
+              "rule": "temporary_access"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": []
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": [],
+        "requestable_by_policy": true,
+        "max_duration_hours": 8,
+        "depends_on_temporary_grant": false
+      }
+    }
+  ]
+}

@@ -147,6 +147,12 @@ const (
 	// grant (section 4.3 step 9). Recorded by the data plane in IF-8
 	// `access.revoke`; the control plane does not send it in WatchRevocations.
 	RevocationReason_REVOCATION_REASON_RENEWAL_DENIED RevocationReason = 10
+	// A temporary grant ended: it expired or an approver revoked it (FR-POL-10,
+	// priority L, ADR-0069). The control plane revokes, by `grant_jti`, every
+	// unexpired grant whose decision depended on that temporary grant
+	// (api/spec/policy-evaluation.md section 4.4). Receivers that do not know
+	// the value apply the revocation like any other.
+	RevocationReason_REVOCATION_REASON_TEMPORARY_ACCESS_ENDED RevocationReason = 11
 )
 
 // Enum value maps for RevocationReason.
@@ -163,19 +169,21 @@ var (
 		8:  "REVOCATION_REASON_RAY_REVOKED",
 		9:  "REVOCATION_REASON_CONTEXT_CHANGED",
 		10: "REVOCATION_REASON_RENEWAL_DENIED",
+		11: "REVOCATION_REASON_TEMPORARY_ACCESS_ENDED",
 	}
 	RevocationReason_value = map[string]int32{
-		"REVOCATION_REASON_UNSPECIFIED":         0,
-		"REVOCATION_REASON_LOGOUT":              1,
-		"REVOCATION_REASON_SESSION_TERMINATED":  2,
-		"REVOCATION_REASON_SESSION_EXPIRED":     3,
-		"REVOCATION_REASON_POLICY_CHANGED":      4,
-		"REVOCATION_REASON_APPLICATION_CHANGED": 5,
-		"REVOCATION_REASON_USER_CHANGED":        6,
-		"REVOCATION_REASON_WEBHOOK_DENY":        7,
-		"REVOCATION_REASON_RAY_REVOKED":         8,
-		"REVOCATION_REASON_CONTEXT_CHANGED":     9,
-		"REVOCATION_REASON_RENEWAL_DENIED":      10,
+		"REVOCATION_REASON_UNSPECIFIED":            0,
+		"REVOCATION_REASON_LOGOUT":                 1,
+		"REVOCATION_REASON_SESSION_TERMINATED":     2,
+		"REVOCATION_REASON_SESSION_EXPIRED":        3,
+		"REVOCATION_REASON_POLICY_CHANGED":         4,
+		"REVOCATION_REASON_APPLICATION_CHANGED":    5,
+		"REVOCATION_REASON_USER_CHANGED":           6,
+		"REVOCATION_REASON_WEBHOOK_DENY":           7,
+		"REVOCATION_REASON_RAY_REVOKED":            8,
+		"REVOCATION_REASON_CONTEXT_CHANGED":        9,
+		"REVOCATION_REASON_RENEWAL_DENIED":         10,
+		"REVOCATION_REASON_TEMPORARY_ACCESS_ENDED": 11,
 	}
 )
 
@@ -226,8 +234,13 @@ type PortalApplication struct {
 	// Recording mode; the portal shows the recording notice when it is not off
 	// (FR-REC-02).
 	RecordingMode RecordingMode `protobuf:"varint,6,opt,name=recording_mode,json=recordingMode,proto3,enum=zeroray.edge.v1.RecordingMode" json:"recording_mode,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// End of the temporary grant this allow depends on (FR-POL-08, priority L,
+	// ADR-0069): set when the policy allows only because the user holds an
+	// active temporary grant (api/spec/policy-evaluation.md section 4.4), so the
+	// launcher can show how long access lasts. Unset otherwise.
+	TemporaryAccessUntil *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=temporary_access_until,json=temporaryAccessUntil,proto3" json:"temporary_access_until,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *PortalApplication) Reset() {
@@ -300,6 +313,13 @@ func (x *PortalApplication) GetRecordingMode() RecordingMode {
 		return x.RecordingMode
 	}
 	return RecordingMode_RECORDING_MODE_UNSPECIFIED
+}
+
+func (x *PortalApplication) GetTemporaryAccessUntil() *timestamppb.Timestamp {
+	if x != nil {
+		return x.TemporaryAccessUntil
+	}
+	return nil
 }
 
 // ListApplicationsRequest asks for the applications a session may open.
@@ -1235,7 +1255,7 @@ var File_zeroray_edge_v1_access_proto protoreflect.FileDescriptor
 
 const file_zeroray_edge_v1_access_proto_rawDesc = "" +
 	"\n" +
-	"\x1czeroray/edge/v1/access.proto\x12\x0fzeroray.edge.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1ezeroray/common/v1/common.proto\x1a\x1bzeroray/edge/v1/types.proto\"\x9a\x02\n" +
+	"\x1czeroray/edge/v1/access.proto\x12\x0fzeroray.edge.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1ezeroray/common/v1/common.proto\x1a\x1bzeroray/edge/v1/types.proto\"\xec\x02\n" +
 	"\x11PortalApplication\x12%\n" +
 	"\x0eapplication_id\x18\x01 \x01(\tR\rapplicationId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
@@ -1243,7 +1263,8 @@ const file_zeroray_edge_v1_access_proto_rawDesc = "" +
 	"\bprotocol\x18\x04 \x01(\x0e2&.zeroray.common.v1.ApplicationProtocolR\bprotocol\x12\x1d\n" +
 	"\n" +
 	"launch_url\x18\x05 \x01(\tR\tlaunchUrl\x12E\n" +
-	"\x0erecording_mode\x18\x06 \x01(\x0e2\x1e.zeroray.edge.v1.RecordingModeR\rrecordingMode\"y\n" +
+	"\x0erecording_mode\x18\x06 \x01(\x0e2\x1e.zeroray.edge.v1.RecordingModeR\rrecordingMode\x12P\n" +
+	"\x16temporary_access_until\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\x14temporaryAccessUntil\"y\n" +
 	"\x17ListApplicationsRequest\x12#\n" +
 	"\rsession_token\x18\x01 \x01(\tR\fsessionToken\x129\n" +
 	"\acontext\x18\x02 \x01(\v2\x1f.zeroray.edge.v1.RequestContextR\acontext\"b\n" +
@@ -1318,7 +1339,7 @@ const file_zeroray_edge_v1_access_proto_rawDesc = "" +
 	" DENY_REASON_APPLICATION_DISABLED\x10\x05\x12\x1f\n" +
 	"\x1bDENY_REASON_CONTEXT_CHANGED\x10\x06\x12\x15\n" +
 	"\x11DENY_REASON_ERROR\x10\a\x12&\n" +
-	"\"DENY_REASON_SECOND_FACTOR_REQUIRED\x10\b*\xad\x03\n" +
+	"\"DENY_REASON_SECOND_FACTOR_REQUIRED\x10\b*\xdb\x03\n" +
 	"\x10RevocationReason\x12!\n" +
 	"\x1dREVOCATION_REASON_UNSPECIFIED\x10\x00\x12\x1c\n" +
 	"\x18REVOCATION_REASON_LOGOUT\x10\x01\x12(\n" +
@@ -1331,7 +1352,8 @@ const file_zeroray_edge_v1_access_proto_rawDesc = "" +
 	"\x1dREVOCATION_REASON_RAY_REVOKED\x10\b\x12%\n" +
 	"!REVOCATION_REASON_CONTEXT_CHANGED\x10\t\x12$\n" +
 	" REVOCATION_REASON_RENEWAL_DENIED\x10\n" +
-	"2\x8e\x03\n" +
+	"\x12,\n" +
+	"(REVOCATION_REASON_TEMPORARY_ACCESS_ENDED\x10\v2\x8e\x03\n" +
 	"\rAccessService\x12g\n" +
 	"\x10ListApplications\x12(.zeroray.edge.v1.ListApplicationsRequest\x1a).zeroray.edge.v1.ListApplicationsResponse\x12R\n" +
 	"\tAuthorize\x12!.zeroray.edge.v1.AuthorizeRequest\x1a\".zeroray.edge.v1.AuthorizeResponse\x12U\n" +
@@ -1372,8 +1394,8 @@ var file_zeroray_edge_v1_access_proto_goTypes = []any{
 	(*WatchRevocationsResponse)(nil), // 14: zeroray.edge.v1.WatchRevocationsResponse
 	(v1.ApplicationProtocol)(0),      // 15: zeroray.common.v1.ApplicationProtocol
 	(RecordingMode)(0),               // 16: zeroray.edge.v1.RecordingMode
-	(*RequestContext)(nil),           // 17: zeroray.edge.v1.RequestContext
-	(*timestamppb.Timestamp)(nil),    // 18: google.protobuf.Timestamp
+	(*timestamppb.Timestamp)(nil),    // 17: google.protobuf.Timestamp
+	(*RequestContext)(nil),           // 18: zeroray.edge.v1.RequestContext
 	(*v1.GrantFlags)(nil),            // 19: zeroray.common.v1.GrantFlags
 	(*durationpb.Duration)(nil),      // 20: google.protobuf.Duration
 	(*v1.SignedMessage)(nil),         // 21: zeroray.common.v1.SignedMessage
@@ -1381,39 +1403,40 @@ var file_zeroray_edge_v1_access_proto_goTypes = []any{
 var file_zeroray_edge_v1_access_proto_depIdxs = []int32{
 	15, // 0: zeroray.edge.v1.PortalApplication.protocol:type_name -> zeroray.common.v1.ApplicationProtocol
 	16, // 1: zeroray.edge.v1.PortalApplication.recording_mode:type_name -> zeroray.edge.v1.RecordingMode
-	17, // 2: zeroray.edge.v1.ListApplicationsRequest.context:type_name -> zeroray.edge.v1.RequestContext
-	2,  // 3: zeroray.edge.v1.ListApplicationsResponse.applications:type_name -> zeroray.edge.v1.PortalApplication
-	18, // 4: zeroray.edge.v1.AccessGrant.issued_at:type_name -> google.protobuf.Timestamp
-	18, // 5: zeroray.edge.v1.AccessGrant.expires_at:type_name -> google.protobuf.Timestamp
-	18, // 6: zeroray.edge.v1.AccessGrant.renew_after:type_name -> google.protobuf.Timestamp
-	19, // 7: zeroray.edge.v1.AccessGrant.flags:type_name -> zeroray.common.v1.GrantFlags
-	0,  // 8: zeroray.edge.v1.Denial.reason:type_name -> zeroray.edge.v1.DenyReason
-	20, // 9: zeroray.edge.v1.Denial.retry_after:type_name -> google.protobuf.Duration
-	5,  // 10: zeroray.edge.v1.Decision.grant:type_name -> zeroray.edge.v1.AccessGrant
-	6,  // 11: zeroray.edge.v1.Decision.denial:type_name -> zeroray.edge.v1.Denial
-	17, // 12: zeroray.edge.v1.AuthorizeRequest.context:type_name -> zeroray.edge.v1.RequestContext
-	7,  // 13: zeroray.edge.v1.AuthorizeResponse.decision:type_name -> zeroray.edge.v1.Decision
-	21, // 14: zeroray.edge.v1.AuthorizeResponse.remote_parameters:type_name -> zeroray.common.v1.SignedMessage
-	17, // 15: zeroray.edge.v1.RenewGrantRequest.context:type_name -> zeroray.edge.v1.RequestContext
-	7,  // 16: zeroray.edge.v1.RenewGrantResponse.decision:type_name -> zeroray.edge.v1.Decision
-	21, // 17: zeroray.edge.v1.RenewGrantResponse.remote_parameters:type_name -> zeroray.common.v1.SignedMessage
-	1,  // 18: zeroray.edge.v1.Revocation.reason:type_name -> zeroray.edge.v1.RevocationReason
-	18, // 19: zeroray.edge.v1.Revocation.revoked_at:type_name -> google.protobuf.Timestamp
-	18, // 20: zeroray.edge.v1.Revocation.keep_until:type_name -> google.protobuf.Timestamp
-	12, // 21: zeroray.edge.v1.WatchRevocationsResponse.revocations:type_name -> zeroray.edge.v1.Revocation
-	3,  // 22: zeroray.edge.v1.AccessService.ListApplications:input_type -> zeroray.edge.v1.ListApplicationsRequest
-	8,  // 23: zeroray.edge.v1.AccessService.Authorize:input_type -> zeroray.edge.v1.AuthorizeRequest
-	10, // 24: zeroray.edge.v1.AccessService.RenewGrant:input_type -> zeroray.edge.v1.RenewGrantRequest
-	13, // 25: zeroray.edge.v1.AccessService.WatchRevocations:input_type -> zeroray.edge.v1.WatchRevocationsRequest
-	4,  // 26: zeroray.edge.v1.AccessService.ListApplications:output_type -> zeroray.edge.v1.ListApplicationsResponse
-	9,  // 27: zeroray.edge.v1.AccessService.Authorize:output_type -> zeroray.edge.v1.AuthorizeResponse
-	11, // 28: zeroray.edge.v1.AccessService.RenewGrant:output_type -> zeroray.edge.v1.RenewGrantResponse
-	14, // 29: zeroray.edge.v1.AccessService.WatchRevocations:output_type -> zeroray.edge.v1.WatchRevocationsResponse
-	26, // [26:30] is the sub-list for method output_type
-	22, // [22:26] is the sub-list for method input_type
-	22, // [22:22] is the sub-list for extension type_name
-	22, // [22:22] is the sub-list for extension extendee
-	0,  // [0:22] is the sub-list for field type_name
+	17, // 2: zeroray.edge.v1.PortalApplication.temporary_access_until:type_name -> google.protobuf.Timestamp
+	18, // 3: zeroray.edge.v1.ListApplicationsRequest.context:type_name -> zeroray.edge.v1.RequestContext
+	2,  // 4: zeroray.edge.v1.ListApplicationsResponse.applications:type_name -> zeroray.edge.v1.PortalApplication
+	17, // 5: zeroray.edge.v1.AccessGrant.issued_at:type_name -> google.protobuf.Timestamp
+	17, // 6: zeroray.edge.v1.AccessGrant.expires_at:type_name -> google.protobuf.Timestamp
+	17, // 7: zeroray.edge.v1.AccessGrant.renew_after:type_name -> google.protobuf.Timestamp
+	19, // 8: zeroray.edge.v1.AccessGrant.flags:type_name -> zeroray.common.v1.GrantFlags
+	0,  // 9: zeroray.edge.v1.Denial.reason:type_name -> zeroray.edge.v1.DenyReason
+	20, // 10: zeroray.edge.v1.Denial.retry_after:type_name -> google.protobuf.Duration
+	5,  // 11: zeroray.edge.v1.Decision.grant:type_name -> zeroray.edge.v1.AccessGrant
+	6,  // 12: zeroray.edge.v1.Decision.denial:type_name -> zeroray.edge.v1.Denial
+	18, // 13: zeroray.edge.v1.AuthorizeRequest.context:type_name -> zeroray.edge.v1.RequestContext
+	7,  // 14: zeroray.edge.v1.AuthorizeResponse.decision:type_name -> zeroray.edge.v1.Decision
+	21, // 15: zeroray.edge.v1.AuthorizeResponse.remote_parameters:type_name -> zeroray.common.v1.SignedMessage
+	18, // 16: zeroray.edge.v1.RenewGrantRequest.context:type_name -> zeroray.edge.v1.RequestContext
+	7,  // 17: zeroray.edge.v1.RenewGrantResponse.decision:type_name -> zeroray.edge.v1.Decision
+	21, // 18: zeroray.edge.v1.RenewGrantResponse.remote_parameters:type_name -> zeroray.common.v1.SignedMessage
+	1,  // 19: zeroray.edge.v1.Revocation.reason:type_name -> zeroray.edge.v1.RevocationReason
+	17, // 20: zeroray.edge.v1.Revocation.revoked_at:type_name -> google.protobuf.Timestamp
+	17, // 21: zeroray.edge.v1.Revocation.keep_until:type_name -> google.protobuf.Timestamp
+	12, // 22: zeroray.edge.v1.WatchRevocationsResponse.revocations:type_name -> zeroray.edge.v1.Revocation
+	3,  // 23: zeroray.edge.v1.AccessService.ListApplications:input_type -> zeroray.edge.v1.ListApplicationsRequest
+	8,  // 24: zeroray.edge.v1.AccessService.Authorize:input_type -> zeroray.edge.v1.AuthorizeRequest
+	10, // 25: zeroray.edge.v1.AccessService.RenewGrant:input_type -> zeroray.edge.v1.RenewGrantRequest
+	13, // 26: zeroray.edge.v1.AccessService.WatchRevocations:input_type -> zeroray.edge.v1.WatchRevocationsRequest
+	4,  // 27: zeroray.edge.v1.AccessService.ListApplications:output_type -> zeroray.edge.v1.ListApplicationsResponse
+	9,  // 28: zeroray.edge.v1.AccessService.Authorize:output_type -> zeroray.edge.v1.AuthorizeResponse
+	11, // 29: zeroray.edge.v1.AccessService.RenewGrant:output_type -> zeroray.edge.v1.RenewGrantResponse
+	14, // 30: zeroray.edge.v1.AccessService.WatchRevocations:output_type -> zeroray.edge.v1.WatchRevocationsResponse
+	27, // [27:31] is the sub-list for method output_type
+	23, // [23:27] is the sub-list for method input_type
+	23, // [23:23] is the sub-list for extension type_name
+	23, // [23:23] is the sub-list for extension extendee
+	0,  // [0:23] is the sub-list for field type_name
 }
 
 func init() { file_zeroray_edge_v1_access_proto_init() }

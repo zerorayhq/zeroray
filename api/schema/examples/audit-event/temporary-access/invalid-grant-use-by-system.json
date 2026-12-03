@@ -1,0 +1,30 @@
+{
+  "id": "0193b1c0-5000-7000-8000-0000000000f3",
+  "time": "2026-12-03T08:13:05.001Z",
+  "class": "access",
+  "action": "grant_use",
+  "outcome": "success",
+  "actor": {
+    "type": "system",
+    "id": "temporary-access-job"
+  },
+  "source": {
+    "ip": "203.0.113.7",
+    "country": "CZ",
+    "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
+  },
+  "target": {
+    "type": "application",
+    "id": "0193a6f0-0000-7000-8000-00000000a004",
+    "name": "ledger.example.test"
+  },
+  "session_id": "0193a6f0-0000-7000-8000-00000000d001",
+  "request_id": "req-ta16",
+  "component": "controlplane",
+  "details": {
+    "access_request_id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e01",
+    "temporary_grant_id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01",
+    "decision_id": "0193b1c0-5000-7000-8000-0000000000d6",
+    "grant_jti": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9b01"
+  }
+}

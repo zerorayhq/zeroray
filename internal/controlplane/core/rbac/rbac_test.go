@@ -64,6 +64,20 @@ var section59 = map[string]areaRule{
 	"Data planes": {write, read, read},
 	// The current principal and logout.
 	"Admin authentication": {write, write, write},
+	// ADR-0069 decision 5 (priority L): Policy Administrators decide access
+	// requests and revoke temporary grants; the other roles read them.
+	"Access requests":  {read, write, read},
+	"Temporary grants": {read, write, read},
+}
+
+// accessApprover is the column of the fourth role, Access Approver (ADR-0069
+// decision 5, FR-ADM-05, priority L): it may use these areas and nothing
+// else. WS1 adds the role to rbac.Roles when it implements FR-ADM-05; until
+// then the middleware test below covers the three version 1 roles only.
+var accessApprover = map[string]access{
+	"Access requests":      write,
+	"Temporary grants":     write,
+	"Admin authentication": write,
 }
 
 // exceptions are operations whose roles differ from their area's rule.
@@ -92,6 +106,9 @@ func expectedRoles(op *rbac.Operation) []rbac.Role {
 		if a >= need {
 			out = append(out, rbac.Roles[i])
 		}
+	}
+	if a, ok := accessApprover[op.Tag]; ok && a >= need {
+		out = append(out, adminapi.PrincipalRolesAccessApprover)
 	}
 	return out
 }

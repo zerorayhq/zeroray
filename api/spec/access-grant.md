@@ -116,6 +116,11 @@ a grant in its grace period as if it were live; every other verifier rejects it 
 - The issuer writes the control plane setting `grant_degraded_grace` (IF-1
   `Settings.policy.grant_degraded_grace_seconds`, default 300, 0 disables the extension) into every grant it
   signs, as a JSON integer. Verifiers have no setting of their own.
+- **Temporary access** (priority L, ADR-0069). When the decision depends on a temporary grant
+  (`api/spec/policy-evaluation.md` section 4.4), the issuer writes `min(setting, max(0, not_after - exp))`
+  seconds, rounded down, where `not_after` is the end of that temporary grant. Grace then never extends access
+  past the approved window, also when the control plane is down. Verifiers are unchanged; `exp` stays
+  `iat + 300 s`.
 - The **ray** may use grace only while the control-plane-signed `RayConfig` it currently applies
   (IF-3, the newest it has accepted) has `issued_at <= exp` of the grant: it has seen no sign of the control
   plane since the grant expired. Both times come from the control plane's clock, so no skew applies. The

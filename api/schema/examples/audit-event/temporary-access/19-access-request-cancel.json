@@ -1,0 +1,31 @@
+{
+  "id": "0193b1c0-5000-7000-8000-000000000019",
+  "time": "2026-12-03T09:02:00.000Z",
+  "class": "access",
+  "action": "request_cancel",
+  "outcome": "success",
+  "actor": {
+    "type": "user",
+    "id": "0193a6f0-0000-7000-8000-00000000e001",
+    "name": "alice@example.test",
+    "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71"
+  },
+  "source": {
+    "ip": "203.0.113.7",
+    "country": "CZ",
+    "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
+  },
+  "target": {
+    "type": "application",
+    "id": "0193a6f0-0000-7000-8000-00000000a004",
+    "name": "ledger.example.test"
+  },
+  "session_id": "0193a6f0-0000-7000-8000-00000000d001",
+  "request_id": "req-ta19",
+  "component": "controlplane",
+  "details": {
+    "access_request_id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e04"
+  },
+  "prev_hash": "fc638419da69339cce4b3f2436c32a9c52a1c0dea6879b427d1ab4919550e4ac",
+  "hash": "f86e4c50169295434bed878b1ca99b3bbccee2c9dc71dcc3850b0a839b0b0599"
+}

@@ -27,6 +27,7 @@ Before G0 is passed, only `contracts-architect` works. After G0, build against t
 - Idle and absolute timeouts end sessions within 30 seconds of the limit; a failed refresh ends the session and emits a revocation.
 - A user removed from a group in Keycloak loses group membership in ZeroRay within one refresh interval.
 - No IdP secret, token or refresh token appears in logs or in any Edge API response (automated log scan in tests).
+- Priority L (ADR-0069, outside gates M1 to M3): IdP group mappings and API tokens can carry the Access Approver role, and an admin session principal is identified by the same user ID as the user's portal sessions (FR-ADM-05).
 
 ## Ground rules
 

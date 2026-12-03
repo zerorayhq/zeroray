@@ -1,0 +1,13 @@
+{
+  "accessRequest": {
+    "accessRequestId": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e04",
+    "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90",
+    "applicationName": "Finance ledger",
+    "status": "ACCESS_REQUEST_STATUS_CANCELLED",
+    "requestedDuration": "7200s",
+    "justification": "Check one invoice.",
+    "createdAt": "2026-12-03T09:00:00Z",
+    "decisionDeadline": "2026-12-04T09:00:00Z",
+    "decidedAt": "2026-12-03T09:02:00Z"
+  }
+}

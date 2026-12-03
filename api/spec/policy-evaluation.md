@@ -8,7 +8,9 @@
   [`../spec_policy_test.go`](../spec_policy_test.go)
 - **Parties:** Admin API (WS1 stores, WS3 validates), admin UI policy editor (WS7), policy engine and PDP
   (WS3), external webhook systems
-- **Requirements:** FR-POL-01 to FR-POL-07, NFR-PERF-03
+- **Requirements:** FR-POL-01 to FR-POL-07, NFR-PERF-03; FR-POL-08 to FR-POL-10 (priority L, time-limited
+  access, [ADR-0069](../../docs/adr/0069-time-limited-access-requests.md))
+- **Temporary access suite:** [`testdata/policy-evaluation-temporary-access.json`](testdata/policy-evaluation-temporary-access.json)
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
@@ -57,9 +59,16 @@ those of section 4.
 | `ip_range` | `in` (IPv4 and IPv6 CIDR) | the client IP is inside a range; an IPv4-mapped IPv6 client address is compared as IPv4 | |
 | `mfa` | `methods` (accepted `amr` values) and/or `acr` (accepted `acr` values) | the session's `amr` contains a listed method, or its `acr` equals a listed value | the session has neither claim |
 | `webhook` | `endpoint`, `on_pending` (`pending` default, `allow`, `deny`), `on_error` (`allow`, `deny` default) | see 2.2 | |
+| `temporary_access` | `max_hours` (1 to 720, default 8) | `temporary_grants` in the context holds a grant with `not_before <= time < not_after` | the user holds no temporary grant for the application |
 
 Browser and OS come from the User-Agent header and Client Hints, which a client can forge. The admin UI
 labels them as hygiene signals.
+
+`temporary_access` (priority L, ADR-0069) is an ordinary leaf: it is true only while the user holds an approved,
+unexpired, unrevoked temporary grant for the application being decided, and the rest of the tree is evaluated
+as always. A grant therefore never overrides a NOT rule, an `mfa` rule, a time rule or any other condition the
+policy author put next to it. The rule also makes the application requestable from the portal (section 4.3),
+and `max_hours` bounds the duration a user may request.
 
 ### 2.1 Time periods
 
@@ -133,6 +142,7 @@ The engine evaluates against this context (the suite uses the same shape):
 | `client.browser` | `{family, major}` parsed from User-Agent and Client Hints, or null when not recognized. |
 | `client.os` | OS family, or null when not recognized. |
 | `webhooks` | Per endpoint: `allow` or `deny` (cached verdict), `none` (no verdict; absent means the same) or `error` (the call failed or timed out). Suite only; the engine reads its cache. |
+| `temporary_grants` | The user's temporary grants for the application being decided that are approved and not revoked, each `{id, not_before, not_after}` (RFC 3339). The PDP selects them by user and application; the engine compares the times with `time`. Empty or absent means none. |
 
 ### 4.2 Second factor required
 
@@ -175,6 +185,46 @@ with a cached verdict and with a failed call; an `mfa` rule under one and under 
 `mfa` rule of positive polarity; a sub-policy referenced at both polarities; an `mfa` rule that
 short-circuiting skips, and a skipped non-`mfa` rule whose value is false; and a pending root, which keeps
 reason `pending`.
+
+### 4.3 Temporary access eligibility
+
+An application is **requestable** for a user (priority L, FR-POL-09, ADR-0069) when all of these hold:
+
+1. **Occurrence.** The expanded tree (section 4.2 step 1) holds at least one `temporary_access` occurrence with
+   positive polarity (section 4.2 step 3).
+2. **Eligibility root.** The root is true when every `user` and `group` occurrence takes its value from the
+   evaluation context and every other rule occurrence (`temporary_access`, `mfa`, `webhook`, time, network and
+   client rules) takes true at positive polarity and false at negative polarity. AND, OR and NOT nodes are
+   computed as in section 1.1; no value is pending and no webhook call is started. Who may request thus depends
+   on identity only: a user excluded by a `user` or `group` rule is never eligible, while context rules
+   (second factor, time windows, IP ranges, country, browser, webhooks) are checked when the grant is used.
+3. **Not allowed already.** The decision for the session and its current context is not allow.
+4. **No open request.** The user has neither a pending request nor an active temporary grant for the
+   application. This is state of the PDP, not of the engine, and the suite does not cover it.
+
+An application without a policy, with an invalid policy set or disabled is never requestable.
+
+The **maximum duration** a user may request is the largest `max_hours` (default 8) of the `temporary_access`
+occurrences with positive polarity, whichever branch of the tree they are in; the hard limit is 720 hours
+(30 days). The minimum is 15 minutes, and durations are whole minutes.
+
+### 4.4 Decisions that depend on a temporary grant
+
+An allow **depends on** a temporary grant when the root is true and the **dependence root** is not true: the
+same evaluation, with the same webhook values as the decision (section 3 item 4), but with every
+`temporary_access` occurrence taken as false. No webhook call is started for it. When an allow depends on a
+grant, the PDP:
+
+- records the temporary grant ID with the IF-5 grant it issues, so that the grant's end revokes exactly these
+  IF-5 grants (Edge API `REVOCATION_REASON_TEMPORARY_ACCESS_ENDED`, within 10 seconds, FR-POL-10);
+- caps the IF-5 degraded grace `dgr` so that `exp + dgr` does not pass the temporary grant's `not_after`
+  (`api/spec/access-grant.md` section 2.3);
+- writes `temporary_grant_id` into the IF-8 `access.allow` event, and `access.grant_use` for the first such allow
+  of a session;
+- reports the grant's `not_after` as `temporary_access_until` in `ListApplications`.
+
+A deny keeps its reason from section 4 and 4.2; `temporary_access` is a pure rule there like any other
+non-webhook rule. A decision with a grant that is not active is evaluated as if the grant did not exist.
 
 ## 5. Structural rules
 
@@ -248,3 +298,10 @@ implementation MUST pass. Structure:
 - `spec_policy_test.go` validates every document in the file against the schema and runs a small test-only
   reference evaluator over all cases, so the table and this document cannot drift apart. WS3 extends the
   table to its 200-case suite through contract changes, or keeps additional cases in its own tests.
+
+[`testdata/policy-evaluation-temporary-access.json`](testdata/policy-evaluation-temporary-access.json) (priority
+L, ADR-0069) has the same structure, plus `temporary_grants` in the context and three expected members:
+`requestable_by_policy` (section 4.3 steps 1 to 3), `max_duration_hours` (null when step 1 fails) and
+`depends_on_temporary_grant` (section 4.4). It is a separate file so that the main table keeps passing on
+engines that do not implement `temporary_access` yet; WS3 adds it to its suite test together with the rule, and
+a later contract change may merge the two files.

@@ -47,7 +47,7 @@ func TestEnrollmentServiceContract(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 
 	var skip []string
-	for _, name := range []string{"AuthService", "AccessService", "ConfigService", "TunnelRegistryService", "TelemetryService", "RecordingService"} {
+	for _, name := range []string{"AuthService", "AccessService", "ConfigService", "TunnelRegistryService", "TelemetryService", "RecordingService", "AccessRequestService"} {
 		skip = append(skip, edgeMethods(t, "zeroray.edge.v1."+name)...)
 	}
 	contracttest.RunEdge(t, contracttest.EdgeTarget{Conn: conn, Skip: skip})

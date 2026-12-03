@@ -1,0 +1,39 @@
+{
+  "id": "0193b1c0-5000-7000-8000-0000000000f1",
+  "time": "2026-12-03T08:12:00.000Z",
+  "class": "access",
+  "action": "request_approve",
+  "outcome": "success",
+  "actor": {
+    "type": "api_token",
+    "id": "0193a6f0-0000-7000-8000-00000000c001",
+    "name": "ticket-bridge"
+  },
+  "source": {
+    "ip": "10.20.1.15",
+    "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
+  },
+  "target": {
+    "type": "application",
+    "id": "0193a6f0-0000-7000-8000-00000000a004",
+    "name": "ledger.example.test"
+  },
+  "request_id": "req-ta15",
+  "component": "controlplane",
+  "details": {
+    "access_request_id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e01",
+    "user_id": "0193a6f0-0000-7000-8000-00000000e001",
+    "temporary_grant_id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01",
+    "not_before": "2026-12-03T08:12:00.000Z",
+    "not_after": "2026-12-03T10:12:00.000Z",
+    "comment": "Approved for two hours; ask again if the close runs late.",
+    "before": {
+      "status": "pending"
+    },
+    "after": {
+      "status": "approved",
+      "approved_duration_s": 7200,
+      "temporary_grant_id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01"
+    }
+  }
+}
