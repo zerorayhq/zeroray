@@ -25,20 +25,55 @@
  * It can only narrow the negotiation, never widen what guacd accepts: guacd
  * still compares the presented key with `host-key` and refuses any other
  * key. Without a `host-key` argument, with a type it does not know, or when
- * libssh2 refuses the preference, nothing changes.
+ * libssh2 refuses the preference, nothing changes. If the real
+ * guac_user_parse_args_string cannot be found, the process aborts instead
+ * of returning no arguments, because guacd skips host key verification
+ * when `host-key` is empty.
+ *
+ * It depends on these guacd 1.6.0 details, which must be re-checked on
+ * every guacd upgrade (deploy/ray/Dockerfile, GUACD_IMAGE):
+ *   - the signature of guac_user_parse_args_string in libguac (LIBGUAC_SONAME);
+ *   - the SSH plugin's argument name `host-key` (src/protocols/ssh/settings.c);
+ *   - guac_common_ssh_create_session calling libssh2_session_handshake;
+ *   - the libssh2 soname (LIBSSH2_SONAME) and LIBSSH2_METHOD_HOSTKEY.
+ *
+ * The file includes only the compiler's freestanding headers and declares
+ * the few libc, libdl, libguac and libssh2 symbols it uses, so it builds
+ * with nothing but a compiler and the C library to link against: the guacd
+ * image ships no cairo headers, which <guacamole/user.h> needs.
  */
 
-#define _GNU_SOURCE
-#include <dlfcn.h>
-#include <pthread.h>
+#include <stdatomic.h>
 #include <stddef.h>
-#include <string.h>
 
-#include <guacamole/user.h>
-#include <libssh2.h>
+/* libc and libdl (identical values in musl and glibc). */
+void abort(void);
+void* dlopen(const char* file, int mode);
+void* dlsym(void* handle, const char* name);
+int dlclose(void* handle);
+#define ZR_RTLD_LAZY 1
+#define ZR_RTLD_NOLOAD 4
+#define ZR_RTLD_NEXT ((void*) -1)
 
-/* The libssh2 that guacd's SSH plugin links (/opt/guacamole/lib). */
+/* libguac (guacamole/user.h); only pointers are passed through. */
+typedef struct guac_user guac_user;
+#define LIBGUAC_SONAME "libguac.so.25"
+
+/* libssh2 (libssh2.h). */
+typedef struct _LIBSSH2_SESSION LIBSSH2_SESSION;
+typedef int libssh2_socket_t;
 #define LIBSSH2_SONAME "libssh2.so.1"
+#define ZR_LIBSSH2_METHOD_HOSTKEY 1
+#define ZR_LIBSSH2_ERROR_INVAL (-34)
+
+char* guac_user_parse_args_string(guac_user* user, const char** arg_names,
+        const char** argv, int index, const char* default_value);
+int libssh2_session_handshake(LIBSSH2_SESSION* session, libssh2_socket_t sock);
+
+typedef char* parse_args_string_fn(guac_user*, const char**, const char**,
+        int, const char*);
+typedef int handshake_fn(LIBSSH2_SESSION*, libssh2_socket_t);
+typedef int method_pref_fn(LIBSSH2_SESSION*, int, const char*);
 
 /* The `host-key` argument of the SSH plugin (src/protocols/ssh/settings.c). */
 static const char host_key_arg[] = "host-key";
@@ -60,8 +95,25 @@ static const struct {
     { "ssh-rsa", "rsa-sha2-512,rsa-sha2-256,ssh-rsa" },
 };
 
-static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static const char* kept_algorithms = NULL;
+/* The algorithms for this connection's `host-key`, NULL for none. */
+static _Atomic(const char*) kept_algorithms = NULL;
+
+/* Resolved symbols, cached; a race only resolves the same symbol twice. */
+static _Atomic(void*) real_parse_args_string = NULL;
+static _Atomic(void*) real_handshake = NULL;
+static _Atomic(void*) real_method_pref = NULL;
+
+static int is_space(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+static int equals(const char* a, const char* b) {
+    while (*a != '\0' && *a == *b) {
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
 
 /*
  * The algorithms for a known_hosts line `<host> <key type> <base64>`, or
@@ -69,69 +121,79 @@ static const char* kept_algorithms = NULL;
  */
 static const char* algorithms_for_line(const char* line) {
     const char* p = line;
-    while (*p == ' ' || *p == '\t')
+    while (is_space(*p))
         p++;
     /* A marker such as @cert-authority is never set by the ray. */
     if (*p == '@' || *p == '\0')
         return NULL;
-    while (*p != '\0' && *p != ' ' && *p != '\t')
+    while (*p != '\0' && !is_space(*p))
         p++;
-    while (*p == ' ' || *p == '\t')
+    while (is_space(*p))
         p++;
-    size_t n = strcspn(p, " \t\r\n");
+    size_t n = 0;
+    while (p[n] != '\0' && !is_space(p[n]))
+        n++;
     for (size_t i = 0; i < sizeof(preferences) / sizeof(preferences[0]); i++) {
-        if (strlen(preferences[i].key_type) == n
-                && strncmp(p, preferences[i].key_type, n) == 0)
+        const char* t = preferences[i].key_type;
+        size_t j = 0;
+        while (j < n && t[j] != '\0' && t[j] == p[j])
+            j++;
+        if (j == n && t[j] == '\0')
             return preferences[i].algorithms;
     }
     return NULL;
 }
 
-char* guac_user_parse_args_string(guac_user* user, const char** arg_names,
-        const char** argv, int index, const char* default_value) {
-    static char* (*next)(guac_user*, const char**, const char**, int,
-            const char*) = NULL;
-    if (next == NULL)
-        *(void**) (&next) = dlsym(RTLD_NEXT, "guac_user_parse_args_string");
-    if (next == NULL)
-        return NULL;
-    char* value = next(user, arg_names, argv, index, default_value);
-    if (index >= 0 && arg_names != NULL && arg_names[index] != NULL
-            && strcmp(arg_names[index], host_key_arg) == 0) {
-        pthread_mutex_lock(&lock);
-        kept_algorithms = value != NULL ? algorithms_for_line(value) : NULL;
-        pthread_mutex_unlock(&lock);
-    }
-    return value;
-}
-
 /*
- * A symbol of the real libssh2. guacd loads the SSH plugin, and with it
- * libssh2, with dlopen and without RTLD_GLOBAL, so musl's RTLD_NEXT does not
- * see libssh2; it is looked up in the already loaded library instead.
+ * A symbol of an already loaded library. guacd loads its protocol plugins,
+ * and with them libssh2, with dlopen and without RTLD_GLOBAL, so musl's
+ * RTLD_NEXT does not see such a library; it is looked up by its soname
+ * first, then with RTLD_NEXT.
  */
-static void* libssh2_symbol(const char* name) {
-    void* handle = dlopen(LIBSSH2_SONAME, RTLD_LAZY | RTLD_NOLOAD);
+static void* loaded_symbol(const char* soname, const char* name) {
+    void* handle = dlopen(soname, ZR_RTLD_LAZY | ZR_RTLD_NOLOAD);
     void* sym = handle != NULL ? dlsym(handle, name) : NULL;
     if (handle != NULL)
         dlclose(handle);
-    return sym != NULL ? sym : dlsym(RTLD_NEXT, name);
+    return sym != NULL ? sym : dlsym(ZR_RTLD_NEXT, name);
+}
+
+static void* cached_symbol(_Atomic(void*)* cache, const char* soname,
+        const char* name) {
+    void* sym = atomic_load(cache);
+    if (sym == NULL) {
+        sym = loaded_symbol(soname, name);
+        if (sym != NULL)
+            atomic_store(cache, sym);
+    }
+    return sym;
+}
+
+char* guac_user_parse_args_string(guac_user* user, const char** arg_names,
+        const char** argv, int index, const char* default_value) {
+    parse_args_string_fn* next = (parse_args_string_fn*) cached_symbol(
+            &real_parse_args_string, LIBGUAC_SONAME, "guac_user_parse_args_string");
+    /* Returning no value would leave `host-key` empty: fail closed. */
+    if (next == NULL)
+        abort();
+    char* value = next(user, arg_names, argv, index, default_value);
+    if (index >= 0 && arg_names != NULL && arg_names[index] != NULL
+            && equals(arg_names[index], host_key_arg))
+        atomic_store(&kept_algorithms, value != NULL ? algorithms_for_line(value) : NULL);
+    return value;
 }
 
 int libssh2_session_handshake(LIBSSH2_SESSION* session, libssh2_socket_t sock) {
-    static int (*next)(LIBSSH2_SESSION*, libssh2_socket_t) = NULL;
-    static int (*method_pref)(LIBSSH2_SESSION*, int, const char*) = NULL;
+    handshake_fn* next = (handshake_fn*) cached_symbol(
+            &real_handshake, LIBSSH2_SONAME, "libssh2_session_handshake");
+    method_pref_fn* method_pref = (method_pref_fn*) cached_symbol(
+            &real_method_pref, LIBSSH2_SONAME, "libssh2_session_method_pref");
+    /* No handshake means no connection: fails closed. */
     if (next == NULL)
-        *(void**) (&next) = libssh2_symbol("libssh2_session_handshake");
-    if (method_pref == NULL)
-        *(void**) (&method_pref) = libssh2_symbol("libssh2_session_method_pref");
-    if (next == NULL)
-        return LIBSSH2_ERROR_INVAL;
-    pthread_mutex_lock(&lock);
-    const char* algorithms = kept_algorithms;
-    pthread_mutex_unlock(&lock);
+        return ZR_LIBSSH2_ERROR_INVAL;
+    const char* algorithms = atomic_load(&kept_algorithms);
     /* A refused preference keeps libssh2's order; guacd's check still holds. */
     if (algorithms != NULL && method_pref != NULL)
-        (void) method_pref(session, LIBSSH2_METHOD_HOSTKEY, algorithms);
+        (void) method_pref(session, ZR_LIBSSH2_METHOD_HOSTKEY, algorithms);
     return next(session, sock);
 }

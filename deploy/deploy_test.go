@@ -553,6 +553,60 @@ func TestRayImageGuacd_FR_CON_01(t *testing.T) {
 	}
 }
 
+// TestRayImageHostKeyPref_FR_ACC_03 checks how the ray image ships the
+// host key preference library of ADR-0050 decision 11 (issue #71): it is
+// compiled in a stage of its own, so the final image has no compiler; it is
+// copied read-only; it is preloaded into guacd only, never into the ray; and
+// a guacd bump is flagged to re-verify it.
+func TestRayImageHostKeyPref_FR_ACC_03(t *testing.T) {
+	root := repoRoot(t)
+	df, err := os.ReadFile(filepath.Join(root, "deploy/ray/Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep, err := os.ReadFile(filepath.Join(root, "deploy/ray/entrypoint.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := string(df)
+	const so = "/opt/zeroray/lib/zeroray-hostkey-pref.so"
+
+	// The final stage starts at the last FROM.
+	i := strings.LastIndex(d, "\nFROM ")
+	if i < 0 {
+		t.Fatal("Dockerfile has no stage")
+	}
+	final := d[i:]
+	for _, banned := range []string{"apk ", "gcc", "musl-dev", "clang", " cc "} {
+		if strings.Contains(final, banned) {
+			t.Errorf("final ray image stage mentions %q; the compiler must stay in the build stage", banned)
+		}
+	}
+	if !strings.Contains(final, "COPY --from=hostkeypref --chmod=0444 /out/zeroray-hostkey-pref.so "+so) {
+		t.Errorf("final stage does not copy the library read-only (0444) to %s", so)
+	}
+	if !strings.Contains(d, "FROM ${GUACD_IMAGE} AS hostkeypref") {
+		t.Error("the library is not built on the pinned guacd image")
+	}
+	j := strings.Index(d, "ARG GUACD_IMAGE=")
+	if j < 0 || !strings.Contains(d[:j], "re-verify deploy/ray/hostkey-pref") {
+		t.Error("GUACD_IMAGE lacks the note to re-verify hostkey-pref on a guacd bump")
+	}
+
+	var preload []string
+	for _, line := range strings.Split(string(ep), "\n") {
+		if l := strings.TrimSpace(line); !strings.HasPrefix(l, "#") && strings.Contains(l, "LD_PRELOAD") {
+			preload = append(preload, l)
+		}
+	}
+	if len(preload) != 1 || !strings.HasPrefix(preload[0], "LD_PRELOAD="+so+` "$GUACD" `) {
+		t.Errorf("LD_PRELOAD must be set on the guacd command only, got %q", preload)
+	}
+	if strings.Contains(string(ep), "export LD_PRELOAD") {
+		t.Error("LD_PRELOAD is exported, so the ray would load the library too")
+	}
+}
+
 // TestRemoteTargetsCompose_FR_ACC_03 checks the sample remote-access targets
 // for WS6 (issue #115): one service per protocol, reachable only through the
 // ray, with dropped capabilities and the password from the

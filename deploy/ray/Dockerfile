@@ -16,6 +16,9 @@
 #     -t zeroray/ray:dev deploy/ray
 
 ARG RAY_BASE=zeroray/ray-static:dev
+# Bumping guacd: re-verify deploy/ray/hostkey-pref on the new release (the
+# guacd details listed at the top of hostkey_pref.c, ADR-0050 decision 11)
+# and rerun the real-guacd SSH pin test of internal/ray/remote/README.md.
 ARG GUACD_IMAGE=docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
 
 FROM ${RAY_BASE} AS ray
@@ -31,19 +34,26 @@ RUN find /out -type f -exec chmod 0444 {} + && find /out -type d -exec chmod 055
 # Host key algorithm preference for guacd's SSH connections (ADR-0050
 # decision 11, issue #71): a small library preloaded into guacd that limits
 # libssh2's host key algorithms to the type of the `host-key` parameter.
-# Built on the guacd image itself, so it links against the same musl,
-# libguac and libssh2; the compiler stays in this stage.
+# Built on the guacd image itself, so it links against the same musl; it
+# needs no guacd headers. The build fails when this guacd no longer has the
+# symbols, sonames and argument name the library relies on. The compiler
+# stays in this stage.
 FROM ${GUACD_IMAGE} AS hostkeypref
 USER root
 RUN apk add --no-cache gcc musl-dev
 COPY hostkey-pref/hostkey_pref.c /src/hostkey_pref.c
-RUN mkdir -p /out && gcc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared \
-      -I/opt/guacamole/include -o /out/zeroray-hostkey-pref.so /src/hostkey_pref.c \
-    && chmod 0444 /out/zeroray-hostkey-pref.so
+RUN set -e; \
+    grep -q guac_user_parse_args_string /opt/guacamole/lib/libguac.so.25; \
+    grep -q libssh2_session_method_pref /opt/guacamole/lib/libssh2.so.1; \
+    grep -q libssh2_session_handshake /opt/guacamole/lib/libguac-client-ssh.so.0; \
+    grep -q host-key /opt/guacamole/lib/libguac-client-ssh.so.0; \
+    mkdir -p /out; \
+    gcc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared \
+      -o /out/zeroray-hostkey-pref.so /src/hostkey_pref.c
 
 FROM ${GUACD_IMAGE}
 COPY --from=ray /usr/local/bin/ray /usr/local/bin/ray
-COPY --from=hostkeypref /out/zeroray-hostkey-pref.so /opt/zeroray/lib/zeroray-hostkey-pref.so
+COPY --from=hostkeypref --chmod=0444 /out/zeroray-hostkey-pref.so /opt/zeroray/lib/zeroray-hostkey-pref.so
 # State volume (key, certificate, configuration and the per-grant RDP drives
 # under drive/), owned by the same non-root user as in the static image.
 COPY --from=ray --chown=65532:65532 --chmod=0700 /var/lib/zeroray/ray /var/lib/zeroray/ray

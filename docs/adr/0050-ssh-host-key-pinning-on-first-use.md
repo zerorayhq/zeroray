@@ -126,6 +126,32 @@ the relay must not be trusted with the report's content or its attribution.
     - The library can only narrow the negotiation. guacd still compares the presented key with `host-key`, so
       a guacd without the library (a separately run upstream image) fails closed on such a pin as before,
       and the operator pins the target's ECDSA key instead.
+    - If the real `guac_user_parse_args_string` cannot be found, the library aborts the guacd connection process.
+      Returning no arguments would leave `host-key` empty, and guacd would then skip verification.
+
+    **Alternatives considered:**
+    - *Patching and rebuilding guacamole-server.* This is the cleanest change in code, but the ray image would
+      build guacd and its protocol stacks (FreeRDP, libvncclient, libssh2) itself instead of using the pinned
+      upstream image. That means a longer and more fragile multi-architecture build, plus a modified guacd to
+      track and to describe in the licence notice.
+    - *An upstream guacd parameter.* guacd 1.6.0 has no parameter for the host key algorithm. Its only libssh2
+      method preferences are the FIPS key exchange and cipher lists.
+    - *Operator workaround only.* The administrator pins the key type that guacd negotiates (ECDSA on a
+      default OpenSSH host). Pins could not follow the target's preferred key, an RSA or Ed25519 pin would be
+      unusable on a host that also has ECDSA, and the ray would keep a dedicated refusal path. This stays the
+      fallback for a guacd without the library.
+    - *Rewriting the key exchange in a proxy between guacd and the target.* This is impossible, because both
+      KEXINIT messages are part of the signed exchange hash.
+
+    **Cost:** the library depends on four details of guacd 1.6.0:
+    - the libguac symbol `guac_user_parse_args_string` and its signature, under soname `libguac.so.25`;
+    - the SSH plugin's argument name `host-key`;
+    - the plugin calling `libssh2_session_handshake`;
+    - the libssh2 soname `libssh2.so.1` and `LIBSSH2_METHOD_HOSTKEY`.
+
+    The build stage fails when a symbol, a soname or the argument name is missing. Every guacd upgrade still
+    re-checks the library against the new source and reruns the real-guacd SSH pin test
+    (`internal/ray/remote/README.md`). The Dockerfile notes this next to `GUACD_IMAGE`.
 
 ## Consequences
 
