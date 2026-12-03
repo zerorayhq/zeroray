@@ -28,8 +28,22 @@ USER root
 COPY licenses/ /out/
 RUN find /out -type f -exec chmod 0444 {} + && find /out -type d -exec chmod 0555 {} +
 
+# Host key algorithm preference for guacd's SSH connections (ADR-0050
+# decision 11, issue #71): a small library preloaded into guacd that limits
+# libssh2's host key algorithms to the type of the `host-key` parameter.
+# Built on the guacd image itself, so it links against the same musl,
+# libguac and libssh2; the compiler stays in this stage.
+FROM ${GUACD_IMAGE} AS hostkeypref
+USER root
+RUN apk add --no-cache gcc musl-dev
+COPY hostkey-pref/hostkey_pref.c /src/hostkey_pref.c
+RUN mkdir -p /out && gcc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared \
+      -I/opt/guacamole/include -o /out/zeroray-hostkey-pref.so /src/hostkey_pref.c \
+    && chmod 0444 /out/zeroray-hostkey-pref.so
+
 FROM ${GUACD_IMAGE}
 COPY --from=ray /usr/local/bin/ray /usr/local/bin/ray
+COPY --from=hostkeypref /out/zeroray-hostkey-pref.so /opt/zeroray/lib/zeroray-hostkey-pref.so
 # State volume (key, certificate, configuration and the per-grant RDP drives
 # under drive/), owned by the same non-root user as in the static image.
 COPY --from=ray --chown=65532:65532 --chmod=0700 /var/lib/zeroray/ray /var/lib/zeroray/ray

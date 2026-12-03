@@ -43,10 +43,14 @@ SSH host keys (ADR-0050): `Session.PinnedHostKey` returns the signed `ssh_host_k
 is pinned, any other key (`ErrHostKeyMismatch`). `Run` refuses an SSH session that has no host key, because guacd
 would connect without verifying the target. guacd reads `host-key` with
 `libssh2_knownhost_readline` and checks it against `hostname`, so the contract form `<algorithm> <base64>` is
-sent as the known_hosts line `<host> <algorithm> <base64>` (a plain host entry matches any port). guacd sets
-no host key algorithm preference, so libssh2 1.11 negotiates in its default order: ECDSA (nistp256, 384,
-521), then Ed25519, then RSA (rsa-sha2-512, rsa-sha2-256, ssh-rsa). The key handed to guacd must be of the
-type it will negotiate, otherwise guacd refuses the session as a mismatch.
+sent as the known_hosts line `<host> <algorithm> <base64>` (a plain host entry matches any port). guacd 1.6
+sets no host key algorithm preference, so its libssh2 1.11 alone negotiates in its default order: ECDSA
+(nistp256, 384, 521), then Ed25519, then RSA (rsa-sha2-512, rsa-sha2-256, ssh-rsa), and refuses as a mismatch
+any `host-key` of another type. The ray image therefore preloads `deploy/ray/hostkey-pref` into guacd, which
+limits the host key algorithms of guacd's SSH connection to the type of the `host-key` line (ADR-0050
+decision 11, issue #71), so a pin of any accepted type works on a target that has several keys. A guacd
+without that library (for example a separately run `guacamole/guacd`) still refuses a pin of a type it
+does not prefer; it never accepts another key.
 
 The ray announces `stream.remote` in `Hello` once this is wired. guacd must listen on the ray's
 loopback (WS12 image or pod sidecar).
@@ -69,5 +73,10 @@ ZERORAY_TEST_GUACD_ADDR=127.0.0.1:4822 ZERORAY_TEST_TARGET=vnc=target-vnc:5900 \
 ```
 
 `ZERORAY_TEST_TARGET` is `protocol=host:port` as guacd resolves it (rdp, vnc, ssh or telnet; user `demo`).
-For SSH, `ZERORAY_TEST_HOST_KEY` is the target key that guacd negotiates (for the sample target its ECDSA key,
-`docker exec target-ssh cut -d' ' -f1,2 /etc/ssh/ssh_host_ecdsa_key.pub`); without it `Run` refuses the session.
+For SSH, `ZERORAY_TEST_HOST_KEY` is the pinned target key (for example
+`docker exec target-ssh cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub`); without it `Run` refuses the session.
+A plain `guacamole/guacd` negotiates only the target's ECDSA key, so pinning the Ed25519 or RSA key needs
+guacd with the host key preference library of the ray image (ADR-0050 decision 11): either the ray image's
+guacd, or the plain image with the library built from `deploy/ray/hostkey-pref/hostkey_pref.c` mounted and
+`-e LD_PRELOAD=<path of the library>`. With it, Ed25519, ECDSA and RSA pins of the sample target pass and a
+wrong Ed25519 key is refused; without it only the ECDSA pin passes (issue #71).

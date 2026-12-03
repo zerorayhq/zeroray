@@ -112,6 +112,20 @@ the relay must not be trusted with the report's content or its attribution.
     a pinned key. Each learns its own key and reports it. Only the first valid report pins; every later stream
     is checked against that key, and a disagreeing report is audited (decision 6). This is the accepted trust on
     first use risk, and decision 7 describes how to avoid it.
+11. **Negotiated key type (amendment, #71).** guacd 1.6 sets no host key algorithm preference, so its libssh2
+    negotiates ECDSA before Ed25519 before RSA and refuses a `host-key` of any other type. A correct pin of
+    another type (for example an `ssh-ed25519` pin on a default OpenSSH host that also has an ECDSA key) would
+    then fail every session. Therefore:
+    - With a pinned key, the ray's own key exchange offers only the host key algorithms of the pinned type
+      (for `ssh-rsa`: `rsa-sha2-512`, `rsa-sha2-256`, `ssh-rsa`) and compares the key it receives. A target
+      that has no key of that type presents its key in the default order, which mismatches (decision 2).
+      Before first use the ray keeps the default order, so the learned key has the type guacd negotiates.
+    - The ray image preloads a small ZeroRay library (`deploy/ray/hostkey-pref`) into guacd only. It reads the
+      key type of the SSH plugin's `host-key` argument and sets libssh2's `LIBSSH2_METHOD_HOSTKEY`
+      preference to the same algorithms before the handshake. guacd and libssh2 stay unmodified.
+    - The library can only narrow the negotiation. guacd still compares the presented key with `host-key`, so
+      a guacd without the library (a separately run upstream image) fails closed on such a pin as before,
+      and the operator pins the target's ECDSA key instead.
 
 ## Consequences
 
@@ -128,7 +142,8 @@ the relay must not be trusted with the report's content or its attribution.
   - the revision.
 - **WS3:** `contracts.GrantLookup`, and the pinned key in the signed parameters.
 - **WS11:** `contracts.IssuedCertificateLookup`, including superseded certificates.
-- **WS6:** guacd `host-key`.
+- **WS6:** guacd `host-key`; the host key preference library of decision 11, preloaded by the ray image
+  (WS12, `deploy/ray`).
 - **WS9:** rendering of the two new actions.
 - **WS13:** end-to-end verification that:
   - a mismatch is refused;
