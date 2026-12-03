@@ -17,7 +17,8 @@ function rec(frames: [number, string[][]][], end: string | null = "user_disconne
 
 test("FR-REC-04: events of the SSH sample start and end the timeline and show the typing", () => {
   const r = parseRecording(readFileSync(dir + "ssh-sample.guac", "utf8"));
-  const ev = deriveEvents(r);
+  const { events: ev, shortened } = deriveEvents(r);
+  assert.equal(shortened, false);
   assert.equal(ev[0]?.kind, "start");
   assert.equal(ev.at(-1)?.kind, "end");
   assert.equal(ev.at(-1)?.offset, r.duration);
@@ -30,7 +31,7 @@ test("FR-REC-04: events of the SSH sample start and end the timeline and show th
 });
 
 test("FR-REC-04: events of the VNC sample include mouse clicks", () => {
-  const ev = deriveEvents(parseRecording(readFileSync(dir + "vnc-sample.guac", "utf8")));
+  const ev = deriveEvents(parseRecording(readFileSync(dir + "vnc-sample.guac", "utf8"))).events;
   assert.ok(ev.some((e) => e.kind === "click"));
   assert.equal(ev.at(-1)?.detail, "target_closed");
 });
@@ -47,7 +48,7 @@ test("FR-REC-04: resizes, clipboard, file streams and errors become events, type
       [8000, [["file", "3", "application/pdf", "report.pdf"]]],
       [9000, [["error", "Target unreachable", "519"]]],
     ]),
-  );
+  ).events;
   assert.deepEqual(
     ev.map((e) => [e.offset, e.kind, e.detail ?? null]),
     [
@@ -74,14 +75,14 @@ test("FR-REC-04: a gap without screen changes or input is an idle period, also a
       [20000, [["cfill", "14", "0", "0", "0", "0", "255"]]],
       [45000, []],
     ], null),
-  );
+  ).events;
   const idle = ev.filter((e) => e.kind === "idle");
   assert.deepEqual(idle.map((e) => [e.offset, e.duration]), [[2000, 18000], [20000, 25000]]);
   assert.equal(ev.at(-1)?.detail, undefined);
 });
 
 test("FR-REC-04: skip-idle jumps from inside an idle period to its end, after a short lead", () => {
-  const ev = deriveEvents(rec([[0, [["rect", "0", "0", "0", "1", "1"]]], [30000, [["rect", "0", "0", "0", "1", "1"]]], [31000, [["rect", "0", "0", "0", "1", "1"]]]]));
+  const ev = deriveEvents(rec([[0, [["rect", "0", "0", "0", "1", "1"]]], [30000, [["rect", "0", "0", "0", "1", "1"]]], [31000, [["rect", "0", "0", "0", "1", "1"]]]])).events;
   assert.equal(idleSkipTarget(ev, 500), null);
   assert.equal(idleSkipTarget(ev, IDLE_LEAD_MS + 1), 30000);
   assert.equal(idleSkipTarget(ev, 29999), 30000);
@@ -89,7 +90,7 @@ test("FR-REC-04: skip-idle jumps from inside an idle period to its end, after a 
 });
 
 test("FR-REC-04: next and previous event move along the timeline", () => {
-  const ev = deriveEvents(rec([[0, []], [3000, [["key", "1", "1"]]], [9000, [["key", "1", "1"]]], [12000, []]]));
+  const ev = deriveEvents(rec([[0, []], [3000, [["key", "1", "1"]]], [9000, [["key", "1", "1"]]], [12000, []]])).events;
   assert.equal(nextEvent(ev, 0)?.offset, 3000);
   assert.equal(nextEvent(ev, 3000)?.offset, 9000);
   assert.equal(nextEvent(ev, 12000), null);
@@ -101,10 +102,30 @@ test("FR-REC-04: next and previous event move along the timeline", () => {
   assert.equal(currentEventIndex(ev, -1), -1);
 });
 
-test("FR-REC-04: a recording with many events is trimmed and keeps its end", () => {
+test("FR-REC-04: a long recording thins only input bursts, spread over the whole duration, and keeps every idle period", () => {
   const frames: [number, string[][]][] = [];
-  for (let i = 0; i < MAX_EVENTS + 50; i++) frames.push([i * 3000, [["key", "1", "1"]]]);
-  const ev = deriveEvents(rec(frames));
-  assert.equal(ev.length, MAX_EVENTS);
+  // 1,500 typing bursts 3 s apart (4,500 s), then a 60 s idle period, then
+  // a resize and more typing: the idle period and the resize come after the
+  // point where a plain cut at 1,000 events would have stopped.
+  for (let i = 0; i < 1500; i++) frames.push([i * 3000, i === 0 ? [["size", "0", "1024", "768"], ["key", "1", "1"]] : [["key", "1", "1"]]]);
+  const afterCut = 1500 * 3000;
+  frames.push([afterCut + 60_000, [["size", "0", "800", "600"], ["key", "1", "1"]]]);
+  frames.push([afterCut + 63_000, [["key", "1", "1"]]]);
+  const { events: ev, shortened } = deriveEvents(rec(frames));
+  assert.equal(shortened, true);
+  assert.ok(ev.length <= MAX_EVENTS);
+  assert.equal(ev[0]?.kind, "start");
   assert.equal(ev.at(-1)?.kind, "end");
+  const idle = ev.filter((e) => e.kind === "idle");
+  assert.deepEqual(idle.map((e) => [e.offset, e.duration]), [[afterCut - 3000, 63_000]]);
+  assert.ok(ev.some((e) => e.kind === "resize" && e.offset === afterCut + 60_000));
+  // Bursts remain in the last tenth of the recording, not only at the start.
+  const typing = ev.filter((e) => e.kind === "typing");
+  assert.ok(typing.length > 900);
+  assert.ok(typing.some((e) => e.offset > afterCut * 0.9));
+  // Skip-idle and navigation still reach past the cut.
+  assert.equal(idleSkipTarget(ev, afterCut + 10_000), afterCut + 60_000);
+  assert.equal(nextEvent(ev, afterCut)?.offset, afterCut + 60_000);
+  // Sorted by offset.
+  for (let i = 1; i < ev.length; i++) assert.ok((ev[i]?.offset ?? 0) >= (ev[i - 1]?.offset ?? 0));
 });

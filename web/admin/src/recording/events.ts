@@ -24,13 +24,30 @@ export const IDLE_MS = 10_000;
 export const BURST_GAP_MS = 2_000;
 /** Skip-idle keeps this much of an idle period before jumping to its end. */
 export const IDLE_LEAD_MS = 1_000;
-/** Upper bound of derived events, so a long recording cannot flood the page. */
+/**
+ * Soft upper bound of listed events, so a long recording cannot flood the
+ * page. Only input bursts (typing, clicks) are thinned to stay within it;
+ * every other event, idle periods in particular, is always kept, because
+ * skip-idle and previous/next navigation rely on them.
+ */
 export const MAX_EVENTS = 1_000;
+
+export interface Timeline {
+  events: TimelineEvent[];
+  /** True when input bursts were thinned to stay within MAX_EVENTS. */
+  shortened: boolean;
+}
+
+/** Kinds that may be thinned on long recordings. */
+const thinnable = new Set<EventKind>(["typing", "click"]);
 
 const quiet = new Set(["sync", "nop"]);
 
+/** Order of events at the same offset. */
+const order: Record<EventKind, number> = { start: 0, idle: 1, resize: 2, typing: 3, click: 4, clipboard: 5, file: 6, error: 7, end: 8 };
+
 /** Derives the jump targets of a recording, sorted by offset. */
-export function deriveEvents(rec: ParsedRecording): TimelineEvent[] {
+export function deriveEvents(rec: ParsedRecording): Timeline {
   const out: TimelineEvent[] = [{ offset: 0, kind: "start" }];
   let sizeSeen = false;
   let lastKey = -Infinity;
@@ -88,11 +105,30 @@ export function deriveEvents(rec: ParsedRecording): TimelineEvent[] {
   }
   if (lastActive !== null && rec.duration - lastActive >= IDLE_MS) out.push({ offset: lastActive, kind: "idle", duration: rec.duration - lastActive });
   out.push({ offset: rec.duration, kind: "end", ...(rec.end ? { detail: rec.end.reason } : {}) });
-  const order: Record<EventKind, number> = { start: 0, idle: 1, resize: 2, typing: 3, click: 4, clipboard: 5, file: 6, error: 7, end: 8 };
   const sorted = out.sort((a, b) => a.offset - b.offset || order[a.kind] - order[b.kind]);
-  if (sorted.length <= MAX_EVENTS) return sorted;
-  // Keep the start and the end when trimming.
-  return [...sorted.slice(0, MAX_EVENTS - 1), sorted.at(-1) as TimelineEvent];
+  if (sorted.length <= MAX_EVENTS) return { events: sorted, shortened: false };
+  return { events: thinBursts(sorted, rec.duration), shortened: true };
+}
+
+/**
+ * Keeps every event that is not an input burst and at most one burst per
+ * equal slice of the duration, so the bursts that remain are spread over
+ * the whole recording instead of being cut off after a point.
+ */
+function thinBursts(sorted: readonly TimelineEvent[], duration: number): TimelineEvent[] {
+  const kept = sorted.filter((e) => !thinnable.has(e.kind));
+  const budget = Math.max(0, MAX_EVENTS - kept.length);
+  if (budget === 0) return kept;
+  const slice = Math.max(1, duration) / budget;
+  const used = new Set<number>();
+  for (const e of sorted) {
+    if (!thinnable.has(e.kind)) continue;
+    const bucket = Math.min(budget - 1, Math.floor(e.offset / slice));
+    if (used.has(bucket)) continue;
+    used.add(bucket);
+    kept.push(e);
+  }
+  return kept.sort((a, b) => a.offset - b.offset || order[a.kind] - order[b.kind]);
 }
 
 /** The first event strictly after the position, or null. */

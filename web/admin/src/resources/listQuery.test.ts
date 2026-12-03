@@ -2,7 +2,7 @@
 // filtered list (for example the recordings of one session) can be linked to.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { apiQuery, clearedFilters, filterQueryString, filtersFromQuery, hasActiveFilters, invalidIdFilters } from "./listQuery.ts";
+import { apiQuery, clearedFilters, filterQueryString, filtersFromQuery, hasActiveFilters, invalidFilters } from "./listQuery.ts";
 
 const filters = [
   { param: "application_id", kind: "ref" as const },
@@ -37,6 +37,16 @@ test("FR-REC-04: the API query leaves empty filters out", () => {
 test("FR-REC-04: active filters and ID validation", () => {
   assert.equal(hasActiveFilters(filters, { user_id: "" }), false);
   assert.equal(hasActiveFilters(filters, { user_id: uuid }), true);
-  assert.deepEqual(invalidIdFilters(filters, { user_id: "alice", session_id: uuid, application_id: "x" }), ["user_id"]);
-  assert.deepEqual(invalidIdFilters(filters, { user_id: ` ${uuid} ` }), []);
+  assert.deepEqual(invalidFilters(filters, { user_id: "alice", session_id: uuid, application_id: "x" }), ["user_id"]);
+  assert.deepEqual(invalidFilters(filters, { user_id: ` ${uuid} ` }), []);
+});
+
+test("FR-REC-04: time filters from a hand-edited link are checked before the request", () => {
+  assert.deepEqual(invalidFilters(filters, { from: "2026-11-23T09:00:00Z" }), []);
+  assert.deepEqual(invalidFilters(filters, { from: "2026-11-23T09:00:00.250+01:00" }), []);
+  assert.deepEqual(invalidFilters(filters, { from: "yesterday" }), ["from"]);
+  assert.deepEqual(invalidFilters(filters, { from: "2026-11-23T09:00" }), ["from"]);
+  assert.deepEqual(invalidFilters(filters, { from: "2026-13-45T99:00:00Z" }), ["from"]);
+  const fromUrl = filtersFromQuery(filters, new URLSearchParams("session_id=stale&from=2026-11-23"));
+  assert.deepEqual(invalidFilters(filters, fromUrl), ["session_id", "from"]);
 });

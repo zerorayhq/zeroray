@@ -15,7 +15,7 @@ Sitzungen zu RDP-, VNC-, SSH- und Telnet-Anwendungen werden aufgezeichnet, wenn 
 - Halten Sie an, springen Sie mit dem Schieberegler und ändern Sie die Geschwindigkeit (0,5× bis 8×).
 - **Ereignisse** listet Momente aus der Aufzeichnung: Beginn und Ende der Sitzung, Änderungen der Bildschirmgröße, Tastatureingaben, Mausklicks, Übertragungen über die Zwischenablage und von Dateien, Fehler und Abschnitte ohne Aktivität. Wählen Sie ein Ereignis, um dorthin zu springen, oder verwenden Sie **Vorheriges Ereignis** und **Nächstes Ereignis**. Eingegebener Text wird in der Liste nicht angezeigt.
 - **Inaktive Abschnitte überspringen** springt über Abschnitte von 10 Sekunden oder mehr ohne Bildschirmänderungen oder Eingaben.
-- Tastatur, wenn die Wiedergabe den Fokus hat: Leertaste spielt ab oder pausiert, die Pfeiltasten links und rechts springen 5 Sekunden, Umschalt mit Pfeiltaste springt zum vorherigen oder nächsten Ereignis, Pos1 und Ende springen an den Anfang und das Ende.
+- Tastatur, wenn die Wiedergabe den Fokus hat: Leertaste oder K spielt ab oder pausiert, die Pfeiltasten links und rechts springen 5 Sekunden, Umschalt mit Pfeiltaste springt zum vorherigen oder nächsten Ereignis, Pos1 und Ende springen an den Anfang und das Ende.
 - **Link zu dieser Position** liefert eine Adresse, die die Aufzeichnung an der aktuellen Stelle öffnet.
 
 ## Audit-Spur

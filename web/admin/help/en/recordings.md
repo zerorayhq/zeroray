@@ -15,7 +15,7 @@ Sessions to RDP, VNC, SSH and telnet applications are recorded when the applicat
 - Pause, seek with the slider and change the speed (0.5× to 8×).
 - **Events** lists moments found in the recording: session start and end, screen size changes, keyboard input, mouse clicks, clipboard and file transfers, errors and periods without activity. Select an event to jump to it, or use **Previous event** and **Next event**. Typed text is not shown in the list.
 - **Skip idle periods** jumps over stretches of 10 seconds or more without screen changes or input.
-- Keyboard, with the player focused: Space plays or pauses, the Left and Right arrows move 5 seconds, Shift with an arrow jumps to the previous or next event, Home and End go to the start and the end.
+- Keyboard, with the player focused: Space or K plays or pauses, the Left and Right arrows move 5 seconds, Shift with an arrow jumps to the previous or next event, Home and End go to the start and the end.
 - **Link to this position** gives an address that opens the recording at the current time.
 
 ## Audit trail

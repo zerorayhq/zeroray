@@ -111,6 +111,18 @@ function VerifyChain() {
 }
 
 /**
+ * The session whose recordings an event may link to: only access events,
+ * the class that describes a user's remote session (IF-8). Shared by the
+ * list column and the event page, so both agree.
+ */
+function sessionRecordingFallback(e: AuditEvent): string | null {
+  return e.class === "access" ? sessionIdOf(e) : null;
+}
+
+/** Recordings of a session that the event page looks at; more are a list link. */
+const SESSION_RECORDINGS_PAGE = 50;
+
+/**
  * The recording column (issue #49), only for roles that may open
  * recordings (FR-REC-04): a direct link when the event names its recording,
  * otherwise the recordings of the event's session for access events.
@@ -127,8 +139,8 @@ const recordingColumn: ColumnDef<Item> = {
         </Link>
       );
     }
-    const session = sessionIdOf(ev(i));
-    if (session && ev(i).class === "access") {
+    const session = sessionRecordingFallback(ev(i));
+    if (session) {
       return (
         <Link href={listHref("/recordings", { session_id: session })} data-testid="audit-session-recordings-link">
           {c.t("audit.sessionRecordings")}
@@ -154,7 +166,7 @@ export function AuditLog() {
 function EventRecording({ event }: { event: AuditEvent }) {
   const { t, dt } = useI18n();
   const direct = recordingIdOf(event);
-  const session = sessionIdOf(event);
+  const session = direct === null ? sessionRecordingFallback(event) : null;
   const byId = useQuery({
     queryKey: ["item", "/recordings", direct],
     enabled: direct !== null,
@@ -165,7 +177,10 @@ function EventRecording({ event }: { event: AuditEvent }) {
     // Not the list page's key: that one caches pages of an infinite query.
     queryKey: ["list", "/recordings", "of-session", session],
     enabled: direct === null && session !== null,
-    queryFn: async () => (await api.get<{ items: Recording[] }>("/recordings", { session_id: session ?? "", limit: 50 })).data.items,
+    queryFn: async () => {
+      const page = (await api.get<{ items: Recording[]; next_cursor?: string | null }>("/recordings", { session_id: session ?? "", limit: SESSION_RECORDINGS_PAGE })).data;
+      return { items: page.items, more: !!page.next_cursor };
+    },
   });
   if (direct === null && session === null) return null;
   let body: ReactNode;
@@ -178,7 +193,8 @@ function EventRecording({ event }: { event: AuditEvent }) {
   } else if (bySession.isPending) body = <Spinner label={t("common.loading")} />;
   else if (bySession.error) body = <ErrorView error={bySession.error} />;
   else {
-    const recs = bySession.data ?? [];
+    const recs = bySession.data?.items ?? [];
+    const more = bySession.data?.more ?? false;
     const hit = recordingAt(event.time, recs);
     body = (
       <>
@@ -188,7 +204,7 @@ function EventRecording({ event }: { event: AuditEvent }) {
         ) : (
           <p>
             <Link href={listHref("/recordings", { session_id: session })} data-testid="event-session-recordings">
-              {t("audit.sessionRecordingsCount", { count: recs.length })}
+              {more ? t("audit.sessionRecordingsMore", { count: recs.length }) : t("audit.sessionRecordingsCount", { count: recs.length })}
             </Link>
           </p>
         )}
@@ -199,7 +215,7 @@ function EventRecording({ event }: { event: AuditEvent }) {
     <section className="panel" aria-labelledby="event-recording-title" data-testid="event-recording">
       <h2 id="event-recording-title">{t("field.recording")}</h2>
       {body}
-      {byId.data || (bySession.data?.length ?? 0) > 0 ? <p className="muted">{dt(event.time)}</p> : null}
+      {byId.data || (bySession.data?.items.length ?? 0) > 0 ? <p className="muted">{dt(event.time)}</p> : null}
     </section>
   );
 }

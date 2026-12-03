@@ -15,7 +15,7 @@ Relace k aplikacím RDP, VNC, SSH a telnet se nahrávají, pokud to vyžaduje re
 - Pozastavte, přeskakujte posuvníkem a měňte rychlost (0,5× až 8×).
 - **Události** uvádí okamžiky nalezené v nahrávce: začátek a konec relace, změny velikosti obrazovky, vstup z klávesnice, kliknutí myší, přenosy přes schránku a souborů, chyby a období bez aktivity. Výběrem události na ni přeskočíte, případně použijte **Předchozí událost** a **Další událost**. Napsaný text se v seznamu nezobrazuje.
 - **Přeskakovat období nečinnosti** přeskočí úseky 10 sekund a delší bez změn obrazovky nebo vstupu.
-- Klávesnice, když je přehrávač aktivní: mezerník spustí nebo pozastaví přehrávání, šipky vlevo a vpravo posunou o 5 sekund, Shift se šipkou přejde na předchozí nebo další událost, Home a End přejdou na začátek a konec.
+- Klávesnice, když je přehrávač aktivní: mezerník nebo K spustí nebo pozastaví přehrávání, šipky vlevo a vpravo posunou o 5 sekund, Shift se šipkou přejde na předchozí nebo další událost, Home a End přejdou na začátek a konec.
 - **Odkaz na tuto pozici** dává adresu, která otevře nahrávku v aktuálním čase.
 
 ## Auditní stopa

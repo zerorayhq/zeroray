@@ -7,7 +7,7 @@ import { useI18n } from "../i18n/I18nProvider.tsx";
 import { useSession } from "../session.tsx";
 import type { ActionDef, FilterDef, RenderContext, ResourceDef } from "../resources/types.ts";
 import { fromLocalInput, toLocalInput } from "../resources/form.ts";
-import { apiQuery, clearedFilters, filterQueryString, filtersFromQuery, hasActiveFilters, invalidIdFilters, type FilterValues } from "../resources/listQuery.ts";
+import { apiQuery, clearedFilters, filterQueryString, filtersFromQuery, hasActiveFilters, invalidFilters, type FilterValues } from "../resources/listQuery.ts";
 import { PageHeader } from "../components/PageHeader.tsx";
 import { PermissionPage } from "../components/PermissionPage.tsx";
 import { ResourceForm } from "../components/ResourceForm.tsx";
@@ -25,13 +25,14 @@ function useCtx(): RenderContext {
   return { t, dt };
 }
 
-function Filters({ filters, values, onApply }: { filters: readonly FilterDef[]; values: FilterValues; onApply: (v: FilterValues) => void }) {
+function Filters({ filters, values, initialInvalid, onApply }: { filters: readonly FilterDef[]; values: FilterValues; initialInvalid: readonly string[]; onApply: (v: FilterValues) => void }) {
   const { t } = useI18n();
   const [draft, setDraft] = useState(values);
-  const [invalid, setInvalid] = useState<string[]>([]);
+  // Values from the URL are checked like typed ones (a hand-edited or stale link).
+  const [invalid, setInvalid] = useState<readonly string[]>(initialInvalid);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    const bad = invalidIdFilters(filters, draft);
+    const bad = invalidFilters(filters, draft);
     setInvalid(bad);
     if (bad.length > 0) return;
     onApply(Object.fromEntries(Object.entries(draft).map(([k, v]) => [k, v.trim()])));
@@ -43,7 +44,7 @@ function Filters({ filters, values, onApply }: { filters: readonly FilterDef[]; 
           key={f.param}
           filter={f}
           value={draft[f.param] ?? ""}
-          error={invalid.includes(f.param) ? t("list.invalidId") : undefined}
+          error={invalid.includes(f.param) ? t(f.kind === "datetime" ? "list.invalidDate" : "list.invalidId") : undefined}
           onChange={(v) => setDraft((d) => ({ ...d, [f.param]: v }))}
         />
       ))}
@@ -82,7 +83,7 @@ function FilterInput({ filter: f, value, error, onChange }: { filter: FilterDef;
   }
   if (f.kind === "datetime") {
     // The value is RFC 3339 (as in the URL and the API); the input shows local time.
-    return <TextField label={t(f.label)} type="datetime-local" value={value ? toLocalInput(value) : ""} onChange={(v) => onChange(fromLocalInput(v) ?? "")} testId={`filter-${f.param}`} />;
+    return <TextField label={t(f.label)} type="datetime-local" value={value ? toLocalInput(value) : ""} onChange={(v) => onChange(fromLocalInput(v) ?? "")} error={error} testId={`filter-${f.param}`} />;
   }
   return <TextField label={t(f.label)} value={value} onChange={onChange} error={error} hint={f.kind === "id" ? t("list.idHint") : undefined} testId={`filter-${f.param}`} />;
 }
@@ -95,12 +96,18 @@ export function ResourceListPage({ def, intro }: { def: AnyDef; intro?: ReactNod
   const search = location.query.toString();
   // The filters live in the URL, so a filtered list can be linked to.
   const filterValues = useMemo(() => filtersFromQuery(def.filters ?? [], new URLSearchParams(search)), [def.filters, search]);
-  const applyFilters = (v: FilterValues) => navigate(`/${def.key}${filterQueryString(def.filters ?? [], v)}`);
+  const applyFilters = (v: FilterValues) => {
+    const target = `/${def.key}${filterQueryString(def.filters ?? [], v)}`;
+    // Re-applying the same filters adds no history entry.
+    if (target !== `${location.path}${search ? `?${search}` : ""}`) navigate(target);
+  };
+  const invalid = useMemo(() => invalidFilters(def.filters ?? [], filterValues), [def.filters, filterValues]);
   const query = apiQuery(def.filters, filterValues);
   const filtered = hasActiveFilters(def.filters, filterValues);
   const list = useInfiniteQuery({
     queryKey: ["list", def.collection, query],
-    enabled: can(def.ops.list),
+    // Invalid values from the URL would only earn a 400; the form says what is wrong.
+    enabled: can(def.ops.list) && invalid.length === 0,
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam }) => (await api.get<Page<Item>>(def.collection, { ...query, limit: 50, cursor: pageParam })).data,
     getNextPageParam: (last) => last.next_cursor ?? undefined,
@@ -133,9 +140,11 @@ export function ResourceListPage({ def, intro }: { def: AnyDef; intro?: ReactNod
       />
       <Flash />
       {intro}
-      {def.filters ? <Filters key={search} filters={def.filters} values={filterValues} onApply={applyFilters} /> : null}
+      {def.filters ? <Filters key={search} filters={def.filters} values={filterValues} initialInvalid={invalid} onApply={applyFilters} /> : null}
       {list.error ? <ErrorView error={list.error} /> : null}
-      {list.isPending ? (
+      {invalid.length > 0 ? (
+        <Alert tone="warning" title={t("list.invalidLink")} testId="invalid-filters" />
+      ) : list.isPending ? (
         <Spinner label={t("common.loading")} />
       ) : (
         <DataTable caption={t(def.title)} columns={columns} rows={rows} rowKey={(r) => String(r.id)} empty={filtered ? t("list.emptyFiltered") : t("list.empty")} testId="list-table" />

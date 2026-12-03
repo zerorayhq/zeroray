@@ -6,7 +6,8 @@
 // Filter values are kept in the form the Admin API takes (RFC 3339 for
 // times); the date-time inputs convert for display only. A filter with an
 // initial value that the user cleared is written as an empty parameter, so
-// the URL can tell "cleared" from "default". Pure, so node --test checks it.
+// the URL can tell "cleared" from "default". Values read from the URL are
+// validated like typed ones before any request. Pure, so node --test checks it.
 export type FilterValues = Record<string, string>;
 
 /** The part of a FilterDef (types.ts) these functions need; kept local so node --test needs no app imports. */
@@ -56,7 +57,23 @@ export function hasActiveFilters(filters: readonly Filter[] | undefined, values:
   return (filters ?? []).some((f) => (values[f.param] ?? "") !== "");
 }
 
-/** Params of ID filters whose value is not a UUID; the API would reject them with 400. */
-export function invalidIdFilters(filters: readonly Filter[], values: FilterValues): string[] {
-  return filters.filter((f) => f.kind === "id" && (values[f.param] ?? "") !== "" && !uuid.test((values[f.param] ?? "").trim())).map((f) => f.param);
+/** RFC 3339 date-time with seconds, as the Admin API's `format: date-time` takes it. */
+const rfc3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/i;
+
+/**
+ * Params whose value the Admin API would reject with 400: ID filters that
+ * are not a UUID and time filters that are not an RFC 3339 date-time. Used
+ * on submit and on values read from the URL (a hand-edited or stale link),
+ * so the page shows a validation message instead of running the query.
+ */
+export function invalidFilters(filters: readonly Filter[], values: FilterValues): string[] {
+  return filters
+    .filter((f) => {
+      const v = (values[f.param] ?? "").trim();
+      if (v === "") return false;
+      if (f.kind === "id") return !uuid.test(v);
+      if (f.kind === "datetime") return !rfc3339.test(v) || Number.isNaN(Date.parse(v));
+      return false;
+    })
+    .map((f) => f.param);
 }

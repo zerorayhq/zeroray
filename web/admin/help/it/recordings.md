@@ -15,7 +15,7 @@ Le sessioni verso applicazioni RDP, VNC, SSH e telnet vengono registrate quando 
 - Metti in pausa, spostati con il cursore e cambia la velocità (da 0,5× a 8×).
 - **Eventi** elenca i momenti trovati nella registrazione: inizio e fine della sessione, cambi di dimensione dello schermo, input da tastiera, clic del mouse, trasferimenti tramite appunti e di file, errori e periodi senza attività. Seleziona un evento per saltarci, oppure usa **Evento precedente** ed **Evento successivo**. Il testo digitato non compare nell'elenco.
 - **Salta i periodi di inattività** salta i tratti di 10 secondi o più senza cambiamenti dello schermo o input.
-- Tastiera, con il lettore attivo: Spazio avvia o mette in pausa, le frecce sinistra e destra spostano di 5 secondi, Maiusc con una freccia passa all'evento precedente o successivo, Home e Fine vanno all'inizio e alla fine.
+- Tastiera, con il lettore attivo: Spazio o K avvia o mette in pausa, le frecce sinistra e destra spostano di 5 secondi, Maiusc con una freccia passa all'evento precedente o successivo, Home e Fine vanno all'inizio e alla fine.
 - **Collegamento a questa posizione** fornisce un indirizzo che apre la registrazione al momento attuale.
 
 ## Traccia di audit

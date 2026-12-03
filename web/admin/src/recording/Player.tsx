@@ -19,7 +19,7 @@ import { Link } from "../components/Link.tsx";
 import { frameAt, formatDuration, parseRecording, type ParsedRecording } from "./parse.ts";
 import { applyFrames } from "./playback.ts";
 import { RecordingRenderer } from "./renderer.ts";
-import { currentEventIndex, deriveEvents, idleSkipTarget, nextEvent, previousEvent, type TimelineEvent } from "./events.ts";
+import { currentEventIndex, deriveEvents, idleSkipTarget, MAX_EVENTS, nextEvent, previousEvent, type TimelineEvent } from "./events.ts";
 import { recordingHref } from "./links.ts";
 
 const speeds = ["0.5", "1", "2", "4", "8"] as const;
@@ -44,7 +44,8 @@ export function Player({ recordingId, startAt }: { recordingId: string; startAt?
   const busy = useRef<Promise<void>>(Promise.resolve());
   const clock = useRef<{ start: number; base: number } | null>(null);
   const shortcutsId = useId();
-  const events = useMemo(() => (recording ? deriveEvents(recording) : []), [recording]);
+  const timeline = useMemo(() => (recording ? deriveEvents(recording) : { events: [], shortened: false }), [recording]);
+  const events = timeline.events;
 
   const load = async () => {
     setState("loading");
@@ -110,6 +111,11 @@ export function Player({ recordingId, startAt }: { recordingId: string; startAt?
     [recording, applyTo],
   );
 
+  // The memoised event list and marks jump through a ref, so they need not
+  // re-render when seek changes identity.
+  const seekRef = useRef(seek);
+  seekRef.current = seek;
+
   useEffect(() => {
     if (!playing || !recording) return;
     let raf = 0;
@@ -143,8 +149,47 @@ export function Player({ recordingId, startAt }: { recordingId: string; startAt?
   }, [playing, speed, recording, skipIdle]);
 
   const jump = (e: TimelineEvent | null) => {
-    if (e) void seek(e.offset);
+    if (e) void seekRef.current(e.offset);
   };
+
+  const duration = recording?.duration ?? 0;
+  const current = currentEventIndex(events, position);
+  // Rendered once per recording (and per current event for the list), not
+  // on every animation frame of the playback.
+  const marks = useMemo(
+    () =>
+      duration > 0
+        ? events.map((e, i) => (
+            <span
+              key={`${e.offset}-${e.kind}-${i}`}
+              className={`player-mark player-mark-${e.kind}`}
+              style={{ left: `${(e.offset / duration) * 100}%` }}
+              title={`${formatDuration(e.offset)} ${eventLabel(t, e)}`}
+              onClick={() => void seekRef.current(e.offset)}
+            />
+          ))
+        : null,
+    [events, duration, t],
+  );
+  const eventList = useMemo(
+    () =>
+      events.map((e, i) => (
+        <li key={`${e.offset}-${e.kind}-${i}`}>
+          <button
+            type="button"
+            className={`player-event${i === current ? " player-event-current" : ""}`}
+            aria-current={i === current ? "true" : undefined}
+            onClick={() => void seekRef.current(e.offset)}
+            data-testid="player-event"
+            data-kind={e.kind}
+            data-offset={e.offset}
+          >
+            <span className="player-event-time">{formatDuration(e.offset)}</span> <span>{eventLabel(t, e)}</span>
+          </button>
+        </li>
+      )),
+    [events, current, t],
+  );
 
   // Shortcuts on the player region. Form controls keep their own keys
   // (the seek slider already moves with the arrows, buttons click on Space).
@@ -202,9 +247,6 @@ export function Player({ recordingId, startAt }: { recordingId: string; startAt?
       </Alert>
     );
   }
-  const duration = recording?.duration ?? 0;
-  const current = currentEventIndex(events, position);
-  const label = (e: TimelineEvent) => eventLabel(t, e);
   return (
     <div className="player" data-testid="player">
       {renderFailed ? <Alert tone="warning" title={t("recording.renderFailed")} testId="replay-render-failed" /> : null}
@@ -223,17 +265,7 @@ export function Player({ recordingId, startAt }: { recordingId: string; startAt?
           <div className="player-seek">
             {/* Event marks for pointer users; keyboard and screen reader users use the event list below. */}
             <div className="player-marks" aria-hidden="true">
-              {duration > 0
-                ? events.map((e, i) => (
-                    <span
-                      key={`${e.offset}-${e.kind}-${i}`}
-                      className={`player-mark player-mark-${e.kind}`}
-                      style={{ left: `${(e.offset / duration) * 100}%` }}
-                      title={`${formatDuration(e.offset)} ${label(e)}`}
-                      onClick={() => jump(e)}
-                    />
-                  ))
-                : null}
+              {marks}
             </div>
             <label className="player-seek-label">
               <span className="ok-visually-hidden">{t("recording.position")}</span>
@@ -269,22 +301,13 @@ export function Player({ recordingId, startAt }: { recordingId: string; startAt?
       </p>
       <section className="player-events" aria-labelledby={`${shortcutsId}-events`}>
         <h3 id={`${shortcutsId}-events`}>{t("recording.events")}</h3>
+        {timeline.shortened ? (
+          <p className="muted" data-testid="player-events-shortened">
+            {t("recording.eventsShortened", { max: MAX_EVENTS })}
+          </p>
+        ) : null}
         <ol className="player-event-list" data-testid="player-events">
-          {events.map((e, i) => (
-            <li key={`${e.offset}-${e.kind}-${i}`}>
-              <button
-                type="button"
-                className={`player-event${i === current ? " player-event-current" : ""}`}
-                aria-current={i === current ? "true" : undefined}
-                onClick={() => jump(e)}
-                data-testid="player-event"
-                data-kind={e.kind}
-                data-offset={e.offset}
-              >
-                <span className="player-event-time">{formatDuration(e.offset)}</span> <span>{label(e)}</span>
-              </button>
-            </li>
-          ))}
+          {eventList}
         </ol>
       </section>
       {recording?.end ? <p className="muted">{t("recording.endReason", { reason: recording.end.reason })}</p> : null}

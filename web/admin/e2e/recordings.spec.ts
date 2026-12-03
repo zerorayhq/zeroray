@@ -74,6 +74,12 @@ for (const role of ["System Administrator", "Auditor"] as Role[]) {
       await page.getByTestId("apply-filters").click();
       await expect(page.getByTestId("filters")).toContainText("Enter a complete ID (UUID).");
       await expect(page).not.toHaveURL(/user_id=/);
+      // Applying the same filters again adds no history entry.
+      const before = await page.evaluate(() => history.length);
+      await page.getByTestId("filter-user_id").fill("");
+      await page.getByTestId("apply-filters").click();
+      await page.getByTestId("apply-filters").click();
+      expect(await page.evaluate(() => history.length)).toBe(before);
       // Reset clears the filters and the address.
       await page.getByTestId("reset-filters").click();
       await expect(page).toHaveURL(/\/recordings$/);
@@ -88,6 +94,19 @@ for (const role of ["System Administrator", "Auditor"] as Role[]) {
       await expect(rows).toHaveCount(1);
       await settled(page);
       await expectAccessible(page);
+    });
+
+    test(`FR-REC-04: a ${role} following a stale or hand-edited link sees what is wrong instead of an error`, async ({ page }) => {
+      await page.goto("/recordings?session_id=stale&from=yesterday");
+      await ready(page);
+      await expect(page.getByTestId("invalid-filters")).toContainText("The filters in the page address are not valid.");
+      await expect(page.getByTestId("filters")).toContainText("Enter a complete ID (UUID).");
+      await expect(page.getByTestId("filters")).toContainText("Enter a valid date and time.");
+      await expect(page.getByTestId("list-table")).toHaveCount(0);
+      // Reset recovers the list; no request with the invalid values was made
+      // (the guard fails the test on any contract violation).
+      await page.getByTestId("reset-filters").click();
+      await expect(page.getByTestId("list-table").getByTestId("row-link")).toHaveCount(1);
     });
 
     test(`FR-REC-04: a ${role} jumps to events in the player and uses its keyboard shortcuts`, async ({ page }) => {
@@ -137,9 +156,11 @@ for (const role of ["System Administrator", "Auditor"] as Role[]) {
 
       // Skip idle is a plain checkbox; the link names the current position.
       await page.getByTestId("player-skip-idle").check();
-      await page.keyboard.press("Home");
       await region.focus();
+      await page.keyboard.press("Home");
+      await expect(time).toHaveText("0:00 / 0:07");
       await page.keyboard.press("ArrowRight");
+      await expect(time).toHaveText("0:05 / 0:07");
       await expect(page.getByTestId("player-position-link")).toHaveAttribute("href", `/recordings/${rec!.id}?t=5`);
       await expectAccessible(page);
     });

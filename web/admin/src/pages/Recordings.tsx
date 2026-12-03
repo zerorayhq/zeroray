@@ -57,20 +57,33 @@ export const recordings: ResourceDef<Item> = {
     {
       key: "user",
       header: "field.user",
-      render: (i, c) => (
-        <Link href={listHref("/recordings", { user_id: rec(i).user?.id })} title={c.t("recording.filterByUser")} data-testid="filter-by-user">
-          {s(rec(i).user?.display_name ?? rec(i).user?.subject)}
-        </Link>
-      ),
+      render: (i, c) => {
+        const text = s(rec(i).user?.display_name ?? rec(i).user?.subject);
+        // Without an ID the link would show the unfiltered list: plain text instead.
+        const id = rec(i).user?.id;
+        return id ? (
+          <Link href={listHref("/recordings", { user_id: id })} title={c.t("recording.filterByUser")} data-testid="filter-by-user">
+            {text}
+          </Link>
+        ) : (
+          text
+        );
+      },
     },
     {
       key: "app",
       header: "field.application",
-      render: (i, c) => (
-        <Link href={listHref("/recordings", { application_id: rec(i).application?.id })} title={c.t("recording.filterByApplication")} data-testid="filter-by-application">
-          {s(rec(i).application?.name)}
-        </Link>
-      ),
+      render: (i, c) => {
+        const text = s(rec(i).application?.name);
+        const id = rec(i).application?.id;
+        return id ? (
+          <Link href={listHref("/recordings", { application_id: id })} title={c.t("recording.filterByApplication")} data-testid="filter-by-application">
+            {text}
+          </Link>
+        ) : (
+          text
+        );
+      },
     },
     { key: "protocol", header: "field.protocol", render: (i, c) => c.t(`enum.protocol.${rec(i).application?.protocol}` as MessageKey) },
     { key: "ended", header: "field.endedAt", render: (i, c) => c.dt(rec(i).ended_at) },
@@ -234,21 +247,27 @@ function RelatedLinks({ recording: r }: { recording: Recording }) {
             </Link>
           </li>
         ) : null}
-        <li>
-          <Link href={listHref("/recordings", { session_id: r.session_id })} data-testid="recordings-of-session">
-            {t("recording.ofSession")}
-          </Link>
-        </li>
-        <li>
-          <Link href={listHref("/recordings", { user_id: r.user.id })} data-testid="recordings-of-user">
-            {t("recording.ofUser")}
-          </Link>
-        </li>
-        <li>
-          <Link href={listHref("/recordings", { application_id: r.application.id })} data-testid="recordings-of-application">
-            {t("recording.ofApplication")}
-          </Link>
-        </li>
+        {r.session_id ? (
+          <li>
+            <Link href={listHref("/recordings", { session_id: r.session_id })} data-testid="recordings-of-session">
+              {t("recording.ofSession")}
+            </Link>
+          </li>
+        ) : null}
+        {r.user?.id ? (
+          <li>
+            <Link href={listHref("/recordings", { user_id: r.user.id })} data-testid="recordings-of-user">
+              {t("recording.ofUser")}
+            </Link>
+          </li>
+        ) : null}
+        {r.application?.id ? (
+          <li>
+            <Link href={listHref("/recordings", { application_id: r.application.id })} data-testid="recordings-of-application">
+              {t("recording.ofApplication")}
+            </Link>
+          </li>
+        ) : null}
       </ul>
     </section>
   );
