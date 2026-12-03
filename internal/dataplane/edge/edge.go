@@ -107,6 +107,11 @@ type Edge struct {
 	// can wait for their session_end events before the final flush.
 	remoteActive activeGroup
 
+	// accessRequests relays the portal's access request calls (ADR-0069).
+	accessRequests edgev1.AccessRequestServiceClient
+	// requestLimiter limits access request creation per user (section 8.3).
+	requestLimiter rateLimiter
+
 	staticCert func() *tls.Certificate
 	selfSigned bool
 	ssMu       sync.Mutex
@@ -159,6 +164,8 @@ func New(o Options) *Edge {
 		trustedProxies:   o.TrustedProxies,
 		forwardedProxies: o.ForwardedProxies,
 		replica:          o.Replica,
+
+		accessRequests: edgev1.NewAccessRequestServiceClient(o.Conn),
 	}
 	if o.PeerIdentity != nil {
 		e.tunnels = &relayTunnels{TunnelServer: o.Tunnels, e: e, id: o.PeerIdentity}

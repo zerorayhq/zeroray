@@ -16,6 +16,11 @@
   /* Recording color for text on --surface and --surface-2 (WCAG AA 4.5:1). */
   --rec-text: #b3261e;
   --focus: #2b8ab0;
+  --success: #1e6b34;
+  --success-soft: #e3f3e7;
+  --warn-text: #6f4500;
+  --warn-soft: #fdf1dc;
+  --warn-border: #c98a1b;
   --shadow: 0 1px 2px rgb(16 32 48 / 0.06), 0 4px 16px rgb(16 32 48 / 0.06);
   --radius: 10px;
   color-scheme: light;
@@ -38,6 +43,11 @@
     --rec: #ff6b61;
     --rec-text: #ff6b61;
     --focus: #79c8e2;
+    --success: #8fd6a0;
+    --success-soft: #173323;
+    --warn-text: #f3c77a;
+    --warn-soft: #3a2c12;
+    --warn-border: #b98420;
     --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 4px 16px rgb(0 0 0 / 0.25);
     color-scheme: dark;
   }
@@ -823,4 +833,204 @@ a {
 
 .remote-keyboard .guac-keyboard {
   display: block;
+}
+
+/* Time-limited access requests (FR-POL-09, ADR-0069) */
+.request-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.tag-temporary {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.page-narrow {
+  max-width: 44rem;
+  margin: 0 auto;
+}
+
+.intro {
+  margin: 0 0 1.25rem;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.fieldset legend {
+  padding: 0;
+  margin-bottom: 0.375rem;
+}
+
+.choice-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 44px;
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.choice:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.choice input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.input-short {
+  max-width: 12rem;
+}
+
+.textarea {
+  min-height: 7rem;
+  resize: vertical;
+}
+
+.secret-hint {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border-left: 4px solid var(--warn-border);
+  border-radius: 0 8px 8px 0;
+  background: var(--warn-soft);
+  color: var(--warn-text);
+  font-size: 0.875rem;
+}
+
+.field-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.counter {
+  margin: 0;
+  text-align: right;
+}
+
+.request-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.request-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 1rem 1.25rem;
+  min-width: 0;
+}
+
+.request-card .actions {
+  margin-top: 0.75rem;
+}
+
+.request-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.request-app {
+  font-size: 1.0625rem;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.tag-status-pending {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.tag-status-approved {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.tag-status-rejected {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.request-fields {
+  display: grid;
+  grid-template-columns: minmax(7rem, max-content) minmax(0, 1fr);
+  gap: 0.25rem 1rem;
+  margin: 0;
+  font-size: 0.9375rem;
+}
+
+.request-fields dt {
+  color: var(--muted);
+}
+
+.request-fields dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.request-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.request-window,
+.request-grant {
+  display: block;
+}
+
+.request-grant-active {
+  color: var(--success);
+  font-weight: 600;
+}
+
+.success-message {
+  margin: 0 0 1rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 8px;
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+@media (max-width: 30rem) {
+  .request-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .request-fields dd {
+    margin-bottom: 0.375rem;
+  }
 }

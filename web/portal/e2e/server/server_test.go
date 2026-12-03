@@ -60,6 +60,9 @@ type session struct {
 	loggedIn bool
 	// forced is true for a session from a prompt=login login (FR-IDN-04).
 	forced bool
+	// requests are the session user's access requests, newest first
+	// (requests_test.go); nil until first used.
+	requests []map[string]any
 }
 
 type state struct {
@@ -302,7 +305,8 @@ func program(fake *fakes.REST, st *state) {
 				{"id": appFinance, "name": "Finance", "description": "Ledger and invoices", "kind": "http", "url": "https://finance.access.example.com/", "recording": nil},
 				{"id": appPayroll, "name": "Payroll", "description": "Needs approval", "kind": "http", "url": "https://payroll.access.example.com/", "recording": nil},
 				{"id": appDesktop, "name": "Design desktop", "description": "Workstation with prompted sign-in", "kind": "remote", "protocol": "rdp", "url": nil, "recording": nil},
-				{"id": appWiki, "name": "Wiki", "description": "Team knowledge base", "kind": "http", "url": "https://wiki.access.example.com/", "recording": nil},
+				// Open through an approved access request (FR-POL-08, ADR-0069).
+				{"id": appWiki, "name": "Wiki", "description": "Team knowledge base", "kind": "http", "url": "https://wiki.access.example.com/", "recording": nil, "temporary_access_until": wikiAccessUntil},
 			}
 		}
 		return fakes.RESTResponse{Status: 200, Body: map[string]any{"items": items}}
@@ -364,6 +368,7 @@ func program(fake *fakes.REST, st *state) {
 		}
 		return problem(404, "not_found", "Not found", nil)
 	})
+	programAccessRequests(fake, st, problem, sessionOf)
 	fake.On("logout", func(r *fakes.RESTRequest) fakes.RESTResponse {
 		id, s := sessionOf(r)
 		if s == nil {

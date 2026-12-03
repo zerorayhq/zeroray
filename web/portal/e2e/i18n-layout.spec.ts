@@ -91,6 +91,17 @@ test.describe("360 px wide screen", () => {
       await page.goto("/denied?application=0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a74&reason=context_changed&request_id=req-01JD8Q4K2M7N9P3R5T");
       await expect(page.getByRole("heading", { name: deniedTitle })).toBeVisible();
       await noOverflow();
+      // Time-limited access requests (FR-POL-09, ADR-0069).
+      await page.goto("/requests/new");
+      await expect(page.getByTestId("request-form")).toBeVisible();
+      await page.getByTestId("request-application").selectOption({ index: 1 });
+      await page.getByTestId("request-custom").check();
+      await page.getByTestId("request-submit").click();
+      await expect(page.getByTestId("request-justification-error")).toBeVisible();
+      await noOverflow();
+      await page.goto("/requests");
+      await expect(page.getByTestId("request-list")).toBeVisible();
+      await noOverflow();
     });
   }
 });

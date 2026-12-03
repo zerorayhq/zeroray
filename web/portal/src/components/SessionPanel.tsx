@@ -5,7 +5,7 @@ import { suppressAutoLogin } from "../autoLogin.ts";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import { navigate } from "../router.ts";
 import { activities, clearActivity, isLive, useActivityVersion } from "../activity.ts";
-import { applicationsKey, csrfToken, handleUnauthenticated, meKey, useQueryClient } from "../queries.ts";
+import { accessRequestsKey, applicationsKey, csrfToken, handleUnauthenticated, meKey, requestableKey, useQueryClient } from "../queries.ts";
 
 function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -59,6 +59,8 @@ export function SessionPanel({ me }: { me: Me }) {
     onSuccess: (redirectURL) => {
       clearActivity();
       client.removeQueries({ queryKey: applicationsKey });
+      client.removeQueries({ queryKey: requestableKey });
+      client.removeQueries({ queryKey: accessRequestsKey });
       if (redirectURL) {
         // Continue to the identity provider's end-session endpoint.
         window.location.assign(redirectURL);
@@ -84,7 +86,6 @@ export function SessionPanel({ me }: { me: Me }) {
         className="session-button"
         aria-expanded={open}
         aria-controls={panelId}
-        aria-label={t("session.menu")}
         onClick={() => setOpen((v) => !v)}
         data-testid="session-button"
       >
@@ -92,6 +93,8 @@ export function SessionPanel({ me }: { me: Me }) {
           {initials(me.user.display_name)}
         </span>
         <span className="session-name">{me.user.display_name}</span>
+        {/* Visible name first, then the purpose (WCAG 2.5.3). */}
+        <span className="visually-hidden">{t("session.menu")}</span>
       </button>
       {open && (
         <div className="session-panel" id={panelId} data-testid="session-panel">

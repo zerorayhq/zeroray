@@ -1,13 +1,14 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import type { Me, PortalApplication } from "../api.ts";
 import { Layout } from "../components/Layout.tsx";
+import { PortalLink } from "../components/PortalLink.tsx";
 import { Spinner } from "../components/Spinner.tsx";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../i18n/i18n.ts";
 import { navigate } from "../router.ts";
 import { handleUnauthenticated, useApplications, useQueryClient } from "../queries.ts";
 
-export function kindLabel(app: PortalApplication): MessageKey {
+export function kindLabel(app: Pick<PortalApplication, "kind" | "protocol">): MessageKey {
   if (app.kind === "http") return "launcher.kind.http";
   switch (app.protocol) {
     case "rdp":
@@ -31,7 +32,7 @@ function matches(app: PortalApplication, query: string): boolean {
  * this session right now (FR-ACC-04), with search (section 5.7).
  */
 export function Launcher({ me }: { me: Me }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const apps = useApplications();
   const client = useQueryClient();
   const [query, setQuery] = useState("");
@@ -46,6 +47,7 @@ export function Launcher({ me }: { me: Me }) {
     [apps.data],
   );
   const visible = sorted.filter((app) => matches(app, query));
+  const time = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" });
 
   let content;
   if (apps.isPending) {
@@ -77,7 +79,7 @@ export function Launcher({ me }: { me: Me }) {
             <a
               className="app-card"
               href={`/launch/${encodeURIComponent(app.id)}`}
-              aria-label={t("launcher.open", { name: app.name })}
+              aria-describedby={app.temporary_access_until ? `until-${app.id}` : undefined}
               data-testid="app"
               data-app-id={app.id}
               onClick={(event) => {
@@ -86,6 +88,9 @@ export function Launcher({ me }: { me: Me }) {
                 navigate(`/launch/${encodeURIComponent(app.id)}`);
               }}
             >
+              {/* The accessible name starts with "Open <name>" and contains the
+                  visible text, so it matches what sighted users see (WCAG 2.5.3). */}
+              <span className="visually-hidden">{t("launcher.open", { name: app.name })}</span>
               <span className={`app-icon app-icon-${app.kind}`} aria-hidden="true">
                 {app.name.trim().charAt(0).toUpperCase()}
               </span>
@@ -94,6 +99,12 @@ export function Launcher({ me }: { me: Me }) {
                 {app.description && <span className="app-description">{app.description}</span>}
                 <span className="app-meta">
                   <span className="tag">{t(kindLabel(app))}</span>
+                  {app.temporary_access_until && (
+                    // Access from an approved request ends at this time (FR-POL-08, ADR-0069).
+                    <span className="tag tag-temporary" id={`until-${app.id}`} data-testid="temporary-tag">
+                      {t("launcher.temporaryUntil", { time: time.format(new Date(app.temporary_access_until)) })}
+                    </span>
+                  )}
                   {app.recording && (
                     <span className="tag tag-recording" data-testid="recorded-tag">
                       <span className="rec-dot" aria-hidden="true" />
@@ -113,6 +124,14 @@ export function Launcher({ me }: { me: Me }) {
     <Layout me={me}>
       <div className="launcher-head">
         <h1>{t("launcher.title")}</h1>
+        <nav className="request-nav" aria-label={t("launcher.requestsNav")}>
+          <PortalLink className="button button-secondary button-small" to="/requests/new" testId="nav-request-access">
+            {t("launcher.requestAccess")}
+          </PortalLink>
+          <PortalLink className="button button-secondary button-small" to="/requests" testId="nav-my-requests">
+            {t("launcher.myRequests")}
+          </PortalLink>
+        </nav>
         {sorted.length > 0 && (
           <div className="search">
             <label htmlFor={searchId} className="visually-hidden">

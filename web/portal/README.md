@@ -52,6 +52,11 @@ a separate chunk that loads only when a remote session opens.
   message for every IF-7 close code with "Connect again" where a retry makes sense (it launches again, so
   policy and the recording notice are checked again).
 - `src/activity.ts`: the applications opened in this portal session, shown in the session panel (ADR-0038).
+- `src/accessRequests.ts`: time-limited access requests (ADR-0069): the client-side rules of the request form
+  (the IF-6 justification pattern and length, whole-minute durations within the maximum) and the messages of
+  statuses and refusal codes. The launcher links to both request pages and shows "Access until" on a tile
+  with `temporary_access_until`. `e2e/server/requests_test.go` plays the operations in the fake, with the
+  scenarios `policy-changed` (a server-side maximum below the advertised one) and `no-requestable`.
 
 ## Routes
 
@@ -61,6 +66,8 @@ a separate chunk that loads only when a remote session opens.
 | `/launch/{id}` | launch flow: recording notice, opening, waiting page |
 | `/denied?application=&reason=&request_id=` | access denied after a launch |
 | `/session/{id}` | remote session shell (remote client, recording indicator, prompts, end messages) |
+| `/requests/new?application=` | request time-limited access (FR-POL-09, ADR-0069): requestable applications, duration presets of 1, 2, 4 and 8 hours within the application's maximum or whole minutes from 15, justification with the hint not to enter secrets; checks follow the IF-6 schema, refusals (`not_found`, `access_active`, `request_pending`, `access_allowed`, `duration_out_of_range`, `validation_failed`) show inline |
+| `/requests` | my requests: status, requested duration, decision deadline, the approver's comment, the access window of an approved request; pending requests can be cancelled (`request_not_pending` shows a message and reloads); reloaded every 30 s |
 | `/error?code=&request_id=` | portal error page (also the target of a failed login callback) |
 | `/logged-out` | after logout without an identity provider end-session URL |
 | `/.zeroray/denied`, `/.zeroray/error` | application host pages, no API calls |
@@ -71,4 +78,10 @@ No inline script or style, no third-party request (system fonts, no CDN), Truste
 allows `data:` and `blob:` because the remote display draws the images of the Guacamole stream that way;
 `connect-src 'self'` covers the IF-7 WebSocket on the portal host. The
 Playwright fixtures fail a test on any request to another origin, any CSP violation, any page error and any
-Portal API call that violates the contract.
+Portal API call that violates the contract. `e2e/access-requests.spec.ts` also runs axe (WCAG 2.1 A and AA,
+including contrast) on the launcher and the request pages in light and dark schemes and in German.
+
+## Dependencies
+
+Development only besides the runtime dependencies above: `@axe-core/playwright` 4.14.1 (MPL-2.0, used only in
+the Playwright tests and not shipped in the build, the same package and licence the admin UI uses).
