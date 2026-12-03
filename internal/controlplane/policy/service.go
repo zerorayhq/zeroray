@@ -1,7 +1,10 @@
 // Package policy is the policy decision point of the control plane (WS3,
 // specification sections 5.3, 6.5, 7.2 to 7.5): the IF-2 AccessService, IF-5
 // grant issuing through WS11's signer, the revocation stream, the IF-1 policy
-// resources and their PostgreSQL store. Evaluation itself is the pure
+// resources and their PostgreSQL store, and time-limited access with
+// approval (priority L, ADR-0069: the IF-2 AccessRequestService, the IF-1
+// areas "Access requests" and "Temporary grants", grants that depend on a
+// temporary grant and the expiry jobs). Evaluation itself is the pure
 // library internal/policy.
 package policy
 
@@ -73,6 +76,15 @@ type Config struct {
 	// RayKeys returns the ray credential keys of a group (WS11).
 	// Nil uses Signer when it also implements contracts.RayKeySource.
 	RayKeys contracts.RayKeySource
+	// Settings reads Settings.policy.access_request_pending_timeout_seconds
+	// for new access requests (WS1, priority L, ADR-0069). Nil uses the
+	// default of 24 hours.
+	Settings contracts.SettingsReader
+	// Persons reads the person identity of users records for the
+	// self-decision rule of access requests (WS2's users table, ADR-0069
+	// decision 5): WS2's contracts.UserReader. Nil fails closed: nobody can
+	// file or decide access requests (403 person_key_missing).
+	Persons PersonReader
 	Now     func() time.Time
 	Logger  *slog.Logger
 }
@@ -103,6 +115,12 @@ type Service struct {
 	revocations *Revocations
 	webhooks    *webhooks
 	pdp         *PDP
+
+	// Time-limited access (priority L, ADR-0069); temp is nil when the
+	// store cannot hold it.
+	temp     TemporaryAccessStore
+	persons  PersonReader
+	settings contracts.SettingsReader
 }
 
 // New builds the service.
@@ -122,6 +140,7 @@ func New(cfg Config) (*Service, error) {
 			cfg.RuleTypes = append(slices.Clone(DefaultRuleTypes), policy.RuleWebhook)
 		}
 	}
+	temp, _ := cfg.Store.(TemporaryAccessStore)
 	m := newMetrics(cfg.Metrics)
 	cfg.Store = countingStore{Store: cfg.Store, m: m}
 	var geo *GeoIP
@@ -158,6 +177,7 @@ func New(cfg Config) (*Service, error) {
 		store: cfg.Store, applications: cfg.Applications, identities: cfg.Identities,
 		ruleTypes: cfg.RuleTypes, now: cfg.Now, log: cfg.Logger,
 		enrich: enricher{countries: cfg.Countries}, geo: geo,
+		temp: temp, persons: cfg.Persons, settings: cfg.Settings,
 	}
 	s.revocations = NewRevocations(cfg.Store, cfg.SessionStore, cfg.Now, cfg.Logger)
 	s.webhooks = newWebhooks(cfg.Store, cfg.Secrets, cfg.WebhookCallbackURL, cfg.Now, cfg.Logger)
@@ -166,7 +186,7 @@ func New(cfg Config) (*Service, error) {
 		store: cfg.Store, applications: cfg.Applications, sessions: cfg.Sessions, audit: cfg.Audit,
 		signer: cfg.Signer, revocations: s.revocations, now: cfg.Now, log: cfg.Logger, docs: newDocumentCache(),
 		enrich: s.enrich, webhooks: s.webhooks, metrics: m, degradedGrace: cfg.GrantDegradedGrace,
-		remote: rp,
+		remote: rp, temp: temp,
 	}
 	return s, nil
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -293,6 +294,43 @@ func TestSettingsRejectInvalidCABundle(t *testing.T) {
 	}
 	if resp, body := h.do(t, http.MethodPatch, "/settings", "application/merge-patch+json", `{"upstream_trust":{"ca_bundle_pem":""}}`, "If-Match", etag); resp.StatusCode != http.StatusOK {
 		t.Errorf("empty bundle: %d %s", resp.StatusCode, body)
+	}
+}
+
+// TestSettingsAccessRequestPendingTimeout covers the setting that bounds
+// how long an access request waits for a decision: default 24 hours, range
+// 1 hour to 7 days, ETag protected (FR-POL-09, priority L, ADR-0069).
+func TestSettingsAccessRequestPendingTimeout(t *testing.T) {
+	h := newHarness(t)
+	resp, body := h.do(t, http.MethodGet, "/settings", "", "")
+	var got struct {
+		Policy struct {
+			Timeout *int `json:"access_request_pending_timeout_seconds"`
+		} `json:"policy"`
+	}
+	if err := json.Unmarshal(body, &got); err != nil || got.Policy.Timeout == nil || *got.Policy.Timeout != 86400 {
+		t.Fatalf("default: %s %v", body, err)
+	}
+	etag := resp.Header.Get("ETag")
+	for _, v := range []int{3599, 604801} {
+		patch := fmt.Sprintf(`{"policy":{"access_request_pending_timeout_seconds":%d}}`, v)
+		if resp, body := h.do(t, http.MethodPatch, "/settings", "application/merge-patch+json", patch, "If-Match", etag); resp.StatusCode != http.StatusUnprocessableEntity {
+			t.Errorf("%d: %d %s", v, resp.StatusCode, body)
+		}
+	}
+	resp, body = h.do(t, http.MethodPatch, "/settings", "application/merge-patch+json", `{"policy":{"access_request_pending_timeout_seconds":3600}}`, "If-Match", etag)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update: %d %s", resp.StatusCode, body)
+	}
+	if err := json.Unmarshal(body, &got); err != nil || *got.Policy.Timeout != 3600 {
+		t.Errorf("after update: %s", body)
+	}
+	if resp, body := h.do(t, http.MethodPatch, "/settings", "application/merge-patch+json", `{"policy":{"access_request_pending_timeout_seconds":7200}}`, "If-Match", etag); resp.StatusCode != http.StatusPreconditionFailed {
+		t.Errorf("stale ETag: %d %s", resp.StatusCode, body)
+	}
+	v, err := h.server.GetSettingsValue(context.Background())
+	if err != nil || v.Policy.AccessRequestPendingTimeoutSeconds == nil || *v.Policy.AccessRequestPendingTimeoutSeconds != 3600 {
+		t.Errorf("settings reader: %v %v", v.Policy.AccessRequestPendingTimeoutSeconds, err)
 	}
 }
 

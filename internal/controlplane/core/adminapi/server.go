@@ -157,6 +157,10 @@ func (s *Server) provided(tag string) bool {
 		return h.RecordingsHandlers != nil
 	case "Admin authentication":
 		return h.AdminAuthenticationHandlers != nil
+	case "Access requests":
+		return h.AccessRequestsHandlers != nil
+	case "Temporary grants":
+		return h.TemporaryGrantsHandlers != nil
 	}
 	return false
 }

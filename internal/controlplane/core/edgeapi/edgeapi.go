@@ -49,6 +49,9 @@ func Register(s *grpc.Server, config *configdist.ConfigService, telemetry *Telem
 	if others.Recording != nil {
 		edgev1.RegisterRecordingServiceServer(s, others.Recording)
 	}
+	if others.AccessRequests != nil {
+		edgev1.RegisterAccessRequestServiceServer(s, others.AccessRequests)
+	}
 }
 
 func invalid(err error) error { return status.Error(codes.InvalidArgument, err.Error()) }

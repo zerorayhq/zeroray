@@ -27,6 +27,15 @@ import (
 // migrations grant (issue #87).
 func pgStore(t *testing.T) *PGStore {
 	t.Helper()
+	s, _ := pgStoreWithOwner(t)
+	return s
+}
+
+// pgStoreWithOwner is pgStore that also returns a pool of the migration
+// owner, for test setup the runtime role may not do (for example moving a
+// temporary grant's end).
+func pgStoreWithOwner(t *testing.T) (*PGStore, *pgxpool.Pool) {
+	t.Helper()
 	dsn := os.Getenv("ZERORAY_TEST_PG_DSN")
 	if dsn == "" {
 		dsn = pgtest.Start(t)
@@ -78,7 +87,7 @@ $$`); err != nil {
 	if err := app.QueryRow(ctx, `SELECT current_user`).Scan(&user); err != nil || user != "zeroray_app" {
 		t.Fatalf("runtime role connection: %q %v", user, err)
 	}
-	return &PGStore{Pool: app}
+	return &PGStore{Pool: app}, pool
 }
 
 // appRolePassword is the test-only password of the runtime role in the
@@ -297,6 +306,19 @@ func TestRuntimeRolePrivileges(t *testing.T) {
 		`SELECT setval('revocations_sequence_seq', 1)`,
 		`UPDATE webhook_decisions SET subject = 'x'`,
 		`UPDATE webhook_deliveries SET received_at = now()`,
+		// Time-limited access (ADR-0069): never deleted, uses never
+		// updated, and only decision and end columns updated.
+		`DELETE FROM access_requests`,
+		`DELETE FROM temporary_grants`,
+		`DELETE FROM temporary_grant_uses`,
+		`UPDATE temporary_grant_uses SET used_at = now()`,
+		`UPDATE access_requests SET justification = 'x'`,
+		`UPDATE access_requests SET requested_duration_s = 900`,
+		`UPDATE temporary_grants SET not_after = now()`,
+		`UPDATE temporary_grants SET user_id = gen_random_uuid()`,
+		`TRUNCATE access_requests`,
+		`TRUNCATE temporary_grants`,
+		`TRUNCATE temporary_grant_uses`,
 		`DROP TABLE revocations`,
 		`CREATE TABLE intruder (id int)`,
 	} {

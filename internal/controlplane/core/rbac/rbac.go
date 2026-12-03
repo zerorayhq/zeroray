@@ -34,15 +34,18 @@ const BasePath = "/api/admin/v1"
 // Role is an admin role of section 5.9, spelled as in the contract.
 type Role = adminapi.PrincipalRoles
 
-// The three admin roles.
+// The admin roles: the three of section 5.9 and Access Approver (priority
+// L, FR-ADM-05, ADR-0069 decision 5), which may decide access requests and
+// revoke temporary grants and nothing else.
 const (
 	SystemAdministrator = adminapi.PrincipalRolesSystemAdministrator
 	PolicyAdministrator = adminapi.PrincipalRolesPolicyAdministrator
 	Auditor             = adminapi.PrincipalRolesAuditor
+	AccessApprover      = adminapi.PrincipalRolesAccessApprover
 )
 
 // Roles lists every role.
-var Roles = []Role{SystemAdministrator, PolicyAdministrator, Auditor}
+var Roles = []Role{SystemAdministrator, PolicyAdministrator, Auditor, AccessApprover}
 
 // Operation is one Admin API operation with its allowed roles.
 type Operation struct {

@@ -18,7 +18,8 @@ import (
 func randomTree(r *rand.Rand, depth, maxDepth int) string {
 	leaves := []string{uT, uF, gT, gF, wP, wP2, ref(subOK), ref(subNo), ref(subPen),
 		`{"rule":"ip_range","in":["198.51.100.0/24"]}`, `{"rule":"os","in":["linux"]}`, `{"rule":"mfa","methods":["otp"]}`,
-		`{"rule":"time_period","days":["mon"],"from":"09:00","to":"17:00"}`, `{"rule":"country","in":["CZ"]}`}
+		`{"rule":"time_period","days":["mon"],"from":"09:00","to":"17:00"}`, `{"rule":"country","in":["CZ"]}`,
+		`{"rule":"temporary_access","max_hours":2}`, `{"rule":"temporary_access","max_hours":12}`, `{"rule":"temporary_access"}`}
 	if depth >= maxDepth || r.IntN(3) == 0 {
 		return leaves[r.IntN(len(leaves))]
 	}
@@ -69,7 +70,8 @@ func shuffleChildren(r *rand.Rand, raw string) string {
 
 // TestOrderIndependence is the WS3 property test: the evaluation result
 // (root value, decision, reason and webhook calls) does not depend on the
-// order of children in all and any (FR-POL-03, FR-POL-05).
+// order of children in all and any (FR-POL-03, FR-POL-05), including the
+// temporary access members (FR-POL-08, FR-POL-09).
 func TestOrderIndependence(t *testing.T) {
 	subs := tableResolver(t)
 	r := rand.New(rand.NewPCG(20261123, 32))
@@ -84,6 +86,9 @@ func TestOrderIndependence(t *testing.T) {
 		func(i *Input) { i.Subject.Groups = nil },
 		func(i *Input) { i.Subject.Subject = "bob" },
 		func(i *Input) { i.Subject.IDP = idpB },
+		func(i *Input) {
+			i.TemporaryGrants = []TemporaryGrant{{ID: "g", NotBefore: i.Time.Add(-time.Hour), NotAfter: i.Time.Add(time.Hour)}}
+		},
 	}
 	for iter := range 500 {
 		tree := doc(randomTree(r, 1, 6))
@@ -103,7 +108,9 @@ func TestOrderIndependence(t *testing.T) {
 			}
 			got := Evaluate(d2, subs, in)
 			if got.Evaluated != want.Evaluated || got.Root != want.Root || got.Allowed != want.Allowed ||
-				got.Reason != want.Reason || !slices.Equal(got.WebhookCalls, want.WebhookCalls) {
+				got.Reason != want.Reason || !slices.Equal(got.WebhookCalls, want.WebhookCalls) ||
+				got.RequestableByPolicy != want.RequestableByPolicy || got.MaxDurationHours != want.MaxDurationHours ||
+				got.DependsOnTemporaryGrant != want.DependsOnTemporaryGrant {
 				t.Fatalf("order changed the result\noriginal %s: %+v\nshuffled %s: %+v", tree, want, shuffled, got)
 			}
 		}
@@ -191,6 +198,9 @@ func TestParseRejects(t *testing.T) {
 		"empty timezone":      `{"schema":"zeroray.policy/v1","timezone":"","root":` + uT + `}`,
 		"trailing data":       doc(uT) + `{}`,
 		"not an object":       `[]`,
+		"max_hours elsewhere": doc(`{"rule":"mfa","methods":["otp"],"max_hours":2}`),
+		"temporary unknown":   doc(`{"rule":"temporary_access","approvers":["x"]}`),
+		"max_hours string":    doc(`{"rule":"temporary_access","max_hours":"4"}`),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := Parse([]byte(raw)); err == nil {
@@ -217,6 +227,8 @@ func TestCompileRejects(t *testing.T) {
 		"missing ref":     ref(subMis),
 		"self reference":  ref(subCyA),
 		"empty user list": `{"rule":"user","idp":"` + idpA + `","in":[]}`,
+		"max_hours zero":  `{"rule":"temporary_access","max_hours":0}`,
+		"max_hours large": `{"rule":"temporary_access","max_hours":721}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, err := Parse([]byte(doc(root)))

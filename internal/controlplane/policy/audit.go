@@ -57,6 +57,7 @@ type decisionRecord struct {
 	session       *edgev1.Session
 	reqCtx        *edgev1.RequestContext
 	clientIP      string // canonical, empty when unknown
+	country       string // GeoIP country of clientIP, empty when unknown
 	applicationID string
 	appHostname   string
 	policyID      string
@@ -65,6 +66,9 @@ type decisionRecord struct {
 	reason        string // deny reason; empty on allow
 	grantJTI      string
 	renewal       bool
+	// temporaryGrantID is set when the allow depends on a temporary grant
+	// (ADR-0069 decision 6).
+	temporaryGrantID string
 }
 
 // record builds the IF-8 event of one decision (FR-AUD-01) with the
@@ -113,6 +117,9 @@ func (d decisionRecord) record() (*commonv1.AuditRecord, error) {
 	if d.reason == "" {
 		ev.Action, ev.Outcome = "allow", "success"
 		ev.Details["grant_jti"] = d.grantJTI
+		if d.temporaryGrantID != "" {
+			ev.Details["temporary_grant_id"] = d.temporaryGrantID
+		}
 	} else {
 		ev.Action, ev.Outcome = "deny", "failure"
 		ev.Details["reason"] = d.reason
@@ -122,6 +129,50 @@ func (d decisionRecord) record() (*commonv1.AuditRecord, error) {
 		return nil, err
 	}
 	return &commonv1.AuditRecord{EventId: ev.ID, EventJson: b}, nil
+}
+
+// base returns the actor, source, session and request ID of the decision's
+// user and request for an event of class access.
+func (d decisionRecord) base(action string) auditEvent {
+	ev := auditEvent{
+		ID: newID(), Time: d.at.UTC().Format("2006-01-02T15:04:05.000Z"), Class: "access", Action: action, Outcome: "success",
+		Component: "controlplane",
+		Target:    &auditTarget{Type: "application", ID: d.applicationID, Name: d.appHostname},
+		Details:   map[string]any{},
+	}
+	if u := d.session.GetUser(); u != nil {
+		name := u.GetEmail()
+		if name == "" {
+			name = u.GetDisplayName()
+		}
+		ev.Actor = auditActor{Type: "user", ID: u.GetUserId(), Name: truncate(name, 256), IDP: u.GetIdpId()}
+		ev.SessionID = d.session.GetSessionId()
+	}
+	if c := d.reqCtx; c != nil {
+		src := &auditSource{IP: d.clientIP, Country: d.country, UserAgent: truncate(c.GetUserAgent(), 1024)}
+		if *src != (auditSource{}) {
+			ev.Source = src
+		}
+		if requestIDPattern.MatchString(c.GetRequestId()) {
+			ev.RequestID = c.GetRequestId()
+		}
+	}
+	return ev
+}
+
+// grantUse builds the IF-8 access.grant_use event of a dependent allow
+// (ADR-0069 decision 9); the store writes it once per session and grant.
+func (d decisionRecord) grantUse(temporaryGrantID, requestID, jti string) (*grantUse, error) {
+	ev := d.base("grant_use")
+	ev.Details = map[string]any{
+		"access_request_id": requestID, "temporary_grant_id": temporaryGrantID,
+		"decision_id": d.decisionID, "grant_jti": jti,
+	}
+	b, err := json.Marshal(ev)
+	if err != nil {
+		return nil, err
+	}
+	return &grantUse{sessionID: d.session.GetSessionId(), eventID: ev.ID, event: b}, nil
 }
 
 func truncate(s string, n int) string {

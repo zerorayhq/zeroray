@@ -89,12 +89,43 @@ type Client struct {
 	OS      string     // OS family, empty when not recognized
 }
 
+// TemporaryGrant is an approved, unrevoked temporary grant of the user for
+// the application being decided (context temporary_grants, section 4.1 of
+// policy-evaluation.md, ADR-0069). The engine compares the times; the
+// caller selects the grants by user and application.
+type TemporaryGrant struct {
+	ID        string
+	NotBefore time.Time
+	NotAfter  time.Time // exclusive
+}
+
+// ActiveAt reports whether the grant is active at t: not_before <= t < not_after.
+func (g TemporaryGrant) ActiveAt(t time.Time) bool {
+	return !t.Before(g.NotBefore) && t.Before(g.NotAfter)
+}
+
 // Input is everything a decision depends on besides the documents.
 type Input struct {
 	Time     time.Time
 	Subject  Subject
 	Client   Client
 	Webhooks map[string]Verdict // by endpoint ID; absent means VerdictNone
+	// TemporaryGrants are the user's approved, unrevoked temporary grants
+	// for the application (priority L, ADR-0069); nil means none.
+	TemporaryGrants []TemporaryGrant
+}
+
+// activeGrant returns the active temporary grant with the latest end, or
+// nil when no grant is active at the evaluation time.
+func (in *Input) activeGrant() *TemporaryGrant {
+	var best *TemporaryGrant
+	for i := range in.TemporaryGrants {
+		g := &in.TemporaryGrants[i]
+		if g.ActiveAt(in.Time) && (best == nil || g.NotAfter.After(best.NotAfter)) {
+			best = g
+		}
+	}
+	return best
 }
 
 // TraceStep is one evaluated node (section 7.4 item 6). Steps are in
@@ -124,6 +155,23 @@ type Result struct {
 	WebhookCalls []string
 	// Err is the structural error for reason policy_invalid.
 	Err error
+
+	// Temporary access (priority L, ADR-0069, sections 4.3 and 4.4 of
+	// policy-evaluation.md). All zero for a policy without a
+	// temporary_access occurrence.
+
+	// RequestableByPolicy reports section 4.3 steps 1 to 3: the user may
+	// request time-limited access under this policy in this context.
+	RequestableByPolicy bool
+	// MaxDurationHours is the longest duration the user may request, or 0
+	// (null) when section 4.3 step 1 or 2 fails.
+	MaxDurationHours int
+	// DependsOnTemporaryGrant reports that the allow holds only because of
+	// a temporary grant (section 4.4).
+	DependsOnTemporaryGrant bool
+	// TemporaryGrant is the active grant the allow depends on: the active
+	// grant with the latest end. Nil unless DependsOnTemporaryGrant.
+	TemporaryGrant *TemporaryGrant
 }
 
 // NoPolicy is the result for an application without a policy (FR-POL-01).
@@ -199,7 +247,145 @@ func (c *Compiled) Evaluate(in Input) Result {
 	case Pending:
 		res.Reason = ReasonPending
 	}
+	if c.temporary > 0 {
+		ev.temporaryAccess(c.root, &res)
+	}
 	return res
+}
+
+// temporaryAccess fills the temporary access members of res
+// (policy-evaluation.md sections 4.3 and 4.4). Like the second-factor
+// counterfactual it uses the expanded tree, where each node is one
+// occurrence, and computes every pure rule whether or not
+// short-circuiting skipped it. No webhook call is started.
+func (ev *evaluator) temporaryAccess(root *cnode, res *Result) {
+	var positive, negative []*cnode
+	var collect func(n *cnode, pos bool)
+	collect = func(n *cnode, pos bool) {
+		if n.n.Kind == KindRule && n.n.Rule == RuleTemporaryAccess {
+			if pos {
+				positive = append(positive, n)
+			} else {
+				negative = append(negative, n)
+			}
+			return
+		}
+		if n.n.Kind == KindNot {
+			pos = !pos
+		}
+		for _, k := range n.children {
+			collect(k, pos)
+		}
+	}
+	collect(root, true)
+
+	// Section 4.3 steps 1 and 2: the eligibility root, with user and
+	// group rules from the context, temporary_access occurrences from ta
+	// and every other rule at its most favourable value.
+	eligible := func(ta func(n *cnode, pos bool) Value) bool {
+		return ev.assume(root, func(n *cnode, pos bool) Value {
+			switch n.n.Rule {
+			case RuleTemporaryAccess:
+				return ta(n, pos)
+			case RuleUser, RuleGroup:
+				return ev.pure(n)
+			}
+			return boolValue(pos)
+		}) == True
+	}
+	if len(positive) > 0 && eligible(func(*cnode, bool) Value { return True }) {
+		best, smallest := 0, 0
+		for _, p := range positive {
+			h := p.n.MaxHoursOrDefault()
+			if smallest == 0 || h < smallest {
+				smallest = h
+			}
+			relevant := eligible(func(n *cnode, pos bool) Value {
+				if n == p || !pos {
+					return True
+				}
+				return False
+			})
+			if relevant && h > best {
+				best = h
+			}
+		}
+		if best == 0 {
+			best = smallest
+		}
+		res.MaxDurationHours = best
+		res.RequestableByPolicy = !res.Allowed
+	}
+
+	// Section 4.4: an allow depends on a grant when the root would not be
+	// true with every temporary_access occurrence false and the same
+	// webhook values as the decision.
+	if res.Allowed {
+		dep := ev.assume(root, func(n *cnode, _ bool) Value {
+			switch {
+			case n.n.Rule == RuleTemporaryAccess:
+				return False
+			case n.leaf >= 0:
+				v, _ := ev.webhook(n)
+				return v
+			}
+			return ev.pure(n)
+		})
+		if dep != True {
+			if g := ev.in.activeGrant(); g != nil {
+				gc := *g
+				res.DependsOnTemporaryGrant, res.TemporaryGrant = true, &gc
+			}
+		}
+	}
+}
+
+// pure returns the context value of a non-webhook rule, memoized.
+func (ev *evaluator) pure(n *cnode) Value {
+	v, ok := ev.memo[n]
+	if !ok {
+		v = ev.rule(n)
+		ev.memo[n] = v
+	}
+	return v
+}
+
+// assume computes the root with every rule occurrence valued by leaf, given
+// its polarity, and AND, OR and NOT as in section 1.1 of
+// policy-evaluation.md, without short-circuiting.
+func (ev *evaluator) assume(n *cnode, leaf func(n *cnode, positive bool) Value) Value {
+	var walk func(n *cnode, pos bool) Value
+	walk = func(n *cnode, pos bool) Value {
+		switch n.n.Kind {
+		case KindAll, KindAny:
+			decisive, out := False, True
+			if n.n.Kind == KindAny {
+				decisive, out = True, False
+			}
+			for _, k := range n.children {
+				switch v := walk(k, pos); {
+				case v == decisive:
+					out = decisive
+				case v == Pending && out != decisive:
+					out = Pending
+				}
+			}
+			return out
+		case KindNot:
+			switch v := walk(n.children[0], !pos); v {
+			case True:
+				return False
+			case False:
+				return True
+			default:
+				return v
+			}
+		case KindRef:
+			return walk(n.children[0], pos)
+		}
+		return leaf(n, pos)
+	}
+	return walk(n, true)
 }
 
 // secondFactorOnly implements api/spec/policy-evaluation.md section 4.2
@@ -467,6 +653,8 @@ func (ev *evaluator) rule(n *cnode) Value {
 			}
 		}
 		return False
+	case RuleTemporaryAccess:
+		return boolValue(in.activeGrant() != nil)
 	case RuleDateRange:
 		d := epochDay(in.Time.In(n.loc))
 		return boolValue(d >= n.from && d <= n.to)

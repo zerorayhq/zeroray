@@ -665,6 +665,11 @@ func (s *Service) EvaluatePolicy(ctx context.Context, req adminapi.EvaluatePolic
 			}[v]
 		}
 	}
+	if b.TemporaryAccessActive != nil && *b.TemporaryAccessActive {
+		// An assumed grant valid at the evaluation time (ADR-0069); its ID is
+		// never shown.
+		in.TemporaryGrants = []policy.TemporaryGrant{{ID: "dry-run", NotBefore: in.Time.Add(-time.Minute), NotAfter: in.Time.Add(time.Hour)}}
+	}
 	var res policy.Result
 	if app != nil && !app.Enabled {
 		// The application's context applies: a disabled application denies
@@ -690,6 +695,14 @@ func (s *Service) EvaluatePolicy(ctx context.Context, req adminapi.EvaluatePolic
 	}
 	if res.DecidingPath != "" {
 		out.DecidingPath = ptr(res.DecidingPath)
+	}
+	// Temporary access (api/spec/policy-evaluation.md sections 4.3 and 4.4).
+	out.RequestableByPolicy = ptr(res.RequestableByPolicy)
+	if res.MaxDurationHours > 0 {
+		out.MaxDurationHours = ptr(res.MaxDurationHours)
+	}
+	if res.Allowed {
+		out.DependsOnTemporaryGrant = ptr(res.DependsOnTemporaryGrant)
 	}
 	for _, st := range res.Trace {
 		step := adminapi.DecisionTraceStep{Path: st.Path, Node: st.Node, Outcome: adminapi.DecisionTraceStepOutcome(st.Outcome)}

@@ -174,6 +174,32 @@ func ruleTable() []tcase {
 	add("combo/managed browser on mobile", all(br, mv, osr), func(i *Input) { i.Client.Browser = &Browser{"chrome", 135}; i.Client.OS = "android" }, "false")
 	add("combo/temporary contractor", all(uT, dr), at("2026-12-15T12:00:00Z"), "true")
 	add("combo/temporary contractor expired", all(uT, dr), at("2027-01-15T12:00:00Z"), "false")
+
+	// temporary_access (FR-POL-08, priority L, ADR-0069): true only while a
+	// grant is active, not_before inclusive and not_after exclusive.
+	ta := `{"rule":"temporary_access","max_hours":4}`
+	grant := func(from, to string) func(*Input) {
+		return func(i *Input) {
+			i.TemporaryGrants = append(i.TemporaryGrants, TemporaryGrant{ID: "g", NotBefore: mustTime(from), NotAfter: mustTime(to)})
+		}
+	}
+	addTA := func(name, root string, f func(*Input), want string) {
+		r := ""
+		if want == "false" {
+			r = ReasonPolicyDenied
+		}
+		cs = append(cs, tcase{name: name, reqs: "FR-POL-08", root: root, in: f, want: want, reason: r})
+	}
+	addTA("temporary access/no grant", ta, nil, "false")
+	addTA("temporary access/active grant", ta, grant("2026-11-23T09:00:00Z", "2026-11-23T11:00:00Z"), "true")
+	addTA("temporary access/starts now", ta, grant("2026-11-23T10:00:00Z", "2026-11-23T11:00:00Z"), "true")
+	addTA("temporary access/ends now", ta, grant("2026-11-23T08:00:00Z", "2026-11-23T10:00:00Z"), "false")
+	addTA("temporary access/not yet valid", ta, grant("2026-11-23T10:00:01Z", "2026-11-23T11:00:00Z"), "false")
+	addTA("temporary access/default max hours", `{"rule":"temporary_access"}`, grant("2026-11-23T09:00:00Z", "2026-11-23T11:00:00Z"), "true")
+	addTA("temporary access/negated without grant", not(ta), nil, "true")
+	addTA("temporary access/with group", all(gT, ta), grant("2026-11-23T09:00:00Z", "2026-11-23T11:00:00Z"), "true")
+	addTA("temporary access/grant does not bypass group", all(gF, ta), grant("2026-11-23T09:00:00Z", "2026-11-23T11:00:00Z"), "false")
+	addTA("temporary access/standing or grant", anyOf(uT, ta), nil, "true")
 	return cs
 }
 

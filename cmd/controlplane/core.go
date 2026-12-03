@@ -227,6 +227,44 @@ type identitySources struct {
 	Identities   contracts.IdentityReader
 	Sessions     policy.SessionResolver
 	SessionStore contracts.SessionReader
+	// Persons reads users.person_key for the self-decision rule of access
+	// requests (priority L, ADR-0069 decision 5).
+	Persons contracts.UserReader
+}
+
+// identityPersons adapts WS2's user reader to contracts.UserReader
+// (contract #137) for the policy engine's self-decision rule (ADR-0069
+// decision 5).
+type identityPersons struct{ r *identity.UserReader }
+
+func toPerson(p identity.PersonIdentity) contracts.PersonIdentity {
+	return contracts.PersonIdentity{UserID: p.UserID, IdpID: p.IdpID, PersonKey: p.PersonKey, Email: p.Email, Username: p.Username}
+}
+
+func (a identityPersons) PersonIdentity(ctx context.Context, userID string) (contracts.PersonIdentity, error) {
+	p, err := a.r.PersonIdentity(ctx, userID)
+	return toPerson(p), err
+}
+
+func (a identityPersons) PersonIdentities(ctx context.Context, userIDs []string) (map[string]contracts.PersonIdentity, error) {
+	m, err := a.r.PersonIdentities(ctx, userIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]contracts.PersonIdentity, len(m))
+	for id, p := range m {
+		out[id] = toPerson(p)
+	}
+	return out, nil
+}
+
+// identitySourcesOf returns the parts of WS2's identity service that the
+// policy engine reads.
+func identitySourcesOf(ids *identity.Service) identitySources {
+	return identitySources{
+		Identities: ids.IdentityReader(), Sessions: ids.AuthService(), SessionStore: ids.SessionReader(),
+		Persons: identityPersons{r: ids.UserReader()},
+	}
 }
 
 // policyConfig is the configuration of WS3's policy engine. Credentials is
@@ -245,7 +283,7 @@ func policyConfig(d pluginDeps, ids identitySources, auditSink contracts.AuditSi
 	return policy.Config{
 		Store: &policy.PGStore{Pool: d.pool}, Signer: signer, Applications: d.readers, Credentials: d.readers.S,
 		Identities: ids.Identities, Sessions: ids.Sessions, SessionStore: ids.SessionStore,
-		Audit: auditSink, GeoIPDatabase: policyCfg.GeoIPDatabase, Secrets: webhookSecrets(d.env),
+		Persons: ids.Persons, Settings: d.readers, Audit: auditSink, GeoIPDatabase: policyCfg.GeoIPDatabase, Secrets: webhookSecrets(d.env),
 		WebhookCallbackURL: policyCfg.WebhookCallbackURL, Metrics: d.cpMetrics, Logger: logger,
 	}
 }
@@ -264,9 +302,7 @@ func plugIdentityAndPolicy(p *Plugged, d pluginDeps, auditSink contracts.AuditSi
 	if err != nil {
 		return err
 	}
-	pol, err := policy.New(policyConfig(d, identitySources{
-		Identities: ids.IdentityReader(), Sessions: ids.AuthService(), SessionStore: ids.SessionReader(),
-	}, auditSink, signer))
+	pol, err := policy.New(policyConfig(d, identitySourcesOf(ids), auditSink, signer))
 	if err != nil {
 		return err
 	}
@@ -280,6 +316,16 @@ func plugIdentityAndPolicy(p *Plugged, d pluginDeps, auditSink contracts.AuditSi
 	p.Hosted.AdminRoleMappingsHandlers = ids.AdminRoleMappingsHandlers()
 	p.Hosted.PoliciesHandlers = pol.AdminHandlers()
 	p.Hosted.WebhookEndpointsHandlers = pol.WebhookEndpointsHandlers()
+	// Time-limited access requests (priority L, ADR-0069).
+	p.Hosted.AccessRequestsHandlers = pol.AccessRequestsHandlers()
+	p.Hosted.TemporaryGrantsHandlers = pol.TemporaryGrantsHandlers()
+	if ar := pol.AccessRequests(); ar != nil {
+		p.Edge.AccessRequests = ar
+	}
+	p.Jobs = append(p.Jobs,
+		jobs.Job{Name: "temporary-grant-expire", Interval: policy.TemporaryGrantExpiryInterval, Run: pol.ExpireTemporaryGrants},
+		jobs.Job{Name: "access-request-expire", Interval: policy.AccessRequestExpiryInterval, Run: pol.ExpireAccessRequests},
+	)
 	p.Verdicts = pol.VerdictHandler()
 	p.WebhookClientCAs = pol.WebhookClientCAs
 	p.Edge.Auth = ids.AuthService()

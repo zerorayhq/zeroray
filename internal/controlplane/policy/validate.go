@@ -19,12 +19,14 @@ import (
 )
 
 // DefaultRuleTypes are the rule types the control plane accepts when a
-// policy is saved without a secret sealer: every rule type except webhook.
+// policy is saved without a secret sealer: every rule type except webhook,
+// including temporary_access (priority L, ADR-0069).
 // With Config.Secrets the webhook rule is accepted too, because webhook
 // endpoints then can hold their HMAC secret.
 var DefaultRuleTypes = []string{
 	policy.RuleUser, policy.RuleGroup, policy.RuleBrowser, policy.RuleBrowserMinVersion, policy.RuleOS,
 	policy.RuleDateRange, policy.RuleTimePeriod, policy.RuleCountry, policy.RuleIPRange, policy.RuleMFA,
+	policy.RuleTemporaryAccess,
 }
 
 func parseDocument(raw []byte) (*policy.Document, error) { return policy.Parse(raw) }

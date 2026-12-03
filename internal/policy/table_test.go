@@ -280,8 +280,9 @@ func names(kids []string) []string {
 }
 
 // TestWS3Table runs the WS3 table (FR-POL-01, FR-POL-02, FR-POL-03,
-// FR-POL-05): at least 200 cases covering all eleven rule types, the three
-// operators and the pending semantics.
+// FR-POL-05): at least 200 cases covering all eleven version 1 rule types,
+// the three operators and the pending semantics. temporary_access (priority
+// L) also has its own suite in temporary_access_test.go.
 func TestWS3Table(t *testing.T) {
 	subs := tableResolver(t)
 	cases := wsTable()
