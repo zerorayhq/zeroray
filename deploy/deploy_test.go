@@ -1069,6 +1069,322 @@ func TestKeycloakRealmAMR_FR_IDN_04(t *testing.T) {
 	}
 }
 
+// TestKeycloakRealmSecondFactor_FR_IDN_04 checks the second factor of the
+// bundled realm (issue #68, section 9 Demo row): with the demo profile's
+// default keycloak.bundled.secondFactor=webauthn the imported realm accepts
+// a security key (amr hwk) first and TOTP (amr otp) as the alternative,
+// makes a user who used no second factor set one up, refuses password
+// grants, and uses the flow and configuration aliases of the realm scripts
+// (deploy/single-node/install.sh, deploy/kubernetes/keycloak-realm-setup.sh,
+// test/fixtures/dev/dev.sh), so the three realms stay alike. With totp the
+// order and the role are reversed, and the k3d profile (secondFactor=realm)
+// keeps the test realm's password plus TOTP flow that the end-to-end
+// harness enrolls.
+func TestKeycloakRealmSecondFactor_FR_IDN_04(t *testing.T) {
+	root := repoRoot(t)
+	fixture := filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl")
+	single := filepath.Join(root, "deploy/helm/zeroray/values-single-node.yaml")
+	realmOf := func(t *testing.T, args ...string) map[string]any {
+		t.Helper()
+		objs, err := render(t, append([]string{"--set-file", "keycloak.bundled.realmTemplate=" + fixture}, args...)...)
+		if err != nil {
+			t.Fatalf("helm template: %v", err)
+		}
+		kc := find(t, objs, "Secret", idpNS, "zeroray-keycloak")
+		b, err := base64.StdEncoding.DecodeString(str(kc, "data", "zeroray-dev-realm.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r map[string]any
+		if err := json.Unmarshal(b, &r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	type execution struct{ requirement, config, flow string }
+	// flows maps each flow alias to its executions by authenticator (or by
+	// subflow alias for subflows), with their priority order.
+	flowsOf := func(r map[string]any) (map[string]map[string]execution, map[string][]string) {
+		flows, order := map[string]map[string]execution{}, map[string][]string{}
+		for _, f := range list(r, "authenticationFlows") {
+			execs := list(f, "authenticationExecutions")
+			slices.SortStableFunc(execs, func(a, b any) int {
+				pa, _ := get(a, "priority").(float64)
+				pb, _ := get(b, "priority").(float64)
+				return int(pa - pb)
+			})
+			m := map[string]execution{}
+			for _, e := range execs {
+				key := str(e, "authenticator")
+				if key == "" {
+					key = str(e, "flowAlias")
+				}
+				m[key] = execution{str(e, "requirement"), str(e, "authenticatorConfig"), str(e, "flowAlias")}
+				order[str(f, "alias")] = append(order[str(f, "alias")], key)
+			}
+			flows[str(f, "alias")] = m
+		}
+		return flows, order
+	}
+	configsOf := func(r map[string]any) map[string]map[string]any {
+		c := map[string]map[string]any{}
+		for _, x := range list(r, "authenticatorConfig") {
+			m, _ := get(x, "config").(map[string]any)
+			c[str(x, "alias")] = m
+		}
+		return c
+	}
+	before := func(order []string, a, b string) bool {
+		return slices.Index(order, a) >= 0 && slices.Index(order, a) < slices.Index(order, b)
+	}
+
+	cases := []struct {
+		name                        string
+		args                        []string
+		first, defaultAuth, altAuth string
+		altRole                     string
+	}{
+		{"demo profile default (webauthn)", []string{"-f", single, "--set", "baseDomain=demo.example.com"},
+			"webauthn", "webauthn-authenticator", "auth-otp-form", "zeroray-totp"},
+		{"totp", []string{"-f", single, "--set", "baseDomain=demo.example.com", "--set", "keycloak.bundled.secondFactor=totp"},
+			"totp", "auth-otp-form", "webauthn-authenticator", "zeroray-security-key"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := realmOf(t, c.args...)
+			flows, order := flowsOf(r)
+			configs := configsOf(r)
+			if r["browserFlow"] != "zeroray browser" {
+				t.Fatalf("browserFlow = %v, want zeroray browser", r["browserFlow"])
+			}
+			// Second step: both factors, each with its amr reference value.
+			otp := flows["zeroray browser otp"]
+			if otp["conditional-user-configured"].requirement != "REQUIRED" {
+				t.Error("second step: conditional-user-configured is not REQUIRED")
+			}
+			for auth, ref := range map[string]string{"webauthn-authenticator": "hwk", "auth-otp-form": "otp"} {
+				e, ok := otp[auth]
+				if !ok || e.requirement != "ALTERNATIVE" {
+					t.Errorf("second step: %s = %+v, want an ALTERNATIVE", auth, e)
+					continue
+				}
+				if got := configs[e.config]["default.reference.value"]; got != ref {
+					t.Errorf("second step: %s reference value = %v, want %s", auth, got, ref)
+				}
+				if got := configs[e.config]["default.reference.maxAge"]; got != "36000" {
+					t.Errorf("second step: %s maxAge = %v, want the SSO session maximum 36000", auth, got)
+				}
+			}
+			if !before(order["zeroray browser otp"], c.defaultAuth, c.altAuth) {
+				t.Errorf("second step order %v: %s must come before %s", order["zeroray browser otp"], c.defaultAuth, c.altAuth)
+			}
+			if got := configs["amr hwk"]["default.reference.value"]; got != "hwk" {
+				t.Errorf(`config "amr hwk" = %v, want hwk (the alias the realm scripts look for)`, configs["amr hwk"])
+			}
+			// Setup subflow after the second step for logins without one.
+			forms := flows["zeroray browser forms"]
+			if forms["zeroray browser otp"].requirement != "CONDITIONAL" || forms["zeroray browser second factor setup"].requirement != "CONDITIONAL" {
+				t.Errorf("forms flow = %+v, want the second step and the setup subflow CONDITIONAL", forms)
+			}
+			if !before(order["zeroray browser forms"], "zeroray browser otp", "zeroray browser second factor setup") {
+				t.Errorf("forms order %v: the setup subflow must follow the second step", order["zeroray browser forms"])
+			}
+			setup := flows["zeroray browser second factor setup"]
+			if e := setup["conditional-credential"]; e.requirement != "REQUIRED" ||
+				configs[e.config]["credentials"] != "otp##webauthn" || configs[e.config]["included"] != "false" {
+				t.Errorf("setup subflow condition = %+v %v, want no otp or webauthn used", e, configs[e.config])
+			}
+			for flow, want := range map[string]struct{ auth, negate string }{
+				"zeroray second factor setup default":     {c.defaultAuth, "true"},
+				"zeroray second factor setup alternative": {c.altAuth, "false"},
+			} {
+				if setup[flow].requirement != "CONDITIONAL" {
+					t.Errorf("%s is not a CONDITIONAL subflow of the setup subflow", flow)
+				}
+				f := flows[flow]
+				if f[want.auth].requirement != "REQUIRED" || len(f) != 2 {
+					t.Errorf("%s = %+v, want conditional-user-role and %s REQUIRED", flow, f, want.auth)
+				}
+				cfg := configs[f["conditional-user-role"].config]
+				if cfg["condUserRole"] != c.altRole || cfg["negate"] != want.negate {
+					t.Errorf("%s role condition = %v, want %s negate=%s", flow, cfg, c.altRole, want.negate)
+				}
+			}
+			// Enrolment comes from the flow.
+			actions := map[string]bool{}
+			for _, a := range list(r, "requiredActions") {
+				actions[str(a, "providerId")] = true
+				if get(a, "enabled") != true || get(a, "defaultAction") != false {
+					t.Errorf("required action %s: enabled=%v defaultAction=%v, want true and false", str(a, "providerId"), get(a, "enabled"), get(a, "defaultAction"))
+				}
+			}
+			for _, a := range []string{"CONFIGURE_TOTP", "webauthn-register", "UPDATE_PASSWORD", "delete_credential"} {
+				if !actions[a] {
+					t.Errorf("required action %s missing", a)
+				}
+			}
+			for _, u := range list(r, "users") {
+				for _, a := range list(u, "requiredActions") {
+					if a == "CONFIGURE_TOTP" || a == "webauthn-register" {
+						t.Errorf("user %s keeps the pending action %v; the setup subflow picks the factor", str(u, "username"), a)
+					}
+				}
+			}
+			if got := str(r, "attributes", "zeroraySecondFactor"); got != c.first {
+				t.Errorf("realm attribute zeroraySecondFactor = %q, want %q (the realm scripts skip the user cleanup then)", got, c.first)
+			}
+			roles := map[string]bool{}
+			for _, role := range list(r, "roles", "realm") {
+				roles[str(role, "name")] = true
+			}
+			if !roles["zeroray-totp"] || !roles["zeroray-security-key"] {
+				t.Errorf("realm roles %v lack zeroray-totp or zeroray-security-key", roles)
+			}
+			// Password grants refused.
+			if r["directGrantFlow"] != "zeroray direct grant denied" || flows["zeroray direct grant denied"]["deny-access-authenticator"].requirement != "REQUIRED" {
+				t.Errorf("direct grant flow = %v, want zeroray direct grant denied with deny-access-authenticator", r["directGrantFlow"])
+			}
+			for _, cl := range list(r, "clients") {
+				if get(cl, "directAccessGrantsEnabled") != false {
+					t.Errorf("client %s allows direct access grants", str(cl, "clientId"))
+				}
+			}
+			if r["webAuthnPolicyAuthenticatorAttachment"] != "cross-platform" || r["webAuthnPolicyUserVerificationRequirement"] != "discouraged" {
+				t.Error("WebAuthn policy is not cross-platform with user verification discouraged")
+			}
+		})
+	}
+
+	// The realm scripts look the chart's pieces up by these names.
+	for _, script := range []string{"deploy/single-node/install.sh", "deploy/kubernetes/keycloak-realm-setup.sh", "test/fixtures/dev/dev.sh"} {
+		raw, err := os.ReadFile(filepath.Join(root, script))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{`alias="amr hwk"`, "zeroray browser second factor setup", "zeroray second factor setup default",
+			"zeroray second factor setup alternative", `"no second factor used"`, "zeroray direct grant denied", "zeroraySecondFactor"} {
+			if !strings.Contains(string(raw), want) {
+				t.Errorf("%s does not contain %q, which the chart's realm uses", script, want)
+			}
+		}
+	}
+	installer, err := os.ReadFile(filepath.Join(root, "deploy/single-node/install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(installer), `--set "keycloak.bundled.secondFactor=$SECOND_FACTOR"`) {
+		t.Error("install.sh does not pass SECOND_FACTOR to keycloak.bundled.secondFactor")
+	}
+
+	// An empty binding map does not bypass anything and still renders.
+	emptyOver := writeRealm(t, fixture, func(r map[string]any) {
+		for _, c := range list(r, "clients") {
+			c.(map[string]any)["authenticationFlowBindingOverrides"] = map[string]any{}
+		}
+	})
+	if _, err := render(t, "-f", single, "--set", "baseDomain=demo.example.com", "--set-file", "keycloak.bundled.realmTemplate="+emptyOver); err != nil {
+		t.Errorf("realm with empty client flow bindings: %v", err)
+	}
+
+	// k3d: the test realm's own flow, password plus TOTP, which the
+	// end-to-end harness enrolls through CONFIGURE_TOTP.
+	k3d := realmOf(t, "-f", filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml"))
+	b, _ := json.Marshal(k3d)
+	if strings.Contains(string(b), "webauthn") || k3d["directGrantFlow"] != nil {
+		t.Error("k3d profile realm has WebAuthn or a direct grant flow; it must keep the test realm's TOTP flow")
+	}
+	for _, u := range list(k3d, "users") {
+		if !slices.Contains(list(u, "requiredActions"), any("CONFIGURE_TOTP")) {
+			t.Errorf("k3d profile: user %s lost CONFIGURE_TOTP", str(u, "username"))
+		}
+	}
+
+	for name, c := range map[string]struct {
+		args []string
+		want string
+	}{
+		"unknown value": {[]string{"-f", single, "--set", "baseDomain=demo.example.com", "--set", "keycloak.bundled.secondFactor=sms"}, "keycloak.bundled.secondFactor must be webauthn, totp or realm"},
+		"realm without the browser subflows": {[]string{"-f", single, "--set", "baseDomain=demo.example.com", "--set", "keycloak.bundled.amr.enabled=false",
+			"--set-file", "keycloak.bundled.realmTemplate=" + writeRealm(t, fixture, func(r map[string]any) {
+				delete(r, "browserFlow")
+				delete(r, "authenticationFlows")
+			})}, "needs the realm's browser subflows"},
+		// A client flow binding would bypass the setup subflow and the deny
+		// flow (keycloak-realm-setup.sh refuses it too).
+		"client with its own direct grant flow": {[]string{"-f", single, "--set", "baseDomain=demo.example.com",
+			"--set-file", "keycloak.bundled.realmTemplate=" + writeRealm(t, fixture, func(r map[string]any) {
+				for _, c := range list(r, "clients") {
+					c.(map[string]any)["authenticationFlowBindingOverrides"] = map[string]any{"direct_grant": "some-flow-id"}
+				}
+			})}, "authenticationFlowBindingOverrides"},
+		"client with its own browser flow": {[]string{"-f", single, "--set", "baseDomain=demo.example.com",
+			"--set-file", "keycloak.bundled.realmTemplate=" + writeRealm(t, fixture, func(r map[string]any) {
+				for _, c := range list(r, "clients") {
+					c.(map[string]any)["authenticationFlowBindingOverrides"] = map[string]any{"browser": "some-flow-id"}
+				}
+			})}, "authenticationFlowBindingOverrides"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := render(t, append([]string{"--set-file", "keycloak.bundled.realmTemplate=" + fixture}, c.args...)...)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("render error = %v, want one containing %q", err, c.want)
+			}
+		})
+	}
+}
+
+// writeRealm writes the realm fixture changed by change and returns the
+// file's path.
+func writeRealm(t *testing.T, fixture string, change func(map[string]any)) string {
+	t.Helper()
+	raw, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r map[string]any
+	if err := json.Unmarshal(raw, &r); err != nil {
+		t.Fatal(err)
+	}
+	change(r)
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "realm.json")
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// TestSeededMFARulesAcceptKeys_FR_IDN_04 checks that every policy MFA rule
+// an installer or profile in deploy/ seeds accepts both second factors of
+// the bundled realm (issue #68): a rule with only otp would deny every
+// security-key login, a rule with only hwk every TOTP user.
+func TestSeededMFARulesAcceptKeys_FR_IDN_04(t *testing.T) {
+	root := repoRoot(t)
+	rule := regexp.MustCompile(`"rule"\s*:\s*"mfa"[^}]*`)
+	err := filepath.WalkDir(filepath.Join(root, "deploy"), func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || strings.HasSuffix(p, "_test.go") || strings.HasSuffix(p, ".md") {
+			return err
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		for _, m := range rule.FindAllString(strings.ReplaceAll(string(raw), `\"`, `"`), -1) {
+			if !strings.Contains(m, `"hwk"`) || !strings.Contains(m, `"otp"`) {
+				rel, _ := filepath.Rel(root, p)
+				t.Errorf("%s seeds an mfa rule without both otp and hwk: %s", rel, m)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // yamlToJSON converts a YAML document with string keys to JSON.
 func yamlToJSON(t *testing.T, b []byte) []byte {
 	t.Helper()

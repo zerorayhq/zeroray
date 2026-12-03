@@ -506,6 +506,196 @@ slow OTP entry.
 {{- end -}}
 
 {{/*
+zeroray.kc.withSecondFactor: the realm JSON (first argument) with the second
+factor of keycloak.bundled.secondFactor (second argument, "webauthn" or
+"totp"; FR-IDN-04, issue #68). It writes into the imported realm what
+keycloak_realm_mfa in deploy/single-node/install.sh, keycloak-realm-setup.sh
+in deploy/kubernetes and configure_realm_mfa in test/fixtures/dev/dev.sh set
+up through the admin CLI, with the same flow aliases, configuration aliases
+and roles, so those scripts find everything in place and change nothing:
+- the second step ("zeroray browser otp", for users with a second factor)
+  accepts a security key (WebAuthn, amr "hwk") or a TOTP code (amr "otp");
+  the default factor has the lower priority, "Try another way" offers the
+  other;
+- a login that used no second factor runs the setup subflow
+  ("zeroray browser second factor setup"): the default factor is REQUIRED,
+  so a user without it sets it up before the login completes; users with
+  the alternative role (zeroray-totp with webauthn, zeroray-security-key
+  with totp) set up the other factor instead;
+- enrolment comes from that flow, so no second-factor required action is a
+  default action, and the realm's users lose a pending CONFIGURE_TOTP or
+  webauthn-register (the realm attribute zeroraySecondFactor records the
+  choice, as the scripts do);
+- security keys are cross-platform with user verification discouraged
+  (a touch, no PIN: the password is the first factor), and a first login
+  with key registration gets 15 minutes per step;
+- password grants are refused: the direct grant flow only denies, and no
+  client allows direct access grants; a client with its own browser or
+  direct grant flow binding is refused.
+The realm must have the subflows "zeroray browser forms" and "zeroray
+browser otp" (WS0's realm fixture, or keycloak.bundled.amr.enabled).
+*/}}
+{{- define "zeroray.kc.withSecondFactor" -}}
+{{- $r := index . 0 | mustFromJson -}}
+{{- $first := index . 1 | toString -}}
+{{- if not (has $first (list "webauthn" "totp")) -}}
+{{- fail (printf "keycloak.bundled.secondFactor must be webauthn, totp or realm, not %q" $first) -}}
+{{- end -}}
+{{- $maxAge := $r.ssoSessionMaxLifespan | default 36000 | int | toString -}}
+{{- $altRole := "zeroray-totp" -}}
+{{- $defaultAuth := "webauthn-authenticator" -}}
+{{- $altAuth := "auth-otp-form" -}}
+{{- $otpPrio := 20 -}}
+{{- $keyPrio := 10 -}}
+{{- if eq $first "totp" -}}
+{{- $altRole = "zeroray-security-key" -}}
+{{- $defaultAuth = "auth-otp-form" -}}
+{{- $altAuth = "webauthn-authenticator" -}}
+{{- $otpPrio = 10 -}}
+{{- $keyPrio = 20 -}}
+{{- end -}}
+{{- $setup := "zeroray browser second factor setup" -}}
+{{- $setupDefault := "zeroray second factor setup default" -}}
+{{- $setupAlt := "zeroray second factor setup alternative" -}}
+{{- $deny := "zeroray direct grant denied" -}}
+{{- $own := list $setup $setupDefault $setupAlt $deny -}}
+{{- $forms := dict -}}
+{{- $otp := dict -}}
+{{- $flows := list -}}
+{{- range $f := ($r.authenticationFlows | default list) -}}
+{{- if eq $f.alias "zeroray browser forms" }}{{ $forms = $f }}{{ end -}}
+{{- if eq $f.alias "zeroray browser otp" }}{{ $otp = $f }}{{ end -}}
+{{- if not (has $f.alias $own) }}{{ $flows = append $flows $f }}{{ end -}}
+{{- end -}}
+{{- if or (not $forms) (not $otp) -}}
+{{- fail "keycloak.bundled.secondFactor needs the realm's browser subflows \"zeroray browser forms\" and \"zeroray browser otp\" (WS0's realm fixture or keycloak.bundled.amr.enabled); set keycloak.bundled.secondFactor=realm to keep the realm file's own flow" -}}
+{{- end -}}
+{{- /* Second step: the security key next to the TOTP code. */ -}}
+{{- $hasKey := false -}}
+{{- $hasOTP := false -}}
+{{- range $e := ($otp.authenticationExecutions | default list) -}}
+{{- if eq (toString $e.authenticator) "conditional-user-configured" -}}
+{{- $_ := set $e "requirement" "REQUIRED" -}}
+{{- $_ := set $e "priority" 0 -}}
+{{- else if eq (toString $e.authenticator) "auth-otp-form" -}}
+{{- $hasOTP = true -}}
+{{- $_ := set $e "requirement" "ALTERNATIVE" -}}
+{{- $_ := set $e "priority" $otpPrio -}}
+{{- else if eq (toString $e.authenticator) "webauthn-authenticator" -}}
+{{- $hasKey = true -}}
+{{- $_ := set $e "requirement" "ALTERNATIVE" -}}
+{{- $_ := set $e "priority" $keyPrio -}}
+{{- $_ := set $e "authenticatorConfig" "amr hwk" -}}
+{{- end -}}
+{{- end -}}
+{{- if not $hasOTP -}}
+{{- fail "keycloak.bundled.secondFactor needs the OTP form (auth-otp-form) in the realm's subflow \"zeroray browser otp\"" -}}
+{{- end -}}
+{{- if not $hasKey -}}
+{{- $_ := set $otp "authenticationExecutions" (append $otp.authenticationExecutions (dict "authenticator" "webauthn-authenticator" "authenticatorConfig" "amr hwk" "requirement" "ALTERNATIVE" "priority" $keyPrio "autheticatorFlow" false "userSetupAllowed" false)) -}}
+{{- end -}}
+{{- $_ := set $otp "description" "Second step for users with a second factor: a security key (amr hwk) or a TOTP code (amr otp), the default factor first." -}}
+{{- /* The setup subflow after the second step. */ -}}
+{{- $formExecs := list -}}
+{{- range $e := ($forms.authenticationExecutions | default list) -}}
+{{- if eq (toString $e.flowAlias) "zeroray browser otp" -}}
+{{- $_ := set $e "requirement" "CONDITIONAL" -}}
+{{- $_ := set $e "priority" 20 -}}
+{{- end -}}
+{{- if ne (toString $e.flowAlias) $setup }}{{ $formExecs = append $formExecs $e }}{{ end -}}
+{{- end -}}
+{{- $formExecs = append $formExecs (dict "flowAlias" $setup "requirement" "CONDITIONAL" "priority" 30 "autheticatorFlow" true "userSetupAllowed" false) -}}
+{{- $_ := set $forms "authenticationExecutions" $formExecs -}}
+{{- $_ := set $forms "description" "Username and password form, the second step for users with a second factor, and the setup of a second factor for a login that used none." -}}
+{{- $flows = append $flows (dict "alias" $setup "description" "Runs when the login used no second factor: the user sets up the default factor, or the alternative with its role." "providerId" "basic-flow" "topLevel" false "builtIn" false "authenticationExecutions" (list
+  (dict "authenticator" "conditional-credential" "authenticatorConfig" "no second factor used" "requirement" "REQUIRED" "priority" 0 "autheticatorFlow" false "userSetupAllowed" false)
+  (dict "flowAlias" $setupDefault "requirement" "CONDITIONAL" "priority" 10 "autheticatorFlow" true "userSetupAllowed" false)
+  (dict "flowAlias" $setupAlt "requirement" "CONDITIONAL" "priority" 20 "autheticatorFlow" true "userSetupAllowed" false))) -}}
+{{- $flows = append $flows (dict "alias" $setupDefault "description" (printf "Users without the role %s set up the default second factor." $altRole) "providerId" "basic-flow" "topLevel" false "builtIn" false "authenticationExecutions" (list
+  (dict "authenticator" "conditional-user-role" "authenticatorConfig" "without the alternative role" "requirement" "REQUIRED" "priority" 0 "autheticatorFlow" false "userSetupAllowed" false)
+  (dict "authenticator" $defaultAuth "requirement" "REQUIRED" "priority" 10 "autheticatorFlow" false "userSetupAllowed" false))) -}}
+{{- $flows = append $flows (dict "alias" $setupAlt "description" (printf "Users with the role %s set up the alternative second factor." $altRole) "providerId" "basic-flow" "topLevel" false "builtIn" false "authenticationExecutions" (list
+  (dict "authenticator" "conditional-user-role" "authenticatorConfig" "with the alternative role" "requirement" "REQUIRED" "priority" 0 "autheticatorFlow" false "userSetupAllowed" false)
+  (dict "authenticator" $altAuth "requirement" "REQUIRED" "priority" 10 "autheticatorFlow" false "userSetupAllowed" false))) -}}
+{{- $flows = append $flows (dict "alias" $deny "description" "Password grants are refused; users log in through the browser with a second factor." "providerId" "basic-flow" "topLevel" true "builtIn" false "authenticationExecutions" (list
+  (dict "authenticator" "deny-access-authenticator" "requirement" "REQUIRED" "priority" 0 "autheticatorFlow" false "userSetupAllowed" false))) -}}
+{{- $_ := set $r "authenticationFlows" $flows -}}
+{{- /* Authenticator configurations, replaced by alias. */ -}}
+{{- $cfgs := dict
+  "amr hwk" (dict "default.reference.value" "hwk" "default.reference.maxAge" $maxAge)
+  "no second factor used" (dict "credentials" "otp##webauthn" "included" "false")
+  "without the alternative role" (dict "condUserRole" $altRole "negate" "true")
+  "with the alternative role" (dict "condUserRole" $altRole "negate" "false") -}}
+{{- $configs := list -}}
+{{- range $c := ($r.authenticatorConfig | default list) -}}
+{{- if not (hasKey $cfgs (toString $c.alias)) }}{{ $configs = append $configs $c }}{{ end -}}
+{{- end -}}
+{{- range $alias := (keys $cfgs | sortAlpha) -}}
+{{- $configs = append $configs (dict "alias" $alias "config" (get $cfgs $alias)) -}}
+{{- end -}}
+{{- $_ := set $r "authenticatorConfig" $configs -}}
+{{- /* Required actions: enabled, none a default action. */ -}}
+{{- $actions := $r.requiredActions | default list -}}
+{{- range $i, $a := (list (list "CONFIGURE_TOTP" "Configure OTP") (list "webauthn-register" "Webauthn Register") (list "UPDATE_PASSWORD" "Update Password") (list "delete_credential" "Delete Credential")) -}}
+{{- $id := index $a 0 -}}
+{{- $found := false -}}
+{{- range $actions -}}
+{{- if or (eq (toString .alias) $id) (eq (toString .providerId) $id) -}}
+{{- $found = true -}}
+{{- $_ := set . "enabled" true -}}
+{{- $_ := set . "defaultAction" false -}}
+{{- end -}}
+{{- end -}}
+{{- if not $found -}}
+{{- $actions = append $actions (dict "alias" $id "name" (index $a 1) "providerId" $id "enabled" true "defaultAction" false "priority" (mul (add $i 1) 10) "config" dict) -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $r "requiredActions" $actions -}}
+{{- /* The roles that pick the alternative factor per user. */ -}}
+{{- $roles := $r.roles | default dict -}}
+{{- $realmRoles := $roles.realm | default list -}}
+{{- range $role := (list
+  (dict "name" "zeroray-totp" "description" "Sets up an authenticator app (TOTP) instead of a security key when security keys are the default.")
+  (dict "name" "zeroray-security-key" "description" "Sets up a security key instead of an authenticator app when TOTP is the default.")) -}}
+{{- $found := false -}}
+{{- range $realmRoles }}{{ if eq (toString .name) $role.name }}{{ $found = true }}{{ end }}{{ end -}}
+{{- if not $found }}{{ $realmRoles = append $realmRoles $role }}{{ end -}}
+{{- end -}}
+{{- $_ := set $roles "realm" $realmRoles -}}
+{{- $_ := set $r "roles" $roles -}}
+{{- /* Users without a second factor lose a pending second-factor action. */ -}}
+{{- range $u := ($r.users | default list) -}}
+{{- $has := false -}}
+{{- range ($u.credentials | default list) }}{{ if has (toString .type) (list "otp" "webauthn") }}{{ $has = true }}{{ end }}{{ end -}}
+{{- if not $has -}}
+{{- $keep := list -}}
+{{- range ($u.requiredActions | default list) }}{{ if not (has . (list "CONFIGURE_TOTP" "webauthn-register")) }}{{ $keep = append $keep . }}{{ end }}{{ end -}}
+{{- $_ := set $u "requiredActions" $keep -}}
+{{- end -}}
+{{- end -}}
+{{- /* Password grants refused on every client. A client with its own
+browser or direct grant flow binding would bypass the setup subflow and the
+deny flow, so such a realm file is refused (as keycloak-realm-setup.sh does). */ -}}
+{{- range $c := ($r.clients | default list) -}}
+{{- $over := $c.authenticationFlowBindingOverrides | default dict -}}
+{{- if or $over.browser $over.direct_grant -}}
+{{- fail (printf "keycloak.bundled.secondFactor: client %q in the realm file has its own browser or direct grant flow binding (authenticationFlowBindingOverrides), which would bypass the second factor and the password grant denial; remove it or set keycloak.bundled.secondFactor=realm" (toString $c.clientId)) -}}
+{{- end -}}
+{{- $_ := set $c "directAccessGrantsEnabled" false -}}
+{{- end -}}
+{{- $_ := set $r "directGrantFlow" $deny -}}
+{{- $_ := set $r "webAuthnPolicyRpEntityName" "ZeroRay" -}}
+{{- $_ := set $r "webAuthnPolicyRpId" "" -}}
+{{- $_ := set $r "webAuthnPolicyAuthenticatorAttachment" "cross-platform" -}}
+{{- $_ := set $r "webAuthnPolicyUserVerificationRequirement" "discouraged" -}}
+{{- $_ := set $r "accessCodeLifespanUserAction" 900 -}}
+{{- $attrs := $r.attributes | default dict -}}
+{{- $_ := set $attrs "zeroraySecondFactor" $first -}}
+{{- $_ := set $r "attributes" $attrs -}}
+{{- $r | mustToJson -}}
+{{- end -}}
+
+{{/*
 zeroray.recordings: the effective recording object storage settings as
 JSON (endpoint, bucket, region, insecure, secret, idKey, secretKey,
 caConfigMap); endpoint is empty when no storage is configured. The bundled

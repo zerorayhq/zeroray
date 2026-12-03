@@ -574,6 +574,17 @@ keycloak:
     # already defines are kept.
     amr:
       enabled: true
+    # Second factor of the imported realm (FR-IDN-04, issue #68), the same
+    # setup as deploy/single-node/install.sh (SECOND_FACTOR) and
+    # deploy/kubernetes/keycloak-realm-setup.sh: "webauthn" makes a security
+    # key (amr hwk) the default and TOTP (amr otp) the alternative for users
+    # with the realm role zeroray-totp; "totp" is the other way round (role
+    # zeroray-security-key). Either way a login that used no second factor
+    # sets one up before it completes, and password grants are refused.
+    # "realm" keeps the realm file's own flow (the test realm: password and
+    # TOTP only), which the k3d end-to-end profile uses because its harness
+    # enrolls TOTP. Policy MFA rules must list hwk and otp.
+    secondFactor: webauthn
     # Browser-facing base URL, for example https://keycloak.example.test.
     # It becomes the token issuer. Empty means the in-cluster URL, which
     # only clients inside the cluster can use.

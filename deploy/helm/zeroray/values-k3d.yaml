@@ -93,6 +93,10 @@ objectStorage:
 keycloak:
   bundled:
     enabled: true
+    # The end-to-end harness logs in with password and TOTP and enrolls
+    # TOTP through the realm's CONFIGURE_TOTP action, so this profile keeps
+    # the test realm's own flow instead of a security key by default.
+    secondFactor: realm
     # Browsers reach Keycloak through k3d's service load balancer.
     hostname: http://keycloak.zeroray.localhost:8080
     service:

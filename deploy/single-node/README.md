@@ -202,7 +202,8 @@ authenticator app instead. If the user already tried to log in, also remove the 
 action on the user's Details tab. With `SECOND_FACTOR=totp` the role `zeroray-security-key` works the other
 way round. Do not delete or rename these two roles: users with the default factor are recognised by not
 having the role, and the installer recreates missing roles on its next run. To switch everybody, rerun the
-installer with the other `SECOND_FACTOR`.
+installer with the other `SECOND_FACTOR`. The chart imports a fresh realm with the same settings
+(`keycloak.bundled.secondFactor`, which the installer sets from `SECOND_FACTOR`).
 
 **MFA rules in policies.** A login with a security key reports `amr` `hwk`, a login with a code `otp`. An MFA
 rule in a policy must therefore list `hwk` and `otp` (or only `hwk` to require a key); a rule with only `otp`,

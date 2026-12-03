@@ -541,6 +541,7 @@ install_chart() {
     --set "keycloak.bundled.hostname=$KEYCLOAK_URL"
     --set "controlplane.identity.adminURL=https://$ADMIN_HOST"
     --set "controlplane.breakGlassToken.generate=$BREAK_GLASS"
+    --set "keycloak.bundled.secondFactor=$SECOND_FACTOR"
     --set-file "keycloak.bundled.realmTemplate=$STATE_DIR/realm.json.tmpl")
   # The data plane takes the client address from the front's
   # X-Forwarded-For (ADR-0059); only the front reaches its public port
@@ -748,6 +749,10 @@ keycloak_admin_console() {
 
 # The realm's second step accepts a TOTP code or a security key (WebAuthn,
 # amr "hwk"); UPDATE_PASSWORD makes temporary passwords work. Idempotent.
+# A fresh realm already comes this way from the chart
+# (keycloak.bundled.secondFactor, zeroray.kc.withSecondFactor); this keeps
+# realms imported by an older installation and a changed SECOND_FACTOR in
+# line. Keep the two aligned.
 keycloak_realm_mfa() {
   kubectl -n "$IDP_NS" exec -i deploy/zeroray-keycloak -- env REALM="$REALM" FIRST="$SECOND_FACTOR" /bin/bash -e >"$STATE_DIR/keycloak-realm.log" 2>&1 <<'SH' \
     || { tail -n 20 "$STATE_DIR/keycloak-realm.log" >&2; die "could not configure the second factor and the password-grant block in realm $REALM (Keycloak, output above and in $STATE_DIR/keycloak-realm.log); MFA is not enforced until a rerun succeeds"; }

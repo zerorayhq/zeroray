@@ -42,7 +42,8 @@ recorded.
    ADR-0048 decision 7 holds without exception.
 6. **Second factor on every login.** The realm script makes a security key (WebAuthn) the default second factor
    with TOTP as the alternative. Its realm part is the same as `keycloak_realm_mfa` of the single-node installer
-   and the two are kept aligned. It adds safeguards the chart realm lacks (issue #68):
+   and the two are kept aligned. Since issue #68 the chart imports a fresh realm with the same safeguards
+   (`keycloak.bundled.secondFactor`), and the script also applies them to a realm imported before:
    - a conditional subflow *zeroray browser second factor setup* after the second-factor subflow. Its
      condition "Condition - credential" (no `otp` or `webauthn` used in this login) leads to two role-conditional
      subflows that hold the default factor, or for users with the realm role `zeroray-totp`

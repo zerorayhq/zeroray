@@ -16,9 +16,14 @@
 {{- if $kc.amr.enabled }}
 {{- $realm = include "zeroray.kc.withAMR" $realm }}
 {{- end }}
+{{- if ne (toString $kc.secondFactor) "realm" }}
+{{- $realm = include "zeroray.kc.withSecondFactor" (list $realm $kc.secondFactor) }}
+{{- end }}
 # Test dependency: Keycloak in development mode with the test realm imported
-# at start (MFA with TOTP enforced by the realm). It stands in for the
-# customer's identity provider, so it runs in a namespace of its own.
+# at start (a second factor enforced by the realm: a security key by default
+# and TOTP as the alternative, or as keycloak.bundled.secondFactor says). It
+# stands in for the customer's identity provider, so it runs in a namespace
+# of its own.
 apiVersion: v1
 kind: Secret
 metadata:
