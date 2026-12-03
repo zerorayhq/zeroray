@@ -2,6 +2,7 @@ package edge_test
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -126,5 +127,37 @@ func TestSecondFactorDenial_FR_IDN_04(t *testing.T) {
 	}
 	if !strings.Contains(string(body), "Your sign-in did not use a second factor.") {
 		t.Fatalf("denied page: %s", body)
+	}
+	// The built-in page links to the same-origin forced login (IF-6
+	// appHostLogin, ADR-0065).
+	if !strings.Contains(string(body), `<a href="/.zeroray/login?prompt=login">Sign in again</a>`) {
+		t.Fatalf("denied page without the /.zeroray/login link: %s", body)
+	}
+}
+
+// TestBuiltinDeniedSignInLink_FR_IDN_04: the built-in denied page offers
+// the /.zeroray/login link, localized, for second_factor_required only.
+func TestBuiltinDeniedSignInLink_FR_IDN_04(t *testing.T) {
+	h := newHarness(t)
+	c := h.browser()
+	page := func(reason, lang string) string {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, "https://"+crmHost+"/.zeroray/denied?reason="+reason, nil)
+		req.Header.Set("Accept-Language", lang)
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
+	}
+	if body := page("second_factor_required", "cs"); !strings.Contains(body, `<a href="/.zeroray/login?prompt=login">Přihlásit se znovu</a>`) {
+		t.Fatalf("Czech denied page without the sign-in link: %s", body)
+	}
+	for _, reason := range []string{"policy_denied", "no_policy", "bogus"} {
+		if body := page(reason, "en"); strings.Contains(body, "/.zeroray/login") {
+			t.Errorf("reason %s: sign-in link on the denied page: %s", reason, body)
+		}
 	}
 }

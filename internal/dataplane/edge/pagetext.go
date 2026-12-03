@@ -51,11 +51,18 @@ func refused(params []string) bool {
 
 var deniedTitle = [7]string{"Access denied", "Zugriff verweigert", "Accesso negato", "Доступ запрещён", "Достъпът е отказан", "Přístup odepřen", "Acces refuzat"}
 
+// signInAgain labels the link of the second-factor denial to
+// /.zeroray/login?prompt=login (FR-IDN-04), as the portal's
+// denied.signInAgain.
+var signInAgain = [7]string{"Sign in again", "Erneut anmelden", "Accedi di nuovo", "Войти снова", "Влезте отново", "Přihlásit se znovu", "Autentificați-vă din nou"}
+
 var errorTitle = [7]string{"Error", "Fehler", "Errore", "Ошибка", "Грешка", "Chyba", "Eroare"}
 
 var deniedText = map[string][7]string{
 	// FR-IDN-04: the policy denied only because the login used no
-	// second factor; the portal offers /auth/start?prompt=login.
+	// second factor. On an application host the denied page links to
+	// /.zeroray/login?prompt=login (ADR-0065); the portal's own denied
+	// page links to /auth/start?prompt=login.
 	"second_factor_required": {
 		"Your sign-in did not use a second factor. Sign in again with your security key or one-time code.",
 		"Bei Ihrer Anmeldung wurde kein zweiter Faktor verwendet. Melden Sie sich erneut mit Ihrem Sicherheitsschlüssel oder einem Einmalcode an.",
@@ -151,12 +158,12 @@ var errorText = map[string][7]string{
 	},
 	// FR-IDN-04: /.zeroray/login was called with a prompt other than login.
 	"prompt_invalid": {
-		"The sign-in link is not valid. Please open the application again.",
-		"Der Anmeldelink ist ungültig. Bitte öffnen Sie die Anwendung erneut.",
+		"The sign-in link is not valid. Open the application again.",
+		"Der Anmeldelink ist ungültig. Öffnen Sie die Anwendung erneut.",
 		"Il link di accesso non è valido. Apri di nuovo l'applicazione.",
 		"Ссылка для входа недействительна. Откройте приложение снова.",
-		"Връзката за вход е невалидна. Моля, отворете приложението отново.",
-		"Přihlašovací odkaz je neplatný. Otevřete prosím aplikaci znovu.",
+		"Връзката за вход е невалидна. Отворете приложението отново.",
+		"Přihlašovací odkaz je neplatný. Otevřete aplikaci znovu.",
 		"Linkul de autentificare nu este valid. Deschideți din nou aplicația.",
 	},
 	"controlplane_unavailable": {

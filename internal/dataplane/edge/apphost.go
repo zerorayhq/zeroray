@@ -184,7 +184,7 @@ func (e *Edge) builtinPage(w http.ResponseWriter, r *http.Request, app *edgev1.A
 		if _, ok := deniedText[reason]; !ok {
 			reason = "error"
 		}
-		e.renderPage(w, r, http.StatusForbidden, pageData{Reason: reason, Pending: reason == "pending", App: app.GetName()})
+		e.renderPage(w, r, http.StatusForbidden, pageData{Reason: reason, Pending: reason == "pending", SignIn: reason == "second_factor_required", App: app.GetName()})
 	case reservedPrefix + "error":
 		code := q.Get("code")
 		if !validCode(code) {
@@ -258,12 +258,20 @@ type pageData struct {
 	RequestID string
 	Pending   bool
 	Refresh   int
+	// SignIn adds the link to a forced login on this host (FR-IDN-04).
+	SignIn      bool
+	SignInHref  string
+	SignInLabel string
 }
+
+// appHostLoginHref is the same-origin forced login of the second-factor
+// denial (IF-6 appHostLogin, ADR-0065); it returns to the application's /.
+const appHostLoginHref = reservedPrefix + "login?prompt=login"
 
 var pageTemplate = template.Must(template.New("page").Parse(`<!doctype html>
 <html lang="{{.Lang}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 {{if .Refresh}}<meta http-equiv="refresh" content="{{.Refresh}};url=/">{{end}}<title>{{.Title}}</title></head>
-<body><main><h1>{{.Title}}</h1>{{if .App}}<p>{{.App}}</p>{{end}}<p>{{.Message}}</p>{{if .RequestID}}<p><small>{{.RequestID}}</small></p>{{end}}</main></body></html>
+<body><main><h1>{{.Title}}</h1>{{if .App}}<p>{{.App}}</p>{{end}}<p>{{.Message}}</p>{{if .SignIn}}<p><a href="{{.SignInHref}}">{{.SignInLabel}}</a></p>{{end}}{{if .RequestID}}<p><small>{{.RequestID}}</small></p>{{end}}</main></body></html>
 `))
 
 func (e *Edge) renderPage(w http.ResponseWriter, r *http.Request, status int, d pageData) {
@@ -280,6 +288,9 @@ func (e *Edge) renderPage(w http.ResponseWriter, r *http.Request, status int, d 
 		d.Message = deniedText[d.Reason][i]
 		if d.Pending {
 			d.Refresh = 2
+		}
+		if d.SignIn {
+			d.SignInHref, d.SignInLabel = appHostLoginHref, signInAgain[i]
 		}
 	} else {
 		d.Title = errorTitle[i]
