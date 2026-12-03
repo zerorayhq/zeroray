@@ -805,6 +805,7 @@ export const cs: Record<MessageKey, string> = {
   "approverIdp.warning.missing.text": "Vybraný poskytovatel identit už neexistuje, takže je každé schválení i zamítnutí odmítnuto. Vyberte jiného poskytovatele.",
   "approverIdp.warning.disabled.text": "Poskytovatel identit {provider} je vypnutý, takže je každé schválení i zamítnutí odmítnuto, dokud ho znovu nezapnete nebo nevyberete jiného poskytovatele.",
   "approverIdp.warning.noAdminClient.text": "Poskytovatel identit {provider} nemá klienta pro správu: nikdo se přes něj nemůže přihlásit do administrace a každé schválení i zamítnutí je odmítnuto. Doplňte mu klienta pro správu nebo vyberte jiného poskytovatele.",
+  "approverIdp.incomplete": "Poskytovatelů identit je víc, než tato stránka načte, takže nebyli zkontrolováni všichni a varování k poskytovateli identit pro schvalovatele může chybět.",
   "approverIdp.blocked.approver_idp_not_configured.title": "O žádostech o přístup teď nelze rozhodovat",
   "approverIdp.blocked.approver_idp_not_configured.text": "Nelze určit poskytovatele identit pro schvalovatele: přihlášení správců umožňuje více poskytovatelů identit a žádný není vybrán, nebo je vybraný poskytovatel vypnutý či nemá klienta pro správu. Dokud správce systému v nastavení nevybere poskytovatele identit pro schvalovatele, nemůže nikdo žádosti schvalovat ani zamítat.",
   "approverIdp.blocked.approver_idp_mismatch.title": "S tímto přihlášením nemůžete o žádostech o přístup rozhodovat",

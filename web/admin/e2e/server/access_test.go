@@ -146,21 +146,22 @@ func (s *server) decideAccessRequest(wd *world, r *fakes.RESTRequest, approve bo
 		return resp
 	}
 	role := r.Header.Get(roleHeader)
-	// The approver identity provider rule comes after the 404 and before
-	// every 412, 409 and 422 check (ADR-0069 decision 5, amendment #147).
+	// Order of admin.yaml: 404, role (guard), the approver identity provider
+	// rule (ADR-0069 decision 5, amendment #147), self-decision and person
+	// identifier, and only then the 412, 409 and 422 checks.
 	if code := approverIdpRefusal(wd); code != "" {
 		return problemCode(http.StatusForbidden, "forbidden", code, approverIdpDetail[code])
-	}
-	if r.Header.Get("If-Match") != "" {
-		if resp, bad := precondition(r, it); bad {
-			return resp
-		}
 	}
 	if str(obj(it["user"])["id"]) == principalID(role) {
 		return problemCode(http.StatusForbidden, "forbidden", "self_decision_forbidden", "You cannot decide your own access request.")
 	}
 	if wd.personKeyMissing {
 		return problemCode(http.StatusForbidden, "forbidden", "person_key_missing", "Your sign-in carries no person identifier.")
+	}
+	if r.Header.Get("If-Match") != "" {
+		if resp, bad := precondition(r, it); bad {
+			return resp
+		}
 	}
 	if accessView(name, it, role, "", time.Now())["status"] != "pending" {
 		return problemCode(http.StatusConflict, "conflict", "request_not_pending", "The access request is not pending.")

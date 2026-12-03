@@ -18,13 +18,14 @@ const idpLimits = { maxPages: 20, maxRows: 2000, pageSize: 100 };
 /**
  * Every identity provider, all pages: the approver rule depends on all of
  * them, so one page could hide a second provider that allows admin login.
- * Disabled without the permission to list identity providers.
+ * Disabled without the permission to list identity providers, or when the
+ * caller does not need it (wanted false).
  */
-export function useAllIdentityProviders() {
+export function useAllIdentityProviders(wanted = true) {
   const { can } = useSession();
   return useQuery({
     queryKey: ["ref", "/identity-providers", "all"],
-    enabled: can("listIdentityProviders"),
+    enabled: wanted && can("listIdentityProviders"),
     staleTime: 30_000,
     queryFn: async () =>
       loadAllPages<Idp>(async (cursor, limit) => {
@@ -42,18 +43,34 @@ export function ApproverIdpWarningNote({ value }: { value: unknown }) {
   const { t } = useI18n();
   const q = useAllIdentityProviders();
   if (!q.data) return null;
+  const { items, complete } = q.data;
   const configured = typeof value === "string" && value !== "" ? value : null;
-  let warning = approverIdpWarning(configured, q.data.items);
-  // A provider on a page beyond the loaded ones is not known to be missing.
-  if (warning === "missing" && !q.data.complete) warning = null;
-  if (!warning) return null;
-  const chosen = configured ? q.data.items.find((p) => p.id === configured) : undefined;
+  let warning = approverIdpWarning(configured, items);
+  // With providers left unloaded, a chosen provider not found may be on a
+  // later page. The other warnings stay true whatever the later pages hold
+  // (a found provider's state; two providers that allow admin login).
+  if (warning === "missing" && !complete) warning = null;
+  if (!warning) {
+    // Nothing found to warn about, but not every provider was checked.
+    if (complete) return null;
+    return (
+      <div className="field-note" data-testid="approver-idp-warning" data-warning="incomplete">
+        <div className="ok-alert ok-alert-info" role="status">
+          <p>{t("approverIdp.incomplete")}</p>
+        </div>
+      </div>
+    );
+  }
+  const chosen = configured ? items.find((p) => p.id === configured) : undefined;
   const name = chosen ? String(chosen.display_name ?? chosen.id) : "";
+  // role="status", not "alert": the warning changes with the choice in the
+  // select and is announced politely instead of interrupting.
   return (
     <div className="field-note" data-testid="approver-idp-warning" data-warning={warning}>
-      <Alert tone="warning" title={t("approverIdp.warning.title")}>
+      <div className="ok-alert ok-alert-warning" role="status">
+        <p className="ok-alert-title">{t("approverIdp.warning.title")}</p>
         <p>{t(`approverIdp.warning.${warning}.text`, { provider: name })}</p>
-      </Alert>
+      </div>
     </div>
   );
 }
@@ -70,11 +87,14 @@ function useApproverIdpName(wanted: boolean): string | null {
     enabled: readable,
     queryFn: async () => api.get<Record<string, unknown>>("/settings"),
   });
-  const idps = useAllIdentityProviders();
+  const idps = useAllIdentityProviders(readable);
   if (!readable || !settings.data || !idps.data) return null;
   const policy = settings.data.data.policy;
-  const configured = typeof policy === "object" && policy !== null ? (policy as Record<string, unknown>).access_approver_idp_id : null;
-  const idp = effectiveApproverIdp(typeof configured === "string" ? configured : null, idps.data.items);
+  const raw = typeof policy === "object" && policy !== null ? (policy as Record<string, unknown>).access_approver_idp_id : null;
+  const configured = typeof raw === "string" && raw !== "" ? raw : null;
+  // While unset, the only provider seen on the loaded pages need not be the only one.
+  if (!configured && !idps.data.complete) return null;
+  const idp = effectiveApproverIdp(configured, idps.data.items);
   return idp ? String(idp.display_name ?? idp.id) : null;
 }
 

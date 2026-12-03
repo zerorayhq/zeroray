@@ -3,7 +3,7 @@
 // approve (optionally shorter) and reject, and the temporary grants with
 // revoke. Buttons follow the resource's allowed_actions, so nobody is
 // offered a decision on their own request.
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Dialog, NumberField, TextAreaField, api, isApiError, resourcePath, type Params } from "@zeroray/ui-kit";
 import { useI18n } from "../i18n/I18nProvider.tsx";
@@ -100,14 +100,17 @@ function useAfterDecision() {
 /**
  * After a 403 of a decision the caller may have become unable to decide any
  * request (for example the approver identity provider setting changed):
- * reload the queue summary so the notice above the queue says why.
+ * reload the queue summary at once so the notice above the queue says why.
+ * The rows and the request are reloaded only when the dialog closes, since
+ * their emptied allowed_actions would unmount the open dialog with its
+ * error text and focus.
  */
-function useAfterRefusal() {
+function useAfterRefusal(onRefused: () => void) {
   const qc = useQueryClient();
   return (e: unknown) => {
     if (isApiError(e, 403)) {
       void qc.invalidateQueries({ queryKey: pendingCountKey });
-      void qc.invalidateQueries({ queryKey: ["list", "/access-requests"] });
+      onRefused();
     }
   };
 }
@@ -138,10 +141,10 @@ function DecisionError({ error, onReload, grant }: { error: unknown; onReload: (
   return <ErrorView error={error} />;
 }
 
-function ApproveDialog({ item, onClose, onDone }: { item: Item; onClose: () => void; onDone: (message: string) => void }) {
+function ApproveDialog({ item, onClose, onDone, onRefused }: { item: Item; onClose: () => void; onDone: (message: string) => void; onRefused: () => void }) {
   const { t } = useI18n();
   const after = useAfterDecision();
-  const refused = useAfterRefusal();
+  const refused = useAfterRefusal(onRefused);
   const requested = typeof item.requested_duration_seconds === "number" ? item.requested_duration_seconds : 0;
   const initial = durationParts(requested);
   const [hours, setHours] = useState<number | null>(initial.hours);
@@ -218,10 +221,10 @@ function ApproveDialog({ item, onClose, onDone }: { item: Item; onClose: () => v
   );
 }
 
-function RejectDialog({ item, onClose, onDone }: { item: Item; onClose: () => void; onDone: (message: string) => void }) {
+function RejectDialog({ item, onClose, onDone, onRefused }: { item: Item; onClose: () => void; onDone: (message: string) => void; onRefused: () => void }) {
   const { t } = useI18n();
   const after = useAfterDecision();
-  const refused = useAfterRefusal();
+  const refused = useAfterRefusal(onRefused);
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -281,7 +284,21 @@ function RejectDialog({ item, onClose, onDone }: { item: Item; onClose: () => vo
 export function AccessRequestActions({ item, onDone, inRow }: { item: Item; onDone: (message: string) => void; inRow?: boolean }) {
   const { t } = useI18n();
   const { can } = useSession();
+  const qc = useQueryClient();
   const [open, setOpen] = useState<"approve" | "reject" | null>(null);
+  // Set by a 403 in an open dialog: the rows are reloaded when it closes.
+  const refusedRef = useRef(false);
+  const close = () => {
+    setOpen(null);
+    if (refusedRef.current) {
+      refusedRef.current = false;
+      void qc.invalidateQueries({ queryKey: ["item", "/access-requests", s(item.id)] });
+      void qc.invalidateQueries({ queryKey: ["list", "/access-requests"] });
+    }
+  };
+  const onRefused = () => {
+    refusedRef.current = true;
+  };
   const mayApprove = can("approveAccessRequest") && allows(item, "approve");
   const mayReject = can("rejectAccessRequest") && allows(item, "reject");
   const decider = can("approveAccessRequest") || can("rejectAccessRequest");
@@ -314,8 +331,8 @@ export function AccessRequestActions({ item, onDone, inRow }: { item: Item; onDo
           {t("access.reject")}
         </Button>
       ) : null}
-      {open === "approve" ? <ApproveDialog item={item} onClose={() => setOpen(null)} onDone={done} /> : null}
-      {open === "reject" ? <RejectDialog item={item} onClose={() => setOpen(null)} onDone={done} /> : null}
+      {open === "approve" ? <ApproveDialog item={item} onClose={close} onDone={done} onRefused={onRefused} /> : null}
+      {open === "reject" ? <RejectDialog item={item} onClose={close} onDone={done} onRefused={onRefused} /> : null}
     </span>
   );
 }

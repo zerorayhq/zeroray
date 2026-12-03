@@ -804,6 +804,7 @@ export const en = {
   "approverIdp.warning.missing.text": "The chosen identity provider no longer exists, so every approval and rejection is refused. Choose another provider.",
   "approverIdp.warning.disabled.text": "The identity provider {provider} is disabled, so every approval and rejection is refused until it is enabled again or another provider is chosen.",
   "approverIdp.warning.noAdminClient.text": "The identity provider {provider} has no admin client, so nobody can sign in through it to the admin UI and every approval and rejection is refused. Add an admin client to it or choose another provider.",
+  "approverIdp.incomplete": "There are more identity providers than this page loads, so not all of them were checked and a warning about the approver identity provider may be missing.",
   "approverIdp.blocked.approver_idp_not_configured.title": "Access requests cannot be decided at the moment",
   "approverIdp.blocked.approver_idp_not_configured.text": "No approver identity provider can be determined: more than one identity provider allows admin login and none is chosen, or the chosen provider is disabled or has no admin client. Until a System Administrator chooses the approver identity provider in the settings, nobody can approve or reject requests.",
   "approverIdp.blocked.approver_idp_mismatch.title": "You cannot decide access requests with this sign-in",

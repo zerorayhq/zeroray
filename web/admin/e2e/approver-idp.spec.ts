@@ -97,14 +97,36 @@ test.describe("System Administrator", () => {
     await expect(page.getByTestId("approver-idp-warning")).toHaveAttribute("data-warning", "ambiguous");
   });
 
+  test("FR-ADM-05: the warning says when not every identity provider could be checked", async ({ page }) => {
+    // One provider per page and 21 more providers: the 20-page cap leaves some unchecked.
+    for (let i = 0; i < 21; i++) {
+      await seedIdp(page, `0193a3e5-6c1e-7a40-9b6e-2f1c4d5e7${String(i).padStart(3, "0")}`, `Portal ${i}`, { adminClient: false });
+    }
+    expect((await page.request.post("/__e2e/page-size", { data: { limit: 1 } })).status()).toBe(204);
+    await page.goto("/settings");
+    await ready(page);
+    const warning = page.getByTestId("approver-idp-warning");
+    await expect(warning).toHaveAttribute("data-warning", "incomplete");
+    await expect(warning).toContainText("not all of them were checked");
+    // A chosen provider not among the loaded pages is not reported as missing.
+    await changeBehindTheScenes(page, "settings", { policy: { access_approver_idp_id: "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e7020" } });
+    await page.reload();
+    await ready(page);
+    await expect(warning).toHaveAttribute("data-warning", "incomplete");
+  });
+
   test("FR-ADM-05: the approver identity provider cannot be deleted while chosen", async ({ page }) => {
     await seedIdp(page, partner, "Partner login");
     await changeBehindTheScenes(page, "settings", { policy: { access_approver_idp_id: partner } });
     await page.goto(`/identity-providers/${partner}`);
     await ready(page);
     await page.getByTestId("delete").click();
+    const response = page.waitForResponse((r) => r.request().method() === "DELETE" && r.url().includes(`/identity-providers/${partner}`));
     await page.getByTestId("delete-confirm").click();
-    await expect(page.getByTestId("api-error")).toBeVisible();
+    const refused = await response;
+    expect(refused.status()).toBe(409);
+    expect(((await refused.json()) as Item).code).toBe("in_use");
+    await expect(page.getByTestId("api-error").getByTestId("error-detail")).toHaveAttribute("data-code", "in_use");
     expect((await store(page, "identity-providers")).some((i) => i.id === partner)).toBe(true);
   });
 });
@@ -172,6 +194,30 @@ test.describe("Policy Administrator", () => {
     await expect(text).toContainText("did not provide a person identifier");
     await noButtons(page);
     await expectAccessible(page);
+  });
+
+  test("FR-ADM-05: a refusal in a dialog opened from a queue row keeps the dialog and its error", async ({ page }) => {
+    await page.goto("/access-requests");
+    await ready(page);
+    const aliceRow = page.getByTestId("list-table").locator("tbody tr", { hasText: "Alice Novak" });
+    await aliceRow.getByTestId("approve").click();
+    const dialog = page.getByTestId("approve-dialog");
+    await expect(dialog).toBeVisible();
+    await seedIdp(page, partner, "Partner login");
+    await dialog.getByTestId("approve-confirm").click();
+    await expect(dialog.getByTestId("error-code")).toHaveAttribute("data-code", "approver_idp_not_configured");
+    // The notice above the queue appears at once; the dialog stays open with the error.
+    await expect(page.getByTestId("decisions-blocked-text")).toHaveAttribute("data-reason", "approver_idp_not_configured");
+    await settled(page);
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByTestId("error-code")).toBeVisible();
+    await expect(dialog.getByTestId("approve-confirm")).toBeVisible();
+    // Closing the dialog reloads the rows, which then offer no decision.
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByTestId("list-table").getByTestId("approve")).toHaveCount(0);
+    await expect(page.getByTestId("list-table").getByTestId("reject")).toHaveCount(0);
+    expect((await store(page, "access-requests")).find((r) => r.id === alice)!.status).toBe("pending");
   });
 
   test("FR-ADM-05: approve and reject explain the approver identity provider refusals", async ({ page }) => {
