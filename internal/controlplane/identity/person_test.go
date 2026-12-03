@@ -155,6 +155,9 @@ func TestPersonKeyFromClaims(t *testing.T) {
 		{"keycloak claim not a string", kcClaim, map[string]any{"sub": "pairwise", "user_id": 42}, ""},
 		{"keycloak claim blank", kcClaim, map[string]any{"sub": "pairwise", "user_id": "  "}, ""},
 		{"keycloak claim too long", kcClaim, map[string]any{"sub": "pairwise", "user_id": strings.Repeat("x", maxPersonKeyLen+1)}, ""},
+		{"keycloak claim at the length limit", kcClaim, map[string]any{"sub": "pairwise", "user_id": strings.Repeat("x", maxPersonKeyLen)}, strings.Repeat("x", maxPersonKeyLen)},
+		{"keycloak claim with U+0000", kcClaim, map[string]any{"sub": "pairwise", "user_id": "kc\u0000-42"}, ""},
+		{"entra oid with U+0000", entra, map[string]any{"sub": "pairwise", "tid": testTenant, "oid": "a\u0000b"}, ""},
 	}
 	for _, c := range cases {
 		if got := personKeyFrom(c.p, raw(c.claims)); got != c.want {
@@ -298,13 +301,16 @@ func TestPersonKeyKeycloakPairwise(t *testing.T) {
 
 // TestPersonKeyMissingClaimThenRefresh covers FR-ADM-05 (ADR-0069 decision
 // 5): a login without the person identifier claim succeeds with person_key
-// NULL, a later claim refresh that carries the claim fills it, a refreshed
+// NULL (also when its value holds U+0000), a later claim refresh that
+// carries the claim fills it, a refreshed
 // ID token without it clears it again (fail closed), and a userinfo answer
 // without it keeps the stored key.
 func TestPersonKeyMissingClaimThenRefresh(t *testing.T) {
 	h := newHarness(t, nil)
 	f := newFakeIdP(t, "zeroray-portal", "test-client-secret-mc", h.clock.Now)
-	f.addUser(&fakeUser{sub: "sub-fay", username: "fay", email: "fay@example.org"})
+	// A claim value that PostgreSQL text cannot hold counts as missing.
+	f.addUser(&fakeUser{sub: "sub-fay", username: "fay", email: "fay@example.org",
+		extra: map[string]any{"zeroray_user_id": "kc\x00fay"}})
 	h.seedIdP(idpA, f, providerKeycloak)
 	ctx := context.Background()
 	if _, err := h.db.Exec(ctx, `UPDATE identity_providers SET person_id_claim = 'zeroray_user_id' WHERE id = $1`, idpA); err != nil {
@@ -356,6 +362,45 @@ func TestPersonKeyMissingClaimThenRefresh(t *testing.T) {
 	var ended *time.Time
 	if err := h.db.QueryRow(ctx, `SELECT ended_at FROM sessions WHERE id = $1`, res.Session.SessionId).Scan(&ended); err != nil || ended != nil {
 		t.Errorf("session ended by a missing person identifier: %v %v", ended, err)
+	}
+}
+
+// TestPersonKeyEntraUserinfoRefresh covers FR-ADM-05 (ADR-0069 decision 5,
+// amendment): for Entra ID a refresh answered by userinfo never changes
+// person_key, even when the answer carries another oid.
+func TestPersonKeyEntraUserinfoRefresh(t *testing.T) {
+	h := newHarness(t, nil)
+	f := newFakeIdP(t, "zeroray-entra", "test-client-secret-eu", h.clock.Now)
+	f.tid = testTenant
+	f.addUser(&fakeUser{sub: "pairwise-sub", username: "ivy@example.org", email: "ivy@example.org",
+		extra: map[string]any{"oid": testOID}})
+	h.seedIdP(idpA, f, providerEntra)
+	ctx := context.Background()
+	res := h.login(f, idpA, "ivy@example.org", "")
+	want := testTenant + "/" + testOID
+	if got, ok := h.personKeyOf(idpA, "pairwise-sub"); !ok || got != want {
+		t.Fatalf("person_key after login = %q (set %v)", got, ok)
+	}
+	f.setExtra("ivy@example.org", map[string]any{"oid": "0b9c7e55-1111-4222-8333-944455556666"})
+	f.mu.Lock()
+	f.noIDTok = true
+	f.mu.Unlock()
+	if err := h.s.RefreshSession(ctx, res.Session.SessionId); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := h.personKeyOf(idpA, "pairwise-sub"); !ok || got != want {
+		t.Errorf("person_key after userinfo refresh with another oid = %q (set %v), want %q kept", got, ok, want)
+	}
+	f.setExtra("ivy@example.org", nil)
+	if err := h.s.RefreshSession(ctx, res.Session.SessionId); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := h.personKeyOf(idpA, "pairwise-sub"); !ok || got != want {
+		t.Errorf("person_key after userinfo refresh without oid = %q (set %v), want %q kept", got, ok, want)
+	}
+	var ended *time.Time
+	if err := h.db.QueryRow(ctx, `SELECT ended_at FROM sessions WHERE id = $1`, res.Session.SessionId).Scan(&ended); err != nil || ended != nil {
+		t.Errorf("session ended by userinfo refresh: %v %v", ended, err)
 	}
 }
 
@@ -471,7 +516,8 @@ func TestAccessApproverAPIToken(t *testing.T) {
 // TestPersonKeyBackfill covers FR-ADM-05 (ADR-0069 data model): migration
 // 0031 copies sub into person_key for users of Keycloak providers without
 // person_id_claim and leaves NULL for Entra ID users, whose sub is
-// pairwise; the role checks accept Access Approver afterwards.
+// pairwise, and NULL for a subject over the 1024-character limit; the
+// length check holds afterwards and the role checks accept Access Approver afterwards.
 func TestPersonKeyBackfill(t *testing.T) {
 	dsn := pgtest.Start(t)
 	ctx := context.Background()
@@ -502,7 +548,8 @@ func TestPersonKeyBackfill(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO users (id, idp_id, subject, created_at, last_seen_at) VALUES
 		('0193a3e5-0000-7000-8000-000000000001', $1, 'kc-sub', now(), now()),
-		('0193a3e5-0000-7000-8000-000000000002', $2, 'entra-pairwise-sub', now(), now())`, kc, en); err != nil {
+		('0193a3e5-0000-7000-8000-000000000002', $2, 'entra-pairwise-sub', now(), now()),
+		('0193a3e5-0000-7000-8000-000000000003', $1, repeat('s', 1025), now(), now())`, kc, en); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := runner.Up(ctx, migs); err != nil {
@@ -526,6 +573,15 @@ func TestPersonKeyBackfill(t *testing.T) {
 	}
 	if k := keys["entra-pairwise-sub"]; k != nil {
 		t.Errorf("Entra ID backfill = %q, want NULL", *k)
+	}
+	if k := keys[strings.Repeat("s", 1025)]; k != nil {
+		t.Errorf("backfill of a subject over 1024 characters = %d characters, want NULL", len(*k))
+	}
+	if _, err := pool.Exec(ctx, `UPDATE users SET person_key = repeat('k', 1025) WHERE subject = 'kc-sub'`); err == nil {
+		t.Error("the database accepted a person_key over 1024 characters")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE users SET person_key = repeat('k', 1024) WHERE subject = 'kc-sub'`); err != nil {
+		t.Errorf("the database refused a person_key of 1024 characters: %v", err)
 	}
 	for _, table := range []string{"admin_role_mappings", "api_tokens"} {
 		var sql string

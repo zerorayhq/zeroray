@@ -231,8 +231,15 @@ func (s *Service) refreshClaimsRaw(ctx context.Context, x *sessionRow, fromIDTok
 		}
 	}
 	c := parseClaims(raw, p.Claims)
-	c.PersonKey = personKeyFrom(p, raw)
 	*fromIDToken = rawID != ""
+	// Only a verified ID token is authoritative for person_key (ADR-0069
+	// decision 5, amendment). For Entra ID a userinfo answer never touches
+	// the key: Microsoft Graph userinfo carries neither tid nor oid, and any
+	// such claims there are not the verified identifiers. An empty key
+	// makes RefreshSession keep the stored one.
+	if *fromIDToken || p.Type != providerEntra {
+		c.PersonKey = personKeyFrom(p, raw)
+	}
 	if c.Subject != x.Subject {
 		return idClaims{}, "", errors.New("subject changed on refresh")
 	}
