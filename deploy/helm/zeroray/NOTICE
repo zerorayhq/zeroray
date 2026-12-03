@@ -15,8 +15,11 @@ operator (Apache-2.0) is installed separately from its release manifest.
 Every package of every image, with version and licence,
 is listed in the SPDX SBOM attached to the image in the registry and in
 THIRD_PARTY_NOTICES.md of the release, written by
-deploy/supply-chain/notices.py. The ray image carries its notice in
-/licenses/THIRD_PARTY.md.
+deploy/supply-chain/notices.py. Every ZeroRay image carries its licences
+under /licenses: ZeroRay's licence (AGPL-3.0) and the licence files of the
+Go standard library and every linked Go module (control plane, data plane,
+ray), the licence texts of the components the guacd base builds from source
+(ray), and a third-party notice in /licenses/THIRD_PARTY.md (ray, ACME CA).
 
 ZeroRay images are published on the GitHub container registry. The complete
 corresponding source of their GPL and LGPL components is published at the

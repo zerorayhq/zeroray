@@ -20,6 +20,9 @@ RUN cp /usr/local/bin/step-ca /usr/local/bin/step-ca.nocap \
  && mv -f /usr/local/bin/step-ca.nocap /usr/local/bin/step-ca \
  && chmod 0755 /usr/local/bin/step-ca
 COPY init.sh /usr/local/bin/zeroray-acme-ca-init
+# Third-party licence notice (issue #40, ADR-0048); the full package list is
+# the image's SBOM.
+COPY --chmod=0444 LICENSES.md /licenses/THIRD_PARTY.md
 USER 1000:1000
 ENV STEPPATH=/home/step
 ENTRYPOINT []

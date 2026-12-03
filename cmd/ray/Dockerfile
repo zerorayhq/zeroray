@@ -22,14 +22,20 @@ RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY api/ api/
 COPY cmd/ cmd/
 COPY internal/ internal/
+COPY LICENSE deploy/supply-chain/image-licences.sh ./
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w -X main.version=${VERSION} -X main.revision=${REVISION}" \
       -o /out/ray ./cmd/ray \
  && mkdir -p /out/state
 
+# Licence texts of ZeroRay, the Go standard library and every linked module
+# (issue #40, ADR-0048).
+RUN --mount=type=cache,target=/go/pkg/mod ./image-licences.sh /out/licenses /out/ray
+
 FROM ${RUNTIME_IMAGE}
 COPY --from=build /out/ray /usr/local/bin/ray
+COPY --from=build /out/licenses/ /licenses/
 # State volume (key, certificate, configuration), owned by the nonroot user.
 COPY --from=build --chown=65532:65532 --chmod=0700 /out/state /var/lib/zeroray/ray
 VOLUME ["/var/lib/zeroray/ray"]

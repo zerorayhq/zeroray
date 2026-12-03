@@ -36,6 +36,7 @@ RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY api/ api/
 COPY cmd/ cmd/
 COPY internal/ internal/
+COPY LICENSE deploy/supply-chain/image-licences.sh ./
 # The admin UI Go package embeds web/admin/dist/app when it was built
 # (npm ci && npm run build in web/admin, ADR-0031); without it the admin UI
 # answers 503 and the Admin API works as before.
@@ -51,6 +52,10 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     go build -trimpath -tags pkcs11 -ldflags "-s -w -X main.version=${VERSION} -X main.revision=${REVISION}" \
       -o /out/controlplane ./cmd/controlplane
 
+# Licence texts of ZeroRay, the Go standard library and every linked module
+# (issue #40, ADR-0048).
+RUN --mount=type=cache,target=/go/pkg/mod ./image-licences.sh /out/licenses /out/controlplane
+
 FROM ${RUNTIME_IMAGE}
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates softhsm2 \
@@ -58,6 +63,7 @@ RUN apt-get update \
  && groupadd --gid 65532 nonroot \
  && useradd --uid 65532 --gid 65532 --no-create-home --shell /usr/sbin/nologin nonroot
 COPY --from=build /out/controlplane /usr/local/bin/controlplane
+COPY --from=build /out/licenses/ /licenses/
 COPY db/migrations/ /usr/share/zeroray/migrations/
 ENV ZERORAY_DATABASE_MIGRATIONS_DIR=/usr/share/zeroray/migrations
 USER 65532:65532
