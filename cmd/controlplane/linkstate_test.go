@@ -188,13 +188,30 @@ func TestRevokedDataPlaneLosesEdgeLink(t *testing.T) {
 	}
 	eventually(t, "dataplane-0's link to close", func() bool { return links0.Count() == 0 })
 
-	// Both stay away: every redial is refused after the handshake. A
-	// refused redial completes the handshake, so the replica may count it
-	// for a moment; the control plane never offers it, and it closes.
+	// Both stay away: every redial is refused after the handshake. The
+	// dialer may still list a link it just closed until its goroutine marks
+	// it down (a refused redial is never listed), so a link only fails the
+	// test when it stays up for longer than linkGrace (#118). The periodic
+	// check is stopped here, so linkGrace is a fixed duration.
+	const linkGrace = 300 * time.Millisecond
 	deadline := time.Now().Add(time.Second)
+	since := map[string]time.Time{}
 	for time.Now().Before(deadline) {
-		if up := d.Up(); len(up) != 0 {
-			t.Fatalf("revoked replicas have links: %v", up)
+		now := time.Now()
+		seen := map[string]bool{}
+		for _, addr := range d.Up() {
+			seen[addr] = true
+			if _, ok := since[addr]; !ok {
+				since[addr] = now
+			}
+			if up := now.Sub(since[addr]); up > linkGrace {
+				t.Fatalf("revoked replica keeps a link to %s for %v", addr, up)
+			}
+		}
+		for addr := range since {
+			if !seen[addr] {
+				delete(since, addr)
+			}
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
