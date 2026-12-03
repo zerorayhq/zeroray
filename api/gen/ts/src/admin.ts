@@ -59,10 +59,12 @@ export type paths = {
          *       account is a System Administrator and gets 403 `forbidden` from its role).
          *     - Approvers log in through one identity provider (ADR-0069 decision 5, approver identity provider): when
          *       `Settings.policy.access_approver_idp_id` is unset and not exactly one identity provider is enabled with
-         *       `admin_client`, or when it names a provider that is disabled or no longer exists, the call gets 403 with
-         *       code `approver_idp_not_configured`; an admin user who logged in through another identity provider than
-         *       the configured (or the only) one gets 403 with code `approver_idp_mismatch`. These two checks come
-         *       after `approval_requires_user` and before the self-decision and person identifier checks.
+         *       `admin_client`, or when it names a provider that is disabled, has no `admin_client` or no longer exists,
+         *       the call gets 403 with code `approver_idp_not_configured`; an admin user who logged in through another
+         *       identity provider than the configured (or the only) one gets 403 with code `approver_idp_mismatch`.
+         *       These two checks come after the request is found (404 for an unknown request), after the role check and
+         *       `approval_requires_user`, and before the self-decision and person identifier checks and every 422, 409
+         *       and 412 check.
          *     - An admin user whose identity provider supplied no person identifier at login or claim refresh
          *       (ADR-0069 decision 5) gets 403 with code `person_key_missing`, because the self-decision rule cannot be
          *       checked.
@@ -97,7 +99,7 @@ export type paths = {
         put?: never;
         /**
          * Reject an access request
-         * @description Rejects a pending request (FR-ADM-05, priority L, ADR-0069) and writes IF-8 `access.request_reject`. The comment is shown to the user in the portal. API tokens may reject. The requester cannot reject their own request, also under another login (403, code `self_decision_forbidden`, same rule as approval; they cancel it in the portal). An admin user without a person identifier gets 403 with code `person_key_missing`. The approver identity provider rule of approval applies to admin users unchanged (403 `approver_idp_not_configured` or `approver_idp_mismatch`, ADR-0069 decision 5, approver identity provider), checked before the self-decision and person identifier checks; it does not apply to API tokens. A request that is not pending, including one past its `decision_deadline`, fails with 409 and code `request_not_pending`.
+         * @description Rejects a pending request (FR-ADM-05, priority L, ADR-0069) and writes IF-8 `access.request_reject`. The comment is shown to the user in the portal. API tokens may reject. The requester cannot reject their own request, also under another login (403, code `self_decision_forbidden`, same rule as approval; they cancel it in the portal). An admin user without a person identifier gets 403 with code `person_key_missing`. The approver identity provider rule of approval applies to admin users unchanged (403 `approver_idp_not_configured` or `approver_idp_mismatch`, ADR-0069 decision 5, approver identity provider), checked in the same position (after the 404, before the self-decision, person identifier, 422, 409 and 412 checks); it does not apply to API tokens. A request that is not pending, including one past its `decision_deadline`, fails with 409 and code `request_not_pending`.
          */
         post: operations["rejectAccessRequest"];
         delete?: never;
@@ -2560,7 +2562,7 @@ export type components = {
             /** @description Current entity tag; the same value as the `ETag` header. Send it in `If-Match` to change or delete the resource. */
             readonly etag: string;
             policy: {
-                /** @description The identity provider through which approvers must log in to approve or reject access requests (FR-ADM-05, priority L, ADR-0069 decision 5, approver identity provider). Null or absent means unset; then decisions are possible only while exactly one identity provider is enabled and allows admin login (`admin_client`), and are refused with 403 `approver_idp_not_configured` otherwise. While it names a provider that is disabled or no longer exists, every decision is refused with 403 `approver_idp_not_configured`; an admin user who logged in through another provider is refused with 403 `approver_idp_mismatch`. Revocation of temporary grants is not affected. */
+                /** @description The identity provider through which approvers must log in to approve or reject access requests (FR-ADM-05, priority L, ADR-0069 decision 5, approver identity provider). Null or absent means unset; then decisions are possible only while exactly one identity provider is enabled and allows admin login (`admin_client`), and are refused with 403 `approver_idp_not_configured` otherwise. While it names a provider that is disabled, has no `admin_client` or no longer exists, every decision is refused with 403 `approver_idp_not_configured`, and no other provider takes its place; an admin user who logged in through another provider is refused with 403 `approver_idp_mismatch`. Revocation of temporary grants is not affected. Recommended whenever more than one identity provider is configured, because only a set value keeps approvals from moving to another provider when the set of providers that allow admin login changes. */
                 access_approver_idp_id?: components["schemas"]["ResourceId"] | null;
                 /**
                  * @description How long an access request waits for a decision before it expires (FR-POL-09, priority L, ADR-0069).

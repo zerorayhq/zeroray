@@ -1,6 +1,8 @@
 package contracts_test
 
 import (
+	"context"
+	"strconv"
 	"testing"
 
 	"github.com/google/uuid"
@@ -49,8 +51,8 @@ func TestEffectiveApproverIdp_FR_ADM_05(t *testing.T) {
 		{"unset, no providers", "", nil, ""},
 		{"configured among several", idpB,
 			[]adminapi.IdentityProvider{idp(idpA, true, true), idp(idpB, true, true), idp(idpC, true, true)}, idpB},
-		{"configured without admin_client stays configured", idpB,
-			[]adminapi.IdentityProvider{idp(idpA, true, true), idp(idpB, true, false)}, idpB},
+		{"configured without admin_client fails closed, no fallback", idpB,
+			[]adminapi.IdentityProvider{idp(idpA, true, true), idp(idpB, true, false)}, ""},
 		{"configured but disabled fails closed, no fallback", idpB,
 			[]adminapi.IdentityProvider{idp(idpA, true, true), idp(idpB, false, true)}, ""},
 		{"configured but deleted fails closed, no fallback", idpC,
@@ -78,5 +80,53 @@ func TestApproverIdpRefusal_FR_ADM_05(t *testing.T) {
 		if got := contracts.ApproverIdpRefusal(c.effective, c.decider); got != c.want {
 			t.Errorf("ApproverIdpRefusal(%q, %q) = %q, want %q", c.effective, c.decider, got, c.want)
 		}
+	}
+}
+
+// pagedIdentities is an IdentityReader that serves one provider per page.
+type pagedIdentities struct {
+	contracts.IdentityReader
+	items []adminapi.IdentityProvider
+	stuck bool // repeat the first cursor forever
+}
+
+func (r pagedIdentities) ListIdentityProviders(_ context.Context, opts contracts.ListOptions) (contracts.Page[adminapi.IdentityProvider], error) {
+	i := 0
+	if opts.Cursor != "" {
+		i, _ = strconv.Atoi(opts.Cursor)
+	}
+	page := contracts.Page[adminapi.IdentityProvider]{Items: r.items[i : i+1]}
+	switch {
+	case r.stuck:
+		page.NextCursor = "1"
+	case i+1 < len(r.items):
+		page.NextCursor = strconv.Itoa(i + 1)
+	}
+	return page, nil
+}
+
+// TestAllIdentityProviders_FR_ADM_05: the rule sees every page, so a second
+// provider with admin login on a later page makes the unset rule fail
+// closed instead of approving through the provider of the first page.
+func TestAllIdentityProviders_FR_ADM_05(t *testing.T) {
+	r := pagedIdentities{items: []adminapi.IdentityProvider{
+		idp(idpA, true, true), idp(idpB, true, false), idp(idpC, true, true),
+	}}
+	all, err := contracts.AllIdentityProviders(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 3 {
+		t.Fatalf("got %d providers, want 3", len(all))
+	}
+	first, _ := r.ListIdentityProviders(context.Background(), contracts.ListOptions{})
+	if got := contracts.EffectiveApproverIdp("", first.Items); got != idpA {
+		t.Fatalf("one page only: got %q, want %q (the trap the helper avoids)", got, idpA)
+	}
+	if got := contracts.EffectiveApproverIdp("", all); got != "" {
+		t.Fatalf("all pages: got %q, want none", got)
+	}
+	if _, err := contracts.AllIdentityProviders(context.Background(), pagedIdentities{items: r.items, stuck: true}); err == nil {
+		t.Fatal("a repeated cursor must fail instead of looping")
 	}
 }

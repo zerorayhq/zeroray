@@ -1,6 +1,9 @@
 package contracts
 
 import (
+	"context"
+	"errors"
+
 	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
 )
 
@@ -27,18 +30,23 @@ const (
 // every decision by an admin user is refused with
 // ProblemApproverIdpNotConfigured.
 //
-// configured is Settings.policy.access_approver_idp_id ("" when null) and
-// providers are all identity providers (IdentityReader). When configured is
-// set, the result is that provider while it exists and is enabled, and ""
-// otherwise: the setting is never replaced implicitly, so a disabled or
-// deleted approver provider fails closed. When configured is unset, the
-// result is the only provider that is enabled and has an admin_client, and
-// "" when there is none or more than one.
+// configured is Settings.policy.access_approver_idp_id ("" when null).
+// providers must be ALL identity providers: IdentityReader.ListIdentityProviders
+// is paginated, so the caller collects every page (or uses
+// AllIdentityProviders). Passing one page could miss a second provider that
+// allows admin login and so wrongly yield the only one seen.
+//
+// A provider can approve only while it exists, is enabled and has an
+// admin_client. When configured is set, the result is that provider while it
+// can approve, and "" otherwise: the setting is never replaced implicitly,
+// so a disabled, deleted or admin-client-less approver provider fails
+// closed. When configured is unset, the result is the only provider that
+// can approve, and "" when there is none or more than one.
 func EffectiveApproverIdp(configured string, providers []adminapi.IdentityProvider) string {
 	if configured != "" {
 		for _, p := range providers {
 			if p.Id != nil && p.Id.String() == configured {
-				if p.Enabled {
+				if canApprove(p) {
 					return configured
 				}
 				return ""
@@ -48,7 +56,7 @@ func EffectiveApproverIdp(configured string, providers []adminapi.IdentityProvid
 	}
 	only := ""
 	for _, p := range providers {
-		if p.Id == nil || !p.Enabled || p.AdminClient == nil {
+		if p.Id == nil || !canApprove(p) {
 			continue
 		}
 		if only != "" {
@@ -57,6 +65,33 @@ func EffectiveApproverIdp(configured string, providers []adminapi.IdentityProvid
 		only = p.Id.String()
 	}
 	return only
+}
+
+// canApprove reports whether admin users can log in through p: it is
+// enabled and has an admin_client.
+func canApprove(p adminapi.IdentityProvider) bool {
+	return p.Enabled && p.AdminClient != nil
+}
+
+// AllIdentityProviders collects every page of r.ListIdentityProviders, for
+// EffectiveApproverIdp.
+func AllIdentityProviders(ctx context.Context, r IdentityReader) ([]adminapi.IdentityProvider, error) {
+	var out []adminapi.IdentityProvider
+	opts := ListOptions{}
+	for {
+		page, err := r.ListIdentityProviders(ctx, opts)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, page.Items...)
+		if page.NextCursor == "" {
+			return out, nil
+		}
+		if page.NextCursor == opts.Cursor {
+			return nil, errors.New("contracts: identity provider list repeats its cursor")
+		}
+		opts.Cursor = page.NextCursor
+	}
 }
 
 // ApproverIdpRefusal returns the problem code that refuses a decision by an
