@@ -286,3 +286,37 @@ test.describe("Policy Administrator", () => {
     await expect(page.getByTestId("session-recordings")).toHaveCount(0);
   });
 });
+
+test.describe("Audit log filters", () => {
+  test.use({ role: "Auditor" });
+
+  // Actor and target IDs are free strings in IF-1 (FilterActor, FilterTarget:
+  // 1 to 256 characters), for example a system job or an IP address; only
+  // ResourceId filters are checked for UUID syntax.
+  test("FR-AUD-01: the audit log filters by an actor ID that is not a UUID, from the form and from a link", async ({ page }) => {
+    const [event] = await store(page, "audit-events");
+    await changeBehindTheScenes(page, `audit-events/${event!.id}`, { actor: { type: "system", id: "audit-checkpoint-job", name: null, idp: null } });
+    const rows = page.getByTestId("list-table").getByTestId("row-link");
+    await page.goto("/audit-events");
+    await ready(page);
+    await page.getByTestId("filter-actor_id").fill("audit-checkpoint-job");
+    await page.getByTestId("apply-filters").click();
+    await expect(page).toHaveURL(/actor_id=audit-checkpoint-job/);
+    await expect(page.getByTestId("filters")).not.toContainText("Enter a complete ID (UUID).");
+    await expect(rows).toHaveCount(1);
+    await page.getByTestId("filter-actor_id").fill("192.0.2.77");
+    await page.getByTestId("apply-filters").click();
+    await expect(rows).toHaveCount(0);
+
+    // The same filters from a link.
+    await page.goto("/audit-events?actor_id=audit-checkpoint-job");
+    await ready(page);
+    await expect(page.getByTestId("invalid-filters")).toHaveCount(0);
+    await expect(page.getByTestId("filter-actor_id")).toHaveValue("audit-checkpoint-job");
+    await expect(rows).toHaveCount(1);
+    await page.goto("/audit-events?target_id=crm.access.example.com");
+    await ready(page);
+    await expect(page.getByTestId("invalid-filters")).toHaveCount(0);
+    await expect(rows).toHaveCount(0);
+  });
+});

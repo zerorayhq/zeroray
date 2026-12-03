@@ -21,8 +21,11 @@ and no free-text search on recordings.
    API parameter names and values (RFC 3339 for times). Applying filters pushes a history entry, so a
    filtered list can be linked to, reloaded and left with the back button. A filter with an initial value
    that the user cleared is written as an empty parameter. Applying filters that equal the current ones adds
-   no history entry. ID filters must be UUIDs and time filters RFC 3339 date-times with seconds; the browser
-   checks this both on submit and for values read from the URL (a hand-edited or stale link). Invalid values
+   no history entry. Filters whose API parameter is a `ResourceId` (the audit log's `session_id`, the
+   recordings' `user_id` and `session_id`) must be UUIDs, and time filters RFC 3339 date-times with seconds.
+   Free-string filters such as the audit log's `actor_id` and `target_id` (IF-1 `FilterActor`,
+   `FilterTarget`: 1 to 256 characters, for example a job name or an IP address) are not checked. The browser
+   checks the ID and time filters both on submit and for values read from the URL (a hand-edited or stale link). Invalid values
    are marked on their fields with a notice above the list, and the list query does not run, so no request
    the API would reject with 400 is sent.
 2. **Events derived in the browser.** The player derives its event timeline from the IF-10 file it already
