@@ -100,6 +100,4 @@ For example, two replicas with the defaults need 2 × (16 + 8) = 48 connections 
 
 - The audit log, the hash chain, the verification endpoint and job, signed checkpoints and the SIEM export
   (FR-AUD-04, ADR-0037, both formats, signed checkpoints included in the export) are on `main`.
-- The CEF names and severities of the eight time-limited access actions come with WS9 #143. Until it merges, the
-  exporter sends those events with the signature ID as their name and the default severity 5 (failure 7); the
-  key-value format is complete either way.
+- The CEF names and severities of the eight time-limited access actions (WS9 #143) are on `main`.
