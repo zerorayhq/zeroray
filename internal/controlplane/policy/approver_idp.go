@@ -51,10 +51,25 @@ func (s *Service) effectiveApproverIdP(ctx context.Context) (string, error) {
 	return contracts.EffectiveApproverIdp(configured, providers), nil
 }
 
-// requestDecider is the decider for access request operations: decider
+// requestDecider is the decider for access request decisions: decider
 // plus the approver identity provider rule, evaluated for admin users who
-// hold a deciding role (the only principals it can refuse).
+// hold a deciding role (the only principals it can refuse). A failure to
+// read the setting or the providers is an error, so no decision is made
+// on a read failure.
 func (s *Service) requestDecider(ctx context.Context) (decider, error) {
+	return s.ruleDecider(ctx, false)
+}
+
+// readDecider is the decider for reads of access requests (list, get and
+// the bodies of approve and reject). A failure to read the setting or the
+// providers does not fail the read: it is logged and the rule fails
+// closed with approver_idp_not_configured, which empties allowed_actions
+// and sets decisions_blocked_reason.
+func (s *Service) readDecider(ctx context.Context) (decider, error) {
+	return s.ruleDecider(ctx, true)
+}
+
+func (s *Service) ruleDecider(ctx context.Context, read bool) (decider, error) {
 	d, err := s.decider(ctx)
 	if err != nil {
 		return d, err
@@ -64,7 +79,12 @@ func (s *Service) requestDecider(ctx context.Context) (decider, error) {
 	}
 	effective, err := s.effectiveApproverIdP(ctx)
 	if err != nil {
-		return d, err
+		if !read {
+			return d, err
+		}
+		s.log.WarnContext(ctx, "approver identity provider rule unavailable; access request decisions shown as blocked", "err", err)
+		d.approverRefusal = contracts.ProblemApproverIdpNotConfigured
+		return d, nil
 	}
 	// The provider of the admin user's users record; without a record
 	// (for example break-glass) it is empty and never matches.

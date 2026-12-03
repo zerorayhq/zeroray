@@ -39,8 +39,15 @@ func taIdP(id string, enabled, adminClient bool) adminapi.IdentityProvider {
 type taIdentities struct {
 	mu       sync.Mutex
 	items    []adminapi.IdentityProvider
-	pageSize int // 0: everything on one page
-	lists    int // ListIdentityProviders calls
+	pageSize int   // 0: everything on one page
+	lists    int   // ListIdentityProviders calls
+	err      error // returned by ListIdentityProviders when set
+}
+
+func (r *taIdentities) fail(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.err = err
 }
 
 func newTAIdentities(items ...adminapi.IdentityProvider) *taIdentities {
@@ -80,6 +87,9 @@ func (r *taIdentities) ListIdentityProviders(_ context.Context, opts contracts.L
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.lists++
+	if r.err != nil {
+		return contracts.Page[adminapi.IdentityProvider]{}, r.err
+	}
 	start := 0
 	if opts.Cursor != "" {
 		start, _ = strconv.Atoi(opts.Cursor)
@@ -107,6 +117,12 @@ func (s *taSettings) setApprover(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.approver = id
+}
+
+func (s *taSettings) fail(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.err = err
 }
 
 func (s *taSettings) GetSettings(context.Context) (adminapi.Settings, error) {
@@ -494,5 +510,58 @@ func TestApproverIdPAllowedActions_FR_ADM_05(t *testing.T) {
 		if got := get(c.ctx); !slices.Equal(got, c.actions) && len(got)+len(c.actions) != 0 {
 			t.Errorf("%s: get allowed_actions %v, want %v", c.name, got, c.actions)
 		}
+	}
+}
+
+// TestApproverIdPReadFailure_FR_ADM_05: when the identity providers or the
+// setting cannot be read, list and get still answer and fail closed
+// (allowed_actions empty, decisions_blocked_reason
+// approver_idp_not_configured), while approve and reject return an error
+// and decide nothing.
+func TestApproverIdPReadFailure_FR_ADM_05(t *testing.T) {
+	pgMu.Lock()
+	defer pgMu.Unlock()
+	e := newTAEnv(t)
+	id := e.mustCreate(t, taAliceTok, time.Hour)
+	h := e.h.svc.AccessRequestsHandlers()
+
+	for name, broken := range map[string]func(error){
+		"ListIdentityProviders fails": e.ids.fail,
+		"GetSettings fails":           e.settings.fail,
+	} {
+		broken(errors.New("store down"))
+		resp, err := h.ListAccessRequests(carolCtx, adminapi.ListAccessRequestsRequestObject{})
+		if err != nil {
+			t.Fatalf("%s: list returned an error: %v", name, err)
+		}
+		l, ok := resp.(adminapi.ListAccessRequests200JSONResponse)
+		if !ok || len(l.Items) != 1 {
+			t.Fatalf("%s: list: %#v", name, resp)
+		}
+		if r := l.DecisionsBlockedReason; r == nil || string(*r) != contracts.ProblemApproverIdpNotConfigured {
+			t.Errorf("%s: decisions_blocked_reason %v, want %s", name, r, contracts.ProblemApproverIdpNotConfigured)
+		}
+		if got := l.Items[0].AllowedActions; len(got) != 0 {
+			t.Errorf("%s: list allowed_actions %v, want none", name, got)
+		}
+		g, err := h.GetAccessRequest(carolCtx, adminapi.GetAccessRequestRequestObject{Id: uuid.MustParse(id)})
+		if err != nil {
+			t.Fatalf("%s: get returned an error: %v", name, err)
+		}
+		if got := g.(adminapi.GetAccessRequest200JSONResponse).Body.AllowedActions; len(got) != 0 {
+			t.Errorf("%s: get allowed_actions %v, want none", name, got)
+		}
+		// Decisions never proceed on a read failure.
+		if _, err := e.h.svc.approve(carolCtx, id, nil, nil, nil); err == nil || !strings.HasPrefix(opCode(err), "error: ") {
+			t.Errorf("%s: approve %v, want an error", name, err)
+		}
+		if _, err := e.h.svc.reject(carolCtx, id, nil, nil); err == nil || !strings.HasPrefix(opCode(err), "error: ") {
+			t.Errorf("%s: reject %v, want an error", name, err)
+		}
+		broken(nil)
+	}
+	// The request is still pending and carol can decide it again.
+	if _, err := e.h.svc.approve(carolCtx, id, nil, nil, nil); err != nil {
+		t.Errorf("approve after the failures: %v", err)
 	}
 }

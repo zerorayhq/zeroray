@@ -172,7 +172,7 @@ func (h accessRequestsHandlers) ListAccessRequests(ctx context.Context, req admi
 		recs = recs[:limit]
 		out.NextCursor = ptr(encodeCursor(recs[limit-1].ID))
 	}
-	dc, err := s.requestDecider(ctx)
+	dc, err := s.readDecider(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +206,7 @@ func (h accessRequestsHandlers) GetAccessRequest(ctx context.Context, req admina
 }
 
 func (s *Service) requestView(ctx context.Context, r AccessRequestRecord) (adminapi.AccessRequest, error) {
-	dc, err := s.requestDecider(ctx)
+	dc, err := s.readDecider(ctx)
 	if err != nil {
 		return adminapi.AccessRequest{}, err
 	}

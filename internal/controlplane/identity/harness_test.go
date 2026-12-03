@@ -175,12 +175,17 @@ type fakeSettings struct {
 	breakGlass            bool
 	// approverIdP is Settings.policy.access_approver_idp_id ("" for null).
 	approverIdP string
+	// err, when set, is returned by GetSettings.
+	err error
 }
 
 func (f *fakeSettings) GetSettings(context.Context) (adminapi.Settings, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var s adminapi.Settings
+	if f.err != nil {
+		return s, f.err
+	}
 	s.BaseDomain = ptr("example.org")
 	if f.idleSecs > 0 {
 		s.Session.IdleTimeoutSeconds = ptr(f.idleSecs)

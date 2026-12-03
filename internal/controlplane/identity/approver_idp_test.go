@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"errors"
 	"testing"
 )
 
@@ -84,5 +85,41 @@ func TestDeleteApproverIdentityProvider(t *testing.T) {
 	h.settings.mu.Unlock()
 	if code, p := del(second); code != 204 {
 		t.Fatalf("delete after the setting was cleared = %d %v", code, p)
+	}
+}
+
+// TestDeleteIdentityProviderUnreadableSetting covers FR-ADM-05 (ADR-0069
+// decision 5, amendment #147): when the approver identity provider setting
+// cannot be read, the delete is refused (fail closed) and the provider
+// stays; once the setting is readable again and names another provider,
+// the delete succeeds.
+func TestDeleteIdentityProviderUnreadableSetting(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.BreakGlassToken = testBreakGlass })
+	srv := adminServer(t, h)
+	c := &apiClient{t: t, srv: srv, token: testBreakGlass}
+	code, idp, _ := c.do("POST", "/identity-providers", map[string]any{
+		"display_name": "Staff", "type": "keycloak", "issuer": "https://sso.example.net/realms/staff", "client_id": "zeroray-portal",
+		"client_secret": "portal-secret-value", "email_domains": []string{"staff.example.org"},
+	})
+	if code != 201 {
+		t.Fatalf("create = %d %v", code, idp)
+	}
+	id := idp["id"].(string)
+
+	h.settings.mu.Lock()
+	h.settings.err = errors.New("settings store down")
+	h.settings.mu.Unlock()
+	if code, p, _ := c.do("DELETE", "/identity-providers/"+id, nil, "If-Match", idp["etag"].(string)); code < 500 {
+		t.Fatalf("delete with an unreadable setting = %d %v, want a server error", code, p)
+	}
+	if code, _, _ := c.do("GET", "/identity-providers/"+id, nil); code != 200 {
+		t.Fatalf("provider gone after a refused delete: %d", code)
+	}
+
+	h.settings.mu.Lock()
+	h.settings.err = nil
+	h.settings.mu.Unlock()
+	if code, p, _ := c.do("DELETE", "/identity-providers/"+id, nil, "If-Match", idp["etag"].(string)); code != 204 {
+		t.Fatalf("delete with a readable setting = %d %v", code, p)
 	}
 }
