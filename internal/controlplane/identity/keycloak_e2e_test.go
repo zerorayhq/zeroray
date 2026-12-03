@@ -335,7 +335,7 @@ func TestKeycloakEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := h.db.Exec(ctx, `INSERT INTO identity_providers (`+idpColumns+`)
-		VALUES ($1, 'Development realm', 'keycloak', $2, 'zeroray-controlplane', $3, $4, $5, NULL, '{}', NULL, NULL, true, now(), now(), 1)`,
+		VALUES ($1, 'Development realm', 'keycloak', $2, 'zeroray-controlplane', $3, $4, $5, NULL, '{}', NULL, NULL, true, now(), now(), 1, NULL)`,
 		id, k.issuer(), sealed, defaultScopes, defaultClaims()); err != nil {
 		t.Fatal(err)
 	}

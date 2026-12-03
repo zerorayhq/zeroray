@@ -152,6 +152,9 @@ type idClaims struct {
 	// Overage is true when Entra ID reports more groups than fit into the
 	// token (_claim_names.groups).
 	Overage bool
+	// PersonKey is the stable person identifier (ADR-0069 decision 5), ""
+	// when the claims lack it; set with personKeyFrom.
+	PersonKey string
 }
 
 // parseClaims maps raw claims to idClaims.

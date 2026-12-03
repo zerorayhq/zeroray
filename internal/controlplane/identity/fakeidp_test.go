@@ -51,6 +51,9 @@ type fakeUser struct {
 	authTime time.Time
 	// fixture replaces the generated claims (recorded Entra ID shape).
 	fixture map[string]any
+	// extra claims are added to the generated ones (for example oid or a
+	// person identifier claim, ADR-0069).
+	extra map[string]any
 }
 
 type fakeCode struct {
@@ -93,6 +96,21 @@ func (f *fakeIdP) setGroups(username string, groups ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.users[username].groups = groups
+}
+
+// setSubject changes a user's sub, like a pairwise subject that differs
+// per client (ADR-0069 decision 5).
+func (f *fakeIdP) setSubject(username, sub string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.users[username].sub = sub
+}
+
+// setExtra replaces a user's extra claims.
+func (f *fakeIdP) setExtra(username string, extra map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.users[username].extra = extra
 }
 
 func (f *fakeIdP) setDisabled(username string) {
@@ -246,6 +264,9 @@ func (f *fakeIdP) claims(u *fakeUser) map[string]any {
 	}
 	if f.tid != "" {
 		c["tid"] = f.tid
+	}
+	for k, v := range u.extra {
+		c[k] = v
 	}
 	return c
 }
