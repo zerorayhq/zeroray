@@ -1,6 +1,7 @@
 import { Alert, isApiError } from "@zeroray/ui-kit";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../i18n/catalog.ts";
+import { decisionProblem } from "../access/model.ts";
 
 const known = [0, 400, 401, 403, 404, 409, 412, 422, 428, 429, 500, 502, 503] as const;
 
@@ -16,9 +17,12 @@ export function errorMessageKey(e: unknown): MessageKey {
 export function ErrorView({ error, testId }: { error: unknown; testId?: string }) {
   const { t } = useI18n();
   const api = isApiError(error) ? error : undefined;
+  // Problem codes the UI can explain in the UI language (access request
+  // decisions, ADR-0069); other details come from the server as they are.
+  const code = decisionProblem(api?.code);
   return (
     <Alert tone="danger" title={t(errorMessageKey(error))} testId={testId ?? "api-error"}>
-      {api?.detail ? <p>{api.detail}</p> : null}
+      {code ? <p data-testid="error-code" data-code={code}>{t(`error.code.${code}`)}</p> : api?.detail ? <p>{api.detail}</p> : null}
       {api?.errors.map((e, i) => (
         <p key={i}>{[e.pointer ?? e.field, e.message].filter(Boolean).join(": ")}</p>
       ))}

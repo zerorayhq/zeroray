@@ -4,7 +4,8 @@ The admin console (specification section 5.8): dashboard, applications and polic
 sub-policies with the visual tree editor, JSON view and dry run, webhook endpoints, ray groups,
 rays and enrollment tokens, identity providers, certificates, sessions, the audit log with chain
 verification, session recordings with search and replay, SIEM export, system settings, administrator role
-mappings and API tokens. React, TypeScript, Vite and TanStack Query over the Admin API (IF-1).
+mappings and API tokens, and (priority L, [ADR-0069](../../docs/adr/0069-time-limited-access-requests.md)) access
+requests and temporary grants. React, TypeScript, Vite and TanStack Query over the Admin API (IF-1).
 
 ## Commands
 
@@ -31,6 +32,12 @@ go test ./web/admin    # handler, headers, role table matches the contract
   ([ADR-0068](../../docs/adr/0068-recording-usability-in-the-admin-ui.md)).
 - `src/policy/`: the policy model and validator (mirrors `api/schema/policy.json`), the tree editor and the
   dry run; `src/pages/PolicyPage.tsx` adds the JSON view, versions and the merge prompt.
+- `src/access/`: time-limited access (FR-ADM-05, FR-POL-08 to FR-POL-10, priority L,
+  [ADR-0069](../../docs/adr/0069-time-limited-access-requests.md)): the access request queue (the pending queue is
+  loaded in full up to 1,000 rows and sorted oldest decision deadline first) with approve (optionally shorter) and reject dialogs, the temporary grants with revoke,
+  the pending badge of the navigation (`pending_count`, polled every 30 s for roles that may decide) and the
+  pure logic in `model.ts`. Buttons follow each resource's `allowed_actions`, so nobody is offered a decision on
+  their own request; an Access Approver sees only these two pages and lands on the queue.
 - `src/recording/`: the IF-10 parser and canvas player (ADR-0031), the event timeline derived from the
   recording (`events.ts`) and the links between audit events, sessions and recordings (`links.ts`,
   [ADR-0068](../../docs/adr/0068-recording-usability-in-the-admin-ui.md)).
@@ -39,7 +46,10 @@ go test ./web/admin    # handler, headers, role table matches the contract
   ([ADR-0031](../../docs/adr/0031-admin-ui-build-routing-and-player.md)).
 - `e2e/`: Playwright specs; `e2e/server/`: a Go test that serves the embedded build and proxies the Admin
   API to `fakes.StartAdminAPI`, with a per-test in-memory store seeded from the contract examples, ETags,
-  the role matrix and the recording samples. Every response the store produces is validated against the
+  the role matrix (four roles, with Access Approver) and the recording samples. Access requests and temporary grants
+  are seeded relative to the current time, get their derived status and the caller's `allowed_actions`, and
+  `POST /__e2e/fail/<operationId>` makes the next call of an operation answer with a given problem (for refusals
+  such as `person_key_missing` that the store cannot reach). Every response the store produces is validated against the
   contract, and every test fails on a contract violation, a CSP violation or a request to another origin.
 
 ## Dependencies

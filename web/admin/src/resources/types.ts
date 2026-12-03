@@ -29,6 +29,8 @@ export interface RefSource {
 export type Values = Record<string, unknown>;
 
 export interface FieldDef {
+  /** Cross-field check on the current values; false shows patternMessage. */
+  check?: (v: Values) => boolean;
   /** Dotted path in the API object, for example "target.host". */
   path: string;
   label: MessageKey;
@@ -124,4 +126,21 @@ export interface ResourceDef<T = Record<string, unknown>> {
   deleteLabel?: MessageKey;
   /** Extra content on the detail page (for example the policy assignment). */
   extra?: (item: T, reload: () => void) => ReactNode;
+  /** Extra header controls of the detail page; done shows a message and reloads. */
+  headerExtra?: (item: T, done: (message: string) => void) => ReactNode;
+  /** Order of the loaded rows (for example the pending queue, oldest deadline first). */
+  sortRows?: (rows: readonly T[]) => T[];
+  /**
+   * Filter values for which the list loads every page up to a cap and then
+   * orders the rows with `sort`, instead of paging with "Load more" (the
+   * pending access request queue). `expected` reads the total the first
+   * page reports, if any; `incomplete` is the notice shown when the cap was
+   * reached with rows left ({count}: the rows loaded).
+   */
+  loadAll?: {
+    when: (values: Readonly<Record<string, string>>) => boolean;
+    sort: (rows: readonly T[]) => T[];
+    expected?: (page: Readonly<Record<string, unknown>>, values: Readonly<Record<string, string>>) => number | undefined;
+    incomplete: MessageKey;
+  };
 }

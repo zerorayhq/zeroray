@@ -6,9 +6,17 @@ import { join } from "node:path";
 import { changeBehindTheScenes, expect, ready, store, test } from "./fixtures.ts";
 
 const dir = join(import.meta.dirname, "..", "..", "..", "api", "schema", "examples", "policy");
-const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
-const valid = files.filter((f) => !f.startsWith("invalid-"));
-const invalid = files.filter((f) => f.startsWith("invalid-"));
+// The temporary_access examples (FR-POL-08, priority L) are staged in a
+// subdirectory (ADR-0069 decision 10) and named with it here.
+const files = [
+  ...readdirSync(dir).filter((f) => f.endsWith(".json")),
+  ...readdirSync(join(dir, "temporary-access"))
+    .filter((f) => f.endsWith(".json"))
+    .map((f) => `temporary-access/${f}`),
+];
+const base = (f: string) => f.slice(f.lastIndexOf("/") + 1);
+const valid = files.filter((f) => !base(f).startsWith("invalid-"));
+const invalid = files.filter((f) => base(f).startsWith("invalid-"));
 
 test.use({ role: "Policy Administrator" });
 
@@ -18,7 +26,7 @@ test("the examples are all present", () => {
 });
 
 for (const file of valid) {
-  test(`round trip of ${file}`, async ({ page }) => {
+  test(`${file.startsWith("temporary-access/") ? "FR-POL-08: " : ""}round trip of ${file}`, async ({ page }) => {
     const text = readFileSync(join(dir, file), "utf8");
     const example: unknown = JSON.parse(text);
     await page.goto("/policies/new");
@@ -46,7 +54,7 @@ for (const file of valid) {
 }
 
 for (const file of invalid) {
-  test(`invalid ${file} cannot be saved`, async ({ page }) => {
+  test(`${file.startsWith("temporary-access/") ? "FR-POL-08: " : ""}invalid ${file} cannot be saved`, async ({ page }) => {
     const text = readFileSync(join(dir, file), "utf8");
     await page.goto("/policies/new");
     await ready(page);

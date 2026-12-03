@@ -6,6 +6,7 @@ import { api, resourcePath } from "@zeroray/ui-kit";
 import type { MessageKey } from "../i18n/catalog.ts";
 import { RefLabel } from "../components/refs.tsx";
 import { StateBadge } from "./display.tsx";
+import { entraScopesOk, personIdClaimApplies } from "./idpRules.ts";
 import type { Option, RefSource, ResourceDef, Values } from "./types.ts";
 
 type Item = Record<string, unknown>;
@@ -22,6 +23,8 @@ export const roleOptions: Option[] = [
   { value: "System Administrator", label: "role.system" },
   { value: "Policy Administrator", label: "role.policy" },
   { value: "Auditor", label: "role.auditor" },
+  // Decides access requests and nothing else (FR-ADM-05, priority L, ADR-0069).
+  { value: "Access Approver", label: "role.approver" },
 ];
 
 export const enumOptions = {
@@ -89,11 +92,25 @@ export const identityProviders: ResourceDef<Item> = {
     { path: "issuer", label: "field.issuer", hint: "hint.issuer", kind: "text", inputType: "url", required: true, pattern: /^https:\/\/\S+$/, patternMessage: "form.error.https" },
     { path: "client_id", label: "field.clientId", kind: "text", required: true },
     { path: "client_secret", label: "field.clientSecret", kind: "secret", required: true, secretSet: "client_secret_set" },
-    { path: "scopes", label: "field.scopes", kind: "lines", initial: ["openid", "profile", "email"] },
+    {
+      path: "scopes",
+      label: "field.scopes",
+      hint: "hint.scopes",
+      kind: "lines",
+      initial: ["openid", "profile", "email"],
+      // An Entra ID token carries oid, the person identifier of access request
+      // decisions, only with the profile scope; the API refuses it otherwise
+      // (FR-ADM-05, ADR-0069 decision 5).
+      check: entraScopesOk,
+      patternMessage: "form.error.entraProfile",
+    },
     { path: "claims.username", label: "field.claimUsername", kind: "text", initial: "preferred_username" },
     { path: "claims.email", label: "field.claimEmail", kind: "text", initial: "email" },
     { path: "claims.display_name", label: "field.claimDisplayName", kind: "text", initial: "name" },
     { path: "claims.groups", label: "field.claimGroups", hint: "hint.claimGroups", kind: "text", initial: "groups" },
+    // Keycloak only: Entra ID always identifies a person by tid and oid, and
+    // the API rejects the field there (FR-ADM-05, ADR-0069 decision 5).
+    { path: "person_id_claim", label: "field.personIdClaim", hint: "hint.personIdClaim", kind: "text", maxLength: 100, when: personIdClaimApplies },
     { path: "entra.tenant_id", label: "field.tenantId", kind: "text", required: true, when: (v) => v.type === "entra", pattern: /^[0-9a-fA-F-]{36}$/ },
     { path: "entra.resolve_group_overage", label: "field.groupOverage", hint: "hint.groupOverage", kind: "checkbox", initial: true, when: (v) => v.type === "entra" },
     { path: "email_domains", label: "field.emailDomains", hint: "hint.emailDomains", kind: "lines" },

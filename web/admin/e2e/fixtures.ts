@@ -6,7 +6,8 @@
 import AxeBuilder from "@axe-core/playwright";
 import { errors, expect, test as base, type Locator, type Page } from "@playwright/test";
 
-export type Role = "System Administrator" | "Policy Administrator" | "Auditor";
+export type Role = "System Administrator" | "Policy Administrator" | "Auditor" | "Access Approver";
+/** The three roles of section 5.9; the fourth, Access Approver (priority L, ADR-0069), has its own spec. */
 export const roles: Role[] = ["System Administrator", "Policy Administrator", "Auditor"];
 
 type Fixtures = { role: Role | null; guard: { violations: string[] } };
@@ -165,6 +166,12 @@ export async function storedSettings(page: Page): Promise<Record<string, unknown
 
 export async function counters(page: Page): Promise<{ replays: number; exports: number }> {
   return (await (await page.request.get("/__e2e/store/counters")).json()) as { replays: number; exports: number };
+}
+
+/** The next call of an operation in this test's world answers with a problem (fake hook). */
+export async function failNext(page: Page, operation: string, problem: { status: number; type: string; code: string; detail: string }): Promise<void> {
+  const res = await page.request.post(`/__e2e/fail/${operation}`, { data: problem });
+  expect(res.status()).toBe(204);
 }
 
 /** Another administrator changes the resource, so its ETag changes. */

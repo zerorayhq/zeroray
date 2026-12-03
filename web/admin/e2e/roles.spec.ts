@@ -23,6 +23,9 @@ const areas: Area[] = [
   { key: "api-tokens", list: "listApiTokens", create: "createApiToken", remove: "deleteApiToken" },
   { key: "issues", list: "listIssues" },
   { key: "recordings", list: "listRecordings", remove: "deleteRecording" },
+  // Time-limited access (FR-ADM-05, priority L, ADR-0069).
+  { key: "access-requests", list: "listAccessRequests" },
+  { key: "temporary-grants", list: "listTemporaryGrants" },
 ];
 
 const can = (role: Role, op: OperationId) => (operations[op].roles as readonly string[]).includes(role);
@@ -70,6 +73,14 @@ for (const role of roles) {
         }
         if (a.key === "sessions") {
           await expect(page.getByTestId("action-terminate")).toHaveCount(can(role, "terminateSession") ? 1 : 0);
+        }
+        if (a.key === "access-requests") {
+          // The first stored request is pending and someone else's.
+          await expect(page.getByTestId("approve"), "FR-ADM-05 approve").toHaveCount(can(role, "approveAccessRequest") ? 1 : 0);
+          await expect(page.getByTestId("reject"), "FR-ADM-05 reject").toHaveCount(can(role, "rejectAccessRequest") ? 1 : 0);
+        }
+        if (a.key === "temporary-grants") {
+          await expect(page.getByTestId("action-revoke"), "FR-ADM-05 revoke").toHaveCount(can(role, "revokeTemporaryGrant") ? 1 : 0);
         }
         if (a.key === "recordings") {
           await expect(page.getByTestId("replay-start")).toHaveCount(can(role, "replayRecording") ? 1 : 0);

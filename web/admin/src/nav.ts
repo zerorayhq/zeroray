@@ -9,6 +9,13 @@ export interface NavItem {
   op: OperationId;
 }
 
+/**
+ * The entry that shows the number of pending access requests to principals
+ * who may decide them (ADR-0069 decision 8). Kept out of the entries, whose
+ * one-line form the tour-coverage guard reads.
+ */
+export const pendingBadgeHref = "/access-requests";
+
 export interface NavGroup {
   label: MessageKey;
   items: NavItem[];
@@ -28,6 +35,15 @@ export const navigation: NavGroup[] = [
       { href: "/applications", label: "nav.applications", op: "listApplications" },
       { href: "/policies", label: "nav.policies", op: "listPolicies" },
       { href: "/webhook-endpoints", label: "nav.webhookEndpoints", op: "listWebhookEndpoints" },
+    ],
+  },
+  {
+    // Time-limited access (FR-ADM-05, priority L, ADR-0069): the only areas
+    // an Access Approver sees.
+    label: "navGroup.requests",
+    items: [
+      { href: "/access-requests", label: "nav.accessRequests", op: "listAccessRequests" },
+      { href: "/temporary-grants", label: "nav.temporaryGrants", op: "listTemporaryGrants" },
     ],
   },
   {

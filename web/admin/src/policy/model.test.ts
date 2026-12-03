@@ -9,6 +9,9 @@ import { at, children, emptyDocument, newNode, nodeType, references, ruleTypes, 
 
 const dir = fileURLToPath(new URL("../../../../api/schema/examples/policy/", import.meta.url));
 const examples = readdirSync(dir).filter((f) => f.endsWith(".json"));
+// Examples with the temporary_access rule (priority L, ADR-0069 decision 10).
+const tempDir = `${dir}temporary-access/`;
+const tempExamples = readdirSync(tempDir).filter((f) => f.endsWith(".json"));
 
 test("FR-POL-06: every valid example policy passes and round-trips", () => {
   const valid = examples.filter((f) => !f.startsWith("invalid-"));
@@ -59,4 +62,36 @@ test("date order and empty lists are reported", () => {
   const codes = validateDocument(doc).map((i) => i.code);
   assert.ok(codes.includes("dateOrder"));
   assert.ok(codes.includes("listEmpty"));
+});
+
+test("FR-POL-08: every valid temporary access example passes and round-trips", () => {
+  const valid = tempExamples.filter((f) => !f.startsWith("invalid-"));
+  assert.ok(valid.length >= 2);
+  for (const f of valid) {
+    const text = readFileSync(tempDir + f, "utf8");
+    const doc = JSON.parse(text);
+    assert.deepEqual(validateDocument(doc), [], f);
+    assert.deepEqual(JSON.parse(JSON.stringify(doc)), JSON.parse(text), f);
+  }
+});
+
+test("FR-POL-08: every invalid temporary access example is blocked", () => {
+  const invalid = tempExamples.filter((f) => f.startsWith("invalid-"));
+  assert.ok(invalid.length >= 2);
+  for (const f of invalid) {
+    const doc = JSON.parse(readFileSync(tempDir + f, "utf8"));
+    assert.notDeepEqual(validateDocument(doc), [], f);
+  }
+});
+
+test("FR-POL-08: temporary_access max_hours is optional, whole and from 1 to 720", () => {
+  const doc = (rule: Record<string, unknown>) => ({ schema: "zeroray.policy/v1", root: rule });
+  assert.deepEqual(newNode("rule:temporary_access"), { rule: "temporary_access" });
+  assert.deepEqual(validateDocument(doc({ rule: "temporary_access" })), []);
+  assert.deepEqual(validateDocument(doc({ rule: "temporary_access", max_hours: 1 })), []);
+  assert.deepEqual(validateDocument(doc({ rule: "temporary_access", max_hours: 720 })), []);
+  for (const bad of [0, 721, 2.5, "8"]) {
+    assert.deepEqual(validateDocument(doc({ rule: "temporary_access", max_hours: bad })).map((i) => i.code), ["maxHours"], String(bad));
+  }
+  assert.deepEqual(validateDocument(doc({ rule: "temporary_access", approvers: [] })).map((i) => i.code), ["unknownKey"]);
 });

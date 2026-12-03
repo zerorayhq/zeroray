@@ -3,7 +3,7 @@ import { createContext, useContext, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, isApiError, setCsrfToken } from "@zeroray/ui-kit";
 import type { admin } from "@zeroray/api";
-import { can as canRole } from "./auth.ts";
+import { can as canRole, homePath } from "./auth.ts";
 import type { OperationId } from "./generated/operations.ts";
 
 export type Principal = admin.components["schemas"]["Principal"];
@@ -11,6 +11,8 @@ export type Principal = admin.components["schemas"]["Principal"];
 interface Session {
   principal: Principal;
   can: (op: OperationId) => boolean;
+  /** The principal's landing page. */
+  home: string;
   logout: () => Promise<void>;
 }
 
@@ -41,6 +43,7 @@ export function SessionProvider({ principal, children }: { principal: Principal;
   const value: Session = {
     principal,
     can: (op) => canRole(principal.roles, op),
+    home: homePath(principal.roles),
     logout: async () => {
       try {
         await api.post("/auth/logout");

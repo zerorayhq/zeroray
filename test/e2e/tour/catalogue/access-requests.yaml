@@ -11,6 +11,7 @@ features:
     roles: [user-denied, policy-admin]
     needs: [existing-http-app]
     covers:
+      pages: [/access-requests]
       operations: [listAccessRequests, getAccessRequest, approveAccessRequest]
       portal_routes: [/requests/new]
     given: The profile names an HTTP application whose policy lets the denied user request access with a temporary_access rule.
@@ -20,7 +21,7 @@ features:
       - The user opens the application from the launcher.
     expect:
       - The application opens, the launcher shows when access ends, and the request, the approval and the first use are audited.
-    note: Priority L (ADR-0069); waits for the WS3, WS7 and WS8 implementations and for an Access Approver tour role.
+    note: Priority L (ADR-0069); the WS7 admin pages are built (web/admin/e2e/access-requests.spec.ts covers them against the fake Admin API); waits for the WS3 and WS8 implementations and for an Access Approver tour role.
 
   - id: access-requests.reject
     title: An approver rejects an access request with a comment the user sees
@@ -31,6 +32,7 @@ features:
     roles: [user-denied, policy-admin]
     needs: [existing-http-app]
     covers:
+      pages: [/access-requests]
       operations: [rejectAccessRequest]
       portal_routes: [/requests]
     steps:
@@ -38,7 +40,7 @@ features:
       - The Policy Administrator rejects the request with a comment.
     expect:
       - My requests in the portal shows the rejection and the comment, the application stays closed, and the rejection is audited.
-    note: Priority L (ADR-0069); waits for the WS3, WS7 and WS8 implementations.
+    note: Priority L (ADR-0069); the WS7 reject dialog is built and covered against the fake Admin API; waits for the WS3 and WS8 implementations.
 
   - id: access-requests.revoke-ends-session
     title: Revoking a temporary grant ends the user's session within 10 seconds
@@ -49,13 +51,14 @@ features:
     roles: [user-denied, policy-admin]
     needs: [existing-http-app]
     covers:
+      pages: [/temporary-grants]
       operations: [listTemporaryGrants, getTemporaryGrant, revokeTemporaryGrant]
     steps:
       - The user holds an approved temporary grant and has the application open.
       - The Policy Administrator revokes the grant in Temporary grants with a reason.
     expect:
       - Within 10 seconds the application shows the access-denied page, the grant is listed as revoked, and the revocation is audited.
-    note: Priority L (ADR-0069); waits for the WS3 and WS7 implementations.
+    note: Priority L (ADR-0069); the WS7 revoke dialog is built and covered against the fake Admin API; waits for the WS3 implementation.
 
   - id: access-requests.no-self-approval
     title: Nobody can approve their own access request
@@ -70,4 +73,19 @@ features:
       - The same person opens the request in Access requests.
     expect:
       - The approve and reject buttons are absent and the Admin API refuses the approval with 403.
-    note: Priority L (ADR-0069); needs a tour user who is both a portal user and a Policy Administrator.
+    note: Priority L (ADR-0069); the admin UI hides the buttons from allowed_actions (covered against the fake Admin API); needs the WS3 implementation and a tour user who is both a portal user and a Policy Administrator.
+
+  - id: access-requests.policy-rule
+    title: A Policy Administrator makes an application requestable with a temporary access rule and dry-runs it
+    requirements: [FR-POL-08]
+    owner: { ws: 7, agent: admin-ui-engineer }
+    status: planned
+    level: full
+    roles: [policy-admin]
+    covers: {}
+    steps:
+      - Policy Administrator adds a Temporary access rule with a maximum of four hours to a run-scoped policy in the tree editor and saves it.
+      - Policy Administrator dry-runs the policy for a described user of the test identity provider, once without and once with an assumed temporary grant.
+    expect:
+      - The saved document holds the rule with max_hours 4; the dry-run shows that the user could request access for at most four hours, and with the assumed grant that the allow depends on it.
+    note: Priority L (ADR-0069); the WS7 editor and dry-run fields are built (web/admin/e2e/access-requests.spec.ts); waits for the WS3 engine and save-time validation of temporary_access.

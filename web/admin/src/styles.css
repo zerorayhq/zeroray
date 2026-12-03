@@ -110,6 +110,28 @@ body {
   color: var(--ok-accent-strong);
   font-weight: 600;
 }
+.nav-badge {
+  display: inline-block;
+  min-width: 1.5em;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--ok-accent);
+  color: var(--ok-accent-text);
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1.5;
+  text-align: center;
+}
+.justification {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.row-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
 
 main#main {
   grid-area: main;

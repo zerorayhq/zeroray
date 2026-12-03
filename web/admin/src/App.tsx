@@ -1,7 +1,7 @@
 // Routing of the admin UI. Without a session every path shows the login;
 // with one, each route renders inside the shell with its help page.
-import type { ReactNode } from "react";
-import { Spinner, match, useLocation } from "@zeroray/ui-kit";
+import { useEffect, type ReactNode } from "react";
+import { Spinner, match, navigate, useLocation } from "@zeroray/ui-kit";
 import { useI18n } from "./i18n/I18nProvider.tsx";
 import { SessionProvider, useMeQuery } from "./session.tsx";
 import { Shell } from "./components/Shell.tsx";
@@ -16,17 +16,34 @@ import { PolicyPage } from "./pages/PolicyPage.tsx";
 import { AuditLog, AuditEventPage } from "./pages/AuditLog.tsx";
 import { RecordingsPage, RecordingPage } from "./pages/Recordings.tsx";
 import { SettingsPage } from "./pages/Settings.tsx";
+import { AccessRequestPage, AccessRequestsPage, TemporaryGrantPage, TemporaryGrantsPage } from "./access/pages.tsx";
+import { homePath } from "./auth.ts";
 import "./pages/applicationExtras.tsx";
 import "./pages/sessionExtras.tsx";
+
+/** Replaces the current history entry with another path of the app. */
+function Redirect({ to }: { to: string }) {
+  useEffect(() => navigate(to, { replace: true }), [to]);
+  return null;
+}
 
 interface Route {
   help: HelpKey;
   page: ReactNode;
 }
 
-function route(path: string): Route | null {
+function route(path: string, home: string): Route | null {
   let p: Record<string, string> | null;
-  if (path === "/" || path === "") return { help: "dashboard", page: <Dashboard /> };
+  if (path === "/" || path === "") {
+    // An Access Approver may not open the dashboard; their home is the
+    // queue. The URL changes to it, so its navigation entry is current.
+    if (home !== "/") return { help: "access-requests", page: <Redirect to={home} /> };
+    return { help: "dashboard", page: <Dashboard /> };
+  }
+  if (match("/access-requests", path)) return { help: "access-requests", page: <AccessRequestsPage /> };
+  if ((p = match("/access-requests/:id", path))) return { help: "access-requests", page: <AccessRequestPage id={p.id ?? ""} key={p.id} /> };
+  if (match("/temporary-grants", path)) return { help: "temporary-grants", page: <TemporaryGrantsPage /> };
+  if ((p = match("/temporary-grants/:id", path))) return { help: "temporary-grants", page: <TemporaryGrantPage id={p.id ?? ""} key={p.id} /> };
   if (match("/policies", path)) return { help: "policies", page: <ResourceListPage def={policies} /> };
   if (match("/policies/new", path)) return { help: "policies", page: <PolicyPage /> };
   if ((p = match("/policies/:id", path))) return { help: "policies", page: <PolicyPage id={p.id ?? ""} key={p.id} /> };
@@ -57,7 +74,7 @@ export function App() {
   if (me.isPending) return <Spinner label={t("common.loading")} />;
   if (me.error) return <ErrorView error={me.error} />;
   if (!me.data) return <Login />;
-  const r = route(path);
+  const r = route(path, homePath(me.data.roles));
   return (
     <SessionProvider principal={me.data}>
       <Shell help={r?.help ?? "dashboard"}>{r ? r.page : <NotFound />}</Shell>
