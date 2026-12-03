@@ -53,6 +53,10 @@ export interface FieldDef {
   patternMessage?: MessageKey;
   /** An empty value is sent as null instead of being left out. */
   nullable?: boolean;
+  /** Label of the empty choice of an optional select or reference (default "None"), also shown read-only. */
+  emptyLabel?: MessageKey;
+  /** Content under the field for the current values, across the whole form width (for example a warning). */
+  note?: (values: Values) => ReactNode;
   /** Path of the response flag that says a write-only secret is stored. */
   secretSet?: string;
   /** Initial value on create. */

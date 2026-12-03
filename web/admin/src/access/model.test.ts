@@ -6,7 +6,11 @@ import {
   allows,
   approvalBody,
   approvalDurationProblem,
+  approverIdpWarning,
+  canApprove,
   decisionProblem,
+  decisionsBlocked,
+  effectiveApproverIdp,
   durationParts,
   durationSeconds,
   remainingSeconds,
@@ -96,4 +100,57 @@ test("FR-ADM-05: decision problem codes are recognised and actions follow allowe
   assert.equal(allows({ allowed_actions: ["approve", "reject"] }, "approve"), true);
   assert.equal(allows({ allowed_actions: [] }, "approve"), false);
   assert.equal(allows({}, "revoke"), false);
+});
+
+// Approver identity provider (ADR-0069 decision 5, amendment #147).
+const company = { id: "idp-company", display_name: "Company login", enabled: true, admin_client: { client_id: "zeroray-admin" } };
+const partner = { id: "idp-partner", display_name: "Partner login", enabled: true, admin_client: { client_id: "zeroray-admin" } };
+const portalOnly = { id: "idp-portal", display_name: "Contractors", enabled: true };
+const disabled = { ...partner, id: "idp-disabled", enabled: false };
+
+test("FR-ADM-05: the approver identity provider codes are explained in words", () => {
+  assert.equal(decisionProblem("approver_idp_not_configured"), "approver_idp_not_configured");
+  assert.equal(decisionProblem("approver_idp_mismatch"), "approver_idp_mismatch");
+});
+
+test("FR-ADM-05: decisions_blocked_reason is read leniently; absent and unknown mean null", () => {
+  assert.equal(decisionsBlocked({ decisions_blocked_reason: "approver_idp_not_configured" }), "approver_idp_not_configured");
+  assert.equal(decisionsBlocked({ decisions_blocked_reason: "approver_idp_mismatch" }), "approver_idp_mismatch");
+  assert.equal(decisionsBlocked({ decisions_blocked_reason: "person_key_missing" }), "person_key_missing");
+  assert.equal(decisionsBlocked({ decisions_blocked_reason: null }), null);
+  assert.equal(decisionsBlocked({}), null);
+  assert.equal(decisionsBlocked({ decisions_blocked_reason: "something_new" }), null);
+  assert.equal(decisionsBlocked(undefined), null);
+});
+
+test("FR-ADM-05: a provider can approve only while enabled and with an admin client", () => {
+  assert.equal(canApprove(company), true);
+  assert.equal(canApprove(portalOnly), false);
+  assert.equal(canApprove(disabled), false);
+  assert.equal(canApprove({ ...company, admin_client: null }), false);
+});
+
+test("FR-ADM-05: the effective approver provider follows contracts.EffectiveApproverIdp", () => {
+  // Unset: the only provider that can approve, none when there are several or none.
+  assert.equal(effectiveApproverIdp(null, [company, portalOnly])?.id, "idp-company");
+  assert.equal(effectiveApproverIdp(null, [company, partner]), null);
+  assert.equal(effectiveApproverIdp(null, [company, disabled])?.id, "idp-company");
+  assert.equal(effectiveApproverIdp("", [portalOnly]), null);
+  // Set: that provider while it can approve; never another one in its place.
+  assert.equal(effectiveApproverIdp("idp-partner", [company, partner])?.id, "idp-partner");
+  assert.equal(effectiveApproverIdp("idp-disabled", [company, disabled]), null);
+  assert.equal(effectiveApproverIdp("idp-portal", [company, portalOnly]), null);
+  assert.equal(effectiveApproverIdp("idp-gone", [company]), null);
+});
+
+test("FR-ADM-05: the settings warning names why no provider can decide", () => {
+  assert.equal(approverIdpWarning(null, [company, portalOnly]), null);
+  assert.equal(approverIdpWarning(null, [company, partner]), "ambiguous");
+  // A disabled provider with an admin client does not make the unset rule ambiguous.
+  assert.equal(approverIdpWarning(null, [company, disabled]), null);
+  assert.equal(approverIdpWarning(null, []), null);
+  assert.equal(approverIdpWarning("idp-partner", [company, partner]), null);
+  assert.equal(approverIdpWarning("idp-disabled", [company, disabled]), "disabled");
+  assert.equal(approverIdpWarning("idp-portal", [company, portalOnly]), "noAdminClient");
+  assert.equal(approverIdpWarning("idp-gone", [company]), "missing");
 });

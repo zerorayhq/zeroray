@@ -109,6 +109,8 @@ export function remainingSeconds(notAfter: unknown, now: number = Date.now()): n
 /** Problem codes of the decision and revocation actions that the UI explains in words. */
 export const decisionProblemCodes = [
   "self_decision_forbidden",
+  "approver_idp_not_configured",
+  "approver_idp_mismatch",
   "person_key_missing",
   "approval_requires_user",
   "request_not_pending",
@@ -127,4 +129,70 @@ export function decisionProblem(code: string | undefined | null): DecisionProble
 /** Whether the request's allowed_actions offer the action to the caller. */
 export function allows(item: { allowed_actions?: unknown }, action: string): boolean {
   return Array.isArray(item.allowed_actions) && item.allowed_actions.includes(action);
+}
+
+// --- approver identity provider (ADR-0069 decision 5, amendment #147) ------
+
+/** Caller-wide reasons why no access request can be decided (AccessRequestList.decisions_blocked_reason). */
+export const decisionsBlockedReasons = ["approver_idp_not_configured", "approver_idp_mismatch", "person_key_missing"] as const;
+export type DecisionsBlockedReason = (typeof decisionsBlockedReasons)[number];
+
+/**
+ * The decisions_blocked_reason of a list page, or null. Absent (older
+ * servers), null and unknown values all mean that nothing blocks the
+ * caller as far as the UI knows.
+ */
+export function decisionsBlocked(page: { decisions_blocked_reason?: unknown } | null | undefined): DecisionsBlockedReason | null {
+  const v = page?.decisions_blocked_reason;
+  return typeof v === "string" && (decisionsBlockedReasons as readonly string[]).includes(v) ? (v as DecisionsBlockedReason) : null;
+}
+
+/** The fields of an identity provider that the approver rule reads. */
+export interface ApproverIdpCandidate {
+  id?: unknown;
+  display_name?: unknown;
+  enabled?: unknown;
+  admin_client?: unknown;
+}
+
+/** Whether admin users can log in through the provider: enabled and with an admin client. */
+export function canApprove(p: ApproverIdpCandidate): boolean {
+  return p.enabled === true && typeof p.admin_client === "object" && p.admin_client !== null;
+}
+
+/**
+ * The identity provider approvers must log in through, or null when there
+ * is none (decisions then fail with approver_idp_not_configured). The same
+ * rule as contracts.EffectiveApproverIdp: a configured provider counts only
+ * while it can approve and is never replaced by another; while the setting
+ * is unset, the only provider that can approve. `providers` must be every
+ * identity provider, not one page.
+ */
+export function effectiveApproverIdp<P extends ApproverIdpCandidate>(configured: string | null | undefined, providers: readonly P[]): P | null {
+  if (configured) {
+    const p = providers.find((x) => x.id === configured);
+    return p && canApprove(p) ? p : null;
+  }
+  const able = providers.filter(canApprove);
+  return able.length === 1 ? (able[0] ?? null) : null;
+}
+
+/**
+ * Why the approver identity provider setting leaves no provider that can
+ * decide, for the warning on the settings page (ADR-0069 UI flow 5):
+ * "ambiguous" when it is unset and more than one enabled provider allows
+ * admin login, "missing", "disabled" or "noAdminClient" for a configured
+ * provider. Null when the setting yields an approver provider, and also
+ * when it is unset and no provider allows admin login (then nobody but
+ * the break-glass account can sign in to the admin UI at all).
+ */
+export type ApproverIdpWarning = "ambiguous" | "missing" | "disabled" | "noAdminClient";
+
+export function approverIdpWarning(configured: string | null | undefined, providers: readonly ApproverIdpCandidate[]): ApproverIdpWarning | null {
+  if (!configured) return providers.filter(canApprove).length > 1 ? "ambiguous" : null;
+  const p = providers.find((x) => x.id === configured);
+  if (!p) return "missing";
+  if (p.enabled !== true) return "disabled";
+  if (!canApprove(p)) return "noAdminClient";
+  return null;
 }

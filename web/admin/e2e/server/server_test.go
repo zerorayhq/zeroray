@@ -94,6 +94,9 @@ type world struct {
 	// pageSize caps the page size of every list (POST /__e2e/page-size), so
 	// a few seeded rows span several pages.
 	pageSize int
+	// personKeyMissing makes the principals' sign-in carry no person
+	// identifier (POST /__e2e/person-key-missing, ADR-0069 decision 5).
+	personKeyMissing bool
 }
 
 type server struct {
@@ -291,6 +294,38 @@ func TestServeAdminE2E(t *testing.T) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		seedPendingRequests(s.world(cookie(r, worldCookie)), b.Count, time.Now().UTC())
+		w.WriteHeader(http.StatusNoContent)
+	})
+	// Another identity provider in this world (approver identity provider
+	// rule, ADR-0069 decision 5, amendment #147):
+	// POST /__e2e/seed/identity-provider {"id":"...","display_name":"...","enabled":true,"admin_client":true}.
+	mux.HandleFunc("/__e2e/seed/identity-provider", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			ID          string `json:"id"`
+			DisplayName string `json:"display_name"`
+			Enabled     bool   `json:"enabled"`
+			AdminClient bool   `json:"admin_client"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&b); err != nil || b.ID == "" || b.DisplayName == "" {
+			http.Error(w, "id and display_name are required", http.StatusBadRequest)
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		wd := s.world(cookie(r, worldCookie))
+		if find(wd.colls["identity-providers"], b.ID) >= 0 {
+			http.Error(w, "identity provider exists", http.StatusConflict)
+			return
+		}
+		s.seedIdentityProvider(wd, b.ID, b.DisplayName, b.Enabled, b.AdminClient)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	// The principals of this world sign in without a person identifier
+	// (ADR-0069 decision 5): POST /__e2e/person-key-missing.
+	mux.HandleFunc("/__e2e/person-key-missing", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.world(cookie(r, worldCookie)).personKeyMissing = true
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("/__e2e/health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
@@ -493,6 +528,12 @@ func (s *server) handler(op *oas.Operation) fakes.RESTHandler {
 			if err := r.Decode(&patch); err != nil {
 				return problem(http.StatusBadRequest, "invalid-argument", err.Error())
 			}
+			// The approver identity provider must exist; null clears it (ADR-0069 decision 5).
+			if id, ok := obj(patch["policy"])["access_approver_idp_id"].(string); ok && find(wd.colls["identity-providers"], id) < 0 {
+				out := problemCode(http.StatusUnprocessableEntity, "validation-failed", "validation_failed", "The approver identity provider does not exist.")
+				out.Body.(item)["errors"] = []any{item{"pointer": "/policy/access_approver_idp_id", "detail": "names no identity provider"}}
+				return out
+			}
 			wd.settings = s.patched(wd, "settings", wd.settings, patch)
 			return s.ok(http.StatusOK, wd.settings)
 		}
@@ -660,6 +701,12 @@ func (s *server) list(wd *world, name string, r *fakes.RESTRequest) fakes.RESTRe
 			}
 		}
 		body["pending_count"] = pending
+		// Why the caller can decide nothing (ADR-0069 decision 5, amendment #147).
+		if reason := decisionsBlocked(wd, role); reason != "" {
+			body["decisions_blocked_reason"] = reason
+		} else {
+			body["decisions_blocked_reason"] = nil
+		}
 	}
 	return s.ok(http.StatusOK, body)
 }
@@ -733,7 +780,7 @@ func (s *server) lookup(wd *world, name string, r *fakes.RESTRequest) (item, fak
 func (s *server) view(wd *world, name string, it item, role string) item {
 	switch name {
 	case "access-requests", "temporary-grants":
-		return accessView(name, it, role, time.Now())
+		return accessView(name, it, role, decisionsBlocked(wd, role), time.Now())
 	case "policies":
 	default:
 		return it
@@ -870,6 +917,9 @@ func (s *server) deleteItem(wd *world, name string, r *fakes.RESTRequest) fakes.
 	}
 	if resp, bad := precondition(r, it); bad {
 		return resp
+	}
+	if name == "identity-providers" && str(obj(wd.settings["policy"])["access_approver_idp_id"]) == str(it["id"]) {
+		return problemCode(http.StatusConflict, "conflict", "in_use", "The identity provider is the approver identity provider in the settings.")
 	}
 	if name == "policies" {
 		for _, a := range wd.colls["applications"].items {

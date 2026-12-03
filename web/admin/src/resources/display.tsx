@@ -6,7 +6,7 @@ import { RefLabel } from "../components/refs.tsx";
 
 export function displayValue(f: FieldDef, item: Record<string, unknown>, ctx: RenderContext): ReactNode {
   const v = mergePatch.getPath(item, f.path);
-  if (v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0)) return ctx.t("common.empty");
+  if (v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0)) return ctx.t(f.emptyLabel ?? "common.empty");
   switch (f.kind) {
     case "checkbox":
       return v === true ? ctx.t("common.yes") : ctx.t("common.no");

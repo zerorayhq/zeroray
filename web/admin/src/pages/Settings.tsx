@@ -6,6 +6,9 @@ import { Alert, Spinner, api } from "@zeroray/ui-kit";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import { useSession } from "../session.tsx";
 import type { FieldDef } from "../resources/types.ts";
+import { refs } from "../resources/defs.tsx";
+import { project } from "../resources/form.ts";
+import { ApproverIdpWarningNote } from "../access/approverIdp.tsx";
 import { displayValue } from "../resources/display.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
 import { PermissionPage } from "../components/PermissionPage.tsx";
@@ -24,6 +27,19 @@ export const settingsFields: readonly FieldDef[] = [
   { path: "policy.webhook_pending_timeout_seconds", label: "field.pendingTimeout", hint: "hint.pendingTimeout", kind: "number", min: 1, max: 120 },
   // How long an access request waits for a decision (FR-POL-09, priority L, ADR-0069).
   { path: "policy.access_request_pending_timeout_seconds", label: "field.accessRequestTimeout", hint: "hint.accessRequestTimeout", kind: "number", min: 3600, max: 604800 },
+  // The identity provider approvers must log in through (FR-ADM-05, ADR-0069
+  // decision 5, amendment #147): a choice of the providers or "not set"
+  // (sent as null), with the warning of UI flow 5 for the chosen value.
+  {
+    path: "policy.access_approver_idp_id",
+    label: "field.accessApproverIdp",
+    hint: "hint.accessApproverIdp",
+    kind: "ref",
+    ref: refs.identityProviders,
+    nullable: true,
+    emptyLabel: "approverIdp.notSet",
+    note: (v) => <ApproverIdpWarningNote value={v["policy.access_approver_idp_id"]} />,
+  },
   { path: "upstream_trust.ca_bundle_pem", label: "field.upstreamTrust", hint: "hint.upstreamTrust", kind: "pem" },
   { path: "break_glass.enabled", label: "field.breakGlass", hint: "hint.breakGlass", kind: "checkbox" },
 ];
@@ -69,7 +85,10 @@ export function SettingsPage() {
           {settingsFields.map((f) => (
             <div key={f.path}>
               <dt>{t(f.label)}</dt>
-              <dd>{displayValue(f, item, { t, dt })}</dd>
+              <dd>
+                {displayValue(f, item, { t, dt })}
+                {f.note ? f.note(project(settingsFields, item)) : null}
+              </dd>
             </div>
           ))}
         </dl>
