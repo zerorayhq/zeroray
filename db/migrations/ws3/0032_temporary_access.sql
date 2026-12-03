@@ -42,7 +42,10 @@ CREATE TABLE access_requests (
     version              bigint NOT NULL DEFAULT 1 CHECK (version >= 1),
     CHECK ((status = 'pending') = (decided_at IS NULL)),
     CHECK ((status IN ('approved', 'rejected')) = (decided_by_type IS NOT NULL)),
-    CHECK ((status = 'approved') = (approved_duration_s IS NOT NULL))
+    CHECK ((status = 'approved') = (approved_duration_s IS NOT NULL)),
+    -- Only an admin user approves (ADR-0069 decision 5); API tokens may
+    -- reject.
+    CHECK (status <> 'approved' OR decided_by_type = 'admin_user')
 );
 -- At most one pending request per user and application (ADR-0069
 -- decision 4).
@@ -79,7 +82,8 @@ CREATE TABLE temporary_grants (
     ended_reason      text CHECK (ended_reason IN ('expired', 'revoked')),
     version           bigint NOT NULL DEFAULT 1 CHECK (version >= 1),
     CHECK ((revoked_at IS NULL) = (revoked_by_type IS NULL)),
-    CHECK ((ended_at IS NULL) = (ended_reason IS NULL))
+    CHECK ((ended_at IS NULL) = (ended_reason IS NULL)),
+    CHECK ((coalesce(ended_reason, '') = 'revoked') = (revoked_at IS NOT NULL))
 );
 CREATE INDEX temporary_grants_user_application ON temporary_grants (user_id, application_id, not_after);
 CREATE INDEX temporary_grants_open ON temporary_grants (not_after) WHERE ended_at IS NULL;
@@ -101,13 +105,18 @@ CREATE TABLE temporary_grant_uses (
 );
 
 -- Runtime privileges of zeroray_app (ADR-0006): requests and grants are
--- inserted and updated, never deleted; uses are inserted. The privileges
--- on access_grants (0011) cover the new column.
+-- inserted, never deleted, and only their decision and end columns are
+-- updated; uses are inserted. The privileges on access_grants (0011)
+-- cover the new column.
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'zeroray_app') THEN
-        GRANT SELECT, INSERT, UPDATE ON access_requests TO zeroray_app;
-        GRANT SELECT, INSERT, UPDATE ON temporary_grants TO zeroray_app;
+        GRANT SELECT, INSERT ON access_requests TO zeroray_app;
+        GRANT UPDATE (status, approved_duration_s, decided_at, decided_by_type, decided_by_id, decided_by_name,
+            decision_comment, version) ON access_requests TO zeroray_app;
+        GRANT SELECT, INSERT ON temporary_grants TO zeroray_app;
+        GRANT UPDATE (revoked_at, revoked_by_type, revoked_by_id, revoked_by_name, revoke_reason, ended_at,
+            ended_reason, version) ON temporary_grants TO zeroray_app;
         GRANT SELECT, INSERT ON temporary_grant_uses TO zeroray_app;
     END IF;
 END

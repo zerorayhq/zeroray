@@ -85,9 +85,12 @@ from another context (from home). An application without a policy, with an inval
 requestable. A grant has effect only through a `temporary_access` rule, so it can never widen access beyond what
 the policy allows.
 
-**When the application changes while a request is pending.** Approval re-checks, in its transaction, that the
-application still exists and is enabled and that its policy still offers the request to the requester (steps 1
-and 2); otherwise it fails with 409 `request_not_requestable`. Such a request stays pending until an approver
+**When the application changes while a request is pending.** Approval re-checks, at the time of the approval,
+that the application still exists and is enabled and that its policy still offers the request to the requester
+(steps 1 and 2); otherwise it fails with 409 `request_not_requestable`. Approval also re-computes the current
+maximum duration and fails with 422 `duration_out_of_range` when the approved duration is above it, and it
+re-checks eligibility with the requester's groups as saved when the request was created, while the grant still
+evaluates `user` and `group` rules live whenever it is used. Such a request stays pending until an approver
 rejects it, the user cancels it or its deadline passes; nothing else changes it. The request keeps a snapshot of
 the application name for display after the application is deleted.
 

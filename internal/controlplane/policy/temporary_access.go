@@ -3,6 +3,7 @@ package policy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -179,6 +180,7 @@ func (s *Service) personsOf(ctx context.Context, userIDs []string) (map[string]P
 // appTarget is the IF-8 target of an event about an application: its
 // hostname as for access decisions, or the snapshot name when the
 // application no longer exists.
+// It reads the application, so callers take it before they lock rows.
 func (s *Service) appTarget(ctx context.Context, appID, snapshot string) adminaudit.Target {
 	t := adminaudit.Target{Type: "application", ID: appID, Name: truncate(snapshot, 256)}
 	if app, err := s.applications.GetApplication(ctx, appID); err == nil && app.Hostname != nil {
@@ -210,8 +212,9 @@ func timestamp(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.
 
 // revokedAccessEvents writes one IF-8 access.revoke per session for the
 // dependent IF-5 grants a temporary grant's end revoked (reason
-// temporary_access_ended).
-func revokedAccessEvents(ctx context.Context, tx pgx.Tx, at time.Time, target adminaudit.Target, temporaryGrantID string, revoked []dependentGrant) error {
+// temporary_access_ended). The actor is whoever ended the grant: the
+// revoking admin, or the expiry job.
+func revokedAccessEvents(ctx context.Context, tx pgx.Tx, at time.Time, actor adminaudit.Actor, source *adminaudit.Source, target adminaudit.Target, temporaryGrantID string, revoked []dependentGrant) error {
 	bySession := map[string][]string{}
 	var order []string
 	for _, d := range revoked {
@@ -223,7 +226,8 @@ func revokedAccessEvents(ctx context.Context, tx pgx.Tx, at time.Time, target ad
 	for _, sid := range order {
 		ev := auditEvent{
 			ID: newID(), Time: timestamp(at), Class: "access", Action: "revoke", Outcome: "success",
-			Actor:     auditActor{Type: "system", ID: jobActor},
+			Source:    auditSourceOf(source),
+			Actor:     auditActor{Type: actor.Type, ID: actor.ID, Name: actor.Name, IDP: actor.IdP},
 			Target:    &auditTarget{Type: target.Type, ID: target.ID, Name: target.Name},
 			SessionID: sid, Component: "controlplane",
 			Details: map[string]any{"reason": "temporary_access_ended", "grant_jtis": bySession[sid], "temporary_grant_id": temporaryGrantID},
@@ -234,6 +238,16 @@ func revokedAccessEvents(ctx context.Context, tx pgx.Tx, at time.Time, target ad
 	}
 	return nil
 }
+
+func auditSourceOf(s *adminaudit.Source) *auditSource {
+	if s == nil {
+		return nil
+	}
+	return &auditSource{IP: s.IP, UserAgent: s.UserAgent}
+}
+
+// jobActorOf is the IF-8 actor of the expiry jobs.
+var jobActorOf = adminaudit.Actor{Type: "system", ID: jobActor}
 
 // decider is the Admin API principal deciding a request, checked against
 // ADR-0069 decision 5.
@@ -355,8 +369,25 @@ func (s *Service) approve(ctx context.Context, id string, ifMatch *string, durat
 				"The approved duration must be whole minutes, at least 15 minutes and at most the requested duration.")
 		}
 	}
+	// Section 4.3 is re-checked for the requester before any lock is held,
+	// so the application and policy reads never wait on this transaction's
+	// locks: the application still exists and is enabled, its policy still
+	// offers time-limited access, and the approved duration is within the
+	// current maximum (ADR-0069 decision 3). The requester's groups are
+	// those saved with the request; the grant evaluates user and group
+	// rules live whenever it is used.
+	offered, _, d, err := s.offered(ctx, cur.ApplicationID, requesterSession(cur), nil, s.now())
+	if err != nil {
+		return cur, err
+	}
+	maxDuration := time.Duration(d.result.MaxDurationHours) * time.Hour
+	target := s.appTarget(ctx, cur.ApplicationID, cur.ApplicationName)
 	var out AccessRequestRecord
 	err = s.temp.tx(ctx, func(tx pgx.Tx) error {
+		// Lock order everywhere: user and application lock, then rows.
+		if err := lockUserApplication(ctx, tx, cur.UserID, cur.ApplicationID); err != nil {
+			return err
+		}
 		r, err := getRequest(ctx, tx, id, true)
 		if err != nil {
 			return err
@@ -368,21 +399,19 @@ func (s *Service) approve(ctx context.Context, id string, ifMatch *string, durat
 		if r.Effective(now) != RequestPending {
 			return refuse(409, "request_not_pending", "The access request is no longer pending.")
 		}
-		if err := lockUserApplication(ctx, tx, r.UserID, r.ApplicationID); err != nil {
-			return err
-		}
 		if active, err := activeGrantExists(ctx, tx, r.UserID, r.ApplicationID, now); err != nil {
 			return err
 		} else if active {
 			return refuse(409, "access_active", "The user already holds an active temporary grant for this application.")
 		}
-		ok, _, _, err := s.offered(ctx, r.ApplicationID, requesterSession(r), nil, now)
-		if err != nil {
-			return err
-		}
-		if !ok {
+		if !offered {
 			return refuse(409, "request_not_requestable",
 				"The application was deleted or disabled, or its policy no longer offers time-limited access to the requester.")
+		}
+		if approved > maxDuration {
+			return refuse(422, "duration_out_of_range", fmt.Sprintf(
+				"The approved duration exceeds the maximum of %d hours that the policy now allows; approve a shorter duration.",
+				d.result.MaxDurationHours))
 		}
 		before := map[string]any{"status": RequestPending}
 		typ, aid, aname := actorFields(dc.principal)
@@ -406,7 +435,7 @@ func (s *Service) approve(ctx context.Context, id string, ifMatch *string, durat
 		if r.DecisionComment != nil {
 			details["comment"] = *r.DecisionComment
 		}
-		ev, err := adminEvent(ctx, "request_approve", s.appTarget(ctx, r.ApplicationID, r.ApplicationName), before,
+		ev, err := adminEvent(ctx, "request_approve", target, before,
 			map[string]any{"status": RequestApproved, "approved_duration_s": int(approved / time.Second), "temporary_grant_id": g.ID}, details)
 		if err != nil {
 			return err
@@ -447,6 +476,7 @@ func (s *Service) reject(ctx context.Context, id string, ifMatch *string, commen
 	if comment != nil && utf8.RuneCountInString(*comment) > maxDecisionCommentChars {
 		return cur, refuse(422, "validation_failed", "The comment may have at most 500 characters.")
 	}
+	target := s.appTarget(ctx, cur.ApplicationID, cur.ApplicationName)
 	var out AccessRequestRecord
 	err = s.temp.tx(ctx, func(tx pgx.Tx) error {
 		r, err := getRequest(ctx, tx, id, true)
@@ -470,7 +500,7 @@ func (s *Service) reject(ctx context.Context, id string, ifMatch *string, commen
 		if r.DecisionComment != nil {
 			details["comment"] = *r.DecisionComment
 		}
-		ev, err := adminEvent(ctx, "request_reject", s.appTarget(ctx, r.ApplicationID, r.ApplicationName),
+		ev, err := adminEvent(ctx, "request_reject", target,
 			map[string]any{"status": RequestPending}, map[string]any{"status": RequestRejected}, details)
 		if err != nil {
 			return err
@@ -501,6 +531,11 @@ func (s *Service) revoke(ctx context.Context, id string, ifMatch *string, reason
 	if n := utf8.RuneCountInString(reason); n < 1 || n > maxDecisionCommentChars {
 		return TemporaryGrantRecord{}, refuse(422, "validation_failed", "The reason must have 1 to 500 characters.")
 	}
+	pre, err := getTemporaryGrant(ctx, s.temp.querier(), id, false)
+	if err != nil {
+		return pre, err
+	}
+	target := s.appTarget(ctx, pre.ApplicationID, pre.ApplicationName)
 	var out TemporaryGrantRecord
 	err = s.temp.tx(ctx, func(tx pgx.Tx) error {
 		g, err := getTemporaryGrant(ctx, tx, id, true)
@@ -524,7 +559,6 @@ func (s *Service) revoke(ctx context.Context, id string, ifMatch *string, reason
 		if err != nil {
 			return err
 		}
-		target := s.appTarget(ctx, g.ApplicationID, g.ApplicationName)
 		ev, err := adminEvent(ctx, "grant_revoke", target, before,
 			map[string]any{"status": GrantRevoked, "revoked_at": timestamp(now)},
 			map[string]any{"access_request_id": g.AccessRequestID, "user_id": g.UserID, "temporary_grant_id": g.ID, "reason": reason})
@@ -534,7 +568,7 @@ func (s *Service) revoke(ctx context.Context, id string, ifMatch *string, reason
 		if err := appendEvent(ctx, tx, ev.ID, ev); err != nil {
 			return err
 		}
-		if err := revokedAccessEvents(ctx, tx, now, target, g.ID, revoked); err != nil {
+		if err := revokedAccessEvents(ctx, tx, now, ev.Actor, ev.Source, target, g.ID, revoked); err != nil {
 			return err
 		}
 		g.RevokedAt, g.EndedAt, g.EndedReason = &now, &now, "revoked"
@@ -597,8 +631,13 @@ func (s *Service) ExpireTemporaryGrants(ctx context.Context) error {
 }
 
 func (s *Service) expireGrant(ctx context.Context, id string) (bool, error) {
+	pre, err := getTemporaryGrant(ctx, s.temp.querier(), id, false)
+	if err != nil {
+		return false, err
+	}
+	target := s.appTarget(ctx, pre.ApplicationID, pre.ApplicationName)
 	done := false
-	err := s.temp.tx(ctx, func(tx pgx.Tx) error {
+	err = s.temp.tx(ctx, func(tx pgx.Tx) error {
 		g, err := getTemporaryGrant(ctx, tx, id, true)
 		if err != nil {
 			return err
@@ -614,14 +653,13 @@ func (s *Service) expireGrant(ctx context.Context, id string) (bool, error) {
 		if err != nil {
 			return err
 		}
-		target := s.appTarget(ctx, g.ApplicationID, g.ApplicationName)
 		ev := systemEvent(now, "grant_expire", target, map[string]any{
 			"access_request_id": g.AccessRequestID, "user_id": g.UserID, "temporary_grant_id": g.ID, "not_after": timestamp(g.NotAfter),
 		})
 		if err := appendEvent(ctx, tx, ev.ID, ev); err != nil {
 			return err
 		}
-		if err := revokedAccessEvents(ctx, tx, now, target, g.ID, revoked); err != nil {
+		if err := revokedAccessEvents(ctx, tx, now, jobActorOf, nil, target, g.ID, revoked); err != nil {
 			return err
 		}
 		done = true
@@ -640,8 +678,13 @@ func (s *Service) ExpireAccessRequests(ctx context.Context) error {
 		return nil
 	}
 	for {
+		// The targets are read before the transaction locks any row.
+		targets, err := s.pendingTargets(ctx, s.now())
+		if err != nil {
+			return err
+		}
 		n := 0
-		err := s.temp.tx(ctx, func(tx pgx.Tx) error {
+		err = s.temp.tx(ctx, func(tx pgx.Tx) error {
 			now := s.now()
 			rows, err := tx.Query(ctx, `SELECT id::text FROM access_requests WHERE status = 'pending' AND decision_deadline <= $1
 				ORDER BY decision_deadline LIMIT 100 FOR UPDATE SKIP LOCKED`, now)
@@ -662,7 +705,7 @@ func (s *Service) ExpireAccessRequests(ctx context.Context) error {
 				return err
 			}
 			for _, id := range ids {
-				if err := s.expireRequest(ctx, tx, id, now); err != nil {
+				if err := expireRequest(ctx, tx, id, now, targets); err != nil {
 					return err
 				}
 			}
@@ -675,9 +718,39 @@ func (s *Service) ExpireAccessRequests(ctx context.Context) error {
 	}
 }
 
+// pendingTargets returns the IF-8 targets of the applications of pending
+// requests past their deadline, keyed by application ID.
+func (s *Service) pendingTargets(ctx context.Context, now time.Time) (map[string]adminaudit.Target, error) {
+	rows, err := s.temp.querier().Query(ctx, `SELECT DISTINCT ON (application_id) application_id::text, application_name
+		FROM access_requests WHERE status = 'pending' AND decision_deadline <= $1 ORDER BY application_id LIMIT 1000`, now)
+	if err != nil {
+		return nil, err
+	}
+	type app struct{ id, name string }
+	var apps []app
+	for rows.Next() {
+		var a app
+		if err := rows.Scan(&a.id, &a.name); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		apps = append(apps, a)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make(map[string]adminaudit.Target, len(apps))
+	for _, a := range apps {
+		out[a.id] = s.appTarget(ctx, a.id, a.name)
+	}
+	return out, nil
+}
+
 // expireRequest records one locked pending request past its deadline as
-// expired, with decided_at at the deadline.
-func (s *Service) expireRequest(ctx context.Context, tx pgx.Tx, id string, now time.Time) error {
+// expired, with decided_at at the deadline. targets holds the event target
+// per application; a missing one falls back to the snapshot name.
+func expireRequest(ctx context.Context, tx pgx.Tx, id string, now time.Time, targets map[string]adminaudit.Target) error {
 	r, err := getRequest(ctx, tx, id, true)
 	if err != nil {
 		return err
@@ -690,8 +763,11 @@ func (s *Service) expireRequest(ctx context.Context, tx pgx.Tx, id string, now t
 	if err := decideRequest(ctx, tx, r); err != nil {
 		return err
 	}
-	ev := systemEvent(now, "request_expire", s.appTarget(ctx, r.ApplicationID, r.ApplicationName),
-		map[string]any{"access_request_id": r.ID, "user_id": r.UserID})
+	target, ok := targets[r.ApplicationID]
+	if !ok {
+		target = adminaudit.Target{Type: "application", ID: r.ApplicationID, Name: truncate(r.ApplicationName, 256)}
+	}
+	ev := systemEvent(now, "request_expire", target, map[string]any{"access_request_id": r.ID, "user_id": r.UserID})
 	return appendEvent(ctx, tx, ev.ID, ev)
 }
 

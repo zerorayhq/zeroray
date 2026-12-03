@@ -16,6 +16,7 @@ import (
 	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
 	"github.com/zerorayhq/zeroray/internal/contracts"
+	"github.com/zerorayhq/zeroray/internal/controlplane/core/adminaudit"
 )
 
 // AccessRequestService is the IF-2 Edge API service through which portal
@@ -171,6 +172,10 @@ func (a *AccessRequestService) CreateAccessRequest(ctx context.Context, req *edg
 	if ip.IsValid() {
 		rec.clientIP = ip.String()
 	}
+	targets := map[string]adminaudit.Target{optID(app.Id): {Type: "application", ID: optID(app.Id), Name: deref(app.Hostname)}}
+	if targets[optID(app.Id)].Name == "" {
+		targets = nil
+	}
 	var out AccessRequestRecord
 	err = s.temp.tx(ctx, func(tx pgx.Tx) error {
 		if err := lockUserApplication(ctx, tx, userID, optID(app.Id)); err != nil {
@@ -214,7 +219,7 @@ func (a *AccessRequestService) CreateAccessRequest(ctx context.Context, req *edg
 			return err
 		}
 		for _, id := range stale {
-			if err := s.expireRequest(ctx, tx, id, now); err != nil {
+			if err := expireRequest(ctx, tx, id, now, targets); err != nil {
 				return err
 			}
 		}
@@ -296,6 +301,12 @@ func (a *AccessRequestService) CancelAccessRequest(ctx context.Context, req *edg
 	if ip.IsValid() {
 		rec.clientIP = ip.String()
 	}
+	// The event target reads the application, so it is taken before the
+	// row lock.
+	var target adminaudit.Target
+	if pre, err := getRequest(ctx, s.temp.querier(), req.GetAccessRequestId(), false); err == nil {
+		target = s.appTarget(ctx, pre.ApplicationID, pre.ApplicationName)
+	}
 	var out AccessRequestRecord
 	var now time.Time
 	err = s.temp.tx(ctx, func(tx pgx.Tx) error {
@@ -314,7 +325,6 @@ func (a *AccessRequestService) CancelAccessRequest(ctx context.Context, req *edg
 		if err := decideRequest(ctx, tx, r); err != nil {
 			return err
 		}
-		target := s.appTarget(ctx, r.ApplicationID, r.ApplicationName)
 		rec.at, rec.applicationID, rec.appHostname = now, r.ApplicationID, target.Name
 		ev := rec.base("request_cancel")
 		ev.Details = map[string]any{"access_request_id": r.ID}

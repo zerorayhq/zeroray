@@ -147,10 +147,11 @@ type TemporaryAccessStore interface {
 	// insertDependentGrant records an IF-5 grant that depends on a
 	// temporary grant. It locks the temporary grant FOR SHARE, re-reads
 	// revoked_at and not_after, and inserts the access_grants row only
-	// when the grant is still active at now; ok is false otherwise
+	// when the grant is still active at clock(), read after the lock; ok is
+	// false otherwise
 	// (api/spec/policy-evaluation.md section 4.4). use, when set, is
 	// written once per session and grant in the same transaction.
-	insertDependentGrant(ctx context.Context, g GrantRecord, temporaryGrantID string, now time.Time, use *grantUse) (ok bool, err error)
+	insertDependentGrant(ctx context.Context, g GrantRecord, temporaryGrantID string, clock func() time.Time, use *grantUse) (ok bool, err error)
 	// tx runs fn in a transaction.
 	tx(ctx context.Context, fn func(pgx.Tx) error) error
 	// querier reads outside a transaction.
@@ -187,7 +188,7 @@ func (s *PGStore) temporaryGrants(ctx context.Context, userID, appID string, now
 	return out, rows.Err()
 }
 
-func (s *PGStore) insertDependentGrant(ctx context.Context, g GrantRecord, temporaryGrantID string, now time.Time, use *grantUse) (bool, error) {
+func (s *PGStore) insertDependentGrant(ctx context.Context, g GrantRecord, temporaryGrantID string, clock func() time.Time, use *grantUse) (bool, error) {
 	ok := false
 	err := s.tx(ctx, func(tx pgx.Tx) error {
 		var revokedAt *time.Time
@@ -200,6 +201,9 @@ func (s *PGStore) insertDependentGrant(ctx context.Context, g GrantRecord, tempo
 		if err != nil {
 			return err
 		}
+		// The clock is read after the row lock, so a grant that ends while
+		// this transaction waits for the lock is seen as ended.
+		now := clock()
 		if revokedAt != nil || !(policy.TemporaryGrant{NotBefore: notBefore, NotAfter: notAfter}).ActiveAt(now) {
 			return nil
 		}

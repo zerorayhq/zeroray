@@ -78,6 +78,7 @@ const (
 	taAliceIdP = "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e7b04" // same email at another IdP
 	taByEmail  = "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e7b05" // same IdP, other key, same email in other case
 	taBob      = "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e7b06" // second requester
+	taByName   = "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e7b07" // same IdP, other key and email, same username in other case
 	taAliceTok = "ta-alice-token-0000000000000000000000000000"
 	taBobTok   = "ta-bob-token-00000000000000000000000000000000"
 	taAliceSID = "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e7c01"
@@ -89,6 +90,7 @@ const (
 type taEnv struct {
 	h        *harness
 	pg       *PGStore
+	owner    *pgxpool.Pool // migration owner, for setup the runtime role may not do
 	ar       *AccessRequestService
 	appID    string
 	policyID string
@@ -100,7 +102,7 @@ type taEnv struct {
 // access of at most 4 hours to grp-ops. The caller holds pgMu.
 func newTAEnv(t *testing.T) *taEnv {
 	t.Helper()
-	pg := pgStore(t)
+	pg, owner := pgStoreWithOwner(t)
 	ctx := context.Background()
 	for _, idp := range []string{exIDP, taOtherIDP} {
 		if _, err := pg.Pool.Exec(ctx, `INSERT INTO identity_providers (id, display_name, type, issuer, client_id, client_secret_sealed,
@@ -117,6 +119,7 @@ func newTAEnv(t *testing.T) *taEnv {
 		{taAliceIdP, taOtherIDP, "pk-alice", taAlice + "@example.org", "alice"},
 		{taByEmail, exIDP, "pk-other", "  " + taAlice + "@EXAMPLE.ORG", "erin"},
 		{taBob, exIDP, "pk-bob", taBob + "@example.org", "bob"},
+		{taByName, exIDP, "pk-frank", "frank@example.org", " ALICE "},
 	}
 	for _, u := range users {
 		var key *string
@@ -137,7 +140,7 @@ func newTAEnv(t *testing.T) *taEnv {
 	pid := h.createPolicy(t, "Ops on request", KindPolicy, `{"all":[`+groupRule("grp-ops")+`,{"rule":"temporary_access","max_hours":4}]}`)
 	appID := newAppID()
 	h.apps.put(app(appID, "crm", pid))
-	return &taEnv{h: h, pg: pg, ar: h.svc.AccessRequests(), appID: appID, policyID: pid, c: edgev1.NewAccessServiceClient(serve(t, h))}
+	return &taEnv{h: h, pg: pg, owner: owner, ar: h.svc.AccessRequests(), appID: appID, policyID: pid, c: edgev1.NewAccessServiceClient(serve(t, h))}
 }
 
 func (e *taEnv) create(t *testing.T, token string, d time.Duration) *edgev1.CreateAccessRequestResponse {
@@ -221,6 +224,19 @@ func opCode(err error) string {
 		return "error: " + err.Error()
 	}
 	return ""
+}
+
+// insertPending writes a pending request directly, for refusal-order
+// states the service itself never creates.
+func (e *taEnv) insertPending(t *testing.T, userID, sessionID, appID string) {
+	t.Helper()
+	now := e.h.clock.Now()
+	if _, err := e.pg.Pool.Exec(context.Background(), `INSERT INTO access_requests (id, user_id, user_idp_id, user_subject, session_id,
+		application_id, application_name, status, requested_duration_s, justification, created_at, decision_deadline)
+		VALUES ($1, $2, $3, 'subject', $4, $5, 'app', 'pending', 3600, 'x', $6, $7)`,
+		newID(), userID, exIDP, sessionID, appID, now, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func refusalOf(r *edgev1.CreateAccessRequestResponse) edgev1.AccessRequestRefusal {
@@ -315,6 +331,13 @@ func TestAccessRequestLifecycle(t *testing.T) {
 	}
 
 	evs := e.outbox(t)
+	for _, ev := range evs {
+		if ev["action"] == "revoke" {
+			if a, _ := ev["actor"].(map[string]any); a["type"] != "admin" || a["id"] != taCarol {
+				t.Errorf("access.revoke of an admin revocation has actor %v", ev["actor"])
+			}
+		}
+	}
 	for action, want := range map[string]int{"request_create": 1, "request_approve": 1, "grant_use": 2, "grant_revoke": 1, "revoke": 2} {
 		if got := countAction(evs, "access", action); got != want {
 			t.Errorf("access.%s events: %d, want %d", action, got, want)
@@ -355,9 +378,34 @@ func TestRefusalOrder(t *testing.T) {
 	e.h.apps.put(app(allowed, "wiki", pid))
 	r, err := e.ar.CreateAccessRequest(ctx, &edgev1.CreateAccessRequestRequest{SessionToken: taBobTok, Context: reqCtx(), ApplicationId: allowed,
 		RequestedDuration: durationpb.New(time.Hour), Justification: "x"})
-	if err != nil || (refusalOf(r) != edgev1.AccessRequestRefusal_ACCESS_REQUEST_REFUSAL_ACCESS_ALLOWED &&
-		refusalOf(r) != edgev1.AccessRequestRefusal_ACCESS_REQUEST_REFUSAL_NOT_REQUESTABLE) {
+	if err != nil || refusalOf(r) != edgev1.AccessRequestRefusal_ACCESS_REQUEST_REFUSAL_ACCESS_ALLOWED {
 		t.Errorf("already allowed: %v %v", r, err)
+	}
+	// Allowed outranks a bad duration.
+	r, err = e.ar.CreateAccessRequest(ctx, &edgev1.CreateAccessRequestRequest{SessionToken: taBobTok, Context: reqCtx(), ApplicationId: allowed,
+		RequestedDuration: durationpb.New(time.Minute), Justification: "x"})
+	if err != nil || refusalOf(r) != edgev1.AccessRequestRefusal_ACCESS_REQUEST_REFUSAL_ACCESS_ALLOWED {
+		t.Errorf("allowed before duration: %v %v", r, err)
+	}
+	// Pending outranks allowed: a pending request filed before the policy
+	// allowed the user outright.
+	e.insertPending(t, taBob, taBobSID, allowed)
+	r, err = e.ar.CreateAccessRequest(ctx, &edgev1.CreateAccessRequestRequest{SessionToken: taBobTok, Context: reqCtx(), ApplicationId: allowed,
+		RequestedDuration: durationpb.New(time.Hour), Justification: "x"})
+	if err != nil || refusalOf(r) != edgev1.AccessRequestRefusal_ACCESS_REQUEST_REFUSAL_REQUEST_PENDING {
+		t.Errorf("pending before allowed: %v %v", r, err)
+	}
+	// An active grant outranks pending (and allowed, which the grant
+	// implies): alice's pending request is approved, then another pending
+	// row appears beside the grant.
+	pending, err := e.ar.ListAccessRequests(ctx, &edgev1.ListAccessRequestsRequest{SessionToken: taAliceTok, Context: reqCtx()})
+	if err != nil || len(pending.GetAccessRequests()) != 1 {
+		t.Fatalf("alice's requests: %v %v", pending, err)
+	}
+	e.mustApprove(t, pending.GetAccessRequests()[0].GetAccessRequestId())
+	e.insertPending(t, taAlice, taAliceSID, e.appID)
+	if r := e.create(t, taAliceTok, time.Minute); refusalOf(r) != edgev1.AccessRequestRefusal_ACCESS_REQUEST_REFUSAL_ACCESS_ACTIVE {
+		t.Errorf("active grant before pending: %v", r)
 	}
 	// Unknown application.
 	r, err = e.ar.CreateAccessRequest(ctx, &edgev1.CreateAccessRequestRequest{SessionToken: taBobTok, Context: reqCtx(), ApplicationId: newAppID(),
@@ -383,6 +431,7 @@ func TestSelfDecisionRule(t *testing.T) {
 		{"same users.id", asAdmin(taAlice), "self_decision_forbidden"},
 		{"same IdP and person_key", asAdmin(taAliceAlt), "self_decision_forbidden"},
 		{"same IdP and email, other case and spaces", asAdmin(taByEmail), "self_decision_forbidden"},
+		{"same IdP and username, other case and spaces", asAdmin(taByName), "self_decision_forbidden"},
 		{"no person_key", asAdmin(taNoKey), "person_key_missing"},
 		{"unknown admin (break-glass)", asAdmin("0193a3e5-6c1e-7a40-9b6e-2f1c4d5e7bff"), "person_key_missing"},
 		{"api token", contracts.WithPrincipal(context.Background(), contracts.Principal{Type: "api_token", ID: newAppID(), Name: "ci",
@@ -518,6 +567,37 @@ func TestNotRequestableAtApproval(t *testing.T) {
 	}
 }
 
+// TestApprovalMaxDurationNow re-computes the maximum duration at approval:
+// a request filed for 4 hours under max_hours 4 cannot be approved for 4
+// hours once the policy allows only 1 (ADR-0069 decision 3, FR-POL-09).
+func TestApprovalMaxDurationNow(t *testing.T) {
+	pgMu.Lock()
+	defer pgMu.Unlock()
+	e := newTAEnv(t)
+	id := e.mustCreate(t, taAliceTok, 4*time.Hour)
+	var doc adminapi.PolicyDocument
+	if err := json.Unmarshal([]byte(`{"schema":"zeroray.policy/v1","root":{"all":[`+groupRule("grp-ops")+
+		`,{"rule":"temporary_access","max_hours":1}]}}`), &doc); err != nil {
+		t.Fatal(err)
+	}
+	ur, err := e.h.svc.AdminHandlers().UpdatePolicy(adminCtx, adminapi.UpdatePolicyRequestObject{Id: uuid.MustParse(e.policyID),
+		Params: adminapi.UpdatePolicyParams{IfMatch: etagOf(1)}, Body: &adminapi.PolicyUpdate{Document: &doc}})
+	if _, ok := ur.(adminapi.UpdatePolicy200JSONResponse); err != nil || !ok {
+		t.Fatalf("update policy: %#v %v", ur, err)
+	}
+	hr, err := e.h.svc.AccessRequestsHandlers().ApproveAccessRequest(carolCtx, adminapi.ApproveAccessRequestRequestObject{Id: uuid.MustParse(id)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := hr.(adminapi.ApproveAccessRequest422ApplicationProblemPlusJSONResponse); !ok || p.Code == nil || *p.Code != "duration_out_of_range" {
+		t.Fatalf("approve 4 h under max_hours 1: %#v", hr)
+	}
+	r, err := e.h.svc.approve(carolCtx, id, nil, ptr(3600), nil)
+	if err != nil || r.ApprovedDuration != time.Hour {
+		t.Fatalf("approve 1 h: %v %v", r.ApprovedDuration, err)
+	}
+}
+
 // TestDependentGrantCaps checks exp = min(iat + 300 s, floor(not_after)),
 // renew_after = exp and a dgr that ends with the temporary grant, and a
 // deny when less than a second of the temporary grant is left (FR-POL-08,
@@ -529,7 +609,7 @@ func TestDependentGrantCaps(t *testing.T) {
 	ctx := context.Background()
 	tg := e.mustApprove(t, e.mustCreate(t, taAliceTok, time.Hour))
 	end := e.h.clock.Now().Add(100*time.Second + 500*time.Millisecond)
-	if _, err := e.pg.Pool.Exec(ctx, `UPDATE temporary_grants SET not_after = $2 WHERE id = $1`, tg.ID, end); err != nil {
+	if _, err := e.owner.Exec(ctx, `UPDATE temporary_grants SET not_after = $2 WHERE id = $1`, tg.ID, end); err != nil {
 		t.Fatal(err)
 	}
 	d := authorize(t, e.c, taAliceTok, e.appID)
@@ -549,7 +629,7 @@ func TestDependentGrantCaps(t *testing.T) {
 		t.Errorf("exp %v + dgr %v ends after the temporary grant %v", c.EXP, *c.DGR, end)
 	}
 	// Less than one second left: deny without a dependent grant.
-	if _, err := e.pg.Pool.Exec(ctx, `UPDATE temporary_grants SET not_after = $2 WHERE id = $1`, tg.ID, e.h.clock.Now().Add(400*time.Millisecond)); err != nil {
+	if _, err := e.owner.Exec(ctx, `UPDATE temporary_grants SET not_after = $2 WHERE id = $1`, tg.ID, e.h.clock.Now().Add(400*time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
 	if d := authorize(t, e.c, taAliceTok, e.appID); d.GetGrant() != nil {
@@ -580,7 +660,7 @@ func TestRevokeRacesAuthorize(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 		if expire {
-			if _, err := e.pg.Pool.Exec(ctx, `UPDATE temporary_grants SET not_before = $2, not_after = $3 WHERE id = $1`, tg.ID, e.h.clock.Now().Add(-time.Hour), e.h.clock.Now()); err != nil {
+			if _, err := e.owner.Exec(ctx, `UPDATE temporary_grants SET not_before = $2, not_after = $3 WHERE id = $1`, tg.ID, e.h.clock.Now().Add(-time.Hour), e.h.clock.Now()); err != nil {
 				t.Fatal(err)
 			}
 			if err := e.h.svc.ExpireTemporaryGrants(ctx); err != nil {
@@ -638,7 +718,7 @@ func TestExpiryJobsMultiInstance(t *testing.T) {
 		}
 	}
 	// The temporary grant ends while its dependent grant is still valid.
-	if _, err := e.pg.Pool.Exec(ctx, `UPDATE temporary_grants SET not_before = $2, not_after = $3 WHERE id = $1`,
+	if _, err := e.owner.Exec(ctx, `UPDATE temporary_grants SET not_before = $2, not_after = $3 WHERE id = $1`,
 		tg.ID, e.h.clock.Now().Add(-time.Hour), e.h.clock.Now().Add(-time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -711,7 +791,7 @@ func TestRevocationReachesDataPlane(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				if _, err := e.pg.Pool.Exec(ctx, `UPDATE temporary_grants SET not_before = $2, not_after = $3 WHERE id = $1`, tg.ID, e.h.clock.Now().Add(-time.Hour), e.h.clock.Now()); err != nil {
+				if _, err := e.owner.Exec(ctx, `UPDATE temporary_grants SET not_before = $2, not_after = $3 WHERE id = $1`, tg.ID, e.h.clock.Now().Add(-time.Hour), e.h.clock.Now()); err != nil {
 					t.Fatal(err)
 				}
 				if err := e.h.svc.ExpireTemporaryGrants(ctx); err != nil {

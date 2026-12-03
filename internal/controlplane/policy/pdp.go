@@ -669,7 +669,7 @@ func (p *PDP) issue(ctx context.Context, d decision, sess *edgev1.Session, rec *
 		if err != nil {
 			return nil, false, err
 		}
-		ok, err := p.temp.insertDependentGrant(ctx, gr, tg.ID, p.now(), use)
+		ok, err := p.temp.insertDependentGrant(ctx, gr, tg.ID, p.now, use)
 		if err != nil {
 			return nil, false, err
 		}
