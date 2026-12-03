@@ -84,14 +84,21 @@ reach the same URL from inside the cluster, where `*.localhost` does not resolve
    that answers `keycloak.zeroray.localhost` with the Keycloak Service's address.
 2. The k3d profile sets `identity.allow_insecure_issuers` (plain HTTP issuer, development only).
 3. The script fetches the discovery document from inside the control plane pod, then registers the provider
-   through the Admin API (`POST /identity-providers`, client secret from `zeroray-controlplane-oidc`).
+   through the Admin API (`POST /identity-providers`, client secret from `zeroray-controlplane-oidc`) with the
+   realm's separate admin client `zeroray-admin` as `admin_client` (`keycloak.bundled.adminClient`, section 5.2);
+   a provider it reuses gets the admin client by `PATCH`. Admin login redirects to
+   `https://localhost:$ADMIN_PORT/api/admin/v1/auth/callback`, the Admin API port-forward below
+   (`controlplane.identity.adminURL`), which is the admin URL of the e2e harness and of the feature tour's k3d
+   profile.
 
 `E2E_ENV_FILE=<path>` writes the environment for the WS13 end-to-end suite after a successful install
 (mode 0600): `ZERORAY_E2E_ADMIN_URL` and `_ADMIN_TOKEN`, `_POLICY_ADMIN_TOKEN` (an API token with the
 Policy Administrator role, valid one day: policy writes need that role, section 5.9; for a longer-lived cluster create a new one with `POST /api-tokens` using the break-glass token, or rerun the script), `_IDP_ID`, `_PORTAL_URL`, `_ENROLL_URL`, `_CA_FILE` (a bundle of
 the data plane and Admin API certificates), `_RESOLVE` (Keycloak on the port-forward below, every
 other `*.zeroray.localhost` name on 127.0.0.1:443), the realm users and their
-passwords, `_RAY_CMD` and `_STOP_CMD` (the helper below), `_TARGET_HOST=target-web` and
+passwords, the approver of the access request scenario (`_APPROVER_USER=bob`, `_APPROVER_PASSWORD`,
+`_APPROVER_GROUP=engineering`: the scenario maps that realm group to Access Approver for its run and logs bob in to
+the admin UI through the admin client, ADR-0069), `_RAY_CMD` and `_STOP_CMD` (the helper below), `_TARGET_HOST=target-web` and
 `_TARGET_PORT=8080`, and for the remote-access targets `_REMOTE_TARGETS`
 (`ssh=target-ssh:22,telnet=target-telnet:23,vnc=target-vnc:5900,rdp=target-rdp:3389`), `_REMOTE_USER=demo` and
 `_REMOTE_PASSWORD` (random per installation; VNC uses only its first 8 characters). It needs `KEEP_CLUSTER=1`. Values are unquoted, so the file works as a dotenv or

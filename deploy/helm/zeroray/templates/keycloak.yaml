@@ -16,6 +16,9 @@
 {{- if $kc.amr.enabled }}
 {{- $realm = include "zeroray.kc.withAMR" $realm }}
 {{- end }}
+{{- if ($kc.adminClient | default dict).enabled }}
+{{- $realm = include "zeroray.kc.withAdminClient" (list . $realm) }}
+{{- end }}
 {{- if ne (toString $kc.secondFactor) "realm" }}
 {{- $realm = include "zeroray.kc.withSecondFactor" (list $realm $kc.secondFactor) }}
 {{- end }}
