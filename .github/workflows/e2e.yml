@@ -15,7 +15,9 @@ permissions:
 
 concurrency:
   group: e2e-${{ github.ref }}
-  cancel-in-progress: true
+  # On main a push queues behind the running pipeline instead of
+  # cancelling it, so strict V1 runs complete under frequent merges.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   k3d:
@@ -170,12 +172,17 @@ jobs:
           # so look the e2e files up by name.
           live=$(find evidence/e2e -name e2e-live.json | head -n1)
           pw=$(find evidence/e2e -name results.json | head -n1)
+          # Every evidence source is required: the gate must not go green
+          # on unit events alone when the live or browser run produced
+          # nothing (NFR-QA-01).
+          missing=0
           for f in evidence/unit/go-test.json evidence/unit/go-test-pkcs11.json "$live"; do
-            if [ -s "$f" ]; then args+=(-go-json "$f"); else echo "::warning::missing test events: ${f:-e2e-live.json}"; fi
+            if [ -s "$f" ]; then args+=(-go-json "$f"); else echo "::error::missing test events: ${f:-e2e-live.json}"; missing=1; fi
           done
-          if [ -s "$pw" ]; then args+=(-playwright "$pw"); else echo "::warning::missing Playwright results"; fi
+          if [ -s "$pw" ]; then args+=(-playwright "$pw"); else echo "::error::missing Playwright results"; missing=1; fi
           rc=0
           go run ./test/e2e/cmd/tracereport "${args[@]}" || rc=$?
+          [ "$rc" -eq 0 ] && [ "$missing" -ne 0 ] && rc=1
           [ -f bin/e2e/traceability-V1.md ] && cat bin/e2e/traceability-V1.md >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
       - uses: actions/upload-artifact@v7
