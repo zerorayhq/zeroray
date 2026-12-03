@@ -294,7 +294,7 @@ func TestRotateKeepsHalfClosedStream_FR_CON_02(t *testing.T) {
 	old := f.dp.WaitTunnel(wait)
 	eventually(t, "tunnel", func() bool { return f.tunnelWith(f.first) })
 	stream := f.holdStream(t, old)
-	_ = stream.Conn.Close() // half-close while the handler keeps running
+	_ = stream.Close() // half-close while the handler keeps running
 
 	f.current.Store(f.second)
 	f.client.Rotate()
