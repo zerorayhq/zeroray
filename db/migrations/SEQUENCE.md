@@ -52,4 +52,5 @@ Rules:
 | 0029 | ws1 | 0029_ssh_host_key_reset_revision.sql | Pin reset revision of SSH host key pinning on applications, backfilled with the latest revision (ADR-0050 decision 12) |
 | 0030 | ws9 | 0030_audit_events_class_action_time_idx.sql | Index audit_events on (class, action, time, seq) for time-windowed list queries, built concurrently (ADR-0067) |
 | 0031 | ws2 | 0031_person_key.sql | Person identifier claim on identity providers, person_key on users with backfill, Access Approver role on role mappings and API tokens (ADR-0069) |
+| 0032 | ws3 | 0032_temporary_access.sql | Access requests, temporary grants, temporary grant uses and access_grants.temporary_grant_id (ADR-0069) |
 <!-- migrations:end -->

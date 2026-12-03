@@ -65,6 +65,9 @@ type PDP struct {
 	degradedGrace func() time.Duration
 	// remote builds the signed remote connection parameters (IF-3).
 	remote *remote
+	// temp is the time-limited access store (ADR-0069); nil turns
+	// temporary_access rules false.
+	temp TemporaryAccessStore
 }
 
 var _ edgev1.AccessServiceServer = (*PDP)(nil)
@@ -116,6 +119,30 @@ type decision struct {
 	policyVersion int
 	result        policy.Result
 	reason        string // empty on allow
+	// requestID maps the temporary grants passed to the engine to their
+	// access requests (ADR-0069).
+	requestID map[string]string
+}
+
+// dependsOn returns the temporary grant an allow depends on, or nil
+// (api/spec/policy-evaluation.md section 4.4).
+func (d decision) dependsOn() *policy.TemporaryGrant {
+	if d.reason != "" || !d.result.DependsOnTemporaryGrant {
+		return nil
+	}
+	return d.result.TemporaryGrant
+}
+
+// decideOpts adjusts one evaluation.
+type decideOpts struct {
+	// decisionID names the webhook calls; empty generates one.
+	decisionID string
+	// noCalls starts no webhook call (eligibility checks of ADR-0069).
+	noCalls bool
+	// exclude names temporary grants to evaluate as if they did not exist:
+	// grants found revoked or ended when a dependent grant was recorded
+	// (section 4.4).
+	exclude map[string]bool
 }
 
 func denyReason(reason string) edgev1.DenyReason {
@@ -231,7 +258,7 @@ func clientAddr(rc *edgev1.RequestContext) netip.Addr {
 // depends on (section 7.4 items 3 and 4). decisionID names the calls; empty
 // generates one. Errors are infrastructure failures; every policy outcome
 // is a decision.
-func (p *PDP) decide(ctx context.Context, app adminapi.Application, sess *edgev1.Session, rc *edgev1.RequestContext, now time.Time, decisionID string) (decision, error) {
+func (p *PDP) decide(ctx context.Context, app adminapi.Application, sess *edgev1.Session, rc *edgev1.RequestContext, now time.Time, opts decideOpts) (decision, error) {
 	d := decision{app: app, appFound: true}
 	if !app.Enabled {
 		d.reason = policy.ReasonApplicationDisabled
@@ -272,6 +299,24 @@ func (p *PDP) decide(ctx context.Context, app adminapi.Application, sess *edgev1
 		return d, nil
 	}
 	in := policy.Input{Time: now, Subject: subject(sess), Client: p.enrich.requestClient(rc)}
+	// The user's unrevoked temporary grants for this application, read
+	// only when the policy has a temporary_access rule (ADR-0069).
+	if compiled.HasTemporaryAccess() && p.temp != nil {
+		refs, err := p.temp.temporaryGrants(ctx, sess.GetUser().GetUserId(), d.policyAppID(), now)
+		if err != nil {
+			return d, err
+		}
+		for _, r := range refs {
+			if opts.exclude[r.grant.ID] {
+				continue
+			}
+			in.TemporaryGrants = append(in.TemporaryGrants, r.grant)
+			if d.requestID == nil {
+				d.requestID = map[string]string{}
+			}
+			d.requestID[r.grant.ID] = r.requestID
+		}
+	}
 	eps := compiled.Endpoints()
 	if len(eps) > 0 && p.webhooks != nil {
 		if in.Webhooks, err = p.webhooks.verdicts(ctx, sess, eps); err != nil {
@@ -280,14 +325,17 @@ func (p *PDP) decide(ctx context.Context, app adminapi.Application, sess *edgev1
 	}
 	d.result = compiled.Evaluate(in)
 	d.reason = d.result.Reason
-	if len(d.result.WebhookCalls) > 0 && p.webhooks != nil {
+	if len(d.result.WebhookCalls) > 0 && p.webhooks != nil && !opts.noCalls {
 		p.webhooks.start(ctx, callInput{
-			decisionID: decisionID, endpoints: d.result.WebhookCalls, session: sess, app: app,
+			decisionID: opts.decisionID, endpoints: d.result.WebhookCalls, session: sess, app: app,
 			client: in.Client, userAgent: rc.GetUserAgent(), at: now,
 		})
 	}
 	return d, nil
 }
+
+// policyAppID is the ID of the decided application.
+func (d decision) policyAppID() string { return optID(d.app.Id) }
 
 func launchURL(app adminapi.Application) string {
 	host := deref(app.Hostname)
@@ -348,7 +396,7 @@ func (p *PDP) ListApplications(ctx context.Context, req *edgev1.ListApplications
 			return nil, status.Error(codes.Unavailable, "applications unavailable")
 		}
 		for _, app := range page.Items {
-			d, err := p.decide(ctx, app, sr.GetSession(), req.GetContext(), now, "")
+			d, err := p.decide(ctx, app, sr.GetSession(), req.GetContext(), now, decideOpts{})
 			if err != nil {
 				return nil, status.Error(codes.Unavailable, "policy store unavailable")
 			}
@@ -358,6 +406,10 @@ func (p *PDP) ListApplications(ctx context.Context, req *edgev1.ListApplications
 			pa := &edgev1.PortalApplication{
 				ApplicationId: optID(app.Id), Name: app.Name, Protocol: protocolOf(app),
 				LaunchUrl: launchURL(app), RecordingMode: recordingMode(app),
+			}
+			if tg := d.dependsOn(); tg != nil {
+				// The launcher shows when access ends (ADR-0069 decision 8).
+				pa.TemporaryAccessUntil = timestamppb.New(tg.NotAfter)
 			}
 			if app.Description != nil {
 				pa.Description = *app.Description
@@ -438,47 +490,66 @@ func (p *PDP) authorize(ctx context.Context, token, appID string, rc *edgev1.Req
 	if err != nil {
 		return nil, nil, status.Error(codes.Unavailable, "policy store unavailable")
 	}
-	var d decision
 	app, err := p.applications.GetApplication(ctx, appID)
+	appFound := true
 	switch {
 	case errors.Is(err, contracts.ErrNotFound):
-		d = decision{result: policy.NoPolicy(), reason: policy.ReasonNoPolicy}
+		appFound = false
 	case err != nil:
 		return nil, nil, status.Error(codes.Unavailable, "applications unavailable")
 	default:
 		rec.appHostname = deref(app.Hostname)
-		if d, err = p.decide(ctx, app, sess, rc, readAt, rec.decisionID); err != nil {
-			return nil, nil, status.Error(codes.Unavailable, "policy store unavailable")
-		}
 	}
-
-	var ctxHash string
-	if d.reason == "" {
-		if !ip.IsValid() {
-			d.reason = policy.ReasonError // no client IP, no context binding
-		} else if ctxHash, err = grant.ContextHash(ip.String(), rc.GetUserAgent()); err != nil {
-			d.reason = policy.ReasonError
-		}
-	}
-	if d.reason == "" && previousJTI != nil {
-		prev, err := p.store.GetGrant(ctx, *previousJTI)
-		switch {
-		case errors.Is(err, contracts.ErrNotFound):
-			d.reason = policy.ReasonError
-		case err != nil:
-			return nil, nil, status.Error(codes.Unavailable, "policy store unavailable")
-		case prev.SessionID != sess.GetSessionId() || prev.ApplicationID != appID:
-			d.reason = policy.ReasonError
-		case prev.Ctx != ctxHash:
-			d.reason = policy.ReasonContextChanged
-		}
-	}
-	rec.policyID, rec.policyVersion, rec.result, rec.reason = d.policyID, d.policyVersion, d.result, d.reason
 
 	var out *edgev1.Decision
 	var params *commonv1.SignedMessage
-	if d.reason == "" {
-		g, err := p.issue(ctx, d.app, sess, ctxHash, readAt, decidedAt)
+	// A decision that depends on a temporary grant is repeated as if the
+	// grant did not exist when the grant turns out to be revoked or ended
+	// while the dependent IF-5 grant is recorded, or when the capped expiry
+	// is not after iat (api/spec/policy-evaluation.md section 4.4).
+	exclude := map[string]bool{}
+	for attempt := 0; ; attempt++ {
+		d := decision{result: policy.NoPolicy(), reason: policy.ReasonNoPolicy}
+		if appFound {
+			if d, err = p.decide(ctx, app, sess, rc, readAt, decideOpts{decisionID: rec.decisionID, exclude: exclude}); err != nil {
+				return nil, nil, status.Error(codes.Unavailable, "policy store unavailable")
+			}
+		}
+		var ctxHash string
+		if d.reason == "" {
+			if !ip.IsValid() {
+				d.reason = policy.ReasonError // no client IP, no context binding
+			} else if ctxHash, err = grant.ContextHash(ip.String(), rc.GetUserAgent()); err != nil {
+				d.reason = policy.ReasonError
+			}
+		}
+		if d.reason == "" && previousJTI != nil {
+			prev, err := p.store.GetGrant(ctx, *previousJTI)
+			switch {
+			case errors.Is(err, contracts.ErrNotFound):
+				d.reason = policy.ReasonError
+			case err != nil:
+				return nil, nil, status.Error(codes.Unavailable, "policy store unavailable")
+			case prev.SessionID != sess.GetSessionId() || prev.ApplicationID != appID:
+				d.reason = policy.ReasonError
+			case prev.Ctx != ctxHash:
+				d.reason = policy.ReasonContextChanged
+			}
+		}
+		rec.policyID, rec.policyVersion, rec.result, rec.reason = d.policyID, d.policyVersion, d.result, d.reason
+		rec.temporaryGrantID = ""
+		if d.reason != "" {
+			out = denial(rec.decisionID, d.reason)
+			break
+		}
+		g, retry, err := p.issue(ctx, d, sess, &rec, ctxHash, readAt, decidedAt)
+		if retry {
+			if tg := d.dependsOn(); tg != nil && attempt < maxTemporaryRetries {
+				exclude[tg.ID] = true
+				continue
+			}
+			err = errors.New("temporary grant changed during the decision")
+		}
 		if err == nil && isRemote(d.app) {
 			var warnings []string
 			params, warnings, err = p.remote.parameters(ctx, d.app, g)
@@ -491,14 +562,13 @@ func (p *PDP) authorize(ctx context.Context, token, appID string, rc *edgev1.Req
 		}
 		if err != nil {
 			p.log.ErrorContext(ctx, "issue grant", "err", err, "application_id", appID)
-			rec.reason = policy.ReasonError
+			rec.reason, rec.temporaryGrantID = policy.ReasonError, ""
 			out, params = denial(rec.decisionID, policy.ReasonError), nil
 		} else {
 			rec.grantJTI = g.Jti
 			out = &edgev1.Decision{Outcome: &edgev1.Decision_Grant{Grant: g}}
 		}
-	} else {
-		out = denial(rec.decisionID, d.reason)
+		break
 	}
 
 	ar, err := rec.record()
@@ -536,40 +606,92 @@ func denial(decisionID, reason string) *edgev1.Decision {
 	return &edgev1.Decision{Outcome: &edgev1.Decision_Denial{Denial: dn}}
 }
 
+// maxTemporaryRetries bounds how often a decision is repeated without a
+// temporary grant that changed while it was being recorded.
+const maxTemporaryRetries = 4
+
 // issue signs and records a grant (IF-5). decidedAt is the database clock
 // read before the decision read the application (Store.Clock).
-func (p *PDP) issue(ctx context.Context, app adminapi.Application, sess *edgev1.Session, ctxHash string, iat, decidedAt time.Time) (*edgev1.AccessGrant, error) {
+//
+// For an allow that depends on a temporary grant (section 4.4 of
+// policy-evaluation.md, ADR-0069 decisions 6 and 7) the expiry is capped at
+// the grant's end in whole seconds, the degraded grace so that exp + dgr
+// does not pass it, a capped grant gets renew_after = exp, and the IF-5
+// grant is recorded with the temporary grant under a FOR SHARE lock. retry
+// reports that the decision must be repeated as if the temporary grant did
+// not exist: the capped expiry is not after iat, or the grant was revoked
+// or ended before the record committed.
+func (p *PDP) issue(ctx context.Context, d decision, sess *edgev1.Session, rec *decisionRecord, ctxHash string, iat, decidedAt time.Time) (g *edgev1.AccessGrant, retry bool, err error) {
+	app := d.app
+	exp, dgr := iat.Add(grant.Lifetime), p.grace(ctx)
+	tg := d.dependsOn()
+	capped := false
+	if tg != nil {
+		if end := tg.NotAfter.Truncate(time.Second); end.Before(exp) {
+			exp, capped = end, true
+		}
+		if !exp.After(iat) {
+			return nil, true, nil
+		}
+		if rest := tg.NotAfter.Sub(exp).Truncate(time.Second); *dgr > rest {
+			dgr = &rest
+		}
+	}
 	c := grant.Claims{
 		JTI: newID(), SID: sess.GetSessionId(), Sub: sess.GetUser().GetUserId(), App: optID(app.Id), CG: app.RayGroupId.String(),
-		IAT: iat, EXP: iat.Add(grant.Lifetime), Ctx: ctxHash, Flags: flagsOf(app), DGR: p.grace(ctx),
+		IAT: iat, EXP: exp, Ctx: ctxHash, Flags: flagsOf(app), DGR: dgr,
 	}
 	payload, err := grant.Payload(c)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	token, kid, err := p.signer.SignGrant(ctx, payload)
 	if err != nil {
-		return nil, fmt.Errorf("sign grant: %w", err)
+		return nil, false, fmt.Errorf("sign grant: %w", err)
 	}
 	if !strings.HasPrefix(token, grant.Header) || kid == "" {
-		return nil, errors.New("sign grant: signer returned no v4.public token or key ID")
+		return nil, false, errors.New("sign grant: signer returned no v4.public token or key ID")
 	}
-	if err := p.store.InsertGrant(ctx, GrantRecord{
+	gr := GrantRecord{
 		JTI: c.JTI, SessionID: c.SID, UserID: c.Sub, ApplicationID: c.App, RayGroupID: c.CG,
 		Ctx: c.Ctx, IssuedAt: c.IAT, ExpiresAt: c.EXP, DecidedAt: decidedAt,
 		IDPID: sess.GetUser().GetIdpId(), Subject: sess.GetUser().GetSubject(),
-	}); err != nil {
-		return nil, err
+	}
+	if tg == nil {
+		if err := p.store.InsertGrant(ctx, gr); err != nil {
+			return nil, false, err
+		}
+	} else {
+		if p.temp == nil {
+			return nil, false, errors.New("temporary grant without a temporary access store")
+		}
+		use, err := rec.grantUse(tg.ID, d.requestID[tg.ID], c.JTI)
+		if err != nil {
+			return nil, false, err
+		}
+		ok, err := p.temp.insertDependentGrant(ctx, gr, tg.ID, p.now(), use)
+		if err != nil {
+			return nil, false, err
+		}
+		if !ok {
+			return nil, true, nil
+		}
+		rec.temporaryGrantID = tg.ID
 	}
 	if p.metrics != nil {
 		p.metrics.grantsIssued.Inc()
 	}
+	renewAfter := c.EXP.Add(-renewBefore)
+	if capped {
+		// Renewed at most once, at its end (access-grant.md section 2.3).
+		renewAfter = c.EXP
+	}
 	return &edgev1.AccessGrant{
 		Token: token, Jti: c.JTI, ApplicationId: c.App, RayGroupId: c.CG,
 		IssuedAt: timestamppb.New(c.IAT), ExpiresAt: timestamppb.New(c.EXP),
-		RenewAfter: timestamppb.New(c.EXP.Add(-renewBefore)),
+		RenewAfter: timestamppb.New(renewAfter),
 		Flags:      &commonv1.GrantFlags{Clipboard: c.Flags.Clipboard, FileTransfer: c.Flags.FileTransfer},
-	}, nil
+	}, false, nil
 }
 
 // WatchRevocations implements AccessService (section 7.5, FR-POL-07).
