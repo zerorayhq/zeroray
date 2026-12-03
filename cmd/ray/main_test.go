@@ -231,6 +231,16 @@ func TestEndToEnd_FR_CON_01(t *testing.T) {
 	for _, e := range metrics.CheckExposition(spec, component, mfs) {
 		t.Error(e)
 	}
+	// The readiness checks of observability.md section 2.2 are exposed
+	// under their specified names, on which the Zabbix template keys
+	// (FR-MON-02, FR-MON-03, #43).
+	checks, err := metrics.LoadChecks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range metrics.CheckReadiness(checks, component, mfs) {
+		t.Error(e)
+	}
 	for _, want := range []string{
 		`zeroray_ray_streams_open{stream_type="tcp"} 0`,
 		`zeroray_ray_stream_rejects_total{reason="grant_missing"} 1`,

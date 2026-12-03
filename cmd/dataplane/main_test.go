@@ -132,9 +132,10 @@ func TestPeerListenerConfig(t *testing.T) {
 	}
 }
 
-// TestMetricsExposition covers FR-MON-02 and #139: the data plane exposes
+// TestMetricsExposition covers FR-MON-02 and #43: the data plane exposes
 // every metric of observability.md section 3.4 for its component with the
-// specified type and labels, and no undocumented one.
+// specified type and labels, no undocumented one, and the readiness checks
+// of section 2.2.
 func TestMetricsExposition(t *testing.T) {
 	p := apptest.Start(t, run, nil)
 	_, body := p.Get(t, "observability", "/metrics")
@@ -150,6 +151,16 @@ func TestMetricsExposition(t *testing.T) {
 	// does not list that prefix yet (reported to WS10 on #106).
 	mfs = slices.DeleteFunc(mfs, func(mf *dto.MetricFamily) bool { return strings.HasPrefix(mf.GetName(), "promhttp_") })
 	for _, e := range metrics.CheckExposition(spec, component, mfs) {
+		t.Error(e)
+	}
+	// The readiness checks of observability.md section 2.2 are exposed
+	// under their specified names, on which the Zabbix template keys
+	// (FR-MON-02, FR-MON-03, #43).
+	checks, err := metrics.LoadChecks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range metrics.CheckReadiness(checks, component, mfs) {
 		t.Error(e)
 	}
 	for _, want := range []string{
