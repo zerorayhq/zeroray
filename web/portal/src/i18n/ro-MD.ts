@@ -79,7 +79,9 @@ export const roMD = {
   "denied.reason.application_disabled": "Această aplicație este dezactivată.",
   "denied.reason.context_changed": "Conexiunea dumneavoastră s-a schimbat de la autentificare. Autentificați-vă din nou pentru a continua.",
   "denied.reason.error": "Accesul nu a putut fi verificat. Încercați din nou mai târziu.",
+  "denied.reason.second_factor_required": "La autentificare nu ați folosit un al doilea factor. Autentificați-vă din nou cu cheia de securitate sau cu un cod unic.",
   "denied.contact": "Dacă credeți că este o greșeală, contactați administratorul și comunicați-i ID-ul cererii.",
+  "denied.signInAgain": "Autentificați-vă din nou",
 
   "error.title": "Ceva nu a funcționat",
   "error.body": "Cererea nu a putut fi finalizată.",
@@ -88,6 +90,7 @@ export const roMD = {
   "error.notFound": "Această aplicație nu există sau nu mai este disponibilă pentru dumneavoastră.",
   "error.network": "Serverul nu poate fi accesat. Verificați conexiunea și încercați din nou.",
   "error.loginFailed": "Autentificarea nu a reușit. Încercați din nou.",
+  "error.reauthenticationFailed": "Furnizorul de identitate nu v-a cerut să vă autentificați din nou. Închideți browserul și încercați din nou sau contactați administratorul.",
   "error.handoffBindingMismatch": "Linkul de autentificare a fost deschis în alt browser sau datele sale de autentificare lipsesc. Deschideți din nou aplicația din acest browser.",
   "error.ticketExpired": "Linkul către aplicație a expirat. Deschideți din nou aplicația.",
   "error.loginExpired": "Autentificarea a durat prea mult și a fost oprită din motive de securitate. Începeți din nou.",

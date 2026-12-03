@@ -175,7 +175,9 @@ func TestSecurity_MFAPerPolicy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		requireDenied(t, page, hwkApp, "policy_denied", expect)
+		// Only the MFA rule fails, so the reason names the missing second
+		// factor (policy-evaluation.md section 4.2, ADR-0065).
+		requireDenied(t, page, hwkApp, "second_factor_required", expect)
 		sess := user.Me.Session.Id
 		if _, err := harness.FindAudit(ctx, sys, harness.AuditQuery{Class: adminapi.ListAuditEventsParamsClassAccess, Action: "deny",
 			SessionID: &sess, TargetID: &hwkApp.ID, Since: start}); err != nil {

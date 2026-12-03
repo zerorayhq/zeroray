@@ -54,6 +54,17 @@ var deniedTitle = [7]string{"Access denied", "Zugriff verweigert", "Accesso nega
 var errorTitle = [7]string{"Error", "Fehler", "Errore", "Ошибка", "Грешка", "Chyba", "Eroare"}
 
 var deniedText = map[string][7]string{
+	// FR-IDN-04: the policy denied only because the login used no
+	// second factor; the portal offers /auth/start?prompt=login.
+	"second_factor_required": {
+		"Your sign-in did not use a second factor. Sign in again with your security key or one-time code.",
+		"Bei Ihrer Anmeldung wurde kein zweiter Faktor verwendet. Melden Sie sich erneut mit Ihrem Sicherheitsschlüssel oder einem Einmalcode an.",
+		"Il tuo accesso non ha usato un secondo fattore. Accedi di nuovo con la tua chiave di sicurezza o un codice monouso.",
+		"При входе не использовался второй фактор. Войдите снова с ключом безопасности или одноразовым кодом.",
+		"При влизането ви не е използван втори фактор. Влезте отново с ключа си за сигурност или с еднократен код.",
+		"Při přihlášení nebyl použit druhý faktor. Přihlaste se znovu pomocí bezpečnostního klíče nebo jednorázového kódu.",
+		"La autentificare nu ați folosit un al doilea factor. Autentificați-vă din nou cu cheia de securitate sau cu un cod unic.",
+	},
 	"policy_denied": {
 		"You are not allowed to open this application.",
 		"Sie dürfen diese Anwendung nicht öffnen.",
@@ -155,6 +166,17 @@ var errorText = map[string][7]string{
 		"Приложението в момента е недостъпно.",
 		"Aplikace je momentálně nedostupná.",
 		"Aplicația nu poate fi accesată în prezent.",
+	},
+	// FR-IDN-04: a prompt=login login came back without a new
+	// authentication at the identity provider.
+	"reauthentication_failed": {
+		"The identity provider did not ask you to sign in again. Close the browser and try again, or contact your administrator.",
+		"Der Identitätsanbieter hat Sie nicht erneut zur Anmeldung aufgefordert. Schließen Sie den Browser und versuchen Sie es erneut, oder wenden Sie sich an Ihren Administrator.",
+		"Il provider di identità non ti ha chiesto di accedere di nuovo. Chiudi il browser e riprova oppure contatta l'amministratore.",
+		"Поставщик удостоверений не запросил повторный вход. Закройте браузер и повторите попытку или обратитесь к администратору.",
+		"Доставчикът на самоличност не поиска да влезете отново. Затворете браузъра и опитайте отново или се свържете с администратора.",
+		"Poskytovatel identity si nevyžádal nové přihlášení. Zavřete prohlížeč a zkuste to znovu, nebo se obraťte na správce.",
+		"Furnizorul de identitate nu v-a cerut să vă autentificați din nou. Închideți browserul și încercați din nou sau contactați administratorul.",
 	},
 	"request_too_large": {
 		"The request is too large for this application.",

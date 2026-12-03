@@ -78,7 +78,9 @@ export const de = {
   "denied.reason.application_disabled": "Diese Anwendung ist deaktiviert.",
   "denied.reason.context_changed": "Ihre Verbindung hat sich seit der Anmeldung geändert. Melden Sie sich erneut an, um fortzufahren.",
   "denied.reason.error": "Der Zugriff konnte nicht geprüft werden. Versuchen Sie es später erneut.",
+  "denied.reason.second_factor_required": "Bei Ihrer Anmeldung wurde kein zweiter Faktor verwendet. Melden Sie sich erneut mit Ihrem Sicherheitsschlüssel oder einem Einmalcode an.",
   "denied.contact": "Wenn Sie dies für einen Fehler halten, wenden Sie sich an Ihre Administration und nennen Sie die Anfrage-ID.",
+  "denied.signInAgain": "Erneut anmelden",
 
   "error.title": "Etwas ist schiefgelaufen",
   "error.body": "Die Anfrage konnte nicht abgeschlossen werden.",
@@ -87,6 +89,7 @@ export const de = {
   "error.notFound": "Diese Anwendung existiert nicht oder steht Ihnen nicht mehr zur Verfügung.",
   "error.network": "Der Server ist nicht erreichbar. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
   "error.loginFailed": "Die Anmeldung war nicht erfolgreich. Versuchen Sie es erneut.",
+  "error.reauthenticationFailed": "Der Identitätsanbieter hat Sie nicht erneut zur Anmeldung aufgefordert. Schließen Sie den Browser und versuchen Sie es erneut, oder wenden Sie sich an Ihren Administrator.",
   "error.handoffBindingMismatch": "Der Anmeldelink wurde in einem anderen Browser geöffnet oder seine Anmeldedaten fehlen. Öffnen Sie die Anwendung in diesem Browser erneut.",
   "error.ticketExpired": "Der Link zur Anwendung ist abgelaufen. Öffnen Sie die Anwendung erneut.",
   "error.loginExpired": "Die Anmeldung hat zu lange gedauert und wurde aus Sicherheitsgründen abgebrochen. Starten Sie sie erneut.",

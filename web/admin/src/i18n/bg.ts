@@ -420,6 +420,7 @@ export const bg: Record<MessageKey, string> = {
 
   "reason.allowed": "Разрешено",
   "reason.policy_denied": "Отказано от политиката",
+  "reason.second_factor_required": "Отказано: при входа не е използван втори фактор",
   "reason.pending": "Изчакване на външна проверка",
   "reason.no_policy": "Няма зададена политика",
   "reason.policy_invalid": "Политиката не може да се използва",

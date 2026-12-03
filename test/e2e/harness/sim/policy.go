@@ -38,16 +38,25 @@ func (s *System) decide(sess *session, app *adminapi.Application, rc *edgev1.Req
 	if p == nil || !p.Enabled {
 		return "policy_invalid"
 	}
-	if s.eval(p.Document.Root, sess.user, useragent.Parse(rc.GetUserAgent(), rc.GetClientHints())) {
+	ua := useragent.Parse(rc.GetUserAgent(), rc.GetClientHints())
+	if s.eval(p.Document.Root, sess.user, ua, false, true) {
 		return ""
+	}
+	// Counterfactual of api/spec/policy-evaluation.md section 4.2: when
+	// taking every positive mfa rule as true would allow, only the second
+	// factor is missing (FR-IDN-04, ADR-0065).
+	if s.eval(p.Document.Root, sess.user, ua, true, true) {
+		return "second_factor_required"
 	}
 	return "policy_denied"
 }
 
-func (s *System) eval(node map[string]any, u *user, ua useragent.Result) bool {
+// eval evaluates node. With flipMFA set, an mfa rule under positive polarity
+// (an even number of enclosing not nodes) counts as true.
+func (s *System) eval(node map[string]any, u *user, ua useragent.Result, flipMFA, positive bool) bool {
 	if all, ok := node["all"].([]any); ok {
 		for _, n := range all {
-			if m, ok := n.(map[string]any); !ok || !s.eval(m, u, ua) {
+			if m, ok := n.(map[string]any); !ok || !s.eval(m, u, ua, flipMFA, positive) {
 				return false
 			}
 		}
@@ -55,14 +64,14 @@ func (s *System) eval(node map[string]any, u *user, ua useragent.Result) bool {
 	}
 	if anyOf, ok := node["any"].([]any); ok {
 		for _, n := range anyOf {
-			if m, ok := n.(map[string]any); ok && s.eval(m, u, ua) {
+			if m, ok := n.(map[string]any); ok && s.eval(m, u, ua, flipMFA, positive) {
 				return true
 			}
 		}
 		return false
 	}
 	if not, ok := node["not"].(map[string]any); ok {
-		return !s.eval(not, u, ua)
+		return !s.eval(not, u, ua, flipMFA, !positive)
 	}
 	in, _ := node["in"].([]any)
 	switch node["rule"] {
@@ -78,6 +87,9 @@ func (s *System) eval(node map[string]any, u *user, ua useragent.Result) bool {
 		// ignores acr: simulated runs are not evidence for FR-IDN-04. Only
 		// the live run against an identity provider that sends amr counts
 		// (docs/security/threat-model.md, finding F7).
+		if flipMFA && positive {
+			return true
+		}
 		methods, _ := node["methods"].([]any)
 		for _, v := range methods {
 			for _, m := range simAMR {

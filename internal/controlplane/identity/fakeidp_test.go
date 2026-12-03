@@ -47,6 +47,8 @@ type fakeUser struct {
 	groups                     []string
 	amr                        []string
 	disabled                   bool
+	// authTime, when set, is sent as the auth_time claim (FR-IDN-04).
+	authTime time.Time
 	// fixture replaces the generated claims (recorded Entra ID shape).
 	fixture map[string]any
 }
@@ -238,6 +240,9 @@ func (f *fakeIdP) claims(u *fakeUser) map[string]any {
 	}
 	if len(u.groups) > 0 { // like Keycloak's group mapper: no claim without groups
 		c["groups"] = u.groups
+	}
+	if !u.authTime.IsZero() {
+		c["auth_time"] = u.authTime.Unix()
 	}
 	if f.tid != "" {
 		c["tid"] = f.tid

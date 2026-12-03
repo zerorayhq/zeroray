@@ -420,6 +420,7 @@ export const ru: Record<MessageKey, string> = {
 
   "reason.allowed": "Разрешено",
   "reason.policy_denied": "Запрещено политикой",
+  "reason.second_factor_required": "Запрещено: при входе не использован второй фактор",
   "reason.pending": "Ожидание внешней проверки",
   "reason.no_policy": "Политика не назначена",
   "reason.policy_invalid": "Политику нельзя использовать",

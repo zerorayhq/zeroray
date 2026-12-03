@@ -48,4 +48,5 @@ Rules:
 | 0025 | ws1 | 0025_edge_links.sql | Edge links held by each control plane replica, for the IF-1 data plane state (ADR-0063) |
 | 0026 | ws2 | 0026_session_logout_hint.sql | Entra ID login_hint of a portal session for logout_hint at logout (ADR-0062) |
 | 0027 | ws1 | 0027_config_issued_at.sql | issued_at of the signed ray configuration per configuration revision, kept monotonic across replicas |
+| 0028 | ws2 | 0028_login_prompt.sql | Forced re-authentication flag on login transactions (prompt=login, FR-IDN-04) |
 <!-- migrations:end -->

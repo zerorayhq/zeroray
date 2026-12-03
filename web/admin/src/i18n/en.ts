@@ -419,6 +419,7 @@ export const en = {
 
   "reason.allowed": "Allowed",
   "reason.policy_denied": "Denied by the policy",
+  "reason.second_factor_required": "Denied: no second factor at sign-in",
   "reason.pending": "Waiting for an external check",
   "reason.no_policy": "No policy assigned",
   "reason.policy_invalid": "Policy not usable",

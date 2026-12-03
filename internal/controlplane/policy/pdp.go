@@ -122,6 +122,8 @@ func denyReason(reason string) edgev1.DenyReason {
 	switch reason {
 	case policy.ReasonPolicyDenied:
 		return edgev1.DenyReason_DENY_REASON_POLICY_DENIED
+	case policy.ReasonSecondFactorRequired:
+		return edgev1.DenyReason_DENY_REASON_SECOND_FACTOR_REQUIRED
 	case policy.ReasonPending:
 		return edgev1.DenyReason_DENY_REASON_PENDING
 	case policy.ReasonNoPolicy:

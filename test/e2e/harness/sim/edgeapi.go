@@ -240,10 +240,11 @@ func (s *System) logout(_ context.Context, r *edgev1.LogoutRequest) (*edgev1.Log
 }
 
 var denyReasons = map[string]edgev1.DenyReason{
-	"policy_denied":        edgev1.DenyReason_DENY_REASON_POLICY_DENIED,
-	"no_policy":            edgev1.DenyReason_DENY_REASON_NO_POLICY,
-	"policy_invalid":       edgev1.DenyReason_DENY_REASON_POLICY_INVALID,
-	"application_disabled": edgev1.DenyReason_DENY_REASON_APPLICATION_DISABLED,
+	"policy_denied":          edgev1.DenyReason_DENY_REASON_POLICY_DENIED,
+	"second_factor_required": edgev1.DenyReason_DENY_REASON_SECOND_FACTOR_REQUIRED,
+	"no_policy":              edgev1.DenyReason_DENY_REASON_NO_POLICY,
+	"policy_invalid":         edgev1.DenyReason_DENY_REASON_POLICY_INVALID,
+	"application_disabled":   edgev1.DenyReason_DENY_REASON_APPLICATION_DISABLED,
 }
 
 // decision evaluates and audits an access decision and signs the access
