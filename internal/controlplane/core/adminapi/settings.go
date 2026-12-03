@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
+	"github.com/zerorayhq/zeroray/internal/contracts"
 	"github.com/zerorayhq/zeroray/internal/controlplane/core/adminaudit"
 	"github.com/zerorayhq/zeroray/internal/controlplane/core/store"
 )
@@ -106,8 +107,17 @@ func (s *Server) UpdateSettings(ctx context.Context, req adminapi.UpdateSettings
 		if err != nil {
 			return err
 		}
-		next := before
+		// A separate copy: merging into a shallow copy of before would write
+		// through its pointer members and so record the new values as the
+		// before of the audit event (FR-AUD-02).
+		next, err := s.settingsToAPI(cur)
+		if err != nil {
+			return err
+		}
 		if err := mergeJSON(&next, req.Body); err != nil {
+			return err
+		}
+		if err := s.validateApproverIdP(ctx, req.Body); err != nil {
 			return err
 		}
 		if t := next.UpstreamTrust; t != nil && t.CaBundlePem != nil {
@@ -141,6 +151,31 @@ func (s *Server) UpdateSettings(ctx context.Context, req adminapi.UpdateSettings
 		return nil, err
 	}
 	return adminapi.UpdateSettings200JSONResponse{Body: out, Headers: adminapi.UpdateSettings200ResponseHeaders{ETag: out.Etag}}, nil
+}
+
+// validateApproverIdP checks that a patch setting
+// policy.access_approver_idp_id names an existing identity provider
+// (FR-ADM-05, ADR-0069 decision 5, amendment #147). Only existence is
+// checked: a disabled provider or one without admin_client is accepted and
+// makes every decision fail closed. Null (clear) and an absent field need
+// no check.
+func (s *Server) validateApproverIdP(ctx context.Context, patch *adminapi.SettingsUpdate) error {
+	if patch == nil || patch.Policy == nil || !patch.Policy.AccessApproverIdpId.IsSpecified() || patch.Policy.AccessApproverIdpId.IsNull() {
+		return nil
+	}
+	id, err := patch.Policy.AccessApproverIdpId.Get()
+	if err != nil {
+		return err
+	}
+	if s.Identities == nil {
+		return nil
+	}
+	if _, err := s.Identities.GetIdentityProvider(ctx, id.String()); errors.Is(err, contracts.ErrNotFound) {
+		return fieldError("/policy/access_approver_idp_id", "No identity provider has this ID.")
+	} else if err != nil {
+		return err
+	}
+	return nil
 }
 
 // validateCABundle accepts an empty bundle or one or more PEM CERTIFICATE

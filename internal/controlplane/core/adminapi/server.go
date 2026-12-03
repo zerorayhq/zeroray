@@ -4,7 +4,9 @@
 // optimistic concurrency (ETag and If-Match) and RFC 9457 problem details.
 //
 // WS1 implements the Applications, Ray groups, Rays and
-// Settings areas here (FR-ADM-03). The other areas are implemented by WS2,
+// Settings areas here (FR-ADM-03); a settings patch that sets
+// policy.access_approver_idp_id must name an existing identity provider
+// (FR-ADM-05, ADR-0069 decision 5). The other areas are implemented by WS2,
 // WS3, WS9, WS10 and WS11 and plugged in through contracts.AdminHandlers;
 // an area that is not plugged in yet answers 501 after authorization.
 package adminapi
@@ -72,6 +74,10 @@ type Server struct {
 	RevocationQueued func()
 	// Policies validates policy assignments (WS3); nil skips the check.
 	Policies contracts.PolicyReader
+	// Identities validates Settings.policy.access_approver_idp_id (WS2,
+	// FR-ADM-05, ADR-0069 decision 5); nil skips the check, which fails
+	// closed at decision time for an ID that names no provider.
+	Identities contracts.IdentityReader
 	// Runtime supplies the online state of rays; may be nil.
 	Runtime RayRuntime
 	Logger  *slog.Logger

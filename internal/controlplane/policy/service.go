@@ -4,7 +4,12 @@
 // resources and their PostgreSQL store, and time-limited access with
 // approval (priority L, ADR-0069: the IF-2 AccessRequestService, the IF-1
 // areas "Access requests" and "Temporary grants", grants that depend on a
-// temporary grant and the expiry jobs). Evaluation itself is the pure
+// temporary grant and the expiry jobs). Decisions on access requests by
+// admin users follow the approver identity provider rule of ADR-0069
+// decision 5 (amendment #147, approver_idp.go): the setting
+// Settings.policy.access_approver_idp_id and every identity provider page
+// are read for approve, reject, allowed_actions and
+// AccessRequestList.decisions_blocked_reason. Evaluation itself is the pure
 // library internal/policy.
 package policy
 
@@ -28,10 +33,14 @@ type Config struct {
 	Store        Store
 	Signer       contracts.GrantSigner       // WS11, signs grants with the signer key
 	Applications contracts.ApplicationReader // WS1
-	Identities   contracts.IdentityReader    // WS2; nil skips the IdP existence check
-	Sessions     SessionResolver             // WS2 AuthService, the session view with groups
-	SessionStore contracts.SessionReader     // WS2, session token hashes for revocations
-	Audit        contracts.AuditSink         // WS9
+	// Identities is WS2's reader. Nil skips the IdP existence check of
+	// policies and leaves the approver identity provider rule without
+	// providers, so every decision by an admin user fails closed with
+	// approver_idp_not_configured (ADR-0069 decision 5).
+	Identities   contracts.IdentityReader
+	Sessions     SessionResolver         // WS2 AuthService, the session view with groups
+	SessionStore contracts.SessionReader // WS2, session token hashes for revocations
+	Audit        contracts.AuditSink     // WS9
 	// RuleTypes overrides the rule types accepted when saving; default
 	// DefaultRuleTypes.
 	RuleTypes []string
@@ -77,8 +86,9 @@ type Config struct {
 	// Nil uses Signer when it also implements contracts.RayKeySource.
 	RayKeys contracts.RayKeySource
 	// Settings reads Settings.policy.access_request_pending_timeout_seconds
-	// for new access requests (WS1, priority L, ADR-0069). Nil uses the
-	// default of 24 hours.
+	// for new access requests and access_approver_idp_id for decisions
+	// (WS1, priority L, ADR-0069). Nil uses the default of 24 hours and
+	// leaves the approver identity provider unset.
 	Settings contracts.SettingsReader
 	// Persons reads the person identity of users records for the
 	// self-decision rule of access requests (WS2's users table, ADR-0069

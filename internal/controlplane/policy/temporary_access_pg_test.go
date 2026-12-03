@@ -95,6 +95,9 @@ type taEnv struct {
 	appID    string
 	policyID string
 	c        edgev1.AccessServiceClient
+	// ids and settings feed the approver identity provider rule.
+	ids      *taIdentities
+	settings *taSettings
 }
 
 // newTAEnv seeds two identity providers, the users records of the
@@ -131,7 +134,15 @@ func newTAEnv(t *testing.T) *taEnv {
 			t.Fatal(err)
 		}
 	}
-	h := newHarnessWith(t, pg, func(c *Config) { c.Persons = pgPersons{pool: pg.Pool} })
+	// exIDP allows admin login and taOtherIDP is portal-only, so with the
+	// setting unset exIDP is the approver identity provider (ADR-0069
+	// decision 5, amendment #147).
+	ids := newTAIdentities(taIdP(exIDP, true, true), taIdP(taOtherIDP, true, false))
+	st := &taSettings{}
+	h := newHarnessWith(t, pg, func(c *Config) {
+		c.Persons = pgPersons{pool: pg.Pool}
+		c.Identities, c.Settings = ids, st
+	})
 	alice := session(taAliceSID, taAlice, "grp-ops")
 	h.sessions.put(taAliceTok, alice)
 	alice2 := session(taAliceS2, taAlice, "grp-ops")
@@ -140,7 +151,8 @@ func newTAEnv(t *testing.T) *taEnv {
 	pid := h.createPolicy(t, "Ops on request", KindPolicy, `{"all":[`+groupRule("grp-ops")+`,{"rule":"temporary_access","max_hours":4}]}`)
 	appID := newAppID()
 	h.apps.put(app(appID, "crm", pid))
-	return &taEnv{h: h, pg: pg, owner: owner, ar: h.svc.AccessRequests(), appID: appID, policyID: pid, c: edgev1.NewAccessServiceClient(serve(t, h))}
+	return &taEnv{h: h, pg: pg, owner: owner, ar: h.svc.AccessRequests(), appID: appID, policyID: pid, c: edgev1.NewAccessServiceClient(serve(t, h)),
+		ids: ids, settings: st}
 }
 
 func (e *taEnv) create(t *testing.T, token string, d time.Duration) *edgev1.CreateAccessRequestResponse {
@@ -433,7 +445,10 @@ func TestSelfDecisionRule(t *testing.T) {
 		{"same IdP and email, other case and spaces", asAdmin(taByEmail), "self_decision_forbidden"},
 		{"same IdP and username, other case and spaces", asAdmin(taByName), "self_decision_forbidden"},
 		{"no person_key", asAdmin(taNoKey), "person_key_missing"},
-		{"unknown admin (break-glass)", asAdmin("0193a3e5-6c1e-7a40-9b6e-2f1c4d5e7bff"), "person_key_missing"},
+		// Without a users record the admin user has no identity provider,
+		// so the approver identity provider rule, which precedes
+		// person_key_missing, refuses first (ADR-0069 decision 5, #147).
+		{"unknown admin (break-glass)", asAdmin("0193a3e5-6c1e-7a40-9b6e-2f1c4d5e7bff"), "approver_idp_mismatch"},
 		{"api token", contracts.WithPrincipal(context.Background(), contracts.Principal{Type: "api_token", ID: newAppID(), Name: "ci",
 			Roles: []adminapi.PrincipalRoles{adminapi.PrincipalRolesPolicyAdministrator}}), "approval_requires_user"},
 		{"auditor", asAdmin(taCarol, adminapi.PrincipalRolesAuditor), "forbidden"},
@@ -462,10 +477,16 @@ func TestSelfDecisionRule(t *testing.T) {
 	if got := resp.(adminapi.GetAccessRequest200JSONResponse).Body.AllowedActions; len(got) != 2 {
 		t.Errorf("allowed_actions for carol: %v", got)
 	}
-	// The same email at another identity provider is another person.
+	// The same email at another identity provider is another person. That
+	// provider becomes the approver identity provider for this step
+	// (ADR-0069 decision 5, amendment #147).
+	e.ids.set(taIdP(exIDP, true, true), taIdP(taOtherIDP, true, true))
+	e.settings.setApprover(taOtherIDP)
 	if _, err := e.h.svc.approve(asAdmin(taAliceIdP), id, nil, nil, nil); err != nil {
 		t.Fatalf("approve by a record of another IdP: %v", err)
 	}
+	e.ids.set(taIdP(exIDP, true, true), taIdP(taOtherIDP, true, false))
+	e.settings.setApprover("")
 	// 403 through the handler carries the problem code.
 	id2 := e.mustCreate(t, taBobTok, time.Hour)
 	hr, err := e.h.svc.AccessRequestsHandlers().ApproveAccessRequest(asAdmin(taBob), adminapi.ApproveAccessRequestRequestObject{Id: uuid.MustParse(id2)})
@@ -696,6 +717,7 @@ func TestExpiryJobsMultiInstance(t *testing.T) {
 	e.mustCreate(t, taBobTok, time.Hour)
 	other := newHarnessWith(t, e.pg, func(c *Config) {
 		c.Persons = pgPersons{pool: e.pg.Pool}
+		c.Identities, c.Settings = e.ids, e.settings
 		c.Applications = e.h.apps
 	})
 	run := func(job func(*Service) error) {

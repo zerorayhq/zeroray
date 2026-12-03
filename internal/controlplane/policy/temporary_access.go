@@ -255,6 +255,11 @@ type decider struct {
 	principal contracts.Principal
 	person    Person
 	hasPerson bool
+	// approverRefusal is the problem code of the approver identity
+	// provider rule (ADR-0069 decision 5, amendment #147), "" when it
+	// allows the caller or was not evaluated (Service.requestDecider sets
+	// it).
+	approverRefusal string
 }
 
 func (s *Service) decider(ctx context.Context) (decider, error) {
@@ -278,7 +283,8 @@ func (d decider) canWrite() bool {
 
 // check returns the refusal of a decision on a request of who, in the order
 // of the contract: only a person approves (API tokens may reject), only
-// admin users decide, nobody decides their own request, and an admin user
+// admin users decide, an admin user decides only through the approver
+// identity provider, nobody decides their own request, and an admin user
 // needs a person identifier.
 func (d decider) check(approve bool, who Person) *opError {
 	switch {
@@ -291,6 +297,9 @@ func (d decider) check(approve bool, who Person) *opError {
 		return nil
 	case d.principal.Type != adminapi.PrincipalTypeAdminUser:
 		return refuse(403, "forbidden", "This principal cannot decide access requests.")
+	case d.approverRefusal != "":
+		// Before the self-decision checks: it depends on the caller alone.
+		return refuse(403, d.approverRefusal, approverIdPDetail[d.approverRefusal])
 	case d.principal.ID == who.UserID:
 		return refuse(403, "self_decision_forbidden", "You cannot decide your own access request.")
 	case !d.hasPerson || !d.person.HasPersonKey():
@@ -300,6 +309,26 @@ func (d decider) check(approve bool, who Person) *opError {
 		return refuse(403, "self_decision_forbidden", "You cannot decide your own access request.")
 	}
 	return nil
+}
+
+// blockedReason returns IF-1 AccessRequestList.decisions_blocked_reason:
+// the refusal of every decision that depends on the caller alone, the
+// first in the order of check, for an admin user with a deciding role; nil
+// for everyone else, API tokens included.
+func (d decider) blockedReason() *adminapi.AccessRequestListDecisionsBlockedReason {
+	if d.principal.Type != adminapi.PrincipalTypeAdminUser || !d.canWrite() {
+		return nil
+	}
+	var r adminapi.AccessRequestListDecisionsBlockedReason
+	switch {
+	case d.approverRefusal != "":
+		r = adminapi.AccessRequestListDecisionsBlockedReason(d.approverRefusal)
+	case !d.hasPerson || !d.person.HasPersonKey():
+		r = adminapi.AccessRequestListDecisionsBlockedReasonPersonKeyMissing
+	default:
+		return nil
+	}
+	return &r
 }
 
 // requestActions returns IF-1 AccessRequest.allowed_actions for the caller.
@@ -347,7 +376,7 @@ func (s *Service) approve(ctx context.Context, id string, ifMatch *string, durat
 	if err != nil {
 		return cur, err
 	}
-	dc, err := s.decider(ctx)
+	dc, err := s.requestDecider(ctx)
 	if err != nil {
 		return cur, err
 	}
@@ -462,7 +491,7 @@ func (s *Service) reject(ctx context.Context, id string, ifMatch *string, commen
 	if err != nil {
 		return cur, err
 	}
-	dc, err := s.decider(ctx)
+	dc, err := s.requestDecider(ctx)
 	if err != nil {
 		return cur, err
 	}
