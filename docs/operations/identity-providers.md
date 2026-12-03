@@ -37,6 +37,17 @@ the login page lists every enabled provider by `display_name`.
 Claim mapping defaults: `preferred_username` for the user name, `email`, `name` for the display name, and
 `groups` for the groups. Change them with `claims` if your provider uses other names.
 
+## Several providers and access request approvals
+
+Administrators approve and reject access requests only when they signed in through the **approver identity
+provider** (ADR-0069 decision 5, amendment #147). While the setting is not set, that is the only enabled provider
+with an `admin_client`. As soon as a second enabled provider gets an `admin_client`, nobody can approve or reject
+until a System Administrator chooses one (`PATCH $ADMIN/settings` with
+`{"policy": {"access_approver_idp_id": "<provider ID>"}}`, or *System > Settings*, *Approver identity provider*).
+Set it whenever you register more than one provider. Disabling the chosen provider is allowed and stops all
+decisions until it is enabled again or another is chosen; deleting it is refused with 409 `in_use` while the
+setting names it. Details: [admin guide, section 22](../manuals/admin-guide.md#approver-identity-provider).
+
 ## Keycloak
 
 1. In the realm, create a client `zeroray`: client authentication on, standard flow on, direct access

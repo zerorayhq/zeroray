@@ -1,9 +1,13 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"slices"
@@ -259,11 +263,13 @@ func TestAccessRequest_RequestRejectCancel(t *testing.T) {
 // the admin UI through the identity provider's admin_client
 // (ZERORAY_E2E_APPROVER_*, default the allowed user) with a role mapping the
 // test creates for its run, is refused a decision on their own request
-// (FR-ADM-05), approves a user's request with a shorter duration, the user
-// reaches the application through the ray with the end time on the launcher
-// (FR-POL-08, FR-POL-09), a second request is refused while the grant is
-// active, revocation ends access within 10 seconds (FR-POL-10), and every
-// step is audited (FR-AUD-05). With ZERORAY_E2E_ACCESS_EXPIRY=1 a 15-minute
+// (FR-ADM-05), is refused every decision with approver_idp_not_configured
+// while Settings.policy.access_approver_idp_id names a disabled provider
+// (FR-ADM-05, amendment #147; restored at once), approves a user's request
+// with a shorter duration, the user reaches the application through the ray
+// with the end time on the launcher (FR-POL-08, FR-POL-09), a second request
+// is refused while the grant is active, revocation ends access within 10
+// seconds (FR-POL-10), and every step is audited (FR-AUD-05). With ZERORAY_E2E_ACCESS_EXPIRY=1 a 15-minute
 // grant is also left to expire (FR-POL-10); give go test -timeout 30m then.
 // The whole test skips when the installation offers no admin login.
 func TestAccessRequest_ApproveUseRevoke(t *testing.T) {
@@ -336,6 +342,10 @@ func TestAccessRequest_ApproveUseRevoke(t *testing.T) {
 		if r.StatusCode() != http.StatusForbidden || problemCode(r.Body) != "self_decision_forbidden" {
 			t.Errorf("rejection of one's own request: status %d code %q, want 403 self_decision_forbidden", r.StatusCode(), problemCode(r.Body))
 		}
+	})
+
+	t.Run("FR-ADM-05 decisions fail closed while the approver identity provider cannot approve", func(t *testing.T) {
+		checkApproverIdpRule(t, ctx, sys, approver, idp, run, requestID)
 	})
 
 	var grant uuid.UUID
@@ -519,6 +529,292 @@ func removeApproverMappings(t *testing.T, ctx context.Context, sys harness.Syste
 		del, err := sys.Admin().DeleteAdminRoleMappingWithResponse(ctx, *m.Id, &adminapi.DeleteAdminRoleMappingParams{IfMatch: cur.HTTPResponse.Header.Get("ETag")})
 		if err != nil || del.StatusCode() >= 300 {
 			t.Errorf("remove Access Approver mapping %s: %v", *m.Id, statusOf(del, err))
+		}
+	}
+}
+
+// approverIdpPrefix starts the display name of the disabled identity
+// provider the approver identity provider check creates; leftovers of
+// crashed runs are removed by it.
+const approverIdpPrefix = "e2e approver idp"
+
+// checkApproverIdpRule checks the approver identity provider rule of
+// ADR-0069 decision 5 (amendment #147, FR-ADM-05) on a live installation.
+// It creates a disabled run-scoped identity provider, points
+// Settings.policy.access_approver_idp_id at it and expects every decision by
+// the approver to fail closed with 403 approver_idp_not_configured (approve
+// and reject, allowed_actions, decisions_blocked_reason) and the provider to
+// be undeletable while the setting names it (409 in_use). It then names the
+// approver's own provider (decisions allowed again) and restores the
+// original value. The setting is global, so it is changed only for a few
+// seconds, never while another test of this package runs (the package has no
+// parallel tests), and a cleanup registered before the first change restores
+// it even when the check fails. The disabled provider is offered on no login
+// page. The check skips when the control plane does not apply the rule yet.
+func checkApproverIdpRule(t *testing.T, ctx context.Context, sys harness.System, approver *harness.AdminSession, ownIdp uuid.UUID, run string, requestID uuid.UUID) {
+	t.Helper()
+	removeApproverIdps(t, ctx, sys)
+	orig, err := approverIdpSetting(ctx, sys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Logged so that an operator can restore it by hand if the process is
+	// killed before the cleanup runs (the next run clears it to null).
+	if orig == nil {
+		t.Logf("access_approver_idp_id before the check: null")
+	} else {
+		t.Logf("access_approver_idp_id before the check: %s", orig)
+	}
+	disabled := createDisabledIdp(t, ctx, sys, approverIdpPrefix+" "+run)
+	t.Cleanup(func() {
+		// Restore first: the provider cannot be deleted while the setting names it.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if status, body, err := setApproverIdp(ctx, sys, orig); err != nil || status != http.StatusOK {
+			t.Errorf("restore access_approver_idp_id to %v: status %d, %v: %s", orig, status, err, body)
+		}
+		if err := deleteIdp(ctx, sys, disabled); err != nil {
+			t.Errorf("delete identity provider %s: %v", disabled, err)
+		}
+	})
+
+	status, body, err := setApproverIdp(ctx, sys, &disabled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch {
+	case status == http.StatusOK:
+	case (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) && bytes.Contains(body, []byte("/policy/access_approver_idp_id")):
+		t.Skipf("the control plane does not accept access_approver_idp_id (status %d: %s); needs the WS1 and WS3 change of #147", status, body)
+	default:
+		t.Fatalf("set access_approver_idp_id to the disabled provider: status %d: %s", status, body)
+	}
+	reason := decisionsBlockedReason(t, ctx, approver)
+	if reason == "" {
+		t.Skip("the control plane does not apply the approver identity provider rule yet (decisions_blocked_reason absent); needs #150")
+	}
+	if reason != problemApproverIdpNotConfigured {
+		t.Errorf("decisions_blocked_reason %q with a disabled approver identity provider, want %s", reason, problemApproverIdpNotConfigured)
+	}
+	a, err := approver.API.ApproveAccessRequestWithResponse(ctx, requestID, &adminapi.ApproveAccessRequestParams{}, adminapi.ApproveAccessRequestJSONRequestBody{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.StatusCode() != http.StatusForbidden || problemCode(a.Body) != problemApproverIdpNotConfigured {
+		t.Errorf("approval with a disabled approver identity provider: status %d code %q, want 403 %s", a.StatusCode(), problemCode(a.Body), problemApproverIdpNotConfigured)
+	}
+	r, err := approver.API.RejectAccessRequestWithResponse(ctx, requestID, &adminapi.RejectAccessRequestParams{}, adminapi.RejectAccessRequestJSONRequestBody{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.StatusCode() != http.StatusForbidden || problemCode(r.Body) != problemApproverIdpNotConfigured {
+		t.Errorf("rejection with a disabled approver identity provider: status %d code %q, want 403 %s", r.StatusCode(), problemCode(r.Body), problemApproverIdpNotConfigured)
+	}
+	got, err := approver.API.GetAccessRequestWithResponse(ctx, requestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.JSON200 == nil || got.JSON200.Status != adminapi.AccessRequestStatusPending {
+		t.Fatalf("request after refused decisions: status %d, want it pending", got.StatusCode())
+	}
+	if slices.Contains(got.JSON200.AllowedActions, adminapi.Approve) || slices.Contains(got.JSON200.AllowedActions, adminapi.Reject) {
+		t.Errorf("allowed_actions %v while decisions fail closed, want neither approve nor reject", got.JSON200.AllowedActions)
+	}
+	// The setting is never changed implicitly: the provider it names cannot be deleted.
+	if cur, err := sys.Admin().GetIdentityProviderWithResponse(ctx, disabled); err != nil || cur.HTTPResponse == nil {
+		t.Errorf("read identity provider %s: %v", disabled, err)
+	} else {
+		del, err := sys.Admin().DeleteIdentityProviderWithResponse(ctx, disabled, &adminapi.DeleteIdentityProviderParams{IfMatch: cur.HTTPResponse.Header.Get("ETag")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if del.StatusCode() != http.StatusConflict || problemCode(del.Body) != "in_use" {
+			t.Errorf("delete of the approver identity provider: status %d code %q, want 409 in_use", del.StatusCode(), problemCode(del.Body))
+		}
+	}
+
+	// Naming the approver's own provider allows decisions again.
+	if status, body, err := setApproverIdp(ctx, sys, &ownIdp); err != nil || status != http.StatusOK {
+		t.Fatalf("set access_approver_idp_id to the approver's provider: status %d, %v: %s", status, err, body)
+	}
+	if reason := decisionsBlockedReason(t, ctx, approver); reason != "" {
+		t.Errorf("decisions_blocked_reason %q with the approver's own provider chosen, want none", reason)
+	}
+	got, err = approver.API.GetAccessRequestWithResponse(ctx, requestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.JSON200 == nil || !slices.Contains(got.JSON200.AllowedActions, adminapi.Approve) || !slices.Contains(got.JSON200.AllowedActions, adminapi.Reject) {
+		t.Errorf("allowed_actions with the approver's own provider chosen: status %d %v, want approve and reject", got.StatusCode(), got.JSON200)
+	}
+}
+
+// problemApproverIdpNotConfigured is
+// contracts.ProblemApproverIdpNotConfigured; the black-box suite does not
+// import the control plane's contracts package.
+const problemApproverIdpNotConfigured = "approver_idp_not_configured"
+
+// decisionsBlockedReason returns AccessRequestList.decisions_blocked_reason
+// for the admin session, "" when null or absent.
+func decisionsBlockedReason(t *testing.T, ctx context.Context, s *harness.AdminSession) string {
+	t.Helper()
+	pending := adminapi.ListAccessRequestsParamsStatusPending
+	list, err := s.API.ListAccessRequestsWithResponse(ctx, &adminapi.ListAccessRequestsParams{Status: &pending})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list.JSON200 == nil {
+		t.Fatalf("list access requests as %s: status %d", s.User.Username, list.StatusCode())
+	}
+	if list.JSON200.DecisionsBlockedReason == nil {
+		return ""
+	}
+	return string(*list.JSON200.DecisionsBlockedReason)
+}
+
+// approverIdpSetting reads Settings.policy.access_approver_idp_id (nil when unset).
+func approverIdpSetting(ctx context.Context, sys harness.System) (*uuid.UUID, error) {
+	res, err := sys.Admin().GetSettingsWithResponse(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if res.JSON200 == nil {
+		return nil, fmt.Errorf("get settings: status %d", res.StatusCode())
+	}
+	return res.JSON200.Policy.AccessApproverIdpId, nil
+}
+
+// setApproverIdp sets Settings.policy.access_approver_idp_id to id, or clears
+// it when id is nil, with a fresh entity tag; it retries a lost race (412).
+func setApproverIdp(ctx context.Context, sys harness.System, id *uuid.UUID) (int, []byte, error) {
+	value := "null"
+	if id != nil {
+		value = `"` + id.String() + `"`
+	}
+	patch := []byte(`{"policy":{"access_approver_idp_id":` + value + `}}`)
+	var (
+		status int
+		body   []byte
+	)
+	for range 3 {
+		cur, err := sys.Admin().GetSettingsWithResponse(ctx)
+		if err != nil {
+			return 0, nil, err
+		}
+		if cur.JSON200 == nil || cur.HTTPResponse == nil {
+			return 0, nil, fmt.Errorf("get settings: status %d: %s", cur.StatusCode(), cur.Body)
+		}
+		etag := cur.HTTPResponse.Header.Get("ETag")
+		if etag == "" && cur.JSON200.Etag != nil {
+			etag = *cur.JSON200.Etag
+		}
+		res, err := sys.Admin().UpdateSettingsWithBodyWithResponse(ctx, &adminapi.UpdateSettingsParams{IfMatch: etag},
+			"application/merge-patch+json", bytes.NewReader(patch))
+		if err != nil {
+			return 0, nil, err
+		}
+		status, body = res.StatusCode(), res.Body
+		if status != http.StatusPreconditionFailed {
+			break
+		}
+	}
+	return status, body, nil
+}
+
+// createDisabledIdp registers a disabled identity provider with a placeholder
+// issuer that never resolves; it allows no login. The client secret is
+// random per run and never used.
+func createDisabledIdp(t *testing.T, ctx context.Context, sys harness.System, name string) uuid.UUID {
+	t.Helper()
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatal(err)
+	}
+	secret := hex.EncodeToString(raw)
+	res, err := sys.Admin().CreateIdentityProviderWithResponse(ctx, adminapi.CreateIdentityProviderJSONRequestBody{
+		DisplayName:  name,
+		Type:         adminapi.IdentityProviderCreateTypeKeycloak,
+		Issuer:       "https://idp.e2e.invalid/realms/" + strings.ReplaceAll(name, " ", "-"),
+		ClientId:     "e2e-approver-idp",
+		ClientSecret: &secret,
+		Enabled:      ptr(false),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.JSON201 == nil || res.JSON201.Id == nil {
+		t.Fatalf("create identity provider %q: status %d: %s", name, res.StatusCode(), res.Body)
+	}
+	return *res.JSON201.Id
+}
+
+// deleteIdp deletes an identity provider; a provider that is already gone is fine.
+func deleteIdp(ctx context.Context, sys harness.System, id uuid.UUID) error {
+	cur, err := sys.Admin().GetIdentityProviderWithResponse(ctx, id)
+	if err != nil {
+		return err
+	}
+	if cur.StatusCode() == http.StatusNotFound {
+		return nil
+	}
+	if cur.HTTPResponse == nil || cur.JSON200 == nil {
+		return fmt.Errorf("read: status %d", cur.StatusCode())
+	}
+	del, err := sys.Admin().DeleteIdentityProviderWithResponse(ctx, id, &adminapi.DeleteIdentityProviderParams{IfMatch: cur.HTTPResponse.Header.Get("ETag")})
+	if err != nil {
+		return err
+	}
+	if del.StatusCode() >= 300 && del.StatusCode() != http.StatusNotFound {
+		return fmt.Errorf("status %d: %s", del.StatusCode(), del.Body)
+	}
+	return nil
+}
+
+// approverIdpStaleAfter is the age after which a disabled "e2e approver idp"
+// provider counts as left over by a crashed run rather than in use by a
+// concurrent one; the check itself takes seconds.
+const approverIdpStaleAfter = time.Hour
+
+// removeApproverIdps removes the disabled providers of earlier runs that did
+// not clean up (created more than approverIdpStaleAfter ago), and first
+// clears the setting to null when it names one of them: a run killed or timed
+// out before its cleanup leaves the setting naming its provider.
+func removeApproverIdps(t *testing.T, ctx context.Context, sys harness.System) {
+	t.Helper()
+	var leftovers []uuid.UUID
+	params := &adminapi.ListIdentityProvidersParams{}
+	for {
+		res, err := sys.Admin().ListIdentityProvidersWithResponse(ctx, params)
+		if err != nil || res.JSON200 == nil {
+			t.Fatalf("list identity providers: %v", statusOf(res, err))
+		}
+		for _, p := range res.JSON200.Items {
+			if p.Id != nil && !p.Enabled && strings.HasPrefix(p.DisplayName, approverIdpPrefix) &&
+				p.CreatedAt != nil && time.Since(*p.CreatedAt) > approverIdpStaleAfter {
+				leftovers = append(leftovers, *p.Id)
+			}
+		}
+		if res.JSON200.NextCursor == nil || *res.JSON200.NextCursor == "" {
+			break
+		}
+		params = &adminapi.ListIdentityProvidersParams{Cursor: res.JSON200.NextCursor}
+	}
+	if len(leftovers) == 0 {
+		return
+	}
+	cur, err := approverIdpSetting(ctx, sys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur != nil && slices.Contains(leftovers, *cur) {
+		if status, body, err := setApproverIdp(ctx, sys, nil); err != nil || status != http.StatusOK {
+			t.Fatalf("clear access_approver_idp_id left by an earlier run: status %d, %v: %s", status, err, body)
+		}
+		t.Logf("cleared access_approver_idp_id, which named provider %s left by an earlier run", *cur)
+	}
+	for _, id := range leftovers {
+		if err := deleteIdp(ctx, sys, id); err != nil {
+			t.Errorf("delete identity provider %s left by an earlier run: %v", id, err)
 		}
 	}
 }

@@ -117,6 +117,25 @@ features:
       - The admin UI opens on Access requests and shows only Access requests and Temporary grants, Policies shows the permission page, the request is approved for two hours by an admin user, and the user opens the application.
     spec: scenarios/access-requests/approver-role.spec.ts
 
+  - id: access-requests.approver-idp
+    title: Only the chosen approver identity provider can decide access requests
+    requirements: [FR-ADM-05]
+    status: planned
+    note: Spec written (ADR-0069 decision 5, amendment #147), not yet run against a live installation; activate after the WS3 backend (#150) and the admin UI (#149) have merged and a run on an install with an admin client has passed.
+    level: full
+    roles: [system-admin, policy-admin, user-denied]
+    needs: [existing-http-app, app-routing]
+    covers: {}
+    given: The tour registers a disabled run-scoped identity provider, publishes a requestable application as in access-requests.request-and-approve, and the user requests one hour of access. The original setting is restored at the end, before the disabled provider is removed.
+    steps:
+      - System Administrator chooses the disabled identity provider as the approver identity provider in Settings and tries to delete that provider.
+      - The Policy Administrator opens Access requests and the user's request.
+      - System Administrator chooses the identity provider the Policy Administrator signed in through, and the Policy Administrator approves the request.
+    expect:
+      - With the disabled provider chosen, Settings warns that nobody can decide, deleting the chosen provider is refused with 409 in_use, the queue shows the notice approver_idp_not_configured, the request has no approve or reject button, and the Admin API refuses approval with 403 approver_idp_not_configured.
+      - With the Policy Administrator's provider chosen, the warning is gone, the request is approved by an admin user, and both changes of the setting are audited.
+    spec: scenarios/access-requests/approver-idp.spec.ts
+
   - id: access-requests.policy-rule
     title: A Policy Administrator makes an application requestable with a temporary access rule and dry-runs it
     requirements: [FR-POL-08]

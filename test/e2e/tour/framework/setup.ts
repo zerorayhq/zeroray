@@ -26,7 +26,13 @@ const sweepable: { collection: string; field: string; role: 'system-admin' | 'po
   { collection: '/siem-destinations', field: 'name', role: 'system-admin' },
   { collection: '/admin-role-mappings', field: 'group_id', role: 'system-admin' },
   { collection: '/api-tokens', field: 'name', role: 'system-admin' },
+  // After the applications and role mappings that may reference them; the
+  // approver identity provider setting is cleared first (clearStaleApproverIdp).
+  { collection: '/identity-providers', field: 'display_name', role: 'system-admin' },
 ];
+
+/** A run-scoped approver identity provider older than this is a crashed run's, not a concurrent run's. */
+const approverIdpStaleMs = 3600 * 1000;
 
 export default async function globalSetup(config: FullConfig): Promise<void> {
   let secrets: Secrets | undefined;
@@ -163,6 +169,7 @@ async function sweep(run: RunInfo, profile: Profile, secrets: Secrets, browser: 
   if (secrets.accounts['policy-admin']) policyAdmin = await adminApi(run, profile, secrets, browser, 'policy-admin');
   let removed = 0;
   try {
+    await clearStaleApproverIdp(sysadmin);
     // Applications first: they hold policy assignments and ray groups.
     for (const s of sweepable) {
       const api = s.role === 'policy-admin' ? policyAdmin?.api : sysadmin;
@@ -189,4 +196,35 @@ async function sweep(run: RunInfo, profile: Profile, secrets: Secrets, browser: 
     await policyAdmin?.dispose();
   }
   if (removed > 0) console.log(`tour: sweeper removed ${removed} stale run-scoped objects`);
+}
+
+/**
+ * Clears Settings.policy.access_approver_idp_id when it names a run-scoped
+ * identity provider of a run that started more than an hour ago (FR-ADM-05,
+ * ADR-0069 decision 5, amendment #147). A crashed access-requests.approver-idp
+ * run can leave it naming its disabled provider, which blocks every approval
+ * and keeps the provider from being deleted (409 in_use). The setting is
+ * cleared to null, the default; an installation that had another value set
+ * needs it restored by hand, which the log line says.
+ */
+async function clearStaleApproverIdp(sysadmin: AdminApi): Promise<void> {
+  let settings: { policy?: { access_approver_idp_id?: string | null } };
+  try {
+    settings = await sysadmin.get('/settings');
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 501) return;
+    throw err;
+  }
+  const id = settings.policy?.access_approver_idp_id;
+  if (!id) return;
+  let idp: { display_name?: string };
+  try {
+    idp = await sysadmin.get(`/identity-providers/${id}`);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return;
+    throw err;
+  }
+  if (!isStale(idp.display_name, Date.now(), approverIdpStaleMs)) return;
+  await sysadmin.patch('/settings', { policy: { access_approver_idp_id: null } });
+  console.warn(`tour: sweeper cleared the approver identity provider setting, which named the stale run-scoped provider ${idp.display_name} (${id}); set it again if the installation had another value before`);
 }
