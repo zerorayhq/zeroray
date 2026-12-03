@@ -89,6 +89,10 @@ info:
       bound to session, application and the launching browser's handoff binding).
     - `GET /login-options?login_hint=` performs home realm discovery by email domain (FR-IDN-02).
     - `GET /applications` is not paginated; the sizing target is 200 applications (NFR-PERF-01).
+    - Time-limited access (priority L, ADR-0069): `GET /requestable-applications`, `GET /access-requests`,
+      `POST /access-requests` and `POST /access-requests/{id}:cancel`. A user only ever sees their own requests.
+      An application the user may not request answers 404 like an unknown one. Request creation is rate limited
+      per user like launches.
 servers:
   - url: https://portal.{base_domain}/api/portal/v1
     description: Portal host on the data plane.
@@ -104,6 +108,10 @@ tags:
     description: Current user, session information and logout (FR-IDN-06).
   - name: Applications
     description: Launcher (FR-ACC-04) and application launch, including the recording notice (FR-REC-02).
+  - name: Access requests
+    description: Requests for time-limited access to applications and their status (FR-POL-09, priority L,
+      ADR-0069). The data plane relays them to the Edge API `AccessRequestService`; approvers decide them in the
+      admin UI (IF-1).
   - name: Application host
     description: Reserved `/.zeroray/` paths on every application hostname.
 paths:
@@ -439,6 +447,202 @@ paths:
           $ref: '#/components/responses/ValidationFailed'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+  /requestable-applications:
+    get:
+      operationId: listRequestableApplications
+      tags: [Access requests]
+      summary: List the applications the user may request access to
+      description: Applications whose policy lets this user request time-limited access, that the user may not open
+        right now, and for which the user has neither a pending request nor an active temporary grant
+        (api/spec/policy-evaluation.md section 4.3). Evaluated per call for the session and its current context.
+      responses:
+        '200':
+          description: The requestable applications, sorted by name.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestableApplicationList'
+              example:
+                items:
+                  - id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90
+                    name: Finance ledger
+                    description: General ledger, month-end close
+                    kind: http
+                    min_duration_seconds: 900
+                    max_duration_seconds: 28800
+                  - id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a91
+                    name: Production database host
+                    description: ''
+                    kind: remote
+                    protocol: ssh
+                    min_duration_seconds: 900
+                    max_duration_seconds: 14400
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /access-requests:
+    get:
+      operationId: listAccessRequests
+      tags: [Access requests]
+      summary: List the user's own access requests
+      description: Every pending request, every request whose temporary grant is active, and the other requests of
+        the last 30 days, newest first, at most 100. Not paginated.
+      responses:
+        '200':
+          description: The user's requests.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessRequestList'
+              example:
+                items:
+                  - id: 0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e01
+                    application_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90
+                    application_name: Finance ledger
+                    status: approved
+                    duration_seconds: 14400
+                    justification: 'Month-end close: reconcile the November accounts (ticket FIN-2211).'
+                    created_at: '2026-12-03T08:00:00Z'
+                    decision_deadline: '2026-12-04T08:00:00Z'
+                    decided_at: '2026-12-03T08:12:00Z'
+                    decision_comment: Approved for two hours; ask again if the close runs late.
+                    grant:
+                      not_before: '2026-12-03T08:12:00Z'
+                      not_after: '2026-12-03T10:12:00Z'
+                      status: active
+                  - id: 0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e03
+                    application_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a91
+                    application_name: Production database host
+                    status: rejected
+                    duration_seconds: 28800
+                    justification: Look around.
+                    created_at: '2026-11-28T09:00:00Z'
+                    decision_deadline: '2026-11-29T09:00:00Z'
+                    decided_at: '2026-11-28T09:30:00Z'
+                    decision_comment: Please name the ticket you are working on.
+                    grant: null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      operationId: createAccessRequest
+      tags: [Access requests]
+      summary: Request time-limited access to an application
+      description: |
+        Files a request that approvers decide in the admin UI (FR-POL-09). The duration is in whole minutes,
+        at least `min_duration_seconds` and at most `max_duration_seconds` of the requestable application. A
+        request that nobody decides expires after the configured time (default 24 hours).
+
+        Refusals are checked in this order, and the first that applies answers, so that the maximum duration of
+        an application the user may not request cannot be probed:
+
+        1. Malformed body or fields (including a justification without visible characters or with control
+           characters other than line feed): 422, code `validation_failed`.
+        2. An application the user may not request (including every application when the user's identity provider
+           supplied no person identifier, ADR-0069 decision 5), or that does not exist: 404, code `not_found`.
+        3. An active temporary grant for the application: 409, code `access_active`.
+        4. A pending request for the application: 409, code `request_pending`.
+        5. The application is allowed for the session already: 409, code `access_allowed`.
+        6. Duration shorter than 15 minutes, longer than `max_duration_seconds` or not in whole minutes: 422,
+           code `duration_out_of_range`.
+      security:
+        - portalSession: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccessRequestCreate'
+            example:
+              application_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90
+              duration_seconds: 14400
+              justification: 'Month-end close: reconcile the November accounts (ticket FIN-2211).'
+      responses:
+        '201':
+          description: The new request, status pending.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessRequest'
+              example:
+                id: 0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e01
+                application_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90
+                application_name: Finance ledger
+                status: pending
+                duration_seconds: 14400
+                justification: 'Month-end close: reconcile the November accounts (ticket FIN-2211).'
+                created_at: '2026-12-03T08:00:00Z'
+                decision_deadline: '2026-12-04T08:00:00Z'
+                decided_at: null
+                decision_comment: null
+                grant: null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          description: The duration or another field is invalid.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:zeroray:problem:duration-out-of-range
+                title: Duration out of range
+                status: 422
+                detail: The requested duration must be between 15 minutes and 8 hours.
+                code: duration_out_of_range
+                request_id: req-01JD8Q4K2M7N9P3R61
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /access-requests/{id}:cancel:
+    post:
+      operationId: cancelAccessRequest
+      tags: [Access requests]
+      summary: Cancel one of the user's own pending access requests
+      description: Withdraws a pending request. A request of another user answers 404 like an unknown one; a request
+        that is no longer pending, including one whose `decision_deadline` has passed although the expiry job has
+        not run yet, fails with 409 and code `request_not_pending` (Edge API `FAILED_PRECONDITION`).
+      security:
+        - portalSession: []
+          csrfToken: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Access request ID.
+          schema:
+            $ref: '#/components/schemas/ResourceId'
+      responses:
+        '200':
+          description: The cancelled request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessRequest'
+              example:
+                id: 0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e04
+                application_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90
+                application_name: Finance ledger
+                status: cancelled
+                duration_seconds: 7200
+                justification: Check one invoice.
+                created_at: '2026-12-03T09:00:00Z'
+                decision_deadline: '2026-12-04T09:00:00Z'
+                decided_at: '2026-12-03T09:02:00Z'
+                decision_comment: null
+                grant: null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /logout:
     post:
       operationId: logout
@@ -734,6 +938,19 @@ components:
             status: 422
             code: recording_notice_required
             request_id: req-01JD8Q4K2M7N9P3R5Z
+    Conflict:
+      description: The request conflicts with the current state, for example an access request that is already pending.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:zeroray:problem:conflict
+            title: Request already pending
+            status: 409
+            detail: You already have a pending request for this application.
+            code: request_pending
+            request_id: req-01JD8Q4K2M7N9P3R62
     TooManyRequests:
       description: Rate limit exceeded.
       headers:
@@ -901,6 +1118,11 @@ components:
                       type: string
                     de:
                       type: string
+        temporary_access_until:
+          type: string
+          format: date-time
+          description: Present when the user may open the application only because of an approved access request
+            (temporary grant); the time access ends (FR-POL-08, priority L, ADR-0069).
     ApplicationList:
       type: object
       required: [items]
@@ -963,6 +1185,124 @@ components:
           type: string
           format: date-time
           description: For kind remote, the WebSocket address must be used before this time. For kind http, the end of the authorization the launch obtained (its grant); navigating later simply authorizes again during the handoff.
+    RequestableApplication:
+      type: object
+      required: [id, name, kind, min_duration_seconds, max_duration_seconds]
+      properties:
+        id:
+          $ref: '#/components/schemas/ResourceId'
+        name:
+          type: string
+        description:
+          type: string
+        kind:
+          type: string
+          enum: [http, remote]
+        protocol:
+          type: string
+          enum: [rdp, vnc, ssh, telnet]
+          description: Present for kind remote.
+        min_duration_seconds:
+          type: integer
+          const: 900
+          description: Shortest duration that may be requested, 15 minutes.
+        max_duration_seconds:
+          type: integer
+          minimum: 3600
+          maximum: 2592000
+          multipleOf: 3600
+          description: Longest duration that may be requested (the policy's `max_hours` relevant for the user, api/spec/policy-evaluation.md section 4.3; default 8 hours, at most 30 days).
+    RequestableApplicationList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RequestableApplication'
+    AccessRequestCreate:
+      type: object
+      additionalProperties: false
+      required: [application_id, duration_seconds, justification]
+      properties:
+        application_id:
+          $ref: '#/components/schemas/ResourceId'
+        duration_seconds:
+          type: integer
+          minimum: 900
+          maximum: 2592000
+          multipleOf: 60
+          description: Requested duration in seconds, whole minutes; at most the application's `max_duration_seconds`.
+        justification:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          pattern: '^[^\x00-\x09\x0B-\x1F\x7F-\x9F]*[^\x00-\x20\x7F-\xA0][^\x00-\x09\x0B-\x1F\x7F-\x9F]*$'
+          description: Why access is needed; shown to approvers and written to the audit log. At least one
+            character that is not a space (U+0020), no-break space (U+00A0) or control character; no control characters except line feed (U+000A). The portal
+            tells the user not to enter secrets, because the text is stored, shown to approvers and exported to
+            SIEM.
+    AccessRequest:
+      type: object
+      required: [id, application_id, application_name, status, duration_seconds, justification, created_at, decision_deadline, decided_at, decision_comment, grant]
+      properties:
+        id:
+          $ref: '#/components/schemas/ResourceId'
+        application_id:
+          $ref: '#/components/schemas/ResourceId'
+        application_name:
+          type: string
+        status:
+          type: string
+          enum: [pending, approved, rejected, cancelled, expired]
+        duration_seconds:
+          type: integer
+          minimum: 900
+          maximum: 2592000
+          multipleOf: 60
+          description: Requested duration.
+        justification:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        decision_deadline:
+          type: string
+          format: date-time
+          description: When the request expires if nobody decides it.
+        decided_at:
+          type: [string, 'null']
+          format: date-time
+        decision_comment:
+          type: [string, 'null']
+          description: Comment of the approver; the approver's identity is not shown.
+        grant:
+          description: The temporary grant of an approved request; null otherwise.
+          oneOf:
+            - type: 'null'
+            - type: object
+              required: [not_before, not_after, status]
+              properties:
+                not_before:
+                  type: string
+                  format: date-time
+                not_after:
+                  type: string
+                  format: date-time
+                status:
+                  type: string
+                  enum: [active, expired, revoked]
+                revoked_at:
+                  type: [string, 'null']
+                  format: date-time
+    AccessRequestList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccessRequest'
     LogoutResult:
       type: object
       required: [redirect_url]

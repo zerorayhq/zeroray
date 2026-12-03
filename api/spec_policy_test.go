@@ -42,6 +42,14 @@ type polContext struct {
 		OS *string `json:"os"`
 	} `json:"client"`
 	Webhooks map[string]string `json:"webhooks"`
+	// TemporaryGrants are the user's unrevoked temporary grants for the
+	// application being decided (policy-evaluation.md section 4.1,
+	// ADR-0069). Only the temporary access table uses them.
+	TemporaryGrants []struct {
+		ID        string `json:"id"`
+		NotBefore string `json:"not_before"`
+		NotAfter  string `json:"not_after"`
+	} `json:"temporary_grants"`
 }
 
 type polExpected struct {
@@ -87,6 +95,7 @@ type polNode struct {
 	Endpoint  string         `json:"endpoint"`
 	OnPending string         `json:"on_pending"`
 	OnError   string         `json:"on_error"`
+	MaxHours  *int           `json:"max_hours"`
 }
 
 // Three-valued results.
@@ -246,6 +255,15 @@ func polRule(n *polNode, loc *time.Location, c *polContext, now time.Time) polVa
 			}
 		}
 		return polBool(c.User.ACR != nil && slices.Contains(n.ACR, *c.User.ACR))
+	case "temporary_access":
+		for _, g := range c.TemporaryGrants {
+			nb, err1 := time.Parse(time.RFC3339, g.NotBefore)
+			na, err2 := time.Parse(time.RFC3339, g.NotAfter)
+			if err1 == nil && err2 == nil && !now.Before(nb) && now.Before(na) {
+				return polTrue
+			}
+		}
+		return polFalse
 	}
 	panic("unknown rule " + n.Rule)
 }
@@ -593,4 +611,254 @@ func polDeref(s *string) string {
 		return "<null>"
 	}
 	return *s
+}
+
+// Temporary access (FR-POL-08, FR-POL-09, priority L, ADR-0069): the
+// separate table api/spec/testdata/policy-evaluation-temporary-access.json
+// checks sections 4.3 and 4.4 of policy-evaluation.md. It is separate from
+// the main table until the WS3 engine implements the temporary_access rule.
+
+const temporaryAccessTablePath = "spec/testdata/policy-evaluation-temporary-access.json"
+
+type polTACase struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Policy      json.RawMessage `json:"policy"`
+	Context     polContext      `json:"context"`
+	Expected    struct {
+		polExpected
+		RequestableByPolicy     bool `json:"requestable_by_policy"`
+		MaxDurationHours        *int `json:"max_duration_hours"`
+		DependsOnTemporaryGrant bool `json:"depends_on_temporary_grant"`
+	} `json:"expected"`
+}
+
+// polTAOccurrence is one temporary_access occurrence of the expanded tree.
+type polTAOccurrence struct {
+	e        *polExpanded
+	positive bool
+	maxHours int
+}
+
+// polTAOccurrences lists the temporary_access occurrences of the expanded
+// tree with their polarity (section 4.2 step 3).
+func polTAOccurrences(e *polExpanded, positive bool, out *[]polTAOccurrence) {
+	n := e.node
+	switch {
+	case n.Not != nil:
+		polTAOccurrences(e.children[0], !positive, out)
+	case n.All != nil, n.Any != nil, n.Ref != "":
+		for _, k := range e.children {
+			polTAOccurrences(k, positive, out)
+		}
+	case n.Rule == "temporary_access":
+		h := 8
+		if n.MaxHours != nil {
+			h = *n.MaxHours
+		}
+		*out = append(*out, polTAOccurrence{e: e, positive: positive, maxHours: h})
+	}
+}
+
+// polEligibility computes an eligibility root of section 4.3: user and group
+// rules take their context values, every temporary_access occurrence takes
+// the value ta returns for it, and every other rule takes true at positive
+// polarity and false at negative polarity.
+func polEligibility(e *polExpanded, c *polContext, now time.Time, positive bool, ta func(*polExpanded) bool) bool {
+	n := e.node
+	switch {
+	case n.All != nil:
+		res := true
+		for _, k := range e.children {
+			if !polEligibility(k, c, now, positive, ta) {
+				res = false
+			}
+		}
+		return res
+	case n.Any != nil:
+		res := false
+		for _, k := range e.children {
+			if polEligibility(k, c, now, positive, ta) {
+				res = true
+			}
+		}
+		return res
+	case n.Not != nil:
+		return !polEligibility(e.children[0], c, now, !positive, ta)
+	case n.Ref != "":
+		return polEligibility(e.children[0], c, now, positive, ta)
+	case n.Rule == "user", n.Rule == "group":
+		return polRule(n, e.loc, c, now) == polTrue
+	case n.Rule == "temporary_access":
+		return ta(e)
+	default:
+		return positive
+	}
+}
+
+// polRequestable applies section 4.3 steps 1 and 2 and the maximum
+// duration rule. eligible is false when the policy offers no request to the
+// user; maxHours is then 0.
+func polRequestable(root *polExpanded, c *polContext, now time.Time) (eligible bool, maxHours int) {
+	var occ []polTAOccurrence
+	polTAOccurrences(root, true, &occ)
+	var positive []polTAOccurrence
+	for _, o := range occ {
+		if o.positive {
+			positive = append(positive, o)
+		}
+	}
+	if len(positive) == 0 {
+		return false, 0
+	}
+	if !polEligibility(root, c, now, true, func(*polExpanded) bool { return true }) {
+		return false, 0
+	}
+	for _, o := range positive {
+		alone := func(e *polExpanded) bool {
+			for _, x := range occ {
+				if x.e == e {
+					return e == o.e || !x.positive
+				}
+			}
+			return false
+		}
+		if polEligibility(root, c, now, true, alone) {
+			maxHours = max(maxHours, o.maxHours)
+		}
+	}
+	if maxHours == 0 {
+		maxHours = positive[0].maxHours
+		for _, o := range positive {
+			maxHours = min(maxHours, o.maxHours)
+		}
+	}
+	return true, maxHours
+}
+
+// polWithoutGrant evaluates the dependence root of section 4.4: the
+// decision's evaluation with every temporary_access occurrence false.
+func polWithoutGrant(root *polExpanded, c *polContext, now time.Time) polValue {
+	without := *c
+	without.TemporaryGrants = nil
+	return polEval(root, &without, now, polFinalAssign(root, &without))
+}
+
+// TestPolicyEvaluationTemporaryAccessTable validates the temporary access
+// table (FR-POL-08, FR-POL-09; policy-evaluation.md sections 4.3 and 4.4):
+// every policy validates against the IF-9 schema and the oracle reaches the
+// expected decision, eligibility, maximum duration and dependence.
+func TestPolicyEvaluationTemporaryAccessTable(t *testing.T) {
+	schema, err := compileSchema("schema/policy.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(temporaryAccessTablePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table struct {
+		Subpolicies map[string]json.RawMessage `json:"subpolicies"`
+		Cases       []polTACase                `json:"cases"`
+	}
+	dec := json.NewDecoder(strings.NewReader(string(data)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&table); err != nil {
+		t.Fatal(err)
+	}
+	validate := func(name string, raw json.RawMessage) {
+		p := t.TempDir() + "/policy.json"
+		if err := os.WriteFile(p, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := validateInstance(schema, p); err != nil {
+			t.Errorf("%s: policy does not validate: %v", name, err)
+		}
+	}
+	o := &polOracle{subs: map[string]polDoc{}}
+	for id, raw := range table.Subpolicies {
+		validate("subpolicy "+id, raw)
+		var d polDoc
+		if err := json.Unmarshal(raw, &d); err != nil {
+			t.Fatal(err)
+		}
+		o.subs[id] = d
+	}
+	if len(table.Cases) < 20 {
+		t.Errorf("table has %d cases, want at least 20", len(table.Cases))
+	}
+	var sawDepends, sawRequestable, sawAllowWithout bool
+	names := map[string]bool{}
+	for _, tc := range table.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			if names[tc.Name] || !strings.HasPrefix(tc.Name, "ta_") {
+				t.Fatalf("duplicate case name or name without the ta_ prefix")
+			}
+			names[tc.Name] = true
+			validate(tc.Name, tc.Policy)
+			now, err := time.Parse(time.RFC3339, tc.Context.Time)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var d polDoc
+			if err := json.Unmarshal(tc.Policy, &d); err != nil {
+				t.Fatal(err)
+			}
+			loc, err := polLoadLoc(d.Timezone)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, err := o.expand(&d.Root, loc, 1, nil, "/root")
+			if err != nil {
+				t.Fatal(err)
+			}
+			v, calls := polDecide(root, &tc.Context, now)
+			decision, reason := "allow", ""
+			switch v {
+			case polFalse:
+				decision, reason = "deny", polDenyReason(root, &tc.Context, now)
+			case polPending:
+				decision, reason = "deny", "pending"
+			}
+			eligible, maxHours := polRequestable(root, &tc.Context, now)
+			requestable := eligible && v != polTrue
+			depends := v == polTrue && polWithoutGrant(root, &tc.Context, now) != polTrue
+			exp := tc.Expected
+			if exp.Root == nil || *exp.Root != v.String() {
+				t.Errorf("root %v, want %v", v, polDeref(exp.Root))
+			}
+			gotReason := "<null>"
+			if reason != "" {
+				gotReason = reason
+			}
+			if exp.Decision != decision || polDeref(exp.Reason) != gotReason {
+				t.Errorf("decision %s/%s, want %s/%s", decision, reason, exp.Decision, polDeref(exp.Reason))
+			}
+			if !slices.Equal(exp.WebhookCalls, calls) {
+				t.Errorf("webhook calls %v, want %v", calls, exp.WebhookCalls)
+			}
+			if exp.RequestableByPolicy != requestable {
+				t.Errorf("requestable_by_policy %v, want %v", requestable, exp.RequestableByPolicy)
+			}
+			switch {
+			case !eligible && exp.MaxDurationHours != nil:
+				t.Errorf("max_duration_hours null (section 4.3 steps 1 and 2 fail), want %d", *exp.MaxDurationHours)
+			case eligible && (exp.MaxDurationHours == nil || *exp.MaxDurationHours != maxHours):
+				want := "null"
+				if exp.MaxDurationHours != nil {
+					want = strconv.Itoa(*exp.MaxDurationHours)
+				}
+				t.Errorf("max_duration_hours %d, want %s", maxHours, want)
+			}
+			if exp.DependsOnTemporaryGrant != depends {
+				t.Errorf("depends_on_temporary_grant %v, want %v", depends, exp.DependsOnTemporaryGrant)
+			}
+			sawDepends = sawDepends || depends
+			sawRequestable = sawRequestable || requestable
+			sawAllowWithout = sawAllowWithout || (v == polTrue && !depends && len(tc.Context.TemporaryGrants) > 0)
+		})
+	}
+	if !sawDepends || !sawRequestable || !sawAllowWithout {
+		t.Errorf("the table must cover a dependent allow, an independent allow with a grant and a requestable application")
+	}
 }

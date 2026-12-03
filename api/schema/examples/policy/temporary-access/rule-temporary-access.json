@@ -1,0 +1,17 @@
+{
+  "schema": "zeroray.policy/v1",
+  "timezone": "Europe/Prague",
+  "root": {
+    "all": [
+      { "rule": "group", "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f", "in": ["grp-finance"] },
+      { "rule": "mfa", "methods": ["otp", "hwk"] },
+      { "not": { "rule": "country", "in": ["KP"] } },
+      {
+        "any": [
+          { "rule": "group", "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f", "in": ["grp-finance-close"] },
+          { "rule": "temporary_access", "max_hours": 4, "label": "Approved request, at most 4 hours" }
+        ]
+      }
+    ]
+  }
+}

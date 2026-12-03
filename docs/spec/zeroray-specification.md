@@ -65,6 +65,8 @@ ZeroRay was specified and implemented by AI agents (see section 12) under the di
 
 Each requirement has a stable ID that workstreams, tests and commits reference. Priority: **M** = walking skeleton (milestone M1), **V1** = required for version 1, **L** = later, designed for but not built in version 1.
 
+Time-limited access with an approval workflow (FR-POL-08 to FR-POL-10, FR-ADM-05, FR-AUD-05) was added by owner decision on 3 Dec 2026 (#54) with priority L: it is designed in [ADR-0069](../adr/0069-time-limited-access-requests.md) and its contracts are in `api/`, and it is built after release 1.0, outside gates M1 to M3.
+
 ### 3.1 Access and protocols
 
 | ID | Requirement | Prio |
@@ -101,6 +103,9 @@ Each requirement has a stable ID that workstreams, tests and commits reference. 
 | FR-POL-05 | The webhook rule calls an external system asynchronously, caches the verdict, and accepts pushed verdict changes. | V1 |
 | FR-POL-06 | Admins can dry-run a policy against a described user and context and see which rule decided. | V1 |
 | FR-POL-07 | Policy changes take effect on active sessions within 10 seconds. | V1 |
+| FR-POL-08 | Time-limited access: the `temporary_access` rule makes an application requestable and is true only while the user holds an approved, unexpired, unrevoked temporary grant for it; a grant never overrides the policy's other rules (deny conditions, second factor, time rules). | L |
+| FR-POL-09 | Users request access in the portal to applications whose policy makes them eligible, with a duration (at most the policy's maximum, default 8 hours, at most 30 days) and a justification; they see their requests' status and can cancel a pending one. Undecided requests expire after a configurable time (default 24 hours). | L |
+| FR-POL-10 | When a temporary grant expires or is revoked, access and running sessions that depend on it end within 10 seconds. | L |
 
 ### 3.4 Rays
 
@@ -120,10 +125,12 @@ Each requirement has a stable ID that workstreams, tests and commits reference. 
 | FR-ADM-02 | Three admin roles: System Administrator, Policy Administrator, Auditor (section 5.9). | V1 |
 | FR-ADM-03 | Everything the UI does is available through a versioned REST API. | M |
 | FR-ADM-04 | Dashboard with component health, active sessions, ray state, recent denials and open issues. | V1 |
+| FR-ADM-05 | Policy Administrators and a fourth role, Access Approver, approve, reject and revoke access requests and temporary grants in the admin UI and the Admin API, with a pending-request queue; nobody decides their own request (section 5.9). | L |
 | FR-AUD-01 | Every user access attempt (allow and deny) and session end creates an audit entry. | M |
 | FR-AUD-02 | Every admin change creates an audit entry with before and after values. | V1 |
 | FR-AUD-03 | Audit entries are hash-chained and cannot be changed or deleted through any API. | V1 |
 | FR-AUD-04 | Export to SIEM over syslog in ArcSight CEF and in a structured key-value format suited to Splunk. | V1 |
+| FR-AUD-05 | Access request creation, approval, rejection, cancellation and expiry, and temporary grant revocation, expiry and first use, create audit entries that reach the SIEM export. | L |
 | FR-MON-01 | All components log structured JSON to stdout. | M |
 | FR-MON-02 | All components expose Prometheus metrics and health endpoints. | M |
 | FR-MON-03 | A Zabbix template covers the same health and performance data. | V1 |
@@ -266,6 +273,7 @@ The three runtime components break down into eleven modules; each module below b
 - Users and groups are stored as shadow records keyed by `(idp_id, subject)` and `(idp_id, external_group_id)` so policies can reference them before and after logins. No passwords are stored.
 - Session: 256-bit random opaque ID, stored hashed. Defaults: idle timeout 30 minutes, absolute lifetime 10 hours. Refresh tokens are kept encrypted and used to refresh claims every 15 minutes; a failed refresh ends the session.
 - Home realm discovery: optional mapping of email domain to identity provider; otherwise the login page lists the providers.
+- Each user record also stores a stable person identifier that is the same for the portal client and the admin client of a provider (priority L, ADR-0069): for Entra ID the tenant and object IDs (`tid`, `oid`), because `sub` is pairwise per app registration; for Keycloak a configurable claim, default `sub`. It is used to stop a person from deciding their own access request under another login. It is written at every login and claim refresh; a missing claim never fails a login, it only leaves the user unable to request or decide access requests. An Entra ID provider must request the `profile` scope.
 - Admin login uses the same OIDC machinery with a separate client and an IdP group to role mapping. One local break-glass System Administrator account (Argon2id password plus TOTP) exists for IdP outages and is disabled by default after setup.
 
 ### 5.3 Policy engine
@@ -274,6 +282,7 @@ The three runtime components break down into eleven modules; each module below b
 - Context attributes are collected by the data plane (client IP, User-Agent and Client Hints) and enriched by the control plane (country from a local MaxMind-format database, parsed browser and OS, time in the policy's time zone).
 - The webhook rule is served by a webhook worker in the control plane that calls external systems, caches verdicts and receives pushed updates (section 6.8).
 - Continuous evaluation: decisions carry a time-to-live; the data plane renews grants before expiry, and the control plane pushes revocations on session end, policy change, group change and webhook verdict change.
+- Time-limited access (priority L, ADR-0069): the PDP stores access requests and temporary grants, passes the user's grants for an application to the engine as context of the `temporary_access` rule, and revokes the access grants that depended on a temporary grant when it expires or is revoked.
 
 ### 5.4 Data plane edge
 
@@ -302,12 +311,13 @@ The three runtime components break down into eleven modules; each module below b
 ### 5.7 Portal
 
 - React single-page application served by the data plane: identity provider selection, application launcher with search, remote client shell, session info, logout, access-denied and error pages.
+- Time-limited access (priority L, ADR-0069): a request access page for the applications the user may request, and a list of the user's own requests with their status and a cancel action; the launcher shows when temporary access ends.
 - Talks only to the Portal API (section 6.6). All texts come from an i18n catalog that ships complete in every shipped language (FR-UI-01); the language follows the browser setting and can be switched by the user.
 
 ### 5.8 Admin UI
 
 - React single-page application served by the control plane; uses only the Admin API.
-- Areas: dashboard, applications, policies and sub-policies (visual tree editor and dry-run), ray groups and rays, identity providers, certificates, sessions, audit log, SIEM export, system settings, administrators and roles.
+- Areas: dashboard, applications, policies and sub-policies (visual tree editor and dry-run), ray groups and rays, identity providers, certificates, sessions, audit log, SIEM export, system settings, administrators and roles; access requests (pending queue with a badge) and temporary grants (priority L, ADR-0069).
 - Every page has a context help panel rendered from Markdown shipped with the product in every shipped language (FR-ADM-01, FR-UI-01).
 
 ### 5.9 Administration roles
@@ -321,15 +331,18 @@ The three runtime components break down into eleven modules; each module below b
 | Active sessions: list and terminate | write | write | read |
 | Audit log: read and search | read | read | read |
 | Administrator role assignment | write | none | read |
+| Access requests and temporary grants: list; approve, reject, revoke (priority L) | read | write | read |
 
 A System Administrator can make an application reachable by a ray but cannot grant anyone access to it; a Policy Administrator can grant access but cannot change where an application points. Role assignment comes from IdP groups or from role-scoped API tokens (below). Session recordings can be searched and replayed by Auditors and System Administrators only, and every replay is audited.
 
-Creating an API token for a role is administrator role assignment: a System Administrator may create a token for any of the three roles, the creation is audited with the creator and the token's role, and every change made with the token is audited and attributed to the token (FR-AUD-02). The separation above therefore means that a System Administrator's own credentials cannot write policies; granting the Policy Administrator role, by IdP group mapping or by API token, is a separate, audited act.
+A fourth role, **Access Approver** (priority L, FR-ADM-05, ADR-0069), may list, approve and reject access requests and list and revoke temporary grants, and nothing else. It is assigned like the other roles. Nobody approves or rejects their own request, also under a second login through the admin client: the control plane recognises the requester by user record, by the identity provider's stable person identifier (section 5.2) and, within one identity provider, by normalised email or username. Only a person approves: API tokens may reject and revoke but not approve. The break-glass account is a System Administrator and, like every System Administrator, can only read access requests and temporary grants.
+
+Creating an API token for a role is administrator role assignment: a System Administrator may create a token for any role, the creation is audited with the creator and the token's role, and every change made with the token is audited and attributed to the token (FR-AUD-02). The separation above therefore means that a System Administrator's own credentials cannot write policies; granting the Policy Administrator role, by IdP group mapping or by API token, is a separate, audited act.
 
 ### 5.10 Audit and SIEM export
 
 - Append-only `audit_events` table. Each entry stores the SHA-256 hash of the previous entry and its own canonical JSON; a verification job and an API endpoint check the chain. The database role used by the application has no `UPDATE` or `DELETE` on this table.
-- Event classes: `access` (allow, deny, session start and end, with decision trace reference), `auth` (login, logout, failure), `admin` (create, update, delete with before and after, secrets redacted), `system` (ray enrollment, certificate events, component state).
+- Event classes: `access` (allow, deny, session start and end, with decision trace reference; access request and temporary grant events, priority L, ADR-0069), `auth` (login, logout, failure), `admin` (create, update, delete with before and after, secrets redacted), `system` (ray enrollment, certificate events, component state).
 - Export: RFC 5424 syslog over TCP with TLS (UDP optional) to one or more destinations, in CEF or structured key-value format, at-least-once with a persistent cursor per destination. Retention is configurable (default 400 days); pruning writes a signed checkpoint so the chain stays verifiable.
 
 ### 5.11 Observability, PKI and certificates
@@ -396,6 +409,7 @@ IF-10, session recording, was added on 23 Nov 2026: the Edge API RecordingServic
 - Authentication: admin session cookie for the UI; API tokens (hashed at rest, role-scoped, expiring) for automation.
 - Resources: `identity-providers`, `applications`, `policies`, `ray-groups`, `rays`, `enrollment-tokens`, `certificates`, `sessions`, `audit-events`, `siem-destinations`, `webhook-endpoints`, `settings`, `admin-role-mappings`, `api-tokens`, `dashboard`, `issues`.
 - Actions: `POST /policies/{id}:evaluate` (dry-run), `POST /sessions/{id}:terminate`, `POST /rays/{id}:revoke`, `POST /certificates/{id}:renew`, `GET /audit-events:verify`.
+- Time-limited access (priority L, ADR-0069): resources `access-requests` and `temporary-grants`, actions `POST /access-requests/{id}:approve`, `POST /access-requests/{id}:reject` and `POST /temporary-grants/{id}:revoke`, and the role `Access Approver`.
 
 ### 6.2 IF-2 Edge API
 
@@ -407,6 +421,7 @@ IF-10, session recording, was added on 23 Nov 2026: the Edge API RecordingServic
 | `TunnelRegistryService` | `ReportTunnels` (client stream) | Which ray tunnels each replica holds; ray health and load. |
 | `EnrollmentService` | `Enroll`, `RenewCertificate` | Relay target for IF-4. |
 | `TelemetryService` | `ReportEvents` (client stream) | Audit events and component state from the data plane and, relayed, from rays. |
+| `AccessRequestService` | `ListRequestableApplications`, `CreateAccessRequest`, `ListAccessRequests`, `CancelAccessRequest` | Priority L (ADR-0069): the portal's time-limited access requests. |
 
 The control plane opens the edge link to each data plane replica (port 8443, mutual TLS) and serves these gRPC services over it, so the RPC direction is data plane to control plane while the TCP direction is control plane to data plane. Data planes authenticate with a certificate from the internal CA carrying the SPIFFE-style identity `spiffe://zeroray/dataplane/<replica>`.
 
@@ -434,6 +449,7 @@ The control plane opens the edge link to each data plane replica (port 8443, mut
 ### 6.6 IF-6 Portal API
 
 - Base path `/api/portal/v1` on the portal host: `GET /login-options`, `GET /auth/start?idp=`, `GET /auth/callback`, `GET /me`, `GET /applications`, `POST /applications/{id}:launch`, `POST /logout`.
+- Time-limited access (priority L, ADR-0069): `GET /requestable-applications`, `GET /access-requests`, `POST /access-requests`, `POST /access-requests/{id}:cancel`.
 - Application hosts reserve the path prefix `/.zeroray/` for the authentication redirect, logout and error pages.
 - State-changing calls require a CSRF token bound to the session.
 
@@ -478,6 +494,7 @@ All state lives in one PostgreSQL database with table ownership split by workstr
 | `policies`, `policy_versions` | name, kind (policy or sub-policy), current version; immutable versioned document | WS3 |
 | `webhook_endpoints`, `webhook_verdicts` | URL, encrypted HMAC secret, timeout, default TTL; cached verdict per user and endpoint | WS3 |
 | `access_grants`, `revocations` | `jti`, session, application, issued, expires; revoked at, reason | WS3 |
+| `access_requests`, `temporary_grants` (priority L, ADR-0069) | user, application, status, requested duration, justification, decision deadline, decision; temporary grant window, approver, revocation | WS3 |
 | `certificates`, `acme_accounts`, `ca_state` | hostnames, source, chain, encrypted key, not after; issued component certificates | WS11 |
 | `audit_events`, `audit_checkpoints`, `siem_destinations`, `siem_cursors` | see IF-8; destination, format, transport, cursor | WS9 |
 | `settings`, `config_revisions`, `components`, `issues` | key and value; revision log; registered replicas and rays with state; open issues | WS1 (settings, revisions), WS10 (components, issues) |
@@ -527,6 +544,7 @@ A policy is a tree. Leaves are rules; inner nodes are the logical links `all` (A
 | `ip_range` | list of IPv4 and IPv6 CIDR ranges | The client IP is inside a range. |
 | `mfa` | accepted `amr` or `acr` values | The session's authentication carries one of the values. |
 | `webhook` | endpoint, `on_pending`, `on_error` | The external system's cached or fresh verdict is allow. |
+| `temporary_access` (priority L) | optional `max_hours` (default 8, at most 720) | The user holds an approved, unexpired, unrevoked temporary grant for the application (ADR-0069). The rule also makes the application requestable for users whose identity the rest of the policy admits. |
 
 Browser and OS are derived from User-Agent and Client Hints, which a user can forge; the admin UI labels these rules as hygiene signals, not as proof of device state.
 
@@ -541,8 +559,8 @@ Browser and OS are derived from User-Agent and Client Hints, which a user can fo
 
 ### 7.5 Continuous evaluation
 
-- Grants last 5 minutes; `RenewGrant` re-evaluates the full policy with fresh context, so time windows, IP changes and group changes take effect within that interval at the latest.
-- Events that revoke immediately through `WatchRevocations` (target under 10 seconds, FR-POL-07): session logout or termination, policy or application change, user or group change detected at token refresh, pushed webhook deny, ray revocation.
+- Grants last 5 minutes (less when a grant depends on a temporary grant that ends earlier, priority L, `api/spec/access-grant.md` section 2.3); the data plane never renews a grant before its `renew_after`; `RenewGrant` re-evaluates the full policy with fresh context, so time windows, IP changes and group changes take effect within that interval at the latest.
+- Events that revoke immediately through `WatchRevocations` (target under 10 seconds, FR-POL-07): session logout or termination, policy or application change, user or group change detected at token refresh, pushed webhook deny, ray revocation, and the expiry or revocation of a temporary grant (priority L, FR-POL-10).
 - A change of client IP or user agent hash within a session forces immediate re-authorization.
 
 ## 8. Security model
@@ -709,6 +727,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - A change to an application reaches a connected fake data plane through `WatchConfig` within 2 seconds, with a higher revision.
 - Two control plane replicas run concurrently without duplicate job execution (advisory-lock test).
 - Every mutating request writes its audit event in the same transaction (FR-AUD-02), verified by a failure-injection test.
+- Priority L (ADR-0069, outside gates M1 to M3): the role matrix includes Access Approver with exactly the permissions of section 5.9, the access request and temporary grant areas of WS3 are served, and `AccessRequestService` is registered on the edge link (FR-ADM-05).
 
 ### WS2 Identity and sessions
 
@@ -721,6 +740,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - Idle and absolute timeouts end sessions within 30 seconds of the limit; a failed refresh ends the session and emits a revocation.
 - A user removed from a group in Keycloak loses group membership in ZeroRay within one refresh interval.
 - No IdP secret, token or refresh token appears in logs or in any Edge API response (automated log scan in tests).
+- Priority L (ADR-0069, outside gates M1 to M3): IdP group mappings and API tokens can carry the Access Approver role, an admin session principal is identified by its user ID, and every user record carries the person identifier of section 5.2, so that a portal login and an admin login of the same person through Entra ID (pairwise `sub`) or through Keycloak with a pairwise subject mapper and `person_id_claim` set yield the same identifier; a login without the claim succeeds with no identifier, and an Entra ID provider without the `profile` scope cannot be saved (FR-ADM-05).
 
 ### WS3 Policy engine
 
@@ -734,6 +754,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - Policy change revokes affected grants on a fake data plane within 10 seconds (FR-POL-07).
 - Webhook: allow, deny, 202 with callback, timeout and pushed deny are each covered against a mock external system; defaults deny on error.
 - p95 decision time under 10 ms for a 50-node policy on the reference machine (NFR-PERF-03).
+- Priority L (ADR-0069, outside gates M1 to M3): the engine passes `api/spec/testdata/policy-evaluation-temporary-access.json`; requests, approvals and temporary grants follow ADR-0069, including the self-decision rule by user record, person identifier and same-provider email or username, no requests or decisions for users without a person identifier, decisions refused after the decision deadline, and approval refused for an application that is no longer requestable; dependent access grants are serialised against revocation and expiry so that none escapes revocation, and their expiry (whole seconds) never passes the temporary grant's end, with `renew_after` equal to the expiry when it is capped; a revoked or expired temporary grant ends the dependent streams on a fake data plane within 10 seconds (FR-POL-08 to FR-POL-10, FR-ADM-05, FR-AUD-05).
 
 ### WS4 Data plane edge and HTTP proxy
 
@@ -748,6 +769,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - With the control plane stopped, established sessions keep working for 5 minutes (with `grant_degraded_grace` above 0, section 6.5) and new logins fail closed (NFR-HA-02).
 - With two replicas and the tunnel on only one, requests arriving at the other succeed through the peer relay.
 - Added latency p95 under 20 ms at 500 concurrent sessions in the load test (NFR-PERF-02).
+- Priority L (ADR-0069, outside gates M1 to M3): the Portal API access request endpoints conform to `portal.yaml` against the fake Edge API, including the refusal mappings in the documented order and Edge API `FAILED_PRECONDITION` on cancel as 409 `request_not_pending`; the PEP never renews a grant before its `renew_after` (FR-POL-09, FR-POL-10).
 
 ### WS5 Tunnel and ray
 
@@ -785,6 +807,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - Controls a role may not use are absent, and direct navigation to them shows a permission page (tested for all three roles).
 - Concurrent edit conflict (`412`) is shown with a reload-and-merge prompt.
 - Accessibility: keyboard reachable, WCAG 2.1 AA contrast, automated axe checks pass. Every page has help content in every shipped language, and the build fails on a UI string missing in any language (FR-UI-01). Auditors and System Administrators can search and replay recordings; a Policy Administrator cannot (FR-REC-04).
+- Priority L (ADR-0069, outside gates M1 to M3): access requests can be approved, rejected and temporary grants revoked from the UI, with a pending badge; an Access Approver sees only those pages; the policy editor supports the `temporary_access` rule (FR-ADM-05, FR-POL-08).
 
 ### WS8 Portal
 
@@ -796,6 +819,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - Works in the four supported browsers at 360 px width and above.
 - Strict CSP with no inline script passes; no third-party network request is made.
 - All visible strings come from the catalog, which is complete in every shipped language (FR-UI-01). A recorded session shows the notice before start and an indicator throughout (FR-REC-02).
+- Priority L (ADR-0069, outside gates M1 to M3): users can request access, follow and cancel their requests, and see when temporary access ends (FR-POL-09).
 
 ### WS9 Audit and SIEM export
 
@@ -808,6 +832,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - CEF output parses with a reference CEF parser; structured output is ingested by a Splunk-compatible syslog fixture with fields extracted.
 - With the destination down for 10 minutes, no event is lost and order is kept after recovery.
 - 1,000 events per second sustained for 10 minutes without backlog growth. Recording store: chunks are written to object storage encrypted, the chunk-hash list is anchored in the audit chain, a modified chunk is detected on replay, retention deletes expired recordings with an audit entry, and every replay is audited (FR-REC-03, FR-REC-04).
+- Priority L (ADR-0069, outside gates M1 to M3): the access request and temporary grant events render in CEF and key-value format as their vectors state (FR-AUD-05).
 
 ### WS10 Observability
 
@@ -858,6 +883,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - Every threat in section 8.4 has a test or a documented manual procedure; all high findings of the security pass are fixed or accepted in writing by the owner.
 - Operator guide covers install, upgrade, backup, ray rollout, certificate setup, IdP setup for Entra ID and Keycloak, SIEM and monitoring integration.
 - The feature tour (ADR-0061) runs against any installation: WS13 owns its framework, catalogue schema and the `tour-coverage` CI check, and reviews the scenarios that other workstreams add.
+- Priority L (ADR-0069, outside gates M1 to M3): the access request tour scenarios are active and an end-to-end flow requests, approves, uses and revokes access on k3d; the threat model has rows for self-approval under a second login, self-approval across two identity providers (accepted residual risk), approver escalation, the revocation race, and a user who edits their email or username to block an approver from deciding their requests.
 
 ## 11. Phases, milestones and integration
 
@@ -935,6 +961,7 @@ The owner answered every open question on 23 Nov 2026, so nothing in this sectio
 
 **Decided**
 
+- **Time-limited access with approval (#54).** Decided on 3 Dec 2026: built after release 1.0 as priority L requirements FR-POL-08 to FR-POL-10, FR-ADM-05 and FR-AUD-05; design, contract changes and the open follow-up questions in ADR-0069.
 - **Technology stack.** Go backends, React and TypeScript frontends, PostgreSQL, as in section 9.
 - **Repository.** Monorepo at [github.com/zerorayhq/zeroray](https://github.com/zerorayhq/zeroray).
 - **MFA and identity provider.** Keycloak is the identity provider and performs MFA; ZeroRay verifies it through claims and builds no second factor of its own. Keycloak with MFA is part of the test and demo deployment. Entra ID support stays a version 1 requirement, tested against fixtures.

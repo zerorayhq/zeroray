@@ -1,0 +1,4 @@
+{
+  "schema": "zeroray.policy/v1",
+  "root": { "rule": "temporary_access", "max_hours": 721 }
+}

@@ -215,6 +215,14 @@ CEF:0|ZeroRay|ZeroRay|<version>|<class>.<action>|<name>|<severity>|<extension>
 | `access.revoke` | Access revoked | 5 / 5 |
 | `access.recording_start` | Session recording started | 3 / 7 |
 | `access.recording_end` | Session recording ended | 3 / 7 |
+| `access.request_create` | Access requested | 3 / 3 |
+| `access.request_approve` | Access request approved | 5 / 5 |
+| `access.request_reject` | Access request rejected | 3 / 3 |
+| `access.request_cancel` | Access request cancelled | 2 / 2 |
+| `access.request_expire` | Access request expired | 3 / 3 |
+| `access.grant_revoke` | Temporary access revoked | 5 / 5 |
+| `access.grant_expire` | Temporary access expired | 3 / 3 |
+| `access.grant_use` | Temporary access used | 4 / 4 |
 | `auth.login` | User login | 3 / 5 |
 | `auth.logout` | User logout | 3 / 3 |
 | `auth.refresh` | Session refreshed | 2 / 5 |
@@ -323,6 +331,14 @@ The schema fixes the required `details` members per action. Summary:
 | access | `revoke` | Grants were revoked through `WatchRevocations` | `reason` |
 | access | `recording_start` | A recording was opened | `recording_id`, `mode` |
 | access | `recording_end` | A recording was closed; anchors the chunk-hash list | `recording_id`, `chunk_count`, `chunk_list_sha256`, `size_bytes`, `reason` |
+| access | `request_create` | A portal user filed an access request (FR-POL-09, ADR-0069); actor `user`, `session_id` required | `access_request_id`, `requested_duration_s`, `justification`, `decision_deadline` |
+| access | `request_approve` | An approver approved a request and the temporary grant was created; actor `admin` only (API tokens cannot approve) | `access_request_id`, `user_id` (requester), `temporary_grant_id`, `not_before`, `not_after`, `before`, `after`; optional `comment` |
+| access | `request_reject` | An approver rejected a request; actor `admin` or `api_token` | `access_request_id`, `user_id`, `before`, `after`; optional `comment` |
+| access | `request_cancel` | The requester withdrew a pending request; actor `user`, `session_id` required | `access_request_id` |
+| access | `request_expire` | A pending request reached its decision deadline; actor `system` | `access_request_id`, `user_id` |
+| access | `grant_revoke` | An approver revoked a temporary grant (FR-POL-10); actor `admin` or `api_token`; the IF-5 grants that depended on it follow as `access.revoke` with reason `temporary_access_ended` | `access_request_id`, `user_id`, `temporary_grant_id`, `reason`, `before`, `after` |
+| access | `grant_expire` | A temporary grant reached `not_after`; actor `system`; followed by `access.revoke` as for `grant_revoke` | `access_request_id`, `user_id`, `temporary_grant_id`, `not_after` |
+| access | `grant_use` | The first `access.allow` of a session that depends on a temporary grant (policy-evaluation.md section 4.4); actor `user`, `session_id` required; later allows of the same session and grant carry `temporary_grant_id` in `access.allow` only | `access_request_id`, `temporary_grant_id`, `decision_id`, `grant_jti` |
 | auth | `login`, `logout`, `refresh`, `expire`, `terminate`, `lockout` | Identity and session events (section 5.2) | none |
 | admin | `create`, `update`, `delete` | Admin API changes (FR-AUD-02) | `after`; `before` and `after`; `before` |
 | admin | `invoke` | Admin API actions such as `:terminate`, `:revoke`, `:renew`, `:evaluate`, `:verify` | `operation` |
@@ -335,6 +351,13 @@ The schema fixes the required `details` members per action. Summary:
 | system | `host_key_mismatch` | An SSH target presented a host key other than the pinned one; outcome `failure`, actor the ray, target the application. Two sources, told apart by `detected_by`: `ray_refusal` when the ray refused the stream (`STREAM_REJECT_CODE_HOST_KEY_MISMATCH`, component `ray`); `report` when the control plane received a valid first-use report whose key differs from the key pinned meanwhile (ADR-0050 decision 6, component `controlplane`, at most one per application per 10 minutes) | `algorithm`, `fingerprint_sha256` (presented key), `pinned_fingerprint_sha256`, `detected_by` (`ray_refusal` or `report`) |
 | system | `lockout` | A client was locked out of `/enroll`, `/join` or `/renew` by the rate limit (section 8.3); written once when the lockout starts, outcome `failure`, `source.ip` required, actor `external` (or the renewing `ray` or `dataplane`); single failed attempts stay the endpoint's own action with outcome `failure` | `endpoint` (`enroll`, `join`, `renew`), `retry_after_s` (the `Retry-After` of the 429), `attempts` (failures counted in the window) |
 | system | other actions | Enrollment, joins, certificates, component state, pruning, verification, SIEM delivery | none |
+
+The eight access request and temporary grant actions (ADR-0069, priority L) all have outcome `success`
+and target type `application`; `details.access_request_id` ties the events of one request together. The
+approver decisions `request_approve`, `request_reject` and `grant_revoke` are admin changes and carry
+`before` and `after` like `admin.update` (FR-AUD-02); no separate `admin` event is written for them. Their
+valid examples are in [`../schema/examples/audit-event/temporary-access/`](../schema/examples/audit-event/temporary-access/)
+and continue the hash chain of the top-level examples.
 
 An administrator deleting a recording is `admin.delete` with target type `recording`. A policy dry-run is
 `admin.invoke` with `operation` `evaluate`. Disabling upstream TLS verification for an application

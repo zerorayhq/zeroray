@@ -121,6 +121,65 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/access-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the user's own access requests
+         * @description Every pending request, every request whose temporary grant is active, and the other requests of the last 30 days, newest first, at most 100. Not paginated.
+         */
+        get: operations["listAccessRequests"];
+        put?: never;
+        /**
+         * Request time-limited access to an application
+         * @description Files a request that approvers decide in the admin UI (FR-POL-09). The duration is in whole minutes,
+         *     at least `min_duration_seconds` and at most `max_duration_seconds` of the requestable application. A
+         *     request that nobody decides expires after the configured time (default 24 hours).
+         *
+         *     Refusals are checked in this order, and the first that applies answers, so that the maximum duration of
+         *     an application the user may not request cannot be probed:
+         *
+         *     1. Malformed body or fields (including a justification without visible characters or with control
+         *        characters other than line feed): 422, code `validation_failed`.
+         *     2. An application the user may not request (including every application when the user's identity provider
+         *        supplied no person identifier, ADR-0069 decision 5), or that does not exist: 404, code `not_found`.
+         *     3. An active temporary grant for the application: 409, code `access_active`.
+         *     4. A pending request for the application: 409, code `request_pending`.
+         *     5. The application is allowed for the session already: 409, code `access_allowed`.
+         *     6. Duration shorter than 15 minutes, longer than `max_duration_seconds` or not in whole minutes: 422,
+         *        code `duration_out_of_range`.
+         */
+        post: operations["createAccessRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/access-requests/{id}:cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel one of the user's own pending access requests
+         * @description Withdraws a pending request. A request of another user answers 404 like an unknown one; a request that is no longer pending, including one whose `decision_deadline` has passed although the expiry job has not run yet, fails with 409 and code `request_not_pending` (Edge API `FAILED_PRECONDITION`).
+         */
+        post: operations["cancelAccessRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/applications": {
         parameters: {
             query?: never;
@@ -303,6 +362,26 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/requestable-applications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the applications the user may request access to
+         * @description Applications whose policy lets this user request time-limited access, that the user may not open right now, and for which the user has neither a pending request nor an active temporary grant (api/spec/policy-evaluation.md section 4.3). Evaluated per call for the session and its current context.
+         */
+        get: operations["listRequestableApplications"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 };
 export type webhooks = Record<string, never>;
 export type components = {
@@ -316,6 +395,48 @@ export type components = {
             reason?: "policy_denied" | "pending" | "no_policy" | "policy_invalid" | "application_disabled" | "context_changed" | "error" | "second_factor_required";
             /** @description Present with reason `pending`. */
             retry_after_seconds?: number;
+        };
+        AccessRequest: {
+            application_id: components["schemas"]["ResourceId"];
+            application_name: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            decided_at: string | null;
+            /** @description Comment of the approver; the approver's identity is not shown. */
+            decision_comment: string | null;
+            /**
+             * Format: date-time
+             * @description When the request expires if nobody decides it.
+             */
+            decision_deadline: string;
+            /** @description Requested duration. */
+            duration_seconds: number;
+            /** @description The temporary grant of an approved request; null otherwise. */
+            grant: null | {
+                /** Format: date-time */
+                not_after: string;
+                /** Format: date-time */
+                not_before: string;
+                /** Format: date-time */
+                revoked_at?: string | null;
+                /** @enum {string} */
+                status: "active" | "expired" | "revoked";
+            };
+            id: components["schemas"]["ResourceId"];
+            justification: string;
+            /** @enum {string} */
+            status: "pending" | "approved" | "rejected" | "cancelled" | "expired";
+        };
+        AccessRequestCreate: {
+            application_id: components["schemas"]["ResourceId"];
+            /** @description Requested duration in seconds, whole minutes; at most the application's `max_duration_seconds`. */
+            duration_seconds: number;
+            /** @description Why access is needed; shown to approvers and written to the audit log. At least one character that is not a space (U+0020), no-break space (U+00A0) or control character; no control characters except line feed (U+000A). The portal tells the user not to enter secrets, because the text is stored, shown to approvers and exported to SIEM. */
+            justification: string;
+        };
+        AccessRequestList: {
+            items: components["schemas"]["AccessRequest"][];
         };
         ApplicationList: {
             items: components["schemas"]["PortalApplication"][];
@@ -421,6 +542,11 @@ export type components = {
                 };
             };
             /**
+             * Format: date-time
+             * @description Present when the user may open the application only because of an approved access request (temporary grant); the time access ends (FR-POL-08, priority L, ADR-0069).
+             */
+            temporary_access_until?: string;
+            /**
              * Format: uri
              * @description Public URL of an HTTP application; null for remote applications.
              */
@@ -440,6 +566,28 @@ export type components = {
              * @description Problem type, `urn:zeroray:problem:` followed by a kebab-case name (ADR-0005).
              */
             type: string;
+        };
+        RequestableApplication: {
+            description?: string;
+            id: components["schemas"]["ResourceId"];
+            /** @enum {string} */
+            kind: "http" | "remote";
+            /** @description Longest duration that may be requested (the policy's `max_hours` relevant for the user, api/spec/policy-evaluation.md section 4.3; default 8 hours, at most 30 days). */
+            max_duration_seconds: number;
+            /**
+             * @description Shortest duration that may be requested, 15 minutes.
+             * @constant
+             */
+            min_duration_seconds: 900;
+            name: string;
+            /**
+             * @description Present for kind remote.
+             * @enum {string}
+             */
+            protocol?: "rdp" | "vnc" | "ssh" | "telnet";
+        };
+        RequestableApplicationList: {
+            items: components["schemas"]["RequestableApplication"][];
         };
         /** @description Request ID (api/spec/observability.md section 4.1), an opaque token; ZeroRay generates UUIDv7 values. */
         RequestId: string;
@@ -464,6 +612,25 @@ export type components = {
                  *       "detail": "return_to must be on the portal host or an application hostname.",
                  *       "code": "return_to_not_allowed",
                  *       "request_id": "req-01JD8Q4K2M7N9P3R5V"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description The request conflicts with the current state, for example an access request that is already pending. */
+        Conflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "type": "urn:zeroray:problem:conflict",
+                 *       "title": "Request already pending",
+                 *       "status": 409,
+                 *       "detail": "You already have a pending request for this application.",
+                 *       "code": "request_pending",
+                 *       "request_id": "req-01JD8Q4K2M7N9P3R62"
                  *     }
                  */
                 "application/problem+json": components["schemas"]["Problem"];
@@ -572,6 +739,9 @@ export type components = {
     pathItems: never;
 };
 export type SchemaAccessProblem = components['schemas']['AccessProblem'];
+export type SchemaAccessRequest = components['schemas']['AccessRequest'];
+export type SchemaAccessRequestCreate = components['schemas']['AccessRequestCreate'];
+export type SchemaAccessRequestList = components['schemas']['AccessRequestList'];
 export type SchemaApplicationList = components['schemas']['ApplicationList'];
 export type SchemaLaunchRequest = components['schemas']['LaunchRequest'];
 export type SchemaLaunchResult = components['schemas']['LaunchResult'];
@@ -580,9 +750,12 @@ export type SchemaLogoutResult = components['schemas']['LogoutResult'];
 export type SchemaMe = components['schemas']['Me'];
 export type SchemaPortalApplication = components['schemas']['PortalApplication'];
 export type SchemaProblem = components['schemas']['Problem'];
+export type SchemaRequestableApplication = components['schemas']['RequestableApplication'];
+export type SchemaRequestableApplicationList = components['schemas']['RequestableApplicationList'];
 export type SchemaRequestId = components['schemas']['RequestId'];
 export type SchemaResourceId = components['schemas']['ResourceId'];
 export type ResponseBadRequest = components['responses']['BadRequest'];
+export type ResponseConflict = components['responses']['Conflict'];
 export type ResponseForbidden = components['responses']['Forbidden'];
 export type ResponseNotFound = components['responses']['NotFound'];
 export type ResponseTooManyRequests = components['responses']['TooManyRequests'];
@@ -712,6 +885,175 @@ export interface operations {
                 };
                 content?: never;
             };
+        };
+    };
+    listAccessRequests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The user's requests. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e01",
+                     *           "application_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90",
+                     *           "application_name": "Finance ledger",
+                     *           "status": "approved",
+                     *           "duration_seconds": 14400,
+                     *           "justification": "Month-end close: reconcile the November accounts (ticket FIN-2211).",
+                     *           "created_at": "2026-12-03T08:00:00Z",
+                     *           "decision_deadline": "2026-12-04T08:00:00Z",
+                     *           "decided_at": "2026-12-03T08:12:00Z",
+                     *           "decision_comment": "Approved for two hours; ask again if the close runs late.",
+                     *           "grant": {
+                     *             "not_before": "2026-12-03T08:12:00Z",
+                     *             "not_after": "2026-12-03T10:12:00Z",
+                     *             "status": "active"
+                     *           }
+                     *         },
+                     *         {
+                     *           "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e03",
+                     *           "application_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a91",
+                     *           "application_name": "Production database host",
+                     *           "status": "rejected",
+                     *           "duration_seconds": 28800,
+                     *           "justification": "Look around.",
+                     *           "created_at": "2026-11-28T09:00:00Z",
+                     *           "decision_deadline": "2026-11-29T09:00:00Z",
+                     *           "decided_at": "2026-11-28T09:30:00Z",
+                     *           "decision_comment": "Please name the ticket you are working on.",
+                     *           "grant": null
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["AccessRequestList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    createAccessRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "application_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90",
+                 *       "duration_seconds": 14400,
+                 *       "justification": "Month-end close: reconcile the November accounts (ticket FIN-2211)."
+                 *     }
+                 */
+                "application/json": components["schemas"]["AccessRequestCreate"];
+            };
+        };
+        responses: {
+            /** @description The new request, status pending. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e01",
+                     *       "application_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90",
+                     *       "application_name": "Finance ledger",
+                     *       "status": "pending",
+                     *       "duration_seconds": 14400,
+                     *       "justification": "Month-end close: reconcile the November accounts (ticket FIN-2211).",
+                     *       "created_at": "2026-12-03T08:00:00Z",
+                     *       "decision_deadline": "2026-12-04T08:00:00Z",
+                     *       "decided_at": null,
+                     *       "decision_comment": null,
+                     *       "grant": null
+                     *     }
+                     */
+                    "application/json": components["schemas"]["AccessRequest"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description The duration or another field is invalid. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "urn:zeroray:problem:duration-out-of-range",
+                     *       "title": "Duration out of range",
+                     *       "status": 422,
+                     *       "detail": "The requested duration must be between 15 minutes and 8 hours.",
+                     *       "code": "duration_out_of_range",
+                     *       "request_id": "req-01JD8Q4K2M7N9P3R61"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    cancelAccessRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Access request ID. */
+                id: components["schemas"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The cancelled request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e04",
+                     *       "application_id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90",
+                     *       "application_name": "Finance ledger",
+                     *       "status": "cancelled",
+                     *       "duration_seconds": 7200,
+                     *       "justification": "Check one invoice.",
+                     *       "created_at": "2026-12-03T09:00:00Z",
+                     *       "decision_deadline": "2026-12-04T09:00:00Z",
+                     *       "decided_at": "2026-12-03T09:02:00Z",
+                     *       "decision_comment": null,
+                     *       "grant": null
+                     *     }
+                     */
+                    "application/json": components["schemas"]["AccessRequest"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
         };
     };
     listApplications: {
@@ -957,6 +1299,50 @@ export interface operations {
                      *     }
                      */
                     "application/json": components["schemas"]["Me"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    listRequestableApplications: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The requestable applications, sorted by name. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90",
+                     *           "name": "Finance ledger",
+                     *           "description": "General ledger, month-end close",
+                     *           "kind": "http",
+                     *           "min_duration_seconds": 900,
+                     *           "max_duration_seconds": 28800
+                     *         },
+                     *         {
+                     *           "id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a91",
+                     *           "name": "Production database host",
+                     *           "description": "",
+                     *           "kind": "remote",
+                     *           "protocol": "ssh",
+                     *           "min_duration_seconds": 900,
+                     *           "max_duration_seconds": 14400
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["RequestableApplicationList"];
                 };
             };
             401: components["responses"]["Unauthorized"];

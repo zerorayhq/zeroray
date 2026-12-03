@@ -1,0 +1,17 @@
+{
+  "applications": [
+    {
+      "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90",
+      "name": "Finance ledger",
+      "description": "General ledger, month-end close",
+      "protocol": "APPLICATION_PROTOCOL_HTTPS",
+      "maxDuration": "28800s"
+    },
+    {
+      "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a91",
+      "name": "Production database host",
+      "protocol": "APPLICATION_PROTOCOL_SSH",
+      "maxDuration": "14400s"
+    }
+  ]
+}

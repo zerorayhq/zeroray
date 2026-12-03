@@ -35,8 +35,9 @@ var (
 	keyIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`)
 )
 
-// EdgeServices lists the full names of the seven IF-2 Edge API services,
-// including the IF-10 RecordingService.
+// EdgeServices lists the full names of the IF-2 Edge API services,
+// including the IF-10 RecordingService and the AccessRequestService of
+// time-limited access (priority L, ADR-0069).
 var EdgeServices = []protoreflect.FullName{
 	"zeroray.edge.v1.AuthService",
 	"zeroray.edge.v1.AccessService",
@@ -45,6 +46,7 @@ var EdgeServices = []protoreflect.FullName{
 	"zeroray.edge.v1.EnrollmentService",
 	"zeroray.edge.v1.TelemetryService",
 	"zeroray.edge.v1.RecordingService",
+	"zeroray.edge.v1.AccessRequestService",
 }
 
 // idRule is the format rule of a string field named *_id.

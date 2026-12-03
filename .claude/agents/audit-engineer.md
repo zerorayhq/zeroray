@@ -27,6 +27,7 @@ Before G0 is passed, only `contracts-architect` works. After G0, build against t
 - CEF output parses with a reference CEF parser; structured output is ingested by a Splunk-compatible syslog fixture with fields extracted.
 - With the destination down for 10 minutes, no event is lost and order is kept after recovery.
 - 1,000 events per second sustained for 10 minutes without backlog growth. Recording store: chunks are written to object storage encrypted, the chunk-hash list is anchored in the audit chain, a modified chunk is detected on replay, retention deletes expired recordings with an audit entry, and every replay is audited (FR-REC-03, FR-REC-04).
+- Priority L (ADR-0069, outside gates M1 to M3): the access request and temporary grant events render in CEF and key-value format as their vectors state (FR-AUD-05).
 
 ## Ground rules
 

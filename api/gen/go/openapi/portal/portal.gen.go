@@ -59,6 +59,54 @@ func (e AccessProblemReason) Valid() bool {
 	}
 }
 
+// Defines values for AccessRequestGrantStatus.
+const (
+	AccessRequestGrantStatusActive  AccessRequestGrantStatus = "active"
+	AccessRequestGrantStatusExpired AccessRequestGrantStatus = "expired"
+	AccessRequestGrantStatusRevoked AccessRequestGrantStatus = "revoked"
+)
+
+// Valid indicates whether the value is a known member of the AccessRequestGrantStatus enum.
+func (e AccessRequestGrantStatus) Valid() bool {
+	switch e {
+	case AccessRequestGrantStatusActive:
+		return true
+	case AccessRequestGrantStatusExpired:
+		return true
+	case AccessRequestGrantStatusRevoked:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AccessRequestStatus.
+const (
+	AccessRequestStatusApproved  AccessRequestStatus = "approved"
+	AccessRequestStatusCancelled AccessRequestStatus = "cancelled"
+	AccessRequestStatusExpired   AccessRequestStatus = "expired"
+	AccessRequestStatusPending   AccessRequestStatus = "pending"
+	AccessRequestStatusRejected  AccessRequestStatus = "rejected"
+)
+
+// Valid indicates whether the value is a known member of the AccessRequestStatus enum.
+func (e AccessRequestStatus) Valid() bool {
+	switch e {
+	case AccessRequestStatusApproved:
+		return true
+	case AccessRequestStatusCancelled:
+		return true
+	case AccessRequestStatusExpired:
+		return true
+	case AccessRequestStatusPending:
+		return true
+	case AccessRequestStatusRejected:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LaunchResultKind.
 const (
 	LaunchResultKindHttp   LaunchResultKind = "http"
@@ -197,6 +245,63 @@ func (e PortalApplicationRecordingMode) Valid() bool {
 	}
 }
 
+// Defines values for RequestableApplicationKind.
+const (
+	RequestableApplicationKindHttp   RequestableApplicationKind = "http"
+	RequestableApplicationKindRemote RequestableApplicationKind = "remote"
+)
+
+// Valid indicates whether the value is a known member of the RequestableApplicationKind enum.
+func (e RequestableApplicationKind) Valid() bool {
+	switch e {
+	case RequestableApplicationKindHttp:
+		return true
+	case RequestableApplicationKindRemote:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RequestableApplicationMinDurationSeconds.
+const (
+	N900 RequestableApplicationMinDurationSeconds = 900
+)
+
+// Valid indicates whether the value is a known member of the RequestableApplicationMinDurationSeconds enum.
+func (e RequestableApplicationMinDurationSeconds) Valid() bool {
+	switch e {
+	case N900:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RequestableApplicationProtocol.
+const (
+	RequestableApplicationProtocolRdp    RequestableApplicationProtocol = "rdp"
+	RequestableApplicationProtocolSsh    RequestableApplicationProtocol = "ssh"
+	RequestableApplicationProtocolTelnet RequestableApplicationProtocol = "telnet"
+	RequestableApplicationProtocolVnc    RequestableApplicationProtocol = "vnc"
+)
+
+// Valid indicates whether the value is a known member of the RequestableApplicationProtocol enum.
+func (e RequestableApplicationProtocol) Valid() bool {
+	switch e {
+	case RequestableApplicationProtocolRdp:
+		return true
+	case RequestableApplicationProtocolSsh:
+		return true
+	case RequestableApplicationProtocolTelnet:
+		return true
+	case RequestableApplicationProtocolVnc:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AppHostDeniedParamsReason.
 const (
 	AppHostDeniedParamsReasonApplicationDisabled  AppHostDeniedParamsReason = "application_disabled"
@@ -286,6 +391,60 @@ type AccessProblem struct {
 
 // AccessProblemReason Reason category from `Authorize`. Absent when the 403 is a CSRF failure. `second_factor_required` (FR-IDN-04) is a refinement of `policy_denied`; the portal can offer a fresh login through `/auth/start?prompt=login`. A client that does not know a value treats it as `policy_denied`.
 type AccessProblemReason string
+
+// AccessRequest defines model for AccessRequest.
+type AccessRequest struct {
+	// ApplicationId Resource ID, a server-assigned UUIDv7 in canonical lower-case form. Same pattern as `ResourceId` in every ZeroRay contract (ADR-0005).
+	ApplicationId   ResourceId `json:"application_id"`
+	ApplicationName string     `json:"application_name"`
+	CreatedAt       time.Time  `json:"created_at"`
+	DecidedAt       *time.Time `json:"decided_at"`
+
+	// DecisionComment Comment of the approver; the approver's identity is not shown.
+	DecisionComment *string `json:"decision_comment"`
+
+	// DecisionDeadline When the request expires if nobody decides it.
+	DecisionDeadline time.Time `json:"decision_deadline"`
+
+	// DurationSeconds Requested duration.
+	DurationSeconds int `json:"duration_seconds"`
+
+	// Grant The temporary grant of an approved request; null otherwise.
+	Grant *struct {
+		NotAfter  time.Time                `json:"not_after"`
+		NotBefore time.Time                `json:"not_before"`
+		RevokedAt *time.Time               `json:"revoked_at"`
+		Status    AccessRequestGrantStatus `json:"status"`
+	} `json:"grant"`
+
+	// Id Resource ID, a server-assigned UUIDv7 in canonical lower-case form. Same pattern as `ResourceId` in every ZeroRay contract (ADR-0005).
+	Id            ResourceId          `json:"id"`
+	Justification string              `json:"justification"`
+	Status        AccessRequestStatus `json:"status"`
+}
+
+// AccessRequestGrantStatus defines model for AccessRequest.Grant.Status.
+type AccessRequestGrantStatus string
+
+// AccessRequestStatus defines model for AccessRequest.Status.
+type AccessRequestStatus string
+
+// AccessRequestCreate defines model for AccessRequestCreate.
+type AccessRequestCreate struct {
+	// ApplicationId Resource ID, a server-assigned UUIDv7 in canonical lower-case form. Same pattern as `ResourceId` in every ZeroRay contract (ADR-0005).
+	ApplicationId ResourceId `json:"application_id"`
+
+	// DurationSeconds Requested duration in seconds, whole minutes; at most the application's `max_duration_seconds`.
+	DurationSeconds int `json:"duration_seconds"`
+
+	// Justification Why access is needed; shown to approvers and written to the audit log. At least one character that is not a space (U+0020), no-break space (U+00A0) or control character; no control characters except line feed (U+000A). The portal tells the user not to enter secrets, because the text is stored, shown to approvers and exported to SIEM.
+	Justification string `json:"justification"`
+}
+
+// AccessRequestList defines model for AccessRequestList.
+type AccessRequestList struct {
+	Items []AccessRequest `json:"items"`
+}
 
 // ApplicationList defines model for ApplicationList.
 type ApplicationList struct {
@@ -406,6 +565,9 @@ type PortalApplication struct {
 		} `json:"notice"`
 	} `json:"recording"`
 
+	// TemporaryAccessUntil Present when the user may open the application only because of an approved access request (temporary grant); the time access ends (FR-POL-08, priority L, ADR-0069).
+	TemporaryAccessUntil *time.Time `json:"temporary_access_until,omitempty"`
+
 	// Url Public URL of an HTTP application; null for remote applications.
 	Url *string `json:"url"`
 }
@@ -437,11 +599,47 @@ type Problem struct {
 // RequestId Request ID (api/spec/observability.md section 4.1), an opaque token; ZeroRay generates UUIDv7 values.
 type RequestId = string
 
+// RequestableApplication defines model for RequestableApplication.
+type RequestableApplication struct {
+	Description *string `json:"description,omitempty"`
+
+	// Id Resource ID, a server-assigned UUIDv7 in canonical lower-case form. Same pattern as `ResourceId` in every ZeroRay contract (ADR-0005).
+	Id   ResourceId                 `json:"id"`
+	Kind RequestableApplicationKind `json:"kind"`
+
+	// MaxDurationSeconds Longest duration that may be requested (the policy's `max_hours` relevant for the user, api/spec/policy-evaluation.md section 4.3; default 8 hours, at most 30 days).
+	MaxDurationSeconds int `json:"max_duration_seconds"`
+
+	// MinDurationSeconds Shortest duration that may be requested, 15 minutes.
+	MinDurationSeconds RequestableApplicationMinDurationSeconds `json:"min_duration_seconds"`
+	Name               string                                   `json:"name"`
+
+	// Protocol Present for kind remote.
+	Protocol *RequestableApplicationProtocol `json:"protocol,omitempty"`
+}
+
+// RequestableApplicationKind defines model for RequestableApplication.Kind.
+type RequestableApplicationKind string
+
+// RequestableApplicationMinDurationSeconds Shortest duration that may be requested, 15 minutes.
+type RequestableApplicationMinDurationSeconds int
+
+// RequestableApplicationProtocol Present for kind remote.
+type RequestableApplicationProtocol string
+
+// RequestableApplicationList defines model for RequestableApplicationList.
+type RequestableApplicationList struct {
+	Items []RequestableApplication `json:"items"`
+}
+
 // ResourceId Resource ID, a server-assigned UUIDv7 in canonical lower-case form. Same pattern as `ResourceId` in every ZeroRay contract (ADR-0005).
 type ResourceId = openapi_types.UUID
 
 // BadRequest RFC 9457 problem details with the ZeroRay `code` and `request_id` extension members.
 type BadRequest = Problem
+
+// Conflict RFC 9457 problem details with the ZeroRay `code` and `request_id` extension members.
+type Conflict = Problem
 
 // Forbidden RFC 9457 problem details with the ZeroRay `code` and `request_id` extension members.
 type Forbidden = Problem
@@ -523,6 +721,9 @@ type GetLoginOptionsParams struct {
 	// LoginHint Email address or domain for home realm discovery; when it matches a provider's domain, `routed_idp` names it.
 	LoginHint *string `form:"login_hint,omitempty" json:"login_hint,omitempty"`
 }
+
+// CreateAccessRequestJSONRequestBody defines body for CreateAccessRequest for application/json ContentType.
+type CreateAccessRequestJSONRequestBody = AccessRequestCreate
 
 // LaunchApplicationJSONRequestBody defines body for LaunchApplication for application/json ContentType.
 type LaunchApplicationJSONRequestBody = LaunchRequest
@@ -657,6 +858,68 @@ type ClientInterface interface {
 	// Corresponds with GET /.zeroray/logout (the `AppHostLogout` operationId).
 	AppHostLogout(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListAccessRequests List the user's own access requests
+	//
+	// Every pending request, every request whose temporary grant is active, and the other requests of the last 30 days, newest first, at most 100. Not paginated.
+	//
+	// Corresponds with GET /access-requests (the `ListAccessRequests` operationId).
+	ListAccessRequests(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateAccessRequestWithBody Request time-limited access to an application
+	//
+	// Files a request that approvers decide in the admin UI (FR-POL-09). The duration is in whole minutes,
+	// at least `min_duration_seconds` and at most `max_duration_seconds` of the requestable application. A
+	// request that nobody decides expires after the configured time (default 24 hours).
+	//
+	// Refusals are checked in this order, and the first that applies answers, so that the maximum duration of
+	// an application the user may not request cannot be probed:
+	//
+	// 1. Malformed body or fields (including a justification without visible characters or with control
+	//    characters other than line feed): 422, code `validation_failed`.
+	// 2. An application the user may not request (including every application when the user's identity provider
+	//    supplied no person identifier, ADR-0069 decision 5), or that does not exist: 404, code `not_found`.
+	// 3. An active temporary grant for the application: 409, code `access_active`.
+	// 4. A pending request for the application: 409, code `request_pending`.
+	// 5. The application is allowed for the session already: 409, code `access_allowed`.
+	// 6. Duration shorter than 15 minutes, longer than `max_duration_seconds` or not in whole minutes: 422,
+	//    code `duration_out_of_range`.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /access-requests (the `CreateAccessRequest` operationId).
+	CreateAccessRequestWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateAccessRequest Request time-limited access to an application
+	//
+	// Files a request that approvers decide in the admin UI (FR-POL-09). The duration is in whole minutes,
+	// at least `min_duration_seconds` and at most `max_duration_seconds` of the requestable application. A
+	// request that nobody decides expires after the configured time (default 24 hours).
+	//
+	// Refusals are checked in this order, and the first that applies answers, so that the maximum duration of
+	// an application the user may not request cannot be probed:
+	//
+	// 1. Malformed body or fields (including a justification without visible characters or with control
+	//    characters other than line feed): 422, code `validation_failed`.
+	// 2. An application the user may not request (including every application when the user's identity provider
+	//    supplied no person identifier, ADR-0069 decision 5), or that does not exist: 404, code `not_found`.
+	// 3. An active temporary grant for the application: 409, code `access_active`.
+	// 4. A pending request for the application: 409, code `request_pending`.
+	// 5. The application is allowed for the session already: 409, code `access_allowed`.
+	// 6. Duration shorter than 15 minutes, longer than `max_duration_seconds` or not in whole minutes: 422,
+	//    code `duration_out_of_range`.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /access-requests (the `CreateAccessRequest` operationId).
+	CreateAccessRequest(ctx context.Context, body CreateAccessRequestJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CancelAccessRequest Cancel one of the user's own pending access requests
+	//
+	// Withdraws a pending request. A request of another user answers 404 like an unknown one; a request that is no longer pending, including one whose `decision_deadline` has passed although the expiry job has not run yet, fails with 409 and code `request_not_pending` (Edge API `FAILED_PRECONDITION`).
+	//
+	// Corresponds with POST /access-requests/{id}:cancel (the `CancelAccessRequest` operationId).
+	CancelAccessRequest(ctx context.Context, id ResourceId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListApplications List the applications the user may open now
 	//
 	// Evaluated per call for the session and its current context; applications without an allowing policy are absent (FR-ACC-04, FR-POL-01).
@@ -767,6 +1030,13 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /me (the `GetMe` operationId).
 	GetMe(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListRequestableApplications List the applications the user may request access to
+	//
+	// Applications whose policy lets this user request time-limited access, that the user may not open right now, and for which the user has neither a pending request nor an active temporary grant (api/spec/policy-evaluation.md section 4.3). Evaluated per call for the session and its current context.
+	//
+	// Corresponds with GET /requestable-applications (the `ListRequestableApplications` operationId).
+	ListRequestableApplications(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 }
 
 // AppHostHandoff Accept a handoff ticket on an application host
@@ -865,6 +1135,108 @@ func (c *Client) AppHostLogin(ctx context.Context, params *AppHostLoginParams, r
 // Corresponds with GET /.zeroray/logout (the `AppHostLogout` operationId).
 func (c *Client) AppHostLogout(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewAppHostLogoutRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListAccessRequests List the user's own access requests
+//
+// Every pending request, every request whose temporary grant is active, and the other requests of the last 30 days, newest first, at most 100. Not paginated.
+//
+// Corresponds with GET /access-requests (the `ListAccessRequests` operationId).
+func (c *Client) ListAccessRequests(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListAccessRequestsRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateAccessRequestWithBody Request time-limited access to an application
+//
+// Files a request that approvers decide in the admin UI (FR-POL-09). The duration is in whole minutes,
+// at least `min_duration_seconds` and at most `max_duration_seconds` of the requestable application. A
+// request that nobody decides expires after the configured time (default 24 hours).
+//
+// Refusals are checked in this order, and the first that applies answers, so that the maximum duration of
+// an application the user may not request cannot be probed:
+//
+//  1. Malformed body or fields (including a justification without visible characters or with control
+//     characters other than line feed): 422, code `validation_failed`.
+//  2. An application the user may not request (including every application when the user's identity provider
+//     supplied no person identifier, ADR-0069 decision 5), or that does not exist: 404, code `not_found`.
+//  3. An active temporary grant for the application: 409, code `access_active`.
+//  4. A pending request for the application: 409, code `request_pending`.
+//  5. The application is allowed for the session already: 409, code `access_allowed`.
+//  6. Duration shorter than 15 minutes, longer than `max_duration_seconds` or not in whole minutes: 422,
+//     code `duration_out_of_range`.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /access-requests (the `CreateAccessRequest` operationId).
+func (c *Client) CreateAccessRequestWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateAccessRequestRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateAccessRequest Request time-limited access to an application
+//
+// Files a request that approvers decide in the admin UI (FR-POL-09). The duration is in whole minutes,
+// at least `min_duration_seconds` and at most `max_duration_seconds` of the requestable application. A
+// request that nobody decides expires after the configured time (default 24 hours).
+//
+// Refusals are checked in this order, and the first that applies answers, so that the maximum duration of
+// an application the user may not request cannot be probed:
+//
+//  1. Malformed body or fields (including a justification without visible characters or with control
+//     characters other than line feed): 422, code `validation_failed`.
+//  2. An application the user may not request (including every application when the user's identity provider
+//     supplied no person identifier, ADR-0069 decision 5), or that does not exist: 404, code `not_found`.
+//  3. An active temporary grant for the application: 409, code `access_active`.
+//  4. A pending request for the application: 409, code `request_pending`.
+//  5. The application is allowed for the session already: 409, code `access_allowed`.
+//  6. Duration shorter than 15 minutes, longer than `max_duration_seconds` or not in whole minutes: 422,
+//     code `duration_out_of_range`.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /access-requests (the `CreateAccessRequest` operationId).
+func (c *Client) CreateAccessRequest(ctx context.Context, body CreateAccessRequestJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateAccessRequestRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CancelAccessRequest Cancel one of the user's own pending access requests
+//
+// Withdraws a pending request. A request of another user answers 404 like an unknown one; a request that is no longer pending, including one whose `decision_deadline` has passed although the expiry job has not run yet, fails with 409 and code `request_not_pending` (Edge API `FAILED_PRECONDITION`).
+//
+// Corresponds with POST /access-requests/{id}:cancel (the `CancelAccessRequest` operationId).
+func (c *Client) CancelAccessRequest(ctx context.Context, id ResourceId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCancelAccessRequestRequest(c.Server, id)
 	if err != nil {
 		return nil, err
 	}
@@ -1056,6 +1428,23 @@ func (c *Client) Logout(ctx context.Context, reqEditors ...RequestEditorFn) (*ht
 // Corresponds with GET /me (the `GetMe` operationId).
 func (c *Client) GetMe(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetMeRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListRequestableApplications List the applications the user may request access to
+//
+// Applications whose policy lets this user request time-limited access, that the user may not open right now, and for which the user has neither a pending request nor an active temporary grant (api/spec/policy-evaluation.md section 4.3). Evaluated per call for the session and its current context.
+//
+// Corresponds with GET /requestable-applications (the `ListRequestableApplications` operationId).
+func (c *Client) ListRequestableApplications(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListRequestableApplicationsRequest(c.Server)
 	if err != nil {
 		return nil, err
 	}
@@ -1334,6 +1723,107 @@ func NewAppHostLogoutRequest(server string) (*http.Request, error) {
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewListAccessRequestsRequest constructs an http.Request for the ListAccessRequests method
+func NewListAccessRequestsRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/access-requests"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewCreateAccessRequestRequest calls the generic CreateAccessRequest builder with application/json body
+func NewCreateAccessRequestRequest(server string, body CreateAccessRequestJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateAccessRequestRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewCreateAccessRequestRequestWithBody constructs an http.Request for the CreateAccessRequest method, with any body, and a specified content type
+func NewCreateAccessRequestRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/access-requests"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewCancelAccessRequestRequest constructs an http.Request for the CancelAccessRequest method
+func NewCancelAccessRequestRequest(server string, id ResourceId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/access-requests/" + pathParam0 + ":cancel"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1711,6 +2201,33 @@ func NewGetMeRequest(server string) (*http.Request, error) {
 	return req, nil
 }
 
+// NewListRequestableApplicationsRequest constructs an http.Request for the ListRequestableApplications method
+func NewListRequestableApplicationsRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/requestable-applications"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 func (c *Client) applyEditors(ctx context.Context, req *http.Request, additionalEditors []RequestEditorFn) error {
 	for _, r := range c.RequestEditors {
 		if err := r(ctx, req); err != nil {
@@ -1820,6 +2337,72 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /.zeroray/logout (the `AppHostLogout` operationId).
 	AppHostLogoutWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*AppHostLogoutResponse, error)
+
+	// ListAccessRequestsWithResponse List the user's own access requests
+	//
+	// Every pending request, every request whose temporary grant is active, and the other requests of the last 30 days, newest first, at most 100. Not paginated.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /access-requests (the `ListAccessRequests` operationId).
+	ListAccessRequestsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListAccessRequestsResponse, error)
+
+	// CreateAccessRequestWithBodyWithResponse Request time-limited access to an application
+	//
+	// Files a request that approvers decide in the admin UI (FR-POL-09). The duration is in whole minutes,
+	// at least `min_duration_seconds` and at most `max_duration_seconds` of the requestable application. A
+	// request that nobody decides expires after the configured time (default 24 hours).
+	//
+	// Refusals are checked in this order, and the first that applies answers, so that the maximum duration of
+	// an application the user may not request cannot be probed:
+	//
+	// 1. Malformed body or fields (including a justification without visible characters or with control
+	//    characters other than line feed): 422, code `validation_failed`.
+	// 2. An application the user may not request (including every application when the user's identity provider
+	//    supplied no person identifier, ADR-0069 decision 5), or that does not exist: 404, code `not_found`.
+	// 3. An active temporary grant for the application: 409, code `access_active`.
+	// 4. A pending request for the application: 409, code `request_pending`.
+	// 5. The application is allowed for the session already: 409, code `access_allowed`.
+	// 6. Duration shorter than 15 minutes, longer than `max_duration_seconds` or not in whole minutes: 422,
+	//    code `duration_out_of_range`.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /access-requests (the `CreateAccessRequest` operationId).
+	CreateAccessRequestWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateAccessRequestResponse, error)
+
+	// CreateAccessRequestWithResponse Request time-limited access to an application
+	//
+	// Files a request that approvers decide in the admin UI (FR-POL-09). The duration is in whole minutes,
+	// at least `min_duration_seconds` and at most `max_duration_seconds` of the requestable application. A
+	// request that nobody decides expires after the configured time (default 24 hours).
+	//
+	// Refusals are checked in this order, and the first that applies answers, so that the maximum duration of
+	// an application the user may not request cannot be probed:
+	//
+	// 1. Malformed body or fields (including a justification without visible characters or with control
+	//    characters other than line feed): 422, code `validation_failed`.
+	// 2. An application the user may not request (including every application when the user's identity provider
+	//    supplied no person identifier, ADR-0069 decision 5), or that does not exist: 404, code `not_found`.
+	// 3. An active temporary grant for the application: 409, code `access_active`.
+	// 4. A pending request for the application: 409, code `request_pending`.
+	// 5. The application is allowed for the session already: 409, code `access_allowed`.
+	// 6. Duration shorter than 15 minutes, longer than `max_duration_seconds` or not in whole minutes: 422,
+	//    code `duration_out_of_range`.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /access-requests (the `CreateAccessRequest` operationId).
+	CreateAccessRequestWithResponse(ctx context.Context, body CreateAccessRequestJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateAccessRequestResponse, error)
+
+	// CancelAccessRequestWithResponse Cancel one of the user's own pending access requests
+	//
+	// Withdraws a pending request. A request of another user answers 404 like an unknown one; a request that is no longer pending, including one whose `decision_deadline` has passed although the expiry job has not run yet, fails with 409 and code `request_not_pending` (Edge API `FAILED_PRECONDITION`).
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /access-requests/{id}:cancel (the `CancelAccessRequest` operationId).
+	CancelAccessRequestWithResponse(ctx context.Context, id ResourceId, reqEditors ...RequestEditorFn) (*CancelAccessRequestResponse, error)
 
 	// ListApplicationsWithResponse List the applications the user may open now
 	//
@@ -1943,6 +2526,15 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /me (the `GetMe` operationId).
 	GetMeWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetMeResponse, error)
+
+	// ListRequestableApplicationsWithResponse List the applications the user may request access to
+	//
+	// Applications whose policy lets this user request time-limited access, that the user may not open right now, and for which the user has neither a pending request nor an active temporary grant (api/spec/policy-evaluation.md section 4.3). Evaluated per call for the session and its current context.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /requestable-applications (the `ListRequestableApplications` operationId).
+	ListRequestableApplicationsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListRequestableApplicationsResponse, error)
 }
 
 // AppHostHandoffResponse302Headers the declared response headers of an HTTP 302 response for AppHostHandoff
@@ -2146,6 +2738,213 @@ func (r AppHostLogoutResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r AppHostLogoutResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ListAccessRequestsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AccessRequestList
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListAccessRequestsResponse) GetJSON200() *AccessRequestList {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListAccessRequestsResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetBody returns the raw response body bytes
+func (r ListAccessRequestsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListAccessRequestsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListAccessRequestsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListAccessRequestsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// CreateAccessRequestResponse429Headers the declared response headers of an HTTP 429 response for CreateAccessRequest
+type CreateAccessRequestResponse429Headers struct {
+	RetryAfter *int
+}
+
+type CreateAccessRequestResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *AccessRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Problem
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *TooManyRequests
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *CreateAccessRequestResponse429Headers
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r CreateAccessRequestResponse) GetJSON201() *AccessRequest {
+	return r.JSON201
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r CreateAccessRequestResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r CreateAccessRequestResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r CreateAccessRequestResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r CreateAccessRequestResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r CreateAccessRequestResponse) GetApplicationproblemJSON422() *Problem {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r CreateAccessRequestResponse) GetApplicationproblemJSON429() *TooManyRequests {
+	return r.ApplicationproblemJSON429
+}
+
+// GetBody returns the raw response body bytes
+func (r CreateAccessRequestResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateAccessRequestResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateAccessRequestResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateAccessRequestResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type CancelAccessRequestResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AccessRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r CancelAccessRequestResponse) GetJSON200() *AccessRequest {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r CancelAccessRequestResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r CancelAccessRequestResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r CancelAccessRequestResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r CancelAccessRequestResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetBody returns the raw response body bytes
+func (r CancelAccessRequestResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CancelAccessRequestResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CancelAccessRequestResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CancelAccessRequestResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -2559,6 +3358,54 @@ func (r GetMeResponse) ContentType() string {
 	return ""
 }
 
+type ListRequestableApplicationsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *RequestableApplicationList
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListRequestableApplicationsResponse) GetJSON200() *RequestableApplicationList {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListRequestableApplicationsResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetBody returns the raw response body bytes
+func (r ListRequestableApplicationsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListRequestableApplicationsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListRequestableApplicationsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListRequestableApplicationsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // AppHostHandoffWithResponse Accept a handoff ticket on an application host
 //
 // Redeems the one-time ticket (60 seconds, bound to session, application and the browser's handoff binding), sets `__Host-zeroray-app`, clears `__Host-zeroray-handoff` and redirects to `return_to` (a path on this host) or `/`. Without the handoff cookie, or when it does not hash to the ticket's binding, the ticket is consumed without effect and the browser goes to `/.zeroray/error?code=handoff_binding_mismatch`. Responses set the `Referrer-Policy` header to `no-referrer`.
@@ -2653,6 +3500,96 @@ func (c *ClientWithResponses) AppHostLogoutWithResponse(ctx context.Context, req
 		return nil, err
 	}
 	return ParseAppHostLogoutResponse(rsp)
+}
+
+// ListAccessRequestsWithResponse List the user's own access requests
+//
+// Every pending request, every request whose temporary grant is active, and the other requests of the last 30 days, newest first, at most 100. Not paginated.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /access-requests (the `ListAccessRequests` operationId).
+func (c *ClientWithResponses) ListAccessRequestsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListAccessRequestsResponse, error) {
+	rsp, err := c.ListAccessRequests(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListAccessRequestsResponse(rsp)
+}
+
+// CreateAccessRequestWithBodyWithResponse Request time-limited access to an application
+//
+// Files a request that approvers decide in the admin UI (FR-POL-09). The duration is in whole minutes,
+// at least `min_duration_seconds` and at most `max_duration_seconds` of the requestable application. A
+// request that nobody decides expires after the configured time (default 24 hours).
+//
+// Refusals are checked in this order, and the first that applies answers, so that the maximum duration of
+// an application the user may not request cannot be probed:
+//
+//  1. Malformed body or fields (including a justification without visible characters or with control
+//     characters other than line feed): 422, code `validation_failed`.
+//  2. An application the user may not request (including every application when the user's identity provider
+//     supplied no person identifier, ADR-0069 decision 5), or that does not exist: 404, code `not_found`.
+//  3. An active temporary grant for the application: 409, code `access_active`.
+//  4. A pending request for the application: 409, code `request_pending`.
+//  5. The application is allowed for the session already: 409, code `access_allowed`.
+//  6. Duration shorter than 15 minutes, longer than `max_duration_seconds` or not in whole minutes: 422,
+//     code `duration_out_of_range`.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /access-requests (the `CreateAccessRequest` operationId).
+func (c *ClientWithResponses) CreateAccessRequestWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateAccessRequestResponse, error) {
+	rsp, err := c.CreateAccessRequestWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateAccessRequestResponse(rsp)
+}
+
+// CreateAccessRequestWithResponse Request time-limited access to an application
+//
+// Files a request that approvers decide in the admin UI (FR-POL-09). The duration is in whole minutes,
+// at least `min_duration_seconds` and at most `max_duration_seconds` of the requestable application. A
+// request that nobody decides expires after the configured time (default 24 hours).
+//
+// Refusals are checked in this order, and the first that applies answers, so that the maximum duration of
+// an application the user may not request cannot be probed:
+//
+//  1. Malformed body or fields (including a justification without visible characters or with control
+//     characters other than line feed): 422, code `validation_failed`.
+//  2. An application the user may not request (including every application when the user's identity provider
+//     supplied no person identifier, ADR-0069 decision 5), or that does not exist: 404, code `not_found`.
+//  3. An active temporary grant for the application: 409, code `access_active`.
+//  4. A pending request for the application: 409, code `request_pending`.
+//  5. The application is allowed for the session already: 409, code `access_allowed`.
+//  6. Duration shorter than 15 minutes, longer than `max_duration_seconds` or not in whole minutes: 422,
+//     code `duration_out_of_range`.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /access-requests (the `CreateAccessRequest` operationId).
+func (c *ClientWithResponses) CreateAccessRequestWithResponse(ctx context.Context, body CreateAccessRequestJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateAccessRequestResponse, error) {
+	rsp, err := c.CreateAccessRequest(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateAccessRequestResponse(rsp)
+}
+
+// CancelAccessRequestWithResponse Cancel one of the user's own pending access requests
+//
+// Withdraws a pending request. A request of another user answers 404 like an unknown one; a request that is no longer pending, including one whose `decision_deadline` has passed although the expiry job has not run yet, fails with 409 and code `request_not_pending` (Edge API `FAILED_PRECONDITION`).
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /access-requests/{id}:cancel (the `CancelAccessRequest` operationId).
+func (c *ClientWithResponses) CancelAccessRequestWithResponse(ctx context.Context, id ResourceId, reqEditors ...RequestEditorFn) (*CancelAccessRequestResponse, error) {
+	rsp, err := c.CancelAccessRequest(ctx, id, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCancelAccessRequestResponse(rsp)
 }
 
 // ListApplicationsWithResponse List the applications the user may open now
@@ -2826,6 +3763,21 @@ func (c *ClientWithResponses) GetMeWithResponse(ctx context.Context, reqEditors 
 	return ParseGetMeResponse(rsp)
 }
 
+// ListRequestableApplicationsWithResponse List the applications the user may request access to
+//
+// Applications whose policy lets this user request time-limited access, that the user may not open right now, and for which the user has neither a pending request nor an active temporary grant (api/spec/policy-evaluation.md section 4.3). Evaluated per call for the session and its current context.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /requestable-applications (the `ListRequestableApplications` operationId).
+func (c *ClientWithResponses) ListRequestableApplicationsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListRequestableApplicationsResponse, error) {
+	rsp, err := c.ListRequestableApplications(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListRequestableApplicationsResponse(rsp)
+}
+
 // ParseAppHostHandoffResponse parses an HTTP response from a AppHostHandoffWithResponse call
 func ParseAppHostHandoffResponse(rsp *http.Response) (*AppHostHandoffResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -2977,6 +3929,174 @@ func ParseAppHostLogoutResponse(rsp *http.Response) (*AppHostLogoutResponse, err
 			headers.Location = &value
 		}
 		response.Headers302 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseListAccessRequestsResponse parses an HTTP response from a ListAccessRequestsWithResponse call
+func ParseListAccessRequestsResponse(rsp *http.Response) (*ListAccessRequestsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListAccessRequestsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AccessRequestList
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateAccessRequestResponse parses an HTTP response from a CreateAccessRequestWithResponse call
+func ParseCreateAccessRequestResponse(rsp *http.Response) (*CreateAccessRequestResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateAccessRequestResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest AccessRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Problem
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers CreateAccessRequestResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseCancelAccessRequestResponse parses an HTTP response from a CancelAccessRequestWithResponse call
+func ParseCancelAccessRequestResponse(rsp *http.Response) (*CancelAccessRequestResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CancelAccessRequestResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AccessRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
 	}
 
 	return response, nil
@@ -3329,6 +4449,39 @@ func ParseGetMeResponse(rsp *http.Response) (*GetMeResponse, error) {
 	return response, nil
 }
 
+// ParseListRequestableApplicationsResponse parses an HTTP response from a ListRequestableApplicationsWithResponse call
+func ParseListRequestableApplicationsResponse(rsp *http.Response) (*ListRequestableApplicationsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListRequestableApplicationsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest RequestableApplicationList
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
 	// AppHostHandoff Accept a handoff ticket on an application host
@@ -3346,6 +4499,15 @@ type ServerInterface interface {
 	// AppHostLogout Log out from an application host
 	// (GET /.zeroray/logout)
 	AppHostLogout(w http.ResponseWriter, r *http.Request)
+	// ListAccessRequests List the user's own access requests
+	// (GET /access-requests)
+	ListAccessRequests(w http.ResponseWriter, r *http.Request)
+	// CreateAccessRequest Request time-limited access to an application
+	// (POST /access-requests)
+	CreateAccessRequest(w http.ResponseWriter, r *http.Request)
+	// CancelAccessRequest Cancel one of the user's own pending access requests
+	// (POST /access-requests/{id}:cancel)
+	CancelAccessRequest(w http.ResponseWriter, r *http.Request, id ResourceId)
 	// ListApplications List the applications the user may open now
 	// (GET /applications)
 	ListApplications(w http.ResponseWriter, r *http.Request)
@@ -3367,6 +4529,9 @@ type ServerInterface interface {
 	// GetMe Get the current user and session
 	// (GET /me)
 	GetMe(w http.ResponseWriter, r *http.Request)
+	// ListRequestableApplications List the applications the user may request access to
+	// (GET /requestable-applications)
+	ListRequestableApplications(w http.ResponseWriter, r *http.Request)
 }
 
 // Unimplemented server implementation that returns http.StatusNotImplemented for each endpoint.
@@ -3399,6 +4564,24 @@ func (_ Unimplemented) AppHostLogin(w http.ResponseWriter, r *http.Request, para
 // AppHostLogout Log out from an application host
 // (GET /.zeroray/logout)
 func (_ Unimplemented) AppHostLogout(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListAccessRequests List the user's own access requests
+// (GET /access-requests)
+func (_ Unimplemented) ListAccessRequests(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// CreateAccessRequest Request time-limited access to an application
+// (POST /access-requests)
+func (_ Unimplemented) CreateAccessRequest(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// CancelAccessRequest Cancel one of the user's own pending access requests
+// (POST /access-requests/{id}:cancel)
+func (_ Unimplemented) CancelAccessRequest(w http.ResponseWriter, r *http.Request, id ResourceId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -3441,6 +4624,12 @@ func (_ Unimplemented) Logout(w http.ResponseWriter, r *http.Request) {
 // GetMe Get the current user and session
 // (GET /me)
 func (_ Unimplemented) GetMe(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListRequestableApplications List the applications the user may request access to
+// (GET /requestable-applications)
+func (_ Unimplemented) ListRequestableApplications(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -3629,6 +4818,60 @@ func (siw *ServerInterfaceWrapper) AppHostLogout(w http.ResponseWriter, r *http.
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.AppHostLogout(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListAccessRequests operation middleware
+func (siw *ServerInterfaceWrapper) ListAccessRequests(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListAccessRequests(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateAccessRequest operation middleware
+func (siw *ServerInterfaceWrapper) CreateAccessRequest(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateAccessRequest(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CancelAccessRequest operation middleware
+func (siw *ServerInterfaceWrapper) CancelAccessRequest(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id ResourceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CancelAccessRequest(w, r, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -3896,6 +5139,20 @@ func (siw *ServerInterfaceWrapper) GetMe(w http.ResponseWriter, r *http.Request)
 	handler.ServeHTTP(w, r)
 }
 
+// ListRequestableApplications operation middleware
+func (siw *ServerInterfaceWrapper) ListRequestableApplications(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListRequestableApplications(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 type UnescapedCookieParamError struct {
 	ParamName string
 	Err       error
@@ -4029,6 +5286,18 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Post(options.BaseURL+"/applications/{id}:launch", wrapper.LaunchApplication)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/requestable-applications", wrapper.ListRequestableApplications)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/access-requests", wrapper.ListAccessRequests)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/access-requests", wrapper.CreateAccessRequest)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/access-requests/{id}:cancel", wrapper.CancelAccessRequest)
+	})
+	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/logout", wrapper.Logout)
 	})
 	r.Group(func(r chi.Router) {
@@ -4051,6 +5320,8 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 }
 
 type BadRequestApplicationProblemPlusJSONResponse Problem
+
+type ConflictApplicationProblemPlusJSONResponse Problem
 
 type ForbiddenApplicationProblemPlusJSONResponse Problem
 
@@ -4257,6 +5528,254 @@ func (response AppHostLogout302Response) VisitAppHostLogoutResponse(w http.Respo
 	}
 	w.WriteHeader(302)
 	return nil
+}
+
+type ListAccessRequestsRequestObject struct {
+}
+
+type ListAccessRequestsResponseObject interface {
+	VisitListAccessRequestsResponse(w http.ResponseWriter) error
+}
+
+type ListAccessRequests200JSONResponse AccessRequestList
+
+func (response ListAccessRequests200JSONResponse) VisitListAccessRequestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAccessRequests401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListAccessRequests401ApplicationProblemPlusJSONResponse) VisitListAccessRequestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateAccessRequestRequestObject struct {
+	Body *CreateAccessRequestJSONRequestBody
+}
+
+type CreateAccessRequestResponseObject interface {
+	VisitCreateAccessRequestResponse(w http.ResponseWriter) error
+}
+
+type CreateAccessRequest201JSONResponse AccessRequest
+
+func (response CreateAccessRequest201JSONResponse) VisitCreateAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateAccessRequest401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response CreateAccessRequest401ApplicationProblemPlusJSONResponse) VisitCreateAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateAccessRequest403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response CreateAccessRequest403ApplicationProblemPlusJSONResponse) VisitCreateAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateAccessRequest404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response CreateAccessRequest404ApplicationProblemPlusJSONResponse) VisitCreateAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateAccessRequest409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response CreateAccessRequest409ApplicationProblemPlusJSONResponse) VisitCreateAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateAccessRequest422ApplicationProblemPlusJSONResponse Problem
+
+func (response CreateAccessRequest422ApplicationProblemPlusJSONResponse) VisitCreateAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateAccessRequest429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response CreateAccessRequest429ApplicationProblemPlusJSONResponse) VisitCreateAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", *response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Retry-After: %w", err)
+			}
+			w.Header().Set("Retry-After", v)
+		}
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelAccessRequestRequestObject struct {
+	Id ResourceId `json:"id"`
+}
+
+type CancelAccessRequestResponseObject interface {
+	VisitCancelAccessRequestResponse(w http.ResponseWriter) error
+}
+
+type CancelAccessRequest200JSONResponse AccessRequest
+
+func (response CancelAccessRequest200JSONResponse) VisitCancelAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelAccessRequest401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response CancelAccessRequest401ApplicationProblemPlusJSONResponse) VisitCancelAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelAccessRequest403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response CancelAccessRequest403ApplicationProblemPlusJSONResponse) VisitCancelAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelAccessRequest404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response CancelAccessRequest404ApplicationProblemPlusJSONResponse) VisitCancelAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelAccessRequest409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response CancelAccessRequest409ApplicationProblemPlusJSONResponse) VisitCancelAccessRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
 }
 
 type ListApplicationsRequestObject struct {
@@ -4686,6 +6205,43 @@ func (response GetMe401ApplicationProblemPlusJSONResponse) VisitGetMeResponse(w 
 	return err
 }
 
+type ListRequestableApplicationsRequestObject struct {
+}
+
+type ListRequestableApplicationsResponseObject interface {
+	VisitListRequestableApplicationsResponse(w http.ResponseWriter) error
+}
+
+type ListRequestableApplications200JSONResponse RequestableApplicationList
+
+func (response ListRequestableApplications200JSONResponse) VisitListRequestableApplicationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListRequestableApplications401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListRequestableApplications401ApplicationProblemPlusJSONResponse) VisitListRequestableApplicationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
 	// AppHostHandoff Accept a handoff ticket on an application host
@@ -4703,6 +6259,15 @@ type StrictServerInterface interface {
 	// AppHostLogout Log out from an application host
 	// (GET /.zeroray/logout)
 	AppHostLogout(ctx context.Context, request AppHostLogoutRequestObject) (AppHostLogoutResponseObject, error)
+	// ListAccessRequests List the user's own access requests
+	// (GET /access-requests)
+	ListAccessRequests(ctx context.Context, request ListAccessRequestsRequestObject) (ListAccessRequestsResponseObject, error)
+	// CreateAccessRequest Request time-limited access to an application
+	// (POST /access-requests)
+	CreateAccessRequest(ctx context.Context, request CreateAccessRequestRequestObject) (CreateAccessRequestResponseObject, error)
+	// CancelAccessRequest Cancel one of the user's own pending access requests
+	// (POST /access-requests/{id}:cancel)
+	CancelAccessRequest(ctx context.Context, request CancelAccessRequestRequestObject) (CancelAccessRequestResponseObject, error)
 	// ListApplications List the applications the user may open now
 	// (GET /applications)
 	ListApplications(ctx context.Context, request ListApplicationsRequestObject) (ListApplicationsResponseObject, error)
@@ -4724,6 +6289,9 @@ type StrictServerInterface interface {
 	// GetMe Get the current user and session
 	// (GET /me)
 	GetMe(ctx context.Context, request GetMeRequestObject) (GetMeResponseObject, error)
+	// ListRequestableApplications List the applications the user may request access to
+	// (GET /requestable-applications)
+	ListRequestableApplications(ctx context.Context, request ListRequestableApplicationsRequestObject) (ListRequestableApplicationsResponseObject, error)
 }
 
 // StrictHandlerFunc and StrictMiddlewareFunc are type aliases rather than
@@ -4889,6 +6457,87 @@ func (sh *strictHandler) AppHostLogout(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(AppHostLogoutResponseObject); ok {
 		if err := validResponse.VisitAppHostLogoutResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListAccessRequests operation middleware
+func (sh *strictHandler) ListAccessRequests(w http.ResponseWriter, r *http.Request) {
+	var request ListAccessRequestsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListAccessRequests(ctx, request.(ListAccessRequestsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListAccessRequests")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListAccessRequestsResponseObject); ok {
+		if err := validResponse.VisitListAccessRequestsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateAccessRequest operation middleware
+func (sh *strictHandler) CreateAccessRequest(w http.ResponseWriter, r *http.Request) {
+	var request CreateAccessRequestRequestObject
+
+	var body CreateAccessRequestJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CreateAccessRequest(ctx, request.(CreateAccessRequestRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateAccessRequest")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateAccessRequestResponseObject); ok {
+		if err := validResponse.VisitCreateAccessRequestResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CancelAccessRequest operation middleware
+func (sh *strictHandler) CancelAccessRequest(w http.ResponseWriter, r *http.Request, id ResourceId) {
+	var request CancelAccessRequestRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CancelAccessRequest(ctx, request.(CancelAccessRequestRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CancelAccessRequest")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CancelAccessRequestResponseObject); ok {
+		if err := validResponse.VisitCancelAccessRequestResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -5082,171 +6731,235 @@ func (sh *strictHandler) GetMe(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// ListRequestableApplications operation middleware
+func (sh *strictHandler) ListRequestableApplications(w http.ResponseWriter, r *http.Request) {
+	var request ListRequestableApplicationsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListRequestableApplications(ctx, request.(ListRequestableApplicationsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListRequestableApplications")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListRequestableApplicationsResponseObject); ok {
+		if err := validResponse.VisitListRequestableApplicationsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // Base64 encoded, compressed with deflate, json marshaled OpenAPI spec.
 // Stored as a slice of fixed-width chunks rather than one concatenated
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

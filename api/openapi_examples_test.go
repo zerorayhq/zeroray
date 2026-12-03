@@ -25,8 +25,9 @@ import (
 // schema. Non-JSON bodies (binary recording streams, HTML error pages) are
 // exempt because JSON Schema cannot describe their content.
 
-// adminRoles are the administration roles of section 5.9 (FR-ADM-02).
-var adminRoles = []string{"System Administrator", "Policy Administrator", "Auditor"}
+// adminRoles are the administration roles of section 5.9 (FR-ADM-02); Access
+// Approver is priority L (FR-ADM-05, ADR-0069).
+var adminRoles = []string{"System Administrator", "Policy Administrator", "Auditor", "Access Approver"}
 
 func isJSONMedia(mt string) bool {
 	mt = strings.TrimSpace(strings.SplitN(mt, ";", 2)[0])

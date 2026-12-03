@@ -29,6 +29,7 @@ Before G0 is passed, only `contracts-architect` works. After G0, build against t
 - With the control plane stopped, established sessions keep working for 5 minutes (with `grant_degraded_grace` above 0, section 6.5) and new logins fail closed (NFR-HA-02).
 - With two replicas and the tunnel on only one, requests arriving at the other succeed through the peer relay.
 - Added latency p95 under 20 ms at 500 concurrent sessions in the load test (NFR-PERF-02).
+- Priority L (ADR-0069, outside gates M1 to M3): the Portal API access request endpoints conform to `portal.yaml` against the fake Edge API, including the refusal mappings in the documented order and Edge API `FAILED_PRECONDITION` on cancel as 409 `request_not_pending`; the PEP never renews a grant before its `renew_after` (FR-POL-09, FR-POL-10).
 
 ## Ground rules
 

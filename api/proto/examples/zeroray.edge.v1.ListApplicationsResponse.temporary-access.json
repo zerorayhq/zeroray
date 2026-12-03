@@ -1,0 +1,13 @@
+{
+  "applications": [
+    {
+      "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90",
+      "name": "Finance ledger",
+      "description": "General ledger, month-end close",
+      "protocol": "APPLICATION_PROTOCOL_HTTPS",
+      "launchUrl": "https://ledger.example.org/",
+      "recordingMode": "RECORDING_MODE_OFF",
+      "temporaryAccessUntil": "2026-12-03T10:12:00Z"
+    }
+  ]
+}

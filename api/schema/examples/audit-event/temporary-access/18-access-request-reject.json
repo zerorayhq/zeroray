@@ -1,0 +1,35 @@
+{
+  "id": "0193b1c0-5000-7000-8000-000000000018",
+  "time": "2026-12-03T08:20:00.000Z",
+  "class": "access",
+  "action": "request_reject",
+  "outcome": "success",
+  "actor": {
+    "type": "api_token",
+    "id": "0193a6f0-0000-7000-8000-00000000c001",
+    "name": "ticket-bridge"
+  },
+  "source": {
+    "ip": "10.20.1.40"
+  },
+  "target": {
+    "type": "application",
+    "id": "0193a6f0-0000-7000-8000-00000000a002",
+    "name": "ssh-bastion.example.test"
+  },
+  "request_id": "req-ta18",
+  "component": "controlplane",
+  "details": {
+    "access_request_id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e03",
+    "user_id": "0193a6f0-0000-7000-8000-00000000e002",
+    "comment": "Please name the ticket you are working on.",
+    "before": {
+      "status": "pending"
+    },
+    "after": {
+      "status": "rejected"
+    }
+  },
+  "prev_hash": "d84f26cf56aa843f7e573ce55c415f7bf16ecea624f8e4a13352975494ed9ce2",
+  "hash": "563e4606f47bd5f7bce4f10e44ecf843f7d2c67cff24338a517cc0235478f33e"
+}

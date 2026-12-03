@@ -19,6 +19,10 @@ type EdgeImplementations struct {
 	Access     edgev1.AccessServiceServer     // WS3: PDP, grants, revocation stream
 	Enrollment edgev1.EnrollmentServiceServer // WS11: ray enrollment and certificate renewal
 	Recording  edgev1.RecordingServiceServer  // WS9: recording storage and index (IF-10)
+	// AccessRequests is WS3's time-limited access request service
+	// (priority L, FR-POL-09, ADR-0069). WS1 registers it when set; until
+	// then its RPCs answer UNIMPLEMENTED.
+	AccessRequests edgev1.AccessRequestServiceServer
 }
 
 // VerdictAPI is the IF-9 verdict endpoint (POST /api/webhook/v1/verdicts)

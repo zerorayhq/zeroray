@@ -238,6 +238,28 @@ type RecordingsHandlers interface {
 	ExportRecording(ctx context.Context, request adminapi.ExportRecordingRequestObject) (adminapi.ExportRecordingResponseObject, error)
 }
 
+// AccessRequestsHandlers serves the "Access requests" operations of the Admin API (IF-1), owned by WS3.
+type AccessRequestsHandlers interface {
+	// ListAccessRequests serves GET /access-requests: List access requests.
+	ListAccessRequests(ctx context.Context, request adminapi.ListAccessRequestsRequestObject) (adminapi.ListAccessRequestsResponseObject, error)
+	// GetAccessRequest serves GET /access-requests/{id}: Get an access request.
+	GetAccessRequest(ctx context.Context, request adminapi.GetAccessRequestRequestObject) (adminapi.GetAccessRequestResponseObject, error)
+	// ApproveAccessRequest serves POST /access-requests/{id}:approve: Approve an access request.
+	ApproveAccessRequest(ctx context.Context, request adminapi.ApproveAccessRequestRequestObject) (adminapi.ApproveAccessRequestResponseObject, error)
+	// RejectAccessRequest serves POST /access-requests/{id}:reject: Reject an access request.
+	RejectAccessRequest(ctx context.Context, request adminapi.RejectAccessRequestRequestObject) (adminapi.RejectAccessRequestResponseObject, error)
+}
+
+// TemporaryGrantsHandlers serves the "Temporary grants" operations of the Admin API (IF-1), owned by WS3.
+type TemporaryGrantsHandlers interface {
+	// ListTemporaryGrants serves GET /temporary-grants: List temporary grants.
+	ListTemporaryGrants(ctx context.Context, request adminapi.ListTemporaryGrantsRequestObject) (adminapi.ListTemporaryGrantsResponseObject, error)
+	// GetTemporaryGrant serves GET /temporary-grants/{id}: Get a temporary grant.
+	GetTemporaryGrant(ctx context.Context, request adminapi.GetTemporaryGrantRequestObject) (adminapi.GetTemporaryGrantResponseObject, error)
+	// RevokeTemporaryGrant serves POST /temporary-grants/{id}:revoke: Revoke a temporary grant.
+	RevokeTemporaryGrant(ctx context.Context, request adminapi.RevokeTemporaryGrantRequestObject) (adminapi.RevokeTemporaryGrantResponseObject, error)
+}
+
 // AdminAuthenticationHandlers serves the "Admin authentication" operations of the Admin API (IF-1), owned by WS2.
 type AdminAuthenticationHandlers interface {
 	// GetAdminLoginOptions serves GET /auth/login-options: List admin login options.
@@ -277,6 +299,8 @@ type AdminHandlers struct {
 	DashboardHandlers           // WS10
 	IssuesHandlers              // WS10
 	RecordingsHandlers          // WS9
+	AccessRequestsHandlers      // WS3
+	TemporaryGrantsHandlers     // WS3
 	AdminAuthenticationHandlers // WS2
 }
 

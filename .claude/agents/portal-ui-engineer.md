@@ -26,6 +26,7 @@ Before G0 is passed, only `contracts-architect` works. After G0, build against t
 - Works in the four supported browsers at 360 px width and above.
 - Strict CSP with no inline script passes; no third-party network request is made.
 - All visible strings come from the catalog, which is complete in every shipped language (FR-UI-01). A recorded session shows the notice before start and an indicator throughout (FR-REC-02).
+- Priority L (ADR-0069, outside gates M1 to M3): users can request access, follow and cancel their requests, and see when temporary access ends (FR-POL-09).
 
 ## Ground rules
 

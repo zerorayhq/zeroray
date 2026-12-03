@@ -1,0 +1,52 @@
+{
+  "accessRequests": [
+    {
+      "accessRequestId": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e01",
+      "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90",
+      "applicationName": "Finance ledger",
+      "status": "ACCESS_REQUEST_STATUS_APPROVED",
+      "requestedDuration": "14400s",
+      "justification": "Month-end close: reconcile the November accounts (ticket FIN-2211).",
+      "createdAt": "2026-12-03T08:00:00Z",
+      "decisionDeadline": "2026-12-04T08:00:00Z",
+      "decidedAt": "2026-12-03T08:12:00Z",
+      "decisionComment": "Approved for two hours; ask again if the close runs late.",
+      "temporaryGrant": {
+        "temporaryGrantId": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f01",
+        "notBefore": "2026-12-03T08:12:00Z",
+        "notAfter": "2026-12-03T10:12:00Z",
+        "status": "TEMPORARY_GRANT_STATUS_ACTIVE"
+      }
+    },
+    {
+      "accessRequestId": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e02",
+      "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a91",
+      "applicationName": "Production database host",
+      "status": "ACCESS_REQUEST_STATUS_APPROVED",
+      "requestedDuration": "3600s",
+      "justification": "Restart the replication after the failed patch (INC-4471).",
+      "createdAt": "2026-11-30T15:00:00Z",
+      "decisionDeadline": "2026-12-01T15:00:00Z",
+      "decidedAt": "2026-11-30T15:05:00Z",
+      "temporaryGrant": {
+        "temporaryGrantId": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9f02",
+        "notBefore": "2026-11-30T15:05:00Z",
+        "notAfter": "2026-11-30T16:05:00Z",
+        "status": "TEMPORARY_GRANT_STATUS_REVOKED",
+        "revokedAt": "2026-11-30T15:40:00Z"
+      }
+    },
+    {
+      "accessRequestId": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e03",
+      "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a91",
+      "applicationName": "Production database host",
+      "status": "ACCESS_REQUEST_STATUS_REJECTED",
+      "requestedDuration": "28800s",
+      "justification": "Look around.",
+      "createdAt": "2026-11-28T09:00:00Z",
+      "decisionDeadline": "2026-11-29T09:00:00Z",
+      "decidedAt": "2026-11-28T09:30:00Z",
+      "decisionComment": "Please name the ticket you are working on."
+    }
+  ]
+}

@@ -27,6 +27,7 @@ Before G0 is passed, only `contracts-architect` works. After G0, build against t
 - A change to an application reaches a connected fake data plane through `WatchConfig` within 2 seconds, with a higher revision.
 - Two control plane replicas run concurrently without duplicate job execution (advisory-lock test).
 - Every mutating request writes its audit event in the same transaction (FR-AUD-02), verified by a failure-injection test.
+- Priority L (ADR-0069, outside gates M1 to M3): the role matrix includes Access Approver with exactly the permissions of section 5.9, the access request and temporary grant areas of WS3 are served, and `AccessRequestService` is registered on the edge link (FR-ADM-05).
 
 ## Ground rules
 

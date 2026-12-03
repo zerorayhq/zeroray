@@ -28,6 +28,7 @@ Before G0 is passed, only `contracts-architect` works. After G0, build against t
 - Policy change revokes affected grants on a fake data plane within 10 seconds (FR-POL-07).
 - Webhook: allow, deny, 202 with callback, timeout and pushed deny are each covered against a mock external system; defaults deny on error.
 - p95 decision time under 10 ms for a 50-node policy on the reference machine (NFR-PERF-03).
+- Priority L (ADR-0069, outside gates M1 to M3): the engine passes `api/spec/testdata/policy-evaluation-temporary-access.json`; requests, approvals and temporary grants follow ADR-0069, including the self-decision rule by user record, person identifier and same-provider email or username, no requests or decisions for users without a person identifier, decisions refused after the decision deadline, and approval refused for an application that is no longer requestable; dependent access grants are serialised against revocation and expiry so that none escapes revocation, and their expiry (whole seconds) never passes the temporary grant's end, with `renew_after` equal to the expiry when it is capped; a revoked or expired temporary grant ends the dependent streams on a fake data plane within 10 seconds (FR-POL-08 to FR-POL-10, FR-ADM-05, FR-AUD-05).
 
 ## Ground rules
 

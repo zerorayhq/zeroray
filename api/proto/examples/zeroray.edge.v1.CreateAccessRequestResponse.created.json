@@ -1,0 +1,12 @@
+{
+  "accessRequest": {
+    "accessRequestId": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e01",
+    "applicationId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90",
+    "applicationName": "Finance ledger",
+    "status": "ACCESS_REQUEST_STATUS_PENDING",
+    "requestedDuration": "14400s",
+    "justification": "Month-end close: reconcile the November accounts (ticket FIN-2211).",
+    "createdAt": "2026-12-03T08:00:00Z",
+    "decisionDeadline": "2026-12-04T08:00:00Z"
+  }
+}

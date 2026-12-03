@@ -1,0 +1,71 @@
+area: access-requests
+title: Time-limited access requests
+owner: { ws: 3, agent: policy-engineer }
+features:
+  - id: access-requests.request-and-approve
+    title: A user requests time-limited access in the portal and an approver approves it
+    requirements: [FR-POL-08, FR-POL-09, FR-ADM-05, FR-AUD-05]
+    owner: { ws: 7, agent: admin-ui-engineer }
+    status: planned
+    level: full
+    roles: [user-denied, policy-admin]
+    needs: [existing-http-app]
+    covers:
+      operations: [listAccessRequests, getAccessRequest, approveAccessRequest]
+    given: The profile names an HTTP application whose policy lets the denied user request access with a temporary_access rule.
+    steps:
+      - The user opens Request access in the portal, picks the application, one hour and a justification, and sends the request.
+      - The Policy Administrator sees the pending badge, opens Access requests and approves the request with a shorter duration.
+      - The user opens the application from the launcher.
+    expect:
+      - The application opens, the launcher shows when access ends, and the request, the approval and the first use are audited.
+    note: Priority L (ADR-0069); waits for the WS3, WS7 and WS8 implementations and for an Access Approver tour role.
+
+  - id: access-requests.reject
+    title: An approver rejects an access request with a comment the user sees
+    requirements: [FR-POL-09, FR-ADM-05, FR-AUD-05]
+    owner: { ws: 7, agent: admin-ui-engineer }
+    status: planned
+    level: full
+    roles: [user-denied, policy-admin]
+    needs: [existing-http-app]
+    covers:
+      operations: [rejectAccessRequest]
+    steps:
+      - The user requests access to the requestable application.
+      - The Policy Administrator rejects the request with a comment.
+    expect:
+      - My requests in the portal shows the rejection and the comment, the application stays closed, and the rejection is audited.
+    note: Priority L (ADR-0069); waits for the WS3, WS7 and WS8 implementations.
+
+  - id: access-requests.revoke-ends-session
+    title: Revoking a temporary grant ends the user's session within 10 seconds
+    requirements: [FR-POL-10, FR-ADM-05, FR-AUD-05]
+    owner: { ws: 7, agent: admin-ui-engineer }
+    status: planned
+    level: full
+    roles: [user-denied, policy-admin]
+    needs: [existing-http-app]
+    covers:
+      operations: [listTemporaryGrants, getTemporaryGrant, revokeTemporaryGrant]
+    steps:
+      - The user holds an approved temporary grant and has the application open.
+      - The Policy Administrator revokes the grant in Temporary grants with a reason.
+    expect:
+      - Within 10 seconds the application shows the access-denied page, the grant is listed as revoked, and the revocation is audited.
+    note: Priority L (ADR-0069); waits for the WS3 and WS7 implementations.
+
+  - id: access-requests.no-self-approval
+    title: Nobody can approve their own access request
+    requirements: [FR-ADM-05]
+    status: planned
+    level: full
+    roles: [policy-admin]
+    needs: [existing-http-app]
+    covers: {}
+    steps:
+      - A Policy Administrator who is also a portal user requests access to the requestable application.
+      - The same person opens the request in Access requests.
+    expect:
+      - The approve and reject buttons are absent and the Admin API refuses the approval with 403.
+    note: Priority L (ADR-0069); needs a tour user who is both a portal user and a Policy Administrator.

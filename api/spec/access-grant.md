@@ -70,7 +70,7 @@ order and MUST ignore unknown members, so new optional claims are an additive ch
 | `app` | UUID string | yes | Application ID. |
 | `cg` | UUID string | yes | Ray group the application is assigned to. |
 | `iat` | RFC 3339 date-time | yes | Issue time. The issuer writes UTC with second precision, for example `2026-11-23T10:00:00Z`. It is the time at which the issuer read the inputs of the decision (session, user, policy), truncated to the whole second, never a later time; see revocation scopes in section 3. |
-| `exp` | RFC 3339 date-time | yes | Expiry. The issuer sets `exp = iat + 300 s`. |
+| `exp` | RFC 3339 date-time | yes | Expiry. The issuer sets `exp = iat + 300 s`, or the end of the temporary grant when that is earlier and the decision depends on one (section 2.3, priority L). |
 | `ctx` | string, 43 characters | yes | Context hash of section 2.1. |
 | `flags` | object | yes | Feature switches for remote sessions, section 2.2. |
 | `dgr` | integer | no | Degraded grace in seconds, 0 to 300; absent means 0. Section 2.3 (ADR-0042). |
@@ -116,6 +116,18 @@ a grant in its grace period as if it were live; every other verifier rejects it 
 - The issuer writes the control plane setting `grant_degraded_grace` (IF-1
   `Settings.policy.grant_degraded_grace_seconds`, default 300, 0 disables the extension) into every grant it
   signs, as a JSON integer. Verifiers have no setting of their own.
+- **Temporary access** (priority L, ADR-0069). When the decision depends on a temporary grant
+  (`api/spec/policy-evaluation.md` section 4.4), the issuer writes `min(setting, max(0, not_after - exp))`
+  seconds, rounded down, where `not_after` is the end of that temporary grant. Grace then never extends access
+  past the approved window, also when the control plane is down. The issuer also caps the expiry:
+  `exp = min(iat + 300 s, floor(not_after))`, where `floor` truncates to whole seconds, so that no grant issued
+  while the temporary grant was active outlives it even if a revocation misses it (ADR-0069 decision 7). When
+  the capped `exp` is not after `iat`, the PDP denies as if the temporary grant did not exist instead of issuing
+  a grant. A grant whose `exp` was capped (is earlier than `iat + 300 s`) is a **capped grant**: the Edge API
+  `AccessGrant.renew_after` of a capped grant equals its `expires_at`, and the data plane never calls
+  `RenewGrant` for a grant before its `renew_after` (section 4). A capped grant is thus renewed at most once,
+  at its end, where the renewal denies unless the user has access without the temporary grant. Verifiers are
+  unchanged: the rules of section 3 (`exp > iat`, `exp - iat <= 300 s`) already accept the shorter lifetime.
 - The **ray** may use grace only while the control-plane-signed `RayConfig` it currently applies
   (IF-3, the newest it has accepted) has `issued_at <= exp` of the grant: it has seen no sign of the control
   plane since the grant expired. Both times come from the control plane's clock, so no skew applies. The
@@ -209,9 +221,11 @@ reported code; every failure rejects the grant.
 - **Signing key.** One Ed25519 key pair at a time is the *current* signing key. The private key lives in
   the PKCS#11 token (section 5.14, FR-CRT-04); the control plane never exports it.
 - **Lifetime.** Every grant lives 300 seconds, plus its degraded grace (section 2.3) for verifiers that may
-  use it. `RenewGrant` re-evaluates the policy and issues a new grant
-  with a new `jti`; it never extends an existing one. The data plane renews at the latest 60 seconds before
-  `exp`.
+  use it; a grant that depends on a temporary grant lives shorter when its `exp` is capped at the temporary
+  grant's end (section 2.3, priority L). `RenewGrant` re-evaluates the policy and issues a new grant
+  with a new `jti`; it never extends an existing one. The data plane never renews a grant before its Edge API
+  `renew_after`, and renews it at the latest 60 seconds before `exp`, except a capped grant, whose
+  `renew_after` equals `exp` and which it renews at `exp` (section 2.3).
 - **Rotation.** The control plane generates a new key pair every 24 hours and publishes it with
   `not_before = T` and `not_after = T + 48 h`. At rotation time `T`:
   1. the configuration changes to `{new key (current), old current key (previous)}`; the key that was

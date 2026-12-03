@@ -237,6 +237,11 @@ func hostedMethods() []string {
 		edgev1.RecordingService_OpenRecording_FullMethodName,
 		edgev1.RecordingService_WriteChunks_FullMethodName,
 		edgev1.RecordingService_CloseRecording_FullMethodName,
+		// WS3, priority L (ADR-0069).
+		edgev1.AccessRequestService_ListRequestableApplications_FullMethodName,
+		edgev1.AccessRequestService_CreateAccessRequest_FullMethodName,
+		edgev1.AccessRequestService_ListAccessRequests_FullMethodName,
+		edgev1.AccessRequestService_CancelAccessRequest_FullMethodName,
 	}
 }
 

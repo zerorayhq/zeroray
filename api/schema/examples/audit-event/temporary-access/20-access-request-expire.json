@@ -1,0 +1,23 @@
+{
+  "id": "0193b1c0-5000-7000-8000-000000000020",
+  "time": "2026-12-03T09:30:00.000Z",
+  "class": "access",
+  "action": "request_expire",
+  "outcome": "success",
+  "actor": {
+    "type": "system",
+    "id": "temporary-access-job"
+  },
+  "target": {
+    "type": "application",
+    "id": "0193a6f0-0000-7000-8000-00000000a002",
+    "name": "ssh-bastion.example.test"
+  },
+  "component": "controlplane",
+  "details": {
+    "access_request_id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e05",
+    "user_id": "0193a6f0-0000-7000-8000-00000000e002"
+  },
+  "prev_hash": "184fa713f3de81f1e8e1c9e056daaf55bc25c8e1a4c128b375374dcd522138d7",
+  "hash": "802204dbfdbd6ea1885396543088ee9747ccb4aba835acdef501d1c512fbbd9a"
+}
