@@ -60,14 +60,17 @@ to 5, and needs its own contract change.
 
 - Users get an explanation and a one-click fix instead of a silent denial. The extra click is the cost of
   not changing the `CompleteLogin` result.
-- On an application host the denied page cannot start `/auth/start?prompt=login` itself. A return to an
-  application host needs the handoff binding, which only the data plane knows (ADR-0043), and IF-6 has no
-  reserved path that starts a login. The application-host page shows the message, and its button leads to
-  the portal. There, launching the application again shows the portal's denied page with the sign-in
-  button. Closing this gap needs an IF-6 change, for example a reserved `/.zeroray/login?prompt=login`.
-- The shared suite in `api/spec/testdata/policy-evaluation.json` still records `policy_denied` for the
-  cases section 4.2 refines (`mfa_method_absent`, `mfa_no_claims` and also
-  `spec_example_outside_office_without_mfa`). Until a contract-change issue updates the suite and its oracle
-  in `api/spec_policy_test.go`, the WS3 suite test expects the refined reason for exactly these cases, and
-  WS3's own vectors cover the cases section 4.2 asks the suite to add.
+- On an application host the denied page cannot start `/auth/start?prompt=login` itself, because a return
+  to an application host needs the handoff binding, which only the data plane knows (ADR-0043). The
+  contract change #106 (PR #115) added the reserved path `GET /.zeroray/login` to IF-6, and #116 implements
+  it: the data plane sets or reuses the handoff cookie, accepts only a local `return_to` and redirects to
+  `/auth/start` with the binding and `prompt=login`, also when the browser already holds a valid application
+  cookie, which it keeps. The application-host denied page for `second_factor_required` links to
+  `/.zeroray/login?prompt=login`, so the fresh login returns to the application without a detour through the
+  portal launcher.
+- The shared suite in `api/spec/testdata/policy-evaluation.json` records `second_factor_required` for the
+  cases section 4.2 refines (`mfa_method_absent`, `mfa_no_claims` and
+  `spec_example_outside_office_without_mfa`) and for the cases section 4.2 asks the suite to add (PR #115),
+  so the policy engine's suite test and the oracle in `api/spec_policy_test.go` check the reason from the
+  same vectors.
 - Consumers that do not know the value keep treating it as `policy_denied`, as section 4.2 requires.
