@@ -22,14 +22,16 @@ import (
 // areas of the Admin API, the singleton issue detection job and the
 // per-replica publisher (FR-MON-01 to FR-MON-03, FR-ADM-04, ADR-0030).
 //
-// The dashboard's recent denials come from denials (WS9's audit store).
-// Options.Remote stays unset until a source of active remote sessions
-// exists (WS6), and Options.Sessions until WS2 counts sessions (#139).
+// The dashboard's recent denials come from denials (WS9's audit store)
+// and zeroray_controlplane_sessions_active from p.Sessions (WS2's session
+// store), when WS2 is plugged. Options.Remote stays unset: the control
+// plane has no source of active remote sessions, because the data plane
+// does not report its IF-7 channels over IF-2 (#43).
 func plugObservability(p *Plugged, d pluginDeps, certs observability.CertificateLister, denials observability.DenialSource) (*observability.Service, error) {
 	svc, err := observability.New(observability.Options{
 		Pool: d.pool, Replica: d.replica, Version: version,
 		Metrics: d.cpMetrics, Gatherer: d.gatherer,
-		Rays: d.readers, Certificates: certs, Denials: denials,
+		Rays: d.readers, Certificates: certs, Denials: denials, Sessions: p.Sessions,
 		Revisions: observability.RevisionFunc(func(ctx context.Context) (uint64, error) {
 			return store.CurrentRevision(ctx, d.pool)
 		}),

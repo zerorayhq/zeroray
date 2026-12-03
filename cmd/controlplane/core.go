@@ -56,6 +56,10 @@ type Plugged struct {
 	AuditSink  contracts.AuditSink          // WS9
 	StateSink  contracts.ComponentStateSink // WS10
 	PolicyRead contracts.PolicyReader       // WS3, for assignment checks
+	// Sessions counts active portal sessions (WS2) for
+	// zeroray_controlplane_sessions_active (WS10, #43); nil without a
+	// PKCS#11 token, since WS2 needs the token.
+	Sessions observability.SessionCounter
 	// Grants finds issued access grants (WS3) and IssuedCertificates the
 	// issued component certificates (WS11, #169) for SSH host key reports
 	// (ADR-0050). Without both, no report pins a key.
@@ -279,6 +283,7 @@ func plugIdentityAndPolicy(p *Plugged, d pluginDeps, auditSink contracts.AuditSi
 	p.Edge.Auth = ids.AuthService()
 	p.Edge.Access = pol.Access()
 	p.Sources.Identity = ids.IdentityReader()
+	p.Sessions = ids
 	p.Sources.Policies = pol
 	p.PolicyRead = pol
 	p.Grants = pol
