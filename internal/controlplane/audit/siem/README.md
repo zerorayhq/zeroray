@@ -37,10 +37,39 @@ go siemSvc.Run(ctx)
 - Destination changes are audited (`admin.create`, `admin.update`, `admin.delete`, target type
   `siem_destination`).
 
+## CEF signature IDs, names and severities
+
+The CEF header uses `<class>.<action>` as the signature ID, and the name and severity come from the table in
+`api/spec/audit-cef-mapping.md` section 4, which `names` in `format.go` copies. `TestNameTableMatchesContract`
+fails when the two differ. An action that is in neither (an emitter added before this table) is still
+exported, with the signature ID as its name and severity 5 for success or 7 for failure (ADR-0037 item 13).
+
+Access requests and temporary grants (ADR-0069, issue #54) add eight actions of class `access`. All are
+written with outcome `success`, target type `application` and `details.access_request_id`, which ties the
+events of one request together in the SIEM. In CEF the application is `dhost` and `cs6` (target ID), and
+`details` with the request ID is the JCS string in `msg`; the key-value format carries `details` in full
+(sections 4.1 and 5):
+
+| Signature ID | Name | CEF severity | Syslog severity |
+| --- | --- | --- | --- |
+| `access.request_create` | Access requested | 3 | 6 (informational) |
+| `access.request_approve` | Access request approved | 5 | 5 (notice) |
+| `access.request_reject` | Access request rejected | 3 | 6 (informational) |
+| `access.request_cancel` | Access request cancelled | 2 | 6 (informational) |
+| `access.request_expire` | Access request expired | 3 | 6 (informational) |
+| `access.grant_revoke` | Temporary access revoked | 5 | 5 (notice) |
+| `access.grant_expire` | Temporary access expired | 3 | 6 (informational) |
+| `access.grant_use` | Temporary access used | 4 | 5 (notice) |
+
+The `access.allow` that a temporary grant permits carries `details.temporary_grant_id`, and the IF-5 grants
+ended by `grant_revoke` or `grant_expire` follow as `access.revoke` with reason `temporary_access_ended`; both
+keep their existing signature IDs. The SSH host key actions `system.host_key_pin` (4 / 7) and
+`system.host_key_mismatch` (8 / 8) are in the table as well.
+
 ## Tests
 
-`go test ./internal/controlplane/audit/siem/` (PostgreSQL via Docker). The tests render the contract's
-vectors, parse every output with an independent CEF parser and a Splunk-style key-value extractor, run a
+`go test ./internal/controlplane/audit/siem/` (PostgreSQL via Docker). The tests check the CEF name table
+against the contract's table, render the contract's vectors (top-level and `temporary-access/` examples), parse every output with an independent CEF parser and a Splunk-style key-value extractor, run a
 TLS syslog receiver through an outage (no loss, order kept), check the class filter, UDP, the destinations
 API, one exporter per destination across two replicas, that destinations retrying an unreachable receiver
 leave the shared pool free, the lock session cap, visible lock session failures, and a 5,000-event burst

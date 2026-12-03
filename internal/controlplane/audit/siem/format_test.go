@@ -2,6 +2,7 @@ package siem
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,13 +19,23 @@ const (
 	examplesDir = "../../../../api/schema/examples/audit-event"
 	vectorsDir  = "../../../../api/spec/testdata/audit-export"
 	schemaFile  = "../../../../api/schema/audit-event.json"
+	mappingFile = "../../../../api/spec/audit-cef-mapping.md"
 )
+
+// exampleDirs are the directories of valid IF-8 examples. The examples of
+// time-limited access (ADR-0069 "Contract files") live in a subdirectory and
+// continue the chain of the top-level ones; their vectors share vectorsDir.
+var exampleDirs = []string{examplesDir, filepath.Join(examplesDir, "temporary-access")}
 
 func examples(t *testing.T) []string {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(examplesDir, "[0-9]*.json"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("no audit examples: %v", err)
+	var files []string
+	for _, dir := range exampleDirs {
+		f, err := filepath.Glob(filepath.Join(dir, "[0-9]*.json"))
+		if err != nil || len(f) == 0 {
+			t.Fatalf("no audit examples in %s: %v", dir, err)
+		}
+		files = append(files, f...)
 	}
 	return files
 }
@@ -128,6 +139,97 @@ func TestNameTableCoversSchema_FR_AUD_04(t *testing.T) {
 		action := sig[strings.IndexByte(sig, '.')+1:]
 		if !bytes.Contains(raw, []byte(`"`+action+`"`)) {
 			t.Errorf("name table entry %s not in schema", sig)
+		}
+	}
+}
+
+// mappingRow matches a row of the signature table of
+// api/spec/audit-cef-mapping.md section 4.
+var mappingRow = regexp.MustCompile("^\\| `([a-z]+\\.[a-z_]+)` \\| ([^|]+) \\| ([0-9]+) / ([0-9]+) \\|$")
+
+// TestNameTableMatchesContract_FR_AUD_04_FR_POL_09_FR_POL_10 checks that the
+// CEF name table is exactly the contract's table: same signature IDs, names
+// and severities. It covers the access request and temporary grant actions
+// of ADR-0069 and every other action the table lists.
+func TestNameTableMatchesContract_FR_AUD_04_FR_POL_09_FR_POL_10(t *testing.T) {
+	raw, err := os.ReadFile(mappingFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract := map[string]eventName{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		g := mappingRow.FindStringSubmatch(line)
+		if g == nil {
+			continue
+		}
+		var ok, fail int
+		if _, err := fmt.Sscan(g[3], &ok); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fmt.Sscan(g[4], &fail); err != nil {
+			t.Fatal(err)
+		}
+		contract[g[1]] = eventName{strings.TrimSpace(g[2]), ok, fail}
+	}
+	if len(contract) < 40 {
+		t.Fatalf("parsed %d signature rows from %s; table format changed?", len(contract), mappingFile)
+	}
+	for sig, want := range contract {
+		if got, ok := names[sig]; !ok {
+			t.Errorf("%s: missing from the name table", sig)
+		} else if got != want {
+			t.Errorf("%s: name table %+v, contract %+v", sig, got, want)
+		}
+	}
+	for sig := range names {
+		if _, ok := contract[sig]; !ok {
+			t.Errorf("%s: not in the contract table", sig)
+		}
+	}
+}
+
+// TestTemporaryAccessCEF_FR_POL_09_FR_POL_10_FR_AUD_04 renders the ADR-0069
+// actions with their own names and severities instead of the fallback for
+// unknown actions, for both outcomes.
+func TestTemporaryAccessCEF_FR_POL_09_FR_POL_10_FR_AUD_04(t *testing.T) {
+	ev := decode(t, filepath.Join(examplesDir, "temporary-access", "14-access-request-create.json"))
+	cases := []struct {
+		action, name string
+		sev          int
+	}{
+		{"request_create", "Access requested", 3},
+		{"request_approve", "Access request approved", 5},
+		{"request_reject", "Access request rejected", 3},
+		{"request_cancel", "Access request cancelled", 2},
+		{"request_expire", "Access request expired", 3},
+		{"grant_revoke", "Temporary access revoked", 5},
+		{"grant_expire", "Temporary access expired", 3},
+		{"grant_use", "Temporary access used", 4},
+	}
+	for _, c := range cases {
+		for _, outcome := range []string{"success", "failure"} {
+			ev["action"], ev["outcome"] = c.action, outcome
+			cef, err := FormatCEF(ev, "1.0.0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf("|access.%s|%s|%d|", c.action, c.name, c.sev)
+			if !strings.Contains(cef, want) {
+				t.Errorf("%s %s: header %q not in %s", c.action, outcome, want, cef)
+			}
+			m, err := Message(ev, "kv", "cp-1", "1.0.0", defaultFacility)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Contract section 3: RFC 5424 severity 6 (informational) for
+			// CEF 0 to 3, 5 (notice) for CEF 4 to 6; facility 13.
+			sys := 6
+			if c.sev >= 4 {
+				sys = 5
+			}
+			if p := fmt.Sprintf("<%d>1 ", defaultFacility*8+sys); !bytes.HasPrefix(m, []byte(p)) {
+				t.Errorf("%s %s: priority, got %.12s want %s", c.action, outcome, m, p)
+			}
 		}
 	}
 }
