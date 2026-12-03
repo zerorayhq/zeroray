@@ -2571,7 +2571,8 @@ func TestSplitImportsLocalImages(t *testing.T) {
 
 // TestAdminURL_FR_ADM_02 checks that controlplane.identity.adminURL becomes
 // identity.admin_url (ADR-0044, admin login through OIDC), that the k3d
-// profile's value matches the redirect URI registered in the test realm, that
+// profile's value is the Admin API port-forward the e2e harness and the
+// feature tour use and is the redirect URI of the realm's admin client, that
 // it is absent by default, and that a value with a path is refused.
 func TestAdminURL_FR_ADM_02(t *testing.T) {
 	cpCfg := func(objs []object) map[string]any {
@@ -2583,20 +2584,18 @@ func TestAdminURL_FR_ADM_02(t *testing.T) {
 		return cfg
 	}
 	k3d := str(cpCfg(renderK3d(t)), "identity", "admin_url")
-	if k3d != "https://admin.zeroray.localhost" {
-		t.Errorf("k3d identity.admin_url = %q", k3d)
+	if k3d != "https://localhost:18444" {
+		t.Errorf("k3d identity.admin_url = %q, want the Admin API port-forward https://localhost:18444", k3d)
 	}
-	realm, err := os.ReadFile(filepath.Join(repoRoot(t), "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(realm), `"`+k3d+`/api/admin/v1/auth/callback"`) {
-		t.Errorf("the test realm does not register %s/api/admin/v1/auth/callback", k3d)
+	if c := realmClient(t, renderK3d(t), "zeroray-admin"); c == nil {
+		t.Error("the k3d realm has no admin client")
+	} else if got := list(c, "redirectUris"); len(got) != 1 || got[0] != k3d+"/api/admin/v1/auth/callback" {
+		t.Errorf("admin client redirectUris = %v, want [%s/api/admin/v1/auth/callback]", got, k3d)
 	}
 	if got := str(cpCfg(renderK3d(t, "--set", "controlplane.identity.adminURL=https://admin.example.com/")), "identity", "admin_url"); got != "https://admin.example.com" {
 		t.Errorf("trailing slash: admin_url = %q", got)
 	}
-	if get(cpCfg(renderK3d(t, "--set", "controlplane.identity.adminURL=")), "identity", "admin_url") != nil {
+	if get(cpCfg(renderK3d(t, "--set", "controlplane.identity.adminURL=", "--set", "keycloak.bundled.adminClient.enabled=false")), "identity", "admin_url") != nil {
 		t.Error("empty adminURL renders identity.admin_url")
 	}
 	root := repoRoot(t)
@@ -2613,6 +2612,175 @@ func TestAdminURL_FR_ADM_02(t *testing.T) {
 	}
 	if _, err := render(t, k3dArgs...); err != nil {
 		t.Errorf("http adminURL with allow_insecure_issuers (k3d profile): %v", err)
+	}
+}
+
+// realmClient returns the client clientID of the bundled realm import in
+// objs, or nil.
+func realmClient(t *testing.T, objs []object, clientID string) any {
+	t.Helper()
+	kc := find(t, objs, "Secret", idpNS, "zeroray-keycloak")
+	b, err := base64.StdEncoding.DecodeString(str(kc, "data", "zeroray-dev-realm.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r map[string]any
+	if err := json.Unmarshal(b, &r); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range list(r, "clients") {
+		if str(c, "clientId") == clientID {
+			return c
+		}
+	}
+	return nil
+}
+
+// TestKeycloakAdminClient_FR_ADM_05 checks keycloak.bundled.adminClient
+// (section 5.2, ADR-0044, ADR-0069): the k3d profile's realm gets a separate
+// admin client that copies the portal client's mappers and settings, with its
+// own generated secret and only the admin callback as redirect URI; the
+// secret in the realm is the one in zeroray-controlplane-oidc and in the
+// generated Secret, which k3d-install.sh registers as the identity provider's
+// admin_client so that the access request scenario can log in an approver
+// (NFR-QA-01). Without adminURL, with a client ID that the realm already has
+// or that is the portal client's, rendering fails; off by default.
+func TestKeycloakAdminClient_FR_ADM_05(t *testing.T) {
+	objs := renderK3d(t)
+	portal := realmClient(t, objs, "zeroray-controlplane")
+	admin := realmClient(t, objs, "zeroray-admin")
+	if portal == nil || admin == nil {
+		t.Fatalf("realm clients: portal %v, admin %v", portal != nil, admin != nil)
+	}
+	oidc := find(t, objs, "Secret", cpNS, "zeroray-controlplane-oidc")
+	secret := str(oidc, "stringData", "admin-client-secret")
+	if len(secret) < 32 || str(oidc, "stringData", "admin-client-id") != "zeroray-admin" {
+		t.Errorf("zeroray-controlplane-oidc admin-client-id %q, admin-client-secret of %d characters",
+			str(oidc, "stringData", "admin-client-id"), len(secret))
+	}
+	if str(admin, "secret") != secret {
+		t.Error("the admin client's secret in the realm differs from admin-client-secret")
+	}
+	if secret == str(oidc, "stringData", "client-secret") {
+		t.Error("the admin client shares the portal client's secret")
+	}
+	gen := find(t, objs, "Secret", cpNS, "zeroray-generated")
+	if v, ok := get(gen, "stringData", "oidc-admin-client-secret").(string); ok {
+		if v != secret {
+			t.Error("oidc-admin-client-secret in zeroray-generated differs from admin-client-secret")
+		}
+	} else if b64, _ := get(gen, "data", "oidc-admin-client-secret").(string); b64 == "" {
+		t.Error("zeroray-generated has no oidc-admin-client-secret")
+	} else if b, _ := base64.StdEncoding.DecodeString(b64); string(b) != secret {
+		t.Error("oidc-admin-client-secret in zeroray-generated differs from admin-client-secret")
+	}
+	if got := str(admin, "attributes", "post.logout.redirect.uris"); got != "https://localhost:18444/*" {
+		t.Errorf("admin client post.logout.redirect.uris = %q", got)
+	}
+	// Same login behaviour as the portal client: confidential, code flow with
+	// PKCE, no password grant, and the groups and amr mappers (FR-IDN-03,
+	// FR-IDN-04), so the same sub and groups reach the admin session.
+	for _, k := range []string{"enabled", "publicClient", "standardFlowEnabled", "implicitFlowEnabled", "directAccessGrantsEnabled", "serviceAccountsEnabled", "protocol"} {
+		if get(admin, k) != get(portal, k) {
+			t.Errorf("admin client %s = %v, portal client %v", k, get(admin, k), get(portal, k))
+		}
+	}
+	if str(admin, "attributes", "pkce.code.challenge.method") != "S256" {
+		t.Error("admin client without PKCE S256")
+	}
+	mappers := map[string]bool{}
+	for _, m := range list(admin, "protocolMappers") {
+		mappers[str(m, "protocolMapper")] = true
+	}
+	if !mappers["oidc-group-membership-mapper"] || !mappers["oidc-amr-mapper"] {
+		t.Errorf("admin client mappers %v, want the groups and amr mappers", mappers)
+	}
+	if c := realmClient(t, renderK3d(t, "--set", "keycloak.bundled.adminClient.clientId=zeroray-ui"), "zeroray-ui"); c == nil {
+		t.Error("adminClient.clientId=zeroray-ui: no such client")
+	}
+
+	root := repoRoot(t)
+	fixture := filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl")
+	base := []string{"-f", filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml"), "--set-file", "keycloak.bundled.realmTemplate=" + fixture}
+	for name, args := range map[string][]string{
+		"no adminURL":             {"--set", "controlplane.identity.adminURL="},
+		"portal client ID":        {"--set", "keycloak.bundled.adminClient.clientId=zeroray-controlplane"},
+		"client already in realm": {"--set", "keycloak.bundled.adminClient.clientId=zeroray-controlplane-x", "--set-file", "keycloak.bundled.realmTemplate=" + writeRealmWithClient(t, fixture, "zeroray-controlplane-x")},
+	} {
+		if _, err := render(t, append(append([]string{}, base...), args...)...); err == nil || !strings.Contains(err.Error(), "adminClient") {
+			t.Errorf("%s: err = %v, want a keycloak.bundled.adminClient error", name, err)
+		}
+	}
+	off, err := render(t, "-f", filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml"), "--set-file", "keycloak.bundled.realmTemplate="+fixture,
+		"--set", "keycloak.bundled.adminClient.enabled=false")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if realmClient(t, off, "zeroray-admin") != nil || get(find(t, off, "Secret", cpNS, "zeroray-controlplane-oidc"), "stringData", "admin-client-secret") != nil {
+		t.Error("adminClient.enabled=false still renders the admin client")
+	}
+}
+
+// writeRealmWithClient writes a copy of the realm fixture with one more
+// client clientID and returns its path.
+func writeRealmWithClient(t *testing.T, fixture, clientID string) string {
+	t.Helper()
+	raw, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r map[string]any
+	if err := json.Unmarshal(raw, &r); err != nil {
+		t.Fatal(err)
+	}
+	r["clients"] = append(r["clients"].([]any), map[string]any{"clientId": clientID, "enabled": true})
+	out, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "realm.json")
+	if err := os.WriteFile(p, out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// TestK3dApproverLogin_FR_ADM_05 keeps the k3d install wired for the
+// approver steps of the access request scenario (ADR-0069, threat model
+// finding F14, NFR-QA-01): admin login redirects to the Admin API
+// port-forward, the provider is registered (or patched) with the realm's
+// admin client, and the e2e environment file names the approver.
+func TestK3dApproverLogin_FR_ADM_05(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "deploy/ci/k3d-install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	for _, want := range []string{
+		`--set "controlplane.identity.adminURL=https://localhost:$ADMIN_PORT"`,
+		`"admin_client": {"client_id": d["admin-client-id"], "client_secret": d["admin-client-secret"]}`,
+		"\n    set_idp_admin_client\n",
+		// The reused provider is patched on every run, as a merge patch
+		// with the ETag of the read (If-Match).
+		`admin_api PATCH "/identity-providers/$IDP_ID" "@$WORK/idp-patch.json" application/merge-patch+json "$etag"`,
+		`[[ $# -ge 3 ]] && args+=(-H "Content-Type: ${4:-application/json}" --data-binary "$3")`,
+		`[[ $# -ge 5 ]] && args+=(-H "If-Match: $5")`,
+		// Both paths name the chart setting when the admin client is missing.
+		"\n  require_admin_client\n  start_admin_api\n  admin_api GET /identity-providers ",
+		"no admin-client-id (keycloak.bundled.adminClient.enabled)",
+		"\nZERORAY_E2E_APPROVER_USER=bob\n",
+		"\nZERORAY_E2E_APPROVER_PASSWORD=$bob\n",
+		"\nZERORAY_E2E_APPROVER_GROUP=engineering\n",
+		"\nZERORAY_E2E_ADMIN_URL=https://localhost:$ADMIN_PORT/api/admin/v1\n",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("deploy/ci/k3d-install.sh does not contain %q", want)
+		}
+	}
+	fn := s[strings.Index(s, "\nset_idp_admin_client() {"):]
+	fn = fn[:strings.Index(fn, "\n}\n")]
+	if strings.Contains(fn, "return 0") {
+		t.Error("set_idp_admin_client returns before the PATCH; it must refresh the client secret on every run")
 	}
 }
 

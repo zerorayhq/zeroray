@@ -160,6 +160,9 @@ every template sees the same value. Pass a list: root context, key.
 {{- end -}}
 {{- if .Values.keycloak.bundled.enabled -}}
 {{- $keys = concat $keys (list "keycloak-admin-password" "oidc-client-secret" "alice-password" "bob-password" "carol-password") -}}
+{{- if (.Values.keycloak.bundled.adminClient | default dict).enabled -}}
+{{- $keys = append $keys "oidc-admin-client-secret" -}}
+{{- end -}}
 {{- end -}}
 {{- toJson $keys -}}
 {{- end }}
@@ -502,6 +505,52 @@ slow OTP entry.
 {{- $_ := set $cfg.config "default.reference.maxAge" $maxAge -}}
 {{- end -}}
 {{- end -}}
+{{- $r | mustToJson -}}
+{{- end -}}
+
+{{/*
+zeroray.kc.withAdminClient: the realm JSON (second argument) with a separate
+OIDC client for admin login (section 5.2, ADR-0044), from
+keycloak.bundled.adminClient of the root context (first argument). It is a
+copy of the realm's zeroray-controlplane client, so it has the same protocol
+mappers (groups, amr) and the same subject: the person identifier "sub" is
+the same in the portal and admin ID tokens (ADR-0069). It differs in its
+client ID, its generated secret (oidc-admin-client-secret) and its only
+redirect URI, the admin callback under controlplane.identity.adminURL.
+*/}}
+{{- define "zeroray.kc.withAdminClient" -}}
+{{- $root := index . 0 -}}
+{{- $r := index . 1 | mustFromJson -}}
+{{- $id := $root.Values.keycloak.bundled.adminClient.clientId | default "zeroray-admin" | toString -}}
+{{- $origin := (($root.Values.controlplane.identity | default dict).adminURL | default "") | trimSuffix "/" -}}
+{{- if not $origin -}}
+{{- fail "keycloak.bundled.adminClient.enabled needs controlplane.identity.adminURL (the admin client's redirect URI)" -}}
+{{- end -}}
+{{- if eq $id "zeroray-controlplane" -}}
+{{- fail "keycloak.bundled.adminClient.clientId must differ from the portal client zeroray-controlplane" -}}
+{{- end -}}
+{{- $base := dict -}}
+{{- range $c := ($r.clients | default list) -}}
+{{- if eq (toString $c.clientId) $id -}}
+{{- fail (printf "the realm file already defines the client %s; set keycloak.bundled.adminClient.enabled=false or another keycloak.bundled.adminClient.clientId" $id) -}}
+{{- end -}}
+{{- if eq (toString $c.clientId) "zeroray-controlplane" }}{{ $base = $c }}{{ end -}}
+{{- end -}}
+{{- if not $base -}}
+{{- fail "keycloak.bundled.adminClient needs the client zeroray-controlplane in the realm file to copy" -}}
+{{- end -}}
+{{- $c := mustDeepCopy $base -}}
+{{- $_ := unset $c "id" -}}
+{{- $_ := set $c "clientId" $id -}}
+{{- $_ := set $c "name" "ZeroRay admin UI" -}}
+{{- $_ := set $c "description" "OIDC client for admin login (section 5.2), added by the chart (keycloak.bundled.adminClient). Test dependency." -}}
+{{- $_ := set $c "secret" (include "zeroray.generated" (list $root "oidc-admin-client-secret")) -}}
+{{- $_ := set $c "redirectUris" (list (printf "%s/api/admin/v1/auth/callback" $origin)) -}}
+{{- $_ := set $c "webOrigins" (list "+") -}}
+{{- $attrs := $c.attributes | default dict -}}
+{{- $_ := set $attrs "post.logout.redirect.uris" (printf "%s/*" $origin) -}}
+{{- $_ := set $c "attributes" $attrs -}}
+{{- $_ := set $r "clients" (append $r.clients $c) -}}
 {{- $r | mustToJson -}}
 {{- end -}}
 

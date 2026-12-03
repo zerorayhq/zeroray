@@ -574,6 +574,18 @@ keycloak:
     # already defines are kept.
     amr:
       enabled: true
+    # Separate OIDC client for admin login through the bundled realm
+    # (section 5.2, ADR-0044): a copy of the realm file's
+    # zeroray-controlplane client (same protocol mappers) under clientId,
+    # with a generated secret and the one redirect URI
+    # <controlplane.identity.adminURL>/api/admin/v1/auth/callback. The Secret
+    # zeroray-controlplane-oidc then carries admin-client-id and
+    # admin-client-secret for the identity provider's admin_client. Approvers
+    # of access requests sign in through it (ADR-0069). Needs
+    # controlplane.identity.adminURL.
+    adminClient:
+      enabled: false
+      clientId: zeroray-admin
     # Second factor of the imported realm (FR-IDN-04, issue #68), the same
     # setup as deploy/single-node/install.sh (SECOND_FACTOR) and
     # deploy/kubernetes/keycloak-realm-setup.sh: "webauthn" makes a security

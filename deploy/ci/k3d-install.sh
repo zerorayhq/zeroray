@@ -569,8 +569,10 @@ stop_persistent_port_forward() {
   rm -f "$1"
 }
 
-# admin_api <method> <path> [json body]: calls the Admin API through the
-# temporary port-forward with the break-glass token (identity.break_glass_token).
+# admin_api <method> <path> [body [content type [If-Match]]]: calls the
+# Admin API through the temporary port-forward with the break-glass token
+# (identity.break_glass_token). The content type defaults to
+# application/json.
 admin_api() {
   # The header comes from a file, so the token is not in the process list.
   if [[ ! -s "$WORK/admin-auth.header" ]]; then
@@ -580,7 +582,8 @@ admin_api() {
   fi
   local args=(-sS --fail-with-body --max-time "${ADMIN_API_MAX_TIME:-30}" --cacert "$WORK/controlplane-ca.crt"
     -H "@$WORK/admin-auth.header" -X "$1")
-  [[ $# -ge 3 ]] && args+=(-H 'Content-Type: application/json' --data-binary "$3")
+  [[ $# -ge 3 ]] && args+=(-H "Content-Type: ${4:-application/json}" --data-binary "$3")
+  [[ $# -ge 5 ]] && args+=(-H "If-Match: $5")
   curl "${args[@]}" "https://localhost:$ADMIN_LOCAL_PORT/api/admin/v1$2"
 }
 
@@ -601,7 +604,11 @@ stop_admin_api() {
 # first checks that the control plane pod reaches the issuer's discovery
 # document under the browser-facing name (configure_cluster_dns and the
 # control plane's NetworkPolicy). A provider with the same issuer (first
-# page of the list) is reused instead of created again.
+# page of the list) is reused instead of created again. The realm's admin
+# client (keycloak.bundled.adminClient in values-k3d.yaml) becomes the
+# provider's admin_client (section 5.2), so that a person can log in to the
+# admin UI: the approver of the access request scenario (ADR-0069). A reused
+# provider gets it by PATCH on every run (set_idp_admin_client).
 register_idp() {
   log "identity provider: bundled Keycloak realm ($OIDC_ISSUER)"
   local probe
@@ -612,6 +619,7 @@ register_idp() {
     || die "the control plane cannot reach $KEYCLOAK_HOST:$KEYCLOAK_PORT: $probe"
   grep -q "\"issuer\":\"$OIDC_ISSUER\"" <<<"$probe" \
     || die "no discovery document with issuer $OIDC_ISSUER: $(head -c 300 <<<"$probe")"
+  require_admin_client
   start_admin_api
   admin_api GET /identity-providers > "$WORK/idps.json" \
     || { cat "$WORK/idps.json" >&2; die "Admin API refused to list identity providers"; }
@@ -625,15 +633,51 @@ register_idp() {
 import base64, json, sys
 d = {k: base64.b64decode(v).decode() for k, v in json.load(sys.stdin)["data"].items()}
 json.dump({"display_name": "Keycloak (k3d)", "type": "keycloak", "issuer": sys.argv[1],
-           "client_id": d["client-id"], "client_secret": d["client-secret"]}, sys.stdout)' "$OIDC_ISSUER" > "$WORK/idp.json" ) \
-      || { rm -f "$WORK/idp.json"; die "cannot build the identity provider request from the Secret zeroray-controlplane-oidc"; }
+           "client_id": d["client-id"], "client_secret": d["client-secret"],
+           "admin_client": {"client_id": d["admin-client-id"], "client_secret": d["admin-client-secret"]}}, sys.stdout)' "$OIDC_ISSUER" > "$WORK/idp.json" ) \
+      || { rm -f "$WORK/idp.json"; die "cannot build the identity provider request from the Secret zeroray-controlplane-oidc (client-id, client-secret, and admin-client-id and admin-client-secret of keycloak.bundled.adminClient.enabled)"; }
     admin_api POST /identity-providers "@$WORK/idp.json" > "$WORK/idp-created.json" \
       || { rm -f "$WORK/idp.json"; cat "$WORK/idp-created.json" >&2; die "Admin API refused the identity provider"; }
     rm -f "$WORK/idp.json"
     IDP_ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$WORK/idp-created.json")
+  else
+    set_idp_admin_client
   fi
   stop_admin_api
   [[ "$IDP_ID" =~ ^[0-9a-f-]{36}$ ]] || die "no identity provider ID: $IDP_ID"
+}
+
+# require_admin_client: the Secret zeroray-controlplane-oidc must carry the
+# realm's admin client (keycloak.bundled.adminClient.enabled in
+# values-k3d.yaml), which register_idp sends as admin_client.
+require_admin_client() {
+  local id
+  id=$("$KUBECTL" -n "$CP_NS" get secret zeroray-controlplane-oidc -o jsonpath='{.data.admin-client-id}' | base64 -d)
+  [[ -n "$id" ]] || die "the Secret zeroray-controlplane-oidc has no admin-client-id (keycloak.bundled.adminClient.enabled)"
+}
+
+# set_idp_admin_client: sets admin_client of the reused provider $IDP_ID to
+# the realm's admin client ID and secret (merge patch with the ETag of the
+# read). It always patches: that is idempotent, and a regenerated Secret
+# (secrets.allowRegenerate) cannot leave a stale client secret behind.
+# Needs start_admin_api.
+set_idp_admin_client() {
+  local etag
+  admin_api GET "/identity-providers/$IDP_ID" > "$WORK/idp.json" \
+    || { cat "$WORK/idp.json" >&2; die "Admin API refused to read identity provider $IDP_ID"; }
+  etag=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["etag"])' "$WORK/idp.json")
+  rm -f "$WORK/idp.json"
+  [[ -n "$etag" ]] || die "identity provider $IDP_ID has no etag"
+  log "identity provider: admin client from zeroray-controlplane-oidc"
+  ( umask 077
+    "$KUBECTL" -n "$CP_NS" get secret zeroray-controlplane-oidc -o json | python3 -c '
+import base64, json, sys
+d = {k: base64.b64decode(v).decode() for k, v in json.load(sys.stdin)["data"].items()}
+json.dump({"admin_client": {"client_id": d["admin-client-id"], "client_secret": d["admin-client-secret"]}}, sys.stdout)' > "$WORK/idp-patch.json" ) \
+    || { rm -f "$WORK/idp-patch.json"; die "cannot build the admin client patch from the Secret zeroray-controlplane-oidc (keycloak.bundled.adminClient.enabled)"; }
+  admin_api PATCH "/identity-providers/$IDP_ID" "@$WORK/idp-patch.json" application/merge-patch+json "$etag" > "$WORK/idp-patched.json" \
+    || { rm -f "$WORK/idp-patch.json"; cat "$WORK/idp-patched.json" >&2; die "Admin API refused the admin client of identity provider $IDP_ID"; }
+  rm -f "$WORK/idp-patch.json"
 }
 
 # create_policy_admin_token: section 5.9 gives policy writes and policy
@@ -975,8 +1019,11 @@ check_lb_keycloak() {
 }
 
 # write_e2e_env writes what test/e2e needs from this installation, including
-# the Admin API URL, the break-glass token and a Policy Administrator API
-# token. Values are unquoted (no spaces, so ROOT must not contain any) so that the file works
+# the Admin API URL, the break-glass token, a Policy Administrator API
+# token and the person who approves access requests in the admin UI
+# through the provider's admin_client (ZERORAY_E2E_APPROVER_*, ADR-0069:
+# bob, whose realm group engineering the scenario maps to Access Approver
+# for its run). Values are unquoted (no spaces, so ROOT must not contain any) so that the file works
 # both sourced with `set -a; . file` and as a dotenv or --env-file file.
 write_e2e_env() {
   [[ -n "$E2E_ENV_FILE" ]] || return 0
@@ -1031,6 +1078,9 @@ ZERORAY_E2E_ALLOWED_USER=bob
 ZERORAY_E2E_ALLOWED_PASSWORD=$bob
 ZERORAY_E2E_DENIED_USER=carol
 ZERORAY_E2E_DENIED_PASSWORD=$carol
+ZERORAY_E2E_APPROVER_USER=bob
+ZERORAY_E2E_APPROVER_PASSWORD=$bob
+ZERORAY_E2E_APPROVER_GROUP=engineering
 ZERORAY_E2E_TOTP_FILE=$dir/totp.env
 ZERORAY_E2E_RAY_CMD=$ROOT/deploy/ci/e2e-ray.sh
 ZERORAY_E2E_RAY_STOP_CMD=$ROOT/deploy/ci/e2e-ray-stop.sh
@@ -1224,8 +1274,13 @@ main() {
   # (compose.targets.yaml); random per installation.
   ZERORAY_E2E_REMOTE_PASSWORD=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
   export ZERORAY_E2E_REMOTE_PASSWORD
+  # Admin login (ADR-0044) redirects to the origin the e2e harness and the
+  # feature tour use: the Admin API port-forward on localhost:$ADMIN_PORT
+  # (write_e2e_env). The realm's admin client registers the same callback.
+  [[ "$ADMIN_PORT" =~ ^[0-9]+$ ]] || die "ADMIN_PORT must be a port number: $ADMIN_PORT"
   HELM_ARGS=(-f "$VALUES"
     --set "images.controlplane.tag=$IMAGE_TAG" --set "images.dataplane.tag=$IMAGE_TAG" --set "images.acmeCA.tag=$IMAGE_TAG"
+    --set "controlplane.identity.adminURL=https://localhost:$ADMIN_PORT"
     --set-file "keycloak.bundled.realmTemplate=$REALM")
   if [[ "$K3D_DATABASE" == "cloudnativepg" ]]; then
     HELM_ARGS+=(--set database.bundled.enabled=false --set database.cloudnativepg.enabled=true
