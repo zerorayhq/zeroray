@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -461,6 +462,7 @@ func (c *ray) remotePreparer() agent.RemotePreparer {
 	}
 	gw := remote.New(remote.Options{
 		GuacdAddr:     c.s.GuacdAddr,
+		DriveRoot:     driveRoot(c.s.StateDir),
 		RayID:         func() string { return c.state.Identity().RayID },
 		CredentialKey: c.state.CredentialKey,
 		Verify: func(m *commonv1.SignedMessage, payloadType string) ([]byte, error) {
@@ -468,6 +470,11 @@ func (c *ray) remotePreparer() agent.RemotePreparer {
 		},
 		Logger: c.log,
 	})
+	// No remote session survives a restart: drives left by an earlier run
+	// are removed before the first stream (FR-ACC-05, ADR-0064).
+	if err := gw.SweepDrives(); err != nil {
+		c.log.Warn("remote: leftover RDP drives not removed", "error", err)
+	}
 	return func(params *commonv1.SignedMessage, claims *agent.GrantClaims, app *tunnelv1.RayApplication) (agent.RemoteSession, tunnelv1.StreamRejectCode, string) {
 		sess, code, msg := gw.Prepare(params, remoteBinding(claims),
 			remote.Target{Protocol: app.GetProtocol(), Host: app.GetTargetHost(), Port: app.GetTargetPort()})
@@ -476,6 +483,16 @@ func (c *ray) remotePreparer() agent.RemotePreparer {
 		}
 		return sess, code, msg
 	}
+}
+
+// driveRoot is the directory of the per-grant RDP drives: drive/ in the
+// state directory, so uploads stay on the state volume whatever state_dir
+// is (FR-ACC-05). An empty state_dir leaves the gateway default.
+func driveRoot(stateDir string) string {
+	if stateDir == "" {
+		return ""
+	}
+	return filepath.Join(stateDir, "drive")
 }
 
 // remoteBinding is what the agent verified in the grant, for the gateway.

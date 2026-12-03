@@ -448,3 +448,34 @@ func TestRemotePreparerAdapter_FR_ACC_06(t *testing.T) {
 		t.Fatalf("code %s, want PARAMETERS_INVALID", code)
 	}
 }
+
+// TestDriveRootFollowsStateDir_FR_ACC_05 checks that the RDP drives live
+// in drive/ below a non-default state_dir and that drives left there by an
+// earlier run are removed when the ray builds its gateway (ADR-0064).
+func TestDriveRootFollowsStateDir_FR_ACC_05(t *testing.T) {
+	stateDir := t.TempDir()
+	if got, want := driveRoot(stateDir), filepath.Join(stateDir, "drive"); got != want {
+		t.Fatalf("drive root %q, want %q", got, want)
+	}
+	if driveRoot("") != "" {
+		t.Fatal("empty state_dir must leave the gateway default")
+	}
+	st, err := agent.OpenState(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leftover := filepath.Join(stateDir, "drive", "0193a6f0-0000-7000-8000-000000000001")
+	if err := os.MkdirAll(leftover, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := &ray{s: Settings{StateDir: stateDir, GuacdAddr: "127.0.0.1:4822"}, state: st, log: slog.New(slog.DiscardHandler)}
+	if c.remotePreparer() == nil {
+		t.Fatal("no preparer")
+	}
+	if _, err := os.Lstat(leftover); !os.IsNotExist(err) {
+		t.Fatalf("leftover drive below state_dir not swept: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(stateDir, "drive")); err != nil {
+		t.Fatalf("drive root removed: %v", err)
+	}
+}
