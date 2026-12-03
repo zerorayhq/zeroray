@@ -262,29 +262,71 @@ func TestSSHHostKeyPinnedMatches_FR_ACC_03(t *testing.T) {
 	}
 }
 
-// TestSSHHostKeyPinnedTypeNotNegotiated_FR_ACC_03 checks that a correct pin
-// of a key type guacd would not negotiate (RSA pinned, Ed25519 preferred)
-// is refused up front with HOST_KEY_MISMATCH naming the type to pin,
-// instead of failing inside guacd, and is not audited as a mismatch.
-func TestSSHHostKeyPinnedTypeNotNegotiated_FR_ACC_03(t *testing.T) {
-	target := startSSHTarget(t, ed25519Signer(t), rsaSigner(t))
-	h := startSSH(t, target.host, target.port, target.keys[ssh.KeyAlgoRSA], true)
+// TestSSHHostKeyPinnedTypeNotPreferred_FR_ACC_03 checks ADR-0050 decision
+// 11 (issue #71): on a target that offers ECDSA, Ed25519 and RSA keys, like
+// a default OpenSSH host, a correct pin of a type that guacd's libssh2
+// would not prefer (Ed25519 or RSA, ECDSA preferred) is accepted. The ray
+// compares the target's key of the pinned type and hands that key to the
+// gateway, whose guacd then negotiates that type. Nothing is audited or
+// reported.
+func TestSSHHostKeyPinnedTypeNotPreferred_FR_ACC_03(t *testing.T) {
+	target := startSSHTarget(t, ecdsaSigner(t), ed25519Signer(t), rsaSigner(t))
+	for _, keyType := range []string{ssh.KeyAlgoED25519, ssh.KeyAlgoRSA, ssh.KeyAlgoECDSA256} {
+		t.Run(keyType, func(t *testing.T) {
+			pinned := target.keys[keyType]
+			h := startSSH(t, target.host, target.port, pinned, true)
+			_, g := h.grant(t)
+			res, conn := open(t, h.tun, h.remoteOpen(h.sshApp, g))
+			if conn == nil {
+				t.Fatalf("stream with a correct %s pin rejected: %v", keyType, res)
+			}
+			defer func() { _ = conn.Close() }()
+			if got := h.sess.usedKey(); got != pinned {
+				t.Fatalf("gateway host key %q, want the pinned %q", got, pinned)
+			}
+			echoOK(t, conn)
+			time.Sleep(100 * time.Millisecond)
+			for _, m := range h.tun.Received() {
+				for _, a := range m.GetEvents().GetAudit() {
+					if strings.Contains(string(a.GetEventJson()), "host_key_mismatch") {
+						t.Fatalf("mismatch audited for a correct pin: %s", a.GetEventJson())
+					}
+				}
+			}
+			if n := len(reports(h)); n != 0 {
+				t.Fatalf("%d reports for a pinned application, want none", n)
+			}
+		})
+	}
+}
+
+// TestSSHHostKeyPinnedTypeMismatch_NFR_SEC_03 checks that, on a target
+// that offers ECDSA and Ed25519 keys, an Ed25519 pin that differs from the
+// target's Ed25519 key is refused and audited with the fingerprint of the
+// target's Ed25519 key, not of the ECDSA key that libssh2 would prefer.
+func TestSSHHostKeyPinnedTypeMismatch_NFR_SEC_03(t *testing.T) {
+	target := startSSHTarget(t, ecdsaSigner(t), ed25519Signer(t))
+	pinned := startSSHTarget(t, ed25519Signer(t)).keys[ssh.KeyAlgoED25519]
+	h := startSSH(t, target.host, target.port, pinned, true)
 	_, g := h.grant(t)
-	res, conn := open(t, h.tun, h.remoteOpen(h.sshApp, g))
-	if conn != nil {
-		_ = conn.Close()
-		t.Fatal("stream accepted although guacd would negotiate another key type")
+	expectReject(t, h.tun, h.remoteOpen(h.sshApp, g), tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_HOST_KEY_MISMATCH)
+	if h.f.running.Load() != 0 || h.sess.usedKey() != "" {
+		t.Fatal("gateway session ran or got a host key after a mismatch")
 	}
-	if r := res.GetReject(); r.GetCode() != tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_HOST_KEY_MISMATCH || !strings.Contains(r.GetMessage(), ssh.KeyAlgoED25519) {
-		t.Fatalf("reject %v, want HOST_KEY_MISMATCH naming %s", r, ssh.KeyAlgoED25519)
-	}
-	time.Sleep(100 * time.Millisecond)
-	for _, m := range h.tun.Received() {
+	presented, _ := hostkey.Parse(target.keys[ssh.KeyAlgoED25519])
+	var d map[string]any
+	h.tun.WaitFor(wait, func(m *tunnelv1.ControlMessage) bool {
 		for _, a := range m.GetEvents().GetAudit() {
-			if strings.Contains(string(a.GetEventJson()), "host_key_mismatch") {
-				t.Fatalf("mismatch audited for a correct pin: %s", a.GetEventJson())
+			var e map[string]any
+			if json.Unmarshal(a.GetEventJson(), &e) == nil && e["action"] == "host_key_mismatch" {
+				d, _ = e["details"].(map[string]any)
+				return true
 			}
 		}
+		return false
+	})
+	if d["algorithm"] != ssh.KeyAlgoED25519 || d["fingerprint_sha256"] != presented.Fingerprint() {
+		t.Fatalf("details %v, want the target's Ed25519 key %s", d, presented.Fingerprint())
 	}
 }
 

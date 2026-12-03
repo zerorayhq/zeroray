@@ -4,7 +4,7 @@
 - **Date:** 2026-11-26
 - **Workstream:** WS0 (contracts-architect)
 - **Issue:** #138; implemented by WS5, WS4, WS1, WS3, WS6 and WS9
-- **Amended:** 2026-12-03 by #60 (decision 11, report bound to the ray configuration revision)
+- **Amended:** 2026-12-03 by #60 (decision 12, report bound to the ray configuration revision)
 
 ## Context
 
@@ -71,7 +71,7 @@ the relay must not be trusted with the report's content or its attribution.
      application, not `now()` of the transaction that records the grant (`contracts.IssuedGrant.IssuedAt`);
      WS1 records `clock_timestamp()` at the write of the reset (#164).
    - When the report carries a `config_revision`, it is not lower than the application's pin reset revision
-     (decision 11).
+     (decision 12).
    - `observed_at` lies between the grant's `iat` minus 30 seconds and the report's arrival plus 30 seconds.
      This allows for ray clock skew, and it stops a report from being stamped into a certificate's
      validity window that does not match when the stream ran.
@@ -116,7 +116,47 @@ the relay must not be trusted with the report's content or its attribution.
     a pinned key. Each learns its own key and reports it. Only the first valid report pins; every later stream
     is checked against that key, and a disagreeing report is audited (decision 6). This is the accepted trust on
     first use risk, and decision 7 describes how to avoid it.
-11. **Report bound to the configuration revision (#60).** The ray dials an SSH target from the
+11. **Negotiated key type (amendment, #71).** guacd 1.6 sets no host key algorithm preference, so its libssh2
+    negotiates ECDSA before Ed25519 before RSA and refuses a `host-key` of any other type. A correct pin of
+    another type (for example an `ssh-ed25519` pin on a default OpenSSH host that also has an ECDSA key) would
+    then fail every session. Therefore:
+    - With a pinned key, the ray's own key exchange offers only the host key algorithms of the pinned type
+      (for `ssh-rsa`: `rsa-sha2-512`, `rsa-sha2-256`, `ssh-rsa`) and compares the key it receives. A target
+      that has no key of that type presents its key in the default order, which mismatches (decision 2).
+      Before first use the ray keeps the default order, so the learned key has the type guacd negotiates.
+    - The ray image preloads a small ZeroRay library (`deploy/ray/hostkey-pref`) into guacd only. It reads the
+      key type of the SSH plugin's `host-key` argument and sets libssh2's `LIBSSH2_METHOD_HOSTKEY`
+      preference to the same algorithms before the handshake. guacd and libssh2 stay unmodified.
+    - The library can only narrow the negotiation. guacd still compares the presented key with `host-key`, so
+      a guacd without the library (a separately run upstream image) fails closed on such a pin as before,
+      and the operator pins the target's ECDSA key instead.
+    - If the real `guac_user_parse_args_string` cannot be found, the library aborts the guacd connection process.
+      Returning no arguments would leave `host-key` empty, and guacd would then skip verification.
+
+    **Alternatives considered:**
+    - *Patching and rebuilding guacamole-server.* This is the cleanest change in code, but the ray image would
+      build guacd and its protocol stacks (FreeRDP, libvncclient, libssh2) itself instead of using the pinned
+      upstream image. That means a longer and more fragile multi-architecture build, plus a modified guacd to
+      track and to describe in the licence notice.
+    - *An upstream guacd parameter.* guacd 1.6.0 has no parameter for the host key algorithm. Its only libssh2
+      method preferences are the FIPS key exchange and cipher lists.
+    - *Operator workaround only.* The administrator pins the key type that guacd negotiates (ECDSA on a
+      default OpenSSH host). Pins could not follow the target's preferred key, an RSA or Ed25519 pin would be
+      unusable on a host that also has ECDSA, and the ray would keep a dedicated refusal path. This stays the
+      fallback for a guacd without the library.
+    - *Rewriting the key exchange in a proxy between guacd and the target.* This is impossible, because both
+      KEXINIT messages are part of the signed exchange hash.
+
+    **Cost:** the library depends on four details of guacd 1.6.0:
+    - the libguac symbol `guac_user_parse_args_string` and its signature, under soname `libguac.so.25`;
+    - the SSH plugin's argument name `host-key`;
+    - the plugin calling `libssh2_session_handshake`;
+    - the libssh2 soname `libssh2.so.1` and `LIBSSH2_METHOD_HOSTKEY`.
+
+    The build stage fails when a symbol, a soname or the argument name is missing. Every guacd upgrade still
+    re-checks the library against the new source and reruns the real-guacd SSH pin test
+    (`internal/ray/remote/README.md`). The Dockerfile notes this next to `GUACD_IMAGE`.
+12. **Report bound to the configuration revision (#60).** The ray dials an SSH target from the
     `RayApplication` entry of its own signed `RayConfig`, so a grant issued after a reset does not prove that
     the stream reached the new target (residual risk below). The report therefore carries the revision the
     target came from:
@@ -143,18 +183,19 @@ the relay must not be trusted with the report's content or its attribution.
 
 - **WS5:**
   - key exchange before guacd;
-  - the signed report after accept, using `hostkey.SigningInput`, with `config_revision` (decision 11);
+  - the signed report after accept, using `hostkey.SigningInput`, with `config_revision` (decision 12);
   - refusal with `HOST_KEY_MISMATCH` and the `system.host_key_mismatch` event.
 - **WS5 (tunnel server, `internal/dataplane/tunnelserver`, section 10):** the relay, accepted only for the
   stream's own tunnel, application and grant, with the certificate identity.
 - **WS1:**
   - the pinning rules with `hostkey.Verify` and `hostkey.Parse`, and the conditional write;
   - the disagreement audit and its rate limit;
-  - `PATCH` handling and resets with their timestamp and their pin reset revision (decision 11);
+  - `PATCH` handling and resets with their timestamp and their pin reset revision (decision 12);
   - the revision.
 - **WS3:** `contracts.GrantLookup`, and the pinned key in the signed parameters.
 - **WS11:** `contracts.IssuedCertificateLookup`, including superseded certificates.
-- **WS6:** guacd `host-key`.
+- **WS6:** guacd `host-key`; the host key preference library of decision 11, preloaded by the ray image
+  (WS12, `deploy/ray`).
 - **WS9:** rendering of the two new actions.
 - **WS13:** end-to-end verification that:
   - a mismatch is refused;
@@ -174,6 +215,6 @@ the relay must not be trusted with the report's content or its attribution.
     key carries a grant issued after the reset. This window lasts until the ray applies the new revision.
 
   Both fail closed: the new target's key mismatches, sessions are denied, and an administrator clears the pin.
-  Decision 11 closes both windows for reports that carry `config_revision`: a ray that dials the old target
+  Decision 12 closes both windows for reports that carry `config_revision`: a ray that dials the old target
   runs a configuration older than the reset revision, whatever the grant's issue time. They stay open for
   rays that do not send the field yet.

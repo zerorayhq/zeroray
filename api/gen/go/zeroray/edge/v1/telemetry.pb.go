@@ -317,7 +317,7 @@ func (*TelemetryEvent_SshHostKeyReport) isTelemetryEvent_Event() {}
 //     transaction that recorded the last pin reset, the first revision whose
 //     ray configuration carries the target after that reset. A report from a
 //     ray that has not applied that revision yet dialed the target from
-//     before the reset (ADR-0050 decision 11). A report with
+//     before the reset (ADR-0050 decision 12). A report with
 //     `config_revision` 0 comes from a ray built before the field and is
 //     checked without this rule;
 //   - `observed_at` lies between the grant's `iat` minus 30 seconds and the

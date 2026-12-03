@@ -37,7 +37,7 @@ const SignatureContext = "zeroray/ssh-host-key-report/v1"
 
 // SignatureContextV2 prefixes the signing input of a report bound to the
 // ray configuration revision it was made under (Report.ConfigRevision set,
-// ADR-0050 decision 11).
+// ADR-0050 decision 12).
 const SignatureContextV2 = "zeroray/ssh-host-key-report/v2"
 
 // Key types accepted as a host key. RSA keys are always `ssh-rsa`;
@@ -159,7 +159,7 @@ type Report struct {
 // Unix seconds and 4-byte big-endian nanoseconds. With ConfigRevision set,
 // the context is SignatureContextV2 and ConfigRevision follows as 8-byte
 // big-endian; a different context means a v2 report stripped of its
-// revision never verifies as a v1 report (ADR-0050 decision 11).
+// revision never verifies as a v1 report (ADR-0050 decision 12).
 func SigningInput(r Report) []byte {
 	var b bytes.Buffer
 	if r.ConfigRevision == 0 {

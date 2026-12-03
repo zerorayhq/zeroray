@@ -25,8 +25,11 @@ fi
 
 # guacd in the foreground (-f) on loopback only (-b, -l); its own log goes to
 # stderr. The ray never passes guacd a recording or file path that the
-# browser chose (ADR-0029).
-"$GUACD" -f -b "$GUACD_ADDR" -l "$GUACD_PORT" -L "${ZERORAY_GUACD_LOG_LEVEL:-info}" &
+# browser chose (ADR-0029). The preloaded library makes guacd's SSH
+# connections negotiate the host key type of their `host-key` parameter, so
+# a pin of any accepted type works (ADR-0050 decision 11); it is preloaded
+# into guacd only, never into the ray.
+LD_PRELOAD=/opt/zeroray/lib/zeroray-hostkey-pref.so "$GUACD" -f -b "$GUACD_ADDR" -l "$GUACD_PORT" -L "${ZERORAY_GUACD_LOG_LEVEL:-info}" &
 guacd_pid=$!
 "$RAY" "$@" &
 ray_pid=$!

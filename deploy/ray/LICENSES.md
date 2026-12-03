@@ -22,7 +22,9 @@ The licence texts of the components in the table are in `/licenses/guacd/<compon
 the licence texts of ZeroRay (AGPL-3.0) and of the Go modules of the ray binary are in `/licenses/LICENSE`
 and `/licenses/go/` (see `/licenses/README.md`).
 
-All components are used unmodified. ZeroRay images are published on the GitHub container registry. The
+All components are used unmodified. The image adds one ZeroRay library of its own,
+`/opt/zeroray/lib/zeroray-hostkey-pref.so` (AGPL-3.0, source in `deploy/ray/hostkey-pref/`), which is
+preloaded into guacd and sets a libssh2 preference through libssh2's public API (ADR-0050 decision 11). ZeroRay images are published on the GitHub container registry. The
 complete corresponding source of the GPL and LGPL components is published at the upstream locations listed
 above and in the release notice, and for at least three years after each release the maintainers provide a
 copy on request through the issue tracker of https://github.com/zerorayhq/zeroray (written offer under

@@ -395,7 +395,7 @@ type SshHostKeyReport struct {
 	// stream, never a revision applied later. The control plane drops a report
 	// whose revision is lower than the first revision that carries the
 	// application's last pin reset, so a ray that still dials the old target
-	// cannot pin its key (ADR-0050 decision 11). 0 means not reported (a ray
+	// cannot pin its key (ADR-0050 decision 12). 0 means not reported (a ray
 	// built before this field); such a report is signed with the v1 input and
 	// checked without this rule. Rays set it.
 	ConfigRevision uint64 `protobuf:"varint,7,opt,name=config_revision,json=configRevision,proto3" json:"config_revision,omitempty"`

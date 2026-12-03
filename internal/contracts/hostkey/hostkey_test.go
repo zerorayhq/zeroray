@@ -172,7 +172,7 @@ func TestSignVerify_FR_ACC_03(t *testing.T) {
 }
 
 // TestSigningInputVectors_FR_ACC_03 pins the signing input of ADR-0050
-// decisions 3 and 11 (FR-ACC-03): a report without a configuration
+// decisions 3 and 12 (FR-ACC-03): a report without a configuration
 // revision keeps the v1 encoding byte for byte, and a report with one uses
 // the v2 context and appends the revision as 8-byte big-endian.
 func TestSigningInputVectors_FR_ACC_03(t *testing.T) {
@@ -192,7 +192,7 @@ func TestSigningInputVectors_FR_ACC_03(t *testing.T) {
 	}
 }
 
-// TestSignVerifyConfigRevision_FR_ACC_03 covers ADR-0050 decision 11
+// TestSignVerifyConfigRevision_FR_ACC_03 covers ADR-0050 decision 12
 // (FR-ACC-03): a report bound to a configuration revision verifies only
 // with that revision; changing it or dropping it (a relay that strips the
 // field) breaks the signature, and a v1 signature does not verify once a
