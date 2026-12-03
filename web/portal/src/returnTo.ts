@@ -70,3 +70,18 @@ export function loginParams(location: Pick<Location, "pathname" | "search" | "or
 export function forcedLogin(location: Pick<Location, "search"> = window.location): boolean {
   return new URLSearchParams(location.search).get("prompt") === "login";
 }
+
+/**
+ * Where the second-factor denial's button goes on an application host
+ * (IF-6 appHostLogin, FR-IDN-04, ADR-0065). The page cannot link to
+ * /auth/start directly, because a return_to on an application host needs
+ * the handoff binding only the data plane can create; /.zeroray/login
+ * creates it and continues to /auth/start?prompt=login. returnTo is a path
+ * on this host (the data plane replaces anything else by "/"); without it
+ * the login returns to the application's "/".
+ */
+export function appHostLoginURL(returnTo?: string): string {
+  const query = new URLSearchParams({ prompt: "login" });
+  if (returnTo && returnTo !== "/") query.set("return_to", returnTo);
+  return `/.zeroray/login?${query.toString()}`;
+}

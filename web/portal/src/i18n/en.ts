@@ -91,6 +91,7 @@ export const en = {
   "error.loginFailed": "Signing in did not succeed. Try again.",
   "error.reauthenticationFailed": "The identity provider did not ask you to sign in again. Close the browser and try again, or contact your administrator.",
   "error.handoffBindingMismatch": "The sign-in link was opened in another browser or its sign-in data is missing. Open the application again from this browser.",
+  "error.promptInvalid": "The sign-in link is not valid. Open the application again.",
   "error.ticketExpired": "The link to the application expired. Open the application again.",
   "error.loginExpired": "Signing in took too long and was stopped for your security. Start again.",
   "error.signInAgain": "Sign in again",

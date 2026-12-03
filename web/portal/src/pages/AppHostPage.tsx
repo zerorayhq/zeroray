@@ -3,6 +3,7 @@ import { Card, Layout } from "../components/Layout.tsx";
 import { Spinner } from "../components/Spinner.tsx";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import type { Location } from "../router.ts";
+import { appHostLoginURL } from "../returnTo.ts";
 import { DeniedCard } from "./Denied.tsx";
 import { ErrorCard } from "./ErrorPage.tsx";
 
@@ -40,7 +41,16 @@ export function AppHostPage({ location, kind }: { location: Location; kind: "den
       </Card>
     );
   } else if (kind === "denied") {
-    content = <DeniedCard reason={reason} requestId={location.query.get("request_id")} home={portalHref} />;
+    // FR-IDN-04: a fresh login with a second factor goes through
+    // /.zeroray/login on this host and returns to the application's "/".
+    content = (
+      <DeniedCard
+        reason={reason}
+        requestId={location.query.get("request_id")}
+        home={portalHref}
+        signInHref={appHostLoginURL()}
+      />
+    );
   } else {
     content = <ErrorCard code={location.query.get("code")} requestId={location.query.get("request_id")} home={portalHref} />;
   }
