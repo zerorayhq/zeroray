@@ -15,6 +15,8 @@ const known: Record<string, MessageKey> = {
   handoff_binding_mismatch: "error.handoffBindingMismatch",
   // FR-IDN-04: a prompt=login login came back without a new authentication.
   reauthentication_failed: "error.reauthenticationFailed",
+  // FR-IDN-04: /.zeroray/login was called with a prompt other than login.
+  prompt_invalid: "error.promptInvalid",
 };
 
 export function errorMessage(code: string | null | undefined): MessageKey {

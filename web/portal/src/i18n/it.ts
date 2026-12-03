@@ -91,6 +91,7 @@ export const it = {
   "error.loginFailed": "Accesso non riuscito. Riprova.",
   "error.reauthenticationFailed": "Il provider di identità non ti ha chiesto di accedere di nuovo. Chiudi il browser e riprova oppure contatta l'amministratore.",
   "error.handoffBindingMismatch": "Il link di accesso è stato aperto in un altro browser oppure mancano i suoi dati di accesso. Apri di nuovo l'applicazione da questo browser.",
+  "error.promptInvalid": "Il link di accesso non è valido. Apri di nuovo l'applicazione.",
   "error.ticketExpired": "Il link all'applicazione è scaduto. Apri di nuovo l'applicazione.",
   "error.loginExpired": "L'accesso ha richiesto troppo tempo ed è stato interrotto per sicurezza. Ricomincia.",
   "error.signInAgain": "Accedi di nuovo",

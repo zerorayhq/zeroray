@@ -1,7 +1,7 @@
 // Return address after login (FR-IDN-05, #146).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { loginParams, returnTo } from "./returnTo.ts";
+import { appHostLoginURL, loginParams, returnTo } from "./returnTo.ts";
 
 const at = (path: string, search = "") => ({ pathname: path, search, origin: "https://portal.example.com" });
 
@@ -61,4 +61,10 @@ test("FR-IDN-04: prompt=login goes on to auth/start with return_to and binding",
 test("FR-IDN-04: prompt=login is never part of the page to come back to", () => {
   assert.deepEqual(loginParams(at("/", "?prompt=login")), { prompt: "login" });
   assert.equal(returnTo(at("/launch/x", "?prompt=login&a=1")), "https://portal.example.com/launch/x?a=1");
+});
+
+test("FR-IDN-04: the application host denied page signs in again through /.zeroray/login", () => {
+  assert.equal(appHostLoginURL(), "/.zeroray/login?prompt=login");
+  assert.equal(appHostLoginURL("/"), "/.zeroray/login?prompt=login");
+  assert.equal(appHostLoginURL("/reports?id=7"), "/.zeroray/login?prompt=login&return_to=%2Freports%3Fid%3D7");
 });

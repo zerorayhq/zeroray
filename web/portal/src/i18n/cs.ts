@@ -91,6 +91,7 @@ export const cs = {
   "error.loginFailed": "Přihlášení se nezdařilo. Zkuste to znovu.",
   "error.reauthenticationFailed": "Poskytovatel identity si nevyžádal nové přihlášení. Zavřete prohlížeč a zkuste to znovu, nebo se obraťte na správce.",
   "error.handoffBindingMismatch": "Přihlašovací odkaz byl otevřen v jiném prohlížeči nebo chybí jeho přihlašovací údaje. Otevřete aplikaci znovu z tohoto prohlížeče.",
+  "error.promptInvalid": "Přihlašovací odkaz je neplatný. Otevřete aplikaci znovu.",
   "error.ticketExpired": "Platnost odkazu na aplikaci vypršela. Otevřete aplikaci znovu.",
   "error.loginExpired": "Přihlašování trvalo příliš dlouho a bylo z bezpečnostních důvodů přerušeno. Začněte znovu.",
   "error.signInAgain": "Přihlásit se znovu",

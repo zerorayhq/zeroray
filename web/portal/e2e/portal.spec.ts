@@ -241,7 +241,16 @@ test.describe("pages without a session", () => {
     await page.goto("/.zeroray/denied?reason=second_factor_required");
     await expect(page.getByTestId("denied-reason")).toHaveAttribute("data-reason", "second_factor_required");
     await expect(page.getByText("Your sign-in did not use a second factor.", { exact: false })).toBeVisible();
+    // The new sign-in goes through the data plane's /.zeroray/login, which
+    // adds this host's handoff binding (IF-6 appHostLogin, ADR-0065).
+    await expect(page.getByTestId("denied-sign-in")).toHaveAttribute("href", "/.zeroray/login?prompt=login");
     await expect(page.getByRole("link", { name: "Back to applications" })).toHaveAttribute("href", "/.zeroray/logout");
+  });
+
+  test("FR-IDN-04: an invalid prompt at /.zeroray/login explains what happened", async ({ page }) => {
+    await page.goto("/.zeroray/error?code=prompt_invalid&request_id=req-1");
+    await expect(page.getByRole("heading", { name: "Something went wrong" })).toBeVisible();
+    await expect(page.getByText("The sign-in link is not valid. Open the application again.")).toBeVisible();
   });
 
   test("application host denied page renders without the Portal API", async ({ page }) => {

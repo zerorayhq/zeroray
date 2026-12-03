@@ -23,7 +23,7 @@ func (t appHostTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return t.next.RoundTrip(r)
 }
 
-// TestPortalAPIContract covers IF-6 (FR-ACC-04, FR-IDN-05): the Portal API
+// TestPortalAPIContract covers IF-6 (FR-ACC-04, FR-IDN-04, FR-IDN-05): the Portal API
 // conformance suite passes against the real server, with the Edge API fake
 // behind it.
 func TestPortalAPIContract(t *testing.T) {
@@ -40,10 +40,6 @@ func TestPortalAPIContract(t *testing.T) {
 			r.Header.Set(edge.HeaderCSRF, edge.CSRFToken(aliceToken))
 		},
 		RequireSuccess: []string{"getLoginOptions", "startLogin", "completeLogin", "getMe", "listApplications", "launchApplication", "logout",
-			"appHostHandoff", "appHostLogout", "appHostError"},
-		// appHostLogin (GET /.zeroray/login, FR-IDN-04) was added to IF-6 by
-		// the contract change #106; the data plane implements it in a
-		// follow-up issue, which removes this entry.
-		Skip: []string{"appHostLogin"},
+			"appHostHandoff", "appHostLogin", "appHostLogout", "appHostError"},
 	})
 }

@@ -52,7 +52,7 @@ func TestPageTextsComplete(t *testing.T) {
 		}
 	}
 	for i := range pageLanguages {
-		if deniedTitle[i] == "" || errorTitle[i] == "" {
+		if deniedTitle[i] == "" || errorTitle[i] == "" || signInAgain[i] == "" {
 			t.Errorf("missing title for %s", pageLanguages[i])
 		}
 	}

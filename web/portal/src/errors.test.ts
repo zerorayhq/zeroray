@@ -18,6 +18,10 @@ test("FR-IDN-04: a forced login without a new authentication has its own message
   assert.equal(errorMessage("reauthentication_failed"), "error.reauthenticationFailed");
 });
 
+test("FR-IDN-04: an invalid prompt at /.zeroray/login has its own message", () => {
+  assert.equal(errorMessage("prompt_invalid"), "error.promptInvalid");
+});
+
 test("only well-formed codes and request IDs from the URL are shown", () => {
   assert.equal(displayableCode("ticket_expired"), "ticket_expired");
   assert.equal(displayableCode("<script>"), undefined);
