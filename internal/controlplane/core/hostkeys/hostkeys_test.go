@@ -485,7 +485,7 @@ func TestReportStaleGrantWithPinnedKey(t *testing.T) {
 // of ADR-0050 decision 12 (FR-ACC-03): a report signed with the v2 input
 // over its configuration revision verifies and pins, and the same report
 // with the revision stripped or changed in the relay is dropped. The pin
-// reset revision rule itself is a follow-up (#60).
+// reset revision rule itself is a follow-up (#123).
 func TestReportConfigRevisionSignature(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()

@@ -239,7 +239,7 @@ plane closes the IF-3 stream, ends the recording (`CloseRecording` with the matc
   `config_revision`, the revision of the ray configuration whose application entry the ray dialed, inside
   the signature; the control plane drops a report from a revision older than the application's last pin
   reset, so a ray that still runs the configuration from before a target change cannot pin the old target's
-  key (ADR-0050 decision 12). The browser sees a mismatch as close code `4502`.
+  key (ADR-0050 decision 12; the control plane enforces this rule once #123 lands). The browser sees a mismatch as close code `4502`.
 
 ## 6. Security requirements
 
