@@ -1,14 +1,17 @@
 // Audit log search and chain verification (FR-AUD-01 to FR-AUD-03,
 // section 5.10). Read only for every role: no API changes or deletes
-// entries.
-import { useState } from "react";
+// entries. Events link to their session's recording for the roles that may
+// replay recordings (FR-REC-04, issue #49).
+import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Spinner, TextField, api, resourcePath } from "@zeroray/ui-kit";
 import type { admin } from "@zeroray/api";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../i18n/catalog.ts";
 import { useSession } from "../session.tsx";
-import type { ResourceDef } from "../resources/types.ts";
+import type { ColumnDef, ResourceDef } from "../resources/types.ts";
+import { listHref, offsetSeconds, recordingAt, recordingHref, recordingIdOf, sessionIdOf } from "../recording/links.ts";
+import { formatDuration } from "../recording/parse.ts";
 import { enumOptions } from "../resources/defs.tsx";
 import { fromLocalInput } from "../resources/form.ts";
 import { ResourceListPage } from "./ResourcePages.tsx";
@@ -20,6 +23,7 @@ import { StateBadge } from "../resources/display.tsx";
 
 type AuditEvent = admin.components["schemas"]["AuditEvent"];
 type Verification = admin.components["schemas"]["ChainVerification"];
+type Recording = admin.components["schemas"]["Recording"];
 type Item = Record<string, unknown>;
 
 const s = (v: unknown) => (v === null || v === undefined ? "" : String(v));
@@ -50,9 +54,9 @@ export const auditEvents: ResourceDef<Item> = {
     { param: "class", label: "field.auditClass", kind: "select", options: enumOptions.auditClass },
     { param: "action", label: "field.action", kind: "text" },
     { param: "outcome", label: "field.outcome", kind: "text" },
-    { param: "actor_id", label: "field.actorId", kind: "text" },
-    { param: "target_id", label: "field.targetId", kind: "text" },
-    { param: "session_id", label: "field.session", kind: "text" },
+    { param: "actor_id", label: "field.actorId", kind: "id" },
+    { param: "target_id", label: "field.targetId", kind: "id" },
+    { param: "session_id", label: "field.session", kind: "id" },
     { param: "from", label: "field.from", kind: "datetime" },
     { param: "to", label: "field.to", kind: "datetime" },
   ],
@@ -106,9 +110,111 @@ function VerifyChain() {
   );
 }
 
+/**
+ * The recording column (issue #49), only for roles that may open
+ * recordings (FR-REC-04): a direct link when the event names its recording,
+ * otherwise the recordings of the event's session for access events.
+ */
+const recordingColumn: ColumnDef<Item> = {
+  key: "recording",
+  header: "field.recording",
+  render: (i, c) => {
+    const direct = recordingIdOf(ev(i));
+    if (direct) {
+      return (
+        <Link href={recordingHref(direct)} data-testid="audit-recording-link">
+          {c.t("audit.openRecording")}
+        </Link>
+      );
+    }
+    const session = sessionIdOf(ev(i));
+    if (session && ev(i).class === "access") {
+      return (
+        <Link href={listHref("/recordings", { session_id: session })} data-testid="audit-session-recordings-link">
+          {c.t("audit.sessionRecordings")}
+        </Link>
+      );
+    }
+    return "";
+  },
+};
+
+const auditEventsWithRecordings: ResourceDef<Item> = { ...auditEvents, columns: [...auditEvents.columns, recordingColumn] };
+
 export function AuditLog() {
   const { can } = useSession();
-  return <ResourceListPage def={auditEvents} intro={can("verifyAuditChain") ? <VerifyChain /> : null} />;
+  return <ResourceListPage def={can("listRecordings") ? auditEventsWithRecordings : auditEvents} intro={can("verifyAuditChain") ? <VerifyChain /> : null} />;
+}
+
+/**
+ * The recording of an audit event (issue #49): the one it names, or the one
+ * of its session that was running at the event time, opened at that moment;
+ * with several candidates, the session's recordings list.
+ */
+function EventRecording({ event }: { event: AuditEvent }) {
+  const { t, dt } = useI18n();
+  const direct = recordingIdOf(event);
+  const session = sessionIdOf(event);
+  const byId = useQuery({
+    queryKey: ["item", "/recordings", direct],
+    enabled: direct !== null,
+    retry: false,
+    queryFn: async () => (await api.get<Recording>(resourcePath("/recordings", direct ?? ""))).data,
+  });
+  const bySession = useQuery({
+    // Not the list page's key: that one caches pages of an infinite query.
+    queryKey: ["list", "/recordings", "of-session", session],
+    enabled: direct === null && session !== null,
+    queryFn: async () => (await api.get<{ items: Recording[] }>("/recordings", { session_id: session ?? "", limit: 50 })).data.items,
+  });
+  if (direct === null && session === null) return null;
+  let body: ReactNode;
+  if (direct !== null) {
+    if (byId.isPending) body = <Spinner label={t("common.loading")} />;
+    else if (byId.data) {
+      const at = offsetSeconds(event.time, byId.data);
+      body = <RecordingLink rec={byId.data} seconds={at} />;
+    } else body = <p className="muted" data-testid="event-recording-gone">{t("audit.recordingUnavailable")}</p>;
+  } else if (bySession.isPending) body = <Spinner label={t("common.loading")} />;
+  else if (bySession.error) body = <ErrorView error={bySession.error} />;
+  else {
+    const recs = bySession.data ?? [];
+    const hit = recordingAt(event.time, recs);
+    body = (
+      <>
+        {hit ? <RecordingLink rec={hit} seconds={offsetSeconds(event.time, hit)} /> : null}
+        {recs.length === 0 ? (
+          <p className="muted" data-testid="event-no-recording">{t("audit.noRecording")}</p>
+        ) : (
+          <p>
+            <Link href={listHref("/recordings", { session_id: session })} data-testid="event-session-recordings">
+              {t("audit.sessionRecordingsCount", { count: recs.length })}
+            </Link>
+          </p>
+        )}
+      </>
+    );
+  }
+  return (
+    <section className="panel" aria-labelledby="event-recording-title" data-testid="event-recording">
+      <h2 id="event-recording-title">{t("field.recording")}</h2>
+      {body}
+      {byId.data || (bySession.data?.length ?? 0) > 0 ? <p className="muted">{dt(event.time)}</p> : null}
+    </section>
+  );
+}
+
+function RecordingLink({ rec, seconds }: { rec: Recording; seconds: number | null }) {
+  const { t, dt } = useI18n();
+  const name = `${rec.application.name ?? ""} · ${rec.user.display_name ?? rec.user.subject ?? ""} · ${dt(rec.started_at)}`;
+  return (
+    <p>
+      <Link href={recordingHref(rec.id, seconds)} data-testid="event-recording-link">
+        {seconds !== null ? t("audit.openRecordingAt", { time: formatDuration(seconds * 1000) }) : t("audit.openRecording")}
+      </Link>{" "}
+      <span className="muted">{name}</span>
+    </p>
+  );
 }
 
 export function AuditEventPage({ id }: { id: string }) {
@@ -138,11 +244,26 @@ export function AuditEventPage({ id }: { id: string }) {
         {row("field.actor", party(e.actor))}
         {row("field.target", party(e.target))}
         {row("field.session", s(e.session_id))}
+        {e.session_id && can("getSession") ? (
+          <div>
+            <dt>{t("audit.sessionLinks")}</dt>
+            <dd>
+              <Link href={`/sessions/${encodeURIComponent(e.session_id)}`} data-testid="event-session-link">
+                {t("audit.openSession")}
+              </Link>{" "}
+              ·{" "}
+              <Link href={listHref("/audit-events", { session_id: e.session_id })} data-testid="event-session-audit">
+                {t("audit.sessionEvents")}
+              </Link>
+            </dd>
+          </div>
+        ) : null}
         {row("field.requestId", s(e.request_id))}
         {row("field.component", s(e.component))}
         {row("field.hash", e.hash)}
         {row("field.prevHash", s(e.prev_hash))}
       </dl>
+      {can("getRecording") ? <EventRecording event={e} /> : null}
       <h2>{t("audit.raw")}</h2>
       <pre className="json-view" tabIndex={0} data-testid="audit-json">
         {JSON.stringify(e, null, 2)}

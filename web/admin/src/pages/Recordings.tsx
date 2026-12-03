@@ -1,10 +1,11 @@
-// Session recordings (FR-REC-04, section 5.12): search by user, application
-// and time, details with integrity state, replay in the player, export and
-// deletion. Auditors and System Administrators only (section 5.9); a Policy
+// Session recordings (FR-REC-04, section 5.12): search by user, application,
+// session and time (filters in the URL, so lists can be linked to), details
+// with integrity state, replay in the player, links to the audit trail,
+// export and deletion. Auditors and System Administrators only (section 5.9); a Policy
 // Administrator gets the permission page.
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Dialog, Spinner, api, navigate, requestRaw, resourcePath } from "@zeroray/ui-kit";
+import { Button, Dialog, Spinner, api, navigate, requestRaw, resourcePath, useLocation } from "@zeroray/ui-kit";
 import type { admin } from "@zeroray/api";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import { useSession } from "../session.tsx";
@@ -19,6 +20,8 @@ import { ErrorView } from "../components/ErrorView.tsx";
 import { Link } from "../components/Link.tsx";
 import { Flash, setFlash } from "../components/flash.tsx";
 import { Player } from "../recording/Player.tsx";
+import { formatDuration } from "../recording/parse.ts";
+import { auditDuringRecordingHref, listHref, parseOffsetParam } from "../recording/links.ts";
 
 type Recording = admin.components["schemas"]["Recording"];
 type Item = Record<string, unknown>;
@@ -33,6 +36,13 @@ function sizeText(bytes: number): string {
   return `${bytes} B`;
 }
 
+/** Length of a finished recording as "m:ss" or "h:mm:ss"; empty while it runs. */
+export function durationText(startedAt: string, endedAt: string | null | undefined): string {
+  if (!endedAt) return "";
+  const ms = Date.parse(endedAt) - Date.parse(startedAt);
+  return Number.isNaN(ms) || ms < 0 ? "" : formatDuration(ms);
+}
+
 export const recordings: ResourceDef<Item> = {
   key: "recordings",
   collection: "/recordings",
@@ -43,15 +53,34 @@ export const recordings: ResourceDef<Item> = {
   name: (i) => `${s(rec(i).application?.name)} · ${s(rec(i).user?.display_name ?? rec(i).user?.subject)}`,
   columns: [
     { key: "started", header: "field.startedAt", render: (i, c) => c.dt(rec(i).started_at), primary: true },
-    { key: "user", header: "field.user", render: (i) => s(rec(i).user?.display_name ?? rec(i).user?.subject) },
-    { key: "app", header: "field.application", render: (i) => s(rec(i).application?.name) },
+    // User and application link to the list filtered by them (issue #49).
+    {
+      key: "user",
+      header: "field.user",
+      render: (i, c) => (
+        <Link href={listHref("/recordings", { user_id: rec(i).user?.id })} title={c.t("recording.filterByUser")} data-testid="filter-by-user">
+          {s(rec(i).user?.display_name ?? rec(i).user?.subject)}
+        </Link>
+      ),
+    },
+    {
+      key: "app",
+      header: "field.application",
+      render: (i, c) => (
+        <Link href={listHref("/recordings", { application_id: rec(i).application?.id })} title={c.t("recording.filterByApplication")} data-testid="filter-by-application">
+          {s(rec(i).application?.name)}
+        </Link>
+      ),
+    },
     { key: "protocol", header: "field.protocol", render: (i, c) => c.t(`enum.protocol.${rec(i).application?.protocol}` as MessageKey) },
-    { key: "duration", header: "field.endedAt", render: (i, c) => c.dt(rec(i).ended_at) },
+    { key: "ended", header: "field.endedAt", render: (i, c) => c.dt(rec(i).ended_at) },
+    { key: "duration", header: "field.duration", render: (i) => durationText(rec(i).started_at, rec(i).ended_at) },
     { key: "state", header: "field.state", render: (i, c) => <StateBadge value={rec(i).state} label={c.t(`enum.recordingState.${rec(i).state}` as MessageKey)} /> },
   ],
   filters: [
     { param: "application_id", label: "field.application", kind: "ref", ref: refs.applications },
-    { param: "user_id", label: "field.userId", kind: "text" },
+    { param: "user_id", label: "field.userId", kind: "id" },
+    { param: "session_id", label: "field.sessionId", kind: "id" },
     { param: "from", label: "field.from", kind: "datetime" },
     { param: "to", label: "field.to", kind: "datetime" },
   ],
@@ -65,6 +94,9 @@ export function RecordingsPage() {
 export function RecordingPage({ id }: { id: string }) {
   const { t, dt } = useI18n();
   const { can } = useSession();
+  const { query } = useLocation();
+  // ?t=<seconds> opens the player at that offset (links from audit events).
+  const startAt = parseOffsetParam(query.get("t"));
   const qc = useQueryClient();
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -146,8 +178,9 @@ export function RecordingPage({ id }: { id: string }) {
       </dl>
       <section className="panel" aria-labelledby="player-title">
         <h2 id="player-title">{t("recording.playerTitle")}</h2>
-        {r.state === "recording" ? <p className="muted">{t("recording.inProgress")}</p> : <Player recordingId={id} />}
+        {r.state === "recording" ? <p className="muted">{t("recording.inProgress")}</p> : <Player recordingId={id} startAt={startAt} />}
       </section>
+      <RelatedLinks recording={r} />
       <Dialog
         open={confirm}
         title={t("delete.title", { name: recordings.name(r as unknown as Item) })}
@@ -162,6 +195,61 @@ export function RecordingPage({ id }: { id: string }) {
       >
         {error ? <ErrorView error={error} /> : <p>{t("recording.deleteText")}</p>}
       </Dialog>
+    </section>
+  );
+}
+
+/** Links from a recording to its audit trail and to related recordings (issue #49). */
+function RelatedLinks({ recording: r }: { recording: Recording }) {
+  const { t } = useI18n();
+  const { can } = useSession();
+  const audit = can("listAuditEvents");
+  return (
+    <section className="panel" aria-labelledby="related-title" data-testid="recording-related">
+      <h2 id="related-title">{t("recording.relatedTitle")}</h2>
+      <ul className="link-list">
+        {audit ? (
+          <>
+            <li>
+              <Link href={auditDuringRecordingHref(r)} data-testid="audit-during-recording">
+                {t("recording.auditDuring")}
+              </Link>
+            </li>
+            <li>
+              <Link href={listHref("/audit-events", { session_id: r.session_id })} data-testid="audit-of-session">
+                {t("recording.auditOfSession")}
+              </Link>
+            </li>
+            <li>
+              <Link href={listHref("/audit-events", { target_id: r.id })} data-testid="audit-of-recording">
+                {t("recording.auditOfRecording")}
+              </Link>
+            </li>
+          </>
+        ) : null}
+        {audit && can("getAuditEvent") && r.integrity.audit_event_id ? (
+          <li>
+            <Link href={`/audit-events/${encodeURIComponent(r.integrity.audit_event_id)}`} data-testid="audit-integrity-event">
+              {t("recording.integrityEvent")}
+            </Link>
+          </li>
+        ) : null}
+        <li>
+          <Link href={listHref("/recordings", { session_id: r.session_id })} data-testid="recordings-of-session">
+            {t("recording.ofSession")}
+          </Link>
+        </li>
+        <li>
+          <Link href={listHref("/recordings", { user_id: r.user.id })} data-testid="recordings-of-user">
+            {t("recording.ofUser")}
+          </Link>
+        </li>
+        <li>
+          <Link href={listHref("/recordings", { application_id: r.application.id })} data-testid="recordings-of-application">
+            {t("recording.ofApplication")}
+          </Link>
+        </li>
+      </ul>
     </section>
   );
 }

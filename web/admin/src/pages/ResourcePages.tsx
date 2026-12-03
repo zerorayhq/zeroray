@@ -1,12 +1,13 @@
 // Generic list, create and detail pages for every Admin API resource
 // described in resources/defs.tsx (section 5.8 areas, FR-ADM-03).
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Alert, Button, DataTable, Dialog, SelectField, Spinner, TextAreaField, TextField, api, isApiError, navigate, resourcePath, type Page } from "@zeroray/ui-kit";
+import { Alert, Button, DataTable, Dialog, SelectField, Spinner, TextAreaField, TextField, api, isApiError, navigate, resourcePath, useLocation, type Page } from "@zeroray/ui-kit";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import { useSession } from "../session.tsx";
 import type { ActionDef, FilterDef, RenderContext, ResourceDef } from "../resources/types.ts";
-import { fromLocalInput } from "../resources/form.ts";
+import { fromLocalInput, toLocalInput } from "../resources/form.ts";
+import { apiQuery, clearedFilters, filterQueryString, filtersFromQuery, hasActiveFilters, invalidIdFilters, type FilterValues } from "../resources/listQuery.ts";
 import { PageHeader } from "../components/PageHeader.tsx";
 import { PermissionPage } from "../components/PermissionPage.tsx";
 import { ResourceForm } from "../components/ResourceForm.tsx";
@@ -24,17 +25,27 @@ function useCtx(): RenderContext {
   return { t, dt };
 }
 
-function Filters({ filters, values, onApply }: { filters: readonly FilterDef[]; values: Record<string, string>; onApply: (v: Record<string, string>) => void }) {
+function Filters({ filters, values, onApply }: { filters: readonly FilterDef[]; values: FilterValues; onApply: (v: FilterValues) => void }) {
   const { t } = useI18n();
   const [draft, setDraft] = useState(values);
+  const [invalid, setInvalid] = useState<string[]>([]);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    onApply(draft);
+    const bad = invalidIdFilters(filters, draft);
+    setInvalid(bad);
+    if (bad.length > 0) return;
+    onApply(Object.fromEntries(Object.entries(draft).map(([k, v]) => [k, v.trim()])));
   };
   return (
     <form className="filters" onSubmit={submit} role="search" aria-label={t("list.filters")} data-testid="filters">
       {filters.map((f) => (
-        <FilterInput key={f.param} filter={f} value={draft[f.param] ?? ""} onChange={(v) => setDraft((d) => ({ ...d, [f.param]: v }))} />
+        <FilterInput
+          key={f.param}
+          filter={f}
+          value={draft[f.param] ?? ""}
+          error={invalid.includes(f.param) ? t("list.invalidId") : undefined}
+          onChange={(v) => setDraft((d) => ({ ...d, [f.param]: v }))}
+        />
       ))}
       <div className="filters-actions">
         <Button type="submit" variant="primary" data-testid="apply-filters">
@@ -42,10 +53,12 @@ function Filters({ filters, values, onApply }: { filters: readonly FilterDef[]; 
         </Button>
         <Button
           onClick={() => {
-            const cleared = Object.fromEntries(filters.map((f) => [f.param, f.initial ?? ""]));
+            const cleared = clearedFilters(filters);
             setDraft(cleared);
+            setInvalid([]);
             onApply(cleared);
           }}
+          data-testid="reset-filters"
         >
           {t("list.reset")}
         </Button>
@@ -54,45 +67,37 @@ function Filters({ filters, values, onApply }: { filters: readonly FilterDef[]; 
   );
 }
 
-function FilterInput({ filter: f, value, onChange }: { filter: FilterDef; value: string; onChange: (v: string) => void }) {
+function FilterInput({ filter: f, value, error, onChange }: { filter: FilterDef; value: string; error?: string | undefined; onChange: (v: string) => void }) {
   const { t } = useI18n();
   const refs = useRefItems(f.kind === "ref" ? f.ref : undefined);
   if (f.kind === "select") {
     return <SelectField label={t(f.label)} value={value} onChange={onChange} options={(f.options ?? []).map((o) => ({ value: o.value, label: t(o.label) }))} emptyLabel={t("list.any")} testId={`filter-${f.param}`} />;
   }
   if (f.kind === "ref" && refs.data) {
-    return (
-      <SelectField
-        label={t(f.label)}
-        value={value}
-        onChange={onChange}
-        options={refs.data.map((i) => ({ value: String(i.id), label: f.ref ? f.ref.label(i) : String(i.id) }))}
-        emptyLabel={t("list.any")}
-        testId={`filter-${f.param}`}
-      />
-    );
+    const options = refs.data.map((i) => ({ value: String(i.id), label: f.ref ? f.ref.label(i) : String(i.id) }));
+    // A value from a link that is not in the reference list (for example a
+    // deleted application) stays selectable, so the filter is not lost.
+    if (value && !options.some((o) => o.value === value)) options.push({ value, label: value });
+    return <SelectField label={t(f.label)} value={value} onChange={onChange} options={options} emptyLabel={t("list.any")} testId={`filter-${f.param}`} />;
   }
-  return <TextField label={t(f.label)} type={f.kind === "datetime" ? "datetime-local" : "text"} value={value} onChange={onChange} testId={`filter-${f.param}`} />;
-}
-
-function queryOf(filters: readonly FilterDef[] | undefined, values: Record<string, string>): Record<string, string> {
-  const q: Record<string, string> = {};
-  for (const f of filters ?? []) {
-    const v = values[f.param];
-    if (!v) continue;
-    q[f.param] = f.kind === "datetime" ? (fromLocalInput(v) ?? v) : v;
+  if (f.kind === "datetime") {
+    // The value is RFC 3339 (as in the URL and the API); the input shows local time.
+    return <TextField label={t(f.label)} type="datetime-local" value={value ? toLocalInput(value) : ""} onChange={(v) => onChange(fromLocalInput(v) ?? "")} testId={`filter-${f.param}`} />;
   }
-  return q;
+  return <TextField label={t(f.label)} value={value} onChange={onChange} error={error} hint={f.kind === "id" ? t("list.idHint") : undefined} testId={`filter-${f.param}`} />;
 }
 
 export function ResourceListPage({ def, intro }: { def: AnyDef; intro?: ReactNode }) {
   const { t } = useI18n();
   const ctx = useCtx();
   const { can } = useSession();
-  const [filterValues, setFilterValues] = useState<Record<string, string>>(() =>
-    Object.fromEntries((def.filters ?? []).map((f) => [f.param, f.initial ?? ""])),
-  );
-  const query = queryOf(def.filters, filterValues);
+  const location = useLocation();
+  const search = location.query.toString();
+  // The filters live in the URL, so a filtered list can be linked to.
+  const filterValues = useMemo(() => filtersFromQuery(def.filters ?? [], new URLSearchParams(search)), [def.filters, search]);
+  const applyFilters = (v: FilterValues) => navigate(`/${def.key}${filterQueryString(def.filters ?? [], v)}`);
+  const query = apiQuery(def.filters, filterValues);
+  const filtered = hasActiveFilters(def.filters, filterValues);
   const list = useInfiniteQuery({
     queryKey: ["list", def.collection, query],
     enabled: can(def.ops.list),
@@ -128,12 +133,12 @@ export function ResourceListPage({ def, intro }: { def: AnyDef; intro?: ReactNod
       />
       <Flash />
       {intro}
-      {def.filters ? <Filters filters={def.filters} values={filterValues} onApply={setFilterValues} /> : null}
+      {def.filters ? <Filters key={search} filters={def.filters} values={filterValues} onApply={applyFilters} /> : null}
       {list.error ? <ErrorView error={list.error} /> : null}
       {list.isPending ? (
         <Spinner label={t("common.loading")} />
       ) : (
-        <DataTable caption={t(def.title)} columns={columns} rows={rows} rowKey={(r) => String(r.id)} empty={t("list.empty")} testId="list-table" />
+        <DataTable caption={t(def.title)} columns={columns} rows={rows} rowKey={(r) => String(r.id)} empty={filtered ? t("list.emptyFiltered") : t("list.empty")} testId="list-table" />
       )}
       {list.hasNextPage ? (
         <p>
