@@ -76,8 +76,9 @@ Replace secret values with `[redacted]` before emitting.
 
 `go test ./internal/controlplane/audit/` runs the unit tests and, with Docker, the PostgreSQL tests:
 
-- The chain reproduces the IF-8 test vectors.
-- Every invalid example is rejected, and the `Event` members match the schema.
+- The chain reproduces the IF-8 test vectors, including the access request and temporary grant examples in
+  `api/schema/examples/audit-event/temporary-access/` that continue it (ADR-0069).
+- Every invalid example (both directories) is rejected, and the `Event` members match the schema.
 - The runtime role cannot change the table.
 - Tampering is detected and the first broken event is named.
 - Concurrent appenders produce one chain.

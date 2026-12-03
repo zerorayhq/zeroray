@@ -22,15 +22,25 @@ type example struct {
 	ev   map[string]any
 }
 
-// chainExamples returns the valid examples in file-name order; together
-// they form one hash chain from ZeroHash (api/spec/audit-cef-mapping.md).
+// exampleDirs are the IF-8 example directories in chain order. The
+// time-limited access examples (ADR-0069 "Contract files") live in a
+// subdirectory and continue the chain of the top-level examples.
+var exampleDirs = []string{examplesDir, filepath.Join(examplesDir, "temporary-access")}
+
+// chainExamples returns the valid examples in file-name order, directory by
+// directory; together they form one hash chain from ZeroHash
+// (api/spec/audit-cef-mapping.md).
 func chainExamples(t *testing.T) []example {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(examplesDir, "[0-9]*.json"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("no audit examples: %v", err)
+	var files []string
+	for _, dir := range exampleDirs {
+		f, err := filepath.Glob(filepath.Join(dir, "[0-9]*.json"))
+		if err != nil || len(f) == 0 {
+			t.Fatalf("no audit examples in %s: %v", dir, err)
+		}
+		sort.Strings(f)
+		files = append(files, f...)
 	}
-	sort.Strings(files)
 	var out []example
 	for _, f := range files {
 		raw, err := os.ReadFile(f)
@@ -64,7 +74,8 @@ func (e example) emitted(t *testing.T) []byte {
 }
 
 // TestChainVectors covers FR-AUD-03: canonicalization and chain hashing
-// reproduce the hashes of the IF-8 test vectors.
+// reproduce the hashes of the IF-8 test vectors, including the ADR-0069
+// access request and temporary grant events that continue the chain.
 func TestChainVectors(t *testing.T) {
 	prev := ZeroHash
 	for _, ex := range chainExamples(t) {
@@ -127,17 +138,22 @@ func TestCanonicalJSON(t *testing.T) {
 	}
 }
 
-// TestInvalidExamplesRejected covers FR-AUD-01: every invalid IF-8 example
-// is rejected before it reaches the store, and every valid one passes.
+// TestInvalidExamplesRejected covers FR-AUD-01 (and FR-AUD-05 for the
+// ADR-0069 examples): every invalid IF-8 example is rejected before it
+// reaches the store, and every valid one passes.
 func TestInvalidExamplesRejected(t *testing.T) {
 	for _, ex := range chainExamples(t) {
 		if _, err := parseEmitted(ex.emitted(t)); err != nil {
 			t.Errorf("%s: %v", ex.name, err)
 		}
 	}
-	files, _ := filepath.Glob(filepath.Join(examplesDir, "invalid-*.json"))
-	if len(files) == 0 {
-		t.Fatal("no invalid examples")
+	var files []string
+	for _, dir := range exampleDirs {
+		f, _ := filepath.Glob(filepath.Join(dir, "invalid-*.json"))
+		if len(f) == 0 {
+			t.Fatalf("no invalid examples in %s", dir)
+		}
+		files = append(files, f...)
 	}
 	for _, f := range files {
 		raw, err := os.ReadFile(f)
