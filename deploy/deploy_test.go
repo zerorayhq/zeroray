@@ -1276,6 +1276,16 @@ func TestKeycloakRealmSecondFactor_FR_IDN_04(t *testing.T) {
 		t.Error("install.sh does not pass SECOND_FACTOR to keycloak.bundled.secondFactor")
 	}
 
+	// An empty binding map does not bypass anything and still renders.
+	emptyOver := writeRealm(t, fixture, func(r map[string]any) {
+		for _, c := range list(r, "clients") {
+			c.(map[string]any)["authenticationFlowBindingOverrides"] = map[string]any{}
+		}
+	})
+	if _, err := render(t, "-f", single, "--set", "baseDomain=demo.example.com", "--set-file", "keycloak.bundled.realmTemplate="+emptyOver); err != nil {
+		t.Errorf("realm with empty client flow bindings: %v", err)
+	}
+
 	// k3d: the test realm's own flow, password plus TOTP, which the
 	// end-to-end harness enrolls through CONFIGURE_TOTP.
 	k3d := realmOf(t, "-f", filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml"))
@@ -1295,7 +1305,24 @@ func TestKeycloakRealmSecondFactor_FR_IDN_04(t *testing.T) {
 	}{
 		"unknown value": {[]string{"-f", single, "--set", "baseDomain=demo.example.com", "--set", "keycloak.bundled.secondFactor=sms"}, "keycloak.bundled.secondFactor must be webauthn, totp or realm"},
 		"realm without the browser subflows": {[]string{"-f", single, "--set", "baseDomain=demo.example.com", "--set", "keycloak.bundled.amr.enabled=false",
-			"--set-file", "keycloak.bundled.realmTemplate=" + writeRealmWithoutFlows(t, fixture)}, "needs the realm's browser subflows"},
+			"--set-file", "keycloak.bundled.realmTemplate=" + writeRealm(t, fixture, func(r map[string]any) {
+				delete(r, "browserFlow")
+				delete(r, "authenticationFlows")
+			})}, "needs the realm's browser subflows"},
+		// A client flow binding would bypass the setup subflow and the deny
+		// flow (keycloak-realm-setup.sh refuses it too).
+		"client with its own direct grant flow": {[]string{"-f", single, "--set", "baseDomain=demo.example.com",
+			"--set-file", "keycloak.bundled.realmTemplate=" + writeRealm(t, fixture, func(r map[string]any) {
+				for _, c := range list(r, "clients") {
+					c.(map[string]any)["authenticationFlowBindingOverrides"] = map[string]any{"direct_grant": "some-flow-id"}
+				}
+			})}, "authenticationFlowBindingOverrides"},
+		"client with its own browser flow": {[]string{"-f", single, "--set", "baseDomain=demo.example.com",
+			"--set-file", "keycloak.bundled.realmTemplate=" + writeRealm(t, fixture, func(r map[string]any) {
+				for _, c := range list(r, "clients") {
+					c.(map[string]any)["authenticationFlowBindingOverrides"] = map[string]any{"browser": "some-flow-id"}
+				}
+			})}, "authenticationFlowBindingOverrides"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := render(t, append([]string{"--set-file", "keycloak.bundled.realmTemplate=" + fixture}, c.args...)...)
@@ -1306,9 +1333,9 @@ func TestKeycloakRealmSecondFactor_FR_IDN_04(t *testing.T) {
 	}
 }
 
-// writeRealmWithoutFlows writes the realm fixture without its browser flow
-// and authentication flows and returns the file's path.
-func writeRealmWithoutFlows(t *testing.T, fixture string) string {
+// writeRealm writes the realm fixture changed by change and returns the
+// file's path.
+func writeRealm(t *testing.T, fixture string, change func(map[string]any)) string {
 	t.Helper()
 	raw, err := os.ReadFile(fixture)
 	if err != nil {
@@ -1318,8 +1345,7 @@ func writeRealmWithoutFlows(t *testing.T, fixture string) string {
 	if err := json.Unmarshal(raw, &r); err != nil {
 		t.Fatal(err)
 	}
-	delete(r, "browserFlow")
-	delete(r, "authenticationFlows")
+	change(r)
 	b, err := json.Marshal(r)
 	if err != nil {
 		t.Fatal(err)

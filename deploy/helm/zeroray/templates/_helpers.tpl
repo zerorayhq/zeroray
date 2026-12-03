@@ -530,7 +530,8 @@ and roles, so those scripts find everything in place and change nothing:
   (a touch, no PIN: the password is the first factor), and a first login
   with key registration gets 15 minutes per step;
 - password grants are refused: the direct grant flow only denies, and no
-  client allows direct access grants.
+  client allows direct access grants; a client with its own browser or
+  direct grant flow binding is refused.
 The realm must have the subflows "zeroray browser forms" and "zeroray
 browser otp" (WS0's realm fixture, or keycloak.bundled.amr.enabled).
 */}}
@@ -672,8 +673,14 @@ browser otp" (WS0's realm fixture, or keycloak.bundled.amr.enabled).
 {{- $_ := set $u "requiredActions" $keep -}}
 {{- end -}}
 {{- end -}}
-{{- /* Password grants refused on every client. */ -}}
+{{- /* Password grants refused on every client. A client with its own
+browser or direct grant flow binding would bypass the setup subflow and the
+deny flow, so such a realm file is refused (as keycloak-realm-setup.sh does). */ -}}
 {{- range $c := ($r.clients | default list) -}}
+{{- $over := $c.authenticationFlowBindingOverrides | default dict -}}
+{{- if or $over.browser $over.direct_grant -}}
+{{- fail (printf "keycloak.bundled.secondFactor: client %q in the realm file has its own browser or direct grant flow binding (authenticationFlowBindingOverrides), which would bypass the second factor and the password grant denial; remove it or set keycloak.bundled.secondFactor=realm" (toString $c.clientId)) -}}
+{{- end -}}
 {{- $_ := set $c "directAccessGrantsEnabled" false -}}
 {{- end -}}
 {{- $_ := set $r "directGrantFlow" $deny -}}

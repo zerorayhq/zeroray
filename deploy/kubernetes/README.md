@@ -421,7 +421,9 @@ installation the chart already imports the realm with the second-factor settings
 (`keycloak.bundled.secondFactor`, default `webauthn`); the script still adds the rest (group, default roles,
 admin console URL) and brings a realm imported by an older chart in line. It needs Keycloak
 26.4 or later (the bundled one is 26.8); keep that in mind if you ever adapt it for another Keycloak. For the authenticator
-app as the default instead, run it with `env SECOND_FACTOR=totp` in front of `bash -s`. What it changes, so that
+app as the default instead, run it with `env SECOND_FACTOR=totp` in front of `bash -s`, and set
+`keycloak.bundled.secondFactor` in `my-values.yaml` to the same value (`totp`), so that a Keycloak that imports
+the realm again starts with the same second factor. What it changes, so that
 you can check it in the Keycloak admin console (see [Users](#users) for how to open it):
 
 | Where in the admin console (realm `zeroray-dev`) | Setting |
