@@ -37,7 +37,10 @@ go test ./web/admin    # handler, headers, role table matches the contract
   loaded in full up to 1,000 rows and sorted oldest decision deadline first) with approve (optionally shorter) and reject dialogs, the temporary grants with revoke,
   the pending badge of the navigation (`pending_count`, polled every 30 s for roles that may decide) and the
   pure logic in `model.ts`. Buttons follow each resource's `allowed_actions`, so nobody is offered a decision on
-  their own request; an Access Approver sees only these two pages and lands on the queue.
+  their own request; an Access Approver sees only these two pages and lands on the queue. `approverIdp.tsx`
+  covers the approver identity provider (ADR-0069 decision 5, amendment #147): the warning under the setting on
+  the settings page and the notice above the queue for `decisions_blocked_reason` (read from the same call as the
+  badge), which names the approver provider only for roles that may read the settings and identity providers.
 - `src/recording/`: the IF-10 parser and canvas player (ADR-0031), the event timeline derived from the
   recording (`events.ts`) and the links between audit events, sessions and recordings (`links.ts`,
   [ADR-0068](../../docs/adr/0068-recording-usability-in-the-admin-ui.md)).
@@ -49,7 +52,10 @@ go test ./web/admin    # handler, headers, role table matches the contract
   the role matrix (four roles, with Access Approver) and the recording samples. Access requests and temporary grants
   are seeded relative to the current time, get their derived status and the caller's `allowed_actions`, and
   `POST /__e2e/fail/<operationId>` makes the next call of an operation answer with a given problem (for refusals
-  such as `person_key_missing` that the store cannot reach). Every response the store produces is validated against the
+  such as `self_decision_forbidden` under another login that the store cannot reach). The store applies the approver
+  identity provider rule like `contracts.EffectiveApproverIdp` (every e2e principal signs in through the seeded
+  provider); `POST /__e2e/seed/identity-provider` adds a provider and `POST /__e2e/person-key-missing` takes the
+  principals' person identifier away. Every response the store produces is validated against the
   contract, and every test fails on a contract violation, a CSP violation or a request to another origin.
 
 ## Dependencies

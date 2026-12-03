@@ -111,8 +111,10 @@ func seedPendingRequests(w *world, n int, now time.Time) {
 
 // accessView derives the status as the control plane reports it and the
 // actions the caller may take: nobody decides their own request (by user
-// ID here; ADR-0069 decision 5).
-func accessView(name string, it item, role string, now time.Time) item {
+// ID here; ADR-0069 decision 5), and nobody decides while a caller-wide
+// rule refuses them (blocked, see decisionsBlocked). Revocation is not
+// affected by that rule.
+func accessView(name string, it item, role string, blocked string, now time.Time) item {
 	out := clone(it).(item)
 	decider := slices.Contains(deciders, role)
 	actions := []any{}
@@ -122,7 +124,7 @@ func accessView(name string, it item, role string, now time.Time) item {
 			out["status"] = "expired"
 		}
 		own := str(obj(out["user"])["id"]) == principalID(role)
-		if out["status"] == "pending" && decider && !own {
+		if out["status"] == "pending" && decider && !own && blocked == "" {
 			actions = []any{"approve", "reject"}
 		}
 	case "temporary-grants":
@@ -144,6 +146,11 @@ func (s *server) decideAccessRequest(wd *world, r *fakes.RESTRequest, approve bo
 		return resp
 	}
 	role := r.Header.Get(roleHeader)
+	// The approver identity provider rule comes after the 404 and before
+	// every 412, 409 and 422 check (ADR-0069 decision 5, amendment #147).
+	if code := approverIdpRefusal(wd); code != "" {
+		return problemCode(http.StatusForbidden, "forbidden", code, approverIdpDetail[code])
+	}
 	if r.Header.Get("If-Match") != "" {
 		if resp, bad := precondition(r, it); bad {
 			return resp
@@ -152,7 +159,10 @@ func (s *server) decideAccessRequest(wd *world, r *fakes.RESTRequest, approve bo
 	if str(obj(it["user"])["id"]) == principalID(role) {
 		return problemCode(http.StatusForbidden, "forbidden", "self_decision_forbidden", "You cannot decide your own access request.")
 	}
-	if accessView(name, it, role, time.Now())["status"] != "pending" {
+	if wd.personKeyMissing {
+		return problemCode(http.StatusForbidden, "forbidden", "person_key_missing", "Your sign-in carries no person identifier.")
+	}
+	if accessView(name, it, role, "", time.Now())["status"] != "pending" {
 		return problemCode(http.StatusConflict, "conflict", "request_not_pending", "The access request is not pending.")
 	}
 	var b struct {
@@ -198,7 +208,7 @@ func (s *server) decideAccessRequest(wd *world, r *fakes.RESTRequest, approve bo
 	} else {
 		next["status"] = "rejected"
 	}
-	return s.ok(http.StatusOK, accessView(name, s.store(wd, name, next), role, time.Now()))
+	return s.ok(http.StatusOK, accessView(name, s.store(wd, name, next), role, decisionsBlocked(wd, role), time.Now()))
 }
 
 func (s *server) revokeTemporaryGrant(wd *world, r *fakes.RESTRequest) fakes.RESTResponse {
@@ -213,7 +223,7 @@ func (s *server) revokeTemporaryGrant(wd *world, r *fakes.RESTRequest) fakes.RES
 			return resp
 		}
 	}
-	if accessView(name, it, role, time.Now())["status"] != "active" {
+	if accessView(name, it, role, "", time.Now())["status"] != "active" {
 		return problemCode(http.StatusConflict, "conflict", "grant_not_active", "The temporary grant is not active.")
 	}
 	var b struct {
@@ -227,7 +237,7 @@ func (s *server) revokeTemporaryGrant(wd *world, r *fakes.RESTRequest) fakes.RES
 	next["revoked_at"] = ts(time.Now())
 	next["revoked_by"] = item{"type": "admin_user", "id": principalID(role), "name": str(e2eUser(role)["email"])}
 	next["revoke_reason"] = b.Reason
-	return s.ok(http.StatusOK, accessView(name, s.store(wd, name, next), role, time.Now()))
+	return s.ok(http.StatusOK, accessView(name, s.store(wd, name, next), role, decisionsBlocked(wd, role), time.Now()))
 }
 
 // store replaces an item with a new entity tag and returns it.
@@ -320,4 +330,88 @@ func parseTime(v any) time.Time {
 		return time.Unix(1<<40, 0)
 	}
 	return t
+}
+
+// approverIdpDetail is the English detail of the approver identity provider
+// refusals; the UI shows its own text for the code.
+var approverIdpDetail = map[string]string{
+	"approver_idp_not_configured": "No approver identity provider can be determined.",
+	"approver_idp_mismatch":       "You signed in through an identity provider that may not decide access requests.",
+}
+
+// canApprove reports whether admin users can log in through an identity
+// provider: enabled and with an admin client (contracts.EffectiveApproverIdp).
+func canApprove(p item) bool {
+	_, hasClient := p["admin_client"].(map[string]any)
+	return p["enabled"] == true && hasClient
+}
+
+// effectiveApproverIdp mirrors contracts.EffectiveApproverIdp over this
+// world's identity providers and settings: the configured provider while
+// it can approve, or with the setting unset the only provider that can.
+func effectiveApproverIdp(wd *world) string {
+	configured := str(obj(wd.settings["policy"])["access_approver_idp_id"])
+	idps := wd.colls["identity-providers"]
+	if idps == nil {
+		return ""
+	}
+	if configured != "" {
+		if i := find(idps, configured); i >= 0 && canApprove(idps.items[i]) {
+			return configured
+		}
+		return ""
+	}
+	only := ""
+	for _, p := range idps.items {
+		if !canApprove(p) {
+			continue
+		}
+		if only != "" {
+			return ""
+		}
+		only = str(p["id"])
+	}
+	return only
+}
+
+// approverIdpRefusal is the code that refuses a decision by an e2e principal
+// (every principal logs in through seedIdP), or "" (contracts.ApproverIdpRefusal).
+func approverIdpRefusal(wd *world) string {
+	switch effective := effectiveApproverIdp(wd); {
+	case effective == "":
+		return "approver_idp_not_configured"
+	case effective != seedIdP:
+		return "approver_idp_mismatch"
+	}
+	return ""
+}
+
+// decisionsBlocked is AccessRequestList.decisions_blocked_reason for a role:
+// the first caller-wide refusal of approve and reject, only for the roles
+// that decide requests.
+func decisionsBlocked(wd *world, role string) string {
+	if !slices.Contains(deciders, role) {
+		return ""
+	}
+	if code := approverIdpRefusal(wd); code != "" {
+		return code
+	}
+	if wd.personKeyMissing {
+		return "person_key_missing"
+	}
+	return ""
+}
+
+// seedIdentityProvider adds an identity provider built from the contract
+// example, with or without an admin client.
+func (s *server) seedIdentityProvider(wd *world, id, name string, enabled, adminClient bool) {
+	p := clone(s.templates["identity-providers"]).(item)
+	p["id"], p["display_name"], p["enabled"] = id, name, enabled
+	p["issuer"] = "https://sso.example.com/realms/" + strings.ToLower(strings.ReplaceAll(name, " ", "-"))
+	if !adminClient {
+		delete(p, "admin_client")
+	}
+	wd.seq++
+	p["etag"] = fmt.Sprintf(`"i%d"`, wd.seq)
+	wd.colls["identity-providers"].items = append(wd.colls["identity-providers"].items, p)
 }

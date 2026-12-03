@@ -17,7 +17,8 @@ import { ErrorView } from "../components/ErrorView.tsx";
 import { Link } from "../components/Link.tsx";
 import { RefLabel } from "../components/refs.tsx";
 import { approvalBody, approvalDurationProblem, allows, durationParts, durationSeconds, maxCommentLength, remainingSeconds, sentLength, shorten, sortPendingQueue, sortTemporaryGrants } from "./model.ts";
-import { pendingCountKey, usePendingCount } from "./pending.tsx";
+import { pendingCountKey, useDecisionsBlocked, usePendingCount } from "./pending.tsx";
+import { DecisionsBlockedNotice } from "./approverIdp.tsx";
 
 type Item = Record<string, unknown>;
 type T = (key: MessageKey, params?: Params) => string;
@@ -96,6 +97,21 @@ function useAfterDecision() {
   };
 }
 
+/**
+ * After a 403 of a decision the caller may have become unable to decide any
+ * request (for example the approver identity provider setting changed):
+ * reload the queue summary so the notice above the queue says why.
+ */
+function useAfterRefusal() {
+  const qc = useQueryClient();
+  return (e: unknown) => {
+    if (isApiError(e, 403)) {
+      void qc.invalidateQueries({ queryKey: pendingCountKey });
+      void qc.invalidateQueries({ queryKey: ["list", "/access-requests"] });
+    }
+  };
+}
+
 /** Over-long comment or reason: the API counts the trimmed text in code points (maxLength 500). */
 function lengthError(t: T, text: string): string | undefined {
   return sentLength(text) > maxCommentLength ? t("form.error.maxLength", { max: maxCommentLength }) : undefined;
@@ -125,6 +141,7 @@ function DecisionError({ error, onReload, grant }: { error: unknown; onReload: (
 function ApproveDialog({ item, onClose, onDone }: { item: Item; onClose: () => void; onDone: (message: string) => void }) {
   const { t } = useI18n();
   const after = useAfterDecision();
+  const refused = useAfterRefusal();
   const requested = typeof item.requested_duration_seconds === "number" ? item.requested_duration_seconds : 0;
   const initial = durationParts(requested);
   const [hours, setHours] = useState<number | null>(initial.hours);
@@ -150,6 +167,7 @@ function ApproveDialog({ item, onClose, onDone }: { item: Item; onClose: () => v
       onDone(t("access.approved"));
     } catch (e) {
       setError(e);
+      refused(e);
     } finally {
       setBusy(false);
     }
@@ -203,6 +221,7 @@ function ApproveDialog({ item, onClose, onDone }: { item: Item; onClose: () => v
 function RejectDialog({ item, onClose, onDone }: { item: Item; onClose: () => void; onDone: (message: string) => void }) {
   const { t } = useI18n();
   const after = useAfterDecision();
+  const refused = useAfterRefusal();
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -219,6 +238,7 @@ function RejectDialog({ item, onClose, onDone }: { item: Item; onClose: () => vo
       onDone(t("access.rejected"));
     } catch (e) {
       setError(e);
+      refused(e);
     } finally {
       setBusy(false);
     }
@@ -265,8 +285,11 @@ export function AccessRequestActions({ item, onDone, inRow }: { item: Item; onDo
   const mayApprove = can("approveAccessRequest") && allows(item, "approve");
   const mayReject = can("rejectAccessRequest") && allows(item, "reject");
   const decider = can("approveAccessRequest") || can("rejectAccessRequest");
+  const blocked = useDecisionsBlocked().data ?? null;
   if (!mayApprove && !mayReject) {
     if (!inRow && decider && item.status === "pending") {
+      // A caller-wide refusal (decisions_blocked_reason) says why, not "for example your own".
+      if (blocked) return <DecisionsBlockedNotice compact />;
       return (
         <p className="muted" data-testid="no-decision">
           {t("access.noDecision")}
@@ -539,6 +562,7 @@ function QueueIntro({ notice }: { notice: ReactNode }) {
   return (
     <>
       <p className="muted">{t("access.queueLead")}</p>
+      <DecisionsBlockedNotice />
       {typeof pending.data === "number" && pending.data > 0 ? (
         <p data-testid="pending-summary">{t("access.pendingSummary", { count: pending.data })}</p>
       ) : null}

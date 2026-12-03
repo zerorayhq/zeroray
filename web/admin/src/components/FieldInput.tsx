@@ -69,7 +69,7 @@ export function FieldInput({ field: f, value, onChange, issue, disabled, item, m
           value={String(value ?? "")}
           onChange={onChange}
           options={(f.options ?? []).map((o) => ({ value: o.value, label: t(o.label) }))}
-          emptyLabel={f.required ? (value ? undefined : t("form.choose")) : t("form.none")}
+          emptyLabel={f.required ? (value ? undefined : t("form.choose")) : t(f.emptyLabel ?? "form.none")}
         />
       );
     case "checks":
@@ -89,7 +89,7 @@ export function FieldInput({ field: f, value, onChange, issue, disabled, item, m
       const options = items.map((i) => ({ value: String(i.id), label: f.ref ? f.ref.label(i) : String(i.id) }));
       const v = String(value ?? "");
       if (v && !options.some((o) => o.value === v)) options.unshift({ value: v, label: v });
-      return <SelectField {...common} value={v} onChange={onChange} options={options} emptyLabel={f.required && v ? undefined : f.required ? t("form.choose") : t("form.none")} />;
+      return <SelectField {...common} value={v} onChange={onChange} options={options} emptyLabel={f.required && v ? undefined : f.required ? t("form.choose") : t(f.emptyLabel ?? "form.none")} />;
     }
     case "secret": {
       const stored = f.secretSet && item ? lookup(item, f.secretSet) === true : false;
