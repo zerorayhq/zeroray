@@ -82,9 +82,23 @@ message SshHostKeyReport {
   // byte, then `application_id`, `grant_jti`, `host_key` and
   // `certificate_serial`, each as a 4-byte big-endian length followed by its
   // UTF-8 bytes, then `observed_at` as 8-byte big-endian Unix seconds and
-  // 4-byte big-endian nanoseconds. It lets the control plane verify the
-  // report without trusting the relaying data plane (ADR-0050).
+  // 4-byte big-endian nanoseconds. When `config_revision` is not 0, the
+  // context is ASCII `zeroray/ssh-host-key-report/v2` instead and
+  // `config_revision` follows `observed_at` as 8-byte big-endian, so a
+  // report stripped of its revision does not verify. It lets the control
+  // plane verify the report without trusting the relaying data plane
+  // (ADR-0050).
   bytes signature = 6;
+  // Revision of the RayConfig whose RayApplication entry the ray dialed
+  // for the key exchange of this stream: the revision of the configuration
+  // the ray had applied when it took the application's target for the
+  // stream, never a revision applied later. The control plane drops a report
+  // whose revision is lower than the first revision that carries the
+  // application's last pin reset, so a ray that still dials the old target
+  // cannot pin its key (ADR-0050 decision 12). 0 means not reported (a ray
+  // built before this field); such a report is signed with the v1 input and
+  // checked without this rule. Rays set it.
+  uint64 config_revision = 7;
 }
 
 // Hello is the first frame the ray sends on the control stream

@@ -480,3 +480,34 @@ func TestReportStaleGrantWithPinnedKey(t *testing.T) {
 		t.Fatalf("real mismatch after the stale report: %v", res)
 	}
 }
+
+// TestReportConfigRevisionSignature covers the IF-2 `config_revision` field
+// of ADR-0050 decision 12 (FR-ACC-03): a report signed with the v2 input
+// over its configuration revision verifies and pins, and the same report
+// with the revision stripped or changed in the relay is dropped. The pin
+// reset revision rule itself is a follow-up (#123).
+func TestReportConfigRevisionSignature(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	now := time.Now()
+	jti := e.grant(now)
+	hk := sshKey(t)
+	r := hostkey.Report{ApplicationID: e.app.ID, GrantJTI: jti, HostKey: hk, CertificateSerial: e.serial, ObservedAt: now, ConfigRevision: 7}
+	sum := sha256.Sum256(hostkey.SigningInput(r))
+	sig, err := ecdsa.SignASN1(rand.Reader, e.key, sum[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := func(rev uint64) *edgev1.SshHostKeyReport {
+		return &edgev1.SshHostKeyReport{ApplicationId: e.app.ID, GrantJti: jti, HostKey: hk,
+			ObservedAt: timestamppb.New(now), CertificateSerial: e.serial, Signature: sig, ConfigRevision: rev}
+	}
+	for _, rev := range []uint64{0, 8} {
+		if res := e.h.Report(ctx, e.ray, msg(rev)); res != hostkeys.Dropped {
+			t.Fatalf("report with config_revision %d instead of 7: %v", rev, res)
+		}
+	}
+	if res := e.h.Report(ctx, e.ray, msg(7)); res != hostkeys.Pinned {
+		t.Fatalf("v2 report: %v", res)
+	}
+}

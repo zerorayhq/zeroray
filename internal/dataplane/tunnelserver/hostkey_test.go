@@ -65,7 +65,7 @@ func (f *relayFixture) sshOpen(t *testing.T, app, jti string, protocol commonv1.
 func hostKeyReport(app, jti string) *tunnelv1.SshHostKeyReport {
 	return &tunnelv1.SshHostKeyReport{
 		ApplicationId: app, GrantJti: jti, HostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
-		ObservedAt: timestamppb.Now(), CertificateSerial: "0a1b", Signature: []byte{0x30, 0x01},
+		ObservedAt: timestamppb.Now(), CertificateSerial: "0a1b", Signature: []byte{0x30, 0x01}, ConfigRevision: 42,
 	}
 }
 
@@ -85,7 +85,8 @@ func (f *relayFixture) expectRelayed(t *testing.T, want *tunnelv1.SshHostKeyRepo
 			t.Fatalf("relayed %v", e)
 		}
 		if r.GetApplicationId() != want.GetApplicationId() || r.GetGrantJti() != want.GetGrantJti() || r.GetHostKey() != want.GetHostKey() ||
-			!proto.Equal(r.GetObservedAt(), want.GetObservedAt()) || r.GetCertificateSerial() != want.GetCertificateSerial() || string(r.GetSignature()) != string(want.GetSignature()) {
+			!proto.Equal(r.GetObservedAt(), want.GetObservedAt()) || r.GetCertificateSerial() != want.GetCertificateSerial() || string(r.GetSignature()) != string(want.GetSignature()) ||
+			r.GetConfigRevision() != want.GetConfigRevision() {
 			t.Fatalf("report changed in relay: %v", r)
 		}
 	case <-time.After(wait):

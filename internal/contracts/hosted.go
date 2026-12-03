@@ -74,9 +74,17 @@ type SessionTerminator interface {
 }
 
 // IssuedGrant is what the control plane recorded when it signed an access
-// grant (IF-5 claims `jti`, `app`, `cg`, `iat`, `exp`). IssuedAt is the
-// database clock (`now()`) of the transaction that recorded the grant, the
-// same clock that stamps an application's pin reset (ADR-0050).
+// grant (IF-5 claims `jti`, `app`, `cg`, `iat`, `exp`).
+//
+// IssuedAt is not the `iat` claim. It is a database clock reading (`SELECT
+// now()`, in its own statement) that the PDP takes before it reads the
+// application for the decision that issued the grant; the transaction that
+// later records the grant stores that reading, not its own `now()`. WS1
+// compares it with the application's pin reset, stamped by the same
+// database clock, without skew allowance: a grant whose IssuedAt is after
+// the reset was decided on the application as it was after that reset,
+// except for a reset transaction that overlaps the decision (ADR-0050
+// decision 5 and its residual risk).
 type IssuedGrant struct {
 	JTI           string
 	ApplicationID string

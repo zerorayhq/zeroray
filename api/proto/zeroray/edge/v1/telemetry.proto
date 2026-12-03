@@ -86,6 +86,14 @@ message TelemetryEvent {
 //     reset (pin cleared, target host or port changed, protocol changed).
 //     The grant's recorded issue time and the reset time are both taken
 //     from the database clock, so they are compared without skew allowance;
+//   - when `config_revision` is not 0, it is at least the application's pin
+//     reset revision: the configuration revision published by the
+//     transaction that recorded the last pin reset, the first revision whose
+//     ray configuration carries the target after that reset. A report from a
+//     ray that has not applied that revision yet dialed the target from
+//     before the reset (ADR-0050 decision 12). A report with
+//     `config_revision` 0 comes from a ray built before the field and is
+//     checked without this rule;
 //   - `observed_at` lies between the grant's `iat` minus 30 seconds and the
 //     report's arrival plus 30 seconds (ray clock skew);
 //   - `host_key` is well formed: a listed key type, at most 16384 bytes,
@@ -112,8 +120,13 @@ message SshHostKeyReport {
   google.protobuf.Timestamp observed_at = 4;
   // Serial of the ray certificate that signed, as in IF-3.
   string certificate_serial = 5;
-  // The ray's signature, as in IF-3.
+  // The ray's signature, as in IF-3 (v2 input when `config_revision` is
+  // not 0).
   bytes signature = 6;
+  // Revision of the ray configuration the ray dialed the target from, as
+  // in IF-3; 0 when the ray did not report it. The data plane relays it
+  // unchanged.
+  uint64 config_revision = 7;
 }
 
 // ReportEventsRequest is one batch of events.

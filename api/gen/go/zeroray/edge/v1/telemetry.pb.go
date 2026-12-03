@@ -312,6 +312,14 @@ func (*TelemetryEvent_SshHostKeyReport) isTelemetryEvent_Event() {}
 //     reset (pin cleared, target host or port changed, protocol changed).
 //     The grant's recorded issue time and the reset time are both taken
 //     from the database clock, so they are compared without skew allowance;
+//   - when `config_revision` is not 0, it is at least the application's pin
+//     reset revision: the configuration revision published by the
+//     transaction that recorded the last pin reset, the first revision whose
+//     ray configuration carries the target after that reset. A report from a
+//     ray that has not applied that revision yet dialed the target from
+//     before the reset (ADR-0050 decision 12). A report with
+//     `config_revision` 0 comes from a ray built before the field and is
+//     checked without this rule;
 //   - `observed_at` lies between the grant's `iat` minus 30 seconds and the
 //     report's arrival plus 30 seconds (ray clock skew);
 //   - `host_key` is well formed: a listed key type, at most 16384 bytes,
@@ -340,10 +348,15 @@ type SshHostKeyReport struct {
 	ObservedAt *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=observed_at,json=observedAt,proto3" json:"observed_at,omitempty"`
 	// Serial of the ray certificate that signed, as in IF-3.
 	CertificateSerial string `protobuf:"bytes,5,opt,name=certificate_serial,json=certificateSerial,proto3" json:"certificate_serial,omitempty"`
-	// The ray's signature, as in IF-3.
-	Signature     []byte `protobuf:"bytes,6,opt,name=signature,proto3" json:"signature,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// The ray's signature, as in IF-3 (v2 input when `config_revision` is
+	// not 0).
+	Signature []byte `protobuf:"bytes,6,opt,name=signature,proto3" json:"signature,omitempty"`
+	// Revision of the ray configuration the ray dialed the target from, as
+	// in IF-3; 0 when the ray did not report it. The data plane relays it
+	// unchanged.
+	ConfigRevision uint64 `protobuf:"varint,7,opt,name=config_revision,json=configRevision,proto3" json:"config_revision,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *SshHostKeyReport) Reset() {
@@ -416,6 +429,13 @@ func (x *SshHostKeyReport) GetSignature() []byte {
 		return x.Signature
 	}
 	return nil
+}
+
+func (x *SshHostKeyReport) GetConfigRevision() uint64 {
+	if x != nil {
+		return x.ConfigRevision
+	}
+	return 0
 }
 
 // ReportEventsRequest is one batch of events.
@@ -542,7 +562,7 @@ const file_zeroray_edge_v1_telemetry_proto_rawDesc = "" +
 	"\x05audit\x18\x02 \x01(\v2\x1e.zeroray.common.v1.AuditRecordH\x00R\x05audit\x12J\n" +
 	"\x0fcomponent_state\x18\x03 \x01(\v2\x1f.zeroray.edge.v1.ComponentStateH\x00R\x0ecomponentState\x12R\n" +
 	"\x13ssh_host_key_report\x18\x04 \x01(\v2!.zeroray.edge.v1.SshHostKeyReportH\x00R\x10sshHostKeyReportB\a\n" +
-	"\x05event\"\xfb\x01\n" +
+	"\x05event\"\xa4\x02\n" +
 	"\x10SshHostKeyReport\x12%\n" +
 	"\x0eapplication_id\x18\x01 \x01(\tR\rapplicationId\x12\x1b\n" +
 	"\tgrant_jti\x18\x02 \x01(\tR\bgrantJti\x12\x19\n" +
@@ -550,7 +570,8 @@ const file_zeroray_edge_v1_telemetry_proto_rawDesc = "" +
 	"\vobserved_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"observedAt\x12-\n" +
 	"\x12certificate_serial\x18\x05 \x01(\tR\x11certificateSerial\x12\x1c\n" +
-	"\tsignature\x18\x06 \x01(\fR\tsignature\"u\n" +
+	"\tsignature\x18\x06 \x01(\fR\tsignature\x12'\n" +
+	"\x0fconfig_revision\x18\a \x01(\x04R\x0econfigRevision\"u\n" +
 	"\x13ReportEventsRequest\x12%\n" +
 	"\x0ebatch_sequence\x18\x01 \x01(\x04R\rbatchSequence\x127\n" +
 	"\x06events\x18\x02 \x03(\v2\x1f.zeroray.edge.v1.TelemetryEventR\x06events\"C\n" +

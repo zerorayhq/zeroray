@@ -178,6 +178,7 @@ func (t *tunnel) relayHostKeyReport(r *tunnelv1.SshHostKeyReport) {
 			ObservedAt:        r.GetObservedAt(),
 			CertificateSerial: r.GetCertificateSerial(),
 			Signature:         r.GetSignature(),
+			ConfigRevision:    r.GetConfigRevision(),
 		},
 	}})
 }

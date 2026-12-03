@@ -211,6 +211,7 @@ func checkFormat(_ context.Context, _ *Handler, r *report) error {
 		HostKey:           m.GetHostKey(),
 		CertificateSerial: m.GetCertificateSerial(),
 		ObservedAt:        m.GetObservedAt().AsTime(),
+		ConfigRevision:    m.GetConfigRevision(),
 	}
 	return nil
 }
