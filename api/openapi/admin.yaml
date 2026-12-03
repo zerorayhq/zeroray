@@ -384,7 +384,10 @@ paths:
       tags:
       - Identity providers
       summary: Delete an identity provider
-      description: Fails with 409 while admin role mappings or active sessions reference the provider.
+      description: Fails with 409 while admin role mappings or active sessions reference the provider, or while
+        `Settings.policy.access_approver_idp_id` names it (code `in_use`; ADR-0069 decision 5, approver identity
+        provider), so a System Administrator chooses another approver provider, or clears the setting, before
+        deleting it. Disabling the provider is never refused for this reason.
       x-zeroray-roles:
       - System Administrator
       security:
@@ -2775,6 +2778,7 @@ paths:
                   etag: '"ar1"'
                 next_cursor: null
                 pending_count: 1
+                decisions_blocked_reason: null
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -2849,6 +2853,14 @@ paths:
 
         - Only a person may approve: an API token gets 403 with code `approval_requires_user` (the break-glass
           account is a System Administrator and gets 403 `forbidden` from its role).
+        - Approvers log in through one identity provider (ADR-0069 decision 5, approver identity provider): when
+          `Settings.policy.access_approver_idp_id` is unset and not exactly one identity provider is enabled with
+          `admin_client`, or when it names a provider that is disabled, has no `admin_client` or no longer exists,
+          the call gets 403 with code `approver_idp_not_configured`; an admin user who logged in through another
+          identity provider than the configured (or the only) one gets 403 with code `approver_idp_mismatch`.
+          These two checks come after the request is found (404 for an unknown request), after the role check and
+          `approval_requires_user`, and before the self-decision and person identifier checks and every 422, 409
+          and 412 check.
         - An admin user whose identity provider supplied no person identifier at login or claim refresh
           (ADR-0069 decision 5) gets 403 with code `person_key_missing`, because the self-decision rule cannot be
           checked.
@@ -2923,19 +2935,44 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          description: Role not permitted, approval by an API token, approval of the caller's own request, or an
-            approver without a person identifier (`person_key_missing`).
+          description: Role not permitted, approval by an API token (`approval_requires_user`), no approver identity
+            provider can be determined (`approver_idp_not_configured`), the approver logged in through another
+            identity provider (`approver_idp_mismatch`), an approver without a person identifier
+            (`person_key_missing`), or approval of the caller's own request (`self_decision_forbidden`).
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-              example:
-                type: urn:zeroray:problem:forbidden
-                title: Forbidden
-                status: 403
-                detail: You cannot decide your own access request.
-                code: self_decision_forbidden
-                request_id: req-01JD8Q4K2M7N9P3R5T
+              examples:
+                self_decision_forbidden:
+                  summary: The approver filed the request, also under another login.
+                  value:
+                    type: urn:zeroray:problem:forbidden
+                    title: Forbidden
+                    status: 403
+                    detail: You cannot decide your own access request.
+                    code: self_decision_forbidden
+                    request_id: req-01JD8Q4K2M7N9P3R5T
+                approver_idp_mismatch:
+                  summary: The approver logged in through another identity provider than the approver provider.
+                  value:
+                    type: urn:zeroray:problem:forbidden
+                    title: Forbidden
+                    status: 403
+                    detail: Access requests can only be decided by administrators who log in through the identity
+                      provider set for approvers.
+                    code: approver_idp_mismatch
+                    request_id: req-01JD8Q4K2M7N9P3R5T
+                approver_idp_not_configured:
+                  summary: Several identity providers allow admin login and none is set as the approver provider.
+                  value:
+                    type: urn:zeroray:problem:forbidden
+                    title: Forbidden
+                    status: 403
+                    detail: Several identity providers allow admin login; a System Administrator must choose the one
+                      through which approvers log in before access requests can be decided.
+                    code: approver_idp_not_configured
+                    request_id: req-01JD8Q4K2M7N9P3R5T
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -2980,8 +3017,13 @@ paths:
       description: Rejects a pending request (FR-ADM-05, priority L, ADR-0069) and writes IF-8 `access.request_reject`.
         The comment is shown to the user in the portal. API tokens may reject. The requester cannot reject their own
         request, also under another login (403, code `self_decision_forbidden`, same rule as approval; they cancel it
-        in the portal). An admin user without a person identifier gets 403 with code `person_key_missing`. A request that is not pending, including one past its `decision_deadline`, fails with 409
-        and code `request_not_pending`.
+        in the portal). An admin user without a person identifier gets 403 with code `person_key_missing`. The
+        approver identity provider rule of approval applies to admin users unchanged (403
+        `approver_idp_not_configured` or `approver_idp_mismatch`, ADR-0069 decision 5, approver identity provider),
+        checked in the same position (after the 404, before the self-decision, person identifier, 422, 409 and 412
+        checks); it does not apply to API tokens. A request
+        that is not pending, including one past its `decision_deadline`, fails with 409 and code
+        `request_not_pending`.
       x-zeroray-roles:
       - Policy Administrator
       - Access Approver
@@ -5533,7 +5575,9 @@ components:
             - approve
             - reject
           description: Actions the caller may take on this request now, for the admin UI. Empty unless pending; never
-            contains anything for the requester's own request, and never `approve` for an API token.
+            contains anything for the requester's own request, never `approve` for an API token, and never anything
+            while the approver identity provider rule refuses the caller (ADR-0069 decision 5, approver identity
+            provider).
         etag:
           type: string
           readOnly: true
@@ -5576,6 +5620,21 @@ components:
           minimum: 0
           description: Number of pending requests in the installation, independent of the filters (in-app
             notification badge, ADR-0069).
+        decisions_blocked_reason:
+          type:
+          - string
+          - 'null'
+          enum:
+          - approver_idp_not_configured
+          - approver_idp_mismatch
+          - person_key_missing
+          - null
+          description: Why the caller can decide no access request at the moment, for the notice above the queue
+            (ADR-0069 decision 5, approver identity provider). Set only for an admin user who holds a role that
+            decides requests (Policy Administrator, Access Approver) and is refused every decision by a rule that
+            depends on the caller alone; the value is the problem code approve and reject return, the first in the
+            order of their checks when several apply. Null otherwise, including for principals whose roles cannot
+            decide and for API tokens. Absent from servers that predate the field; clients treat absent as null.
     AccessRequestRejection:
       type: object
       description: Optional rejection details.
@@ -8587,6 +8646,20 @@ components:
               default: 86400
               description: How long an access request waits for a decision before it expires (FR-POL-09, priority L,
                 ADR-0069).
+            access_approver_idp_id:
+              oneOf:
+              - $ref: '#/components/schemas/ResourceId'
+              - type: 'null'
+              description: The identity provider through which approvers must log in to approve or reject access
+                requests (FR-ADM-05, priority L, ADR-0069 decision 5, approver identity provider). Null or absent
+                means unset; then decisions are possible only while exactly one identity provider is enabled and
+                allows admin login (`admin_client`), and are refused with 403 `approver_idp_not_configured`
+                otherwise. While it names a provider that is disabled, has no `admin_client` or no longer exists,
+                every decision is refused with 403 `approver_idp_not_configured`, and no other provider takes its
+                place; an admin user who logged in through another provider is refused with 403
+                `approver_idp_mismatch`. Revocation of temporary grants is not affected. Recommended whenever more
+                than one identity provider is configured, because only a set value keeps approvals from moving to
+                another provider when the set of providers that allow admin login changes.
         upstream_trust:
           type: object
           properties:
@@ -8673,6 +8746,25 @@ components:
               maximum: 604800
               description: How long an access request waits for a decision before it expires (FR-POL-09, priority L,
                 ADR-0069). Applies to requests created after the change.
+            access_approver_idp_id:
+              type:
+              - string
+              - 'null'
+              format: uuid
+              pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$
+              x-go-type: nullable.Nullable[ResourceId]
+              x-go-type-import:
+                path: github.com/oapi-codegen/nullable
+              x-go-type-skip-optional-pointer: true
+              x-omitempty: true
+              description: Identity provider through which approvers must log in (FR-ADM-05, priority L, ADR-0069
+                decision 5, approver identity provider). Absent leaves the setting alone; `null` clears it; an ID
+                sets it. An ID that names no identity provider fails with 422 `validation_failed` (pointer
+                `/policy/access_approver_idp_id`); a disabled provider or one without `admin_client` is accepted and
+                makes every decision fail closed until it is enabled or the setting is changed. Audited as
+                `admin.update` of the settings with before and after. Applies to decisions made after the change,
+                including on requests that are already pending. Go clients use `nullable.Nullable`, so leaving the
+                field unset never sends `null` by accident.
         upstream_trust:
           type: object
           properties:
