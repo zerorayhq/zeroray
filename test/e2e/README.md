@@ -139,6 +139,13 @@ self-tests (`api/`, `internal/contracts/`) are shown but do not count unless `-a
 `-allow-contract` is given. A browser test counts only when it passed in all of `-browser-projects`
 (default chrome, firefox, edge, webkit), merged over every `-playwright` report.
 
+Order the `-go-json` files so that the live end-to-end events come last: the `make test` events also contain
+the end-to-end package in simulated mode, and the mode of the last passing run is the one shown. CI runs the
+report for gate V1 as a strict job of the `End-to-end on k3d` workflow (`ci/README.md`), with
+`-browser-projects chrome` until the k3d job runs the other three browsers. The chart tests in `deploy/` are
+the evidence for NFR-OPS-03 and skip without `helm`; run them with `ZERORAY_REQUIRE_HELM=1` when building a
+report locally.
+
 ## Load test
 
 `go run ./test/e2e/cmd/loadtest` runs the load test against a live installation (same `ZERORAY_E2E_*`
