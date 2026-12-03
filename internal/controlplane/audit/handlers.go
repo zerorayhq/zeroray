@@ -28,70 +28,17 @@ const (
 // Events are returned exactly as stored and hashed, so a client can
 // recompute every hash from the response.
 func (s *Store) ListAuditEvents(ctx context.Context, req adminapi.ListAuditEventsRequestObject) (adminapi.ListAuditEventsResponseObject, error) {
-	p := req.Params
-	limit := defaultLimit
-	if p.Limit != nil {
-		if *p.Limit < 1 || *p.Limit > maxLimit {
-			return listBadRequest("/limit", fmt.Sprintf("must be between 1 and %d", maxLimit)), nil
-		}
-		limit = *p.Limit
+	q, args, limit, bad := listQuery(req.Params)
+	if bad != nil {
+		return bad, nil
 	}
-	var where []string
-	var args []any
-	add := func(cond string, v any) {
-		args = append(args, v)
-		where = append(where, fmt.Sprintf(cond, len(args)))
-	}
-	if p.Cursor != nil {
-		before, ok := decodeCursor(*p.Cursor)
-		if !ok {
-			return listBadRequest("/cursor", "not a cursor returned by this endpoint"), nil
-		}
-		add("seq < $%d", before)
-	}
-	if p.Class != nil {
-		switch c := string(*p.Class); c {
-		case ClassAccess, ClassAuth, ClassAdmin, ClassSystem:
-			add("class = $%d", c)
-		default:
-			return listBadRequest("/class", "must be access, auth, admin or system"), nil
-		}
-	}
-	if p.Action != nil {
-		add("action = $%d", *p.Action)
-	}
-	if p.Outcome != nil {
-		add("outcome = $%d", *p.Outcome)
-	}
-	if p.ActorId != nil {
-		if n := utf8.RuneCountInString(*p.ActorId); n < 1 || n > 256 {
-			return listBadRequest("/actor_id", "must be 1 to 256 characters"), nil
-		}
-		add("actor_id = $%d", *p.ActorId)
-	}
-	if p.TargetId != nil {
-		if n := utf8.RuneCountInString(*p.TargetId); n < 1 || n > 256 {
-			return listBadRequest("/target_id", "must be 1 to 256 characters"), nil
-		}
-		add("target_id = $%d", *p.TargetId)
-	}
-	if p.SessionId != nil {
-		add("session_id = $%d", p.SessionId.String())
-	}
-	if p.From != nil {
-		add("time >= $%d", *p.From)
-	}
-	if p.To != nil {
-		add("time < $%d", *p.To)
-	}
-	q := "SELECT seq, event FROM audit_events"
-	if len(where) > 0 {
-		q += " WHERE " + strings.Join(where, " AND ")
-	}
-	// One row more than the page tells whether a next page exists.
-	q += fmt.Sprintf(" ORDER BY seq DESC LIMIT %d", limit+1)
-
-	rows, err := s.pool.Query(ctx, q, args...)
+	// QueryExecModeExec plans every page with its actual filter values.
+	// With pgx's default statement cache PostgreSQL switches a repeated
+	// statement to a generic plan after five executions; for this query the
+	// generic plan walks the primary key backwards and filters, which reads
+	// the whole table on the last page of a time window instead of the
+	// (class, action, time, seq) index range (ADR-0067 decision 7).
+	rows, err := s.pool.Query(ctx, q, append([]any{pgx.QueryExecModeExec}, args...)...)
 	if err != nil {
 		return nil, fmt.Errorf("audit: list: %w", err)
 	}
@@ -126,6 +73,72 @@ func (s *Store) ListAuditEvents(ctx context.Context, req adminapi.ListAuditEvent
 	}
 	b.WriteString("}")
 	return rawJSON(b.Bytes()), nil
+}
+
+// listQuery builds the SQL of one GET /audit-events page from the request
+// parameters, or returns a 400 response for an invalid parameter.
+func listQuery(p adminapi.ListAuditEventsParams) (q string, args []any, limit int, bad adminapi.ListAuditEventsResponseObject) {
+	limit = defaultLimit
+	if p.Limit != nil {
+		if *p.Limit < 1 || *p.Limit > maxLimit {
+			return "", nil, 0, listBadRequest("/limit", fmt.Sprintf("must be between 1 and %d", maxLimit))
+		}
+		limit = *p.Limit
+	}
+	var where []string
+	add := func(cond string, v any) {
+		args = append(args, v)
+		where = append(where, fmt.Sprintf(cond, len(args)))
+	}
+	if p.Cursor != nil {
+		before, ok := decodeCursor(*p.Cursor)
+		if !ok {
+			return "", nil, 0, listBadRequest("/cursor", "not a cursor returned by this endpoint")
+		}
+		add("seq < $%d", before)
+	}
+	if p.Class != nil {
+		switch c := string(*p.Class); c {
+		case ClassAccess, ClassAuth, ClassAdmin, ClassSystem:
+			add("class = $%d", c)
+		default:
+			return "", nil, 0, listBadRequest("/class", "must be access, auth, admin or system")
+		}
+	}
+	if p.Action != nil {
+		add("action = $%d", *p.Action)
+	}
+	if p.Outcome != nil {
+		add("outcome = $%d", *p.Outcome)
+	}
+	if p.ActorId != nil {
+		if n := utf8.RuneCountInString(*p.ActorId); n < 1 || n > 256 {
+			return "", nil, 0, listBadRequest("/actor_id", "must be 1 to 256 characters")
+		}
+		add("actor_id = $%d", *p.ActorId)
+	}
+	if p.TargetId != nil {
+		if n := utf8.RuneCountInString(*p.TargetId); n < 1 || n > 256 {
+			return "", nil, 0, listBadRequest("/target_id", "must be 1 to 256 characters")
+		}
+		add("target_id = $%d", *p.TargetId)
+	}
+	if p.SessionId != nil {
+		add("session_id = $%d", p.SessionId.String())
+	}
+	if p.From != nil {
+		add("time >= $%d", *p.From)
+	}
+	if p.To != nil {
+		add("time < $%d", *p.To)
+	}
+	q = "SELECT seq, event FROM audit_events"
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	// One row more than the page tells whether a next page exists.
+	q += fmt.Sprintf(" ORDER BY seq DESC LIMIT %d", limit+1)
+	return q, args, limit, nil
 }
 
 // GetAuditEvent serves GET /audit-events/{id} (IF-1).

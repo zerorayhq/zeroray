@@ -1,0 +1,22 @@
+-- zeroray:no-transaction
+-- WS9: index audit events by class, action and time (issue #127; FR-AUD-01,
+-- FR-ADM-04; specification section 7.1; ADR-0067 decision 7).
+--
+-- GET /audit-events filters by class, action and a time window and orders by
+-- seq. Without this index PostgreSQL combines audit_events_time_idx (every
+-- event of the window, all classes and actions) with audit_events_class_idx
+-- (every event of the action, all time), or walks audit_events_class_idx or
+-- the primary key backwards and filters by time, which on the last page reads
+-- the whole history. With it, a page reads only the events of the class and
+-- action inside the window: the time range is an index condition, and the
+-- trailing seq makes the keyset cursor (seq < cursor) an index condition too,
+-- so rows above the cursor are skipped without a heap fetch. The page is then
+-- sorted by seq, which costs at most the matching rows of the window.
+--
+-- CONCURRENTLY keeps audit appends (and so every audited request) running
+-- while the index builds on a large table; it needs its own file outside a
+-- transaction (db/migrations/SEQUENCE.md). If the build fails it leaves an
+-- INVALID index of this name and the migration is not recorded; drop the
+-- index and restart the control plane to build it again. No privileges
+-- change: the runtime role keeps INSERT and SELECT on audit_events only.
+CREATE INDEX CONCURRENTLY audit_events_class_action_time_idx ON audit_events (class, action, time, seq);
