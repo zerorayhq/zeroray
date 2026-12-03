@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,10 +58,15 @@ func (r remoteAudit) append(recs ...*commonv1.AuditRecord) {
 
 func (r remoteAudit) event(at time.Time, component, action string, session, app uuid.UUID, details map[string]any) *commonv1.AuditRecord {
 	r.t.Helper()
+	return r.eventOutcome(at, component, action, "success", session, app, details)
+}
+
+func (r remoteAudit) eventOutcome(at time.Time, component, action, outcome string, session, app uuid.UUID, details map[string]any) *commonv1.AuditRecord {
+	r.t.Helper()
 	id := uuid.Must(uuid.NewV7())
 	ev := map[string]any{
 		"id": id.String(), "time": at.UTC().Format("2006-01-02T15:04:05.000Z"),
-		"class": "access", "action": action, "outcome": "success", "component": component,
+		"class": "access", "action": action, "outcome": outcome, "component": component,
 		"actor":      map[string]any{"type": "user", "id": r.user.String()},
 		"target":     map[string]any{"type": "application", "id": app.String()},
 		"session_id": session.String(), "details": details,
@@ -80,6 +88,24 @@ func (r remoteAudit) end(at time.Time, session, app, channel uuid.UUID) *commonv
 	return r.event(at, "dataplane", "session_end", session, app, map[string]any{"reason": "user_disconnect", "duration_ms": 1000, "channel_id": channel.String()})
 }
 
+// failedEnd is the session_end of an abnormal close: the relay writes
+// outcome failure for every close code but 1000.
+func (r remoteAudit) failedEnd(at time.Time, session, app, channel uuid.UUID) *commonv1.AuditRecord {
+	return r.eventOutcome(at, "dataplane", "session_end", "failure", session, app, map[string]any{
+		"reason": "ray_lost", "duration_ms": 1000, "channel_id": channel.String(),
+	})
+}
+
+// anonStart and anonEnd are channel events without the optional
+// channel_id (api/schema/audit-event.json).
+func (r remoteAudit) anonStart(at time.Time, session, app uuid.UUID) *commonv1.AuditRecord {
+	return r.event(at, "dataplane", "session_start", session, app, map[string]any{"protocol": "ssh"})
+}
+
+func (r remoteAudit) anonEnd(at time.Time, session, app uuid.UUID) *commonv1.AuditRecord {
+	return r.event(at, "dataplane", "session_end", session, app, map[string]any{"reason": "user_disconnect", "duration_ms": 1000})
+}
+
 // allow is WS3's access.allow of a grant or renewal.
 func (r remoteAudit) allow(at time.Time, session, app uuid.UUID) *commonv1.AuditRecord {
 	return r.event(at, "controlplane", "allow", session, app, map[string]any{
@@ -87,12 +113,13 @@ func (r remoteAudit) allow(at time.Time, session, app uuid.UUID) *commonv1.Audit
 	})
 }
 
-// TestAuditRemoteSessions covers FR-ADM-04 and FR-MON-02 (#114, ADR-0067):
-// the dashboard's active remote sessions are the IF-7 channels of all data
-// plane replicas with a session_start and no session_end, whose session and
-// application got an access.allow within the grant lifetime window, at
-// most one per such allow, within the absolute session lifetime, cached
-// for the dashboard poll interval.
+// TestAuditRemoteSessions covers FR-ADM-04 (#114, ADR-0067): the
+// dashboard's active remote sessions are the IF-7 channels of all data
+// plane replicas with a session_start and no session_end (of either
+// outcome), whose session and application got an access.allow within the
+// grant lifetime window, at most one per such allow, within the absolute
+// session lifetime, cached for the dashboard poll interval and refreshed
+// in the background.
 func TestAuditRemoteSessions(t *testing.T) {
 	if !pgtest.DockerAvailable() {
 		t.Skip("needs Docker")
@@ -106,7 +133,7 @@ func TestAuditRemoteSessions(t *testing.T) {
 	r := remoteAudit{t: t, store: st, user: uuid.Must(uuid.NewV7())}
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	id := func() uuid.UUID { return uuid.Must(uuid.NewV7()) }
-	sessA, sessB, sessC, sessD, sessE, sessF := id(), id(), id(), id(), id(), id()
+	sessA, sessB, sessC, sessD, sessE, sessF, sessG, sessH, sessI := id(), id(), id(), id(), id(), id(), id(), id(), id()
 	app1, app2 := id(), id()
 
 	// Open on data plane replica 1, renewed a minute ago: counted.
@@ -135,23 +162,50 @@ func TestAuditRemoteSessions(t *testing.T) {
 	chOld := id()
 	r.append(r.start(now.Add(-3*time.Hour), sessF, app1, chOld), r.allow(now.Add(-time.Minute), sessF, app1))
 
+	// Ended abnormally (outcome failure, the shape the relay writes for
+	// every close code but 1000): not counted.
+	chFailed := id()
+	r.append(r.allow(now.Add(-2*time.Minute), sessG, app2), r.start(now.Add(-2*time.Minute), sessG, app2, chFailed),
+		r.failedEnd(now.Add(-30*time.Second), sessG, app2, chFailed))
+	// Without channel_id: two starts and one end on a pair with live
+	// grants count as one open channel.
+	r.append(r.allow(now.Add(-4*time.Minute), sessH, app1), r.anonStart(now.Add(-4*time.Minute), sessH, app1),
+		r.allow(now.Add(-3*time.Minute), sessH, app1), r.anonStart(now.Add(-3*time.Minute), sessH, app1),
+		r.anonEnd(now.Add(-2*time.Minute), sessH, app1), r.allow(now.Add(-time.Minute), sessH, app1))
+	// Without channel_id, as many ends as starts: not counted.
+	r.append(r.allow(now.Add(-4*time.Minute), sessI, app2), r.anonStart(now.Add(-4*time.Minute), sessI, app2),
+		r.anonEnd(now.Add(-time.Minute), sessI, app2))
+
 	clock := now
 	c := newAuditRemoteSessions(st, fixedLifetime(150*time.Minute))
 	c.now = func() time.Time { return clock }
-	if n, err := c.ActiveRemoteSessions(ctx); err != nil || n != 3 {
-		t.Fatalf("active remote sessions = %d, %v; want 3", n, err)
+	if n, err := c.ActiveRemoteSessions(ctx); err != nil || n != 4 {
+		t.Fatalf("active remote sessions = %d, %v; want 4", n, err)
 	}
 
 	// A new channel within the poll interval is served from the cache.
 	chNew := id()
 	r.append(r.allow(now, sessA, app2), r.start(now, sessA, app2, chNew))
 	clock = now.Add(10 * time.Second)
-	if n, err := c.ActiveRemoteSessions(ctx); err != nil || n != 3 {
-		t.Fatalf("cached count = %d, %v; want 3", n, err)
-	}
-	clock = now.Add(remoteCountTTL)
 	if n, err := c.ActiveRemoteSessions(ctx); err != nil || n != 4 {
-		t.Fatalf("refreshed count = %d, %v; want 4", n, err)
+		t.Fatalf("cached count = %d, %v; want 4", n, err)
+	}
+	// After the poll interval the old count is served at once while one
+	// refresh runs in the background, which then publishes the new count.
+	clock = now.Add(remoteCountTTL)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		n, err := c.ActiveRemoteSessions(ctx)
+		if err != nil || (n != 4 && n != 5) {
+			t.Fatalf("count during refresh = %d, %v; want 4 or 5", n, err)
+		}
+		if n == 5 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("background refresh did not publish the new count")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 
 	// The dashboard reports the count (IF-1 Dashboard.sessions.active_remote).
@@ -181,8 +235,8 @@ func TestAuditRemoteSessions(t *testing.T) {
 	if !ok {
 		t.Fatalf("dashboard response %T", resp)
 	}
-	if dash.Sessions.ActiveRemote != 4 {
-		t.Fatalf("dashboard active_remote = %d, want 4", dash.Sessions.ActiveRemote)
+	if dash.Sessions.ActiveRemote != 5 {
+		t.Fatalf("dashboard active_remote = %d, want 5", dash.Sessions.ActiveRemote)
 	}
 }
 
@@ -217,4 +271,117 @@ func TestAuditRemoteSessionsPaging(t *testing.T) {
 	if n, err := c.ActiveRemoteSessions(ctx); err != nil || n != channels/2 {
 		t.Fatalf("active remote sessions = %d, %v; want %d", n, err, channels/2)
 	}
+}
+
+// gatedLister is an audit list that blocks every call until release is
+// closed, counts the calls and then answers err or an empty page.
+type gatedLister struct {
+	release chan struct{}
+	calls   atomic.Int32
+	mu      sync.Mutex
+	err     error
+}
+
+func (g *gatedLister) setErr(err error) {
+	g.mu.Lock()
+	g.err = err
+	g.mu.Unlock()
+}
+
+func (g *gatedLister) ListAuditEvents(ctx context.Context, _ adminapi.ListAuditEventsRequestObject) (adminapi.ListAuditEventsResponseObject, error) {
+	g.calls.Add(1)
+	select {
+	case <-g.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	g.mu.Lock()
+	err := g.err
+	g.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return adminapi.ListAuditEvents200JSONResponse{Items: []adminapi.AuditEvent{}}, nil
+}
+
+// TestAuditRemoteSessionsOffRequestPath covers FR-ADM-04 (ADR-0067
+// decision 6): without a count, callers share one refresh and give up on
+// their own context; a failed refresh fails every waiter once and is not
+// rescanned per caller; an older count is served at once while the
+// refresh runs.
+func TestAuditRemoteSessionsOffRequestPath(t *testing.T) {
+	g := &gatedLister{release: make(chan struct{})}
+	g.setErr(errors.New("audit store down"))
+	c := newAuditRemoteSessions(g, nil)
+	var clockMu sync.Mutex
+	now := time.Now()
+	c.now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+
+	// A caller whose context ends returns at once; the refresh goes on.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.ActiveRemoteSessions(cctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled caller: %v", err)
+	}
+
+	// Concurrent waiters share the one refresh in flight and its failure.
+	const waiters = 8
+	errs := make(chan error, waiters)
+	for range waiters {
+		go func() {
+			_, err := c.ActiveRemoteSessions(context.Background())
+			errs <- err
+		}()
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(g.release)
+	for range waiters {
+		if err := <-errs; err == nil || !strings.Contains(err.Error(), "audit store down") {
+			t.Fatalf("waiter error: %v", err)
+		}
+	}
+	if n := g.calls.Load(); n != 1 {
+		t.Fatalf("audit list calls = %d, want 1 shared refresh", n)
+	}
+	// Within remoteRetryAfter the failure is answered without a rescan.
+	if _, err := c.ActiveRemoteSessions(context.Background()); err == nil {
+		t.Fatal("caller after a failed refresh got no error")
+	}
+	if n := g.calls.Load(); n != 1 {
+		t.Fatalf("audit list calls after the failure = %d, want 1", n)
+	}
+
+	// After that a new refresh succeeds.
+	g.setErr(nil)
+	clockMu.Lock()
+	now = now.Add(remoteRetryAfter)
+	clockMu.Unlock()
+	if n, err := c.ActiveRemoteSessions(context.Background()); err != nil || n != 0 {
+		t.Fatalf("count after recovery = %d, %v", n, err)
+	}
+
+	// An older count is served at once while a refresh is blocked.
+	g2 := &gatedLister{release: make(chan struct{})}
+	c2 := newAuditRemoteSessions(g2, nil)
+	at := time.Now()
+	c2.now = func() time.Time { return at }
+	c2.count, c2.countAt, c2.valid = 7, at.Add(-remoteCountTTL), true
+	start := time.Now()
+	for range 3 {
+		if n, err := c2.ActiveRemoteSessions(context.Background()); err != nil || n != 7 {
+			t.Fatalf("stale count = %d, %v; want 7", n, err)
+		}
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("stale count waited for the refresh")
+	}
+	time.Sleep(20 * time.Millisecond)
+	if n := g2.calls.Load(); n != 1 {
+		t.Fatalf("audit list calls while stale = %d, want 1", n)
+	}
+	close(g2.release)
 }

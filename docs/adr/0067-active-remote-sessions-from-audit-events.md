@@ -55,20 +55,29 @@ seconds. Degraded grace (ADR-0042) does not extend a remote channel, because the
    grant has its own event. This never undercounts, and it keeps leftovers of crashed channels on a session
    and application that still has a live channel to at most one per live channel (a renewing channel has one
    or two allows in the window), however often the data plane crashed.
-6. **Cache.** One count is served for 30 seconds, the Admin UI's dashboard poll interval, per control plane
-   replica; concurrent requests wait for the refresh in progress. A failed refresh is not cached and fails
-   the dashboard request, as a failing denial source does.
-7. **Cost.** Each refresh reads the starts and ends of the lifetime window in pages of 200 (one row per
-   remote channel, filtered by time on the `time` index) and one page of allows per open session and
-   application (bounded by that portal session's events on the `session_id` index). Measured on 2 million
-   audit events with about 1,400 starts in a 10-hour window: 8 ms per page of starts, under 0.1 ms per page
-   of allows. Every page of starts scans the window's events again, so a window with many thousands of
-   channels costs proportionally more per refresh; the cache bounds how often that happens.
+6. **Cache, off the request path.** Each control plane replica keeps one count. A count younger than 30
+   seconds (the Admin UI's dashboard poll interval) is served as is. An older one, up to 150 seconds, is
+   served at once while a single background refresh runs, detached from the request that started it and
+   bounded to 20 seconds. Only without a usable count does a request wait for the refresh in flight, until
+   it ends or the request's own context does. A failed refresh fails every request waiting on it with the
+   same error, the dashboard request fails as it does for a failing denial source, and no new refresh starts
+   for 5 seconds, so a failing audit store is not rescanned once per caller.
+7. **Cost.** Each refresh reads the starts and ends of the lifetime window in pages of 200 and one page of
+   allows per open session and application (bounded by that portal session's events on the `session_id`
+   index). WS9's list orders by `seq` and has no index on (class, action, time), so PostgreSQL serves every
+   page of starts and ends by scanning the `time` index over the whole window and filtering by action: the
+   cost of a refresh grows with the total audit volume in the window (all classes and actions), multiplied
+   by the number of pages, not with the number of remote channels alone. Measured on 2 million audit events
+   with about 70,000 events and 1,400 starts in a 10-hour window: 8 ms per page of starts, under 0.1 ms per
+   page of allows. Decision 6 keeps this off the request path and bounds how often it runs. Follow-up: ask
+   WS9 for an index on (class, action, time) or a time-ordered cursor on its list, which makes each page a
+   range scan over the matching events only (see follow-up issue).
 
 ## Consequences
 
 - `active_remote` reflects the channels of all data plane replicas without a contract change, with a delay of
-  up to the cache interval plus the data plane's audit delivery delay.
+  about one poll interval plus one refresh plus the data plane's audit delivery delay (up to 150 seconds
+  while refreshes fail).
 - After a data plane crash the count can be too high for up to 6 minutes. When the user reopens the same
   application in the same portal session, the leftover channel stays counted whenever the new channel has two
   allows in the window (most of the time), until the new channel ends or the portal session ends. A shorter

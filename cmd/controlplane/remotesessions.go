@@ -26,9 +26,19 @@ const (
 	// remaining 60 seconds absorb the clock skew between control plane
 	// replicas (30 seconds) and decision latency.
 	remoteLiveWindow = 6 * time.Minute
-	// remoteCountTTL is how long one count is served, the Admin UI's
-	// dashboard poll interval.
+	// remoteCountTTL is how long one count is served without a refresh,
+	// the Admin UI's dashboard poll interval.
 	remoteCountTTL = 30 * time.Second
+	// remoteMaxStale is how long an older count is still served while a
+	// refresh runs or after refreshes failed. Beyond it callers wait for
+	// the refresh, so a failing audit store surfaces as an error.
+	remoteMaxStale = 5 * remoteCountTTL
+	// remoteRetryAfter is how long after a failed refresh no new one
+	// starts; callers in that time share the failure.
+	remoteRetryAfter = 5 * time.Second
+	// remoteRefreshTimeout bounds one refresh, which runs detached from
+	// the request that started it.
+	remoteRefreshTimeout = 20 * time.Second
 	// defaultSessionLifetime is the absolute session lifetime used when
 	// the settings cannot be read (section 5.2, FR-IDN-06).
 	defaultSessionLifetime = 10 * time.Hour
@@ -60,18 +70,25 @@ var _ auditLister = (*audit.Store)(nil)
 // channel holds its own grant. A crashed data plane writes no session_end;
 // its channels stop renewing and drop out within remoteLiveWindow.
 //
-// One count is served for remoteCountTTL; concurrent callers wait for
-// the refresh in progress.
+// The scan stays off the request path: a count younger than
+// remoteCountTTL is served as is; an older one up to remoteMaxStale is
+// served at once while a single background refresh runs. Only without a
+// usable count does a caller wait, for the one refresh in flight, until
+// it ends or the caller's own context does. A failed refresh is shared by
+// every caller waiting on it and is not retried for remoteRetryAfter.
 type auditRemoteSessions struct {
 	store    auditLister
 	settings settingsGetter // nil uses defaultSessionLifetime
 	now      func() time.Time
 	ttl      time.Duration
 
-	mu      sync.Mutex
-	countAt time.Time
-	count   int
-	valid   bool
+	mu       sync.Mutex
+	countAt  time.Time // when the served count was taken
+	count    int
+	valid    bool
+	inflight chan struct{} // closed when the refresh in flight ends
+	failedAt time.Time     // end of the last failed refresh
+	lastErr  error         // error of the last refresh, nil after a success
 }
 
 var _ observability.RemoteSessionCounter = (*auditRemoteSessions)(nil)
@@ -83,17 +100,63 @@ func newAuditRemoteSessions(store auditLister, settings settingsGetter) *auditRe
 // ActiveRemoteSessions implements observability.RemoteSessionCounter.
 func (a *auditRemoteSessions) ActiveRemoteSessions(ctx context.Context) (int, error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	now := a.now()
-	if a.valid && now.Sub(a.countAt) < a.ttl && !now.Before(a.countAt) {
-		return a.count, nil
+	age := now.Sub(a.countAt)
+	if a.valid && age >= 0 && age < a.ttl {
+		n := a.count
+		a.mu.Unlock()
+		return n, nil
 	}
-	n, err := a.countOpen(ctx, now)
-	if err != nil {
-		return 0, err
+	usable := a.valid && age >= 0 && age < remoteMaxStale
+	if a.inflight == nil {
+		if a.lastErr != nil && now.Sub(a.failedAt) >= 0 && now.Sub(a.failedAt) < remoteRetryAfter {
+			n, err := a.count, a.lastErr
+			a.mu.Unlock()
+			if usable {
+				return n, nil
+			}
+			return 0, err
+		}
+		a.startRefresh(ctx, now)
 	}
-	a.count, a.countAt, a.valid = n, now, true
-	return n, nil
+	if usable {
+		n := a.count
+		a.mu.Unlock()
+		return n, nil
+	}
+	done := a.inflight
+	a.mu.Unlock()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.lastErr != nil {
+		return 0, a.lastErr
+	}
+	return a.count, nil
+}
+
+// startRefresh runs one count in the background; a.mu is held.
+func (a *auditRemoteSessions) startRefresh(ctx context.Context, now time.Time) {
+	done := make(chan struct{})
+	a.inflight = done
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), remoteRefreshTimeout)
+	go func() {
+		defer cancel()
+		n, err := a.countOpen(rctx, now)
+		a.mu.Lock()
+		if err != nil {
+			a.lastErr, a.failedAt = fmt.Errorf("active remote sessions: %w", err), a.now()
+		} else {
+			a.count, a.countAt, a.valid, a.lastErr = n, now, true, nil
+		}
+		a.inflight = nil
+		a.mu.Unlock()
+		close(done)
+	}()
 }
 
 // remotePair is a portal session and an application.
@@ -261,14 +324,14 @@ func (a *auditRemoteSessions) page(ctx context.Context, params adminapi.ListAudi
 		return nil, nil, err
 	}
 	if rec.code != http.StatusOK {
-		return nil, nil, fmt.Errorf("active remote sessions: audit list answered %d", rec.code)
+		return nil, nil, fmt.Errorf("audit list answered %d", rec.code)
 	}
 	var body struct {
 		Items      []remoteEvent `json:"items"`
 		NextCursor *string       `json:"next_cursor"`
 	}
 	if err := json.Unmarshal(rec.body.Bytes(), &body); err != nil {
-		return nil, nil, fmt.Errorf("active remote sessions: %w", err)
+		return nil, nil, fmt.Errorf("audit list: %w", err)
 	}
 	return body.Items, body.NextCursor, nil
 }
