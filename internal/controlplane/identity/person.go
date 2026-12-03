@@ -73,7 +73,10 @@ func personKeyFrom(p *idpRow, raw map[string]json.RawMessage) string {
 	case providerKeycloak:
 		key = str(personIDClaim(p))
 	}
-	if strings.TrimSpace(key) == "" || utf8.RuneCountInString(key) > maxPersonKeyLen || !utf8.ValidString(key) {
+	// PostgreSQL text holds neither U+0000 nor invalid UTF-8; such a value is
+	// treated as missing so that the login never fails on it.
+	if strings.TrimSpace(key) == "" || utf8.RuneCountInString(key) > maxPersonKeyLen || !utf8.ValidString(key) ||
+		strings.ContainsRune(key, 0) {
 		return ""
 	}
 	return key

@@ -155,6 +155,24 @@ the application name for display after the application is deleted.
     `NOT_REQUESTABLE`). An admin user with a NULL `person_key` cannot approve or reject (403
     `person_key_missing`); revoking only reduces access and stays allowed. To keep `oid` in the ID token, WS2
     refuses to save an Entra ID provider whose `scopes` lack `profile` (422).
+  - **Amendment (WS2 implementation, #136): which answer may change `person_key`.** The rules above are silent
+    on claim refreshes that return no ID token and on changes of `person_id_claim`; WS2 implements:
+    - Only a verified ID token (at login or from a refresh) is authoritative: it sets the key, and sets it to
+      NULL when it lacks the identifier.
+    - For Keycloak, a refresh answered by userinfo only (no ID token) may fill or replace the key from the
+      claim, but never clears it.
+    - For Entra ID, a userinfo answer never touches the key: Microsoft Graph userinfo carries neither `tid` nor
+      `oid`, and such claims there would not be the verified identifiers.
+    - Residual risk: while a provider refreshes through userinfo only, a stale key can persist (for example
+      after the identifier claim was removed from a Keycloak user) until the next login or ID token refresh.
+      Such a key can only make the self-decision rule match or miss on an outdated value; both providers
+      normally return an ID token on refresh with the `openid` scope.
+    - Changing a provider's effective `person_id_claim` sets `person_key` to NULL for all its users in the same
+      transaction. Users with an active session get the new key at their next claim refresh (at most 15
+      minutes); users without one stay NULL until they next log in, which fails closed.
+    - Race: a login whose ID token was verified under the old claim and that commits just after the change
+      stores a key read from the old claim. It is replaced at that session's next claim refresh, so it lasts at
+      most one refresh interval.
   - **The rule.** Approve and reject refuse with 403 `self_decision_forbidden` when the deciding admin user and
     the requester have the same `users.id`, **or** the same identity provider and the same `person_key`, **or**,
     as defence in depth against a misconfigured claim, the same identity provider and the same normalised email
