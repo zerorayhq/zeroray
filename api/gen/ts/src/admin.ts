@@ -57,6 +57,9 @@ export type paths = {
          *
          *     - Only a person may approve: an API token gets 403 with code `approval_requires_user` (the break-glass
          *       account is a System Administrator and gets 403 `forbidden` from its role).
+         *     - An admin user whose identity provider supplied no person identifier at login or claim refresh
+         *       (ADR-0069 decision 5) gets 403 with code `person_key_missing`, because the self-decision rule cannot be
+         *       checked.
          *     - Nobody approves their own request: when the approver and the requester are the same person (ADR-0069
          *       decision 5: the same user record, the same person identifier of the identity provider, or the same
          *       identity provider with the same normalised email or username) the call gets 403 with code
@@ -88,7 +91,7 @@ export type paths = {
         put?: never;
         /**
          * Reject an access request
-         * @description Rejects a pending request (FR-ADM-05, priority L, ADR-0069) and writes IF-8 `access.request_reject`. The comment is shown to the user in the portal. API tokens may reject. The requester cannot reject their own request, also under another login (403, code `self_decision_forbidden`, same rule as approval; they cancel it in the portal). A request that is not pending, including one past its `decision_deadline`, fails with 409 and code `request_not_pending`.
+         * @description Rejects a pending request (FR-ADM-05, priority L, ADR-0069) and writes IF-8 `access.request_reject`. The comment is shown to the user in the portal. API tokens may reject. The requester cannot reject their own request, also under another login (403, code `self_decision_forbidden`, same rule as approval; they cancel it in the portal). An admin user without a person identifier gets 403 with code `person_key_missing`. A request that is not pending, including one past its `decision_deadline`, fails with 409 and code `request_not_pending`.
          */
         post: operations["rejectAccessRequest"];
         delete?: never;
@@ -2062,7 +2065,7 @@ export type components = {
              * @description OIDC issuer URL used for discovery.
              */
             issuer: string;
-            /** @description Claim whose value identifies the same person in the ID tokens of the portal client and of `admin_client` (priority L, ADR-0069). The control plane stores it with the user and refuses an access request decision by the requester under another login. Rejected when type is entra, which always uses the pair `tid` and `oid` (stable across app registrations, unlike the pairwise `sub`). For keycloak the default is `sub`, which is right only while neither client uses a pairwise subject mapper; with pairwise subjects set a claim both clients emit, for example a user attribute mapper for the Keycloak user ID. */
+            /** @description Claim whose value identifies the same person in the ID tokens of the portal client and of `admin_client` (priority L, ADR-0069). The control plane stores it with the user and refuses an access request decision by the requester under another login. Rejected when type is entra, which always uses the pair `tid` and `oid` (stable across app registrations, unlike the pairwise `sub`); an entra provider must request the `profile` scope so that the ID token carries `oid`, otherwise saving fails with 422. For keycloak the default is `sub`, which is right only while neither client uses a pairwise subject mapper; with pairwise subjects set a claim both clients emit, for example a user attribute mapper for the Keycloak user ID. A login whose ID token lacks the claim still succeeds; that user can neither request nor decide access requests until a login or claim refresh carries it. */
             person_id_claim?: string;
             /**
              * @default [
@@ -2125,7 +2128,7 @@ export type components = {
              * @description OIDC issuer URL used for discovery.
              */
             issuer: string;
-            /** @description Claim whose value identifies the same person in the ID tokens of the portal client and of `admin_client` (priority L, ADR-0069). The control plane stores it with the user and refuses an access request decision by the requester under another login. Rejected when type is entra, which always uses the pair `tid` and `oid` (stable across app registrations, unlike the pairwise `sub`). For keycloak the default is `sub`, which is right only while neither client uses a pairwise subject mapper; with pairwise subjects set a claim both clients emit, for example a user attribute mapper for the Keycloak user ID. */
+            /** @description Claim whose value identifies the same person in the ID tokens of the portal client and of `admin_client` (priority L, ADR-0069). The control plane stores it with the user and refuses an access request decision by the requester under another login. Rejected when type is entra, which always uses the pair `tid` and `oid` (stable across app registrations, unlike the pairwise `sub`); an entra provider must request the `profile` scope so that the ID token carries `oid`, otherwise saving fails with 422. For keycloak the default is `sub`, which is right only while neither client uses a pairwise subject mapper; with pairwise subjects set a claim both clients emit, for example a user attribute mapper for the Keycloak user ID. A login whose ID token lacks the claim still succeeds; that user can neither request nor decide access requests until a login or claim refresh carries it. */
             person_id_claim?: string;
             /**
              * @default [
@@ -2182,7 +2185,7 @@ export type components = {
              * @description OIDC issuer URL used for discovery.
              */
             issuer?: string;
-            /** @description Claim whose value identifies the same person in the ID tokens of the portal client and of `admin_client` (priority L, ADR-0069). The control plane stores it with the user and refuses an access request decision by the requester under another login. Rejected when type is entra, which always uses the pair `tid` and `oid` (stable across app registrations, unlike the pairwise `sub`). For keycloak the default is `sub`, which is right only while neither client uses a pairwise subject mapper; with pairwise subjects set a claim both clients emit, for example a user attribute mapper for the Keycloak user ID. */
+            /** @description Claim whose value identifies the same person in the ID tokens of the portal client and of `admin_client` (priority L, ADR-0069). The control plane stores it with the user and refuses an access request decision by the requester under another login. Rejected when type is entra, which always uses the pair `tid` and `oid` (stable across app registrations, unlike the pairwise `sub`); an entra provider must request the `profile` scope so that the ID token carries `oid`, otherwise saving fails with 422. For keycloak the default is `sub`, which is right only while neither client uses a pairwise subject mapper; with pairwise subjects set a claim both clients emit, for example a user attribute mapper for the Keycloak user ID. A login whose ID token lacks the claim still succeeds; that user can neither request nor decide access requests until a login or claim refresh carries it. */
             person_id_claim?: string;
             scopes?: string[];
         };
@@ -3481,7 +3484,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
-            /** @description Role not permitted, approval by an API token, or approval of the caller's own request. */
+            /** @description Role not permitted, approval by an API token, approval of the caller's own request, or an approver without a person identifier (`person_key_missing`). */
             403: {
                 headers: {
                     [name: string]: unknown;

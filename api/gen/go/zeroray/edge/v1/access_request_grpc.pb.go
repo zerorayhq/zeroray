@@ -51,6 +51,9 @@ type AccessRequestServiceClient interface {
 	// the policy holds a `temporary_access` rule, the user is eligible, the
 	// application is not allowed for the session and context right now, and the
 	// user has neither a pending request nor an active temporary grant for it.
+	// It is empty for a user whose identity provider supplied no person
+	// identifier (ADR-0069 decision 5); CreateAccessRequest then answers
+	// NOT_REQUESTABLE.
 	ListRequestableApplications(ctx context.Context, in *ListRequestableApplicationsRequest, opts ...grpc.CallOption) (*ListRequestableApplicationsResponse, error)
 	// CreateAccessRequest files a request for one application. The control
 	// plane checks eligibility again, bounds the duration and writes IF-8
@@ -147,6 +150,9 @@ type AccessRequestServiceServer interface {
 	// the policy holds a `temporary_access` rule, the user is eligible, the
 	// application is not allowed for the session and context right now, and the
 	// user has neither a pending request nor an active temporary grant for it.
+	// It is empty for a user whose identity provider supplied no person
+	// identifier (ADR-0069 decision 5); CreateAccessRequest then answers
+	// NOT_REQUESTABLE.
 	ListRequestableApplications(context.Context, *ListRequestableApplicationsRequest) (*ListRequestableApplicationsResponse, error)
 	// CreateAccessRequest files a request for one application. The control
 	// plane checks eligibility again, bounds the duration and writes IF-8

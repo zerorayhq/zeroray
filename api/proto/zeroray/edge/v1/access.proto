@@ -90,9 +90,14 @@ message AccessGrant {
   string ray_group_id = 4;
   // Issue time (`iat`).
   google.protobuf.Timestamp issued_at = 5;
-  // Expiry (`exp`, 5 minutes after issue).
+  // Expiry (`exp`): 5 minutes after issue, or earlier when the decision
+  // depends on a temporary grant whose end comes first (whole seconds,
+  // api/spec/access-grant.md section 2.3, priority L).
   google.protobuf.Timestamp expires_at = 6;
-  // Time after which the data plane should call RenewGrant.
+  // Time after which the data plane should call RenewGrant. The data plane
+  // never calls RenewGrant for this grant before it. For a grant whose expiry
+  // was capped at the end of a temporary grant it equals `expires_at`, so the
+  // grant is renewed at most once, at its end.
   google.protobuf.Timestamp renew_after = 7;
   // Remote session flags (`flags`).
   zeroray.common.v1.GrantFlags flags = 8;

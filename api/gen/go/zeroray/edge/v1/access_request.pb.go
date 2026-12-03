@@ -158,7 +158,8 @@ type AccessRequestRefusal int32
 const (
 	// Not set; receivers treat it as ACCESS_REQUEST_REFUSAL_NOT_REQUESTABLE.
 	AccessRequestRefusal_ACCESS_REQUEST_REFUSAL_UNSPECIFIED AccessRequestRefusal = 0
-	// The application does not exist, or the user is not eligible to request it
+	// The application does not exist, the user is not eligible to request it,
+	// or the user has no person identifier (ADR-0069 decision 5)
 	// (IF-6 404 `not_found`, so that ineligible users learn nothing about the
 	// application).
 	AccessRequestRefusal_ACCESS_REQUEST_REFUSAL_NOT_REQUESTABLE AccessRequestRefusal = 1
@@ -646,7 +647,8 @@ type CreateAccessRequestRequest struct {
 	// RequestableApplication.max_duration, in whole minutes.
 	RequestedDuration *durationpb.Duration `protobuf:"bytes,4,opt,name=requested_duration,json=requestedDuration,proto3" json:"requested_duration,omitempty"`
 	// Why the user needs access, 1 to 1000 characters with at least one that is
-	// not white space and no control character other than line feed (U+000A);
+	// not a space, no-break space or control character, and no control
+	// character other than line feed (U+000A);
 	// shown to approvers and written to the audit event. Not a place for
 	// secrets: the text is stored and exported to SIEM.
 	Justification string `protobuf:"bytes,5,opt,name=justification,proto3" json:"justification,omitempty"`

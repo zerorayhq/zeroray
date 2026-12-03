@@ -145,7 +145,8 @@ export type paths = {
          *
          *     1. Malformed body or fields (including a justification without visible characters or with control
          *        characters other than line feed): 422, code `validation_failed`.
-         *     2. An application the user may not request, or that does not exist: 404, code `not_found`.
+         *     2. An application the user may not request (including every application when the user's identity provider
+         *        supplied no person identifier, ADR-0069 decision 5), or that does not exist: 404, code `not_found`.
          *     3. An active temporary grant for the application: 409, code `access_active`.
          *     4. A pending request for the application: 409, code `request_pending`.
          *     5. The application is allowed for the session already: 409, code `access_allowed`.
@@ -431,7 +432,7 @@ export type components = {
             application_id: components["schemas"]["ResourceId"];
             /** @description Requested duration in seconds, whole minutes; at most the application's `max_duration_seconds`. */
             duration_seconds: number;
-            /** @description Why access is needed; shown to approvers and written to the audit log. At least one character that is not white space; no control characters except line feed (U+000A). The portal tells the user not to enter secrets, because the text is stored, shown to approvers and exported to SIEM. */
+            /** @description Why access is needed; shown to approvers and written to the audit log. At least one character that is not a space (U+0020), no-break space (U+00A0) or control character; no control characters except line feed (U+000A). The portal tells the user not to enter secrets, because the text is stored, shown to approvers and exported to SIEM. */
             justification: string;
         };
         AccessRequestList: {

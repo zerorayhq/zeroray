@@ -28,7 +28,7 @@ Before G0 is passed, only `contracts-architect` works. After G0, build against t
 - Every threat in section 8.4 has a test or a documented manual procedure; all high findings of the security pass are fixed or accepted in writing by the owner.
 - Operator guide covers install, upgrade, backup, ray rollout, certificate setup, IdP setup for Entra ID and Keycloak, SIEM and monitoring integration.
 - The feature tour (ADR-0061) runs against any installation: WS13 owns its framework, catalogue schema and the `tour-coverage` CI check, and reviews the scenarios that other workstreams add.
-- Priority L (ADR-0069, outside gates M1 to M3): the access request tour scenarios are active and an end-to-end flow requests, approves, uses and revokes access on k3d; the threat model has rows for self-approval under a second login, self-approval across two identity providers (accepted residual risk), approver escalation and the revocation race.
+- Priority L (ADR-0069, outside gates M1 to M3): the access request tour scenarios are active and an end-to-end flow requests, approves, uses and revokes access on k3d; the threat model has rows for self-approval under a second login, self-approval across two identity providers (accepted residual risk), approver escalation, the revocation race, and a user who edits their email or username to block an approver from deciding their requests.
 
 ## Ground rules
 

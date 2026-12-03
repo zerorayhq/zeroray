@@ -439,9 +439,14 @@ type AccessGrant struct {
 	RayGroupId string `protobuf:"bytes,4,opt,name=ray_group_id,json=rayGroupId,proto3" json:"ray_group_id,omitempty"`
 	// Issue time (`iat`).
 	IssuedAt *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=issued_at,json=issuedAt,proto3" json:"issued_at,omitempty"`
-	// Expiry (`exp`, 5 minutes after issue).
+	// Expiry (`exp`): 5 minutes after issue, or earlier when the decision
+	// depends on a temporary grant whose end comes first (whole seconds,
+	// api/spec/access-grant.md section 2.3, priority L).
 	ExpiresAt *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
-	// Time after which the data plane should call RenewGrant.
+	// Time after which the data plane should call RenewGrant. The data plane
+	// never calls RenewGrant for this grant before it. For a grant whose expiry
+	// was capped at the end of a temporary grant it equals `expires_at`, so the
+	// grant is renewed at most once, at its end.
 	RenewAfter *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=renew_after,json=renewAfter,proto3" json:"renew_after,omitempty"`
 	// Remote session flags (`flags`).
 	Flags         *v1.GrantFlags `protobuf:"bytes,8,opt,name=flags,proto3" json:"flags,omitempty"`

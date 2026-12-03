@@ -232,8 +232,10 @@ grant, the PDP:
   the row `FOR UPDATE` before they set `revoked_at` or the ended state and collect the `grant_jti` values to
   revoke. Every IF-5 grant that depends on a temporary grant is thus either committed before revocation
   collects its `jti` values, or never issued;
-- caps the IF-5 `exp` at the temporary grant's `not_after` and the degraded grace `dgr` so that `exp + dgr`
-  does not pass it (`api/spec/access-grant.md` section 2.3);
+- caps the IF-5 `exp` at the temporary grant's `not_after`, truncated to whole seconds, and the degraded grace
+  `dgr` so that `exp + dgr` does not pass it; when the capped `exp` is not after `iat` it denies instead, and a
+  capped grant gets `renew_after = exp` so that the data plane renews it at most once
+  (`api/spec/access-grant.md` sections 2.3 and 4);
 - writes `temporary_grant_id` into the IF-8 `access.allow` event, and `access.grant_use` for the first such allow
   of a session;
 - reports the grant's `not_after` as `temporary_access_until` in `ListApplications`.

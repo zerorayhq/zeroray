@@ -29,6 +29,9 @@ service AccessRequestService {
   // the policy holds a `temporary_access` rule, the user is eligible, the
   // application is not allowed for the session and context right now, and the
   // user has neither a pending request nor an active temporary grant for it.
+  // It is empty for a user whose identity provider supplied no person
+  // identifier (ADR-0069 decision 5); CreateAccessRequest then answers
+  // NOT_REQUESTABLE.
   rpc ListRequestableApplications(ListRequestableApplicationsRequest) returns (ListRequestableApplicationsResponse);
   // CreateAccessRequest files a request for one application. The control
   // plane checks eligibility again, bounds the duration and writes IF-8
@@ -172,7 +175,8 @@ message CreateAccessRequestRequest {
   // RequestableApplication.max_duration, in whole minutes.
   google.protobuf.Duration requested_duration = 4;
   // Why the user needs access, 1 to 1000 characters with at least one that is
-  // not white space and no control character other than line feed (U+000A);
+  // not a space, no-break space or control character, and no control
+  // character other than line feed (U+000A);
   // shown to approvers and written to the audit event. Not a place for
   // secrets: the text is stored and exported to SIEM.
   string justification = 5;
@@ -183,7 +187,8 @@ message CreateAccessRequestRequest {
 enum AccessRequestRefusal {
   // Not set; receivers treat it as ACCESS_REQUEST_REFUSAL_NOT_REQUESTABLE.
   ACCESS_REQUEST_REFUSAL_UNSPECIFIED = 0;
-  // The application does not exist, or the user is not eligible to request it
+  // The application does not exist, the user is not eligible to request it,
+  // or the user has no person identifier (ADR-0069 decision 5)
   // (IF-6 404 `not_found`, so that ineligible users learn nothing about the
   // application).
   ACCESS_REQUEST_REFUSAL_NOT_REQUESTABLE = 1;

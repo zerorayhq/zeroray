@@ -446,11 +446,11 @@
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
     },
     "justification": {
-      "description": "Justification of an access request as the user entered it (ADR-0069): 1 to 1000 characters, at least one that is not white space, no control characters except line feed (U+000A).",
+      "description": "Justification of an access request as the user entered it (ADR-0069): 1 to 1000 characters, at least one that is not a space, no-break space or control character, and no control characters except line feed (U+000A). The character classes are explicit so that ECMAScript and Go regular expressions agree.",
       "type": "string",
       "minLength": 1,
       "maxLength": 1000,
-      "pattern": "^[^\\x00-\\x09\\x0B-\\x1F\\x7F-\\x9F]*[^\\s\\x00-\\x1F\\x7F-\\x9F][^\\x00-\\x09\\x0B-\\x1F\\x7F-\\x9F]*$"
+      "pattern": "^[^\\x00-\\x09\\x0B-\\x1F\\x7F-\\x9F]*[^\\x00-\\x20\\x7F-\\xA0][^\\x00-\\x09\\x0B-\\x1F\\x7F-\\x9F]*$"
     },
     "decision_comment": {
       "description": "Optional comment of the approver on an access request decision (ADR-0069).",
