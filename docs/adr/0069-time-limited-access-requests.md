@@ -3,7 +3,7 @@
 - **Status:** proposed
 - **Date:** 2026-12-03
 - **Workstream:** WS0 (contracts); implemented by WS3 (policy engine), with WS1, WS2, WS4, WS7, WS8, WS9 and WS13
-- **Issue:** #54 (contract change #134)
+- **Issue:** #54 (contract change #134; amendment for open question 9: contract change #147)
 - **Requirements:** FR-POL-08, FR-POL-09, FR-POL-10, FR-ADM-05, FR-AUD-05 (all priority L)
 
 ## Context
@@ -189,7 +189,68 @@ the application name for display after the application is deleted.
     on-premises directory) is not recognised: there is no identifier shared across providers, and matching email
     across providers would let any provider that asserts an email block decisions for another provider's users.
     Organisations that configure several providers should give approvers accounts in one provider only; the
-    threat model (WS13) records this risk.
+    threat model (WS13) records this risk. *Narrowed by the amendment below (#147): approvers can now be held to
+    one identity provider by the product, not only by organisation.*
+- **Amendment (#147): approvals only through one identity provider.** The owner answered open question 9 on
+  2026-12-03: only one identity provider may approve, so that one person with accounts in two providers cannot use
+  an approver account of a second provider. The rule:
+  - **Setting.** `Settings.policy.access_approver_idp_id` (IF-1): the ID of an identity provider, or null (the
+    default, unset). WS1 stores it with the other settings. A merge patch that sets an ID that names no identity
+    provider fails with 422 `validation_failed` (pointer `/policy/access_approver_idp_id`); `null` clears it.
+    Only existence is checked when it is saved: a disabled provider or one without `admin_client` is accepted
+    and makes every decision fail closed (below), and the admin UI warns about it. The setting applies to every
+    decision made after the change, including decisions on requests that are already pending.
+  - **The approver provider** is the configured provider while it exists and is enabled, and none otherwise.
+    While the setting is unset it is the only identity provider that is enabled and has an `admin_client`, and
+    none when there is no such provider or more than one (`contracts.EffectiveApproverIdp`).
+  - **Fail closed when ambiguous.** Approve and reject by an admin user are refused with 403
+    `approver_idp_not_configured` when there is no approver provider: the setting is unset and more than one
+    enabled provider allows admin login, or the configured provider is disabled or no longer exists. They are
+    refused with 403 `approver_idp_mismatch` when the deciding admin user logged in through another provider
+    (the `idp_id` of their `users` record, `contracts.PersonIdentity.IdpID`). The check comes after the role
+    check and `approval_requires_user`, and before the self-decision and `person_key_missing` checks, because it
+    depends on the caller alone (`contracts.ApproverIdpRefusal`). The issue proposed counting all enabled
+    providers; counting only those that allow admin login is the same protection, because approvers can log in
+    only through a provider with an `admin_client`: with one such provider, approvers already come from one
+    provider, which is what the setting would say. An installation with one company provider and a portal-only
+    provider (for example for contractors) therefore needs no configuration step, and as soon as a second
+    provider allows admin login, decisions stop until a System Administrator chooses.
+  - **Who is not affected.** API tokens: they still cannot approve (`approval_requires_user`) and may still
+    reject, because they are tied to no provider and a rejection only reduces access. Revocation of temporary
+    grants stays allowed for every principal with the role, like with `person_key_missing`, because it only
+    reduces access. Reads are unchanged. The break-glass account is a System Administrator and decides nothing.
+  - **Why reject too.** The self-decision rule already applies to both decisions; keeping the provider rule
+    symmetric means an account of an excluded provider cannot steer the queue either, and the admin UI has one
+    rule for both buttons.
+  - **The designated provider is deleted or disabled.** The setting is never changed implicitly. Deleting the
+    provider is refused with 409 `in_use` while the setting names it (WS2, like the existing refusal while admin
+    role mappings or active sessions reference it), so a System Administrator first chooses another provider or
+    clears the setting, which is audited. Disabling it is allowed and keeps the setting; decisions then fail
+    closed with `approver_idp_not_configured` until it is enabled again or the setting changes. Reasons:
+    disabling a provider is the response to a compromised or misbehaving directory and must never be blocked by
+    a dependent setting; clearing the setting instead would fall back to the unset rule, which with one
+    remaining provider that allows admin login would open approvals through a provider nobody chose, a
+    security-relevant change without an actor; and deletion is irreversible, so refusing it is consistent with
+    the other references. The settings table (WS1) and the provider table (WS2) are written in separate
+    transactions, so a save and a delete that race can leave an ID that names no provider; that fails closed
+    like a deleted provider, and the next save of the field validates it again.
+  - **allowed_actions** never contains `approve` or `reject` while the rule refuses the caller. New
+    `AccessRequestList.decisions_blocked_reason` (optional, nullable) carries the caller-wide refusal for the
+    notice above the queue: `approver_idp_not_configured`, `approver_idp_mismatch` or `person_key_missing`, set
+    only for an admin user with a deciding role, null otherwise. The list carries it because an Access Approver
+    cannot read the settings.
+  - **Audit.** A change of the setting is the usual IF-8 `admin.update` of the settings with `before` and
+    `after` (WS1). Refused decisions and the refused delete write no IF-8 event, like the other 403 and 409
+    refusals of this decision (the events of decision 9 are success only); they appear in the request log with
+    the request ID and the problem code. The `access.request_approve` and `access.request_reject` events are
+    unchanged.
+  - **What remains.** The rule guarantees that every decision by a person comes from one provider the
+    organisation chose, so a second provider (for example a partner or less protected directory) cannot produce
+    an approver. It does not recognise a person whose approver account is in the approver provider and who files
+    the request through a portal account in another provider: there is still no identifier shared across
+    providers. That case is visible in the SIEM (the request's `user.idp_id` differs from the approver
+    provider) and stays an organisational control: approvers should hold no portal account in another provider.
+    The threat model (WS13) records it as the residual part of row TA3.
 - **Only a person approves.** API tokens cannot approve (403 `approval_requires_user`): an API token is not tied
   to a user, so the self-approval rule could not be enforced. API tokens may reject and revoke, which only reduce
   access. The break-glass account is a System Administrator (section 5.2) and therefore can only read requests
@@ -388,7 +449,10 @@ the job has run.
 | `POST /temporary-grants/{id}:revoke` (`reason`) | PA, AA |
 
 Also: role `Access Approver` in every role enumeration and on `GET /me` and `POST /auth/logout`;
-`Settings.policy.access_request_pending_timeout_seconds`; dry-run `EvaluationRequest.temporary_access_active`
+`Settings.policy.access_request_pending_timeout_seconds`; `Settings.policy.access_approver_idp_id`, the 403 codes
+`approver_idp_not_configured` and `approver_idp_mismatch` on approve and reject,
+`AccessRequestList.decisions_blocked_reason`, and 409 `in_use` on deleting the approver provider (amendment #147);
+dry-run `EvaluationRequest.temporary_access_active`
 and `EvaluationResult.requestable_by_policy`, `max_duration_hours`, `depends_on_temporary_grant`. Resources carry
 `allowed_actions` so the UI can show the buttons the caller may use.
 
@@ -433,11 +497,15 @@ providers (decision 5).
 2. Access requests opens filtered to `pending`, oldest decision deadline first; each row shows requester,
    application, requested duration, justification and deadline. "Approve" opens a dialog with the duration
    (default the requested one, may be shortened) and an optional comment; "Reject" asks for an optional comment.
-   Buttons follow `allowed_actions`, so a requester never sees them on their own request.
+   Buttons follow `allowed_actions`, so a requester never sees them on their own request. When
+   `decisions_blocked_reason` is set, a notice above the queue explains it (no approver provider chosen, wrong
+   provider with the name of the approver provider when the caller may read it, or no person identifier).
 3. Temporary grants lists active grants first with time remaining; "Revoke" asks for a reason.
 4. The policy editor offers the `temporary_access` rule with `max_hours`; the dry-run can assume an active grant
    and shows `requestable_by_policy`, `max_duration_hours` and `depends_on_temporary_grant`.
-5. Settings show the pending timeout; help pages for the new pages in every shipped language.
+5. Settings show the pending timeout and the approver identity provider (a choice of the identity providers, or
+   "not set", with a hint that unset works only while one provider allows admin login, and a warning when the
+   chosen provider is disabled or has no admin client); help pages for the new pages in every shipped language.
 
 ## Implementation breakdown
 
@@ -446,14 +514,14 @@ in `test/e2e/tour/catalogue/access-requests.yaml` (added by this change with `st
 
 | WS | Work | Acceptance criteria |
 | --- | --- | --- |
-| WS3 | `internal/policy`: rule `temporary_access`, context `temporary_grants`, eligibility with every occurrence true (section 4.3), maximum duration over relevant occurrences, dependence (section 4.4); save-time validation of `max_hours`. `internal/controlplane/policy`: migration with `access_requests` (including the `application_name` snapshot), `temporary_grants`, `access_grants.temporary_grant_id`; `AccessRequestService`; `AccessRequestsHandlers` and `TemporaryGrantsHandlers`; PDP reads grants in `Authorize`, `RenewGrant`, `ListApplications`; `exp` cap (whole seconds, deny when not after `iat`), `renew_after = exp` for capped grants and `dgr` cap; `FOR SHARE` / `FOR UPDATE` serialisation of decision 7; audit events of decision 9; expiry jobs (grants every 5 s, requests every 60 s); revocation by `grant_jti`; dry-run fields | The engine passes `policy-evaluation-temporary-access.json` and the main suite (FR-POL-08); requestable list, maximum duration and refusals, in the order of decision 4, follow section 4.3 against a test database (FR-POL-09); self-decision is refused for the same `users.id`, for two `users` records with the same identity provider and `person_key`, and for the same identity provider with the same normalised email or username, and allowed for the same email in two different identity providers (FR-ADM-05); a user with a NULL `person_key` sees no requestable application and is refused creation, and an admin user with a NULL `person_key` gets 403 `person_key_missing` on approve and reject; API-token approval is refused; approve, reject and cancel of a pending request past `decision_deadline` fail with `request_not_pending` before the job runs, and reads report it as `expired`; approve of a request whose application was deleted or disabled or whose policy dropped `temporary_access` fails with `request_not_requestable` (FR-ADM-05); a concurrency test that revokes (and one that expires) a grant while `Authorize` calls run in parallel finds no committed dependent `access_grants` row whose `jti` was not revoked (FR-POL-10); a revoked and an expired grant close the user's streams on a fake data plane within 10 seconds while a session that does not depend on the grant stays (FR-POL-10); every action writes its IF-8 event in the same transaction and validates against the schema (FR-AUD-05); a dependent IF-5 grant has `exp <= not_after`, whole-second `exp` and `exp + dgr <= not_after`, a capped grant has `renew_after = exp`, and a decision less than a second before `not_after` denies |
-| WS1 | `rbac`: role Access Approver in `Roles` and the matrix test (the table of decision 5); register `EdgeImplementations.AccessRequests`; wire the two handler areas from WS3 and add them to `provided`; store and validate `access_request_pending_timeout_seconds`; run WS3's jobs leader-safe | For each new operation and each of the four roles a test proves allow or deny as decision 5 states, and an Access Approver is refused on every other operation (FR-ADM-05); `AccessRequestService` is reachable over the edge link; the setting round-trips with 412 on a stale ETag |
-| WS2 | Role Access Approver in `admin_role_mappings` and `api_tokens` (migration widening the role checks), in `allRoles` and in the principal; keep `Principal.ID` equal to `users.id` for admin sessions; nullable `users.person_key` (Entra ID `<tid>/<oid>`, Keycloak `IdentityProvider.person_id_claim`, default `sub`) written at every portal and admin login and at every claim refresh, NULL when the claim is missing, backfill as in the data model; store and validate `person_id_claim` (rejected for Entra ID) and refuse an Entra ID provider whose `scopes` lack `profile`; expose `person_key`, normalised email and username to WS3 through the user reader | An IdP group mapped to Access Approver yields a principal with that role and no other permission; an API token with the role can reject and revoke and is refused approval (FR-ADM-05); against a fake Entra ID issuing a different `sub` per client, a portal login and an admin login of the same person (same `tid` and `oid`) yield the same `person_key`; a Keycloak provider with `person_id_claim` set does the same with pairwise subjects; a login without the claim succeeds with `person_key` NULL, and a later refresh that carries the claim fills it; saving an Entra ID provider without the `profile` scope fails with 422 (FR-ADM-05) |
+| WS3 | `internal/policy`: rule `temporary_access`, context `temporary_grants`, eligibility with every occurrence true (section 4.3), maximum duration over relevant occurrences, dependence (section 4.4); save-time validation of `max_hours`. `internal/controlplane/policy`: migration with `access_requests` (including the `application_name` snapshot), `temporary_grants`, `access_grants.temporary_grant_id`; `AccessRequestService`; `AccessRequestsHandlers` and `TemporaryGrantsHandlers`; PDP reads grants in `Authorize`, `RenewGrant`, `ListApplications`; `exp` cap (whole seconds, deny when not after `iat`), `renew_after = exp` for capped grants and `dgr` cap; `FOR SHARE` / `FOR UPDATE` serialisation of decision 7; audit events of decision 9; expiry jobs (grants every 5 s, requests every 60 s); revocation by `grant_jti`; dry-run fields | The engine passes `policy-evaluation-temporary-access.json` and the main suite (FR-POL-08); requestable list, maximum duration and refusals, in the order of decision 4, follow section 4.3 against a test database (FR-POL-09); self-decision is refused for the same `users.id`, for two `users` records with the same identity provider and `person_key`, and for the same identity provider with the same normalised email or username, and allowed for the same email in two different identity providers (FR-ADM-05); a user with a NULL `person_key` sees no requestable application and is refused creation, and an admin user with a NULL `person_key` gets 403 `person_key_missing` on approve and reject; API-token approval is refused; approve, reject and cancel of a pending request past `decision_deadline` fail with `request_not_pending` before the job runs, and reads report it as `expired`; approve of a request whose application was deleted or disabled or whose policy dropped `temporary_access` fails with `request_not_requestable` (FR-ADM-05); a concurrency test that revokes (and one that expires) a grant while `Authorize` calls run in parallel finds no committed dependent `access_grants` row whose `jti` was not revoked (FR-POL-10); a revoked and an expired grant close the user's streams on a fake data plane within 10 seconds while a session that does not depend on the grant stays (FR-POL-10); every action writes its IF-8 event in the same transaction and validates against the schema (FR-AUD-05); a dependent IF-5 grant has `exp <= not_after`, whole-second `exp` and `exp + dgr <= not_after`, a capped grant has `renew_after = exp`, and a decision less than a second before `not_after` denies; approver identity provider rule (amendment #147) with `contracts.EffectiveApproverIdp` and `ApproverIdpRefusal`: with the setting unset and two enabled providers with `admin_client`, approve and reject by an admin user get 403 `approver_idp_not_configured`, and with one such provider plus a portal-only one they succeed; with the setting set, an admin user of another provider gets 403 `approver_idp_mismatch` on approve and reject; a disabled or missing configured provider gets `approver_idp_not_configured` and never falls back to the unset rule; the codes come before `self_decision_forbidden` and `person_key_missing`; an API token still rejects and revokes, and revoke is allowed for an admin user the rule refuses; `allowed_actions` is empty and `decisions_blocked_reason` carries the code for a refused admin user, and is null for an Auditor and an API token (FR-ADM-05) |
+| WS1 | `rbac`: role Access Approver in `Roles` and the matrix test (the table of decision 5); register `EdgeImplementations.AccessRequests`; wire the two handler areas from WS3 and add them to `provided`; store and validate `access_request_pending_timeout_seconds`; run WS3's jobs leader-safe; store `access_approver_idp_id` (amendment #147), validate that it names an existing identity provider (`IdentityReader`) when a patch sets it, clear it on `null` | For each new operation and each of the four roles a test proves allow or deny as decision 5 states, and an Access Approver is refused on every other operation (FR-ADM-05); `AccessRequestService` is reachable over the edge link; the setting round-trips with 412 on a stale ETag; `access_approver_idp_id` round-trips, `null` clears it, an absent field leaves it alone, an unknown ID fails with 422 `validation_failed` at `/policy/access_approver_idp_id`, a disabled provider is accepted, and every change writes `admin.update` with `before` and `after` (FR-ADM-05, FR-AUD-02) |
+| WS2 | Role Access Approver in `admin_role_mappings` and `api_tokens` (migration widening the role checks), in `allRoles` and in the principal; keep `Principal.ID` equal to `users.id` for admin sessions; nullable `users.person_key` (Entra ID `<tid>/<oid>`, Keycloak `IdentityProvider.person_id_claim`, default `sub`) written at every portal and admin login and at every claim refresh, NULL when the claim is missing, backfill as in the data model; store and validate `person_id_claim` (rejected for Entra ID) and refuse an Entra ID provider whose `scopes` lack `profile`; expose `person_key`, normalised email and username to WS3 through the user reader; refuse to delete the identity provider that `Settings.policy.access_approver_idp_id` names (409 `in_use`, read through `SettingsReader`), while disabling it stays allowed (amendment #147) | An IdP group mapped to Access Approver yields a principal with that role and no other permission; an API token with the role can reject and revoke and is refused approval (FR-ADM-05); against a fake Entra ID issuing a different `sub` per client, a portal login and an admin login of the same person (same `tid` and `oid`) yield the same `person_key`; a Keycloak provider with `person_id_claim` set does the same with pairwise subjects; a login without the claim succeeds with `person_key` NULL, and a later refresh that carries the claim fills it; saving an Entra ID provider without the `profile` scope fails with 422 (FR-ADM-05); deleting the approver provider fails with 409 `in_use` and succeeds after the setting is cleared or changed, and disabling it succeeds and leaves the setting unchanged (FR-ADM-05) |
 | WS4 | The four IF-6 endpoints relayed to `AccessRequestService`, refusal-to-problem mapping, CSRF, per-user rate limit on creation; `temporary_access_until` passed through; the PEP never calls `RenewGrant` before a grant's `renew_after` | Contract conformance of the four operations against the fake Edge API, including 404, 409 and 422 mappings in the refusal order of decision 4 (FR-POL-09); Edge API `FAILED_PRECONDITION` on cancel maps to 409 `request_not_pending`; a cross-user cancel answers 404; against the fake Edge API, a grant with `renew_after = expires_at` 30 seconds after issue is renewed exactly once, at `renew_after` (FR-POL-10) |
-| WS7 | Pages Access requests and Temporary grants, approve, reject and revoke dialogs, `pending_count` badge, role-aware navigation for Access Approver, `temporary_access` in the policy editor (`model.test.ts` also reads `examples/policy/temporary-access/`), dry-run fields, setting, help in every language | Playwright against the fake Admin API: approve with a shortened duration, reject with a comment, revoke with a reason; buttons absent on the user's own request; an Access Approver sees only the two pages (FR-ADM-05); the editor round-trips the temporary access examples (FR-POL-08) |
+| WS7 | Pages Access requests and Temporary grants, approve, reject and revoke dialogs, `pending_count` badge, role-aware navigation for Access Approver, `temporary_access` in the policy editor (`model.test.ts` also reads `examples/policy/temporary-access/`), dry-run fields, setting, help in every language; approver identity provider (amendment #147): the setting on the access request settings with the hint and warning of UI flow 5, the queue notice from `decisions_blocked_reason`, texts for `approver_idp_not_configured` and `approver_idp_mismatch` in every language | Playwright against the fake Admin API: approve with a shortened duration, reject with a comment, revoke with a reason; buttons absent on the user's own request; an Access Approver sees only the two pages (FR-ADM-05); the editor round-trips the temporary access examples (FR-POL-08); the approver provider can be chosen and cleared, and a list with `decisions_blocked_reason` shows the notice and no decision buttons for each of the three codes (FR-ADM-05) |
 | WS8 | Request access page (with the hint not to enter secrets in the justification), My requests page with cancel, launcher end time, i18n | Playwright against the fake Portal API: request with a valid and an out-of-range duration, cancel, statuses and the approver's comment shown, end time on the launcher (FR-POL-09) |
 | WS9 | CEF names of the eight actions in the SIEM formatter; SIEM and chain tests read `examples/audit-event/temporary-access/` | The CEF and key-value vectors `14` to `23` in `api/spec/testdata/audit-export/` match the formatter (FR-AUD-05) |
-| WS13 | Feature tour scenarios for the catalogue entries; end-to-end flow request, approve, use, revoke on k3d; threat model rows for self-approval (including a second login through the admin client with a pairwise subject), self-approval across two identity providers (accepted residual risk, decision 5), approver escalation, the revocation race, and a user who edits their email or username to match an approver and so blocks that approver from deciding their requests (denial of a decision only); admin guide chapter, including the `person_id_claim` setting for Keycloak with pairwise subjects | The tour entries are active and pass; the threat model names a test for each new row, and for the cross-provider row the mitigation (approvers in one provider) and the owner's acceptance |
+| WS13 | Feature tour scenarios for the catalogue entries; end-to-end flow request, approve, use, revoke on k3d; threat model rows for self-approval (including a second login through the admin client with a pairwise subject), self-approval across two identity providers (row TA3: mitigated by the approver identity provider rule of amendment #147, with the residual case of an approver who files the request through a portal account in another provider), approver escalation, the revocation race, and a user who edits their email or username to match an approver and so blocks that approver from deciding their requests (denial of a decision only); admin guide chapter, including the `person_id_claim` setting for Keycloak with pairwise subjects and, in section 22, the approver identity provider (when it is needed, the fail-closed rule, deleting and disabling the provider); a tour scenario and an end-to-end case for the rule | The tour entries are active and pass; the threat model names a test for each new row, and row TA3 names the WS3 tests of the approver identity provider rule as the mitigation, the owner's decision of 2026-12-03 (#147) and the residual case; an end-to-end run with two providers that allow admin login shows `approver_idp_not_configured`, then a successful approval after the setting is saved (FR-ADM-05) |
 
 WS5, WS6 and WS10 have no work: rays and the data plane apply the new revocation reason like any other, and a
 metric for pending requests is a possible follow-up.
@@ -478,7 +546,8 @@ metric for pending requests is a possible follow-up.
    hours (1 hour to 7 days)?
 9. **Several identity providers.** Is the residual risk of decision 5 acceptable (one person with accounts in two
    identity providers can approve their own request), or should approvers be restricted to one configured
-   provider?
+   provider? *Resolved 2026-12-03 (#147): the owner chose to restrict approvers to one identity provider; see the
+   amendment in decision 5.*
 
 ## Consequences
 
@@ -492,3 +561,7 @@ metric for pending requests is a possible follow-up.
   Access Approver is refused by the database.
 - Revisit decision 5 when per-application approvers are requested, and decision 8 when a notification channel
   is chosen.
+- Amendment #147: installations where more than one identity provider allows admin login must choose the
+  approver provider before access requests can be decided again. Until WS1 stores the setting, a patch that sets
+  it is not persisted (the response does not show it), and until WS3 applies the rule, decisions are not
+  restricted.

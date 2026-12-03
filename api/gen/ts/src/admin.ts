@@ -57,6 +57,12 @@ export type paths = {
          *
          *     - Only a person may approve: an API token gets 403 with code `approval_requires_user` (the break-glass
          *       account is a System Administrator and gets 403 `forbidden` from its role).
+         *     - Approvers log in through one identity provider (ADR-0069 decision 5, approver identity provider): when
+         *       `Settings.policy.access_approver_idp_id` is unset and not exactly one identity provider is enabled with
+         *       `admin_client`, or when it names a provider that is disabled or no longer exists, the call gets 403 with
+         *       code `approver_idp_not_configured`; an admin user who logged in through another identity provider than
+         *       the configured (or the only) one gets 403 with code `approver_idp_mismatch`. These two checks come
+         *       after `approval_requires_user` and before the self-decision and person identifier checks.
          *     - An admin user whose identity provider supplied no person identifier at login or claim refresh
          *       (ADR-0069 decision 5) gets 403 with code `person_key_missing`, because the self-decision rule cannot be
          *       checked.
@@ -91,7 +97,7 @@ export type paths = {
         put?: never;
         /**
          * Reject an access request
-         * @description Rejects a pending request (FR-ADM-05, priority L, ADR-0069) and writes IF-8 `access.request_reject`. The comment is shown to the user in the portal. API tokens may reject. The requester cannot reject their own request, also under another login (403, code `self_decision_forbidden`, same rule as approval; they cancel it in the portal). An admin user without a person identifier gets 403 with code `person_key_missing`. A request that is not pending, including one past its `decision_deadline`, fails with 409 and code `request_not_pending`.
+         * @description Rejects a pending request (FR-ADM-05, priority L, ADR-0069) and writes IF-8 `access.request_reject`. The comment is shown to the user in the portal. API tokens may reject. The requester cannot reject their own request, also under another login (403, code `self_decision_forbidden`, same rule as approval; they cancel it in the portal). An admin user without a person identifier gets 403 with code `person_key_missing`. The approver identity provider rule of approval applies to admin users unchanged (403 `approver_idp_not_configured` or `approver_idp_mismatch`, ADR-0069 decision 5, approver identity provider), checked before the self-decision and person identifier checks; it does not apply to API tokens. A request that is not pending, including one past its `decision_deadline`, fails with 409 and code `request_not_pending`.
          */
         post: operations["rejectAccessRequest"];
         delete?: never;
@@ -608,7 +614,7 @@ export type paths = {
         post?: never;
         /**
          * Delete an identity provider
-         * @description Fails with 409 while admin role mappings or active sessions reference the provider.
+         * @description Fails with 409 while admin role mappings or active sessions reference the provider, or while `Settings.policy.access_approver_idp_id` names it (code `in_use`; ADR-0069 decision 5, approver identity provider), so a System Administrator chooses another approver provider, or clears the setting, before deleting it. Disabling the provider is never refused for this reason.
          */
         delete: operations["deleteIdentityProvider"];
         options?: never;
@@ -1174,7 +1180,7 @@ export type components = {
     schemas: {
         /** @description A request for time-limited access to an application (FR-POL-09, FR-ADM-05, priority L, ADR-0069). Users file requests in the portal (IF-6); approvers decide them here. */
         AccessRequest: {
-            /** @description Actions the caller may take on this request now, for the admin UI. Empty unless pending; never contains anything for the requester's own request, and never `approve` for an API token. */
+            /** @description Actions the caller may take on this request now, for the admin UI. Empty unless pending; never contains anything for the requester's own request, never `approve` for an API token, and never anything while the approver identity provider rule refuses the caller (ADR-0069 decision 5, approver identity provider). */
             allowed_actions: ("approve" | "reject")[];
             application_id: components["schemas"]["ResourceId"];
             /** @description Display name of the application at the time of the call. */
@@ -1223,6 +1229,11 @@ export type components = {
         };
         /** @description One page of AccessRequest resources. */
         AccessRequestList: {
+            /**
+             * @description Why the caller can decide no access request at the moment, for the notice above the queue (ADR-0069 decision 5, approver identity provider). Set only for an admin user who holds a role that decides requests (Policy Administrator, Access Approver) and is refused every decision by a rule that depends on the caller alone; the value is the problem code approve and reject return, the first in the order of their checks when several apply. Null otherwise, including for principals whose roles cannot decide and for API tokens. Absent from servers that predate the field; clients treat absent as null.
+             * @enum {string|null}
+             */
+            decisions_blocked_reason?: "approver_idp_not_configured" | "approver_idp_mismatch" | "person_key_missing" | null;
             items: components["schemas"]["AccessRequest"][];
             /** @description Cursor for the next page; null on the last page. */
             next_cursor: string | null;
@@ -2549,6 +2560,8 @@ export type components = {
             /** @description Current entity tag; the same value as the `ETag` header. Send it in `If-Match` to change or delete the resource. */
             readonly etag: string;
             policy: {
+                /** @description The identity provider through which approvers must log in to approve or reject access requests (FR-ADM-05, priority L, ADR-0069 decision 5, approver identity provider). Null or absent means unset; then decisions are possible only while exactly one identity provider is enabled and allows admin login (`admin_client`), and are refused with 403 `approver_idp_not_configured` otherwise. While it names a provider that is disabled or no longer exists, every decision is refused with 403 `approver_idp_not_configured`; an admin user who logged in through another provider is refused with 403 `approver_idp_mismatch`. Revocation of temporary grants is not affected. */
+                access_approver_idp_id?: components["schemas"]["ResourceId"] | null;
                 /**
                  * @description How long an access request waits for a decision before it expires (FR-POL-09, priority L, ADR-0069).
                  * @default 86400
@@ -2601,6 +2614,11 @@ export type components = {
                 enabled?: boolean;
             };
             policy?: {
+                /**
+                 * Format: uuid
+                 * @description Identity provider through which approvers must log in (FR-ADM-05, priority L, ADR-0069 decision 5, approver identity provider). Absent leaves the setting alone; `null` clears it; an ID sets it. An ID that names no identity provider fails with 422 `validation_failed` (pointer `/policy/access_approver_idp_id`); a disabled provider or one without `admin_client` is accepted and makes every decision fail closed until it is enabled or the setting is changed. Audited as `admin.update` of the settings with before and after. Applies to decisions made after the change, including on requests that are already pending. Go clients use `nullable.Nullable`, so leaving the field unset never sends `null` by accident.
+                 */
+                access_approver_idp_id?: string | null;
                 /** @description How long an access request waits for a decision before it expires (FR-POL-09, priority L, ADR-0069). Applies to requests created after the change. */
                 access_request_pending_timeout_seconds?: number;
                 /** @description How long the waiting page retries a pending decision (section 7.4). */
@@ -3351,7 +3369,8 @@ export interface operations {
                      *         }
                      *       ],
                      *       "next_cursor": null,
-                     *       "pending_count": 1
+                     *       "pending_count": 1,
+                     *       "decisions_blocked_reason": null
                      *     }
                      */
                     "application/json": components["schemas"]["AccessRequestList"];
@@ -3484,22 +3503,12 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
-            /** @description Role not permitted, approval by an API token, approval of the caller's own request, or an approver without a person identifier (`person_key_missing`). */
+            /** @description Role not permitted, approval by an API token (`approval_requires_user`), no approver identity provider can be determined (`approver_idp_not_configured`), the approver logged in through another identity provider (`approver_idp_mismatch`), an approver without a person identifier (`person_key_missing`), or approval of the caller's own request (`self_decision_forbidden`). */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "type": "urn:zeroray:problem:forbidden",
-                     *       "title": "Forbidden",
-                     *       "status": 403,
-                     *       "detail": "You cannot decide your own access request.",
-                     *       "code": "self_decision_forbidden",
-                     *       "request_id": "req-01JD8Q4K2M7N9P3R5T"
-                     *     }
-                     */
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
