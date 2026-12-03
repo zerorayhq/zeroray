@@ -23,7 +23,7 @@ func (t appHostTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return t.next.RoundTrip(r)
 }
 
-// TestPortalAPIContract covers IF-6 (FR-ACC-04, FR-IDN-04, FR-IDN-05): the Portal API
+// TestPortalAPIContract covers IF-6 (FR-ACC-04, FR-IDN-04, FR-IDN-05, FR-POL-09): the Portal API
 // conformance suite passes against the real server, with the Edge API fake
 // behind it.
 func TestPortalAPIContract(t *testing.T) {
@@ -40,9 +40,8 @@ func TestPortalAPIContract(t *testing.T) {
 			r.Header.Set(edge.HeaderCSRF, edge.CSRFToken(aliceToken))
 		},
 		RequireSuccess: []string{"getLoginOptions", "startLogin", "completeLogin", "getMe", "listApplications", "launchApplication", "logout",
-			"appHostHandoff", "appHostLogin", "appHostLogout", "appHostError"},
-		// Access request endpoints (FR-POL-08 to FR-POL-10, ADR-0069) are
-		// contract only until WS4 implements them; remove this when it does.
-		Skip: []string{"listRequestableApplications", "listAccessRequests", "createAccessRequest", "cancelAccessRequest"},
+			"appHostHandoff", "appHostLogin", "appHostLogout", "appHostError",
+			// Time-limited access requests (FR-POL-09, ADR-0069).
+			"listRequestableApplications", "listAccessRequests", "createAccessRequest", "cancelAccessRequest"},
 	})
 }

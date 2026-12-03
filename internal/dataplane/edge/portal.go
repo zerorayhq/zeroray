@@ -133,6 +133,14 @@ func (e *Edge) servePortalAPI(w http.ResponseWriter, r *http.Request, cfg *Confi
 		e.listApplications(w, r, cfg)
 	case strings.HasPrefix(path, "/applications/") && strings.HasSuffix(path, ":launch") && post:
 		e.launch(w, r, cfg, strings.TrimSuffix(strings.TrimPrefix(path, "/applications/"), ":launch"))
+	case path == "/requestable-applications" && get:
+		e.listRequestableApplications(w, r)
+	case path == "/access-requests" && get:
+		e.listAccessRequests(w, r)
+	case path == "/access-requests" && post:
+		e.createAccessRequest(w, r)
+	case strings.HasPrefix(path, "/access-requests/") && strings.HasSuffix(path, ":cancel") && post:
+		e.cancelAccessRequest(w, r, strings.TrimSuffix(strings.TrimPrefix(path, "/access-requests/"), ":cancel"))
 	case path == "/logout" && post:
 		e.logout(w, r)
 	default:
@@ -577,6 +585,11 @@ func (e *Edge) listApplications(w http.ResponseWriter, r *http.Request, cfg *Con
 			"kind":        kind,
 			"url":         nil,
 			"recording":   nil,
+		}
+		if until := a.GetTemporaryAccessUntil(); until != nil {
+			// The user may open the application only because of an
+			// approved access request (FR-POL-08, ADR-0069).
+			item["temporary_access_until"] = timeString(until)
 		}
 		if kind == "http" {
 			item["url"] = a.GetLaunchUrl()

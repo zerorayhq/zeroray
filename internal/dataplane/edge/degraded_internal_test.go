@@ -50,6 +50,13 @@ type degradedFixture struct {
 	// renewRC, when set, is the client context RenewGrant binds its
 	// grants to instead of the one in the request.
 	renewRC atomic.Pointer[edgev1.RequestContext]
+	// capped, when set, is the lifetime of the grants instead of five
+	// minutes, with renew_after equal to the expiry (a capped grant,
+	// access-grant.md section 2.3, ADR-0069).
+	capped time.Duration
+	// renews counts RenewGrant calls; renewDeny makes them deny.
+	renews    atomic.Int32
+	renewDeny atomic.Bool
 }
 
 func newDegradedFixture(t *testing.T) *degradedFixture {
@@ -90,8 +97,13 @@ func newDegradedFixture(t *testing.T) *degradedFixture {
 	api.Handle(edgev1.AccessService_RenewGrant_FullMethodName, fakes.Unary(
 		func(_ context.Context, r *edgev1.RenewGrantRequest) (*edgev1.RenewGrantResponse, error) {
 			f.calls.Add(1)
+			f.renews.Add(1)
 			if err := f.failure(); err != nil {
 				return nil, err
+			}
+			if f.renewDeny.Load() {
+				return &edgev1.RenewGrantResponse{Decision: &edgev1.Decision{Outcome: &edgev1.Decision_Denial{Denial: &edgev1.Denial{
+					Reason: edgev1.DenyReason_DENY_REASON_POLICY_DENIED, DecisionId: "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7d"}}}}, nil
 			}
 			rc := r.GetContext()
 			if o := f.renewRC.Load(); o != nil {
@@ -141,20 +153,25 @@ func (f *degradedFixture) wait(ctx context.Context) error {
 // grantSeq makes every issued grant distinct.
 var grantSeq atomic.Int32
 
-// decision is a five-minute signed grant issued at the fixture clock.
+// decision is a five-minute signed grant issued at the fixture clock, or a
+// capped one when f.capped is set.
 func (f *degradedFixture) decision(app string, rc *edgev1.RequestContext) *edgev1.Decision {
 	iat := f.clock()
 	jti := fmt.Sprintf("0193a3e5-6c1e-7a40-9b6e-%012x", grantSeq.Add(1))
 	f.mu.Lock()
 	dgr := f.dgr
 	f.mu.Unlock()
+	life, renewAfter := 5*time.Minute, 4*time.Minute
+	if f.capped > 0 {
+		life, renewAfter, dgr = f.capped, f.capped, nil
+	}
 	ctx, err := grant.ContextHash(rc.GetClientIp(), rc.GetUserAgent())
 	if err != nil {
 		panic(err)
 	}
 	tok, err := grant.Issue(context.Background(), grant.Ed25519Signer{Key: f.key}, grant.Claims{
 		JTI: jti, SID: f.sess.GetSessionId(), Sub: f.sess.GetUser().GetUserId(), App: app, CG: degradedApp.GetRayGroupId(),
-		IAT: iat, EXP: iat.Add(5 * time.Minute), Ctx: ctx, DGR: dgr,
+		IAT: iat, EXP: iat.Add(life), Ctx: ctx, DGR: dgr,
 	})
 	if err != nil {
 		panic(err)
@@ -162,7 +179,7 @@ func (f *degradedFixture) decision(app string, rc *edgev1.RequestContext) *edgev
 	return &edgev1.Decision{Outcome: &edgev1.Decision_Grant{Grant: &edgev1.AccessGrant{
 		Token: tok, Jti: jti, ApplicationId: app,
 		RayGroupId: "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a74", IssuedAt: timestamppb.New(iat),
-		ExpiresAt: timestamppb.New(iat.Add(5 * time.Minute)), RenewAfter: timestamppb.New(iat.Add(4 * time.Minute)),
+		ExpiresAt: timestamppb.New(iat.Add(life)), RenewAfter: timestamppb.New(iat.Add(renewAfter)),
 		Flags: &commonv1.GrantFlags{},
 	}}}
 }
