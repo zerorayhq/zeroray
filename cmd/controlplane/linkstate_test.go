@@ -190,11 +190,27 @@ func TestRevokedDataPlaneLosesEdgeLink(t *testing.T) {
 
 	// Both stay away: every redial is refused after the handshake. A
 	// refused redial completes the handshake, so the replica may count it
-	// for a moment; the control plane never offers it, and it closes.
+	// for a moment; the control plane never offers it, and it closes. A
+	// link only fails the test when it stays up longer than a few link
+	// check intervals (#118).
 	deadline := time.Now().Add(time.Second)
+	since := map[string]time.Time{}
 	for time.Now().Before(deadline) {
-		if up := d.Up(); len(up) != 0 {
-			t.Fatalf("revoked replicas have links: %v", up)
+		now := time.Now()
+		seen := map[string]bool{}
+		for _, addr := range d.Up() {
+			seen[addr] = true
+			if _, ok := since[addr]; !ok {
+				since[addr] = now
+			}
+			if now.Sub(since[addr]) > 3*edgeLinkCheckInterval {
+				t.Fatalf("revoked replica keeps a link to %s", addr)
+			}
+		}
+		for addr := range since {
+			if !seen[addr] {
+				delete(since, addr)
+			}
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
