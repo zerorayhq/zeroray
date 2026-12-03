@@ -71,7 +71,7 @@ seconds. Degraded grace (ADR-0042) does not extend a remote channel, because the
    with about 70,000 events and 1,400 starts in a 10-hour window: 8 ms per page of starts, under 0.1 ms per
    page of allows. Decision 6 keeps this off the request path and bounds how often it runs. Follow-up: ask
    WS9 for an index on (class, action, time) or a time-ordered cursor on its list, which makes each page a
-   range scan over the matching events only (see follow-up issue).
+   range scan over the matching events only (#127).
 
 ## Consequences
 
