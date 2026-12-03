@@ -74,7 +74,9 @@ UXT_SECRETS_FILE=/run/secrets/tour.json npm run tour -- run
    from it (`existing-http-app` and `existing-remote-app` from
    `existing_apps`, `totp-user` from a TOTP account, `siem-sink` and
    `webhook-stub` from their URLs, `keycloak-admin` and `break-glass` from
-   the secrets). A feature that needs a missing capability is **not run**,
+   the secrets). `long-running` is only ever declared: it admits features
+   that wait more than ten minutes, such as the expiry of a 15-minute
+   temporary grant. A feature that needs a missing capability is **not run**,
    never passed.
 3. **Sweep** (level full): run-scoped objects (`uxt-<yyyymmddhhmm>-<hex4>-…`)
    older than 24 hours are deleted.
@@ -147,6 +149,7 @@ accounts:
   user-allowed: { username: bob, password: "..." }     # in the existing apps' policy group
   user-denied:  { username: carol, password: "..." }   # outside it
   user-totp:    { username: tom, password: "...", totp_seed: "..." }
+  access-approver: { username: anna, password: "..." }  # only Access Approver; for the time-limited access features
   user-allowed@firefox: { username: bob-totp, password: "...", totp_seed: "..." }
 # keycloak_admin: { username: ..., password: ..., realm: master }   # enables keycloak-admin features
 # break_glass: { username: ..., password: ..., totp_seed: ... }      # enables break-glass features

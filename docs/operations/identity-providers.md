@@ -57,6 +57,16 @@ Claim mapping defaults: `preferred_username` for the user name, `email`, `name` 
    plane reaches Keycloak under another name, as in the k3d profile, make that name resolve inside the
    cluster rather than changing the issuer.
 
+5. **Person identifier for access requests** (ADR-0069). Approvers sign in through the admin client, users
+   through the portal client, and nobody may decide their own request. ZeroRay recognises the same person by the
+   claim in `person_id_claim` (default `sub`). `sub` is right only while neither client has a *Pairwise subject
+   identifier* mapper. With pairwise subjects, add a mapper to both clients that writes the same stable value
+   into the ID token (for example a *User Property* mapper for `id` into a claim `zeroray_person`, "Add to ID
+   token" on) and set `person_id_claim` to that claim name (`PATCH $ADMIN/identity-providers/{id}` or the
+   provider form, *Person identifier claim*). A user whose ID token lacks the claim still signs in, but cannot
+   request access, and an administrator without it cannot approve or reject. Changing the claim clears the stored
+   identifiers of the provider's users until their next claim refresh or login.
+
 The bundled Keycloak of the chart (`keycloak.bundled.enabled`) is a test dependency with a seeded realm and
 TOTP enforced. Use your own Keycloak in production.
 
@@ -75,6 +85,11 @@ TOTP enforced. Use your own Keycloak in production.
 5. Register the provider with `type: "entra"`, `issuer` `https://login.microsoftonline.com/<tenant id>/v2.0`, and
    `entra.tenant_id` set to the tenant ID, and `scopes` `["openid","profile","email","offline_access"]`, so that
    Entra issues the refresh token that the claim refresh every 15 minutes needs (section 5.2).
+
+**Person identifier.** Entra ID issues a different `sub` for each app registration, so ZeroRay identifies a
+person for access requests by `tid` and `oid` from the ID token (ADR-0069). Keep `profile` in the scopes: ZeroRay
+refuses to save an Entra ID provider without it, because the ID token would lack `oid`. `person_id_claim` is
+Keycloak only and is refused for Entra ID.
 
 **Group overage.** If a user is in more groups than fit into the token (about 200 for the ID token), Entra
 sends a reference to Microsoft Graph instead of the groups. ZeroRay detects this and logs a warning, but

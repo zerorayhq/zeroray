@@ -30,6 +30,31 @@ type LoginOptions struct {
 // (username, password, otp, totp, totpSecret), which the simulated identity
 // provider of package sim uses as well.
 func Login(ctx context.Context, b *Browser, o LoginOptions) error {
+	o = o.withClock(ctx)
+	portal, err := url.Parse(o.PortalURL)
+	if err != nil {
+		return err
+	}
+	q := url.Values{"return_to": {o.PortalURL + "/api/portal/v1/me"}}
+	if o.IdPID != "" {
+		q.Set("idp", o.IdPID)
+	}
+	page, err := b.Get(ctx, o.PortalURL+"/api/portal/v1/auth/start?"+q.Encode())
+	if err != nil {
+		return fmt.Errorf("start login: %w", err)
+	}
+	page, err = idpForms(ctx, b, page, portal.Hostname(), o)
+	if err != nil {
+		return err
+	}
+	if page.Status != 200 {
+		return fmt.Errorf("login ended on %s with status %d", page.URL.Path, page.Status)
+	}
+	return nil
+}
+
+// withClock fills in Now and Sleep.
+func (o LoginOptions) withClock(ctx context.Context) LoginOptions {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
@@ -45,36 +70,27 @@ func Login(ctx context.Context, b *Browser, o LoginOptions) error {
 			}
 		}
 	}
-	portal, err := url.Parse(o.PortalURL)
-	if err != nil {
-		return err
-	}
-	q := url.Values{"return_to": {o.PortalURL + "/api/portal/v1/me"}}
-	if o.IdPID != "" {
-		q.Set("idp", o.IdPID)
-	}
-	page, err := b.Get(ctx, o.PortalURL+"/api/portal/v1/auth/start?"+q.Encode())
-	if err != nil {
-		return fmt.Errorf("start login: %w", err)
-	}
+	return o
+}
+
+// idpForms completes the identity provider's forms that start with page
+// until the browser is back on home and returns that page.
+func idpForms(ctx context.Context, b *Browser, page *Page, home string, o LoginOptions) (*Page, error) {
 	otpRetried := false
 	lastKind := ""
 	for step := 0; step < 8; step++ {
-		if strings.EqualFold(page.URL.Hostname(), portal.Hostname()) {
-			if page.Status != 200 {
-				return fmt.Errorf("login ended on %s with status %d", page.URL.Path, page.Status)
-			}
-			return nil
+		if strings.EqualFold(page.URL.Hostname(), home) {
+			return page, nil
 		}
 		f, err := firstPostForm(page)
 		if err != nil {
-			return fmt.Errorf("identity provider page %s (status %d): %w", page.URL.Redacted(), page.Status, err)
+			return nil, fmt.Errorf("identity provider page %s (status %d): %w", page.URL.Redacted(), page.Status, err)
 		}
 		vals := f.values
 		switch {
 		case f.has("username") && f.has("password"):
 			if lastKind == "password" {
-				return errors.New("identity provider rejected the user name or password")
+				return nil, errors.New("identity provider rejected the user name or password")
 			}
 			vals.Set("username", o.User.Username)
 			vals.Set("password", o.User.Password)
@@ -85,10 +101,10 @@ func Login(ctx context.Context, b *Browser, o LoginOptions) error {
 			secret := SecretFromSetupForm(vals.Get("totpSecret"))
 			code, err := o.TOTP.Code(o.User.Username, secret, o.Now, o.Sleep)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if err := o.TOTP.Put(o.User.Username, secret); err != nil {
-				return fmt.Errorf("store TOTP secret: %w", err)
+				return nil, fmt.Errorf("store TOTP secret: %w", err)
 			}
 			vals.Set("totp", code)
 			if f.has("userLabel") {
@@ -98,11 +114,11 @@ func Login(ctx context.Context, b *Browser, o LoginOptions) error {
 		case f.has("otp"):
 			secret, ok := o.TOTP.Secret(o.User.Username)
 			if !ok {
-				return fmt.Errorf("user %s already has TOTP enrolled but the TOTP file holds no secret for it", o.User.Username)
+				return nil, fmt.Errorf("user %s already has TOTP enrolled but the TOTP file holds no secret for it", o.User.Username)
 			}
 			if lastKind == "otp" {
 				if otpRetried {
-					return errors.New("identity provider rejected the TOTP code twice")
+					return nil, errors.New("identity provider rejected the TOTP code twice")
 				}
 				otpRetried = true
 				// A rejected code is usually one used in this period already.
@@ -110,20 +126,20 @@ func Login(ctx context.Context, b *Browser, o LoginOptions) error {
 			}
 			code, err := o.TOTP.Code(o.User.Username, secret, o.Now, o.Sleep)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			vals.Set("otp", code)
 			f.kind = "otp"
 		default:
-			return fmt.Errorf("unexpected identity provider form at %s", page.URL.Redacted())
+			return nil, fmt.Errorf("unexpected identity provider form at %s", page.URL.Redacted())
 		}
 		lastKind = f.kind
 		page, err = b.PostForm(ctx, f.action, vals)
 		if err != nil {
-			return fmt.Errorf("submit %s form: %w", f.kind, err)
+			return nil, fmt.Errorf("submit %s form: %w", f.kind, err)
 		}
 	}
-	return errors.New("login did not return to the portal")
+	return nil, errors.New("login did not return from the identity provider")
 }
 
 type form struct {

@@ -23,8 +23,8 @@ type eventName struct {
 	success, failure int
 }
 
-// names is the table of api/spec/audit-cef-mapping.md section 4; a test
-// fails when it and the IF-8 schema disagree.
+// names is the table of api/spec/audit-cef-mapping.md section 4; tests
+// fail when it differs from that table or from the IF-8 schema.
 var names = map[string]eventName{
 	"access.allow":               {"Access allowed", 3, 3},
 	"access.deny":                {"Access denied", 5, 5},
@@ -33,6 +33,14 @@ var names = map[string]eventName{
 	"access.revoke":              {"Access revoked", 5, 5},
 	"access.recording_start":     {"Session recording started", 3, 7},
 	"access.recording_end":       {"Session recording ended", 3, 7},
+	"access.request_create":      {"Access requested", 3, 3},
+	"access.request_approve":     {"Access request approved", 5, 5},
+	"access.request_reject":      {"Access request rejected", 3, 3},
+	"access.request_cancel":      {"Access request cancelled", 2, 2},
+	"access.request_expire":      {"Access request expired", 3, 3},
+	"access.grant_revoke":        {"Temporary access revoked", 5, 5},
+	"access.grant_expire":        {"Temporary access expired", 3, 3},
+	"access.grant_use":           {"Temporary access used", 4, 4},
 	"auth.login":                 {"User login", 3, 5},
 	"auth.logout":                {"User logout", 3, 3},
 	"auth.refresh":               {"Session refreshed", 2, 5},
@@ -57,6 +65,8 @@ var names = map[string]eventName{
 	"system.recording_delete":    {"Recording deleted by retention", 4, 7},
 	"system.chain_verify":        {"Audit chain verified", 3, 10},
 	"system.siem_delivery":       {"SIEM delivery state", 3, 7},
+	"system.host_key_pin":        {"SSH host key pinned on first use", 4, 7},
+	"system.host_key_mismatch":   {"SSH host key mismatch", 8, 8},
 	"system.lockout":             {"Enrollment locked out", 7, 7},
 }
 

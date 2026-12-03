@@ -6,6 +6,7 @@ flow A, and the requirement traceability report for gate M1 (NFR-QA-01). Design:
 | Path | Content |
 | --- | --- |
 | `flow_a_test.go`, `flow_c_test.go` | Go scenarios, run against the simulated or a live system |
+| `access_request_test.go` | Time-limited access with approval (ADR-0069, priority L), live only: request, refusal order, API-token approval refused, rejection and cancellation; with an approver login also no self-decision, approval, use, revocation within 10 seconds and, optionally, expiry |
 | `security_test.go` | Security tests of the threat model ([docs/security/threat-model.md](../../docs/security/threat-model.md)): stolen session cookie replayed from another browser, MFA required by policy (FR-IDN-04) |
 | `harness/` | Configuration, login driver (password and TOTP), API clients, flow helpers |
 | `harness/sim/` | Real data plane (edge, tunnel server) and ray with a simulated control plane and identity provider |
@@ -51,6 +52,9 @@ never logged; keep them out of the repository.
 | `ZERORAY_E2E_IDP_ID` | no | Identity provider ID; default the first enabled one |
 | `ZERORAY_E2E_REMOTE_TARGETS` | no | Sample remote-access targets as seen from the ray, for flow B in the browsers, for example `ssh=target-ssh:22,telnet=target-telnet:23,vnc=target-vnc:5900,rdp=target-rdp:3389` (the k3d install writes it) |
 | `ZERORAY_E2E_REMOTE_USER`, `ZERORAY_E2E_REMOTE_PASSWORD` | with remote targets | Account on the sample remote targets; `e2eprepare` stores it on each remote application (FR-ACC-06) |
+| `ZERORAY_E2E_APPROVER_USER`, `ZERORAY_E2E_APPROVER_PASSWORD` | no | Person who approves access requests in the admin UI through the identity provider's `admin_client`; default the allowed user |
+| `ZERORAY_E2E_APPROVER_GROUP` | no | A group of the approver that the access request scenario maps to Access Approver for its run (and removes again); default `ZERORAY_E2E_ALLOWED_GROUP` |
+| `ZERORAY_E2E_ACCESS_EXPIRY` | no | `1` also lets a 15-minute temporary grant expire (FR-POL-10); run `go test` with `-timeout 30m` |
 | `ZERORAY_E2E_TIMEOUT` | no | Wait for eventual states, default `60s` |
 | `ZERORAY_E2E_CONTROLPLANE_STOP_CMD`, `ZERORAY_E2E_CONTROLPLANE_START_CMD` | for the control plane drill | Make the control plane unreachable for the data plane and bring it back; each returns once the state is reached |
 | `ZERORAY_E2E_DATAPLANE_KILL_CMD` | for the replica drill | Kills one data plane replica without a graceful shutdown |
@@ -79,6 +83,32 @@ npx playwright test             # writes results.json
 application per sample target. Flow B logs in once per browser and launches each of them from the portal; it
 passes when the IF-7 channel delivers the first Guacamole `sync` instruction from the target. Without the live
 settings and the fixture the browser tests skip; without remote targets flow B skips.
+
+## Time-limited access
+
+Two live-only scenarios of ADR-0069 (priority L). Both publish two applications: one the allowed group may open
+and everybody else may request for at most an hour, and one nobody may open without a request.
+
+- `TestAccessRequest_RequestRejectCancel` (FR-POL-09, FR-AUD-05) needs no approver and runs on k3d. The denied
+  user requests access in the portal API and gets the refusals in the order of ADR-0069 decision 4: not
+  requestable (404 `not_found`), an active grant (409 `access_active`), a pending request (409
+  `request_pending`), already allowed (409 `access_allowed`), and last the duration (422
+  `duration_out_of_range`); `access_active` needs an approved grant and is checked in the next test. Each
+  refusal is also sent with an out-of-range duration, so a duration check that
+  came too early would show. A System Administrator token is refused approval with the role table's 403, a
+  Policy Administrator token with 403 `approval_requires_user`; that token then rejects the request with a
+  comment the user reads, and the user cancels another one.
+- `TestAccessRequest_ApproveUseRevoke` (FR-POL-08 to FR-POL-10, FR-ADM-05, FR-AUD-05) needs a person as
+  approver and skips at the start when the identity provider has no `admin_client`. It removes leftover
+  "e2e access approvers" mappings, maps the approver's group to Access Approver for its run, and logs the
+  approver in to the admin UI. The approver is refused a decision on their own request
+  (`self_decision_forbidden`), approves the user's request for 30 of the 60 minutes, a new request is refused
+  with `access_active`, the user reaches the target with `temporary_access_until` on the launcher, and revoking
+  the grant must refuse the user within 10 seconds. With `ZERORAY_E2E_ACCESS_EXPIRY=1` a 15-minute grant also
+  expires.
+
+Every step is checked in the audit log. Each test keeps within 4 minutes (25 with the expiry), because CI runs
+`go test` with the default 10-minute timeout. The simulated system skips both.
 
 ## Fault injection drills
 

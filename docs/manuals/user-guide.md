@@ -20,6 +20,7 @@ Contents:
 9. [Language](#9-language)
 10. [Troubleshooting](#10-troubleshooting)
 11. [Privacy and good practice](#11-privacy-and-good-practice)
+12. [Requesting time-limited access](#12-requesting-time-limited-access)
 
 ## 1. What you need
 
@@ -98,6 +99,8 @@ application you are not allowed to use is not shown at all.
 - Each tile shows the name, a short description and the kind: **Web application**, **Remote desktop (RDP)**,
   **Remote desktop (VNC)**, **Terminal (SSH)** or **Terminal (Telnet)**.
 - **Recorded** marks an application whose sessions are recorded (section 7).
+- **Access until <time>** marks an application you can open because an approver granted you time-limited
+  access (section 12).
 - Use **Search applications** to filter the list by name or description.
 - Select a tile to open the application.
 
@@ -244,3 +247,31 @@ of the application.
 - Never share your authenticator codes, security key or sign-in links.
 - Sign out when you finish and lock your device when you leave it.
 - Report a lost phone or security key, and anything that looks wrong, to your administrator at once.
+
+## 12. Requesting time-limited access
+
+Your organisation may let you ask for access to some applications for a limited time. If it does, the list of
+applications has **Request access** and **My requests**.
+
+1. Select **Request access**. The page lists only the applications you may request; if it says there are none,
+   ask your administrator.
+2. Choose the application and a **Duration**: one of the offered times or **Other duration** in whole minutes,
+   from 15 minutes up to the maximum the page shows.
+3. Explain in **Justification** why you need access, for example with a ticket number. Do not enter passwords
+   or other secrets: approvers see the text, and it is kept in the audit log.
+4. Select **Send request**. The request appears under **My requests** as *Waiting for a decision*, with the time
+   by which it must be decided (usually 24 hours); after that it shows *Expired without a decision*.
+
+Approvers see your request in their admin console; you get no email. Check **My requests** for the decision and
+the approver's comment. While a request is waiting you can **Cancel** it.
+
+When it is approved, access starts at once and lasts for the approved time, which may be shorter than you asked
+for. The application appears in your list with **Access until <time>**. The usual rules still apply while you
+use it: for example two-step verification, office hours or network locations your organisation requires. If the
+application shows **Access denied** although you have an approved request, one of those conditions is not met
+right now.
+
+Access ends on its own at the shown time, and an administrator can end it earlier; open sessions to the
+application end within a few seconds. You cannot extend access or start it later: send a new request when you
+need access again. The **Access denied** page has no request button; use **Request access** in the list of
+applications.

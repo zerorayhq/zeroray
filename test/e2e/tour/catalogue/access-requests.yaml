@@ -7,79 +7,122 @@ features:
     requirements: [FR-POL-08, FR-POL-09, FR-ADM-05, FR-AUD-05]
     owner: { ws: 7, agent: admin-ui-engineer }
     status: planned
+    note: Spec written (ADR-0069), not yet run against a live installation; activate after a passing run on an install with an admin client and an Access Approver account.
     level: full
-    roles: [user-denied, policy-admin]
-    needs: [existing-http-app]
+    roles: [system-admin, policy-admin, user-denied]
+    needs: [existing-http-app, app-routing]
     covers:
       pages: [/access-requests]
       operations: [listAccessRequests, getAccessRequest, approveAccessRequest]
       portal_routes: [/requests/new]
-    given: The profile names an HTTP application whose policy lets the denied user request access with a temporary_access rule.
+    given: The tour publishes a run-scoped copy of the profile's HTTP application whose policy holds only a temporary_access rule with a maximum of four hours.
     steps:
       - The user opens Request access in the portal, picks the application, one hour and a justification, and sends the request.
-      - The Policy Administrator sees the pending badge, opens Access requests and approves the request with a shorter duration.
+      - The Policy Administrator sees the pending badge, opens Access requests and approves the request for 30 minutes with a comment.
       - The user opens the application from the launcher.
     expect:
-      - The application opens, the launcher shows when access ends, and the request, the approval and the first use are audited.
-    note: Priority L (ADR-0069); the WS7 admin pages are built (web/admin/e2e/access-requests.spec.ts covers them against the fake Admin API); waits for the WS3 and WS8 implementations and for an Access Approver tour role.
+      - The application opens, the launcher shows when access ends, the grant lasts 30 minutes, and the request, the approval and the first use are audited.
+    spec: scenarios/access-requests/request-and-approve.spec.ts
 
   - id: access-requests.reject
     title: An approver rejects an access request with a comment the user sees
     requirements: [FR-POL-09, FR-ADM-05, FR-AUD-05]
     owner: { ws: 7, agent: admin-ui-engineer }
     status: planned
+    note: Spec written (ADR-0069), not yet run against a live installation; activate after a passing run on an install with an admin client and an Access Approver account.
     level: full
-    roles: [user-denied, policy-admin]
-    needs: [existing-http-app]
+    roles: [system-admin, policy-admin, user-denied]
+    needs: [existing-http-app, app-routing]
     covers:
       pages: [/access-requests]
       operations: [rejectAccessRequest]
       portal_routes: [/requests]
+    given: The tour publishes a run-scoped requestable application as in access-requests.request-and-approve.
     steps:
       - The user requests access to the requestable application.
       - The Policy Administrator rejects the request with a comment.
     expect:
       - My requests in the portal shows the rejection and the comment, the application stays closed, and the rejection is audited.
-    note: Priority L (ADR-0069); the WS7 reject dialog is built and covered against the fake Admin API; waits for the WS3 and WS8 implementations.
+    spec: scenarios/access-requests/reject.spec.ts
 
   - id: access-requests.revoke-ends-session
     title: Revoking a temporary grant ends the user's session within 10 seconds
     requirements: [FR-POL-10, FR-ADM-05, FR-AUD-05]
     owner: { ws: 7, agent: admin-ui-engineer }
     status: planned
+    note: Spec written (ADR-0069), not yet run against a live installation; activate after a passing run on an install with an admin client and an Access Approver account.
     level: full
-    roles: [user-denied, policy-admin]
-    needs: [existing-http-app]
+    roles: [system-admin, policy-admin, user-denied]
+    needs: [existing-http-app, app-routing]
     covers:
       pages: [/temporary-grants]
       operations: [listTemporaryGrants, getTemporaryGrant, revokeTemporaryGrant]
+    given: The tour publishes a run-scoped requestable application as in access-requests.request-and-approve.
     steps:
       - The user holds an approved temporary grant and has the application open.
       - The Policy Administrator revokes the grant in Temporary grants with a reason.
     expect:
-      - Within 10 seconds the application shows the access-denied page, the grant is listed as revoked, and the revocation is audited.
-    note: Priority L (ADR-0069); the WS7 revoke dialog is built and covered against the fake Admin API; waits for the WS3 implementation.
+      - Within 10 seconds the application refuses the user, the grant is listed as revoked with the reason, and the revocation is audited.
+    spec: scenarios/access-requests/revoke-ends-session.spec.ts
+
+  - id: access-requests.expiry
+    title: A temporary grant ends on its own when its time is up
+    requirements: [FR-POL-10, FR-AUD-05]
+    status: planned
+    note: Spec written (ADR-0069), not yet run against a live installation; activate after a passing run on an install with an admin client and an Access Approver account.
+    level: full
+    roles: [system-admin, policy-admin, user-denied]
+    needs: [existing-http-app, app-routing, long-running]
+    covers: {}
+    given: The shortest grant is 15 minutes, so this feature takes about 17 minutes and runs only where the profile declares long-running.
+    steps:
+      - The user requests 15 minutes of access with a custom duration in the portal and the Policy Administrator approves it.
+      - The user opens the application and keeps the session until the grant's end time has passed.
+    expect:
+      - Within 10 seconds after the end the application refuses the user, the launcher no longer lists it, My requests shows the access as expired, and the expiry is audited.
+    spec: scenarios/access-requests/expiry.spec.ts
 
   - id: access-requests.no-self-approval
     title: Nobody can approve their own access request
     requirements: [FR-ADM-05]
     status: planned
+    note: Spec written (ADR-0069), not yet run against a live installation; activate after a passing run on an install with an admin client and an Access Approver account.
     level: full
-    roles: [policy-admin]
-    needs: [existing-http-app]
+    roles: [system-admin, policy-admin]
+    needs: [existing-http-app, app-routing]
     covers: {}
+    given: The Policy Administrator's account also signs in to the portal as a user, through the portal's own client.
     steps:
       - A Policy Administrator who is also a portal user requests access to the requestable application.
       - The same person opens the request in Access requests.
     expect:
-      - The approve and reject buttons are absent and the Admin API refuses the approval with 403.
-    note: Priority L (ADR-0069); the admin UI hides the buttons from allowed_actions (covered against the fake Admin API); needs the WS3 implementation and a tour user who is both a portal user and a Policy Administrator.
+      - The approve and reject buttons are absent, allowed_actions is empty, the Admin API refuses approval and rejection with 403 self_decision_forbidden, and the request stays pending.
+    spec: scenarios/access-requests/no-self-approval.spec.ts
+
+  - id: access-requests.approver-role
+    title: An Access Approver decides requests and sees nothing else
+    requirements: [FR-ADM-05]
+    status: planned
+    note: Spec written (ADR-0069), not yet run against a live installation; activate after a passing run on an install with an admin client and an Access Approver account.
+    level: full
+    roles: [system-admin, policy-admin, access-approver, user-denied]
+    needs: [existing-http-app, app-routing]
+    covers: {}
+    given: The access-approver account is in a group that an admin role mapping gives the Access Approver role and no other.
+    steps:
+      - The Access Approver opens the admin UI.
+      - The user requests two hours of access and the Access Approver approves the request without changing the duration.
+      - The Access Approver opens the Policies page by its address.
+    expect:
+      - The admin UI opens on Access requests and shows only Access requests and Temporary grants, Policies shows the permission page, the request is approved for two hours by an admin user, and the user opens the application.
+    spec: scenarios/access-requests/approver-role.spec.ts
 
   - id: access-requests.policy-rule
     title: A Policy Administrator makes an application requestable with a temporary access rule and dry-runs it
     requirements: [FR-POL-08]
     owner: { ws: 7, agent: admin-ui-engineer }
     status: planned
+    note: Spec written (ADR-0069), not yet run against a live installation; activate after a passing run on an install with an admin client and an Access Approver account.
     level: full
     roles: [policy-admin]
     covers: {}
@@ -88,4 +131,4 @@ features:
       - Policy Administrator dry-runs the policy for a described user of the test identity provider, once without and once with an assumed temporary grant.
     expect:
       - The saved document holds the rule with max_hours 4; the dry-run shows that the user could request access for at most four hours, and with the assumed grant that the allow depends on it.
-    note: Priority L (ADR-0069); the WS7 editor and dry-run fields are built (web/admin/e2e/access-requests.spec.ts); waits for the WS3 engine and save-time validation of temporary_access.
+    spec: scenarios/access-requests/policy-rule.spec.ts
