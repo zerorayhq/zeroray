@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -238,8 +239,13 @@ func (a *Agent) reportHostKey(t *tunnelclient.Tunnel, claims *GrantClaims, key s
 		// The tunnel still runs on a superseded certificate, which the
 		// control plane accepts only briefly; the tunnel is being rotated
 		// (Client.Rotate) and a later first-use stream reports the key.
-		a.log.Debug("ssh host key report skipped: tunnel certificate superseded, tunnel rotating",
-			"application_id", claims.AppID, "jti", claims.JTI)
+		// Logged at Info, at most once per interval, so a superseded
+		// tunnel that lingers is visible at the default level.
+		if ok, suppressed := a.supersededLog.allow(a.o.Now()); ok {
+			a.log.Info("ssh host key report skipped: tunnel certificate superseded, tunnel rotating",
+				"application_id", claims.AppID, "jti", claims.JTI, "tunnel_id", t.ID,
+				"suppressed_since_last", suppressed)
+		}
 		return
 	}
 	if cert == nil || cert.Leaf == nil {
@@ -300,4 +306,30 @@ func fingerprintOf(key string) string {
 		return ""
 	}
 	return k.Fingerprint()
+}
+
+// supersededLogInterval is the minimum gap between two "report skipped,
+// tunnel superseded" log lines.
+const supersededLogInterval = time.Minute
+
+// logThrottle lets one log line through per supersededLogInterval and
+// counts the ones it held back.
+type logThrottle struct {
+	mu         sync.Mutex
+	last       time.Time
+	suppressed int
+}
+
+// allow reports whether a line may be logged at now and, if so, how many
+// were suppressed since the last one.
+func (l *logThrottle) allow(now time.Time) (bool, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.last.IsZero() && now.Sub(l.last) < supersededLogInterval {
+		l.suppressed++
+		return false, 0
+	}
+	n := l.suppressed
+	l.last, l.suppressed = now, 0
+	return true, n
 }

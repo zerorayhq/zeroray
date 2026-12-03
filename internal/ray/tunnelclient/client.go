@@ -52,7 +52,10 @@ type Handler interface {
 	// when r.ray_revoked is set.
 	HandleRevoke(t *Tunnel, r *tunnelv1.Revoke)
 	// HandleStream owns a data stream the data plane opened; it must close
-	// conn.
+	// conn. The stream counts as open on its tunnel until HandleStream
+	// returns, so a rotated tunnel is retired only after that (or at its
+	// certificate's expiry); HandleStream should return only when the
+	// stream is finished.
 	HandleStream(t *Tunnel, conn net.Conn)
 	// Health returns the periodic health report.
 	Health() *tunnelv1.Health
@@ -99,10 +102,15 @@ type Client struct {
 	tunnels  map[*Tunnel]struct{}
 	draining bool
 	drainDL  time.Time
-	revoked  atomic.Bool
-	stop     chan struct{}
-	stopOnce sync.Once
-	nextEP   atomic.Uint64
+	// rotateGen counts Rotate calls. A tunnel remembers the generation
+	// from before its TLS handshake and is rotated on registration when
+	// a Rotate happened meanwhile: it may present the superseded
+	// certificate, and Rotate only reaches registered tunnels.
+	rotateGen uint64
+	revoked   atomic.Bool
+	stop      chan struct{}
+	stopOnce  sync.Once
+	nextEP    atomic.Uint64
 }
 
 // New validates the configuration and returns a client.
@@ -222,8 +230,14 @@ func (c *Client) slot(ctx context.Context, n int) {
 // presents the current certificate), then the old one gets Drain, stops
 // taking streams and closes once its streams ended or at the old
 // certificate's expiry.
+//
+// A tunnel whose handshake is in flight is rotated as soon as it
+// registers (see rotateGen). Repeated calls are safe: a tunnel is rotated
+// at most once, and its replacement is rotated again only when it may
+// carry a certificate older than the latest Rotate.
 func (c *Client) Rotate() {
 	c.mu.Lock()
+	c.rotateGen++
 	ts := c.snapshotLocked()
 	c.mu.Unlock()
 	for _, t := range ts {
@@ -369,6 +383,10 @@ func (c *Client) connect(ctx context.Context) (*Tunnel, error) {
 		return nil, errors.New("tunnelclient: no tunnel endpoint")
 	}
 	addr := eps[(c.nextEP.Add(1)-1)%uint64(len(eps))]
+	// Read the rotation generation before any certificate is presented.
+	c.mu.Lock()
+	gen := c.rotateGen
+	c.mu.Unlock()
 	if c.cfg.DialSecured != nil {
 		hctx, cancel := context.WithTimeout(ctx, c.cfg.HandshakeTimeout)
 		defer cancel()
@@ -376,7 +394,7 @@ func (c *Client) connect(ctx context.Context) (*Tunnel, error) {
 		if err != nil {
 			return nil, err
 		}
-		return c.handshake(hctx, conn, nil)
+		return c.handshake(hctx, conn, nil, gen)
 	}
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -418,12 +436,13 @@ func (c *Client) connect(ctx context.Context) (*Tunnel, error) {
 		_ = conn.Close()
 		return nil, fmt.Errorf("tunnelclient: %s did not negotiate ALPN %s", addr, tunnelframe.ALPN)
 	}
-	return c.handshake(hctx, conn, presented)
+	return c.handshake(hctx, conn, presented, gen)
 }
 
 // handshake runs yamux and the Hello exchange on an established connection;
-// cert is the client certificate presented in its TLS handshake, if known.
-func (c *Client) handshake(ctx context.Context, conn net.Conn, cert *tls.Certificate) (*Tunnel, error) {
+// cert is the client certificate presented in its TLS handshake, if known,
+// and gen the rotation generation read before that handshake.
+func (c *Client) handshake(ctx context.Context, conn net.Conn, cert *tls.Certificate, gen uint64) (*Tunnel, error) {
 	session, err := yamux.Client(conn, yamuxConfig())
 	if err != nil {
 		_ = conn.Close()
@@ -479,6 +498,11 @@ func (c *Client) handshake(ctx context.Context, conn net.Conn, cert *tls.Certifi
 	draining := c.draining
 	dl := c.drainDL
 	c.tunnels[t] = struct{}{}
+	if c.rotateGen != gen {
+		// A renewal overlapped the handshake: the slot replaces this
+		// tunnel right away, like one Rotate reached (FR-CON-02).
+		t.rotateOnce.Do(func() { close(t.rotate) })
+	}
 	c.mu.Unlock()
 	go t.readLoop()
 	go t.keepalive()
