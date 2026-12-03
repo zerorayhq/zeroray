@@ -133,8 +133,7 @@ type report struct {
 }
 
 // check is one named pinning rule. The checks run in order; a later check
-// may rely on what an earlier one loaded. A check of the ray's
-// applied configuration revision (#167) is added here as one more check.
+// may rely on what an earlier one loaded.
 type check struct {
 	name string
 	run  func(ctx context.Context, h *Handler, r *report) error
@@ -145,6 +144,7 @@ var checks = []check{
 	{"certificate", checkCertificate},
 	{"ray", checkRay},
 	{"application", checkApplication},
+	{"config_revision", checkConfigRevision},
 	{"grant", checkGrant},
 }
 
@@ -164,14 +164,16 @@ func (h *Handler) Report(ctx context.Context, rayID string, msg *edgev1.SshHostK
 	for _, c := range checks {
 		if err := c.run(ctx, h, r); err != nil {
 			h.logger().WarnContext(ctx, "ssh host key report dropped", "check", c.name, "error", err,
-				"ray_id", rayID, "application_id", msg.GetApplicationId(), "grant_jti", msg.GetGrantJti())
+				"ray_id", rayID, "application_id", msg.GetApplicationId(), "grant_jti", msg.GetGrantJti(),
+				"config_revision", msg.GetConfigRevision())
 			return Dropped
 		}
 	}
 	res, err := h.apply(ctx, r)
 	if err != nil {
 		h.logger().WarnContext(ctx, "ssh host key report dropped", "check", "pin", "error", err,
-			"ray_id", rayID, "application_id", r.app.ID, "grant_jti", msg.GetGrantJti())
+			"ray_id", rayID, "application_id", r.app.ID, "grant_jti", msg.GetGrantJti(),
+			"config_revision", msg.GetConfigRevision())
 		return Dropped
 	}
 	h.logger().InfoContext(ctx, "ssh host key report", "result", res.String(), "ray_id", rayID,
@@ -283,6 +285,26 @@ func checkApplication(ctx context.Context, h *Handler, r *report) error {
 	return nil
 }
 
+// checkConfigRevision: a report bound to a configuration revision
+// (config_revision not 0) comes from a configuration at or after the
+// application's last pin reset revision, so the ray dialed the target as
+// it is since that reset (ADR-0050 decision 12). A report with
+// config_revision 0 comes from a ray built before the field and is checked
+// without this rule. The conditional write (apply) checks it again against
+// the row it writes, so a reset that commits meanwhile is not missed.
+func checkConfigRevision(_ context.Context, _ *Handler, r *report) error {
+	return staleRevision(r.signed.ConfigRevision, r.app.SSHHostKeyResetRevision)
+}
+
+// staleRevision is the rule of checkConfigRevision for a report from
+// revision rev and an application whose last pin reset is revision reset.
+func staleRevision(rev, reset uint64) error {
+	if rev != 0 && rev < reset {
+		return fmt.Errorf("configuration revision %d is older than the last pin reset (revision %d)", rev, reset)
+	}
+	return nil
+}
+
 // checkGrant: grant_jti names a grant issued for the application and its
 // group, not expired (with GrantExpirySkew) at arrival, and observed_at
 // lies between its iat minus ObservedSkew and the arrival plus
@@ -327,7 +349,7 @@ func (h *Handler) apply(ctx context.Context, r *report) (Result, error) {
 	res := Dropped
 	err = h.Store.Tx(ctx, func(tx pgx.Tx) error {
 		res = Dropped
-		pinned, err := store.PinSSHHostKey(ctx, tx, r.app.ID, r.app.RayGroupID, pin, r.grant.IssuedAt)
+		pinned, err := store.PinSSHHostKey(ctx, tx, r.app.ID, r.app.RayGroupID, pin, r.grant.IssuedAt, r.signed.ConfigRevision)
 		if err != nil {
 			return err
 		}
@@ -363,6 +385,11 @@ func (h *Handler) apply(ctx context.Context, r *report) (Result, error) {
 			// nor counts as a mismatch, and cannot take the mismatch audit
 			// slot (ADR-0050 decision 5).
 			return errors.New("grant was issued before the last pin reset")
+		case staleRevision(r.signed.ConfigRevision, cur.SSHHostKeyResetRevision) != nil:
+			// The ray dialed the target from a configuration older than
+			// the last pin reset: like a stale grant, neither a pin nor a
+			// mismatch (ADR-0050 decision 12).
+			return staleRevision(r.signed.ConfigRevision, cur.SSHHostKeyResetRevision)
 		case !ok:
 			// No key and a grant after the reset, yet the write did not
 			// pin: a concurrent change; the next report decides.

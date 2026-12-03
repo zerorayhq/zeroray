@@ -445,7 +445,14 @@ func (s *Server) CreateApplication(ctx context.Context, req adminapi.CreateAppli
 		if out, err = s.applicationToAPI(stored); err != nil {
 			return err
 		}
-		if _, err := store.BumpRevision(ctx, tx, "application created"); err != nil {
+		rev, err := store.BumpRevision(ctx, tx, "application created")
+		if err != nil {
+			return err
+		}
+		// Every configuration from this revision on carries the new
+		// application, so a host key report from an older one cannot be
+		// about it (ADR-0050 decision 12).
+		if err := store.SetSSHHostKeyResetRevision(ctx, tx, stored.ID, rev); err != nil {
 			return err
 		}
 		extra := map[string]any{}
@@ -624,8 +631,17 @@ func (s *Server) UpdateApplication(ctx context.Context, req adminapi.UpdateAppli
 			}
 			queued = true
 		}
-		if _, err := store.BumpRevision(ctx, tx, "application updated"); err != nil {
+		rev, err := store.BumpRevision(ctx, tx, "application updated")
+		if err != nil {
 			return err
+		}
+		// A pin reset keeps the revision it was published with: a host
+		// key report from an older configuration may name the target from
+		// before the reset (ADR-0050 decision 12).
+		if next.ResetSSHHostKey {
+			if err := store.SetSSHHostKeyResetRevision(ctx, tx, stored.ID, rev); err != nil {
+				return err
+			}
 		}
 		extra := map[string]any{"etag_before": ETag(cur.Version), "etag_after": ETag(stored.Version)}
 		if credsDropped && !stored.PasswordSet && !stored.PrivateKeySet {

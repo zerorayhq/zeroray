@@ -203,7 +203,8 @@ func reports(h *sshHarness) []*tunnelv1.SshHostKeyReport {
 // exchange, in guacd's host key order (ECDSA before Ed25519), hands it to
 // the gateway before the stream is accepted, and
 // sends one SshHostKeyReport signed by its client certificate that
-// hostkey.Verify accepts.
+// hostkey.Verify accepts, bound to the configuration revision the target
+// came from (ADR-0050 decision 12).
 func TestSSHHostKeyFirstUse_FR_ACC_03(t *testing.T) {
 	target := startSSHTarget(t, ed25519Signer(t), ecdsaSigner(t), rsaSigner(t))
 	h := startSSH(t, target.host, target.port, "", true)
@@ -220,7 +221,7 @@ func TestSSHHostKeyFirstUse_FR_ACC_03(t *testing.T) {
 	}
 	m := h.tun.WaitFor(wait, func(m *tunnelv1.ControlMessage) bool { return m.GetSshHostKeyReport() != nil })
 	r := m.GetSshHostKeyReport()
-	if r.GetApplicationId() != h.sshApp || r.GetGrantJti() != jti || r.GetHostKey() != want {
+	if r.GetApplicationId() != h.sshApp || r.GetGrantJti() != jti || r.GetHostKey() != want || r.GetConfigRevision() != 1 {
 		t.Fatalf("report %v", r)
 	}
 	if at := r.GetObservedAt().AsTime(); at.Before(before) || at.After(time.Now().Add(time.Second)) {
@@ -229,7 +230,7 @@ func TestSSHHostKeyFirstUse_FR_ACC_03(t *testing.T) {
 	cert := h.state.Certificate().Leaf
 	if err := hostkey.Verify(hostkey.Report{
 		ApplicationID: r.GetApplicationId(), GrantJTI: r.GetGrantJti(), HostKey: r.GetHostKey(),
-		CertificateSerial: r.GetCertificateSerial(), ObservedAt: r.GetObservedAt().AsTime(),
+		CertificateSerial: r.GetCertificateSerial(), ObservedAt: r.GetObservedAt().AsTime(), ConfigRevision: r.GetConfigRevision(),
 	}, r.GetSignature(), cert); err != nil {
 		t.Fatalf("report signature: %v", err)
 	}
@@ -531,4 +532,51 @@ func validateAuditEvent(t *testing.T, raw []byte) {
 	if err := s.Validate(inst); err != nil {
 		t.Fatalf("audit event %s violates audit-event.json: %v", raw, err)
 	}
+}
+
+// TestSSHHostKeyReportConfigRevision_FR_ACC_03 covers ADR-0050 decision 12
+// (#123): the report carries the revision of the configuration whose
+// application entry the stream dialed, inside the v2 signature, so the
+// same report without the revision does not verify; ConfigStore returns the
+// entry with that revision.
+func TestSSHHostKeyReportConfigRevision_FR_ACC_03(t *testing.T) {
+	target := startSSHTarget(t, ed25519Signer(t))
+	h := startSSH(t, target.host, target.port, "", true)
+	entry := &tunnelv1.RayApplication{
+		ApplicationId: h.sshApp, Protocol: commonv1.ApplicationProtocol_APPLICATION_PROTOCOL_SSH,
+		TargetHost: target.host, TargetPort: target.port,
+	}
+	sendConfig(t, h.tun, h.pki.Sign(t, h.pki.Config(4, h.group, entry)))
+	eventually(t, "configuration 4", func() bool { return h.store.Revision() == 4 })
+	if app, rev, ok := h.store.ApplicationWithRevision(h.sshApp); !ok || rev != 4 || app.GetTargetHost() != target.host {
+		t.Fatalf("ApplicationWithRevision: %v %d %v", app, rev, ok)
+	}
+	if _, rev, ok := h.store.ApplicationWithRevision(newID(t)); ok || rev != 0 {
+		t.Fatalf("unknown application: %d %v", rev, ok)
+	}
+
+	_, g := h.grant(t)
+	res, conn := open(t, h.tun, h.remoteOpen(h.sshApp, g))
+	if conn == nil {
+		t.Fatalf("first-use ssh stream rejected: %v", res)
+	}
+	defer func() { _ = conn.Close() }()
+	m := h.tun.WaitFor(wait, func(m *tunnelv1.ControlMessage) bool { return m.GetSshHostKeyReport() != nil })
+	r := m.GetSshHostKeyReport()
+	if r.GetConfigRevision() != 4 {
+		t.Fatalf("config_revision %d, want 4", r.GetConfigRevision())
+	}
+	signed := hostkey.Report{
+		ApplicationID: r.GetApplicationId(), GrantJTI: r.GetGrantJti(), HostKey: r.GetHostKey(),
+		CertificateSerial: r.GetCertificateSerial(), ObservedAt: r.GetObservedAt().AsTime(), ConfigRevision: 4,
+	}
+	cert := h.state.Certificate().Leaf
+	if err := hostkey.Verify(signed, r.GetSignature(), cert); err != nil {
+		t.Fatalf("v2 report signature: %v", err)
+	}
+	signed.ConfigRevision = 0
+	if err := hostkey.Verify(signed, r.GetSignature(), cert); err == nil {
+		t.Fatal("the report verifies without its configuration revision")
+	}
+	echoOK(t, conn)
 }

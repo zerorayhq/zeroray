@@ -198,6 +198,21 @@ func (s *ConfigStore) Application(id string) (*tunnelv1.RayApplication, bool) {
 	return a, ok
 }
 
+// ApplicationWithRevision returns the allow-list entry for an application
+// together with the revision of the configuration it was taken from, read
+// under one lock, so the revision always belongs to that entry even while a
+// newer configuration is applied. A host key report names this revision
+// (IF-3 SshHostKeyReport.config_revision, ADR-0050 decision 12).
+func (s *ConfigStore) ApplicationWithRevision(id string) (*tunnelv1.RayApplication, uint64, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	a, ok := s.apps[id]
+	if !ok {
+		return nil, 0, false
+	}
+	return a, s.cfg.GetRevision(), true
+}
+
 // Applications returns the allow-list.
 func (s *ConfigStore) Applications() []*tunnelv1.RayApplication {
 	return s.Current().GetApplications()

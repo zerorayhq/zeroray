@@ -30,6 +30,10 @@ type Application struct {
 	// SSHHostKeyResetAt is the last reset of the pinned SSH host key, from
 	// the database clock (ADR-0050 decision 5); read only.
 	SSHHostKeyResetAt time.Time
+	// SSHHostKeyResetRevision is the configuration revision published with
+	// the last pin reset or the creation (ADR-0050 decision 12); read only,
+	// written by SetSSHHostKeyResetRevision.
+	SSHHostKeyResetRevision uint64
 	// ResetSSHHostKey makes UpdateApplication record a pin reset at
 	// clock_timestamp(); never read back.
 	ResetSSHHostKey bool
@@ -40,14 +44,14 @@ type Application struct {
 
 const applicationColumns = `id::text, name, description, slug, protocol, target_host, target_port,
 	ray_group_id::text, policy_id::text, enabled, http_options::text, remote_options::text,
-	credentials_sealed, password_set, private_key_set, ssh_host_key_reset_at, row_version, created_at, updated_at`
+	credentials_sealed, password_set, private_key_set, ssh_host_key_reset_at, ssh_host_key_reset_revision, row_version, created_at, updated_at`
 
 func scanApplication(row pgx.Row) (Application, error) {
 	var a Application
 	var httpOpts, remoteOpts *string
 	err := row.Scan(&a.ID, &a.Name, &a.Description, &a.Slug, &a.Protocol, &a.TargetHost, &a.TargetPort,
 		&a.RayGroupID, &a.PolicyID, &a.Enabled, &httpOpts, &remoteOpts,
-		&a.CredentialsSealed, &a.PasswordSet, &a.PrivateKeySet, &a.SSHHostKeyResetAt, &a.Version, &a.CreatedAt, &a.UpdatedAt)
+		&a.CredentialsSealed, &a.PasswordSet, &a.PrivateKeySet, &a.SSHHostKeyResetAt, &a.SSHHostKeyResetRevision, &a.Version, &a.CreatedAt, &a.UpdatedAt)
 	if httpOpts != nil {
 		a.HTTPOptions = []byte(*httpOpts)
 	}

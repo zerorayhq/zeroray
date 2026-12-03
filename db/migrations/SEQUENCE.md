@@ -49,4 +49,5 @@ Rules:
 | 0026 | ws2 | 0026_session_logout_hint.sql | Entra ID login_hint of a portal session for logout_hint at logout (ADR-0062) |
 | 0027 | ws1 | 0027_config_issued_at.sql | issued_at of the signed ray configuration per configuration revision, kept monotonic across replicas |
 | 0028 | ws2 | 0028_login_prompt.sql | Forced re-authentication flag on login transactions (prompt=login, FR-IDN-04) |
+| 0029 | ws1 | 0029_ssh_host_key_reset_revision.sql | Pin reset revision of SSH host key pinning on applications, backfilled with the latest revision (ADR-0050 decision 12) |
 <!-- migrations:end -->
