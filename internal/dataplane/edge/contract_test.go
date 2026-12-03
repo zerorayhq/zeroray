@@ -41,5 +41,9 @@ func TestPortalAPIContract(t *testing.T) {
 		},
 		RequireSuccess: []string{"getLoginOptions", "startLogin", "completeLogin", "getMe", "listApplications", "launchApplication", "logout",
 			"appHostHandoff", "appHostLogout", "appHostError"},
+		// appHostLogin (GET /.zeroray/login, FR-IDN-04) was added to IF-6 by
+		// the contract change #106; the data plane implements it in a
+		// follow-up issue, which removes this entry.
+		Skip: []string{"appHostLogin"},
 	})
 }
