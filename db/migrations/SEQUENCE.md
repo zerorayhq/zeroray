@@ -50,4 +50,5 @@ Rules:
 | 0027 | ws1 | 0027_config_issued_at.sql | issued_at of the signed ray configuration per configuration revision, kept monotonic across replicas |
 | 0028 | ws2 | 0028_login_prompt.sql | Forced re-authentication flag on login transactions (prompt=login, FR-IDN-04) |
 | 0029 | ws1 | 0029_ssh_host_key_reset_revision.sql | Pin reset revision of SSH host key pinning on applications, backfilled with the latest revision (ADR-0050 decision 12) |
+| 0030 | ws9 | 0030_audit_events_class_action_time_idx.sql | Index audit_events on (class, action, time, seq) for time-windowed list queries, built concurrently (ADR-0067) |
 <!-- migrations:end -->

@@ -23,6 +23,12 @@ decisions behind it are in [ADR-0020](../../../docs/adr/0020-audit-store-phase-1
 | Retention pruning (default 400 days, settings `audit.retention_days`) bounded by signed checkpoints, `system.prune`; the database function `audit_prune()` is the only way to delete events | `prune.go`, [`db/migrations/ws9/0018_audit_retention.sql`](../../../db/migrations/ws9/0018_audit_retention.sql) |
 | SIEM export over syslog (CEF, key-value), destinations API (ADR-0037) | [`siem/`](siem/README.md) |
 
+`GET /audit-events` filtered by class, action and a time window (WS1's active remote session count, ADR-0067
+decision 7) reads only the matching events of the window through `audit_events_class_action_time_idx`
+([`db/migrations/ws9/0030_audit_events_class_action_time_idx.sql`](../../../db/migrations/ws9/0030_audit_events_class_action_time_idx.sql),
+issue #127). The handler runs the list query without a cached prepared statement, so every page is planned
+with its actual filter values.
+
 The decisions are in [ADR-0033](../../../docs/adr/0033-audit-checkpoints-and-verification.md) and
 [ADR-0040](../../../docs/adr/0040-audit-retention-pruning.md). WS1 passes the settings reader as
 `Options.Settings` so the configured retention applies.
@@ -79,3 +85,6 @@ Replace secret values with `[redacted]` before emitting.
   counted and verified; deleting the newest events, forging or changing a checkpoint and pruning without a
   checkpoint are detected.
 - The Admin API contract suite passes for the audit operations.
+- A time-windowed list of one class and action uses `audit_events_class_action_time_idx` and reads only the
+  matching rows on every page and refresh (EXPLAIN ANALYZE on a seeded table), and the handler leaves no
+  prepared statement that could switch to a generic plan.

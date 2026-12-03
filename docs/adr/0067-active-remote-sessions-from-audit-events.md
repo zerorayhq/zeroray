@@ -64,14 +64,20 @@ seconds. Degraded grace (ADR-0042) does not extend a remote channel, because the
    for 5 seconds, so a failing audit store is not rescanned once per caller.
 7. **Cost.** Each refresh reads the starts and ends of the lifetime window in pages of 200 and one page of
    allows per open session and application (bounded by that portal session's events on the `session_id`
-   index). WS9's list orders by `seq` and has no index on (class, action, time), so PostgreSQL serves every
-   page of starts and ends by scanning the `time` index over the whole window and filtering by action: the
-   cost of a refresh grows with the total audit volume in the window (all classes and actions), multiplied
-   by the number of pages, not with the number of remote channels alone. Measured on 2 million audit events
-   with about 70,000 events and 1,400 starts in a 10-hour window: 8 ms per page of starts, under 0.1 ms per
-   page of allows. Decision 6 keeps this off the request path and bounds how often it runs. Follow-up: ask
-   WS9 for an index on (class, action, time) or a time-ordered cursor on its list, which makes each page a
-   range scan over the matching events only (#127).
+   index). WS9's migration 0030 adds the index `audit_events_class_action_time_idx` on
+   (class, action, time, seq) (#127), so each page of starts or ends is a range scan over the events of that
+   action inside the window only: the time window and the keyset cursor (`seq < cursor`) are both index
+   conditions, and the at most window-sized result is sorted by `seq`. The index cannot also give the
+   `seq` order, because the list filters on a range of `time`; the sort costs at most the matching rows.
+   WS9's list handler plans every page with its actual values (pgx `QueryExecModeExec`): a cached
+   statement would switch to a generic plan after five executions, and that plan walks the primary key
+   backwards and filters, reading the whole table on the last page. Measured on 2 million audit events with
+   about 70,000 events and 1,490 starts in a 10-hour window: before, a page combined the `time` index (all
+   70,000 events of the window) with the (class, action, seq) index (all 40,000 starts ever), 24 ms per
+   first page, and the generic plan filtered 1.9 million rows in 640 ms on the last page; after, the first
+   page reads only the 1,490 starts of the window (8 ms cold) and the last page reads only the rows below
+   the cursor (under 1 ms). A page of allows stays under 0.1 ms. Decision 6 keeps this off the request path
+   and bounds how often it runs.
 
 ## Consequences
 
