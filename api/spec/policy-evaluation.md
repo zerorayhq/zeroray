@@ -137,7 +137,8 @@ The engine evaluates against this context (the suite uses the same shape):
 ### 4.2 Second factor required
 
 `second_factor_required` (FR-IDN-04) is a refinement of `policy_denied` that lets the portal tell the user
-that their sign-in did not use a second factor and offer a fresh login (`/auth/start?prompt=login`, IF-6).
+that their sign-in did not use a second factor and offer a fresh login (IF-6: `/auth/start?prompt=login` on
+the portal host, `/.zeroray/login?prompt=login` on an application host).
 It is computed only for a deny whose root value is false; every other outcome keeps its reason from the
 table above. The rule is independent of evaluation order and short-circuiting (section 3 item 1):
 
@@ -167,11 +168,12 @@ not know as `policy_denied`, so producers and consumers can adopt the value inde
 use generated code with closed enums or unions (for example the TypeScript types generated from the
 OpenAPI documents) must be regenerated, and map the value to `policy_denied` until they handle it.
 
-The shared suite (section 7) still records `policy_denied` for the cases this rule refines
-(`mfa_method_absent`, `mfa_no_claims`). Together with the control plane engine that implements the rule
-(#90), their expected reason changes to `second_factor_required`, and vectors are added for an AND with a
-pending webhook, an `mfa` rule under a NOT, a sub-policy referenced at both polarities, and an `mfa` rule
-that short-circuiting skips.
+The shared suite (section 7) records `second_factor_required` for `mfa_method_absent`, `mfa_no_claims` and
+`spec_example_outside_office_without_mfa` (an `mfa` rule inside an OR inside an AND; taken as true, the root
+is true). Its `second_factor_*` cases cover an AND with a webhook without a verdict (each `on_pending`
+value), with a cached verdict and with a failed call; an `mfa` rule under one and under two NOT nodes; a
+sub-policy referenced at both polarities; an `mfa` rule that short-circuiting skips, and a skipped
+non-`mfa` rule whose value is false; and a pending root, which keeps reason `pending`.
 
 ## 5. Structural rules
 

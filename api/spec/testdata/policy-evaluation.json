@@ -89,6 +89,15 @@
           "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a95"
         }
       }
+    },
+    "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a97": {
+      "schema": "zeroray.policy/v1",
+      "root": {
+        "rule": "mfa",
+        "methods": [
+          "hwk"
+        ]
+      }
     }
   },
   "cases": [
@@ -2291,7 +2300,7 @@
       "expected": {
         "root": "false",
         "decision": "deny",
-        "reason": "policy_denied",
+        "reason": "second_factor_required",
         "webhook_calls": []
       }
     },
@@ -2376,7 +2385,7 @@
       "expected": {
         "root": "false",
         "decision": "deny",
-        "reason": "policy_denied",
+        "reason": "second_factor_required",
         "webhook_calls": []
       }
     },
@@ -4572,7 +4581,7 @@
       "expected": {
         "root": "false",
         "decision": "deny",
-        "reason": "policy_denied",
+        "reason": "second_factor_required",
         "webhook_calls": []
       }
     },
@@ -4675,6 +4684,919 @@
         "decision": "deny",
         "reason": "policy_denied",
         "webhook_calls": []
+      }
+    },
+    {
+      "name": "second_factor_group_true_mfa_false",
+      "description": "Section 4.2: the only false rule is an mfa rule; taken as true, the root is true.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-ops"
+              ]
+            },
+            {
+              "rule": "mfa",
+              "methods": [
+                "hwk"
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "second_factor_required",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "second_factor_group_false_mfa_false",
+      "description": "Section 4.2: a false group rule keeps the counterfactual root false.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-none"
+              ]
+            },
+            {
+              "rule": "mfa",
+              "methods": [
+                "hwk"
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "second_factor_short_circuited_mfa",
+      "description": "Section 4.2 item 2: the second mfa rule is skipped by short-circuiting after the first is false; both are taken as true, so the root is true.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "mfa",
+              "methods": [
+                "hwk"
+              ]
+            },
+            {
+              "rule": "mfa",
+              "methods": [
+                "fido"
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "second_factor_required",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "second_factor_short_circuited_non_mfa_false",
+      "description": "Section 4.2 item 2: the country rule is skipped by short-circuiting after the false mfa rule, but its pure value is false, so the counterfactual root stays false.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "mfa",
+              "methods": [
+                "hwk"
+              ]
+            },
+            {
+              "rule": "country",
+              "in": [
+                "US"
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "second_factor_any_mfa_alternatives",
+      "description": "Section 4.2: OR of two mfa rules, both false; both are taken as true.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "any": [
+            {
+              "rule": "mfa",
+              "methods": [
+                "hwk"
+              ]
+            },
+            {
+              "rule": "mfa",
+              "methods": [
+                "fido"
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "second_factor_required",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "second_factor_and_webhook_pending",
+      "description": "Section 4.2 item 4: AND of a false mfa rule and a webhook without a verdict (on_pending pending); the counterfactual root is pending, which is not false. No call is started for the decision or the counterfactual.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "mfa",
+              "methods": [
+                "hwk"
+              ]
+            },
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "second_factor_required",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "second_factor_and_webhook_on_pending_deny",
+      "description": "Section 4.2 item 4: the webhook without a verdict takes its on_pending value deny, so the counterfactual root stays false.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "mfa",
+              "methods": [
+                "hwk"
+              ]
+            },
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85",
+              "on_pending": "deny"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "second_factor_and_webhook_on_pending_allow",
+      "description": "Section 4.2 item 4: the webhook without a verdict takes its on_pending value allow, so the counterfactual root is true.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "mfa",
+              "methods": [
+                "hwk"
+              ]
+            },
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85",
+              "on_pending": "allow"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "second_factor_required",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "second_factor_and_webhook_cached_allow",
+      "description": "Section 4.2 item 4: the webhook is skipped by short-circuiting, but its cached allow counts.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "mfa",
+              "methods": [
+                "hwk"
+              ]
+            },
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85": "allow"
+        }
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "second_factor_required",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "second_factor_and_webhook_cached_deny",
+      "description": "Section 4.2 item 4: the cached deny of the skipped webhook keeps the counterfactual root false.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "mfa",
+              "methods": [
+                "hwk"
+              ]
+            },
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85": "deny"
+        }
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "second_factor_and_webhook_error_default_deny",
+      "description": "Section 4.2 item 4: a failed webhook call with on_error deny (default) keeps the counterfactual root false.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "mfa",
+              "methods": [
+                "hwk"
+              ]
+            },
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85": "error"
+        }
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "second_factor_mfa_under_not",
+      "description": "Section 4.2 item 3 example: an mfa rule under a NOT is never taken as true, so the root stays false.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "not": {
+                "rule": "mfa",
+                "methods": [
+                  "otp"
+                ]
+              }
+            },
+            {
+              "rule": "mfa",
+              "methods": [
+                "hwk"
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "second_factor_not_mfa_true",
+      "description": "Section 4.2 item 3: the only mfa rule has negative polarity; nothing is taken as true.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "not": {
+            "rule": "mfa",
+            "methods": [
+              "otp"
+            ]
+          }
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "second_factor_double_not",
+      "description": "Section 4.2 item 3: two NOT nodes give positive polarity.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "not": {
+            "not": {
+              "rule": "mfa",
+              "methods": [
+                "hwk"
+              ]
+            }
+          }
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "second_factor_required",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "second_factor_ref_both_polarities_without_key",
+      "description": "Section 4.2 items 1 and 3: a sub-policy referenced at both polarities is two occurrences. Without hwk the positive occurrence is taken as true and the negative one stays false, so the root is true.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a97"
+            },
+            {
+              "not": {
+                "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a97"
+              }
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "second_factor_required",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "second_factor_ref_both_polarities_with_key",
+      "description": "Section 4.2 items 1 and 3: with hwk no occurrence is false with positive polarity; nothing is taken as true.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a97"
+            },
+            {
+              "not": {
+                "ref": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a97"
+              }
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "hwk"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": []
+      }
+    },
+    {
+      "name": "second_factor_pending_root_unchanged",
+      "description": "Section 4.2: only a false root is refined; a pending root keeps reason pending.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "mfa",
+              "methods": [
+                "otp"
+              ]
+            },
+            {
+              "rule": "webhook",
+              "endpoint": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "pending",
+        "decision": "deny",
+        "reason": "pending",
+        "webhook_calls": [
+          "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85"
+        ]
       }
     }
   ]

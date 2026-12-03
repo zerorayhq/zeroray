@@ -32,6 +32,8 @@ info:
     - `GET /.zeroray/auth` receives a one-time handoff ticket from the portal host, checks it against
       the browser's handoff binding cookie, sets the host-only application cookie `__Host-zeroray-app`
       and redirects to the original path (flow A, step 7).
+    - `GET /.zeroray/login` starts a login on the portal host with this host's handoff binding and returns
+      to this host; with `prompt=login` it forces a new identity provider authentication (FR-IDN-04).
     - `GET /.zeroray/logout` clears the application cookie and continues to the portal logout.
     - `GET /.zeroray/denied` and `GET /.zeroray/error` render the access-denied and error pages.
 
@@ -498,6 +500,75 @@ paths:
               description: Host-only application cookie `__Host-zeroray-app` (Secure, HttpOnly, SameSite=Lax), and the handoff cookie `__Host-zeroray-handoff` cleared.
               schema:
                 type: string
+  /.zeroray/login:
+    servers:
+      - url: https://{app_host}
+        variables:
+          app_host:
+            default: crm.access.example.com
+    get:
+      operationId: appHostLogin
+      tags: [Application host]
+      summary: Start a login from an application host
+      description: |
+        Starts a login on the portal host for this application host, with the handoff binding only the
+        application host can create (FR-IDN-04, FR-IDN-05, ADR-0065). The page on an application host
+        cannot link to `/auth/start` directly, because a `return_to` on an application host requires the
+        binding of this host's `__Host-zeroray-handoff` cookie ("Handoff binding" above).
+
+        The data plane sets or reuses the handoff cookie exactly as before any other redirect to
+        `/auth/start` (step 1 of "Handoff binding") and redirects to
+        `https://portal.<base-domain>/api/portal/v1/auth/start` with `return_to` set to
+        `https://<app_host><return_to>`, `binding` set to the cookie's hash and, when the request carries it,
+        `prompt=login`. From there the flow is that of `GET /auth/start`: with `prompt=login` a new identity
+        provider authentication whose result replaces the previous portal session or fails with
+        `reauthentication_failed`; without it, a login only when there is no portal session, otherwise a
+        new authorization and handoff. The browser comes back through `/.zeroray/auth` to `return_to`.
+
+        The request never reaches the target. It does not clear the application cookie: the application
+        session ends with the previous portal session when the new login replaces it, and stays when the
+        new login fails. A `return_to` that is not a path on this host (it must start with a single `/`) is
+        replaced by `/`. A `prompt` other than `login` redirects to `/.zeroray/error?code=prompt_invalid`.
+        Requests are rate limited per client IP like `/auth/start`. The page `/.zeroray/denied` links here
+        with `prompt=login` for reason `second_factor_required`.
+
+        A link from another site can start this flow, as it can start `/auth/start?prompt=login` on the
+        portal host. Nothing changes before the user authenticates at the identity provider in this
+        browser, and the binding is that browser's own cookie, so the flow cannot plant another user's
+        session.
+      security: []
+      parameters:
+        - name: prompt
+          in: query
+          required: false
+          description: '`login` forces a new authentication at the identity provider, as `prompt` of
+            `GET /auth/start` (FR-IDN-04). Other values redirect to `/.zeroray/error?code=prompt_invalid`.'
+          schema:
+            type: string
+            enum: [login]
+          example: login
+        - name: return_to
+          in: query
+          required: false
+          description: Path on this host to return to after the login, default `/`.
+          schema:
+            type: string
+            pattern: ^/
+          example: /
+      responses:
+        '302':
+          description: Redirect to `/auth/start` on the portal host (or to `/.zeroray/error` for an invalid
+            `prompt`).
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+            Set-Cookie:
+              description: Host-only handoff cookie `__Host-zeroray-handoff` (Secure, HttpOnly, SameSite=Lax,
+                Path=/, Max-Age=600), set or renewed as in step 1 of "Handoff binding".
+              schema:
+                type: string
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /.zeroray/logout:
     servers:
       - url: https://{app_host}
@@ -536,8 +607,8 @@ paths:
             enum: [policy_denied, pending, no_policy, policy_invalid, application_disabled, context_changed, error, second_factor_required]
           description: Deny reason category from `Authorize`. `second_factor_required` (FR-IDN-04) means the
             policy denied only because the session's login did not use an accepted second factor; the page
-            can offer a fresh login through `/auth/start?prompt=login`. A consumer that does not know a value
-            treats it as `policy_denied`.
+            offers a fresh login through `/.zeroray/login?prompt=login` on the same host, which returns to the
+            application's `/`. A consumer that does not know a value treats it as `policy_denied`.
       responses:
         '403':
           description: Localized access-denied page (English or German, FR-UI-01). Reason `pending` renders the waiting page that retries.

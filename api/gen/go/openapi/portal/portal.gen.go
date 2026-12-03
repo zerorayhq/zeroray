@@ -233,15 +233,30 @@ func (e AppHostDeniedParamsReason) Valid() bool {
 	}
 }
 
+// Defines values for AppHostLoginParamsPrompt.
+const (
+	AppHostLoginParamsPromptLogin AppHostLoginParamsPrompt = "login"
+)
+
+// Valid indicates whether the value is a known member of the AppHostLoginParamsPrompt enum.
+func (e AppHostLoginParamsPrompt) Valid() bool {
+	switch e {
+	case AppHostLoginParamsPromptLogin:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for StartLoginParamsPrompt.
 const (
-	Login StartLoginParamsPrompt = "login"
+	StartLoginParamsPromptLogin StartLoginParamsPrompt = "login"
 )
 
 // Valid indicates whether the value is a known member of the StartLoginParamsPrompt enum.
 func (e StartLoginParamsPrompt) Valid() bool {
 	switch e {
-	case Login:
+	case StartLoginParamsPromptLogin:
 		return true
 	default:
 		return false
@@ -451,7 +466,7 @@ type AppHostHandoffParams struct {
 
 // AppHostDeniedParams defines parameters for AppHostDenied.
 type AppHostDeniedParams struct {
-	// Reason Deny reason category from `Authorize`. `second_factor_required` (FR-IDN-04) means the policy denied only because the session's login did not use an accepted second factor; the page can offer a fresh login through `/auth/start?prompt=login`. A consumer that does not know a value treats it as `policy_denied`.
+	// Reason Deny reason category from `Authorize`. `second_factor_required` (FR-IDN-04) means the policy denied only because the session's login did not use an accepted second factor; the page offers a fresh login through `/.zeroray/login?prompt=login` on the same host, which returns to the application's `/`. A consumer that does not know a value treats it as `policy_denied`.
 	Reason *AppHostDeniedParamsReason `form:"reason,omitempty" json:"reason,omitempty"`
 }
 
@@ -463,6 +478,18 @@ type AppHostErrorParams struct {
 	Code      *string    `form:"code,omitempty" json:"code,omitempty"`
 	RequestId *RequestId `form:"request_id,omitempty" json:"request_id,omitempty"`
 }
+
+// AppHostLoginParams defines parameters for AppHostLogin.
+type AppHostLoginParams struct {
+	// Prompt `login` forces a new authentication at the identity provider, as `prompt` of `GET /auth/start` (FR-IDN-04). Other values redirect to `/.zeroray/error?code=prompt_invalid`.
+	Prompt *AppHostLoginParamsPrompt `form:"prompt,omitempty" json:"prompt,omitempty"`
+
+	// ReturnTo Path on this host to return to after the login, default `/`.
+	ReturnTo *string `form:"return_to,omitempty" json:"return_to,omitempty"`
+}
+
+// AppHostLoginParamsPrompt defines parameters for AppHostLogin.
+type AppHostLoginParamsPrompt string
 
 // CompleteLoginParams defines parameters for CompleteLogin.
 type CompleteLoginParams struct {
@@ -590,6 +617,37 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /.zeroray/error (the `AppHostError` operationId).
 	AppHostError(ctx context.Context, params *AppHostErrorParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AppHostLogin Start a login from an application host
+	//
+	// Starts a login on the portal host for this application host, with the handoff binding only the
+	// application host can create (FR-IDN-04, FR-IDN-05, ADR-0065). The page on an application host
+	// cannot link to `/auth/start` directly, because a `return_to` on an application host requires the
+	// binding of this host's `__Host-zeroray-handoff` cookie ("Handoff binding" above).
+	//
+	// The data plane sets or reuses the handoff cookie exactly as before any other redirect to
+	// `/auth/start` (step 1 of "Handoff binding") and redirects to
+	// `https://portal.<base-domain>/api/portal/v1/auth/start` with `return_to` set to
+	// `https://<app_host><return_to>`, `binding` set to the cookie's hash and, when the request carries it,
+	// `prompt=login`. From there the flow is that of `GET /auth/start`: with `prompt=login` a new identity
+	// provider authentication whose result replaces the previous portal session or fails with
+	// `reauthentication_failed`; without it, a login only when there is no portal session, otherwise a
+	// new authorization and handoff. The browser comes back through `/.zeroray/auth` to `return_to`.
+	//
+	// The request never reaches the target. It does not clear the application cookie: the application
+	// session ends with the previous portal session when the new login replaces it, and stays when the
+	// new login fails. A `return_to` that is not a path on this host (it must start with a single `/`) is
+	// replaced by `/`. A `prompt` other than `login` redirects to `/.zeroray/error?code=prompt_invalid`.
+	// Requests are rate limited per client IP like `/auth/start`. The page `/.zeroray/denied` links here
+	// with `prompt=login` for reason `second_factor_required`.
+	//
+	// A link from another site can start this flow, as it can start `/auth/start?prompt=login` on the
+	// portal host. Nothing changes before the user authenticates at the identity provider in this
+	// browser, and the binding is that browser's own cookie, so the flow cannot plant another user's
+	// session.
+	//
+	// Corresponds with GET /.zeroray/login (the `AppHostLogin` operationId).
+	AppHostLogin(ctx context.Context, params *AppHostLoginParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AppHostLogout Log out from an application host
 	//
@@ -747,6 +805,47 @@ func (c *Client) AppHostDenied(ctx context.Context, params *AppHostDeniedParams,
 // Corresponds with GET /.zeroray/error (the `AppHostError` operationId).
 func (c *Client) AppHostError(ctx context.Context, params *AppHostErrorParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewAppHostErrorRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AppHostLogin Start a login from an application host
+//
+// Starts a login on the portal host for this application host, with the handoff binding only the
+// application host can create (FR-IDN-04, FR-IDN-05, ADR-0065). The page on an application host
+// cannot link to `/auth/start` directly, because a `return_to` on an application host requires the
+// binding of this host's `__Host-zeroray-handoff` cookie ("Handoff binding" above).
+//
+// The data plane sets or reuses the handoff cookie exactly as before any other redirect to
+// `/auth/start` (step 1 of "Handoff binding") and redirects to
+// `https://portal.<base-domain>/api/portal/v1/auth/start` with `return_to` set to
+// `https://<app_host><return_to>`, `binding` set to the cookie's hash and, when the request carries it,
+// `prompt=login`. From there the flow is that of `GET /auth/start`: with `prompt=login` a new identity
+// provider authentication whose result replaces the previous portal session or fails with
+// `reauthentication_failed`; without it, a login only when there is no portal session, otherwise a
+// new authorization and handoff. The browser comes back through `/.zeroray/auth` to `return_to`.
+//
+// The request never reaches the target. It does not clear the application cookie: the application
+// session ends with the previous portal session when the new login replaces it, and stays when the
+// new login fails. A `return_to` that is not a path on this host (it must start with a single `/`) is
+// replaced by `/`. A `prompt` other than `login` redirects to `/.zeroray/error?code=prompt_invalid`.
+// Requests are rate limited per client IP like `/auth/start`. The page `/.zeroray/denied` links here
+// with `prompt=login` for reason `second_factor_required`.
+//
+// A link from another site can start this flow, as it can start `/auth/start?prompt=login` on the
+// portal host. Nothing changes before the user authenticates at the identity provider in this
+// browser, and the binding is that browser's own cookie, so the flow cannot plant another user's
+// session.
+//
+// Corresponds with GET /.zeroray/login (the `AppHostLogin` operationId).
+func (c *Client) AppHostLogin(ctx context.Context, params *AppHostLoginParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAppHostLoginRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -1124,6 +1223,72 @@ func NewAppHostErrorRequest(server string, params *AppHostErrorParams) (*http.Re
 		if params.RequestId != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "request_id", *params.RequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewAppHostLoginRequest constructs an http.Request for the AppHostLogin method
+func NewAppHostLoginRequest(server string, params *AppHostLoginParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/.zeroray/login"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Prompt != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "prompt", *params.Prompt, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.ReturnTo != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "return_to", *params.ReturnTo, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
 				return nil, err
 			} else {
 				for _, qp := range strings.Split(queryFrag, "&") {
@@ -1611,6 +1776,39 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /.zeroray/error (the `AppHostError` operationId).
 	AppHostErrorWithResponse(ctx context.Context, params *AppHostErrorParams, reqEditors ...RequestEditorFn) (*AppHostErrorResponse, error)
 
+	// AppHostLoginWithResponse Start a login from an application host
+	//
+	// Starts a login on the portal host for this application host, with the handoff binding only the
+	// application host can create (FR-IDN-04, FR-IDN-05, ADR-0065). The page on an application host
+	// cannot link to `/auth/start` directly, because a `return_to` on an application host requires the
+	// binding of this host's `__Host-zeroray-handoff` cookie ("Handoff binding" above).
+	//
+	// The data plane sets or reuses the handoff cookie exactly as before any other redirect to
+	// `/auth/start` (step 1 of "Handoff binding") and redirects to
+	// `https://portal.<base-domain>/api/portal/v1/auth/start` with `return_to` set to
+	// `https://<app_host><return_to>`, `binding` set to the cookie's hash and, when the request carries it,
+	// `prompt=login`. From there the flow is that of `GET /auth/start`: with `prompt=login` a new identity
+	// provider authentication whose result replaces the previous portal session or fails with
+	// `reauthentication_failed`; without it, a login only when there is no portal session, otherwise a
+	// new authorization and handoff. The browser comes back through `/.zeroray/auth` to `return_to`.
+	//
+	// The request never reaches the target. It does not clear the application cookie: the application
+	// session ends with the previous portal session when the new login replaces it, and stays when the
+	// new login fails. A `return_to` that is not a path on this host (it must start with a single `/`) is
+	// replaced by `/`. A `prompt` other than `login` redirects to `/.zeroray/error?code=prompt_invalid`.
+	// Requests are rate limited per client IP like `/auth/start`. The page `/.zeroray/denied` links here
+	// with `prompt=login` for reason `second_factor_required`.
+	//
+	// A link from another site can start this flow, as it can start `/auth/start?prompt=login` on the
+	// portal host. Nothing changes before the user authenticates at the identity provider in this
+	// browser, and the binding is that browser's own cookie, so the flow cannot plant another user's
+	// session.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /.zeroray/login (the `AppHostLogin` operationId).
+	AppHostLoginWithResponse(ctx context.Context, params *AppHostLoginParams, reqEditors ...RequestEditorFn) (*AppHostLoginResponse, error)
+
 	// AppHostLogoutWithResponse Log out from an application host
 	//
 	// Clears the application cookie and redirects to the portal, which offers the session logout.
@@ -1848,6 +2046,62 @@ func (r AppHostErrorResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r AppHostErrorResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// AppHostLoginResponse302Headers the declared response headers of an HTTP 302 response for AppHostLogin
+type AppHostLoginResponse302Headers struct {
+	Location  *string
+	SetCookie *string
+}
+
+// AppHostLoginResponse429Headers the declared response headers of an HTTP 429 response for AppHostLogin
+type AppHostLoginResponse429Headers struct {
+	RetryAfter *int
+}
+
+type AppHostLoginResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *TooManyRequests
+	// Headers302 the parsed response headers for an HTTP 302 response
+	Headers302 *AppHostLoginResponse302Headers
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *AppHostLoginResponse429Headers
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r AppHostLoginResponse) GetApplicationproblemJSON429() *TooManyRequests {
+	return r.ApplicationproblemJSON429
+}
+
+// GetBody returns the raw response body bytes
+func (r AppHostLoginResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AppHostLoginResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AppHostLoginResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AppHostLoginResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -2343,6 +2597,45 @@ func (c *ClientWithResponses) AppHostErrorWithResponse(ctx context.Context, para
 	return ParseAppHostErrorResponse(rsp)
 }
 
+// AppHostLoginWithResponse Start a login from an application host
+//
+// Starts a login on the portal host for this application host, with the handoff binding only the
+// application host can create (FR-IDN-04, FR-IDN-05, ADR-0065). The page on an application host
+// cannot link to `/auth/start` directly, because a `return_to` on an application host requires the
+// binding of this host's `__Host-zeroray-handoff` cookie ("Handoff binding" above).
+//
+// The data plane sets or reuses the handoff cookie exactly as before any other redirect to
+// `/auth/start` (step 1 of "Handoff binding") and redirects to
+// `https://portal.<base-domain>/api/portal/v1/auth/start` with `return_to` set to
+// `https://<app_host><return_to>`, `binding` set to the cookie's hash and, when the request carries it,
+// `prompt=login`. From there the flow is that of `GET /auth/start`: with `prompt=login` a new identity
+// provider authentication whose result replaces the previous portal session or fails with
+// `reauthentication_failed`; without it, a login only when there is no portal session, otherwise a
+// new authorization and handoff. The browser comes back through `/.zeroray/auth` to `return_to`.
+//
+// The request never reaches the target. It does not clear the application cookie: the application
+// session ends with the previous portal session when the new login replaces it, and stays when the
+// new login fails. A `return_to` that is not a path on this host (it must start with a single `/`) is
+// replaced by `/`. A `prompt` other than `login` redirects to `/.zeroray/error?code=prompt_invalid`.
+// Requests are rate limited per client IP like `/auth/start`. The page `/.zeroray/denied` links here
+// with `prompt=login` for reason `second_factor_required`.
+//
+// A link from another site can start this flow, as it can start `/auth/start?prompt=login` on the
+// portal host. Nothing changes before the user authenticates at the identity provider in this
+// browser, and the binding is that browser's own cookie, so the flow cannot plant another user's
+// session.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /.zeroray/login (the `AppHostLogin` operationId).
+func (c *ClientWithResponses) AppHostLoginWithResponse(ctx context.Context, params *AppHostLoginParams, reqEditors ...RequestEditorFn) (*AppHostLoginResponse, error) {
+	rsp, err := c.AppHostLogin(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAppHostLoginResponse(rsp)
+}
+
 // AppHostLogoutWithResponse Log out from an application host
 //
 // Clears the application cookie and redirects to the portal, which offers the session logout.
@@ -2592,6 +2885,65 @@ func ParseAppHostErrorResponse(rsp *http.Response) (*AppHostErrorResponse, error
 	response := &AppHostErrorResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	return response, nil
+}
+
+// ParseAppHostLoginResponse parses an HTTP response from a AppHostLoginWithResponse call
+func ParseAppHostLoginResponse(rsp *http.Response) (*AppHostLoginResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AppHostLoginResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 302:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 302:
+		var headers AppHostLoginResponse302Headers
+		if values := rsp.Header.Values("Location"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Location", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: "uri-reference"}); err != nil {
+				return nil, err
+			}
+			headers.Location = &value
+		}
+		if values := rsp.Header.Values("Set-Cookie"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Set-Cookie", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.SetCookie = &value
+		}
+		response.Headers302 = &headers
+	case rsp.StatusCode == 429:
+		var headers AppHostLoginResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
 	}
 
 	return response, nil
@@ -2984,6 +3336,9 @@ type ServerInterface interface {
 	// AppHostError Error page on an application host
 	// (GET /.zeroray/error)
 	AppHostError(w http.ResponseWriter, r *http.Request, params AppHostErrorParams)
+	// AppHostLogin Start a login from an application host
+	// (GET /.zeroray/login)
+	AppHostLogin(w http.ResponseWriter, r *http.Request, params AppHostLoginParams)
 	// AppHostLogout Log out from an application host
 	// (GET /.zeroray/logout)
 	AppHostLogout(w http.ResponseWriter, r *http.Request)
@@ -3028,6 +3383,12 @@ func (_ Unimplemented) AppHostDenied(w http.ResponseWriter, r *http.Request, par
 // AppHostError Error page on an application host
 // (GET /.zeroray/error)
 func (_ Unimplemented) AppHostError(w http.ResponseWriter, r *http.Request, params AppHostErrorParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// AppHostLogin Start a login from an application host
+// (GET /.zeroray/login)
+func (_ Unimplemented) AppHostLogin(w http.ResponseWriter, r *http.Request, params AppHostLoginParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -3204,6 +3565,52 @@ func (siw *ServerInterfaceWrapper) AppHostError(w http.ResponseWriter, r *http.R
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.AppHostError(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// AppHostLogin operation middleware
+func (siw *ServerInterfaceWrapper) AppHostLogin(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params AppHostLoginParams
+
+	// ------------- Optional query parameter "prompt" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "prompt", r.URL.Query(), &params.Prompt, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "prompt"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "prompt", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "return_to" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "return_to", r.URL.Query(), &params.ReturnTo, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "return_to"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "return_to", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AppHostLogin(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -3624,6 +4031,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Get(options.BaseURL+"/.zeroray/auth", wrapper.AppHostHandoff)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/.zeroray/login", wrapper.AppHostLogin)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/.zeroray/logout", wrapper.AppHostLogout)
 	})
 	r.Group(func(r chi.Router) {
@@ -3748,6 +4158,71 @@ func (response AppHostError200TexthtmlResponse) VisitAppHostErrorResponse(w http
 		defer closer.Close()
 	}
 	_, err := io.Copy(w, response.Body)
+	return err
+}
+
+type AppHostLoginRequestObject struct {
+	Params AppHostLoginParams
+}
+
+type AppHostLoginResponseObject interface {
+	VisitAppHostLoginResponse(w http.ResponseWriter) error
+}
+
+type AppHostLogin302ResponseHeaders struct {
+	Location  *string
+	SetCookie *string
+}
+
+type AppHostLogin302Response struct {
+	Headers AppHostLogin302ResponseHeaders
+}
+
+func (response AppHostLogin302Response) VisitAppHostLoginResponse(w http.ResponseWriter) error {
+	if response.Headers.Location != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Location", *response.Headers.Location, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: "uri-reference"})
+			if err != nil {
+				return fmt.Errorf("error styling response header Location: %w", err)
+			}
+			w.Header().Set("Location", v)
+		}
+	}
+	if response.Headers.SetCookie != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Set-Cookie", *response.Headers.SetCookie, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Set-Cookie: %w", err)
+			}
+			w.Header().Set("Set-Cookie", v)
+		}
+	}
+	w.WriteHeader(302)
+	return nil
+}
+
+type AppHostLogin429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response AppHostLogin429ApplicationProblemPlusJSONResponse) VisitAppHostLoginResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", *response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Retry-After: %w", err)
+			}
+			w.Header().Set("Retry-After", v)
+		}
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
 	return err
 }
 
@@ -4218,6 +4693,9 @@ type StrictServerInterface interface {
 	// AppHostError Error page on an application host
 	// (GET /.zeroray/error)
 	AppHostError(ctx context.Context, request AppHostErrorRequestObject) (AppHostErrorResponseObject, error)
+	// AppHostLogin Start a login from an application host
+	// (GET /.zeroray/login)
+	AppHostLogin(ctx context.Context, request AppHostLoginRequestObject) (AppHostLoginResponseObject, error)
 	// AppHostLogout Log out from an application host
 	// (GET /.zeroray/logout)
 	AppHostLogout(ctx context.Context, request AppHostLogoutRequestObject) (AppHostLogoutResponseObject, error)
@@ -4357,6 +4835,32 @@ func (sh *strictHandler) AppHostError(w http.ResponseWriter, r *http.Request, pa
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(AppHostErrorResponseObject); ok {
 		if err := validResponse.VisitAppHostErrorResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AppHostLogin operation middleware
+func (sh *strictHandler) AppHostLogin(w http.ResponseWriter, r *http.Request, params AppHostLoginParams) {
+	var request AppHostLoginRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.AppHostLogin(ctx, request.(AppHostLoginRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AppHostLogin")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(AppHostLoginResponseObject); ok {
+		if err := validResponse.VisitAppHostLoginResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -4579,152 +5083,164 @@ func (sh *strictHandler) GetMe(w http.ResponseWriter, r *http.Request) {
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"PtLqYlTYeAdq9xT0Nf7cwP8fAA==",
+	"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",
+	"/dhE9dULsfEDF92vwMvwLbn/PwA=",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

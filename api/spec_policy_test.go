@@ -377,9 +377,85 @@ func polDecide(root *polExpanded, c *polContext, now time.Time) (polValue, []str
 	return polEval(root, c, now, final), calls
 }
 
+// polFinalAssign is the assignment of section 3 item 4: every webhook leaf
+// without a cached verdict takes its on_pending value.
+func polFinalAssign(root *polExpanded, c *polContext) map[string]polValue {
+	var leaves []*polExpanded
+	polUncachedWebhooks(root, c, &leaves)
+	final := map[string]polValue{}
+	for _, l := range leaves {
+		final[l.path] = polOnPending(l.node)
+	}
+	return final
+}
+
+// polCounterfactual computes the counterfactual root of section 4.2 of
+// policy-evaluation.md (FR-IDN-04) on the expanded tree: every mfa
+// occurrence with positive polarity and value false is taken as true and
+// reported through flipped; every other rule keeps its value, webhooks the
+// value the decision used (assign). It evaluates every node, so the result
+// cannot depend on short-circuiting.
+func polCounterfactual(e *polExpanded, c *polContext, now time.Time, assign map[string]polValue, positive bool, flipped *bool) polValue {
+	n := e.node
+	switch {
+	case n.All != nil, n.Any != nil:
+		vals := make([]polValue, len(e.children))
+		for i, k := range e.children {
+			vals[i] = polCounterfactual(k, c, now, assign, positive, flipped)
+		}
+		absorbing, neutral := polFalse, polTrue
+		if n.Any != nil {
+			absorbing, neutral = polTrue, polFalse
+		}
+		res := neutral
+		for _, v := range vals {
+			switch v {
+			case absorbing:
+				return absorbing
+			case polPending:
+				res = polPending
+			}
+		}
+		return res
+	case n.Not != nil:
+		switch v := polCounterfactual(e.children[0], c, now, assign, !positive, flipped); v {
+		case polTrue:
+			return polFalse
+		case polFalse:
+			return polTrue
+		default:
+			return v
+		}
+	case n.Ref != "":
+		return polCounterfactual(e.children[0], c, now, assign, positive, flipped)
+	case n.Rule == "mfa":
+		v := polRule(n, e.loc, c, now)
+		if positive && v == polFalse {
+			*flipped = true
+			return polTrue
+		}
+		return v
+	default:
+		// Webhooks read assign exactly as in the decision; other rules are
+		// pure.
+		return polEval(e, c, now, assign)
+	}
+}
+
+// polDenyReason refines policy_denied for a false root (section 4.2).
+func polDenyReason(root *polExpanded, c *polContext, now time.Time) string {
+	flipped := false
+	cf := polCounterfactual(root, c, now, polFinalAssign(root, c), true, &flipped)
+	if flipped && cf != polFalse {
+		return "second_factor_required"
+	}
+	return "policy_denied"
+}
+
 // TestPolicyEvaluationTable validates the shared WS3 suite (FR-POL-01,
-// FR-POL-02, FR-POL-03, FR-POL-05): every policy validates against the IF-9
-// schema and the oracle reaches every expected result.
+// FR-POL-02, FR-POL-03, FR-POL-05, and FR-IDN-04 for the
+// second_factor_required reason of section 4.2): every policy validates
+// against the IF-9 schema and the oracle reaches every expected result.
 func TestPolicyEvaluationTable(t *testing.T) {
 	schema, err := compileSchema("schema/policy.json")
 	if err != nil {
@@ -458,7 +534,7 @@ func TestPolicyEvaluationTable(t *testing.T) {
 					case polTrue:
 						gotDecision = "allow"
 					case polFalse:
-						gotDecision, gotReason = "deny", "policy_denied"
+						gotDecision, gotReason = "deny", polDenyReason(root, &tc.Context, now)
 					default:
 						gotDecision, gotReason = "deny", "pending"
 					}
@@ -479,6 +555,15 @@ func TestPolicyEvaluationTable(t *testing.T) {
 				t.Errorf("webhook calls %v, want %v", calls, exp.WebhookCalls)
 			}
 		})
+	}
+	// Section 4.2 names these cases; they must record the refined reason.
+	for _, tc := range table.Cases {
+		switch tc.Name {
+		case "mfa_method_absent", "mfa_no_claims", "spec_example_outside_office_without_mfa":
+			if polDeref(tc.Expected.Reason) != "second_factor_required" {
+				t.Errorf("%s: reason %s, want second_factor_required (section 4.2)", tc.Name, polDeref(tc.Expected.Reason))
+			}
+		}
 	}
 	for _, r := range []string{"user", "group", "browser", "browser_min_version", "os", "date_range", "time_period", "country", "ip_range", "mfa", "webhook"} {
 		if !rulesSeen[r] {
