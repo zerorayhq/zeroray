@@ -382,11 +382,25 @@ type SshHostKeyReport struct {
 	// byte, then `application_id`, `grant_jti`, `host_key` and
 	// `certificate_serial`, each as a 4-byte big-endian length followed by its
 	// UTF-8 bytes, then `observed_at` as 8-byte big-endian Unix seconds and
-	// 4-byte big-endian nanoseconds. It lets the control plane verify the
-	// report without trusting the relaying data plane (ADR-0050).
-	Signature     []byte `protobuf:"bytes,6,opt,name=signature,proto3" json:"signature,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// 4-byte big-endian nanoseconds. When `config_revision` is not 0, the
+	// context is ASCII `zeroray/ssh-host-key-report/v2` instead and
+	// `config_revision` follows `observed_at` as 8-byte big-endian, so a
+	// report stripped of its revision does not verify. It lets the control
+	// plane verify the report without trusting the relaying data plane
+	// (ADR-0050).
+	Signature []byte `protobuf:"bytes,6,opt,name=signature,proto3" json:"signature,omitempty"`
+	// Revision of the RayConfig whose RayApplication entry the ray dialed
+	// for the key exchange of this stream: the revision of the configuration
+	// the ray had applied when it took the application's target for the
+	// stream, never a revision applied later. The control plane drops a report
+	// whose revision is lower than the first revision that carries the
+	// application's last pin reset, so a ray that still dials the old target
+	// cannot pin its key (ADR-0050 decision 11). 0 means not reported (a ray
+	// built before this field); such a report is signed with the v1 input and
+	// checked without this rule. Rays set it.
+	ConfigRevision uint64 `protobuf:"varint,7,opt,name=config_revision,json=configRevision,proto3" json:"config_revision,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *SshHostKeyReport) Reset() {
@@ -459,6 +473,13 @@ func (x *SshHostKeyReport) GetSignature() []byte {
 		return x.Signature
 	}
 	return nil
+}
+
+func (x *SshHostKeyReport) GetConfigRevision() uint64 {
+	if x != nil {
+		return x.ConfigRevision
+	}
+	return 0
 }
 
 // Hello is the first frame the ray sends on the control stream
@@ -1342,7 +1363,7 @@ const file_zeroray_tunnel_v1_control_proto_rawDesc = "" +
 	"\x05close\x18\n" +
 	" \x01(\v2\x18.zeroray.tunnel.v1.CloseH\x00R\x05close\x12T\n" +
 	"\x13ssh_host_key_report\x18\v \x01(\v2#.zeroray.tunnel.v1.SshHostKeyReportH\x00R\x10sshHostKeyReportB\t\n" +
-	"\amessage\"\xfb\x01\n" +
+	"\amessage\"\xa4\x02\n" +
 	"\x10SshHostKeyReport\x12%\n" +
 	"\x0eapplication_id\x18\x01 \x01(\tR\rapplicationId\x12\x1b\n" +
 	"\tgrant_jti\x18\x02 \x01(\tR\bgrantJti\x12\x19\n" +
@@ -1350,7 +1371,8 @@ const file_zeroray_tunnel_v1_control_proto_rawDesc = "" +
 	"\vobserved_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"observedAt\x12-\n" +
 	"\x12certificate_serial\x18\x05 \x01(\tR\x11certificateSerial\x12\x1c\n" +
-	"\tsignature\x18\x06 \x01(\fR\tsignature\"\xd7\x01\n" +
+	"\tsignature\x18\x06 \x01(\fR\tsignature\x12'\n" +
+	"\x0fconfig_revision\x18\a \x01(\x04R\x0econfigRevision\"\xd7\x01\n" +
 	"\x05Hello\x12-\n" +
 	"\x12supported_versions\x18\x01 \x03(\rR\x11supportedVersions\x12\x15\n" +
 	"\x06ray_id\x18\x02 \x01(\tR\x05rayId\x12\x1f\n" +

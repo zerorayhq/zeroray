@@ -31,8 +31,14 @@ const MaxLen = 16384
 // MinRSABits is the smallest accepted RSA modulus.
 const MinRSABits = 2048
 
-// SignatureContext prefixes the signing input of a report.
+// SignatureContext prefixes the signing input of a report without a
+// configuration revision (Report.ConfigRevision 0).
 const SignatureContext = "zeroray/ssh-host-key-report/v1"
+
+// SignatureContextV2 prefixes the signing input of a report bound to the
+// ray configuration revision it was made under (Report.ConfigRevision set,
+// ADR-0050 decision 11).
+const SignatureContextV2 = "zeroray/ssh-host-key-report/v2"
 
 // Key types accepted as a host key. RSA keys are always `ssh-rsa`;
 // `rsa-sha2-256` and `rsa-sha2-512` are signature algorithms.
@@ -141,15 +147,26 @@ type Report struct {
 	HostKey           string
 	CertificateSerial string
 	ObservedAt        time.Time
+	// ConfigRevision is the revision of the ray configuration whose
+	// application entry the ray dialed for the key exchange (IF-3
+	// `config_revision`); 0 when the ray does not report it.
+	ConfigRevision uint64
 }
 
-// SigningInput returns the bytes the ray signs: SignatureContext, a
-// 0x00 byte, the four strings each as a 4-byte big-endian length and its
-// bytes, then ObservedAt as 8-byte big-endian Unix seconds and 4-byte
-// big-endian nanoseconds.
+// SigningInput returns the bytes the ray signs. With ConfigRevision 0:
+// SignatureContext, a 0x00 byte, the four strings each as a 4-byte
+// big-endian length and its bytes, then ObservedAt as 8-byte big-endian
+// Unix seconds and 4-byte big-endian nanoseconds. With ConfigRevision set,
+// the context is SignatureContextV2 and ConfigRevision follows as 8-byte
+// big-endian; a different context means a v2 report stripped of its
+// revision never verifies as a v1 report (ADR-0050 decision 11).
 func SigningInput(r Report) []byte {
 	var b bytes.Buffer
-	b.WriteString(SignatureContext)
+	if r.ConfigRevision == 0 {
+		b.WriteString(SignatureContext)
+	} else {
+		b.WriteString(SignatureContextV2)
+	}
 	b.WriteByte(0)
 	for _, s := range []string{r.ApplicationID, r.GrantJTI, r.HostKey, r.CertificateSerial} {
 		_ = binary.Write(&b, binary.BigEndian, length32(len(s)))
@@ -157,6 +174,9 @@ func SigningInput(r Report) []byte {
 	}
 	_ = binary.Write(&b, binary.BigEndian, r.ObservedAt.Unix())
 	_ = binary.Write(&b, binary.BigEndian, length32(r.ObservedAt.Nanosecond()))
+	if r.ConfigRevision != 0 {
+		_ = binary.Write(&b, binary.BigEndian, r.ConfigRevision)
+	}
 	return b.Bytes()
 }
 

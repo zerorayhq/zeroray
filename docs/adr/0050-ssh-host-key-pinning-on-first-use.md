@@ -4,6 +4,7 @@
 - **Date:** 2026-11-26
 - **Workstream:** WS0 (contracts-architect)
 - **Issue:** #138; implemented by WS5, WS4, WS1, WS3, WS6 and WS9
+- **Amended:** 2026-12-03 by #60 (decision 11, report bound to the ray configuration revision)
 
 ## Context
 
@@ -66,8 +67,11 @@ the relay must not be trusted with the report's content or its attribution.
      residual risk (an overlapping reset transaction and ray configuration lag). WS1 reads the grant through
      `contracts.GrantLookup`, which WS3 implements on its grant records. The grant's recorded issue time and the
      reset time are both taken from the database clock, so they are compared without skew allowance. WS3
-     records the database clock read before the decision reads the application; WS1 records `now()` of the
-     reset transaction (#164).
+     records a database clock read (`SELECT now()` in its own statement) taken before the decision reads the
+     application, not `now()` of the transaction that records the grant (`contracts.IssuedGrant.IssuedAt`);
+     WS1 records `clock_timestamp()` at the write of the reset (#164).
+   - When the report carries a `config_revision`, it is not lower than the application's pin reset revision
+     (decision 11).
    - `observed_at` lies between the grant's `iat` minus 30 seconds and the report's arrival plus 30 seconds.
      This allows for ray clock skew, and it stops a report from being stamped into a certificate's
      validity window that does not match when the stream ran.
@@ -112,19 +116,41 @@ the relay must not be trusted with the report's content or its attribution.
     a pinned key. Each learns its own key and reports it. Only the first valid report pins; every later stream
     is checked against that key, and a disagreeing report is audited (decision 6). This is the accepted trust on
     first use risk, and decision 7 describes how to avoid it.
+11. **Report bound to the configuration revision (#60).** The ray dials an SSH target from the
+    `RayApplication` entry of its own signed `RayConfig`, so a grant issued after a reset does not prove that
+    the stream reached the new target (residual risk below). The report therefore carries the revision the
+    target came from:
+    - IF-3 and IF-2 `SshHostKeyReport.config_revision` (field 7, additive) is the `RayConfig.revision` of
+      the configuration from which the ray took the application's entry for this stream, captured together
+      with that entry, never a revision applied later.
+    - When `config_revision` is not 0, the signing input uses the context `zeroray/ssh-host-key-report/v2`
+      and appends `config_revision` as 8-byte big-endian after `observed_at` (`hostkey.SigningInput`).
+      The context differs from v1, so a data plane that strips or changes the field breaks the signature.
+      With `config_revision` 0 the input is the v1 input, byte for byte.
+    - The data plane relays the field unchanged.
+    - The control plane keeps, per application, the pin reset revision: the configuration revision
+      published by the transaction that records the reset (and by the one that creates the application).
+      Revisions commit in order under one lock and a ray configuration of revision N reflects every change
+      committed with a revision up to N, so every configuration from that revision on carries the target
+      after the reset. A report whose `config_revision` is lower than the pin reset revision is dropped like
+      any report that fails a check.
+    - A report with `config_revision` 0 comes from a ray built before this field and is checked without this
+      rule, so the residual windows below stay open for such rays only. Requiring the field is a later,
+      breaking change once all supported rays send it.
+    - The grant rule of decision 5 stays: it still bounds which streams may report at all.
 
 ## Consequences
 
 - **WS5:**
   - key exchange before guacd;
-  - the signed report after accept, using `hostkey.SigningInput`;
+  - the signed report after accept, using `hostkey.SigningInput`, with `config_revision` (decision 11);
   - refusal with `HOST_KEY_MISMATCH` and the `system.host_key_mismatch` event.
 - **WS5 (tunnel server, `internal/dataplane/tunnelserver`, section 10):** the relay, accepted only for the
   stream's own tunnel, application and grant, with the certificate identity.
 - **WS1:**
   - the pinning rules with `hostkey.Verify` and `hostkey.Parse`, and the conditional write;
   - the disagreement audit and its rate limit;
-  - `PATCH` handling and resets with their timestamp;
+  - `PATCH` handling and resets with their timestamp and their pin reset revision (decision 11);
   - the revision.
 - **WS3:** `contracts.GrantLookup`, and the pinned key in the signed parameters.
 - **WS11:** `contracts.IssuedCertificateLookup`, including superseded certificates.
@@ -148,5 +174,6 @@ the relay must not be trusted with the report's content or its attribution.
     key carries a grant issued after the reset. This window lasts until the ray applies the new revision.
 
   Both fail closed: the new target's key mismatches, sessions are denied, and an administrator clears the pin.
-  Closing them needs the report bound to the ray's configuration revision, a contract change tracked in
-  #167.
+  Decision 11 closes both windows for reports that carry `config_revision`: a ray that dials the old target
+  runs a configuration older than the reset revision, whatever the grant's issue time. They stay open for
+  rays that do not send the field yet.

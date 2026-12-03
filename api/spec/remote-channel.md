@@ -235,8 +235,11 @@ plane closes the IF-3 stream, ends the recording (`CloseRecording` with the matc
   `host-key` parameter, and refuses the stream with `STREAM_REJECT_CODE_HOST_KEY_MISMATCH` when the signed
   parameters carry another key (audited as `system.host_key_mismatch`). When the parameters carry no key it
   sends a signed IF-3 `SshHostKeyReport` after `StreamAccept`, which the data plane relays to the control plane
-  (IF-2 `TelemetryEvent.ssh_host_key_report`); the pinning rules are on that message. The browser sees a
-  mismatch as close code `4502`.
+  (IF-2 `TelemetryEvent.ssh_host_key_report`); the pinning rules are on that message. The report carries
+  `config_revision`, the revision of the ray configuration whose application entry the ray dialed, inside
+  the signature; the control plane drops a report from a revision older than the application's last pin
+  reset, so a ray that still runs the configuration from before a target change cannot pin the old target's
+  key (ADR-0050 decision 11). The browser sees a mismatch as close code `4502`.
 
 ## 6. Security requirements
 
