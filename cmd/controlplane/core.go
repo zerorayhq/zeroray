@@ -258,6 +258,15 @@ func (a identityPersons) PersonIdentities(ctx context.Context, userIDs []string)
 	return out, nil
 }
 
+// identitySourcesOf returns the parts of WS2's identity service that the
+// policy engine reads.
+func identitySourcesOf(ids *identity.Service) identitySources {
+	return identitySources{
+		Identities: ids.IdentityReader(), Sessions: ids.AuthService(), SessionStore: ids.SessionReader(),
+		Persons: identityPersons{r: ids.UserReader()},
+	}
+}
+
 // policyConfig is the configuration of WS3's policy engine. Credentials is
 // WS1's Admin API server: the reader handed to the other workstreams does
 // not expose plain-text credentials, and without them stored-credential
@@ -293,10 +302,7 @@ func plugIdentityAndPolicy(p *Plugged, d pluginDeps, auditSink contracts.AuditSi
 	if err != nil {
 		return err
 	}
-	pol, err := policy.New(policyConfig(d, identitySources{
-		Identities: ids.IdentityReader(), Sessions: ids.AuthService(), SessionStore: ids.SessionReader(),
-		Persons: identityPersons{r: ids.UserReader()},
-	}, auditSink, signer))
+	pol, err := policy.New(policyConfig(d, identitySourcesOf(ids), auditSink, signer))
 	if err != nil {
 		return err
 	}
