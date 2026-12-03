@@ -57,19 +57,24 @@ A twelfth rule type, `temporary_access`, with one optional parameter `max_hours`
   rule that denies, an `mfa` rule, a time window, an IP range or a webhook verdict that the author put next to
   it. Second-factor denials keep reason `second_factor_required` (`api/spec/policy-evaluation.md` section 4.2,
   where `temporary_access` is a pure rule). The shared temporary access suite has a case for each.
-- **Maximum duration.** The largest `max_hours` of the `temporary_access` occurrences with positive polarity in
-  the expanded tree (sub-policies included), whichever branch they are in; the hard limit is 720 hours (30
-  days), the minimum 15 minutes, in whole minutes. Per-branch maxima would need a relevance analysis per user;
-  an author who needs different limits uses separate applications or one rule per policy.
+- **Maximum duration.** Defined per user, and only when the application is offered to them (decision 3). An
+  occurrence with positive polarity is *relevant* for the user when the eligibility root stays true with that
+  occurrence true, the other positive occurrences false and the negative ones true; the maximum is the largest
+  `max_hours` of the relevant occurrences, or, when no occurrence is relevant on its own (several are needed
+  together, for example two in one AND), the smallest `max_hours` of all positive occurrences. A branch the user
+  cannot reach (another group's branch) therefore never raises their limit. The hard limit is 720 hours (30
+  days), the minimum 15 minutes, in whole minutes (`api/spec/policy-evaluation.md` section 4.3).
 
 ### 3. Eligibility: who may request
 
 An application is requestable for a user when (`api/spec/policy-evaluation.md` section 4.3):
 
 1. its expanded policy holds a `temporary_access` occurrence with positive polarity;
-2. the **eligibility root** is true: `user` and `group` rules take their real values, every other rule takes
-   the value most favourable to allow (true at positive polarity, false at negative polarity), and no webhook is
-   called;
+2. the **eligibility root** is true: `user` and `group` rules take their real values, every `temporary_access`
+   occurrence takes true (all of them together, whatever their polarity, as an approved grant would), every other
+   rule takes the value most favourable to allow (true at positive polarity, false at negative polarity), and no
+   webhook is called. A policy that needs `not temporary_access` to allow is thus never requestable, because a
+   grant could not allow access there;
 3. the application is not allowed for the session in its current context; and
 4. the user has neither a pending request nor an active temporary grant for it.
 
@@ -77,20 +82,40 @@ Eligibility thus depends on identity only. A user excluded by a `user` or `group
 application; second factor, time windows, network, country, browser and webhooks are checked when the grant is
 used. A user who has standing access in some contexts (for example from the office) can still request access
 from another context (from home). An application without a policy, with an invalid policy or disabled is never
-requestable. Approval does not re-check eligibility: a grant has effect only through a `temporary_access`
-rule, so it can never widen access beyond what the policy allows.
+requestable. A grant has effect only through a `temporary_access` rule, so it can never widen access beyond what
+the policy allows.
+
+**When the application changes while a request is pending.** Approval re-checks, in its transaction, that the
+application still exists and is enabled and that its policy still offers the request to the requester (steps 1
+and 2); otherwise it fails with 409 `request_not_requestable`. Such a request stays pending until an approver
+rejects it, the user cancels it or its deadline passes; nothing else changes it. The request keeps a snapshot of
+the application name for display after the application is deleted.
 
 ### 4. Requests
 
-- Filed in the portal with an application, a duration and a justification (1 to 1000 characters, shown to
-  approvers and written to the audit log).
+- Filed in the portal with an application, a duration and a justification: 1 to 1000 characters, at least one
+  that is not white space, no control characters except line feed (U+000A). The justification is shown to
+  approvers, written to the audit log and exported to SIEM, so the portal page tells the user not to enter
+  secrets there.
 - At most one open request per user and application: creating a request while one is pending, while a grant is
   active, or while the application is allowed anyway is refused (IF-6 409 `request_pending`, `access_active`,
   `access_allowed`). An application the user may not request answers 404 like an unknown one, so ineligible
   users learn nothing about it.
+- **Refusal order.** Creation returns the first refusal that applies: malformed fields (422
+  `validation_failed`), then not requestable or unknown (404 `not_found`), then an active grant (409
+  `access_active`), then a pending request (409 `request_pending`), then already allowed (409
+  `access_allowed`), and last the duration (422 `duration_out_of_range`). Checking eligibility before the
+  duration means the maximum of an application the user may not request cannot be probed; an active grant or a
+  pending request is reported before `access_allowed` because it is the cause of the allow, or the thing the
+  user should look at.
 - A pending request expires when nobody decides it within `Settings.policy.access_request_pending_timeout_seconds`
   (default 86,400 s = 24 hours, 1 hour to 7 days); the value is copied into the request as `decision_deadline`
-  when it is created.
+  when it is created. **The deadline is authoritative, not the job.** A pending request whose
+  `decision_deadline` has passed is reported as `expired` by every read (admin, portal, Edge API), and approve,
+  reject and cancel check `now() < decision_deadline` inside their transaction, after locking the request row,
+  and otherwise fail with 409 `request_not_pending` (Edge API `FAILED_PRECONDITION`). The request expiry job (every
+  60 seconds, leader-safe like the grant expiry job of decision 7) only records the state and writes
+  `access.request_expire`.
 - The requester can cancel a pending request. There is no user action on an approved request.
 - Request creation is rate limited per user like launches (section 8.3).
 
@@ -113,13 +138,30 @@ rule, so it can never widen access beyond what the policy allows.
 - **Global scope.** The role is not scoped to applications in this version: ZeroRay has no application groups
   and adding an approver list per application is a second permission model. Per-application scoping is an open
   question.
-- **Nobody decides their own request.** The control plane compares the admin principal's user ID with the
-  requester's user ID. Both come from the same `users` shadow record keyed by identity provider and subject
-  (section 5.2; an admin session's `Principal.ID` is `users.id`), so an administrator who is also the requester
-  is recognised. Approve and reject answer 403 `self_decision_forbidden`; the requester cancels instead.
-- **Only a person approves.** API tokens and the break-glass account cannot approve (403
-  `approval_requires_user`): an API token is not tied to a user, so the self-approval rule could not be enforced,
-  and the break-glass account is for IdP outages. API tokens may reject and revoke, which only reduce access.
+- **Nobody decides their own request.** Comparing `users.id` is not enough. Admin and portal log in through
+  separate OIDC clients (section 5.2, `IdentityProvider.admin_client`), and the `users` shadow record is keyed by
+  identity provider and `sub`. Entra ID issues a pairwise `sub` per app registration, and Keycloak does the same
+  with a pairwise subject mapper, so one person can have two `users` records, one per client. Therefore:
+  - **Stable person identifier.** WS2 stores a `person_key` with every `users` record at each login: for an
+    Entra ID provider the pair `tid` and `oid` (`<tid>/<oid>`, the same for every app registration in the
+    tenant); for a Keycloak provider the value of the claim `IdentityProvider.person_id_claim` (default `sub`,
+    which is right only while neither client uses a pairwise mapper; with pairwise subjects the administrator
+    names a claim that both clients emit). A login whose ID token lacks the claim is refused with the
+    identity provider error of section 5.2, so `person_key` is never empty.
+  - **The rule.** Approve and reject refuse with 403 `self_decision_forbidden` when the deciding admin user and
+    the requester have the same `users.id`, **or** the same identity provider and the same `person_key`, **or**,
+    as defence in depth against a misconfigured claim, the same identity provider and the same normalised email
+    or the same normalised username (Unicode NFC, then simple case folding, surrounding white space removed;
+    empty values never match). The requester cancels instead. `allowed_actions` applies the same rule.
+  - **Residual risk.** One person with accounts in two different identity providers (for example a cloud and an
+    on-premises directory) is not recognised: there is no identifier shared across providers, and matching email
+    across providers would let any provider that asserts an email block decisions for another provider's users.
+    Organisations that configure several providers should give approvers accounts in one provider only; the
+    threat model (WS13) records this risk.
+- **Only a person approves.** API tokens cannot approve (403 `approval_requires_user`): an API token is not tied
+  to a user, so the self-approval rule could not be enforced. API tokens may reject and revoke, which only reduce
+  access. The break-glass account is a System Administrator (section 5.2) and therefore can only read requests
+  and grants, like every System Administrator; it is for IdP outages and decides nothing.
 - The admin UI shows only the Access requests and Temporary grants pages to an Access Approver.
 
 ### 6. Temporary grants and policy evaluation
@@ -138,10 +180,19 @@ rule, so it can never widen access beyond what the policy allows.
   `exp + dgr <= not_after` (`api/spec/access-grant.md` section 2.3), writes `temporary_grant_id` into
   `access.allow`, writes `access.grant_use` at the first such allow of a session, and returns
   `temporary_access_until` in `ListApplications`.
-- IF-5 is otherwise unchanged: no new claim, `exp` stays `iat + 300 s`.
+- The PDP also caps the IF-5 `exp` at `not_after`: `exp = min(iat + 300 s, not_after)`. Verifiers accept the
+  shorter lifetime unchanged (`api/spec/access-grant.md` sections 2.3 and 4). IF-5 gets no new claim.
 
 ### 7. Ending access within 10 seconds
 
+- **Serialisation with new decisions.** Revoking by `grant_jti` is a snapshot, so an `Authorize` or `RenewGrant`
+  that read the grant as active could otherwise commit a new `access_grants` row after the revocation collected
+  its `jti` values. To close the race, the PDP locks the `temporary_grants` row `FOR SHARE` in the transaction
+  that inserts the dependent `access_grants` row, re-reads `revoked_at` and `not_after` there, and evaluates as
+  if the grant did not exist when it was revoked or `not_after <= now()`. Revocation and the expiry job lock the
+  row `FOR UPDATE` before they set `revoked_at` or `ended_at` and collect the `grant_jti` values. Each dependent
+  IF-5 grant is thus committed before the collection or never issued; the `exp` cap of decision 6 bounds any
+  grant that a lost revocation message misses.
 - **Revocation.** `POST /temporary-grants/{id}:revoke` sets `revoked_at` in the transaction that writes
   `access.grant_revoke`, then revokes by `grant_jti` every unexpired IF-5 grant recorded with that temporary grant,
   with the new Edge API reason `REVOCATION_REASON_TEMPORARY_ACCESS_ENDED` (IF-8 `temporary_access_ended`). The
@@ -153,8 +204,9 @@ rule, so it can never widen access beyond what the policy allows.
   `RenewGrant` and every new `Authorize` already deny after `not_after`, so the job only shortens the life of
   live IF-5 grants.
 - **Control plane outage.** No revocation can be sent then. Data planes serve cached grants until `exp + dgr`,
-  and the `dgr` cap of decision 6 keeps that inside `not_after`; at worst access lasts until the IF-5 `exp`, at
-  most 5 minutes after `not_after`, which is the version 1 bound for every revocation (section 8.1).
+  and the `exp` and `dgr` caps of decision 6 keep that inside `not_after` (plus the 30 s clock skew of IF-5). A
+  revocation before `not_after` that cannot be delivered lasts until the IF-5 `exp`, at most 5 minutes, which is
+  the version 1 bound for every revocation (section 8.1).
 - **Approval** takes effect on the next `Authorize` or `ListApplications`; the data plane caches no denial, so
   the user can open the application at once.
 - A policy or application change revokes as in version 1. A policy that loses its `temporary_access` rule makes
@@ -221,7 +273,8 @@ There are no foreign keys to other workstreams' tables.
 | `user_idp_id`, `user_subject`, `user_display_name`, `user_email` | uuid, text, text, text | snapshot from the session for display (`SessionReader.SessionByTokenHash` returns the `UserRef`) |
 | `session_id` | uuid | requesting session (audit) |
 | `application_id` | uuid | `applications.id` (WS1) |
-| `status` | text | `pending`, `approved`, `rejected`, `cancelled`, `expired` |
+| `application_name` | text | snapshot at creation, shown when the application no longer exists |
+| `status` | text | `pending`, `approved`, `rejected`, `cancelled`, `expired`; reads report `expired` for `pending` past `decision_deadline` |
 | `requested_duration_s` | integer | 900 to 2,592,000, multiple of 60 |
 | `approved_duration_s` | integer null | |
 | `justification` | text | 1 to 1000 characters |
@@ -253,6 +306,9 @@ express a time window.
 
 `access_grants` (existing, WS3): new nullable column `temporary_grant_id`.
 
+`users` (existing, WS2): new column `person_key` (text, not null after backfill from `sub` for existing rows,
+index on `(idp_id, person_key)`), written at every login (decision 5).
+
 ## State machine
 
 ```text
@@ -260,7 +316,7 @@ express a time window.
             +-----------------------> cancelled
             |    reject (approver)
  create --> pending ----------------> rejected
-            |    deadline passed (job)
+            |    deadline passed (reads derive it; the job records it)
             +-----------------------> expired
             |    approve (person, not the requester)
             +-----------------------> approved --> temporary grant: active
@@ -306,7 +362,10 @@ the context field, eligibility, dependence, and the separate suite.
 
 **IF-8** (`api/schema/audit-event.json`, `api/spec/audit-cef-mapping.md`): decision 9.
 
-**IF-5** (`api/spec/access-grant.md` section 2.3): the `dgr` cap.
+**IF-5** (`api/spec/access-grant.md` sections 2 and 2.3): the `exp` and `dgr` caps.
+
+**IdP configuration** (IF-1 `IdentityProvider.person_id_claim`): the person identifier claim for Keycloak
+providers (decision 5).
 
 ## UI flows
 
@@ -315,7 +374,8 @@ the context field, eligibility, dependence, and the separate suite.
 1. The launcher gets a "Request access" entry that opens a page listing `GET /requestable-applications`.
 2. The user picks an application, a duration (presets 1, 2, 4 and 8 hours within the application's maximum, or
    a custom value in whole minutes from 15 minutes) and enters a justification, then submits
-   (`POST /access-requests`). 409 and 422 problems are shown inline.
+   (`POST /access-requests`). 409 and 422 problems are shown inline. The justification field says not to enter
+   passwords or other secrets, because approvers and the SIEM see the text.
 3. "My requests" lists `GET /access-requests` with status, decision deadline, the approver's comment and, for
    approved requests, the grant window; pending requests have a "Cancel" button.
 4. While a grant is active, the launcher tile shows "Access until <time>" from `temporary_access_until`.
@@ -341,14 +401,14 @@ in `test/e2e/tour/catalogue/access-requests.yaml` (added by this change with `st
 
 | WS | Work | Acceptance criteria |
 | --- | --- | --- |
-| WS3 | `internal/policy`: rule `temporary_access`, context `temporary_grants`, eligibility (section 4.3), maximum duration, dependence (section 4.4); save-time validation of `max_hours`. `internal/controlplane/policy`: migration with `access_requests`, `temporary_grants`, `access_grants.temporary_grant_id`; `AccessRequestService`; `AccessRequestsHandlers` and `TemporaryGrantsHandlers`; PDP reads grants in `Authorize`, `RenewGrant`, `ListApplications`; `dgr` cap; audit events of decision 9; expiry jobs (grants every 5 s, requests every 60 s); revocation by `grant_jti`; dry-run fields | The engine passes `policy-evaluation-temporary-access.json` and the main suite (FR-POL-08); requestable list and refusals follow section 4.3 against a test database (FR-POL-09); self-approval, API-token approval and approval of a non-pending request are refused (FR-ADM-05); a revoked and an expired grant close the user's streams on a fake data plane within 10 seconds while a session that does not depend on the grant stays (FR-POL-10); every action writes its IF-8 event in the same transaction and validates against the schema (FR-AUD-05); `dgr` never passes `not_after` |
+| WS3 | `internal/policy`: rule `temporary_access`, context `temporary_grants`, eligibility with every occurrence true (section 4.3), maximum duration over relevant occurrences, dependence (section 4.4); save-time validation of `max_hours`. `internal/controlplane/policy`: migration with `access_requests` (including the `application_name` snapshot), `temporary_grants`, `access_grants.temporary_grant_id`; `AccessRequestService`; `AccessRequestsHandlers` and `TemporaryGrantsHandlers`; PDP reads grants in `Authorize`, `RenewGrant`, `ListApplications`; `exp` and `dgr` caps; `FOR SHARE` / `FOR UPDATE` serialisation of decision 7; audit events of decision 9; expiry jobs (grants every 5 s, requests every 60 s); revocation by `grant_jti`; dry-run fields | The engine passes `policy-evaluation-temporary-access.json` and the main suite (FR-POL-08); requestable list, maximum duration and refusals, in the order of decision 4, follow section 4.3 against a test database (FR-POL-09); self-decision is refused for the same `users.id`, for two `users` records with the same identity provider and `person_key`, and for the same identity provider with the same normalised email or username, and allowed for the same email in two different identity providers (FR-ADM-05); API-token approval is refused; approve, reject and cancel of a pending request past `decision_deadline` fail with `request_not_pending` before the job runs, and reads report it as `expired`; approve of a request whose application was deleted or disabled or whose policy dropped `temporary_access` fails with `request_not_requestable` (FR-ADM-05); a concurrency test that revokes (and one that expires) a grant while `Authorize` calls run in parallel finds no committed dependent `access_grants` row whose `jti` was not revoked (FR-POL-10); a revoked and an expired grant close the user's streams on a fake data plane within 10 seconds while a session that does not depend on the grant stays (FR-POL-10); every action writes its IF-8 event in the same transaction and validates against the schema (FR-AUD-05); a dependent IF-5 grant has `exp <= not_after` and `exp + dgr <= not_after` |
 | WS1 | `rbac`: role Access Approver in `Roles` and the matrix test (the table of decision 5); register `EdgeImplementations.AccessRequests`; wire the two handler areas from WS3 and add them to `provided`; store and validate `access_request_pending_timeout_seconds`; run WS3's jobs leader-safe | For each new operation and each of the four roles a test proves allow or deny as decision 5 states, and an Access Approver is refused on every other operation (FR-ADM-05); `AccessRequestService` is reachable over the edge link; the setting round-trips with 412 on a stale ETag |
-| WS2 | Role Access Approver in `admin_role_mappings` and `api_tokens` (migration widening the role checks), in `allRoles` and in the principal; keep `Principal.ID` equal to `users.id` for admin sessions | An IdP group mapped to Access Approver yields a principal with that role and no other permission; an API token with the role can reject and revoke and is refused approval (FR-ADM-05) |
-| WS4 | The four IF-6 endpoints relayed to `AccessRequestService`, refusal-to-problem mapping, CSRF, per-user rate limit on creation; `temporary_access_until` passed through | Contract conformance of the four operations against the fake Edge API, including 404, 409 and 422 mappings (FR-POL-09); a cross-user cancel answers 404 |
+| WS2 | Role Access Approver in `admin_role_mappings` and `api_tokens` (migration widening the role checks), in `allRoles` and in the principal; keep `Principal.ID` equal to `users.id` for admin sessions; `users.person_key` (Entra ID `<tid>/<oid>`, Keycloak `IdentityProvider.person_id_claim`, default `sub`) written at every portal and admin login, with backfill; store and validate `person_id_claim` (rejected for Entra ID); expose `person_key`, normalised email and username to WS3 through the user reader | An IdP group mapped to Access Approver yields a principal with that role and no other permission; an API token with the role can reject and revoke and is refused approval (FR-ADM-05); against a fake Entra ID issuing a different `sub` per client, a portal login and an admin login of the same person (same `tid` and `oid`) yield the same `person_key`; a Keycloak provider with `person_id_claim` set does the same with pairwise subjects; a login without the configured claim is refused (FR-ADM-05) |
+| WS4 | The four IF-6 endpoints relayed to `AccessRequestService`, refusal-to-problem mapping, CSRF, per-user rate limit on creation; `temporary_access_until` passed through; renewal of a grant whose `exp` is capped at `not_after` without a renewal loop | Contract conformance of the four operations against the fake Edge API, including 404, 409 and 422 mappings in the refusal order of decision 4 (FR-POL-09); Edge API `FAILED_PRECONDITION` on cancel maps to 409 `request_not_pending`; a cross-user cancel answers 404 |
 | WS7 | Pages Access requests and Temporary grants, approve, reject and revoke dialogs, `pending_count` badge, role-aware navigation for Access Approver, `temporary_access` in the policy editor (`model.test.ts` also reads `examples/policy/temporary-access/`), dry-run fields, setting, help in every language | Playwright against the fake Admin API: approve with a shortened duration, reject with a comment, revoke with a reason; buttons absent on the user's own request; an Access Approver sees only the two pages (FR-ADM-05); the editor round-trips the temporary access examples (FR-POL-08) |
-| WS8 | Request access page, My requests page with cancel, launcher end time, i18n | Playwright against the fake Portal API: request with a valid and an out-of-range duration, cancel, statuses and the approver's comment shown, end time on the launcher (FR-POL-09) |
+| WS8 | Request access page (with the hint not to enter secrets in the justification), My requests page with cancel, launcher end time, i18n | Playwright against the fake Portal API: request with a valid and an out-of-range duration, cancel, statuses and the approver's comment shown, end time on the launcher (FR-POL-09) |
 | WS9 | CEF names of the eight actions in the SIEM formatter; SIEM and chain tests read `examples/audit-event/temporary-access/` | The CEF and key-value vectors `14` to `23` in `api/spec/testdata/audit-export/` match the formatter (FR-AUD-05) |
-| WS13 | Feature tour scenarios for the catalogue entries; end-to-end flow request, approve, use, revoke on k3d; threat model rows for self-approval and approver escalation; admin guide chapter | The tour entries are active and pass; the threat model names a test for each new row |
+| WS13 | Feature tour scenarios for the catalogue entries; end-to-end flow request, approve, use, revoke on k3d; threat model rows for self-approval (including a second login through the admin client with a pairwise subject), self-approval across two identity providers (accepted residual risk, decision 5), approver escalation and the revocation race; admin guide chapter, including the `person_id_claim` setting for Keycloak with pairwise subjects | The tour entries are active and pass; the threat model names a test for each new row, and for the cross-provider row the mitigation (approvers in one provider) and the owner's acceptance |
 
 WS5, WS6 and WS10 have no work: rays and the data plane apply the new revocation reason like any other, and a
 metric for pending requests is a possible follow-up.
@@ -371,6 +431,9 @@ metric for pending requests is a possible follow-up.
    (a new deny reason refinement, like `second_factor_required`)?
 8. **Limits.** Are the defaults right: maximum 8 hours per rule unless set, hard limit 30 days, pending timeout 24
    hours (1 hour to 7 days)?
+9. **Several identity providers.** Is the residual risk of decision 5 acceptable (one person with accounts in two
+   identity providers can approve their own request), or should approvers be restricted to one configured
+   provider?
 
 ## Consequences
 

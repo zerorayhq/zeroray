@@ -42,8 +42,9 @@ const (
 // Every RPC authenticates the caller by `session_token`, and a user only ever
 // sees and changes their own requests. Errors: UNAUTHENTICATED for an invalid
 // or ended session; INVALID_ARGUMENT for a malformed field (an ID that is not a
-// UUID, a justification outside 1 to 1000 characters). Refusals that the user
-// can act on are results, not errors (CreateAccessRequestResponse.refusal).
+// UUID, a justification outside 1 to 1000 characters or with a control
+// character other than line feed). Refusals that the user can act on are
+// results, not errors (CreateAccessRequestResponse.refusal).
 type AccessRequestServiceClient interface {
 	// ListRequestableApplications returns the applications the session's user
 	// may request access to now (api/spec/policy-evaluation.md section 4.3):
@@ -53,7 +54,11 @@ type AccessRequestServiceClient interface {
 	ListRequestableApplications(ctx context.Context, in *ListRequestableApplicationsRequest, opts ...grpc.CallOption) (*ListRequestableApplicationsResponse, error)
 	// CreateAccessRequest files a request for one application. The control
 	// plane checks eligibility again, bounds the duration and writes IF-8
-	// `access.request_create`. Errors as for the service.
+	// `access.request_create`. It returns the first refusal that applies, in
+	// this order: NOT_REQUESTABLE, ACCESS_ACTIVE, REQUEST_PENDING,
+	// ACCESS_ALLOWED, DURATION_OUT_OF_RANGE. NOT_REQUESTABLE comes before the
+	// duration check so that the maximum of an application the user may not
+	// request cannot be probed. Errors as for the service.
 	CreateAccessRequest(ctx context.Context, in *CreateAccessRequestRequest, opts ...grpc.CallOption) (*CreateAccessRequestResponse, error)
 	// ListAccessRequests returns the user's own requests: every pending request,
 	// every request whose temporary grant is active, and the other requests
@@ -62,7 +67,9 @@ type AccessRequestServiceClient interface {
 	// CancelAccessRequest withdraws one of the user's own pending requests and
 	// writes IF-8 `access.request_cancel`. Errors: NOT_FOUND for an unknown
 	// request or a request of another user; FAILED_PRECONDITION for a request
-	// that is no longer pending.
+	// that is no longer pending, including one whose `decision_deadline` has
+	// passed although the expiry job has not recorded it yet. The data plane
+	// maps FAILED_PRECONDITION to IF-6 409 `request_not_pending`.
 	CancelAccessRequest(ctx context.Context, in *CancelAccessRequestRequest, opts ...grpc.CallOption) (*CancelAccessRequestResponse, error)
 }
 
@@ -131,8 +138,9 @@ func (c *accessRequestServiceClient) CancelAccessRequest(ctx context.Context, in
 // Every RPC authenticates the caller by `session_token`, and a user only ever
 // sees and changes their own requests. Errors: UNAUTHENTICATED for an invalid
 // or ended session; INVALID_ARGUMENT for a malformed field (an ID that is not a
-// UUID, a justification outside 1 to 1000 characters). Refusals that the user
-// can act on are results, not errors (CreateAccessRequestResponse.refusal).
+// UUID, a justification outside 1 to 1000 characters or with a control
+// character other than line feed). Refusals that the user can act on are
+// results, not errors (CreateAccessRequestResponse.refusal).
 type AccessRequestServiceServer interface {
 	// ListRequestableApplications returns the applications the session's user
 	// may request access to now (api/spec/policy-evaluation.md section 4.3):
@@ -142,7 +150,11 @@ type AccessRequestServiceServer interface {
 	ListRequestableApplications(context.Context, *ListRequestableApplicationsRequest) (*ListRequestableApplicationsResponse, error)
 	// CreateAccessRequest files a request for one application. The control
 	// plane checks eligibility again, bounds the duration and writes IF-8
-	// `access.request_create`. Errors as for the service.
+	// `access.request_create`. It returns the first refusal that applies, in
+	// this order: NOT_REQUESTABLE, ACCESS_ACTIVE, REQUEST_PENDING,
+	// ACCESS_ALLOWED, DURATION_OUT_OF_RANGE. NOT_REQUESTABLE comes before the
+	// duration check so that the maximum of an application the user may not
+	// request cannot be probed. Errors as for the service.
 	CreateAccessRequest(context.Context, *CreateAccessRequestRequest) (*CreateAccessRequestResponse, error)
 	// ListAccessRequests returns the user's own requests: every pending request,
 	// every request whose temporary grant is active, and the other requests
@@ -151,7 +163,9 @@ type AccessRequestServiceServer interface {
 	// CancelAccessRequest withdraws one of the user's own pending requests and
 	// writes IF-8 `access.request_cancel`. Errors: NOT_FOUND for an unknown
 	// request or a request of another user; FAILED_PRECONDITION for a request
-	// that is no longer pending.
+	// that is no longer pending, including one whose `decision_deadline` has
+	// passed although the expiry job has not recorded it yet. The data plane
+	// maps FAILED_PRECONDITION to IF-6 409 `request_not_pending`.
 	CancelAccessRequest(context.Context, *CancelAccessRequestRequest) (*CancelAccessRequestResponse, error)
 	mustEmbedUnimplementedAccessRequestServiceServer()
 }

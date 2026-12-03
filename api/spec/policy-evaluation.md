@@ -193,20 +193,29 @@ An application is **requestable** for a user (priority L, FR-POL-09, ADR-0069) w
 1. **Occurrence.** The expanded tree (section 4.2 step 1) holds at least one `temporary_access` occurrence with
    positive polarity (section 4.2 step 3).
 2. **Eligibility root.** The root is true when every `user` and `group` occurrence takes its value from the
-   evaluation context and every other rule occurrence (`temporary_access`, `mfa`, `webhook`, time, network and
-   client rules) takes true at positive polarity and false at negative polarity. AND, OR and NOT nodes are
-   computed as in section 1.1; no value is pending and no webhook call is started. Who may request thus depends
-   on identity only: a user excluded by a `user` or `group` rule is never eligible, while context rules
-   (second factor, time windows, IP ranges, country, browser, webhooks) are checked when the grant is used.
+   evaluation context, **every `temporary_access` occurrence takes true** (whatever its polarity, as under an
+   active grant), and every other rule occurrence (`mfa`, `webhook`, time, network and client rules) takes true
+   at positive polarity and false at negative polarity. AND, OR and NOT nodes are computed as in section 1.1;
+   no value is pending and no webhook call is started. Who may request thus depends on identity only: a user
+   excluded by a `user` or `group` rule is never eligible, while context rules (second factor, time windows, IP
+   ranges, country, browser, webhooks) are checked when the grant is used. Because a grant makes every
+   occurrence true together, a policy whose root needs a `temporary_access` occurrence under NOT to be false
+   (for example `all: [temporary_access, not: temporary_access]`, or a deciding branch `not: temporary_access`)
+   is not requestable: a grant could never allow access there.
 3. **Not allowed already.** The decision for the session and its current context is not allow.
 4. **No open request.** The user has neither a pending request nor an active temporary grant for the
    application. This is state of the PDP, not of the engine, and the suite does not cover it.
 
 An application without a policy, with an invalid policy set or disabled is never requestable.
 
-The **maximum duration** a user may request is the largest `max_hours` (default 8) of the `temporary_access`
-occurrences with positive polarity, whichever branch of the tree they are in; the hard limit is 720 hours
-(30 days). The minimum is 15 minutes, and durations are whole minutes.
+The **maximum duration** a user may request is defined only when steps 1 and 2 hold (otherwise it is null).
+An occurrence with positive polarity is **relevant** for the user when the eligibility root of step 2 is still
+true with that occurrence true, every other positive-polarity `temporary_access` occurrence false and every
+negative-polarity occurrence true. The maximum duration is the largest `max_hours` (default 8) of the relevant
+occurrences; when no occurrence is relevant on its own (several are needed together, for example two in one
+AND), it is the smallest `max_hours` of all positive occurrences. A branch the user cannot reach, such as a
+branch for another group, therefore never raises the limit. The hard limit is 720 hours (30 days). The
+minimum is 15 minutes, and durations are whole minutes.
 
 ### 4.4 Decisions that depend on a temporary grant
 
@@ -216,9 +225,15 @@ same evaluation, with the same webhook values as the decision (section 3 item 4)
 grant, the PDP:
 
 - records the temporary grant ID with the IF-5 grant it issues, so that the grant's end revokes exactly these
-  IF-5 grants (Edge API `REVOCATION_REASON_TEMPORARY_ACCESS_ENDED`, within 10 seconds, FR-POL-10);
-- caps the IF-5 degraded grace `dgr` so that `exp + dgr` does not pass the temporary grant's `not_after`
-  (`api/spec/access-grant.md` section 2.3);
+  IF-5 grants (Edge API `REVOCATION_REASON_TEMPORARY_ACCESS_ENDED`, within 10 seconds, FR-POL-10). The record
+  is serialised against revocation and expiry: in the transaction that inserts the `access_grants` row, the
+  PDP locks the `temporary_grants` row `FOR SHARE`, re-reads `revoked_at` and `not_after`, and denies (as if
+  the grant did not exist) when the grant was revoked or `not_after <= now`; revocation and the expiry job lock
+  the row `FOR UPDATE` before they set `revoked_at` or the ended state and collect the `grant_jti` values to
+  revoke. Every IF-5 grant that depends on a temporary grant is thus either committed before revocation
+  collects its `jti` values, or never issued;
+- caps the IF-5 `exp` at the temporary grant's `not_after` and the degraded grace `dgr` so that `exp + dgr`
+  does not pass it (`api/spec/access-grant.md` section 2.3);
 - writes `temporary_grant_id` into the IF-8 `access.allow` event, and `access.grant_use` for the first such allow
   of a session;
 - reports the grant's `not_after` as `temporary_access_until` in `ListApplications`.
@@ -301,7 +316,7 @@ implementation MUST pass. Structure:
 
 [`testdata/policy-evaluation-temporary-access.json`](testdata/policy-evaluation-temporary-access.json) (priority
 L, ADR-0069) has the same structure, plus `temporary_grants` in the context and three expected members:
-`requestable_by_policy` (section 4.3 steps 1 to 3), `max_duration_hours` (null when step 1 fails) and
+`requestable_by_policy` (section 4.3 steps 1 to 3), `max_duration_hours` (null when step 1 or 2 fails) and
 `depends_on_temporary_grant` (section 4.4). It is a separate file so that the main table keeps passing on
 engines that do not implement `temporary_access` yet; WS3 adds it to its suite test together with the rule, and
 a later contract change may merge the two files.

@@ -20,8 +20,9 @@ import "zeroray/edge/v1/types.proto";
 // Every RPC authenticates the caller by `session_token`, and a user only ever
 // sees and changes their own requests. Errors: UNAUTHENTICATED for an invalid
 // or ended session; INVALID_ARGUMENT for a malformed field (an ID that is not a
-// UUID, a justification outside 1 to 1000 characters). Refusals that the user
-// can act on are results, not errors (CreateAccessRequestResponse.refusal).
+// UUID, a justification outside 1 to 1000 characters or with a control
+// character other than line feed). Refusals that the user can act on are
+// results, not errors (CreateAccessRequestResponse.refusal).
 service AccessRequestService {
   // ListRequestableApplications returns the applications the session's user
   // may request access to now (api/spec/policy-evaluation.md section 4.3):
@@ -31,7 +32,11 @@ service AccessRequestService {
   rpc ListRequestableApplications(ListRequestableApplicationsRequest) returns (ListRequestableApplicationsResponse);
   // CreateAccessRequest files a request for one application. The control
   // plane checks eligibility again, bounds the duration and writes IF-8
-  // `access.request_create`. Errors as for the service.
+  // `access.request_create`. It returns the first refusal that applies, in
+  // this order: NOT_REQUESTABLE, ACCESS_ACTIVE, REQUEST_PENDING,
+  // ACCESS_ALLOWED, DURATION_OUT_OF_RANGE. NOT_REQUESTABLE comes before the
+  // duration check so that the maximum of an application the user may not
+  // request cannot be probed. Errors as for the service.
   rpc CreateAccessRequest(CreateAccessRequestRequest) returns (CreateAccessRequestResponse);
   // ListAccessRequests returns the user's own requests: every pending request,
   // every request whose temporary grant is active, and the other requests
@@ -40,12 +45,16 @@ service AccessRequestService {
   // CancelAccessRequest withdraws one of the user's own pending requests and
   // writes IF-8 `access.request_cancel`. Errors: NOT_FOUND for an unknown
   // request or a request of another user; FAILED_PRECONDITION for a request
-  // that is no longer pending.
+  // that is no longer pending, including one whose `decision_deadline` has
+  // passed although the expiry job has not recorded it yet. The data plane
+  // maps FAILED_PRECONDITION to IF-6 409 `request_not_pending`.
   rpc CancelAccessRequest(CancelAccessRequestRequest) returns (CancelAccessRequestResponse);
 }
 
 // AccessRequestStatus is the state of an access request (ADR-0069 state
-// machine). Only PENDING changes; every other state is final.
+// machine). Only PENDING changes; every other state is final. The status is
+// derived when read: a pending request whose `decision_deadline` has passed is
+// reported as EXPIRED before the expiry job has recorded it.
 enum AccessRequestStatus {
   // Not set; receivers treat it as an unknown, final state.
   ACCESS_REQUEST_STATUS_UNSPECIFIED = 0;
@@ -86,8 +95,8 @@ message RequestableApplication {
   // Protocol of the application.
   zeroray.common.v1.ApplicationProtocol protocol = 4;
   // Longest duration the user may request: the largest `max_hours` of the
-  // policy's `temporary_access` rules (default 8 hours, at most 720 hours,
-  // api/spec/policy-evaluation.md section 2).
+  // policy's `temporary_access` occurrences relevant for the user (default 8
+  // hours, at most 720 hours, api/spec/policy-evaluation.md section 4.3).
   google.protobuf.Duration max_duration = 5;
 }
 
@@ -162,8 +171,10 @@ message CreateAccessRequestRequest {
   // Requested duration: at least 15 minutes and at most the application's
   // RequestableApplication.max_duration, in whole minutes.
   google.protobuf.Duration requested_duration = 4;
-  // Why the user needs access, 1 to 1000 characters after trimming white
-  // space; shown to approvers and written to the audit event.
+  // Why the user needs access, 1 to 1000 characters with at least one that is
+  // not white space and no control character other than line feed (U+000A);
+  // shown to approvers and written to the audit event. Not a place for
+  // secrets: the text is stored and exported to SIEM.
   string justification = 5;
 }
 

@@ -633,17 +633,44 @@ type polTACase struct {
 	} `json:"expected"`
 }
 
-// polEligibility computes the eligibility root of section 4.3 step 2: user
-// and group rules take their context values, every other rule takes true at
-// positive polarity and false at negative polarity. It also reports the
-// positive temporary_access occurrences and their largest max_hours.
-func polEligibility(e *polExpanded, c *polContext, now time.Time, positive bool, maxHours *int, found *bool) bool {
+// polTAOccurrence is one temporary_access occurrence of the expanded tree.
+type polTAOccurrence struct {
+	e        *polExpanded
+	positive bool
+	maxHours int
+}
+
+// polTAOccurrences lists the temporary_access occurrences of the expanded
+// tree with their polarity (section 4.2 step 3).
+func polTAOccurrences(e *polExpanded, positive bool, out *[]polTAOccurrence) {
+	n := e.node
+	switch {
+	case n.Not != nil:
+		polTAOccurrences(e.children[0], !positive, out)
+	case n.All != nil, n.Any != nil, n.Ref != "":
+		for _, k := range e.children {
+			polTAOccurrences(k, positive, out)
+		}
+	case n.Rule == "temporary_access":
+		h := 8
+		if n.MaxHours != nil {
+			h = *n.MaxHours
+		}
+		*out = append(*out, polTAOccurrence{e: e, positive: positive, maxHours: h})
+	}
+}
+
+// polEligibility computes an eligibility root of section 4.3: user and group
+// rules take their context values, every temporary_access occurrence takes
+// the value ta returns for it, and every other rule takes true at positive
+// polarity and false at negative polarity.
+func polEligibility(e *polExpanded, c *polContext, now time.Time, positive bool, ta func(*polExpanded) bool) bool {
 	n := e.node
 	switch {
 	case n.All != nil:
 		res := true
 		for _, k := range e.children {
-			if !polEligibility(k, c, now, positive, maxHours, found) {
+			if !polEligibility(k, c, now, positive, ta) {
 				res = false
 			}
 		}
@@ -651,28 +678,62 @@ func polEligibility(e *polExpanded, c *polContext, now time.Time, positive bool,
 	case n.Any != nil:
 		res := false
 		for _, k := range e.children {
-			if polEligibility(k, c, now, positive, maxHours, found) {
+			if polEligibility(k, c, now, positive, ta) {
 				res = true
 			}
 		}
 		return res
 	case n.Not != nil:
-		return !polEligibility(e.children[0], c, now, !positive, maxHours, found)
+		return !polEligibility(e.children[0], c, now, !positive, ta)
 	case n.Ref != "":
-		return polEligibility(e.children[0], c, now, positive, maxHours, found)
+		return polEligibility(e.children[0], c, now, positive, ta)
 	case n.Rule == "user", n.Rule == "group":
 		return polRule(n, e.loc, c, now) == polTrue
+	case n.Rule == "temporary_access":
+		return ta(e)
 	default:
-		if n.Rule == "temporary_access" && positive {
-			*found = true
-			h := 8
-			if n.MaxHours != nil {
-				h = *n.MaxHours
-			}
-			*maxHours = max(*maxHours, h)
-		}
 		return positive
 	}
+}
+
+// polRequestable applies section 4.3 steps 1 and 2 and the maximum
+// duration rule. eligible is false when the policy offers no request to the
+// user; maxHours is then 0.
+func polRequestable(root *polExpanded, c *polContext, now time.Time) (eligible bool, maxHours int) {
+	var occ []polTAOccurrence
+	polTAOccurrences(root, true, &occ)
+	var positive []polTAOccurrence
+	for _, o := range occ {
+		if o.positive {
+			positive = append(positive, o)
+		}
+	}
+	if len(positive) == 0 {
+		return false, 0
+	}
+	if !polEligibility(root, c, now, true, func(*polExpanded) bool { return true }) {
+		return false, 0
+	}
+	for _, o := range positive {
+		alone := func(e *polExpanded) bool {
+			for _, x := range occ {
+				if x.e == e {
+					return e == o.e || !x.positive
+				}
+			}
+			return false
+		}
+		if polEligibility(root, c, now, true, alone) {
+			maxHours = max(maxHours, o.maxHours)
+		}
+	}
+	if maxHours == 0 {
+		maxHours = positive[0].maxHours
+		for _, o := range positive {
+			maxHours = min(maxHours, o.maxHours)
+		}
+	}
+	return true, maxHours
 }
 
 // polWithoutGrant evaluates the dependence root of section 4.4: the
@@ -759,9 +820,8 @@ func TestPolicyEvaluationTemporaryAccessTable(t *testing.T) {
 			case polPending:
 				decision, reason = "deny", "pending"
 			}
-			maxHours, found := 0, false
-			eligible := polEligibility(root, &tc.Context, now, true, &maxHours, &found)
-			requestable := found && eligible && v != polTrue
+			eligible, maxHours := polRequestable(root, &tc.Context, now)
+			requestable := eligible && v != polTrue
 			depends := v == polTrue && polWithoutGrant(root, &tc.Context, now) != polTrue
 			exp := tc.Expected
 			if exp.Root == nil || *exp.Root != v.String() {
@@ -781,10 +841,14 @@ func TestPolicyEvaluationTemporaryAccessTable(t *testing.T) {
 				t.Errorf("requestable_by_policy %v, want %v", requestable, exp.RequestableByPolicy)
 			}
 			switch {
-			case !found && exp.MaxDurationHours != nil:
-				t.Errorf("max_duration_hours %d, want null (no positive temporary_access rule)", *exp.MaxDurationHours)
-			case found && (exp.MaxDurationHours == nil || *exp.MaxDurationHours != maxHours):
-				t.Errorf("max_duration_hours %d, want %v", maxHours, exp.MaxDurationHours)
+			case !eligible && exp.MaxDurationHours != nil:
+				t.Errorf("max_duration_hours null (section 4.3 steps 1 and 2 fail), want %d", *exp.MaxDurationHours)
+			case eligible && (exp.MaxDurationHours == nil || *exp.MaxDurationHours != maxHours):
+				want := "null"
+				if exp.MaxDurationHours != nil {
+					want = strconv.Itoa(*exp.MaxDurationHours)
+				}
+				t.Errorf("max_duration_hours %d, want %s", maxHours, want)
 			}
 			if exp.DependsOnTemporaryGrant != depends {
 				t.Errorf("depends_on_temporary_grant %v, want %v", depends, exp.DependsOnTemporaryGrant)

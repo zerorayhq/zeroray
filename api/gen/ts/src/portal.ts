@@ -140,12 +140,17 @@ export type paths = {
          *     at least `min_duration_seconds` and at most `max_duration_seconds` of the requestable application. A
          *     request that nobody decides expires after the configured time (default 24 hours).
          *
-         *     - An application the user may not request, or that does not exist: 404, code `not_found`.
-         *     - A pending request or an active temporary grant for the same application exists: 409, code
-         *       `request_pending` or `access_active`; the application is allowed for the session already: 409, code
-         *       `access_allowed`.
-         *     - Duration out of range: 422, code `duration_out_of_range`; other invalid fields: 422, code
-         *       `validation_failed`.
+         *     Refusals are checked in this order, and the first that applies answers, so that the maximum duration of
+         *     an application the user may not request cannot be probed:
+         *
+         *     1. Malformed body or fields (including a justification without visible characters or with control
+         *        characters other than line feed): 422, code `validation_failed`.
+         *     2. An application the user may not request, or that does not exist: 404, code `not_found`.
+         *     3. An active temporary grant for the application: 409, code `access_active`.
+         *     4. A pending request for the application: 409, code `request_pending`.
+         *     5. The application is allowed for the session already: 409, code `access_allowed`.
+         *     6. Duration shorter than 15 minutes, longer than `max_duration_seconds` or not in whole minutes: 422,
+         *        code `duration_out_of_range`.
          */
         post: operations["createAccessRequest"];
         delete?: never;
@@ -165,7 +170,7 @@ export type paths = {
         put?: never;
         /**
          * Cancel one of the user's own pending access requests
-         * @description Withdraws a pending request. A request of another user answers 404 like an unknown one; a request that is no longer pending fails with 409 and code `request_not_pending`.
+         * @description Withdraws a pending request. A request of another user answers 404 like an unknown one; a request that is no longer pending, including one whose `decision_deadline` has passed although the expiry job has not run yet, fails with 409 and code `request_not_pending` (Edge API `FAILED_PRECONDITION`).
          */
         post: operations["cancelAccessRequest"];
         delete?: never;
@@ -426,7 +431,7 @@ export type components = {
             application_id: components["schemas"]["ResourceId"];
             /** @description Requested duration in seconds, whole minutes; at most the application's `max_duration_seconds`. */
             duration_seconds: number;
-            /** @description Why access is needed; shown to approvers and written to the audit log. */
+            /** @description Why access is needed; shown to approvers and written to the audit log. At least one character that is not white space; no control characters except line feed (U+000A). The portal tells the user not to enter secrets, because the text is stored, shown to approvers and exported to SIEM. */
             justification: string;
         };
         AccessRequestList: {
@@ -566,7 +571,7 @@ export type components = {
             id: components["schemas"]["ResourceId"];
             /** @enum {string} */
             kind: "http" | "remote";
-            /** @description Longest duration that may be requested (the policy's `max_hours`, default 8 hours, at most 30 days). */
+            /** @description Longest duration that may be requested (the policy's `max_hours` relevant for the user, api/spec/policy-evaluation.md section 4.3; default 8 hours, at most 30 days). */
             max_duration_seconds: number;
             /**
              * @description Shortest duration that may be requested, 15 minutes.

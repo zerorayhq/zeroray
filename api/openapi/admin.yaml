@@ -47,7 +47,8 @@ info:
       calls (FR-REC-04).
     - Admin login endpoints (`/auth/*`) and `GET /me` are added because the UI needs them and the
       specification lists no resource for them.
-    - Policy dry-run is open to all roles because it has no side effects.
+    - Policy dry-run is open to the System Administrator, Policy Administrator and Auditor roles because it has no
+      side effects; the Access Approver role (ADR-0069) has no access to policies.
     - Enrollment tokens also cover data plane join tokens (`kind: dataplane`, section 5.13).
     - Time-limited access (priority L, ADR-0069): access requests and temporary grants are decided and revoked by
       Policy Administrators and the fourth role, Access Approver, which can do nothing else; System Administrators
@@ -2846,12 +2847,19 @@ paths:
         never lengthen it. The user can open the application within 10 seconds. Writes IF-8
         `access.request_approve` in the same transaction.
 
-        - Only a person may approve: an API token or the break-glass account gets 403 with code
-          `approval_requires_user`.
-        - Nobody approves their own request: a principal whose user ID is the requester's gets 403 with code
+        - Only a person may approve: an API token gets 403 with code `approval_requires_user` (the break-glass
+          account is a System Administrator and gets 403 `forbidden` from its role).
+        - Nobody approves their own request: when the approver and the requester are the same person (ADR-0069
+          decision 5: the same user record, the same person identifier of the identity provider, or the same
+          identity provider with the same normalised email or username) the call gets 403 with code
           `self_decision_forbidden`.
-        - A request that is not pending fails with 409 and code `request_not_pending`; a request whose user has
-          meanwhile received another active grant for the application fails with 409 and code `access_active`.
+        - A request that is not pending, including one whose `decision_deadline` has passed (checked in the
+          approving transaction, whether or not the expiry job has run), fails with 409 and code
+          `request_not_pending`; a request whose user has meanwhile received another active grant for the
+          application fails with 409 and code `access_active`; a request whose application was deleted or
+          disabled, or whose policy no longer offers it to the requester (api/spec/policy-evaluation.md section
+          4.3 steps 1 and 2), fails with 409 and code `request_not_requestable` and stays pending until it is
+          rejected, cancelled or expires.
         - `If-Match` is optional; with it, a stale entity tag fails with 412.
       x-zeroray-roles:
       - Policy Administrator
@@ -2912,8 +2920,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          description: Role not permitted, approval by an API token or the break-glass account, or approval of the
-            caller's own request.
+          description: Role not permitted, approval by an API token, or approval of the caller's own request.
           content:
             application/problem+json:
               schema:
@@ -2928,7 +2935,9 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: The request is not pending, or the user already holds an active grant for the application.
+          description: The request is not pending or past its decision deadline (`request_not_pending`), the user
+            already holds an active grant for the application (`access_active`), or the application is no longer
+            requestable (`request_not_requestable`).
           content:
             application/problem+json:
               schema:
@@ -2966,8 +2975,9 @@ paths:
       summary: Reject an access request
       description: Rejects a pending request (FR-ADM-05, priority L, ADR-0069) and writes IF-8 `access.request_reject`.
         The comment is shown to the user in the portal. API tokens may reject. The requester cannot reject their own
-        request (403, code `self_decision_forbidden`; they cancel it in the portal). A request that is not pending
-        fails with 409 and code `request_not_pending`.
+        request, also under another login (403, code `self_decision_forbidden`, same rule as approval; they cancel it
+        in the portal). A request that is not pending, including one past its `decision_deadline`, fails with 409
+        and code `request_not_pending`.
       x-zeroray-roles:
       - Policy Administrator
       - Access Approver
@@ -5456,7 +5466,9 @@ components:
           - rejected
           - cancelled
           - expired
-          description: Only `pending` changes; every other state is final (ADR-0069 state machine).
+          description: Only `pending` changes; every other state is final (ADR-0069 state machine). The status is
+            derived when read, so a pending request whose `decision_deadline` has passed is reported as `expired`
+            before the expiry job has recorded it.
         requested_duration_seconds:
           type: integer
           minimum: 900
@@ -5476,7 +5488,9 @@ components:
           type: string
           minLength: 1
           maxLength: 1000
-          description: Why the user needs access, as entered in the portal.
+          pattern: '^[^\x00-\x09\x0B-\x1F\x7F-\x9F]*[^\s\x00-\x1F\x7F-\x9F][^\x00-\x09\x0B-\x1F\x7F-\x9F]*$'
+          description: Why the user needs access, as entered in the portal. No control characters except line feed
+            (U+000A); clients render it as plain text.
         created_at:
           type: string
           format: date-time
@@ -5515,8 +5529,7 @@ components:
             - approve
             - reject
           description: Actions the caller may take on this request now, for the admin UI. Empty unless pending; never
-            contains anything for the requester's own request, and never `approve` for an API token or the
-            break-glass account.
+            contains anything for the requester's own request, and never `approve` for an API token.
         etag:
           type: string
           readOnly: true
@@ -7525,8 +7538,8 @@ components:
           - 'null'
           minimum: 1
           maximum: 720
-          description: Longest duration a user may request under this policy (section 4.3); null when the policy has
-            no `temporary_access` rule with positive polarity.
+          description: Longest duration the described user may request under this policy (section 4.3, taken over
+            the `temporary_access` occurrences relevant for that user); null when section 4.3 step 1 or 2 fails.
         depends_on_temporary_grant:
           type: boolean
           description: The allow holds only because of the assumed temporary grant (section 4.4).
@@ -7583,6 +7596,17 @@ components:
               type: string
               default: groups
               description: Claim that carries group IDs (FR-IDN-03).
+        person_id_claim:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Claim whose value identifies the same person in the ID tokens of the portal client and
+            of `admin_client` (priority L, ADR-0069). The control plane stores it with the user and refuses
+            an access request decision by the requester under another login. Rejected when type is entra,
+            which always uses the pair `tid` and `oid` (stable across app registrations, unlike the
+            pairwise `sub`). For keycloak the default is `sub`, which is right only while neither client
+            uses a pairwise subject mapper; with pairwise subjects set a claim both clients emit, for example
+            a user attribute mapper for the Keycloak user ID.
         entra:
           type: object
           description: Entra ID settings; required when type is entra, rejected otherwise.
@@ -7695,6 +7719,17 @@ components:
               type: string
               default: groups
               description: Claim that carries group IDs (FR-IDN-03).
+        person_id_claim:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Claim whose value identifies the same person in the ID tokens of the portal client and
+            of `admin_client` (priority L, ADR-0069). The control plane stores it with the user and refuses
+            an access request decision by the requester under another login. Rejected when type is entra,
+            which always uses the pair `tid` and `oid` (stable across app registrations, unlike the
+            pairwise `sub`). For keycloak the default is `sub`, which is right only while neither client
+            uses a pairwise subject mapper; with pairwise subjects set a claim both clients emit, for example
+            a user attribute mapper for the Keycloak user ID.
         entra:
           type: object
           description: Entra ID settings; required when type is entra, rejected otherwise.
@@ -7793,6 +7828,17 @@ components:
             groups:
               type: string
               description: Claim that carries group IDs (FR-IDN-03).
+        person_id_claim:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Claim whose value identifies the same person in the ID tokens of the portal client and
+            of `admin_client` (priority L, ADR-0069). The control plane stores it with the user and refuses
+            an access request decision by the requester under another login. Rejected when type is entra,
+            which always uses the pair `tid` and `oid` (stable across app registrations, unlike the
+            pairwise `sub`). For keycloak the default is `sub`, which is right only while neither client
+            uses a pairwise subject mapper; with pairwise subjects set a claim both clients emit, for example
+            a user attribute mapper for the Keycloak user ID.
         entra:
           type: object
           description: Entra ID settings; required when type is entra, rejected otherwise.

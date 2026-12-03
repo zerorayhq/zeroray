@@ -26,9 +26,9 @@
   "details": {
     "access_request_id": "0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e01",
     "requested_duration_s": 14400,
-    "justification": "Month-end close: reconcile the November accounts (ticket FIN-2211).",
+    "justification": "Month-end close: reconcile the November accounts (ticket FIN-2211).\nCheck rule a=b | path C:\\ledger\\nov.",
     "decision_deadline": "2026-12-04T08:00:00.000Z"
   },
   "prev_hash": "ebc64a412642a86a0dea15b51f91609629971f3890d53f331a5569f66dfd0a2a",
-  "hash": "15dac0767c6098343902cc21a04ca5a1fa61a8c6574aa08d6c8314e2787071c9"
+  "hash": "740f86f19dd42c5dcc7818d584925d81b7b253cd383a6e1183ad85e7522a9c9c"
 }

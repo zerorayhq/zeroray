@@ -70,7 +70,7 @@ order and MUST ignore unknown members, so new optional claims are an additive ch
 | `app` | UUID string | yes | Application ID. |
 | `cg` | UUID string | yes | Ray group the application is assigned to. |
 | `iat` | RFC 3339 date-time | yes | Issue time. The issuer writes UTC with second precision, for example `2026-11-23T10:00:00Z`. It is the time at which the issuer read the inputs of the decision (session, user, policy), truncated to the whole second, never a later time; see revocation scopes in section 3. |
-| `exp` | RFC 3339 date-time | yes | Expiry. The issuer sets `exp = iat + 300 s`. |
+| `exp` | RFC 3339 date-time | yes | Expiry. The issuer sets `exp = iat + 300 s`, or the end of the temporary grant when that is earlier and the decision depends on one (section 2.3, priority L). |
 | `ctx` | string, 43 characters | yes | Context hash of section 2.1. |
 | `flags` | object | yes | Feature switches for remote sessions, section 2.2. |
 | `dgr` | integer | no | Degraded grace in seconds, 0 to 300; absent means 0. Section 2.3 (ADR-0042). |
@@ -119,8 +119,11 @@ a grant in its grace period as if it were live; every other verifier rejects it 
 - **Temporary access** (priority L, ADR-0069). When the decision depends on a temporary grant
   (`api/spec/policy-evaluation.md` section 4.4), the issuer writes `min(setting, max(0, not_after - exp))`
   seconds, rounded down, where `not_after` is the end of that temporary grant. Grace then never extends access
-  past the approved window, also when the control plane is down. Verifiers are unchanged; `exp` stays
-  `iat + 300 s`.
+  past the approved window, also when the control plane is down. The issuer also caps the expiry:
+  `exp = min(iat + 300 s, not_after)`, so that no grant issued while the temporary grant was active outlives it
+  even if a revocation misses it (ADR-0069 decision 7). `RenewGrant` re-evaluates and denies at or after
+  `not_after`. Verifiers are unchanged: the rules of section 4 (`exp > iat`, `exp - iat <= 300 s`) already
+  accept the shorter lifetime.
 - The **ray** may use grace only while the control-plane-signed `RayConfig` it currently applies
   (IF-3, the newest it has accepted) has `issued_at <= exp` of the grant: it has seen no sign of the control
   plane since the grant expired. Both times come from the control plane's clock, so no skew applies. The

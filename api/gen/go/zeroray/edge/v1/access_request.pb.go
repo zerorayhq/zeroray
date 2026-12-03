@@ -25,7 +25,9 @@ const (
 )
 
 // AccessRequestStatus is the state of an access request (ADR-0069 state
-// machine). Only PENDING changes; every other state is final.
+// machine). Only PENDING changes; every other state is final. The status is
+// derived when read: a pending request whose `decision_deadline` has passed is
+// reported as EXPIRED before the expiry job has recorded it.
 type AccessRequestStatus int32
 
 const (
@@ -234,8 +236,8 @@ type RequestableApplication struct {
 	// Protocol of the application.
 	Protocol v1.ApplicationProtocol `protobuf:"varint,4,opt,name=protocol,proto3,enum=zeroray.common.v1.ApplicationProtocol" json:"protocol,omitempty"`
 	// Longest duration the user may request: the largest `max_hours` of the
-	// policy's `temporary_access` rules (default 8 hours, at most 720 hours,
-	// api/spec/policy-evaluation.md section 2).
+	// policy's `temporary_access` occurrences relevant for the user (default 8
+	// hours, at most 720 hours, api/spec/policy-evaluation.md section 4.3).
 	MaxDuration   *durationpb.Duration `protobuf:"bytes,5,opt,name=max_duration,json=maxDuration,proto3" json:"max_duration,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -643,8 +645,10 @@ type CreateAccessRequestRequest struct {
 	// Requested duration: at least 15 minutes and at most the application's
 	// RequestableApplication.max_duration, in whole minutes.
 	RequestedDuration *durationpb.Duration `protobuf:"bytes,4,opt,name=requested_duration,json=requestedDuration,proto3" json:"requested_duration,omitempty"`
-	// Why the user needs access, 1 to 1000 characters after trimming white
-	// space; shown to approvers and written to the audit event.
+	// Why the user needs access, 1 to 1000 characters with at least one that is
+	// not white space and no control character other than line feed (U+000A);
+	// shown to approvers and written to the audit event. Not a place for
+	// secrets: the text is stored and exported to SIEM.
 	Justification string `protobuf:"bytes,5,opt,name=justification,proto3" json:"justification,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

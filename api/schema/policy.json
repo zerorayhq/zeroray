@@ -277,7 +277,7 @@
       "properties": {
         "rule": { "const": "temporary_access" },
         "max_hours": {
-          "description": "Longest duration a user may request, in hours. With several temporary_access rules in a policy, the largest value of those with positive polarity applies.",
+          "description": "Longest duration a user may request, in hours. With several temporary_access rules in a policy, the largest value of the occurrences relevant for the user applies (api/spec/policy-evaluation.md section 4.3).",
           "type": "integer",
           "minimum": 1,
           "maximum": 720,

@@ -634,7 +634,7 @@
         "reason": "policy_denied",
         "webhook_calls": [],
         "requestable_by_policy": false,
-        "max_duration_hours": 4,
+        "max_duration_hours": null,
         "depends_on_temporary_grant": false
       }
     },
@@ -693,7 +693,7 @@
         "reason": "policy_denied",
         "webhook_calls": [],
         "requestable_by_policy": false,
-        "max_duration_hours": 8,
+        "max_duration_hours": null,
         "depends_on_temporary_grant": false
       }
     },
@@ -750,7 +750,7 @@
         "reason": "policy_denied",
         "webhook_calls": [],
         "requestable_by_policy": false,
-        "max_duration_hours": 8,
+        "max_duration_hours": null,
         "depends_on_temporary_grant": false
       }
     },
@@ -1157,8 +1157,224 @@
       }
     },
     {
-      "name": "ta_max_hours_largest_positive",
-      "description": "The largest max_hours of the positive occurrences applies, whichever branch the user is in; the occurrence under NOT does not count.",
+      "name": "ta_max_hours_relevant_branch_only",
+      "description": "The maximum is taken only over occurrences that make the eligibility root true on their own: the user is in grp-finance, so the 24 hour occurrence of the grp-sales branch does not count.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "any": [
+            {
+              "all": [
+                {
+                  "rule": "group",
+                  "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+                  "in": [
+                    "grp-finance"
+                  ]
+                },
+                {
+                  "rule": "temporary_access",
+                  "max_hours": 4
+                }
+              ]
+            },
+            {
+              "all": [
+                {
+                  "rule": "group",
+                  "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+                  "in": [
+                    "grp-sales"
+                  ]
+                },
+                {
+                  "rule": "temporary_access",
+                  "max_hours": 24
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": []
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": [],
+        "requestable_by_policy": true,
+        "max_duration_hours": 4,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_max_hours_largest_relevant",
+      "description": "Two occurrences each make the eligibility root true on their own; the larger max_hours applies.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "any": [
+            {
+              "all": [
+                {
+                  "rule": "group",
+                  "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+                  "in": [
+                    "grp-finance"
+                  ]
+                },
+                {
+                  "rule": "temporary_access",
+                  "max_hours": 4
+                }
+              ]
+            },
+            {
+              "all": [
+                {
+                  "rule": "group",
+                  "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+                  "in": [
+                    "grp-finance"
+                  ]
+                },
+                {
+                  "rule": "temporary_access",
+                  "max_hours": 12
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": []
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": [],
+        "requestable_by_policy": true,
+        "max_duration_hours": 12,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_max_hours_conjunction_smallest",
+      "description": "Neither occurrence makes the eligibility root true on its own (both are needed together), so the smallest max_hours of the positive occurrences applies.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-finance"
+              ]
+            },
+            {
+              "rule": "temporary_access",
+              "max_hours": 2
+            },
+            {
+              "rule": "temporary_access",
+              "max_hours": 6
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": []
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": [],
+        "requestable_by_policy": true,
+        "max_duration_hours": 2,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_negated_occurrence_not_requestable",
+      "description": "A grant makes every temporary_access occurrence true, so the occurrence under NOT turns the eligibility root false: the application is not requestable and has no maximum duration.",
       "policy": {
         "schema": "zeroray.policy/v1",
         "root": {
@@ -1238,8 +1454,93 @@
         "decision": "deny",
         "reason": "policy_denied",
         "webhook_calls": [],
+        "requestable_by_policy": false,
+        "max_duration_hours": null,
+        "depends_on_temporary_grant": false
+      }
+    },
+    {
+      "name": "ta_negated_occurrence_in_other_branch",
+      "description": "An occurrence under NOT counts as true in the eligibility root like every other occurrence; here it sits in a branch that does not decide the result, so the application stays requestable.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "rule": "group",
+              "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+              "in": [
+                "grp-finance"
+              ]
+            },
+            {
+              "rule": "temporary_access",
+              "max_hours": 3
+            },
+            {
+              "any": [
+                {
+                  "rule": "ip_range",
+                  "in": [
+                    "10.20.0.0/16"
+                  ]
+                },
+                {
+                  "not": {
+                    "all": [
+                      {
+                        "rule": "group",
+                        "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+                        "in": [
+                          "grp-sales"
+                        ]
+                      },
+                      {
+                        "rule": "temporary_access",
+                        "max_hours": 1
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-12-03T09:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-finance",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": null
+        },
+        "client": {
+          "ip": "198.51.100.23",
+          "country": "CZ",
+          "browser": {
+            "family": "firefox",
+            "major": 140
+          },
+          "os": "linux"
+        },
+        "webhooks": {},
+        "temporary_grants": []
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "policy_denied",
+        "webhook_calls": [],
         "requestable_by_policy": true,
-        "max_duration_hours": 24,
+        "max_duration_hours": 3,
         "depends_on_temporary_grant": false
       }
     },

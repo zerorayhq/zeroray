@@ -55,12 +55,19 @@ export type paths = {
          *     never lengthen it. The user can open the application within 10 seconds. Writes IF-8
          *     `access.request_approve` in the same transaction.
          *
-         *     - Only a person may approve: an API token or the break-glass account gets 403 with code
-         *       `approval_requires_user`.
-         *     - Nobody approves their own request: a principal whose user ID is the requester's gets 403 with code
+         *     - Only a person may approve: an API token gets 403 with code `approval_requires_user` (the break-glass
+         *       account is a System Administrator and gets 403 `forbidden` from its role).
+         *     - Nobody approves their own request: when the approver and the requester are the same person (ADR-0069
+         *       decision 5: the same user record, the same person identifier of the identity provider, or the same
+         *       identity provider with the same normalised email or username) the call gets 403 with code
          *       `self_decision_forbidden`.
-         *     - A request that is not pending fails with 409 and code `request_not_pending`; a request whose user has
-         *       meanwhile received another active grant for the application fails with 409 and code `access_active`.
+         *     - A request that is not pending, including one whose `decision_deadline` has passed (checked in the
+         *       approving transaction, whether or not the expiry job has run), fails with 409 and code
+         *       `request_not_pending`; a request whose user has meanwhile received another active grant for the
+         *       application fails with 409 and code `access_active`; a request whose application was deleted or
+         *       disabled, or whose policy no longer offers it to the requester (api/spec/policy-evaluation.md section
+         *       4.3 steps 1 and 2), fails with 409 and code `request_not_requestable` and stays pending until it is
+         *       rejected, cancelled or expires.
          *     - `If-Match` is optional; with it, a stale entity tag fails with 412.
          */
         post: operations["approveAccessRequest"];
@@ -81,7 +88,7 @@ export type paths = {
         put?: never;
         /**
          * Reject an access request
-         * @description Rejects a pending request (FR-ADM-05, priority L, ADR-0069) and writes IF-8 `access.request_reject`. The comment is shown to the user in the portal. API tokens may reject. The requester cannot reject their own request (403, code `self_decision_forbidden`; they cancel it in the portal). A request that is not pending fails with 409 and code `request_not_pending`.
+         * @description Rejects a pending request (FR-ADM-05, priority L, ADR-0069) and writes IF-8 `access.request_reject`. The comment is shown to the user in the portal. API tokens may reject. The requester cannot reject their own request, also under another login (403, code `self_decision_forbidden`, same rule as approval; they cancel it in the portal). A request that is not pending, including one past its `decision_deadline`, fails with 409 and code `request_not_pending`.
          */
         post: operations["rejectAccessRequest"];
         delete?: never;
@@ -1164,7 +1171,7 @@ export type components = {
     schemas: {
         /** @description A request for time-limited access to an application (FR-POL-09, FR-ADM-05, priority L, ADR-0069). Users file requests in the portal (IF-6); approvers decide them here. */
         AccessRequest: {
-            /** @description Actions the caller may take on this request now, for the admin UI. Empty unless pending; never contains anything for the requester's own request, and never `approve` for an API token or the break-glass account. */
+            /** @description Actions the caller may take on this request now, for the admin UI. Empty unless pending; never contains anything for the requester's own request, and never `approve` for an API token. */
             allowed_actions: ("approve" | "reject")[];
             application_id: components["schemas"]["ResourceId"];
             /** @description Display name of the application at the time of the call. */
@@ -1190,12 +1197,12 @@ export type components = {
             /** @description Current entity tag; the same value as the `ETag` header. `If-Match` on the decision actions is optional. */
             readonly etag: string;
             id: components["schemas"]["ResourceId"];
-            /** @description Why the user needs access, as entered in the portal. */
+            /** @description Why the user needs access, as entered in the portal. No control characters except line feed (U+000A); clients render it as plain text. */
             justification: string;
             /** @description Duration the user asked for, at most the policy's maximum (api/spec/policy-evaluation.md section 4.3). */
             requested_duration_seconds: number;
             /**
-             * @description Only `pending` changes; every other state is final (ADR-0069 state machine).
+             * @description Only `pending` changes; every other state is final (ADR-0069 state machine). The status is derived when read, so a pending request whose `decision_deadline` has passed is reported as `expired` before the expiry job has recorded it.
              * @enum {string}
              */
             status: "pending" | "approved" | "rejected" | "cancelled" | "expired";
@@ -1993,7 +2000,7 @@ export type components = {
             decision: "allow" | "deny";
             /** @description The allow holds only because of the assumed temporary grant (section 4.4). */
             depends_on_temporary_grant?: boolean;
-            /** @description Longest duration a user may request under this policy (section 4.3); null when the policy has no `temporary_access` rule with positive polarity. */
+            /** @description Longest duration the described user may request under this policy (section 4.3, taken over the `temporary_access` occurrences relevant for that user); null when section 4.3 step 1 or 2 fails. */
             max_duration_hours?: number | null;
             /** @description Evaluated version; null for a draft. */
             policy_version?: number | null;
@@ -2055,6 +2062,8 @@ export type components = {
              * @description OIDC issuer URL used for discovery.
              */
             issuer: string;
+            /** @description Claim whose value identifies the same person in the ID tokens of the portal client and of `admin_client` (priority L, ADR-0069). The control plane stores it with the user and refuses an access request decision by the requester under another login. Rejected when type is entra, which always uses the pair `tid` and `oid` (stable across app registrations, unlike the pairwise `sub`). For keycloak the default is `sub`, which is right only while neither client uses a pairwise subject mapper; with pairwise subjects set a claim both clients emit, for example a user attribute mapper for the Keycloak user ID. */
+            person_id_claim?: string;
             /**
              * @default [
              *       "openid",
@@ -2116,6 +2125,8 @@ export type components = {
              * @description OIDC issuer URL used for discovery.
              */
             issuer: string;
+            /** @description Claim whose value identifies the same person in the ID tokens of the portal client and of `admin_client` (priority L, ADR-0069). The control plane stores it with the user and refuses an access request decision by the requester under another login. Rejected when type is entra, which always uses the pair `tid` and `oid` (stable across app registrations, unlike the pairwise `sub`). For keycloak the default is `sub`, which is right only while neither client uses a pairwise subject mapper; with pairwise subjects set a claim both clients emit, for example a user attribute mapper for the Keycloak user ID. */
+            person_id_claim?: string;
             /**
              * @default [
              *       "openid",
@@ -2171,6 +2182,8 @@ export type components = {
              * @description OIDC issuer URL used for discovery.
              */
             issuer?: string;
+            /** @description Claim whose value identifies the same person in the ID tokens of the portal client and of `admin_client` (priority L, ADR-0069). The control plane stores it with the user and refuses an access request decision by the requester under another login. Rejected when type is entra, which always uses the pair `tid` and `oid` (stable across app registrations, unlike the pairwise `sub`). For keycloak the default is `sub`, which is right only while neither client uses a pairwise subject mapper; with pairwise subjects set a claim both clients emit, for example a user attribute mapper for the Keycloak user ID. */
+            person_id_claim?: string;
             scopes?: string[];
         };
         /** @description An open or resolved issue raised by the control plane. Issues resolve automatically when the condition clears. */
@@ -3468,7 +3481,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
-            /** @description Role not permitted, approval by an API token or the break-glass account, or approval of the caller's own request. */
+            /** @description Role not permitted, approval by an API token, or approval of the caller's own request. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3488,7 +3501,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
-            /** @description The request is not pending, or the user already holds an active grant for the application. */
+            /** @description The request is not pending or past its decision deadline (`request_not_pending`), the user already holds an active grant for the application (`access_active`), or the application is no longer requestable (`request_not_requestable`). */
             409: {
                 headers: {
                     [name: string]: unknown;

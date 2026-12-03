@@ -273,6 +273,7 @@ The three runtime components break down into eleven modules; each module below b
 - Users and groups are stored as shadow records keyed by `(idp_id, subject)` and `(idp_id, external_group_id)` so policies can reference them before and after logins. No passwords are stored.
 - Session: 256-bit random opaque ID, stored hashed. Defaults: idle timeout 30 minutes, absolute lifetime 10 hours. Refresh tokens are kept encrypted and used to refresh claims every 15 minutes; a failed refresh ends the session.
 - Home realm discovery: optional mapping of email domain to identity provider; otherwise the login page lists the providers.
+- Each user record also stores a stable person identifier that is the same for the portal client and the admin client of a provider (priority L, ADR-0069): for Entra ID the tenant and object IDs (`tid`, `oid`), because `sub` is pairwise per app registration; for Keycloak a configurable claim, default `sub`. It is used to stop a person from deciding their own access request under another login.
 - Admin login uses the same OIDC machinery with a separate client and an IdP group to role mapping. One local break-glass System Administrator account (Argon2id password plus TOTP) exists for IdP outages and is disabled by default after setup.
 
 ### 5.3 Policy engine
@@ -334,9 +335,9 @@ The three runtime components break down into eleven modules; each module below b
 
 A System Administrator can make an application reachable by a ray but cannot grant anyone access to it; a Policy Administrator can grant access but cannot change where an application points. Role assignment comes from IdP groups or from role-scoped API tokens (below). Session recordings can be searched and replayed by Auditors and System Administrators only, and every replay is audited.
 
-A fourth role, **Access Approver** (priority L, FR-ADM-05, ADR-0069), may list, approve and reject access requests and list and revoke temporary grants, and nothing else. It is assigned like the other roles. Nobody approves or rejects their own request, and only a person approves: API tokens and the break-glass account may reject and revoke but not approve.
+A fourth role, **Access Approver** (priority L, FR-ADM-05, ADR-0069), may list, approve and reject access requests and list and revoke temporary grants, and nothing else. It is assigned like the other roles. Nobody approves or rejects their own request, also under a second login through the admin client: the control plane recognises the requester by user record, by the identity provider's stable person identifier (section 5.2) and, within one identity provider, by normalised email or username. Only a person approves: API tokens may reject and revoke but not approve. The break-glass account is a System Administrator and, like every System Administrator, can only read access requests and temporary grants.
 
-Creating an API token for a role is administrator role assignment: a System Administrator may create a token for any of the three roles, the creation is audited with the creator and the token's role, and every change made with the token is audited and attributed to the token (FR-AUD-02). The separation above therefore means that a System Administrator's own credentials cannot write policies; granting the Policy Administrator role, by IdP group mapping or by API token, is a separate, audited act.
+Creating an API token for a role is administrator role assignment: a System Administrator may create a token for any role, the creation is audited with the creator and the token's role, and every change made with the token is audited and attributed to the token (FR-AUD-02). The separation above therefore means that a System Administrator's own credentials cannot write policies; granting the Policy Administrator role, by IdP group mapping or by API token, is a separate, audited act.
 
 ### 5.10 Audit and SIEM export
 
@@ -739,7 +740,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - Idle and absolute timeouts end sessions within 30 seconds of the limit; a failed refresh ends the session and emits a revocation.
 - A user removed from a group in Keycloak loses group membership in ZeroRay within one refresh interval.
 - No IdP secret, token or refresh token appears in logs or in any Edge API response (automated log scan in tests).
-- Priority L (ADR-0069, outside gates M1 to M3): IdP group mappings and API tokens can carry the Access Approver role, and an admin session principal is identified by the same user ID as the user's portal sessions (FR-ADM-05).
+- Priority L (ADR-0069, outside gates M1 to M3): IdP group mappings and API tokens can carry the Access Approver role, an admin session principal is identified by its user ID, and every user record carries the person identifier of section 5.2, so that a portal login and an admin login of the same person through Entra ID (pairwise `sub`) or through Keycloak with a pairwise subject mapper and `person_id_claim` set yield the same identifier (FR-ADM-05).
 
 ### WS3 Policy engine
 
@@ -753,7 +754,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - Policy change revokes affected grants on a fake data plane within 10 seconds (FR-POL-07).
 - Webhook: allow, deny, 202 with callback, timeout and pushed deny are each covered against a mock external system; defaults deny on error.
 - p95 decision time under 10 ms for a 50-node policy on the reference machine (NFR-PERF-03).
-- Priority L (ADR-0069, outside gates M1 to M3): the engine passes `api/spec/testdata/policy-evaluation-temporary-access.json`; requests, approvals and temporary grants follow ADR-0069; a revoked or expired temporary grant ends the dependent streams on a fake data plane within 10 seconds (FR-POL-08 to FR-POL-10, FR-ADM-05, FR-AUD-05).
+- Priority L (ADR-0069, outside gates M1 to M3): the engine passes `api/spec/testdata/policy-evaluation-temporary-access.json`; requests, approvals and temporary grants follow ADR-0069, including the self-decision rule by user record, person identifier and same-provider email or username, decisions refused after the decision deadline, and approval refused for an application that is no longer requestable; dependent access grants are serialised against revocation and expiry so that none escapes revocation, and their expiry never passes the temporary grant's end; a revoked or expired temporary grant ends the dependent streams on a fake data plane within 10 seconds (FR-POL-08 to FR-POL-10, FR-ADM-05, FR-AUD-05).
 
 ### WS4 Data plane edge and HTTP proxy
 
@@ -768,7 +769,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - With the control plane stopped, established sessions keep working for 5 minutes (with `grant_degraded_grace` above 0, section 6.5) and new logins fail closed (NFR-HA-02).
 - With two replicas and the tunnel on only one, requests arriving at the other succeed through the peer relay.
 - Added latency p95 under 20 ms at 500 concurrent sessions in the load test (NFR-PERF-02).
-- Priority L (ADR-0069, outside gates M1 to M3): the Portal API access request endpoints conform to `portal.yaml` against the fake Edge API, including the refusal mappings (FR-POL-09).
+- Priority L (ADR-0069, outside gates M1 to M3): the Portal API access request endpoints conform to `portal.yaml` against the fake Edge API, including the refusal mappings in the documented order and Edge API `FAILED_PRECONDITION` on cancel as 409 `request_not_pending` (FR-POL-09).
 
 ### WS5 Tunnel and ray
 
@@ -882,7 +883,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - Every threat in section 8.4 has a test or a documented manual procedure; all high findings of the security pass are fixed or accepted in writing by the owner.
 - Operator guide covers install, upgrade, backup, ray rollout, certificate setup, IdP setup for Entra ID and Keycloak, SIEM and monitoring integration.
 - The feature tour (ADR-0061) runs against any installation: WS13 owns its framework, catalogue schema and the `tour-coverage` CI check, and reviews the scenarios that other workstreams add.
-- Priority L (ADR-0069, outside gates M1 to M3): the access request tour scenarios are active and an end-to-end flow requests, approves, uses and revokes access on k3d.
+- Priority L (ADR-0069, outside gates M1 to M3): the access request tour scenarios are active and an end-to-end flow requests, approves, uses and revokes access on k3d; the threat model has rows for self-approval under a second login, self-approval across two identity providers (accepted residual risk), approver escalation and the revocation race.
 
 ## 11. Phases, milestones and integration
 
