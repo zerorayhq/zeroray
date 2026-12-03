@@ -745,8 +745,9 @@ The role is global: an approver can decide requests for every requestable applic
 per application in this version; if different teams must approve different applications, keep the requestable
 applications of each team in separate installations or give the role only to people trusted for all of them.
 
-**API tokens cannot approve.** A token is not tied to a person, so the self-approval rule cannot be checked; an
-approval with a token fails with 403 `approval_requires_user`. Tokens with the Policy Administrator or Access
+**API tokens cannot approve.** A token is not tied to a person, so the self-approval rule cannot be checked. A
+token with the Policy Administrator or Access Approver role gets 403 `approval_requires_user` when it approves;
+a token with another role gets the generic 403 `forbidden` of the role table. Tokens with the Policy Administrator or Access
 Approver role may reject requests and revoke grants, which only reduce access. The break-glass account is a
 System Administrator and can only read requests and grants.
 

@@ -20,42 +20,23 @@ import (
 
 const e2eJustification = "End-to-end suite: checking time-limited access (ADR-0069)."
 
-// TestAccessRequest_RequestApproveUseRevoke runs the time-limited access
-// workflow of ADR-0069 end to end on the real components: a user who is not
-// allowed requests access in the portal API (FR-POL-09), API tokens cannot
-// approve (FR-ADM-05), a token rejects with a comment the user sees, the user
-// cancels a request, nobody decides their own request (FR-ADM-05), a person
-// with the Access Approver role approves with a shorter duration, the user
-// reaches the application through the ray with the time access ends on the
-// launcher (FR-POL-08), revocation ends access within 10 seconds (FR-POL-10),
-// and every step is audited (FR-AUD-05). With ZERORAY_E2E_ACCESS_EXPIRY=1 a
-// 15-minute grant is also left to expire (FR-POL-10); give go test a
-// -timeout of 30m then.
-//
-// The approver logs in to the admin UI through the identity provider's
-// admin_client (ZERORAY_E2E_APPROVER_*, default the allowed user), and the
-// scenario maps the approver's group to Access Approver for its run. Without
-// an admin_client the steps that need a person skip and say so.
-//
-// The simulated control plane has no access request model, so the scenario
-// runs against a live installation only.
-func TestAccessRequest_RequestApproveUseRevoke(t *testing.T) {
-	sys := newSystem(t)
-	if sys.Mode() != harness.ModeLive {
-		t.Skip("the simulated control plane has no access request model (ADR-0069); runs with ZERORAY_E2E_TARGET=live")
-	}
-	expiry := os.Getenv("ZERORAY_E2E_ACCESS_EXPIRY") == "1"
-	budget := 8 * time.Minute
-	if expiry {
-		budget = 30 * time.Minute
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), budget)
-	t.Cleanup(cancel)
-	run := harness.RunID()
-	start := time.Now()
-	allowedUser, deniedUser := sys.Users()
-	_, _, expect := sys.Target()
+// approverMappingPrefix starts the display name of the Access Approver role
+// mapping the approval scenario creates; leftovers of crashed runs are
+// removed by it.
+const approverMappingPrefix = "e2e access approvers"
 
+// accessApps publishes the two applications of the time-limited access
+// scenarios (ADR-0069): app, which the allowed group may open and everybody
+// else may request for at most one hour, and open, which nobody may open
+// without an approved request and everybody may request for at most one
+// hour.
+type accessApps struct {
+	idp       uuid.UUID
+	app, open *harness.HTTPApp
+}
+
+func setupAccessApps(t *testing.T, ctx context.Context, sys harness.System, run string) accessApps {
+	t.Helper()
 	idp, err := sys.IdPID(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -65,10 +46,6 @@ func TestAccessRequest_RequestApproveUseRevoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(conn.Stop)
-
-	// app: the allowed group has standing access, everybody else may request
-	// at most one hour. open: nobody has standing access, everybody may
-	// request (for the rejection, the cancellation and the self-decision).
 	app, err := harness.CreateHTTPApp(ctx, sys, conn.GroupID, "e2e-ar-"+run, "E2E access request "+run)
 	if err != nil {
 		t.Fatal(err)
@@ -92,6 +69,33 @@ func TestAccessRequest_RequestApproveUseRevoke(t *testing.T) {
 	if err := harness.AssignPolicy(ctx, sys, open, openPolicy); err != nil {
 		t.Fatal(err)
 	}
+	return accessApps{idp: idp, app: app, open: open}
+}
+
+func liveOnly(t *testing.T, sys harness.System) {
+	t.Helper()
+	if sys.Mode() != harness.ModeLive {
+		t.Skip("the simulated control plane has no access request model (ADR-0069); runs with ZERORAY_E2E_TARGET=live")
+	}
+}
+
+// TestAccessRequest_RequestRejectCancel runs the part of the time-limited
+// access workflow of ADR-0069 that needs no approver: a user who is not
+// allowed requests access in the portal API and gets the refusals in the
+// order of ADR-0069 decision 4 (FR-POL-09); a Policy Administrator API token
+// is refused approval and rejects a request with a comment the user reads;
+// the user cancels a request; each step is audited (FR-AUD-05). Live only.
+func TestAccessRequest_RequestRejectCancel(t *testing.T) {
+	sys := newSystem(t)
+	liveOnly(t, sys)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	t.Cleanup(cancel)
+	run := harness.RunID()
+	start := time.Now()
+	allowedUser, deniedUser := sys.Users()
+	_, _, expect := sys.Target()
+	apps := setupAccessApps(t, ctx, sys, run)
+	app, open := apps.app, apps.open
 
 	bob, err := harness.LoginAs(ctx, sys, allowedUser)
 	if err != nil {
@@ -103,7 +107,7 @@ func TestAccessRequest_RequestApproveUseRevoke(t *testing.T) {
 	}
 
 	var requestID uuid.UUID
-	t.Run("FR-POL-09 FR-AUD-05 eligible user requests access, refusals follow the order", func(t *testing.T) {
+	t.Run("FR-POL-09 FR-AUD-05 eligible user requests access and refusals follow ADR-0069 decision 4", func(t *testing.T) {
 		requireListed(t, sys, bob, app.ID, true) // positive control: the policy is in force
 		requireListed(t, sys, carol, app.ID, false)
 		page, err := carol.Open(ctx, app.URL)
@@ -126,9 +130,12 @@ func TestAccessRequest_RequestApproveUseRevoke(t *testing.T) {
 			t.Errorf("the application is requestable for a user who is allowed anyway (%v)", err)
 		}
 
-		// Already allowed: 409 access_allowed (ADR-0069 decision 4).
-		wantRefusal(t, ctx, bob, app.ID, 3600, http.StatusConflict, "access_allowed")
-		// Above the maximum: 422 duration_out_of_range.
+		// Order: not requestable, access_active, request_pending,
+		// access_allowed, duration_out_of_range. Each refusal below is sent
+		// with an out-of-range duration too, so a check that came later in
+		// the order would show.
+		wantRefusal(t, ctx, carol, uuid.New(), 7200, http.StatusNotFound, "not_found")
+		wantRefusal(t, ctx, bob, app.ID, 7200, http.StatusConflict, "access_allowed")
 		wantRefusal(t, ctx, carol, app.ID, 7200, http.StatusUnprocessableEntity, "duration_out_of_range")
 
 		created, err := carol.API.CreateAccessRequestWithResponse(ctx, portalapi.CreateAccessRequestJSONRequestBody{
@@ -144,7 +151,8 @@ func TestAccessRequest_RequestApproveUseRevoke(t *testing.T) {
 			t.Errorf("new request status %s, want pending", created.JSON201.Status)
 		}
 		requestID = created.JSON201.Id
-		// One open request per user and application.
+		// A pending request comes before the duration check.
+		wantRefusal(t, ctx, carol, app.ID, 7200, http.StatusConflict, "request_pending")
 		wantRefusal(t, ctx, carol, app.ID, 3600, http.StatusConflict, "request_pending")
 		if _, err := harness.FindAudit(ctx, sys, harness.AuditQuery{Class: adminapi.ListAuditEventsParamsClassAccess, Action: "request_create",
 			TargetID: &app.ID, Since: start}); err != nil {
@@ -155,7 +163,7 @@ func TestAccessRequest_RequestApproveUseRevoke(t *testing.T) {
 		t.Fatal("no access request to decide")
 	}
 
-	t.Run("FR-ADM-05 the request is queued and API tokens cannot approve it", func(t *testing.T) {
+	t.Run("FR-POL-09 the request is queued and a Policy Administrator token cannot approve it", func(t *testing.T) {
 		pending := adminapi.ListAccessRequestsParamsStatusPending
 		list, err := sys.Admin().ListAccessRequestsWithResponse(ctx, &adminapi.ListAccessRequestsParams{Status: &pending, ApplicationId: &app.ID})
 		if err != nil {
@@ -170,21 +178,21 @@ func TestAccessRequest_RequestApproveUseRevoke(t *testing.T) {
 		if list.JSON200.PendingCount < 1 {
 			t.Errorf("pending_count %d, want at least 1", list.JSON200.PendingCount)
 		}
-		for name, client := range map[string]*adminapi.ClientWithResponses{"System Administrator token": sys.Admin(), "Policy Administrator token": sys.PolicyAdmin()} {
-			res, err := client.ApproveAccessRequestWithResponse(ctx, requestID, &adminapi.ApproveAccessRequestParams{}, adminapi.ApproveAccessRequestJSONRequestBody{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if res.StatusCode() != http.StatusForbidden {
-				t.Errorf("approval by %s: status %d, want 403", name, res.StatusCode())
-			}
+		// A System Administrator token gets the generic 403 of the role
+		// matrix; a token of a deciding role gets approval_requires_user.
+		sa, err := sys.Admin().ApproveAccessRequestWithResponse(ctx, requestID, &adminapi.ApproveAccessRequestParams{}, adminapi.ApproveAccessRequestJSONRequestBody{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sa.StatusCode() != http.StatusForbidden {
+			t.Errorf("approval by a System Administrator token: status %d, want 403", sa.StatusCode())
 		}
 		res, err := sys.PolicyAdmin().ApproveAccessRequestWithResponse(ctx, requestID, &adminapi.ApproveAccessRequestParams{}, adminapi.ApproveAccessRequestJSONRequestBody{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if code := problemCode(res.Body); code != "approval_requires_user" {
-			t.Errorf("approval by a Policy Administrator token: code %q, want approval_requires_user", code)
+		if res.StatusCode() != http.StatusForbidden || problemCode(res.Body) != "approval_requires_user" {
+			t.Errorf("approval by a Policy Administrator token: status %d code %q, want 403 approval_requires_user", res.StatusCode(), problemCode(res.Body))
 		}
 		got, err := sys.PolicyAdmin().GetAccessRequestWithResponse(ctx, requestID)
 		if err != nil {
@@ -198,10 +206,9 @@ func TestAccessRequest_RequestApproveUseRevoke(t *testing.T) {
 		}
 	})
 
-	t.Run("FR-ADM-05 FR-AUD-05 a rejection with a comment reaches the user, a cancelled request ends", func(t *testing.T) {
+	t.Run("FR-POL-09 FR-AUD-05 a rejection with a comment reaches the user, a cancelled request ends", func(t *testing.T) {
 		comment := "Rejected by the end-to-end suite."
-		rejected := createRequest(t, ctx, carol, open.ID, 900)
-		res, err := sys.PolicyAdmin().RejectAccessRequestWithResponse(ctx, rejected, &adminapi.RejectAccessRequestParams{},
+		res, err := sys.PolicyAdmin().RejectAccessRequestWithResponse(ctx, requestID, &adminapi.RejectAccessRequestParams{},
 			adminapi.RejectAccessRequestJSONRequestBody{Comment: &comment})
 		if err != nil {
 			t.Fatal(err)
@@ -209,12 +216,13 @@ func TestAccessRequest_RequestApproveUseRevoke(t *testing.T) {
 		if res.JSON200 == nil || res.JSON200.Status != adminapi.AccessRequestStatusRejected {
 			t.Fatalf("reject by a Policy Administrator token: status %d: %s", res.StatusCode(), res.Body)
 		}
-		own := ownRequest(t, ctx, carol, rejected)
+		own := ownRequest(t, ctx, carol, requestID)
 		if own.Status != portalapi.AccessRequestStatusRejected || own.DecisionComment == nil || *own.DecisionComment != comment || own.Grant != nil {
 			t.Errorf("portal shows status %s, comment %v, grant %v; want rejected with the comment and no grant", own.Status, own.DecisionComment, own.Grant)
 		}
+		requireListed(t, sys, carol, app.ID, false)
 		if _, err := harness.FindAudit(ctx, sys, harness.AuditQuery{Class: adminapi.ListAuditEventsParamsClassAccess, Action: "request_reject",
-			TargetID: &open.ID, Since: start}); err != nil {
+			TargetID: &app.ID, Since: start}); err != nil {
 			t.Error(err)
 		}
 
@@ -242,13 +250,67 @@ func TestAccessRequest_RequestApproveUseRevoke(t *testing.T) {
 			t.Error(err)
 		}
 	})
+}
 
-	approver, approverPortal, skip := approverSessions(t, ctx, sys, idp, run, bob)
+// TestAccessRequest_ApproveUseRevoke runs the part of the workflow that
+// needs a person as approver (ADR-0069 decision 5): the approver logs in to
+// the admin UI through the identity provider's admin_client
+// (ZERORAY_E2E_APPROVER_*, default the allowed user) with a role mapping the
+// test creates for its run, is refused a decision on their own request
+// (FR-ADM-05), approves a user's request with a shorter duration, the user
+// reaches the application through the ray with the end time on the launcher
+// (FR-POL-08, FR-POL-09), a second request is refused while the grant is
+// active, revocation ends access within 10 seconds (FR-POL-10), and every
+// step is audited (FR-AUD-05). With ZERORAY_E2E_ACCESS_EXPIRY=1 a 15-minute
+// grant is also left to expire (FR-POL-10); give go test -timeout 30m then.
+// The whole test skips when the installation offers no admin login.
+func TestAccessRequest_ApproveUseRevoke(t *testing.T) {
+	sys := newSystem(t)
+	liveOnly(t, sys)
+	expiry := os.Getenv("ZERORAY_E2E_ACCESS_EXPIRY") == "1"
+	budget := 4 * time.Minute
+	if expiry {
+		budget = 25 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	t.Cleanup(cancel)
+	src, ok := sys.(approverSource)
+	if !ok {
+		t.Skip("the system under test has no admin login")
+	}
+	idp, err := sys.IdPID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := sys.Admin().GetIdentityProviderWithResponse(ctx, idp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.JSON200 == nil {
+		t.Fatalf("get identity provider: status %d", p.StatusCode())
+	}
+	if p.JSON200.AdminClient == nil {
+		t.Skip("the identity provider has no admin_client, so no person can log in to the admin UI to approve (ADR-0069: API tokens cannot approve)")
+	}
+	run := harness.RunID()
+	start := time.Now()
+	allowedUser, deniedUser := sys.Users()
+	_, _, expect := sys.Target()
+	apps := setupAccessApps(t, ctx, sys, run)
+	app, open := apps.app, apps.open
+
+	bob, err := harness.LoginAs(ctx, sys, allowedUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	carol, err := harness.LoginAs(ctx, sys, deniedUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approver, approverPortal := approverSessions(t, ctx, sys, src, idp, run, bob)
+	requestID := createRequest(t, ctx, carol, app.ID, 3600)
 
 	t.Run("FR-ADM-05 nobody decides their own request", func(t *testing.T) {
-		if approver == nil {
-			t.Skip(skip)
-		}
 		own := createRequest(t, ctx, approverPortal, open.ID, 900)
 		t.Cleanup(func() { _, _ = approverPortal.API.CancelAccessRequestWithResponse(context.Background(), own) })
 		got, err := approver.API.GetAccessRequestWithResponse(ctx, own)
@@ -275,10 +337,7 @@ func TestAccessRequest_RequestApproveUseRevoke(t *testing.T) {
 	})
 
 	var grant uuid.UUID
-	t.Run("FR-POL-08 FR-POL-09 FR-AUD-05 approved user reaches the application until the grant ends", func(t *testing.T) {
-		if approver == nil {
-			t.Skip(skip)
-		}
+	t.Run("FR-POL-08 FR-POL-09 FR-ADM-05 FR-AUD-05 approved user reaches the application", func(t *testing.T) {
 		comment := "Approved for 30 minutes by the end-to-end suite."
 		res, err := approver.API.ApproveAccessRequestWithResponse(ctx, requestID, &adminapi.ApproveAccessRequestParams{},
 			adminapi.ApproveAccessRequestJSONRequestBody{DurationSeconds: ptr(1800), Comment: &comment})
@@ -299,6 +358,8 @@ func TestAccessRequest_RequestApproveUseRevoke(t *testing.T) {
 		if w := own.Grant.NotAfter.Sub(own.Grant.NotBefore); w != 30*time.Minute {
 			t.Errorf("grant window %s, want the shortened 30m", w)
 		}
+		// An active grant comes before the pending and duration checks.
+		wantRefusal(t, ctx, carol, app.ID, 7200, http.StatusConflict, "access_active")
 		requireListed(t, sys, carol, app.ID, true)
 		apps, err := carol.Applications(ctx)
 		if err != nil {
@@ -320,7 +381,7 @@ func TestAccessRequest_RequestApproveUseRevoke(t *testing.T) {
 
 	t.Run("FR-POL-10 FR-AUD-05 revocation ends the user's access within 10 seconds", func(t *testing.T) {
 		if grant == uuid.Nil {
-			t.Skip("no approved grant: " + skip)
+			t.Skip("no approved grant")
 		}
 		reason := "Revoked by the end-to-end suite."
 		res, err := approver.API.RevokeTemporaryGrantWithResponse(ctx, grant, &adminapi.RevokeTemporaryGrantParams{}, adminapi.RevokeTemporaryGrantJSONRequestBody{Reason: reason})
@@ -346,9 +407,6 @@ func TestAccessRequest_RequestApproveUseRevoke(t *testing.T) {
 	t.Run("FR-POL-10 FR-AUD-05 a grant expires on its own", func(t *testing.T) {
 		if !expiry {
 			t.Skip("waits 15 minutes; set ZERORAY_E2E_ACCESS_EXPIRY=1 and go test -timeout 30m")
-		}
-		if approver == nil {
-			t.Skip(skip)
 		}
 		id := createRequest(t, ctx, carol, app.ID, 900)
 		res, err := approver.API.ApproveAccessRequestWithResponse(ctx, id, &adminapi.ApproveAccessRequestParams{}, adminapi.ApproveAccessRequestJSONRequestBody{})
@@ -387,30 +445,21 @@ func TestAccessRequest_RequestApproveUseRevoke(t *testing.T) {
 	})
 }
 
-// approverSessions maps the approver's group to Access Approver for this run
-// and logs the approver in to the admin UI and to the portal. It returns a
-// skip reason instead when the installation offers no admin login.
-func approverSessions(t *testing.T, ctx context.Context, sys harness.System, idp uuid.UUID, run string, allowed *harness.PortalSession) (*harness.AdminSession, *harness.PortalSession, string) {
+// approverSource is implemented by a live system: the Admin API URL and the
+// approver of the access request scenario.
+type approverSource interface {
+	AdminURL() string
+	Approver() (harness.User, string)
+}
+
+// approverSessions removes leftover approver mappings of earlier runs, maps
+// the approver's group to Access Approver for this run and logs the approver
+// in to the admin UI and to the portal.
+func approverSessions(t *testing.T, ctx context.Context, sys harness.System, src approverSource, idp uuid.UUID, run string, allowed *harness.PortalSession) (*harness.AdminSession, *harness.PortalSession) {
 	t.Helper()
-	src, ok := sys.(interface {
-		AdminURL() string
-		Approver() (harness.User, string)
-	})
-	if !ok {
-		return nil, nil, "the system under test has no admin login"
-	}
 	user, group := src.Approver()
-	p, err := sys.Admin().GetIdentityProviderWithResponse(ctx, idp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p.JSON200 == nil {
-		t.Fatalf("get identity provider: status %d", p.StatusCode())
-	}
-	if p.JSON200.AdminClient == nil {
-		return nil, nil, "the identity provider has no admin_client, so no person can log in to the admin UI to approve (ADR-0069: API tokens cannot approve)"
-	}
-	display := "e2e access approvers " + run
+	removeApproverMappings(t, ctx, sys, "")
+	display := approverMappingPrefix + " " + run
 	m, err := sys.Admin().CreateAdminRoleMappingWithResponse(ctx, adminapi.CreateAdminRoleMappingJSONRequestBody{
 		IdpId: idp, GroupId: group, GroupDisplayName: &display, Role: adminapi.AdminRoleMappingCreateRoleAccessApprover,
 	})
@@ -420,24 +469,12 @@ func approverSessions(t *testing.T, ctx context.Context, sys harness.System, idp
 	if m.JSON201 == nil || m.JSON201.Id == nil {
 		t.Fatalf("map group %s to Access Approver: status %d: %s", group, m.StatusCode(), m.Body)
 	}
-	mapping := *m.JSON201.Id
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		cur, err := sys.Admin().GetAdminRoleMappingWithResponse(ctx, mapping)
-		if err != nil || cur.HTTPResponse == nil {
-			t.Errorf("read the Access Approver mapping for removal: %v", err)
-			return
-		}
-		res, err := sys.Admin().DeleteAdminRoleMappingWithResponse(ctx, mapping, &adminapi.DeleteAdminRoleMappingParams{IfMatch: cur.HTTPResponse.Header.Get("ETag")})
-		if err != nil || res.StatusCode() >= 300 {
-			t.Errorf("remove the Access Approver mapping %s: %v", mapping, statusOf(res, err))
-		}
+		removeApproverMappings(t, ctx, sys, display)
 	})
 	admin, err := harness.AdminLoginAs(ctx, sys, src.AdminURL(), idp, user)
-	if errors.Is(err, harness.ErrNoAdminClient) {
-		return nil, nil, err.Error()
-	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,13 +483,42 @@ func approverSessions(t *testing.T, ctx context.Context, sys harness.System, idp
 	}
 	t.Cleanup(func() { _ = admin.Logout(context.Background()) })
 	if user.Username == allowed.User.Username {
-		return admin, allowed, ""
+		return admin, allowed
 	}
 	portal, err := harness.LoginAs(ctx, sys, user)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return admin, portal, ""
+	return admin, portal
+}
+
+// removeApproverMappings deletes the Access Approver mappings whose display
+// name is name, or, with an empty name, every one this scenario created
+// (left over by an earlier run that did not clean up).
+func removeApproverMappings(t *testing.T, ctx context.Context, sys harness.System, name string) {
+	t.Helper()
+	res, err := sys.Admin().ListAdminRoleMappingsWithResponse(ctx, &adminapi.ListAdminRoleMappingsParams{})
+	if err != nil || res.JSON200 == nil {
+		t.Errorf("list admin role mappings: %v", statusOf(res, err))
+		return
+	}
+	for _, m := range res.JSON200.Items {
+		if m.Id == nil || m.GroupDisplayName == nil || m.Role != adminapi.AdminRoleMappingRoleAccessApprover {
+			continue
+		}
+		if (name != "" && *m.GroupDisplayName != name) || (name == "" && !strings.HasPrefix(*m.GroupDisplayName, approverMappingPrefix)) {
+			continue
+		}
+		cur, err := sys.Admin().GetAdminRoleMappingWithResponse(ctx, *m.Id)
+		if err != nil || cur.HTTPResponse == nil {
+			t.Errorf("read Access Approver mapping %s for removal: %v", *m.Id, err)
+			continue
+		}
+		del, err := sys.Admin().DeleteAdminRoleMappingWithResponse(ctx, *m.Id, &adminapi.DeleteAdminRoleMappingParams{IfMatch: cur.HTTPResponse.Header.Get("ETag")})
+		if err != nil || del.StatusCode() >= 300 {
+			t.Errorf("remove Access Approver mapping %s: %v", *m.Id, statusOf(del, err))
+		}
+	}
 }
 
 func requestable(ctx context.Context, s *harness.PortalSession, app uuid.UUID) (*portalapi.RequestableApplication, error) {

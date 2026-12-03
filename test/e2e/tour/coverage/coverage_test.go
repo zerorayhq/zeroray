@@ -132,8 +132,8 @@ func TestGeneratedFeaturesDoNotCount(t *testing.T) {
 		"operations: [getDashboard, listIssues, getIssue]",
 		"operations: [listIssues, getIssue]")
 	edit(t, filepath.Join(root, catalogueDir, "admin-roles.yaml"),
-		"    generated: true\n    roles: [system-admin, policy-admin, auditor, access-approver]\n    matrix: { role: [system-admin, policy-admin, auditor, access-approver] }\n    covers: {}\n    given: The role table",
-		"    generated: true\n    roles: [system-admin, policy-admin, auditor, access-approver]\n    matrix: { role: [system-admin, policy-admin, auditor, access-approver] }\n    covers: { operations: [getDashboard] }\n    given: The role table")
+		"    generated: true\n    roles: [system-admin, policy-admin, auditor]\n    matrix: { role: [system-admin, policy-admin, auditor] }\n    covers: {}\n    given: The role table",
+		"    generated: true\n    roles: [system-admin, policy-admin, auditor]\n    matrix: { role: [system-admin, policy-admin, auditor] }\n    covers: { operations: [getDashboard] }\n    given: The role table")
 	wantProblem(t, root, "operation getDashboard")
 }
 

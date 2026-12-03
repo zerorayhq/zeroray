@@ -6,7 +6,7 @@ flow A, and the requirement traceability report for gate M1 (NFR-QA-01). Design:
 | Path | Content |
 | --- | --- |
 | `flow_a_test.go`, `flow_c_test.go` | Go scenarios, run against the simulated or a live system |
-| `access_request_test.go` | Time-limited access with approval (ADR-0069, priority L): request, refusals, API-token approval refused, rejection, cancellation, no self-decision, approval by an Access Approver, use, revocation within 10 seconds and, optionally, expiry; live only |
+| `access_request_test.go` | Time-limited access with approval (ADR-0069, priority L), live only: request, refusal order, API-token approval refused, rejection and cancellation; with an approver login also no self-decision, approval, use, revocation within 10 seconds and, optionally, expiry |
 | `security_test.go` | Security tests of the threat model ([docs/security/threat-model.md](../../docs/security/threat-model.md)): stolen session cookie replayed from another browser, MFA required by policy (FR-IDN-04) |
 | `harness/` | Configuration, login driver (password and TOTP), API clients, flow helpers |
 | `harness/sim/` | Real data plane (edge, tunnel server) and ray with a simulated control plane and identity provider |
@@ -86,19 +86,29 @@ settings and the fixture the browser tests skip; without remote targets flow B s
 
 ## Time-limited access
 
-`TestAccessRequest_RequestApproveUseRevoke` (FR-POL-08 to FR-POL-10, FR-ADM-05, FR-AUD-05; ADR-0069) publishes
-two applications: one the allowed group may open and everybody else may request for at most an hour, and one
-nobody may open without a request. The denied user requests access in the portal API and gets the refusals of
-ADR-0069 decision 4 (`access_allowed`, `duration_out_of_range`, `request_pending`); both API tokens are refused
-approval (`approval_requires_user`); the Policy Administrator token rejects a request with a comment the user
-reads; the user cancels one. Then the approver, a person, logs in to the admin UI with the role mapping the test
-creates, is refused a decision on their own request (`self_decision_forbidden`), approves the user's request
-for 30 of the 60 minutes, and the user reaches the target with `temporary_access_until` on the launcher.
-Revoking the grant must refuse the user within 10 seconds. Every step is checked in the audit log.
+Two live-only scenarios of ADR-0069 (priority L). Both publish two applications: one the allowed group may open
+and everybody else may request for at most an hour, and one nobody may open without a request.
 
-The approval steps need an identity provider with an `admin_client`. Without one (the k3d install does not
-configure it yet) they skip with that reason, and the steps before them still run. The simulated system skips
-the scenario.
+- `TestAccessRequest_RequestRejectCancel` (FR-POL-09, FR-AUD-05) needs no approver and runs on k3d. The denied
+  user requests access in the portal API and gets the refusals in the order of ADR-0069 decision 4: not
+  requestable (404 `not_found`), an active grant (409 `access_active`), a pending request (409
+  `request_pending`), already allowed (409 `access_allowed`), and last the duration (422
+  `duration_out_of_range`); `access_active` needs an approved grant and is checked in the next test. Each
+  refusal is also sent with an out-of-range duration, so a duration check that
+  came too early would show. A System Administrator token is refused approval with the role table's 403, a
+  Policy Administrator token with 403 `approval_requires_user`; that token then rejects the request with a
+  comment the user reads, and the user cancels another one.
+- `TestAccessRequest_ApproveUseRevoke` (FR-POL-08 to FR-POL-10, FR-ADM-05, FR-AUD-05) needs a person as
+  approver and skips at the start when the identity provider has no `admin_client`. It removes leftover
+  "e2e access approvers" mappings, maps the approver's group to Access Approver for its run, and logs the
+  approver in to the admin UI. The approver is refused a decision on their own request
+  (`self_decision_forbidden`), approves the user's request for 30 of the 60 minutes, a new request is refused
+  with `access_active`, the user reaches the target with `temporary_access_until` on the launcher, and revoking
+  the grant must refuse the user within 10 seconds. With `ZERORAY_E2E_ACCESS_EXPIRY=1` a 15-minute grant also
+  expires.
+
+Every step is checked in the audit log. Each test keeps within 4 minutes (25 with the expiry), because CI runs
+`go test` with the default 10-minute timeout. The simulated system skips both.
 
 ## Fault injection drills
 

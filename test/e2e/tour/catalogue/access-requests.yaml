@@ -6,7 +6,8 @@ features:
     title: A user requests time-limited access in the portal and an approver approves it
     requirements: [FR-POL-08, FR-POL-09, FR-ADM-05, FR-AUD-05]
     owner: { ws: 7, agent: admin-ui-engineer }
-    status: active
+    status: planned
+    note: Spec written (ADR-0069), not yet run against a live installation; activate after a passing run on an install with an admin client and an Access Approver account.
     level: full
     roles: [system-admin, policy-admin, user-denied]
     needs: [existing-http-app, app-routing]
@@ -27,7 +28,8 @@ features:
     title: An approver rejects an access request with a comment the user sees
     requirements: [FR-POL-09, FR-ADM-05, FR-AUD-05]
     owner: { ws: 7, agent: admin-ui-engineer }
-    status: active
+    status: planned
+    note: Spec written (ADR-0069), not yet run against a live installation; activate after a passing run on an install with an admin client and an Access Approver account.
     level: full
     roles: [system-admin, policy-admin, user-denied]
     needs: [existing-http-app, app-routing]
@@ -47,7 +49,8 @@ features:
     title: Revoking a temporary grant ends the user's session within 10 seconds
     requirements: [FR-POL-10, FR-ADM-05, FR-AUD-05]
     owner: { ws: 7, agent: admin-ui-engineer }
-    status: active
+    status: planned
+    note: Spec written (ADR-0069), not yet run against a live installation; activate after a passing run on an install with an admin client and an Access Approver account.
     level: full
     roles: [system-admin, policy-admin, user-denied]
     needs: [existing-http-app, app-routing]
@@ -65,7 +68,8 @@ features:
   - id: access-requests.expiry
     title: A temporary grant ends on its own when its time is up
     requirements: [FR-POL-10, FR-AUD-05]
-    status: active
+    status: planned
+    note: Spec written (ADR-0069), not yet run against a live installation; activate after a passing run on an install with an admin client and an Access Approver account.
     level: full
     roles: [system-admin, policy-admin, user-denied]
     needs: [existing-http-app, app-routing, long-running]
@@ -81,7 +85,8 @@ features:
   - id: access-requests.no-self-approval
     title: Nobody can approve their own access request
     requirements: [FR-ADM-05]
-    status: active
+    status: planned
+    note: Spec written (ADR-0069), not yet run against a live installation; activate after a passing run on an install with an admin client and an Access Approver account.
     level: full
     roles: [system-admin, policy-admin]
     needs: [existing-http-app, app-routing]
@@ -97,7 +102,8 @@ features:
   - id: access-requests.approver-role
     title: An Access Approver decides requests and sees nothing else
     requirements: [FR-ADM-05]
-    status: active
+    status: planned
+    note: Spec written (ADR-0069), not yet run against a live installation; activate after a passing run on an install with an admin client and an Access Approver account.
     level: full
     roles: [system-admin, policy-admin, access-approver, user-denied]
     needs: [existing-http-app, app-routing]
@@ -115,7 +121,8 @@ features:
     title: A Policy Administrator makes an application requestable with a temporary access rule and dry-runs it
     requirements: [FR-POL-08]
     owner: { ws: 7, agent: admin-ui-engineer }
-    status: active
+    status: planned
+    note: Spec written (ADR-0069), not yet run against a live installation; activate after a passing run on an install with an admin client and an Access Approver account.
     level: full
     roles: [policy-admin]
     covers: {}
