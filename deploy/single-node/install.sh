@@ -54,6 +54,21 @@
 #   STATE_DIR            install state (default /var/lib/zeroray-install)
 #   RESET=1              remove an earlier installation first (all data!)
 #
+# Removal (UNINSTALL=1; DOMAIN and the other settings are not needed):
+#   UNINSTALL=1          remove what this script created: the Helm release,
+#                        the front, the ray, the CoreDNS key, the K3s
+#                        drop-in that disables Traefik, the GeoIP refresh and
+#                        its user, Helm and the registry credentials (if this
+#                        script installed them) and the images
+#   UNINSTALL_DATA       1: also delete the data (namespaces with their
+#                        volumes, database, recordings, keys, /var/lib/zeroray
+#                        and STATE_DIR); 0: keep it. Unset, the script asks on
+#                        a terminal and keeps the data when it cannot ask.
+#   UNINSTALL_K3S=1      also uninstall K3s, only if this script installed it
+#                        and only together with the data
+#   DRY_RUN=1            print the removal steps without changing anything
+#                        (as root too: the install state is root-only)
+#
 # The break-glass token (System Administrator) is turned on only while the
 # script configures the installation and turned off again at the end.
 # Secrets stay in STATE_DIR (mode 0700) and in Kubernetes Secrets; nothing
@@ -86,7 +101,8 @@ ADMIN_ALLOW=${ADMIN_ALLOW:-}
 SECOND_FACTOR=${SECOND_FACTOR:-webauthn}
 GEOIP=${GEOIP:-dbip}
 MAXMIND_ACCOUNT_FILE=${MAXMIND_ACCOUNT_FILE:-}
-GEOIP_DIR=/var/lib/zeroray/geoip
+DATA_DIR=/var/lib/zeroray
+GEOIP_DIR=$DATA_DIR/geoip
 RAY_GROUP=${RAY_GROUP:-local}
 EXTRA_VALUES=${EXTRA_VALUES:-}
 # The release CI runs (deploy/ci/k3d-install.sh); the install script of the
@@ -111,6 +127,21 @@ if [[ -n "$BUNDLE" ]]; then
   FRONT_IMAGE=${FRONT_IMAGE%@*}
   PULL_POLICY=Never
 fi
+UNINSTALL=${UNINSTALL:-}
+UNINSTALL_DATA=${UNINSTALL_DATA:-}
+UNINSTALL_K3S=${UNINSTALL_K3S:-}
+DRY_RUN=${DRY_RUN:-}
+# Switches take "", 0 or 1 only; 0 is off, as if unset.
+for flag in UNINSTALL UNINSTALL_K3S DRY_RUN; do
+  case "${!flag}" in
+    ""|1) ;;
+    0) printf -v "$flag" '%s' "" ;;
+    *) printf 'zeroray-install: FAIL: %s must be 1, 0 or empty, not "%s"\n' "$flag" "${!flag}" >&2; exit 1 ;;
+  esac
+done
+unset flag
+# Names of everything the installation creates, shared by the install and
+# the removal (UNINSTALL=1): keep every new host or cluster object here.
 RELEASE=zeroray
 RELEASE_NS=zeroray
 CP_NS=zeroray-controlplane
@@ -119,13 +150,42 @@ IDP_NS=zeroray-idp
 CONN_NS=zeroray-ray
 FRONT_NS=zeroray-front
 REALM=zeroray-dev
+# Namespaces in removal order: the installer's own workloads first.
+ZERORAY_NAMESPACES=("$CONN_NS" "$FRONT_NS" "$DP_NS" "$IDP_NS" "$CP_NS" "$RELEASE_NS")
+K3S_DIR=/etc/rancher/k3s
+K3S_DROPIN=$K3S_DIR/config.yaml.d/50-zeroray.yaml
+K3S_REGISTRIES=$K3S_DIR/registries.yaml
+K3S_UNINSTALL=/usr/local/bin/k3s-uninstall.sh
+# Local-path volumes of the bundled K3s storage class.
+K3S_STORAGE=/var/lib/rancher/k3s/storage
+HELM_BIN=/usr/local/bin/helm
+COREDNS_KEY=zeroray.override
+GEOIP_PV=zeroray-geoip
+GEOIP_USER=zeroray-geoip
+GEOIP_UNIT=zeroray-geoip-update
+GEOIP_SCRIPT=/usr/local/sbin/zeroray-geoip-update
+# Markers in STATE_DIR: what this script installed itself and may remove.
+MARK_K3S=installed-k3s
+MARK_HELM=installed-helm
+MARK_REGISTRIES=wrote-registries
+UNINSTALL_IMAGES=uninstall-images
+# Marks STATE_DIR as this script's: the removal deletes it as a whole only
+# when the file is there.
+STATE_SENTINEL=.zeroray-install-state
+# Files earlier versions wrote in STATE_DIR (no STATE_SENTINEL yet): the
+# removal deletes only these there, then the directory if it is empty.
+LEGACY_STATE_FILES=(join-ca-fingerprint ray-group geoip-source maxmind-account realm.json.tmpl
+  controlplane-ca.crt dataplane-ca.crt front-dynamic.yaml keycloak-realm.log pf.log admin-auth.header
+  registries.tmp idp.tmp join.tmp enroll.tmp policy-auth.tmp k3s-install.sh
+  "$MARK_K3S" "$MARK_HELM" "$MARK_REGISTRIES" "$UNINSTALL_IMAGES")
 PORT_FORWARD_PID=""
 ADMIN_LOCAL_PORT=""
 IDP_ID=""
 BREAK_GLASS=false
 BREAK_GLASS_LIVE=""
-export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-export PATH=/usr/local/bin:$PATH
+export KUBECONFIG=$K3S_DIR/k3s.yaml
+case ":$PATH:" in *:/usr/local/bin:*) ;; *) PATH=/usr/local/bin:$PATH ;; esac
+export PATH
 
 log() { printf '%s zeroray-install: %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
 die() { log "FAIL: $*"; exit 1; }
@@ -202,8 +262,7 @@ preflight() {
   KEYCLOAK_URL=https://keycloak.$DOMAIN
   OIDC_ISSUER=$KEYCLOAK_URL/realms/$REALM
   ADMIN_HOST=admin.$DOMAIN
-  mkdir -p "$STATE_DIR"
-  chmod 700 "$STATE_DIR"
+  mark_state_dir
   # Read the break-glass token fresh in every run.
   rm -f "$STATE_DIR/admin-auth.header"
   log "domain $DOMAIN ($PUBLIC_IP), image tag $TAG"
@@ -213,8 +272,8 @@ preflight() {
 
 # K3s without its Traefik: ports 80 and 443 go to ZeroRay's front.
 install_k3s() {
-  mkdir -p /etc/rancher/k3s/config.yaml.d
-  local cfg=/etc/rancher/k3s/config.yaml.d/50-zeroray.yaml
+  mkdir -p "$(dirname "$K3S_DROPIN")"
+  local cfg=$K3S_DROPIN
   if [[ ! -s "$cfg" ]]; then
     printf 'disable:\n  - traefik\nwrite-kubeconfig-mode: "0600"\n' > "$cfg"
     if systemctl is-active --quiet k3s; then
@@ -230,6 +289,7 @@ install_k3s() {
       || die "cannot download the K3s $K3S_VERSION install script"
     INSTALL_K3S_VERSION="$K3S_VERSION" sh "$STATE_DIR/k3s-install.sh" >/dev/null
     rm -f "$STATE_DIR/k3s-install.sh"
+    : > "$STATE_DIR/$MARK_K3S"
   fi
   local i
   for (( i = 0; i < 60; i++ )); do kubectl get nodes >/dev/null 2>&1 && break; sleep 5; done
@@ -263,7 +323,7 @@ registry_access() {
     done
     return 0
   fi
-  local want=/etc/rancher/k3s/registries.yaml
+  local want=$K3S_REGISTRIES
   # The token file is read by python itself, never put on a command line.
   ( umask 077
     REG=${REGISTRY%%/*} python3 - "$REGISTRY_TOKEN_FILE" > "$STATE_DIR/registries.tmp" <<'PY'
@@ -276,6 +336,7 @@ PY
   if ! cmp -s "$STATE_DIR/registries.tmp" "$want"; then
     log "K3s: credentials for ${REGISTRY%%/*}"
     install -m 600 "$STATE_DIR/registries.tmp" "$want"
+    : > "$STATE_DIR/$MARK_REGISTRIES"
     systemctl restart k3s
     kubectl wait --for=condition=Ready nodes --all --timeout=300s >/dev/null
   fi
@@ -318,7 +379,8 @@ pull_images() {
 install_helm() {
   if command -v helm >/dev/null && [[ "$(helm version --short 2>/dev/null)" == v3.* ]]; then return 0; fi
   if [[ -n "$BUNDLE" && -x "$HERE/bin/helm" ]]; then
-    install -m 755 "$HERE/bin/helm" /usr/local/bin/helm
+    install -m 755 "$HERE/bin/helm" "$HELM_BIN"
+    : > "$STATE_DIR/$MARK_HELM"
     return 0
   fi
   local arch=amd64 f
@@ -329,7 +391,8 @@ install_helm() {
   curl -sfL "https://get.helm.sh/$f.sha256sum" -o "$STATE_DIR/$f.sha256sum"
   ( cd "$STATE_DIR" && sha256sum -c "$f.sha256sum" >/dev/null ) || die "Helm download checksum mismatch"
   tar -xzf "$STATE_DIR/$f" -C "$STATE_DIR" "linux-$arch/helm"
-  install -m 755 "$STATE_DIR/linux-$arch/helm" /usr/local/bin/helm
+  install -m 755 "$STATE_DIR/linux-$arch/helm" "$HELM_BIN"
+  : > "$STATE_DIR/$MARK_HELM"
   rm -rf "${STATE_DIR:?}/linux-$arch" "${STATE_DIR:?}/$f" "${STATE_DIR:?}/$f.sha256sum"
 }
 
@@ -339,9 +402,8 @@ reset_install() {
   [[ -n "$RESET" ]] || return 0
   log "RESET: removing the earlier installation and its data"
   helm uninstall "$RELEASE" --namespace "$RELEASE_NS" --wait --timeout "$TIMEOUT" >/dev/null 2>&1 || true
-  kubectl delete namespace "$CONN_NS" "$FRONT_NS" "$DP_NS" "$IDP_NS" "$CP_NS" "$RELEASE_NS" --ignore-not-found --wait --timeout=10m >/dev/null
-  kubectl -n kube-system patch configmap coredns-custom --type=json \
-    -p '[{"op":"remove","path":"/data/zeroray.override"}]' >/dev/null 2>&1 || true
+  kubectl delete namespace "${ZERORAY_NAMESPACES[@]}" --ignore-not-found --wait --timeout=10m >/dev/null
+  drop_coredns_key
   rm -f "${STATE_DIR:?}/join-ca-fingerprint" "${STATE_DIR:?}/ray-group"
 }
 
@@ -357,14 +419,13 @@ install_geoip() {
   if [[ "$GEOIP" != maxmind ]]; then rm -f "$STATE_DIR/maxmind-account"; fi
   if [[ "$GEOIP" == off || "$GEOIP" == /* ]]; then
     # No downloads: remove an earlier refresh (and its MaxMind key).
-    systemctl disable --now zeroray-geoip-update.timer >/dev/null 2>&1 || true
-    rm -f /etc/systemd/system/zeroray-geoip-update.timer /etc/systemd/system/zeroray-geoip-update.service \
-      /usr/local/sbin/zeroray-geoip-update
+    systemctl disable --now "$GEOIP_UNIT.timer" >/dev/null 2>&1 || true
+    rm -f "/etc/systemd/system/$GEOIP_UNIT.timer" "/etc/systemd/system/$GEOIP_UNIT.service" "$GEOIP_SCRIPT"
     systemctl daemon-reload
   fi
   if [[ "$GEOIP" == off ]]; then rm -f "$STATE_DIR/geoip-source"; return 0; fi
   mkdir -p "$GEOIP_DIR"
-  chmod 755 /var/lib/zeroray
+  chmod 755 "$DATA_DIR"
   if [[ "$GEOIP" == /* ]]; then
     chown root:root "$GEOIP_DIR"; chmod 755 "$GEOIP_DIR"
     geoip_valid "$GEOIP" || die "GEOIP file $GEOIP is not a MaxMind DB file"
@@ -376,16 +437,16 @@ install_geoip() {
   # The refresh runs as an unprivileged system user in a systemd sandbox: it
   # handles data from the internet. It may write only GEOIP_DIR; the MaxMind
   # key reaches it as a systemd credential and stays root-only on disk.
-  id zeroray-geoip >/dev/null 2>&1 \
-    || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin zeroray-geoip
-  chown zeroray-geoip:zeroray-geoip "$GEOIP_DIR"
+  id "$GEOIP_USER" >/dev/null 2>&1 \
+    || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$GEOIP_USER"
+  chown "$GEOIP_USER:$GEOIP_USER" "$GEOIP_DIR"
   chmod 755 "$GEOIP_DIR"
   local cred=""
   if [[ "$GEOIP" == maxmind ]]; then
     install -m 0600 "$MAXMIND_ACCOUNT_FILE" "$STATE_DIR/maxmind-account"
     cred="LoadCredential=maxmind:$STATE_DIR/maxmind-account"
   fi
-  cat > /usr/local/sbin/zeroray-geoip-update <<'SH'
+  cat > "$GEOIP_SCRIPT" <<'SH'
 #!/usr/bin/env bash
 # Refreshes the ZeroRay GeoIP country database (written by install.sh;
 # run by zeroray-geoip-update.service). Usage: zeroray-geoip-update dbip|maxmind DIR
@@ -431,17 +492,17 @@ chmod 0644 "$tmp/country.mmdb" "$tmp/ATTRIBUTION"
 mv -f "$tmp/ATTRIBUTION" "$DIR/ATTRIBUTION"
 mv -f "$tmp/country.mmdb" "$DIR/country.mmdb"
 SH
-  chmod 0755 /usr/local/sbin/zeroray-geoip-update
-  cat > /etc/systemd/system/zeroray-geoip-update.service <<UNIT
+  chmod 0755 "$GEOIP_SCRIPT"
+  cat > "/etc/systemd/system/$GEOIP_UNIT.service" <<UNIT
 [Unit]
 Description=Refresh the ZeroRay GeoIP country database
 Wants=network-online.target
 After=network-online.target
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/zeroray-geoip-update $GEOIP $GEOIP_DIR
-User=zeroray-geoip
-Group=zeroray-geoip
+ExecStart=$GEOIP_SCRIPT $GEOIP $GEOIP_DIR
+User=$GEOIP_USER
+Group=$GEOIP_USER
 $cred
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -465,7 +526,7 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 UNIT
-  cat > /etc/systemd/system/zeroray-geoip-update.timer <<'UNIT'
+  cat > "/etc/systemd/system/$GEOIP_UNIT.timer" <<'UNIT'
 [Unit]
 Description=Refresh the ZeroRay GeoIP country database monthly
 [Timer]
@@ -476,11 +537,11 @@ Persistent=true
 WantedBy=timers.target
 UNIT
   systemctl daemon-reload
-  systemctl enable --now zeroray-geoip-update.timer >/dev/null
+  systemctl enable --now "$GEOIP_UNIT.timer" >/dev/null
   # A fresh download when there is no file yet or the source changed.
   if [[ ! -s "$GEOIP_DIR/country.mmdb" || "$(cat "$STATE_DIR/geoip-source" 2>/dev/null)" != "$GEOIP" ]]; then
     log "GeoIP: downloading the $GEOIP country database"
-    if systemctl start zeroray-geoip-update.service; then echo "$GEOIP" > "$STATE_DIR/geoip-source"
+    if systemctl start "$GEOIP_UNIT.service"; then echo "$GEOIP" > "$STATE_DIR/geoip-source"
     else log "warning: GeoIP download failed (journalctl -u zeroray-geoip-update); country rules stay unknown until the timer succeeds and the installer runs again"; fi
   fi
 }
@@ -494,33 +555,33 @@ geoip_args() {
   [[ "$GEOIP" != off && -s "$GEOIP_DIR/country.mmdb" ]] || return 0
   kubectl get namespace "$CP_NS" >/dev/null 2>&1 || return 0
   # A volume released by an earlier claim (RESET) keeps the old claim's id.
-  [[ "$(kubectl get pv zeroray-geoip -o jsonpath='{.status.phase}' 2>/dev/null)" != Released ]] \
-    || kubectl delete pv zeroray-geoip --wait >/dev/null
+  [[ "$(kubectl get pv "$GEOIP_PV" -o jsonpath='{.status.phase}' 2>/dev/null)" != Released ]] \
+    || kubectl delete pv "$GEOIP_PV" --wait >/dev/null
   kubectl apply -f - >/dev/null <<YAML
 apiVersion: v1
 kind: PersistentVolume
 metadata:
-  name: zeroray-geoip
+  name: $GEOIP_PV
 spec:
   capacity: {storage: 1Gi}
   accessModes: [ReadOnlyMany]
   persistentVolumeReclaimPolicy: Retain
   storageClassName: ""
-  claimRef: {namespace: $CP_NS, name: zeroray-geoip}
+  claimRef: {namespace: $CP_NS, name: $GEOIP_PV}
   hostPath: {path: $GEOIP_DIR, type: Directory}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: zeroray-geoip
+  name: $GEOIP_PV
   namespace: $CP_NS
 spec:
   accessModes: [ReadOnlyMany]
   storageClassName: ""
-  volumeName: zeroray-geoip
+  volumeName: $GEOIP_PV
   resources: {requests: {storage: 1Gi}}
 YAML
-  GEOIP_ARGS=(--set-json 'controlplane.geoip.volume={"persistentVolumeClaim":{"claimName":"zeroray-geoip","readOnly":true}}'
+  GEOIP_ARGS=(--set-json 'controlplane.geoip.volume={"persistentVolumeClaim":{"claimName":"'"$GEOIP_PV"'","readOnly":true}}'
     --set controlplane.geoip.file=country.mmdb)
 }
 
@@ -1170,7 +1231,7 @@ YAML
   kubectl -n kube-system get configmap coredns-custom >/dev/null 2>&1 \
     || kubectl -n kube-system create configmap coredns-custom >/dev/null
   kubectl -n kube-system patch configmap coredns-custom --type=merge \
-    -p "$(python3 -c 'import json,sys; print(json.dumps({"data": {"zeroray.override": sys.argv[1]}}))' "$rules")" >/dev/null
+    -p "$(python3 -c 'import json,sys; print(json.dumps({"data": {sys.argv[2]: sys.argv[1]}}))' "$rules" "$COREDNS_KEY")" >/dev/null
   kubectl -n kube-system rollout restart deployment/coredns >/dev/null
   kubectl -n kube-system rollout status deployment/coredns --timeout "$TIMEOUT" >/dev/null
   kubectl -n "$FRONT_NS" rollout status deployment/front --timeout "$TIMEOUT" >/dev/null
@@ -1355,6 +1416,445 @@ summary() {
   [[ -n "$ADMIN_ALLOW" ]] || log "note: admin.$DOMAIN is reachable from anywhere; set ADMIN_ALLOW to your networks"
   for a in $APPS; do log "application ${a%%=*}: ${a#*=}"; done
 }
+
+# --- removal (UNINSTALL=1) ------------------------------------------------
+
+# Removes what the steps above create, by the shared names at the top. Every
+# step checks first and tolerates what is already gone, so a rerun after a
+# partial removal finishes it. The data (namespaces with their volumes,
+# DATA_DIR, STATE_DIR) goes only with UNINSTALL_DATA=1 or a typed
+# confirmation; K3s goes only with UNINSTALL_K3S=1, the data, and only when
+# this script installed it.
+
+# act <what> <command...>: runs a changing step, or only prints it (DRY_RUN).
+act() {
+  local what=$1
+  shift
+  if [[ -n "$DRY_RUN" ]]; then
+    log "dry run: would $what"
+    return 0
+  fi
+  log "$what"
+  "$@"
+}
+# quiet <command...>: without output (the step's log line stays visible).
+quiet() { "$@" >/dev/null 2>&1; }
+
+# Sets DELETE_DATA from UNINSTALL_DATA, or from a confirmation typed on the
+# terminal. Without a terminal (pipe, cron, CI) the data stays.
+decide_data() {
+  DELETE_DATA=""
+  case "$UNINSTALL_DATA" in
+    1) DELETE_DATA=1; return 0 ;;
+    0) return 0 ;;
+    "") ;;
+    *) die "UNINSTALL_DATA must be 1 (delete the data) or 0 (keep it)" ;;
+  esac
+  if [[ -n "$DRY_RUN" ]]; then
+    log "dry run: UNINSTALL_DATA is not set; the data stays unless confirmed on the terminal (UNINSTALL_DATA=1 shows the data steps)"
+    return 0
+  fi
+  if ! ( exec </dev/tty ) 2>/dev/null; then
+    log "UNINSTALL_DATA is not set and there is no terminal to ask: keeping the data"
+    return 0
+  fi
+  local answer=""
+  printf '%s\n' "Delete the ZeroRay data too? This removes the namespaces with their volumes (database, session" \
+    "recordings, keys, Keycloak users), $DATA_DIR and $STATE_DIR, and cannot be undone." >/dev/tty
+  read -r -p 'Type "delete" to delete the data, anything else keeps it: ' answer </dev/tty || answer=""
+  if [[ "$answer" == delete ]]; then DELETE_DATA=1; fi
+}
+
+# protected_path <canonical path>: system and user directories that no
+# install state may be, with sentinel or without.
+protected_path() {
+  case "$1" in
+    /|/bin|/boot|/dev|/etc|/home|/lib|/lib32|/lib64|/media|/mnt|/opt|/proc|/root|/run|/sbin|/snap|/srv|/sys|/tmp|/usr|/var) return 0 ;;
+    /var/lib|/var/log|/var/cache|/var/spool|/var/tmp|/var/opt|/var/www) return 0 ;;
+    /bin/*|/boot/*|/dev/*|/etc/*|/lib/*|/lib32/*|/lib64/*|/proc/*|/root/*|/run/*|/sbin/*|/snap/*|/sys/*|/usr/*) return 0 ;;
+    /home/*) [[ "${1#/home/}" == */* ]] || return 0 ;;
+  esac
+  case "$1" in
+    /var/lib/kubelet|/var/lib/kubelet/*|/var/lib/rancher|/var/lib/rancher/*|/var/lib/containerd|/var/lib/containerd/*) return 0 ;;
+    /var/lib/docker|/var/lib/docker/*|/var/lib/dpkg|/var/lib/dpkg/*|/var/lib/apt|/var/lib/apt/*|/var/lib/systemd|/var/lib/systemd/*) return 0 ;;
+  esac
+  return 1
+}
+
+# installer_state_entry <name>: whether this script writes that name in
+# STATE_DIR.
+installer_state_entry() {
+  local f
+  case "$1" in "$STATE_SENTINEL"|*.tmp|resp.*|helm-v*-linux-*.tar.gz*|linux-amd64|linux-arm64) return 0 ;; esac
+  for f in "${LEGACY_STATE_FILES[@]}"; do [[ "$1" != "$f" ]] || return 0; done
+  return 1
+}
+
+# foreign_state_entries: names in STATE_DIR this script does not write.
+foreign_state_entries() {
+  local name
+  while IFS= read -r name; do
+    installer_state_entry "$name" || printf '%s\n' "$name"
+  done < <(find "$STATE_DIR" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null)
+}
+
+# Creates STATE_DIR and marks it with STATE_SENTINEL, which lets the
+# removal delete it as a whole, only while it holds nothing but this
+# script's files (new, empty, or an earlier installation's state). A
+# directory shared with other files (the bundle's, /srv/data) stays
+# unmarked, and the removal deletes only this script's files in it.
+mark_state_dir() {
+  local dir foreign
+  [[ "$STATE_DIR" == /* ]] || die "STATE_DIR must be an absolute path, not $STATE_DIR"
+  dir=$(realpath -m -- "$STATE_DIR") || die "cannot resolve STATE_DIR $STATE_DIR"
+  ! protected_path "$dir" || die "STATE_DIR $STATE_DIR ($dir) is a system or user directory; choose a directory of its own, such as /var/lib/zeroray-install"
+  mkdir -p "$STATE_DIR"
+  chmod 700 "$STATE_DIR"
+  foreign=$(foreign_state_entries | head -n 5 | tr '\n' ' ')
+  if [[ -z "$foreign" ]]; then
+    : > "$STATE_DIR/$STATE_SENTINEL"
+  else
+    rm -f "$STATE_DIR/$STATE_SENTINEL"
+    log "warning: STATE_DIR $STATE_DIR also holds other files ($foreign); it stays unmarked, and UNINSTALL=1 removes only this installer's files in it"
+  fi
+}
+
+# Checks STATE_DIR before the removal changes anything: canonical, not a
+# protected directory, and this script's (STATE_SENTINEL; for an earlier
+# version, its known files). Sets STATE_MODE: absent, sentinel, legacy or
+# empty, which decides how the data step deletes it.
+check_state_dir() {
+  [[ "$STATE_DIR" == /* ]] || die "STATE_DIR must be an absolute path, not $STATE_DIR"
+  local dir f
+  dir=$(realpath -m -- "$STATE_DIR") || die "cannot resolve STATE_DIR $STATE_DIR"
+  ! protected_path "$dir" || die "STATE_DIR $STATE_DIR ($dir) is a system or user directory, not an install state directory; nothing was changed"
+  # A STATE_DIR given as a symbolic link: the link goes with its target.
+  STATE_LINK=""
+  if [[ -L "${STATE_DIR%/}" ]]; then STATE_LINK=${STATE_DIR%/}; fi
+  STATE_DIR=$dir
+  if [[ ! -e "$STATE_DIR" ]]; then STATE_MODE=absent; return 0; fi
+  [[ -d "$STATE_DIR" ]] || die "STATE_DIR $STATE_DIR is not a directory; nothing was changed"
+  if [[ -f "$STATE_DIR/$STATE_SENTINEL" ]]; then STATE_MODE=sentinel; return 0; fi
+  for f in join-ca-fingerprint realm.json.tmpl "$MARK_K3S" "$MARK_HELM" "$MARK_REGISTRIES"; do
+    if [[ -f "$STATE_DIR/$f" ]]; then STATE_MODE=legacy; return 0; fi
+  done
+  if [[ -z "$(find "$STATE_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then STATE_MODE=empty; return 0; fi
+  die "STATE_DIR $STATE_DIR has neither $STATE_SENTINEL nor files of this installer; nothing was changed"
+}
+
+# Deletes STATE_DIR the way check_state_dir allowed, and a symbolic link
+# STATE_DIR was given as once its target is gone.
+delete_state_dir() {
+  case "$STATE_MODE" in
+    absent) log "$STATE_DIR: not present" ;;
+    sentinel) act "delete $STATE_DIR" rm -rf -- "$STATE_DIR" ;;
+    legacy|empty)
+      local name files=()
+      while IFS= read -r name; do
+        if installer_state_entry "$name"; then files+=("$STATE_DIR/$name"); fi
+      done < <(find "$STATE_DIR" -mindepth 1 -maxdepth 1 -printf '%f\n')
+      if (( ${#files[@]} > 0 )); then
+        act "delete the installer's files in $STATE_DIR (no $STATE_SENTINEL: earlier version or shared directory): ${files[*]##*/}" rm -rf -- "${files[@]}"
+      fi
+      if [[ -n "$DRY_RUN" ]]; then
+        log "dry run: would delete $STATE_DIR if nothing else is left in it"
+      elif rmdir -- "$STATE_DIR" 2>/dev/null; then
+        log "deleted $STATE_DIR"
+      else
+        log "kept $STATE_DIR: it holds files this installer did not write ($(foreign_state_entries | head -n 5 | tr '\n' ' '))"
+      fi ;;
+  esac
+  if [[ -n "${STATE_LINK:-}" && -L "$STATE_LINK" ]] && { [[ -n "$DRY_RUN" ]] || [[ ! -e "$STATE_LINK" ]]; }; then
+    act "remove the symbolic link $STATE_LINK" rm -f -- "$STATE_LINK"
+  fi
+}
+
+# pod_images in|out namespace...: image references the pods in (or outside)
+# the namespaces run (spec and resolved image id), normalised the way
+# containerd lists them.
+pod_images() {
+  local mode=$1 pods
+  shift
+  pods=$(kubectl get pods -A -o json 2>/dev/null) || return 0
+  python3 -c '
+import json, sys
+def norm(r):
+    if r.startswith("sha256:"):
+        return r
+    first = r.split("/", 1)[0]
+    if "/" not in r or ("." not in first and ":" not in first and first != "localhost"):
+        r = "docker.io/" + r
+    parts = r.split("/")
+    if parts[0] == "docker.io" and len(parts) == 2:
+        r = "docker.io/library/" + parts[1]
+    return r
+mode, nss = sys.argv[1], set(sys.argv[2:])
+for p in json.load(sys.stdin)["items"]:
+    if (p["metadata"]["namespace"] in nss) != (mode == "in"):
+        continue
+    spec, st = p.get("spec", {}), p.get("status", {})
+    for c in spec.get("containers", []) + spec.get("initContainers", []):
+        print(norm(c["image"]))
+    for c in st.get("containerStatuses", []) + st.get("initContainerStatuses", []):
+        if c.get("imageID"):
+            print(norm(c["imageID"]))' "$mode" "$@" <<<"$pods"
+}
+
+# The installation's images: what its pods run, the bundle's list, the front
+# image and every image of REGISTRY. Saved in STATE_DIR, so that a rerun
+# after the pods are gone still knows the chart's third-party images.
+collect_images() {
+  local saved=$STATE_DIR/$UNINSTALL_IMAGES list
+  list=$(
+    [[ ! -s "$saved" ]] || cat "$saved"
+    if [[ -n "$IMAGES_DIR" && -s "$IMAGES_DIR/images.txt" ]]; then
+      awk '$1 !~ /^#/ && NF >= 2 {print $2}' "$IMAGES_DIR/images.txt"
+    fi
+    echo "${FRONT_IMAGE%@*}"
+    [[ "$FRONT_IMAGE" != *@* ]] || echo "${FRONT_IMAGE%%:*}@${FRONT_IMAGE#*@}"
+    pod_images in "${ZERORAY_NAMESPACES[@]}"
+    if ! command -v k3s >/dev/null; then
+      :
+    elif [[ "$REGISTRY" =~ ^[^/]+/[^/]+ ]]; then
+      k3s ctr -n k8s.io images ls -q 2>/dev/null | awk -v p="$REGISTRY/" 'index($0, p) == 1' || true
+    else
+      log "warning: REGISTRY $REGISTRY has fewer than two path components; its images are not matched by name"
+    fi
+  )
+  IMAGES=$(sort -u <<<"$list" | sed '/^$/d')
+  if [[ -z "$DRY_RUN" && -d "$STATE_DIR" ]]; then printf '%s\n' "$IMAGES" > "$saved"; fi
+}
+
+# image_info <reference>: "<image id> <every name of the image>".
+image_info() {
+  k3s crictl inspecti -o json "$1" 2>/dev/null | python3 -c '
+import json, sys
+s = json.load(sys.stdin)["status"]
+print(s["id"], *(s.get("repoTags") or []), *(s.get("repoDigests") or []))' 2>/dev/null
+}
+
+# remove_images: after the workloads. Images are compared by image id: one
+# that a pod outside the installation runs, and the K3s pause (sandbox)
+# image, stay under any name. An image that also has names outside the
+# installation loses only the installation's names.
+remove_images() {
+  command -v k3s >/dev/null || { log "images: k3s not found, nothing to remove"; return 0; }
+  local used="" seen="" ref info id r foreign ours removed=0
+  while read -r ref; do
+    [[ -n "$ref" ]] || continue
+    id=$(image_id "$ref") || id=""
+    [[ -z "$id" ]] || used+=" $id "
+  done < <(pod_images out "${ZERORAY_NAMESPACES[@]}"
+    k3s ctr -n k8s.io images ls -q 2>/dev/null | grep -E '/(mirrored-)?pause[:@]' || true)
+  while read -r ref; do
+    [[ -n "$ref" ]] || continue
+    k3s crictl inspecti "$ref" >/dev/null 2>&1 || continue
+    info=$(image_info "$ref") || info=""
+    if [[ -z "$info" ]]; then
+      log "warning: cannot read the names of image $ref; kept"
+      continue
+    fi
+    id=${info%% *}
+    [[ "$seen" != *" $id "* ]] || continue
+    seen+=" $id "
+    if [[ "$used" == *" $id "* || "$ref" =~ /(mirrored-)?pause[:@] ]]; then
+      log "image $ref: used outside ZeroRay or the K3s sandbox image, kept"
+      continue
+    fi
+    foreign="" ours=()
+    for r in ${info#"$id"}; do
+      if grep -qxF -- "$r" <<<"$IMAGES"; then ours+=("$r"); else foreign+=" $r"; fi
+    done
+    if [[ -z "$foreign" ]]; then
+      act "remove image $ref" quiet k3s crictl rmi "$id" || log "warning: cannot remove image $ref"
+    else
+      (( ${#ours[@]} > 0 )) || ours=("$ref")
+      for r in "${ours[@]}"; do
+        act "untag $r (the image keeps its other names:$foreign)" quiet k3s ctr -n k8s.io images rm "$r" \
+          || log "warning: cannot untag $r"
+      done
+    fi
+    removed=$((removed + 1))
+  done <<<"$IMAGES"
+  (( removed > 0 )) || log "images: none left to remove"
+  if [[ -z "$DRY_RUN" ]]; then rm -f "${STATE_DIR:?}/$UNINSTALL_IMAGES"; fi
+}
+
+# PersistentVolumes once claimed in the installation's namespaces:
+# "<name> <reclaim policy> <path>".
+zeroray_pvs() {
+  local pvs
+  pvs=$(kubectl get pv -o json 2>/dev/null) || return 0
+  python3 -c '
+import json, sys
+nss = set(sys.argv[1:])
+for v in json.load(sys.stdin)["items"]:
+    ref = v["spec"].get("claimRef") or {}
+    if ref.get("namespace") in nss:
+        path = (v["spec"].get("hostPath") or v["spec"].get("local") or {}).get("path", "-")
+        print(v["metadata"]["name"], v["spec"].get("persistentVolumeReclaimPolicy", "-"), path)' "${ZERORAY_NAMESPACES[@]}" <<<"$pvs"
+}
+
+drop_coredns_key() {
+  kubectl -n kube-system patch configmap coredns-custom --type=json \
+    -p "[{\"op\":\"remove\",\"path\":\"/data/$COREDNS_KEY\"}]" >/dev/null 2>&1 || true
+}
+
+uninstall_cluster() {
+  collect_images
+  if command -v helm >/dev/null && helm status "$RELEASE" --namespace "$RELEASE_NS" >/dev/null 2>&1; then
+    act "uninstall Helm release $RELEASE (namespace $RELEASE_NS)" \
+      helm uninstall "$RELEASE" --namespace "$RELEASE_NS" --wait --timeout "$TIMEOUT" >/dev/null
+  else
+    log "Helm release $RELEASE: not installed"
+  fi
+  local ns present=()
+  for ns in "${ZERORAY_NAMESPACES[@]}"; do
+    if kubectl get namespace "$ns" >/dev/null 2>&1; then present+=("$ns"); fi
+  done
+  if [[ -n "$DELETE_DATA" ]]; then
+    if (( ${#present[@]} > 0 )); then
+      act "delete namespaces ${present[*]} with their volumes and Secrets" \
+        kubectl delete namespace "${present[@]}" --ignore-not-found --wait --timeout=10m >/dev/null
+    else
+      log "namespaces: already gone"
+    fi
+    # The local-path provisioner deletes volumes with the Delete policy
+    # itself; volumes it keeps (Retain, the GeoIP hostPath volume) go here,
+    # local-path directories with them.
+    local i name policy path
+    if [[ -z "$DRY_RUN" ]]; then
+      for (( i = 0; i < 24; i++ )); do
+        [[ "$(zeroray_pvs)" == *" Delete "* ]] || break
+        sleep 5
+      done
+    fi
+    while read -r name policy path; do
+      [[ -n "$name" ]] || continue
+      act "delete PersistentVolume $name ($policy)" kubectl delete pv "$name" --ignore-not-found --wait=false >/dev/null
+      # One directory directly under the storage path, named as the
+      # local-path provisioner names it.
+      if [[ "$path" == "$K3S_STORAGE"/* && "${path#"$K3S_STORAGE"/}" =~ ^pvc-[A-Za-z0-9_.-]+$ ]]; then
+        act "delete volume directory $path" rm -rf -- "$path"
+      fi
+    done < <(zeroray_pvs)
+  else
+    # Without the data only the installer's own workloads go; the chart
+    # keeps its namespaces, volume claims and Secrets on uninstall
+    # (helm.sh/resource-policy: keep), and so does this step.
+    if kubectl get namespace "$FRONT_NS" >/dev/null 2>&1; then
+      act "delete the front (namespace $FRONT_NS; its certificate volume stays)" \
+        kubectl -n "$FRONT_NS" delete deployment/front service/front configmap/front-dynamic configmap/front-backend-ca \
+        --ignore-not-found --wait >/dev/null
+    fi
+    if kubectl get namespace "$CONN_NS" >/dev/null 2>&1; then
+      act "delete the ray (namespace $CONN_NS; its key volume stays)" \
+        kubectl -n "$CONN_NS" delete deployment/ray secret/ray-enrollment configmap/dataplane-ca \
+        --ignore-not-found --wait >/dev/null
+    fi
+    log "kept: namespaces ${present[*]:-(none)} with their volumes and Secrets"
+  fi
+  if [[ -n "$(kubectl -n kube-system get configmap coredns-custom -o jsonpath="{.data.${COREDNS_KEY//./\\.}}" 2>/dev/null)" ]]; then
+    act "remove key $COREDNS_KEY from ConfigMap kube-system/coredns-custom (other keys stay)" drop_coredns_key
+    act "restart CoreDNS" kubectl -n kube-system rollout restart deployment/coredns >/dev/null
+  else
+    log "CoreDNS key $COREDNS_KEY: not present"
+  fi
+  remove_images
+}
+
+uninstall_host() {
+  local f units=()
+  for f in "/etc/systemd/system/$GEOIP_UNIT.timer" "/etc/systemd/system/$GEOIP_UNIT.service" "$GEOIP_SCRIPT"; do
+    if [[ -e "$f" ]]; then units+=("$f"); fi
+  done
+  if (( ${#units[@]} > 0 )); then
+    act "stop and disable $GEOIP_UNIT.timer" quiet systemctl disable --now "$GEOIP_UNIT.timer" || true
+    act "stop $GEOIP_UNIT.service" quiet systemctl stop "$GEOIP_UNIT.service" || true
+    act "remove ${units[*]}" rm -f -- "${units[@]}"
+    act "reload systemd" systemctl daemon-reload
+  else
+    log "GeoIP refresh ($GEOIP_UNIT.timer, $GEOIP_SCRIPT): not present"
+  fi
+  if id "$GEOIP_USER" >/dev/null 2>&1; then
+    act "remove system user $GEOIP_USER" userdel "$GEOIP_USER"
+  else
+    log "user $GEOIP_USER: not present"
+  fi
+  if [[ -e "$K3S_REGISTRIES" ]]; then
+    if [[ -e "$STATE_DIR/$MARK_REGISTRIES" ]]; then
+      act "remove the registry credentials $K3S_REGISTRIES" rm -f -- "$K3S_REGISTRIES" "$STATE_DIR/$MARK_REGISTRIES"
+      RESTART_K3S=1
+    else
+      log "kept $K3S_REGISTRIES: not written by this script (or by a version before $MARK_REGISTRIES markers); delete it yourself if it only holds the ZeroRay registry"
+    fi
+  fi
+  if [[ -e "$K3S_DROPIN" ]]; then
+    act "remove $K3S_DROPIN (K3s deploys its bundled Traefik again)" rm -f -- "$K3S_DROPIN"
+    RESTART_K3S=1
+  else
+    log "K3s drop-in $K3S_DROPIN: not present"
+  fi
+  if [[ -e "$HELM_BIN" && -e "$STATE_DIR/$MARK_HELM" ]]; then
+    act "remove $HELM_BIN (installed by this script)" rm -f -- "$HELM_BIN" "$STATE_DIR/$MARK_HELM"
+  elif [[ -e "$HELM_BIN" ]]; then
+    log "kept $HELM_BIN: not installed by this script"
+  fi
+  if [[ -n "$DELETE_DATA" ]]; then
+    if [[ -e "$DATA_DIR" ]]; then act "delete $DATA_DIR" rm -rf -- "$DATA_DIR"; else log "$DATA_DIR: not present"; fi
+    delete_state_dir
+  else
+    log "kept: $DATA_DIR and $STATE_DIR"
+  fi
+}
+
+uninstall() {
+  # Also the dry run: the install state (markers) is readable by root only.
+  [[ $EUID -eq 0 ]] || die "run as root (sudo), also with DRY_RUN=1"
+  command -v python3 >/dev/null || die "python3 not found (apt-get install python3): the removal reads cluster and image data with it"
+  check_state_dir
+  log "UNINSTALL: removing the single-node installation${DRY_RUN:+ (dry run, nothing is changed)}"
+  decide_data
+  # Read before STATE_DIR goes with the data.
+  local remove_k3s=""
+  if [[ "$UNINSTALL_K3S" == 1 ]]; then
+    if [[ -z "$DELETE_DATA" ]]; then
+      log "kept K3s: UNINSTALL_K3S=1 needs the data deleted too (K3s's removal deletes every volume)"
+    elif [[ ! -e "$STATE_DIR/$MARK_K3S" ]]; then
+      log "kept K3s: not installed by this script (or by a version before $MARK_K3S markers); remove it with $K3S_UNINSTALL"
+    else
+      remove_k3s=1
+    fi
+  fi
+  RESTART_K3S=""
+  if command -v kubectl >/dev/null && kubectl get --raw /readyz >/dev/null 2>&1; then
+    uninstall_cluster
+  elif systemctl is-enabled --quiet k3s 2>/dev/null && [[ -z "$remove_k3s" ]]; then
+    die "the K3s API does not answer: start K3s (systemctl start k3s) and run the removal again"
+  else
+    log "K3s API not reachable (K3s not installed or about to be removed): cluster steps skipped"
+  fi
+  uninstall_host
+  if [[ -n "$remove_k3s" ]]; then
+    if [[ -x "$K3S_UNINSTALL" ]]; then act "uninstall K3s ($K3S_UNINSTALL)" "$K3S_UNINSTALL"
+    else log "K3s: $K3S_UNINSTALL not present (already removed)"; fi
+  elif [[ -n "$RESTART_K3S" ]] && systemctl is-active --quiet k3s 2>/dev/null; then
+    act "restart K3s to apply its restored configuration" systemctl restart k3s
+  fi
+  if [[ -n "$DELETE_DATA" ]]; then
+    log "${DRY_RUN:+dry run: }removal finished, data deleted"
+  else
+    log "${DRY_RUN:+dry run: }removal finished; the data stays (namespaces with volumes, $DATA_DIR, $STATE_DIR): rerun with UNINSTALL=1 UNINSTALL_DATA=1 to delete it"
+  fi
+}
+
+# Sourced (tests), the script only defines its functions.
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+
+if [[ -n "$UNINSTALL" ]]; then
+  uninstall
+  exit 0
+fi
 
 preflight
 install_k3s
