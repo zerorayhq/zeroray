@@ -1,7 +1,7 @@
 // Create and update form of a resource, with client-side validation, server
 // validation errors per field and the 412 reload-and-merge prompt (IF-1
 // optimistic concurrency, WS7 acceptance criteria).
-import { useMemo, useState, type FormEvent } from "react";
+import { Fragment, useMemo, useState, type FormEvent } from "react";
 import { Alert, Button, Dialog, api, isApiError } from "@zeroray/ui-kit";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import type { FieldDef, Values } from "../resources/types.ts";
@@ -128,7 +128,7 @@ export function ResourceForm<T extends Record<string, unknown>>({ fields, mode, 
     if (f.kind === "secret") return v ? t("conflict.newSecret") : t("conflict.unchanged");
     if (typeof v === "boolean") return v ? t("common.yes") : t("common.no");
     if (Array.isArray(v)) return v.join(", ") || t("common.empty");
-    if (v === null || v === undefined || v === "") return t("common.empty");
+    if (v === null || v === undefined || v === "") return t(f.emptyLabel ?? "common.empty");
     const opt = f.options?.find((o) => o.value === v);
     return opt ? t(opt.label) : String(v);
   };
@@ -146,15 +146,17 @@ export function ResourceForm<T extends Record<string, unknown>>({ fields, mode, 
       {notice ? <Alert tone="info">{notice}</Alert> : null}
       <div className="form-grid">
         {visible.map((f) => (
-          <FieldInput
-            key={f.path}
-            field={f}
-            mode={mode}
-            value={values[f.path]}
-            item={base.item}
-            issue={errors[f.path]}
-            onChange={(v) => setValues((cur) => ({ ...cur, [f.path]: v }))}
-          />
+          <Fragment key={f.path}>
+            <FieldInput
+              field={f}
+              mode={mode}
+              value={values[f.path]}
+              item={base.item}
+              issue={errors[f.path]}
+              onChange={(v) => setValues((cur) => ({ ...cur, [f.path]: v }))}
+            />
+            {f.note ? f.note(values) : null}
+          </Fragment>
         ))}
       </div>
       <div className="form-actions">

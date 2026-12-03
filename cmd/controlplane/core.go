@@ -502,6 +502,9 @@ func newCore(cfg *Config, pool *pgxpool.Pool, env *envelope.Envelope, tok token,
 		auth = rbac.DenyAll
 	}
 	srv.Auth, srv.Hosted, srv.Revoker, srv.Policies = auth, p.Hosted, p.Revoker, p.PolicyRead
+	// WS2's identity providers validate the approver identity provider
+	// setting (FR-ADM-05, ADR-0069 decision 5, amendment #147).
+	srv.Identities = p.Sources.Identity
 	if p.PKI != nil {
 		srv.Certificates = p.PKI
 	}

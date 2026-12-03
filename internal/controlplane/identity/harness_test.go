@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"google.golang.org/grpc"
@@ -172,12 +173,19 @@ type fakeSettings struct {
 	mu                    sync.Mutex
 	idleSecs, absoluteSec int
 	breakGlass            bool
+	// approverIdP is Settings.policy.access_approver_idp_id ("" for null).
+	approverIdP string
+	// err, when set, is returned by GetSettings.
+	err error
 }
 
 func (f *fakeSettings) GetSettings(context.Context) (adminapi.Settings, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var s adminapi.Settings
+	if f.err != nil {
+		return s, f.err
+	}
 	s.BaseDomain = ptr("example.org")
 	if f.idleSecs > 0 {
 		s.Session.IdleTimeoutSeconds = ptr(f.idleSecs)
@@ -186,6 +194,10 @@ func (f *fakeSettings) GetSettings(context.Context) (adminapi.Settings, error) {
 		s.Session.AbsoluteLifetimeSeconds = ptr(f.absoluteSec)
 	}
 	s.BreakGlass.Enabled = ptr(f.breakGlass)
+	if f.approverIdP != "" {
+		id := uuid.MustParse(f.approverIdP)
+		s.Policy.AccessApproverIdpId = &id
+	}
 	return s, nil
 }
 

@@ -22,7 +22,15 @@ export function ErrorView({ error, testId }: { error: unknown; testId?: string }
   const code = decisionProblem(api?.code);
   return (
     <Alert tone="danger" title={t(errorMessageKey(error))} testId={testId ?? "api-error"}>
-      {code ? <p data-testid="error-code" data-code={code}>{t(`error.code.${code}`)}</p> : api?.detail ? <p>{api.detail}</p> : null}
+      {code ? (
+        <p data-testid="error-code" data-code={code}>
+          {t(`error.code.${code}`)}
+        </p>
+      ) : api?.detail ? (
+        <p data-testid="error-detail" data-code={api.code ?? undefined}>
+          {api.detail}
+        </p>
+      ) : null}
       {api?.errors.map((e, i) => (
         <p key={i}>{[e.pointer ?? e.field, e.message].filter(Boolean).join(": ")}</p>
       ))}

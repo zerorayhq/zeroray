@@ -3,6 +3,8 @@ package identity
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -559,6 +561,17 @@ func (h *idpHandlers) DeleteIdentityProvider(ctx context.Context, r adminapi.Del
 			}
 			return nil
 		}
+		approver, err := h.s.isApproverIdP(ctx, id)
+		if err != nil {
+			return err
+		}
+		if approver {
+			resp = adminapi.DeleteIdentityProvider409ApplicationProblemPlusJSONResponse{
+				ConflictApplicationProblemPlusJSONResponse: adminapi.ConflictApplicationProblemPlusJSONResponse(apiProblem(ctx, http.StatusConflict, "conflict", "Conflict", "in_use",
+					"The identity provider is the approver identity provider of access requests (settings, policy.access_approver_idp_id); choose another approver provider or clear the setting before deleting it.")),
+			}
+			return nil
+		}
 		if _, err := tx.Exec(ctx, `DELETE FROM identity_providers WHERE id = $1`, id); err != nil {
 			return err
 		}
@@ -575,6 +588,23 @@ func (h *idpHandlers) DeleteIdentityProvider(ctx context.Context, r adminapi.Del
 	h.s.providers.forget(id)
 	h.s.notifyConfig(ctx, "identity provider deleted")
 	return adminapi.DeleteIdentityProvider204Response{}, nil
+}
+
+// isApproverIdP reports whether Settings.policy.access_approver_idp_id
+// names the provider id (FR-ADM-05, ADR-0069 decision 5, amendment #147):
+// such a provider cannot be deleted until the setting is cleared or
+// changed, while disabling it stays allowed. The settings live in WS1's
+// table and are read through the SettingsReader, outside this transaction;
+// a save that races with the delete can leave an ID that names no
+// provider, which fails closed like a deleted provider (ADR-0069). An
+// unreadable setting refuses the delete rather than risk it.
+func (s *Service) isApproverIdP(ctx context.Context, id string) (bool, error) {
+	st, err := s.settings.GetSettings(ctx)
+	if err != nil {
+		return false, fmt.Errorf("identity: read the approver identity provider setting: %w", err)
+	}
+	cur := st.Policy.AccessApproverIdpId
+	return cur != nil && strings.EqualFold(cur.String(), id), nil
 }
 
 // adminEvent builds an IF-8 admin event for the calling principal.

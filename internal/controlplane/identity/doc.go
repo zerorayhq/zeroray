@@ -25,7 +25,10 @@
 //     Keycloak IdentityProvider.person_id_claim, default sub) written at
 //     every login and claim refresh, and UserReader, NormalizeIdentifier and
 //     SamePerson, which give WS3 the data and the rule for refusing a
-//     decision on one's own request.
+//     decision on one's own request; and the refusal to delete the identity
+//     provider that Settings.policy.access_approver_idp_id names (409
+//     in_use, read through the SettingsReader), while disabling it stays
+//     allowed (amendment #147).
 //
 // Every session end writes an IF-8 audit event and a grant revocation into a
 // transactional outbox in the same database transaction; Service.Run
