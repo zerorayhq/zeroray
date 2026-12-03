@@ -40,9 +40,10 @@ go siemSvc.Run(ctx)
 ## CEF signature IDs, names and severities
 
 The CEF header uses `<class>.<action>` as the signature ID, and the name and severity come from the table in
-`api/spec/audit-cef-mapping.md` section 4, which `names` in `format.go` copies. `TestNameTableMatchesContract`
-fails when the two differ. An action that is in neither (an emitter added before this table) is still
-exported, with the signature ID as its name and severity 5 for success or 7 for failure (ADR-0037 item 13).
+`api/spec/audit-cef-mapping.md` section 4, which `names` in `format.go` copies.
+`TestNameTableMatchesContract_FR_AUD_04_FR_AUD_05` fails when the two differ. An action that is in neither (an
+emitter added before this table) is still exported, with the signature ID as its name and severity 5 for
+success or 7 for failure (ADR-0037 item 13).
 
 Access requests and temporary grants (ADR-0069, issue #54) add eight actions of class `access`. All are
 written with outcome `success`, target type `application` and `details.access_request_id`, which ties the
@@ -69,8 +70,9 @@ keep their existing signature IDs. The SSH host key actions `system.host_key_pin
 ## Tests
 
 `go test ./internal/controlplane/audit/siem/` (PostgreSQL via Docker). The tests check the CEF name table
-against the contract's table, render the contract's vectors (top-level and `temporary-access/` examples), parse every output with an independent CEF parser and a Splunk-style key-value extractor, run a
-TLS syslog receiver through an outage (no loss, order kept), check the class filter, UDP, the destinations
-API, one exporter per destination across two replicas, that destinations retrying an unreachable receiver
-leave the shared pool free, the lock session cap, visible lock session failures, and a 5,000-event burst
-above 1,000 events/s.
+against the contract's table, render the contract's vectors (top-level and `temporary-access/` examples),
+parse every output with an independent CEF parser and a Splunk-style key-value extractor, run a TLS syslog
+receiver through an outage (no loss, order kept), check the class filter, UDP, the destinations API, one
+exporter per destination across two replicas, that destinations retrying an unreachable receiver leave the
+shared pool free, the lock session cap, visible lock session failures, and a 5,000-event burst above 1,000
+events/s.

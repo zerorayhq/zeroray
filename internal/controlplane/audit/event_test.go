@@ -138,8 +138,8 @@ func TestCanonicalJSON(t *testing.T) {
 	}
 }
 
-// TestInvalidExamplesRejected covers FR-AUD-01 (and FR-POL-09, FR-POL-10 for
-// the ADR-0069 examples): every invalid IF-8 example is rejected before it
+// TestInvalidExamplesRejected covers FR-AUD-01 (and FR-AUD-05 for the
+// ADR-0069 examples): every invalid IF-8 example is rejected before it
 // reaches the store, and every valid one passes.
 func TestInvalidExamplesRejected(t *testing.T) {
 	for _, ex := range chainExamples(t) {

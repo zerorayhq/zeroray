@@ -203,11 +203,12 @@ func checkParsed(t *testing.T, ev map[string]any) {
 	}
 }
 
-// TestCEFParsesWithReferenceParser_FR_AUD_04 covers the WS9 acceptance
-// criterion: CEF output parses with a reference parser, and the structured
-// output yields every field to a Splunk-style extractor. It runs on every
-// IF-8 example and on events with hostile values.
-func TestCEFParsesWithReferenceParser_FR_AUD_04(t *testing.T) {
+// TestCEFParsesWithReferenceParser_FR_AUD_04_FR_AUD_05 covers the WS9
+// acceptance criterion: CEF output parses with a reference parser, and the
+// structured output yields every field to a Splunk-style extractor. It runs
+// on every IF-8 example, including the access request and temporary grant
+// examples (FR-AUD-05), and on events with hostile values.
+func TestCEFParsesWithReferenceParser_FR_AUD_04_FR_AUD_05(t *testing.T) {
 	for _, f := range examples(t) {
 		t.Run(filepath.Base(f), func(t *testing.T) { checkParsed(t, decode(t, f)) })
 	}
