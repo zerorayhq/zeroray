@@ -84,7 +84,7 @@ func (s *Service) RefreshSession(ctx context.Context, sessionID string) error {
 	if x.EndedAt != nil || len(x.RefreshSealed) == 0 {
 		return nil
 	}
-	claims, newRefresh, err := s.refreshClaims(ctx, x)
+	claims, fromIDToken, newRefresh, err := s.refreshClaims(ctx, x)
 	if err != nil {
 		if errors.Is(err, errTransient) && s.now().Sub(x.LastRefreshAt) < 2*s.cfg.RefreshInterval {
 			s.log.Warn("identity: refresh postponed", slog.String("session_id", x.ID), slog.Any("error", err))
@@ -117,10 +117,16 @@ func (s *Service) RefreshSession(ctx context.Context, sessionID string) error {
 		if err != nil {
 			return err
 		}
+		// person_key is rewritten at every claim refresh (ADR-0069 decision
+		// 5): a refreshed ID token is authoritative, also when it lacks the
+		// identifier (NULL, fail closed). A userinfo answer, which for Entra
+		// ID never carries tid and oid, only fills or replaces the key.
 		if _, err := tx.Exec(ctx, `UPDATE users SET username = CASE WHEN $2 = '' THEN username ELSE $2 END,
 			display_name = CASE WHEN $3 = '' THEN display_name ELSE $3 END,
-			email = CASE WHEN $4 = '' THEN email ELSE $4 END WHERE id = $1`,
-			x.UserID, claims.Username, claims.DisplayName, claims.Email); err != nil {
+			email = CASE WHEN $4 = '' THEN email ELSE $4 END,
+			person_key = CASE WHEN $6 THEN NULLIF($5, '') ELSE coalesce(NULLIF($5, ''), person_key) END
+			WHERE id = $1`,
+			x.UserID, claims.Username, claims.DisplayName, claims.Email, claims.PersonKey, fromIDToken); err != nil {
 			return err
 		}
 		sealed := cur.RefreshSealed
@@ -160,9 +166,17 @@ func (s *Service) RefreshSession(ctx context.Context, sessionID string) error {
 	})
 }
 
-// refreshClaims runs the refresh token grant and returns the fresh claims
-// and the rotated refresh token, if the provider issued one.
-func (s *Service) refreshClaims(ctx context.Context, x *sessionRow) (idClaims, string, error) {
+// refreshClaims runs the refresh token grant and returns the fresh claims,
+// whether they come from an ID token (not a userinfo answer) and the
+// rotated refresh token, if the provider issued one.
+func (s *Service) refreshClaims(ctx context.Context, x *sessionRow) (claims idClaims, fromIDToken bool, newRefresh string, err error) {
+	claims, newRefresh, err = s.refreshClaimsRaw(ctx, x, &fromIDToken)
+	return claims, fromIDToken, newRefresh, err
+}
+
+// refreshClaimsRaw is refreshClaims; it sets *fromIDToken when the claims
+// come from a refreshed ID token.
+func (s *Service) refreshClaimsRaw(ctx context.Context, x *sessionRow, fromIDToken *bool) (idClaims, string, error) {
 	p, err := s.loadIdP(ctx, s.db, x.IdpID)
 	if errors.Is(err, contracts.ErrNotFound) {
 		return idClaims{}, "", errors.New("identity provider deleted")
@@ -217,6 +231,15 @@ func (s *Service) refreshClaims(ctx context.Context, x *sessionRow) (idClaims, s
 		}
 	}
 	c := parseClaims(raw, p.Claims)
+	*fromIDToken = rawID != ""
+	// Only a verified ID token is authoritative for person_key (ADR-0069
+	// decision 5, amendment). For Entra ID a userinfo answer never touches
+	// the key: Microsoft Graph userinfo carries neither tid nor oid, and any
+	// such claims there are not the verified identifiers. An empty key
+	// makes RefreshSession keep the stored one.
+	if *fromIDToken || p.Type != providerEntra {
+		c.PersonKey = personKeyFrom(p, raw)
+	}
 	if c.Subject != x.Subject {
 		return idClaims{}, "", errors.New("subject changed on refresh")
 	}

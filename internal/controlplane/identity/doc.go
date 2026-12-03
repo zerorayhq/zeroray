@@ -18,7 +18,14 @@
 //     break-glass bootstrap token or the admin session cookie with its CSRF
 //     token (AdminRequestMiddleware, section 8.3);
 //   - the read and terminate interfaces of internal/contracts that other
-//     workstreams use: IdentityReader, SessionReader, SessionTerminator.
+//     workstreams use: IdentityReader, SessionReader, SessionTerminator;
+//   - for time-limited access requests (priority L, FR-ADM-05, ADR-0069
+//     decision 5): the Access Approver role in role mappings and API tokens,
+//     the stable person identifier users.person_key (Entra ID "<tid>/<oid>",
+//     Keycloak IdentityProvider.person_id_claim, default sub) written at
+//     every login and claim refresh, and UserReader, NormalizeIdentifier and
+//     SamePerson, which give WS3 the data and the rule for refusing a
+//     decision on one's own request.
 //
 // Every session end writes an IF-8 audit event and a grant revocation into a
 // transactional outbox in the same database transaction; Service.Run
