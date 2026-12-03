@@ -134,7 +134,9 @@ func TestAccessRequest_RequestRejectCancel(t *testing.T) {
 		// access_allowed, duration_out_of_range. Each refusal below is sent
 		// with an out-of-range duration too, so a check that came later in
 		// the order would show.
-		wantRefusal(t, ctx, carol, uuid.New(), 7200, http.StatusNotFound, "not_found")
+		// The control plane accepts only version 7 resource IDs; a version 4
+		// ID would be refused as malformed (422) instead of not requestable.
+		wantRefusal(t, ctx, carol, uuid.Must(uuid.NewV7()), 7200, http.StatusNotFound, "not_found")
 		wantRefusal(t, ctx, bob, app.ID, 7200, http.StatusConflict, "access_allowed")
 		wantRefusal(t, ctx, carol, app.ID, 7200, http.StatusUnprocessableEntity, "duration_out_of_range")
 
