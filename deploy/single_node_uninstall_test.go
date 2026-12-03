@@ -4,9 +4,12 @@ package deploy_test
 // issue #131, NFR-OPS-01): the script runs in dry run against stub
 // commands (kubectl, helm, k3s, systemctl, id), so nothing on the host or in
 // a cluster changes, and the tests check the planned steps and that the
-// stubs saw no changing command.
+// stubs saw no changing command. The removal needs root, also in dry run:
+// the tests run as root, through passwordless sudo (GitHub runners), or
+// skip.
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,6 +44,7 @@ JSON
 {"items": [
  {"metadata": {"name": "pvc-db"}, "spec": {"claimRef": {"namespace": "zeroray-controlplane"}, "persistentVolumeReclaimPolicy": "Retain", "hostPath": {"path": "/var/lib/rancher/k3s/storage/pvc-db"}}},
  {"metadata": {"name": "zeroray-geoip"}, "spec": {"claimRef": {"namespace": "zeroray-controlplane"}, "persistentVolumeReclaimPolicy": "Retain", "hostPath": {"path": "/var/lib/zeroray/geoip"}}},
+ {"metadata": {"name": "pvc-odd"}, "spec": {"claimRef": {"namespace": "zeroray-idp"}, "persistentVolumeReclaimPolicy": "Retain", "hostPath": {"path": "/var/lib/rancher/k3s/storage//etc"}}},
  {"metadata": {"name": "pvc-other"}, "spec": {"claimRef": {"namespace": "other-app"}, "persistentVolumeReclaimPolicy": "Delete", "hostPath": {"path": "/var/lib/rancher/k3s/storage/pvc-other"}}}
 ]}
 JSON
@@ -59,11 +63,16 @@ case "$1" in status) exit 0 ;; *) echo "unexpected helm call: $*" >&2; exit 3 ;;
 	"k3s": `#!/bin/sh
 echo "k3s $*" >> "$STUB_LOG"
 case "$*" in
-  "ctr -n k8s.io images ls -q") printf '%s\n' ghcr.io/zerorayhq/zeroray/dataplane:abcd1234 docker.io/library/busybox:1 ;;
+  "ctr -n k8s.io images ls -q") printf '%s\n' ghcr.io/zerorayhq/zeroray/dataplane:abcd1234 docker.io/library/busybox:1 \
+    docker.io/rancher/mirrored-pause:3.6 evil.example/ghcr.io/zerorayhq/zeroray/x:1 ;;
   "crictl inspecti -o json "*)
-    # One image id per image: postgres by tag and by digest is one image.
-    case "$5" in *postgres*) id=pg ;; *) id=$(echo "$5" | tr -c 'a-z0-9\n' x) ;; esac
-    echo "{\"status\": {\"id\": \"sha256:$id\"}}" ;;
+    # postgres by tag and by digest is one image; the front image also
+    # carries a tag of its own outside the installation.
+    case "$5" in
+      *postgres*) echo '{"status": {"id": "sha256:pg", "repoTags": ["docker.io/library/postgres:17.2"], "repoDigests": ["docker.io/library/postgres@sha256:1111"]}}' ;;
+      *traefik*) echo '{"status": {"id": "sha256:traefik", "repoTags": ["docker.io/library/traefik:v3.3.4", "docker.io/library/traefik:mine"]}}' ;;
+      *) echo "{\"status\": {\"id\": \"sha256:$(echo "$5" | tr -c 'a-z0-9\n' x)\", \"repoTags\": [\"$5\"]}}" ;;
+    esac ;;
   *) echo "unexpected k3s call: $*" >&2; exit 3 ;;
 esac
 `,
@@ -81,9 +90,38 @@ echo "id $*" >> "$STUB_LOG"
 type uninstallRun struct {
 	out, calls string
 	stateDir   string
+	err        error
 }
 
-func runUninstallDryRun(t *testing.T, env ...string) uninstallRun {
+// stateSetup prepares STATE_DIR in a test directory and returns its path.
+type stateSetup func(t *testing.T, dir string) string
+
+// stateWith makes a state directory with these files (sentinel, markers).
+func stateWith(files ...string) stateSetup {
+	return func(t *testing.T, dir string) string {
+		state := filepath.Join(dir, "zeroray-install")
+		if err := os.Mkdir(state, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			if err := os.WriteFile(filepath.Join(state, f), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return state
+	}
+}
+
+// stateAt uses a fixed STATE_DIR (absent or protected directories).
+func stateAt(path string) stateSetup {
+	return func(*testing.T, string) string { return path }
+}
+
+var newState = stateWith(".zeroray-install-state", "installed-k3s")
+
+// runInstaller runs install.sh as root with the stubs first on PATH and the
+// given environment, without UNINSTALL or DRY_RUN unless env sets them.
+func runInstaller(t *testing.T, state stateSetup, env ...string) uninstallRun {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the installer runs on Linux")
@@ -110,34 +148,56 @@ func runUninstallDryRun(t *testing.T, env ...string) uninstallRun {
 	if err := os.Symlink(py, filepath.Join(bin, "python3")); err != nil {
 		t.Fatal(err)
 	}
-	state := filepath.Join(dir, "zeroray-install")
-	if err := os.Mkdir(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(state, "installed-k3s"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	stateDir := state(t, dir)
 	stubLog := filepath.Join(dir, "calls.log")
-	cmd := exec.Command(bash, filepath.Join(repoRoot(t), "deploy/single-node/install.sh"))
-	cmd.Env = append([]string{
+	full := append([]string{
 		"PATH=" + bin + ":/usr/bin:/bin",
 		"HOME=" + dir,
 		"STUB_LOG=" + stubLog,
-		"STATE_DIR=" + state,
-		"UNINSTALL=1",
-		"DRY_RUN=1",
+		"STATE_DIR=" + stateDir,
 	}, env...)
-	cmd.Stdin = nil
+	script := filepath.Join(repoRoot(t), "deploy/single-node/install.sh")
+	var cmd *exec.Cmd
+	switch {
+	case os.Geteuid() == 0:
+		cmd = exec.Command(bash, script)
+		cmd.Env = full
+	case exec.Command("sudo", "-n", "true").Run() == nil:
+		cmd = exec.Command("sudo", append(append([]string{"-n", "env", "-i"}, full...), bash, script)...)
+	default:
+		t.Skip("the removal runs as root: run the test as root or with passwordless sudo")
+	}
 	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("install.sh UNINSTALL=1 DRY_RUN=1 %v: %v\n%s", env, err, out)
-	}
-	t.Logf("install.sh UNINSTALL=1 DRY_RUN=1 %v:\n%s", env, out)
+	t.Logf("install.sh %v: %v\n%s", env, err, out)
 	calls, _ := os.ReadFile(stubLog)
-	if _, err := os.Stat(state); err != nil {
-		t.Errorf("dry run touched STATE_DIR: %v", err)
+	return uninstallRun{out: string(out), calls: string(calls), stateDir: stateDir, err: err}
+}
+
+// runUninstallDryRun runs UNINSTALL=1 DRY_RUN=1 and expects success.
+func runUninstallDryRun(t *testing.T, state stateSetup, env ...string) uninstallRun {
+	t.Helper()
+	r := runInstaller(t, state, append([]string{"UNINSTALL=1", "DRY_RUN=1"}, env...)...)
+	if r.err != nil {
+		t.Fatalf("install.sh UNINSTALL=1 DRY_RUN=1 %v: %v\n%s", env, r.err, r.out)
 	}
-	return uninstallRun{out: string(out), calls: string(calls), stateDir: state}
+	r.readOnly(t)
+	return r
+}
+
+// refused checks a run that must stop before any step: it failed, said so,
+// and no stub was called.
+func (r uninstallRun) refused(t *testing.T, why string) {
+	t.Helper()
+	if r.err == nil {
+		t.Errorf("install.sh succeeded, want a refusal (%s)\n%s", why, r.out)
+	}
+	if !strings.Contains(r.out, why) {
+		t.Errorf("output lacks %q\n%s", why, r.out)
+	}
+	if strings.TrimSpace(r.calls) != "" {
+		t.Errorf("commands ran before the refusal:\n%s", r.calls)
+	}
+	r.reject(t, "would ", "removing the single-node installation")
 }
 
 func (r uninstallRun) expect(t *testing.T, want ...string) {
@@ -201,8 +261,7 @@ func slicesHas(s []string, v string) bool {
 // refresh and user, the K3s drop-in, the data directories and K3s, which
 // this script installed (marker).
 func TestSingleNodeUninstallWithData_NFR_OPS_01(t *testing.T) {
-	r := runUninstallDryRun(t, "UNINSTALL_DATA=1", "UNINSTALL_K3S=1")
-	r.readOnly(t)
+	r := runUninstallDryRun(t, newState, "UNINSTALL_DATA=1", "UNINSTALL_K3S=1")
 	r.expect(t,
 		"would uninstall Helm release zeroray (namespace zeroray)",
 		"would delete namespaces zeroray-ray zeroray-front zeroray-controlplane with their volumes",
@@ -212,23 +271,24 @@ func TestSingleNodeUninstallWithData_NFR_OPS_01(t *testing.T) {
 		"would remove key zeroray.override from ConfigMap kube-system/coredns-custom (other keys stay)",
 		"would remove image ghcr.io/zerorayhq/zeroray/controlplane:abcd1234",
 		"would remove image ghcr.io/zerorayhq/zeroray/dataplane:abcd1234",
-		"image docker.io/library/postgres:17.2: used by a pod outside ZeroRay, kept",
-		"would remove image docker.io/library/traefik:v3.3.4",
+		"image docker.io/library/postgres:17.2: used outside ZeroRay or the K3s sandbox image, kept",
+		"would untag docker.io/library/traefik:v3.3.4 (the image keeps its other names: docker.io/library/traefik:mine)",
+		"would delete PersistentVolume pvc-odd (Retain)",
 		"would remove system user zeroray-geoip",
 		"/etc/rancher/k3s/config.yaml.d/50-zeroray.yaml",
 		"would delete "+r.stateDir,
 		"/usr/local/bin/k3s-uninstall.sh", // "would uninstall K3s" or "not present", by the host
 		"data deleted",
 	)
-	r.reject(t, "pvc-other", "busybox", "coredns-coredns", "example/app", "kept K3s", "would remove image docker.io/library/postgres")
+	r.reject(t, "pvc-other", "busybox", "coredns-coredns", "example/app", "kept K3s", "would remove image docker.io/library/postgres",
+		"would remove image docker.io/library/traefik", "storage//etc", "evil.example", "mirrored-pause")
 }
 
 // TestSingleNodeUninstallKeepsData_NFR_OPS_01: without UNINSTALL_DATA and
 // without a terminal the data stays (namespaces, volumes, DATA_DIR,
 // STATE_DIR) and the output says so; K3s stays even with UNINSTALL_K3S=1.
 func TestSingleNodeUninstallKeepsData_NFR_OPS_01(t *testing.T) {
-	r := runUninstallDryRun(t, "UNINSTALL_K3S=1")
-	r.readOnly(t)
+	r := runUninstallDryRun(t, newState, "UNINSTALL_K3S=1")
 	r.expect(t,
 		"UNINSTALL_DATA is not set; the data stays",
 		"would uninstall Helm release zeroray",
@@ -243,7 +303,7 @@ func TestSingleNodeUninstallKeepsData_NFR_OPS_01(t *testing.T) {
 	)
 	r.reject(t, "would delete namespaces", "would delete PersistentVolume", "would delete "+r.stateDir, "uninstall K3s", "k3s-uninstall.sh not present")
 	// UNINSTALL_DATA=0 keeps the data without asking.
-	r = runUninstallDryRun(t, "UNINSTALL_DATA=0")
+	r = runUninstallDryRun(t, newState, "UNINSTALL_DATA=0")
 	r.reject(t, "would delete namespaces", "would delete "+r.stateDir)
 }
 
@@ -251,9 +311,9 @@ func TestSingleNodeUninstallKeepsData_NFR_OPS_01(t *testing.T) {
 // already (no K3s API, no K3s service, no user) the removal succeeds and
 // reports each part as absent.
 func TestSingleNodeUninstallIdempotent_NFR_OPS_01(t *testing.T) {
-	r := runUninstallDryRun(t, "STUB_CLUSTER=down", "UNINSTALL_DATA=1")
-	r.readOnly(t)
-	r.expect(t, "cluster steps skipped", "user zeroray-geoip: not present", "removal finished")
+	r := runUninstallDryRun(t, func(_ *testing.T, dir string) string { return filepath.Join(dir, "gone") },
+		"STUB_CLUSTER=down", "UNINSTALL_DATA=1")
+	r.expect(t, "cluster steps skipped", "user zeroray-geoip: not present", "gone: not present", "removal finished")
 	r.reject(t, "would uninstall Helm release", "would remove image")
 }
 
@@ -282,6 +342,7 @@ func TestSingleNodeUninstallSharedNames_NFR_OPS_01(t *testing.T) {
 	for _, want := range []string{
 		`ZERORAY_NAMESPACES=("$CONN_NS" "$FRONT_NS" "$DP_NS" "$IDP_NS" "$CP_NS" "$RELEASE_NS")`,
 		`: > "$STATE_DIR/$MARK_K3S"`, `: > "$STATE_DIR/$MARK_HELM"`, `: > "$STATE_DIR/$MARK_REGISTRIES"`,
+		"STATE_SENTINEL=.zeroray-install-state", `: > "$STATE_DIR/$STATE_SENTINEL"`,
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("install.sh does not contain %q", want)
@@ -303,5 +364,102 @@ func TestSingleNodeUninstallSharedNames_NFR_OPS_01(t *testing.T) {
 	}
 	if out, err := exec.Command(sc, path).CombinedOutput(); err != nil {
 		t.Errorf("shellcheck install.sh: %v\n%s", err, out)
+	}
+}
+
+// TestSingleNodeUninstallLegacyState_NFR_OPS_01: a state directory of an
+// earlier version (no sentinel) loses only the installer's known files; a
+// file of someone else keeps the directory.
+func TestSingleNodeUninstallLegacyState_NFR_OPS_01(t *testing.T) {
+	r := runUninstallDryRun(t, stateWith("join-ca-fingerprint", "pf.log", "notes.txt"), "UNINSTALL_DATA=1")
+	r.expect(t, "would delete the installer's files in "+r.stateDir+" (no .zeroray-install-state: earlier version)",
+		"earlier version): join-ca-fingerprint pf.log", "would delete "+r.stateDir+" if nothing else is left in it")
+	r.reject(t, "notes.txt", "would delete "+r.stateDir+"\n")
+}
+
+// TestSingleNodeUninstallRefusesStateDir_NFR_OPS_01: a STATE_DIR that is a
+// system or user directory, spelled any way, or a directory without the
+// sentinel and without installer files, stops the removal before any step.
+func TestSingleNodeUninstallRefusesStateDir_NFR_OPS_01(t *testing.T) {
+	for _, dir := range []string{"/", "/var/lib//", "/var/./lib", "/var/lib/../lib", "/etc/ssl", "/home/alice", "/root/.ssh",
+		"/var/lib/kubelet", "/var/lib/rancher/k3s", "/usr/local"} {
+		t.Run(strings.ReplaceAll(dir, "/", "_"), func(t *testing.T) {
+			r := runInstaller(t, stateAt(dir), "UNINSTALL=1", "DRY_RUN=1", "UNINSTALL_DATA=1")
+			r.refused(t, "is a system or user directory")
+		})
+	}
+	t.Run("relative", func(t *testing.T) {
+		runInstaller(t, stateAt("var/lib/zeroray-install"), "UNINSTALL=1", "DRY_RUN=1").refused(t, "must be an absolute path")
+	})
+	t.Run("foreign", func(t *testing.T) {
+		runInstaller(t, stateWith("id_ed25519"), "UNINSTALL=1", "DRY_RUN=1", "UNINSTALL_DATA=1").
+			refused(t, "has neither .zeroray-install-state nor files of this installer")
+	})
+	t.Run("sentinel in a protected directory", func(t *testing.T) {
+		// realpath resolves a symbolic link to a protected directory.
+		link := func(t *testing.T, dir string) string {
+			l := filepath.Join(dir, "state")
+			if err := os.Symlink("/etc", l); err != nil {
+				t.Fatal(err)
+			}
+			return l
+		}
+		runInstaller(t, link, "UNINSTALL=1", "DRY_RUN=1", "UNINSTALL_DATA=1").refused(t, "is a system or user directory")
+	})
+}
+
+// TestSingleNodeUninstallSwitches_NFR_OPS_01: UNINSTALL, DRY_RUN and
+// UNINSTALL_K3S take "", 0 or 1, and 0 is off: UNINSTALL=0 runs the install
+// (which stops at its first check here), DRY_RUN=0 is no dry run. Other
+// values stop the script before anything runs.
+func TestSingleNodeUninstallSwitches_NFR_OPS_01(t *testing.T) {
+	r := runInstaller(t, newState, "UNINSTALL=0")
+	if r.err == nil {
+		t.Fatalf("install without DOMAIN succeeded\n%s", r.out)
+	}
+	r.reject(t, "removing the single-node installation", "would ")
+	if !strings.Contains(r.out, "FAIL") || strings.TrimSpace(r.calls) != "" {
+		t.Errorf("UNINSTALL=0 did not stop at the install's first check\n%s\n%s", r.out, r.calls)
+	}
+	for _, bad := range []string{"UNINSTALL=yes", "UNINSTALL=true", "DRY_RUN=2", "DRY_RUN=no", "UNINSTALL_K3S=yes"} {
+		t.Run(bad, func(t *testing.T) {
+			name := bad[:strings.Index(bad, "=")]
+			runInstaller(t, newState, "UNINSTALL=1", "DRY_RUN=1", bad).refused(t, fmt.Sprintf("%s must be 1, 0 or empty", name))
+		})
+	}
+	// DRY_RUN=0 is a real run: an invalid UNINSTALL_DATA stops it right
+	// after the banner, which must not announce a dry run.
+	r = runInstaller(t, stateWith(".zeroray-install-state"), "UNINSTALL=1", "DRY_RUN=0", "UNINSTALL_DATA=yes")
+	if r.err == nil || !strings.Contains(r.out, "UNINSTALL_DATA must be 1") {
+		t.Fatalf("invalid UNINSTALL_DATA accepted\n%s", r.out)
+	}
+	r.reject(t, "dry run")
+	if strings.TrimSpace(r.calls) != "" {
+		t.Errorf("commands ran before the refusal:\n%s", r.calls)
+	}
+}
+
+// TestSingleNodeUninstallRegistryMatch_NFR_OPS_01: images of REGISTRY are
+// matched by prefix, never the K3s pause image even inside REGISTRY, and a
+// REGISTRY of one path component matches nothing.
+func TestSingleNodeUninstallRegistryMatch_NFR_OPS_01(t *testing.T) {
+	r := runUninstallDryRun(t, newState, "REGISTRY=docker.io/rancher")
+	r.expect(t, "image docker.io/rancher/mirrored-pause:3.6: used outside ZeroRay or the K3s sandbox image, kept")
+	r.reject(t, "would remove image docker.io/rancher/mirrored-pause")
+	r = runUninstallDryRun(t, newState, "REGISTRY=ghcr.io")
+	r.expect(t, "REGISTRY ghcr.io has fewer than two path components")
+	r.reject(t, "evil.example", "dataplane:abcd1234")
+}
+
+// TestSingleNodeUninstallNeedsRoot_NFR_OPS_01: the dry run needs root too.
+func TestSingleNodeUninstallNeedsRoot_NFR_OPS_01(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("runs only as a regular user")
+	}
+	cmd := exec.Command("bash", filepath.Join(repoRoot(t), "deploy/single-node/install.sh"))
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "UNINSTALL=1", "DRY_RUN=1", "STATE_DIR=" + t.TempDir()}
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "run as root (sudo), also with DRY_RUN=1") {
+		t.Errorf("dry run as a regular user: %v\n%s", err, out)
 	}
 }

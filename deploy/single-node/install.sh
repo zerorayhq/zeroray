@@ -67,6 +67,7 @@
 #   UNINSTALL_K3S=1      also uninstall K3s, only if this script installed it
 #                        and only together with the data
 #   DRY_RUN=1            print the removal steps without changing anything
+#                        (as root too: the install state is root-only)
 #
 # The break-glass token (System Administrator) is turned on only while the
 # script configures the installation and turned off again at the end.
@@ -130,6 +131,15 @@ UNINSTALL=${UNINSTALL:-}
 UNINSTALL_DATA=${UNINSTALL_DATA:-}
 UNINSTALL_K3S=${UNINSTALL_K3S:-}
 DRY_RUN=${DRY_RUN:-}
+# Switches take "", 0 or 1 only; 0 is off, as if unset.
+for flag in UNINSTALL UNINSTALL_K3S DRY_RUN; do
+  case "${!flag}" in
+    ""|1) ;;
+    0) printf -v "$flag" '%s' "" ;;
+    *) printf 'zeroray-install: FAIL: %s must be 1, 0 or empty, not "%s"\n' "$flag" "${!flag}" >&2; exit 1 ;;
+  esac
+done
+unset flag
 # Names of everything the installation creates, shared by the install and
 # the removal (UNINSTALL=1): keep every new host or cluster object here.
 RELEASE=zeroray
@@ -159,6 +169,15 @@ MARK_K3S=installed-k3s
 MARK_HELM=installed-helm
 MARK_REGISTRIES=wrote-registries
 UNINSTALL_IMAGES=uninstall-images
+# Marks STATE_DIR as this script's: the removal deletes it as a whole only
+# when the file is there.
+STATE_SENTINEL=.zeroray-install-state
+# Files earlier versions wrote in STATE_DIR (no STATE_SENTINEL yet): the
+# removal deletes only these there, then the directory if it is empty.
+LEGACY_STATE_FILES=(join-ca-fingerprint ray-group geoip-source maxmind-account realm.json.tmpl
+  controlplane-ca.crt dataplane-ca.crt front-dynamic.yaml keycloak-realm.log pf.log admin-auth.header
+  registries.tmp idp.tmp join.tmp enroll.tmp policy-auth.tmp k3s-install.sh
+  "$MARK_K3S" "$MARK_HELM" "$MARK_REGISTRIES" "$UNINSTALL_IMAGES")
 PORT_FORWARD_PID=""
 ADMIN_LOCAL_PORT=""
 IDP_ID=""
@@ -245,6 +264,7 @@ preflight() {
   ADMIN_HOST=admin.$DOMAIN
   mkdir -p "$STATE_DIR"
   chmod 700 "$STATE_DIR"
+  : > "$STATE_DIR/$STATE_SENTINEL"
   # Read the break-glass token fresh in every run.
   rm -f "$STATE_DIR/admin-auth.header"
   log "domain $DOMAIN ($PUBLIC_IP), image tag $TAG"
@@ -1447,11 +1467,68 @@ decide_data() {
   if [[ "$answer" == delete ]]; then DELETE_DATA=1; fi
 }
 
-# STATE_DIR is a setting: refuse to delete a system directory by mistake.
-safe_state_dir() {
-  [[ "$STATE_DIR" == /?*/?* && "$STATE_DIR" != *..* ]] || return 1
-  case "${STATE_DIR%/}" in
-    /etc|/home|/root|/usr|/usr/*|/var|/var/lib|/var/lib/rancher*|/opt|/srv|/tmp|/boot|/bin|/sbin|/lib*) return 1 ;;
+# protected_path <canonical path>: system and user directories that no
+# install state may be, with sentinel or without.
+protected_path() {
+  case "$1" in
+    /|/bin|/boot|/dev|/etc|/home|/lib|/lib32|/lib64|/media|/mnt|/opt|/proc|/root|/run|/sbin|/snap|/srv|/sys|/tmp|/usr|/var) return 0 ;;
+    /var/lib|/var/log|/var/cache|/var/spool|/var/tmp|/var/opt|/var/www) return 0 ;;
+    /bin/*|/boot/*|/dev/*|/etc/*|/lib/*|/lib32/*|/lib64/*|/proc/*|/root/*|/run/*|/sbin/*|/snap/*|/sys/*|/usr/*) return 0 ;;
+    /home/*) [[ "${1#/home/}" == */* ]] || return 0 ;;
+  esac
+  case "$1" in
+    /var/lib/kubelet|/var/lib/kubelet/*|/var/lib/rancher|/var/lib/rancher/*|/var/lib/containerd|/var/lib/containerd/*) return 0 ;;
+    /var/lib/docker|/var/lib/docker/*|/var/lib/dpkg|/var/lib/dpkg/*|/var/lib/apt|/var/lib/apt/*|/var/lib/systemd|/var/lib/systemd/*) return 0 ;;
+  esac
+  return 1
+}
+
+# Checks STATE_DIR before the removal changes anything: canonical, not a
+# protected directory, and this script's (STATE_SENTINEL; for an earlier
+# version, its known files). Sets STATE_MODE: absent, sentinel, legacy or
+# empty, which decides how the data step deletes it.
+check_state_dir() {
+  [[ "$STATE_DIR" == /* ]] || die "STATE_DIR must be an absolute path, not $STATE_DIR"
+  local dir f
+  dir=$(realpath -m -- "$STATE_DIR") || die "cannot resolve STATE_DIR $STATE_DIR"
+  ! protected_path "$dir" || die "STATE_DIR $STATE_DIR ($dir) is a system or user directory, not an install state directory; nothing was changed"
+  STATE_DIR=$dir
+  if [[ ! -e "$STATE_DIR" ]]; then STATE_MODE=absent; return 0; fi
+  [[ -d "$STATE_DIR" && ! -L "$STATE_DIR" ]] || die "STATE_DIR $STATE_DIR is not a directory; nothing was changed"
+  if [[ -f "$STATE_DIR/$STATE_SENTINEL" ]]; then STATE_MODE=sentinel; return 0; fi
+  for f in join-ca-fingerprint realm.json.tmpl "$MARK_K3S" "$MARK_HELM" "$MARK_REGISTRIES"; do
+    if [[ -f "$STATE_DIR/$f" ]]; then STATE_MODE=legacy; return 0; fi
+  done
+  if [[ -z "$(find "$STATE_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then STATE_MODE=empty; return 0; fi
+  die "STATE_DIR $STATE_DIR has neither $STATE_SENTINEL nor files of this installer; nothing was changed"
+}
+
+# Deletes STATE_DIR the way check_state_dir allowed.
+delete_state_dir() {
+  case "$STATE_MODE" in
+    absent) log "$STATE_DIR: not present" ;;
+    sentinel) act "delete $STATE_DIR" rm -rf -- "$STATE_DIR" ;;
+    legacy|empty)
+      local f files=()
+      for f in "${LEGACY_STATE_FILES[@]}"; do
+        if [[ -e "$STATE_DIR/$f" ]]; then files+=("$STATE_DIR/$f"); fi
+      done
+      for f in "$STATE_DIR"/*.tmp "$STATE_DIR"/resp.* "$STATE_DIR"/helm-v*-linux-*.tar.gz*; do
+        if [[ -f "$f" ]]; then files+=("$f"); fi
+      done
+      for f in "$STATE_DIR"/linux-amd64 "$STATE_DIR"/linux-arm64; do
+        if [[ -d "$f" && ! -L "$f" ]]; then files+=("$f"); fi
+      done
+      if (( ${#files[@]} > 0 )); then
+        act "delete the installer's files in $STATE_DIR (no $STATE_SENTINEL: earlier version): ${files[*]##*/}" rm -rf -- "${files[@]}"
+      fi
+      if [[ -n "$DRY_RUN" ]]; then
+        log "dry run: would delete $STATE_DIR if nothing else is left in it"
+      elif rmdir -- "$STATE_DIR" 2>/dev/null; then
+        log "deleted $STATE_DIR"
+      else
+        log "kept $STATE_DIR: it holds files this installer did not write ($(find "$STATE_DIR" -mindepth 1 -maxdepth 1 -printf '%f ' | head -c 200))"
+      fi ;;
   esac
 }
 
@@ -1499,32 +1576,63 @@ collect_images() {
     echo "${FRONT_IMAGE%@*}"
     [[ "$FRONT_IMAGE" != *@* ]] || echo "${FRONT_IMAGE%%:*}@${FRONT_IMAGE#*@}"
     pod_images in "${ZERORAY_NAMESPACES[@]}"
-    if command -v k3s >/dev/null; then k3s ctr -n k8s.io images ls -q 2>/dev/null | grep -F "$REGISTRY/" || true; fi
+    if ! command -v k3s >/dev/null; then
+      :
+    elif [[ "$REGISTRY" =~ ^[^/]+/[^/]+ ]]; then
+      k3s ctr -n k8s.io images ls -q 2>/dev/null | awk -v p="$REGISTRY/" 'index($0, p) == 1' || true
+    else
+      log "warning: REGISTRY $REGISTRY has fewer than two path components; its images are not matched by name"
+    fi
   )
   IMAGES=$(sort -u <<<"$list" | sed '/^$/d')
   if [[ -z "$DRY_RUN" && -d "$STATE_DIR" ]]; then printf '%s\n' "$IMAGES" > "$saved"; fi
 }
 
-# remove_images: after the workloads. Images are compared by image id, so
-# an image a pod outside the installation runs stays under any reference.
+# image_info <reference>: "<image id> <every name of the image>".
+image_info() {
+  k3s crictl inspecti -o json "$1" 2>/dev/null | python3 -c '
+import json, sys
+s = json.load(sys.stdin)["status"]
+print(s["id"], *(s.get("repoTags") or []), *(s.get("repoDigests") or []))' 2>/dev/null
+}
+
+# remove_images: after the workloads. Images are compared by image id: one
+# that a pod outside the installation runs, and the K3s pause (sandbox)
+# image, stay under any name. An image that also has names outside the
+# installation loses only the installation's names.
 remove_images() {
   command -v k3s >/dev/null || { log "images: k3s not found, nothing to remove"; return 0; }
-  local used="" done="" ref id removed=0
+  local used="" seen="" ref info id r foreign ours removed=0
   while read -r ref; do
     [[ -n "$ref" ]] || continue
     id=$(image_id "$ref") || id=""
     [[ -z "$id" ]] || used+=" $id "
-  done < <(pod_images out "${ZERORAY_NAMESPACES[@]}" | sort -u)
+  done < <(pod_images out "${ZERORAY_NAMESPACES[@]}"
+    k3s ctr -n k8s.io images ls -q 2>/dev/null | grep -E '/(mirrored-)?pause[:@]' || true)
   while read -r ref; do
     [[ -n "$ref" ]] || continue
-    id=$(image_id "$ref") || id=""
-    [[ -n "$id" && "$done" != *" $id "* ]] || continue
-    done+=" $id "
-    if [[ "$used" == *" $id "* ]]; then
-      log "image $ref: used by a pod outside ZeroRay, kept"
+    info=$(image_info "$ref") || info=""
+    [[ -n "$info" ]] || continue
+    id=${info%% *}
+    [[ "$seen" != *" $id "* ]] || continue
+    seen+=" $id "
+    if [[ "$used" == *" $id "* || "$ref" =~ /(mirrored-)?pause[:@] ]]; then
+      log "image $ref: used outside ZeroRay or the K3s sandbox image, kept"
       continue
     fi
-    act "remove image $ref" quiet k3s crictl rmi "$id" || log "warning: cannot remove image $ref"
+    foreign="" ours=()
+    for r in ${info#"$id"}; do
+      if grep -qxF -- "$r" <<<"$IMAGES"; then ours+=("$r"); else foreign+=" $r"; fi
+    done
+    if [[ -z "$foreign" ]]; then
+      act "remove image $ref" quiet k3s crictl rmi "$id" || log "warning: cannot remove image $ref"
+    else
+      (( ${#ours[@]} > 0 )) || ours=("$ref")
+      for r in "${ours[@]}"; do
+        act "untag $r (the image keeps its other names:$foreign)" quiet k3s ctr -n k8s.io images rm "$r" \
+          || log "warning: cannot untag $r"
+      done
+    fi
     removed=$((removed + 1))
   done <<<"$IMAGES"
   (( removed > 0 )) || log "images: none left to remove"
@@ -1583,7 +1691,9 @@ uninstall_cluster() {
     while read -r name policy path; do
       [[ -n "$name" ]] || continue
       act "delete PersistentVolume $name ($policy)" kubectl delete pv "$name" --ignore-not-found --wait=false >/dev/null
-      if [[ "$path" == "$K3S_STORAGE"/?* && "$path" != *..* ]]; then
+      # One directory directly under the storage path, named as the
+      # local-path provisioner names it.
+      if [[ "$path" == "$K3S_STORAGE"/* && "${path#"$K3S_STORAGE"/}" =~ ^pvc-[A-Za-z0-9_.-]+$ ]]; then
         act "delete volume directory $path" rm -rf -- "$path"
       fi
     done < <(zeroray_pvs)
@@ -1651,20 +1761,16 @@ uninstall_host() {
   fi
   if [[ -n "$DELETE_DATA" ]]; then
     if [[ -e "$DATA_DIR" ]]; then act "delete $DATA_DIR" rm -rf -- "$DATA_DIR"; else log "$DATA_DIR: not present"; fi
-    if [[ -e "$STATE_DIR" ]]; then
-      safe_state_dir || die "STATE_DIR $STATE_DIR does not look like an install state directory; delete it yourself"
-      act "delete $STATE_DIR" rm -rf -- "$STATE_DIR"
-    else
-      log "$STATE_DIR: not present"
-    fi
+    delete_state_dir
   else
     log "kept: $DATA_DIR and $STATE_DIR"
   fi
 }
 
 uninstall() {
-  [[ $EUID -eq 0 || -n "$DRY_RUN" ]] || die "run as root (sudo)"
-  case "$UNINSTALL_K3S" in ""|0|1) ;; *) die "UNINSTALL_K3S must be 1 or empty" ;; esac
+  # Also the dry run: the install state (markers) is readable by root only.
+  [[ $EUID -eq 0 ]] || die "run as root (sudo), also with DRY_RUN=1"
+  check_state_dir
   log "UNINSTALL: removing the single-node installation${DRY_RUN:+ (dry run, nothing is changed)}"
   decide_data
   # Read before STATE_DIR goes with the data.

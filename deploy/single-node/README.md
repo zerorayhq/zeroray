@@ -362,7 +362,7 @@ again. Use it when `DOMAIN` changes.
 `get.sh`: `/opt/zeroray/zeroray-<version>-linux-<arch>/`); `DOMAIN` and the other settings are not needed:
 
 ```sh
-sudo UNINSTALL=1 DRY_RUN=1 ./install.sh           # print the steps, change nothing
+sudo UNINSTALL=1 DRY_RUN=1 ./install.sh           # print the steps, change nothing (needs root too)
 sudo UNINSTALL=1 ./install.sh                     # remove; asks before deleting the data
 sudo UNINSTALL=1 UNINSTALL_DATA=1 ./install.sh    # remove, data included, without asking
 sudo UNINSTALL=1 UNINSTALL_DATA=1 UNINSTALL_K3S=1 ./install.sh   # also remove K3s
@@ -391,6 +391,12 @@ Rerun with `UNINSTALL=1 UNINSTALL_DATA=1` to delete them later. Back up first (s
 and only when the installer installed it (it records that in `STATE_DIR`; installations from a version before
 this mode have no record). Otherwise remove it yourself with `sudo /usr/local/bin/k3s-uninstall.sh`, which also
 deletes everything else in the cluster.
+
+`UNINSTALL`, `UNINSTALL_K3S` and `DRY_RUN` take `1`, `0` (off) or nothing; any other value stops the script.
+Before it changes anything, the removal checks `STATE_DIR`: it refuses system and user directories (after
+resolving `.`, `..`, `//` and symbolic links) and deletes the directory as a whole only when it holds the
+installer's marker file `.zeroray-install-state`. A state directory of an earlier version, without the marker,
+loses only the files the installer writes there and is removed only if nothing else is left in it.
 
 Each step checks first, so rerunning the removal after an interruption finishes it. When K3s is installed but
 stopped, the script asks you to start it first. The unpacked bundle (or `/opt/zeroray` of `get.sh`) is not
