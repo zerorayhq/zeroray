@@ -573,6 +573,7 @@ For Prometheus, Grafana and Zabbix integration and what to alert on first, see
 | Default trust for HTTPS targets (PEM) | | CA certificates trusted for every HTTPS target; the private ACME root is always trusted too |
 | Allow emergency login | off | Enables the break-glass account (section 18) |
 | Access request decision timeout | 86400 s (24 h) | An access request nobody decides expires after this time (3600 to 604800 s, 1 hour to 7 days; section 22) |
+| Approver identity provider | Not set | The identity provider through which administrators must sign in to approve or reject access requests. Not set works only while exactly one enabled provider has an admin client; set it whenever more than one provider is configured (section 22) |
 
 ## 18. Emergency access: break-glass token and break-glass account
 
@@ -737,7 +738,8 @@ past its deadline is reported as *Expired* everywhere at once, even before the b
 1. Create a group for approvers at the identity provider, for example `zeroray-access-approvers`, and add team
    leads or application owners.
 2. *System > Administrator roles* (System Administrator): map the group to **Access Approver** (section 6). The
-   identity provider needs an admin client, because approvers sign in to the admin UI.
+   identity provider needs an admin client, because approvers sign in to the admin UI, and it must be the
+   approver identity provider (below) when more than one provider is configured.
 3. An Access Approver sees only *Time-limited access > Access requests* and *Temporary grants*; every other
    page shows the permission page. Policy Administrators see the same pages in addition to their own.
 
@@ -750,6 +752,64 @@ token with the Policy Administrator or Access Approver role gets 403 `approval_r
 a token with another role gets the generic 403 `forbidden` of the role table. Tokens with the Policy Administrator or Access
 Approver role may reject requests and revoke grants, which only reduce access. The break-glass account is a
 System Administrator and can only read requests and grants.
+
+### Approver identity provider
+
+Administrators approve and reject access requests only when they signed in to the admin UI through one identity
+provider, the **approver identity provider**. Without this rule, a person with an account in a second provider
+(for example a partner directory) could be mapped to a deciding role there and approve requests that their other
+account filed. The design is ADR-0069 decision 5, amendment #147.
+
+**Setting.** *System > Settings*, *Approver identity provider* (System Administrator; Admin API
+`PATCH /settings` with `{"policy": {"access_approver_idp_id": "<provider ID>"}}`, `null` clears it). It is
+*Not set* by default.
+
+- **Not set.** The approver identity provider is the only provider that is enabled and has an admin client. With
+  one company provider and a portal-only provider (no admin client, for example for contractors) nothing needs
+  to be configured.
+- **Fail closed with several providers.** As soon as a second enabled provider has an admin client and the
+  setting is not set, nobody can approve or reject until a System Administrator chooses a provider. The same
+  happens when the chosen provider is disabled, has no admin client, or no longer exists: every decision is
+  refused, and no other provider takes its place. The settings page warns in each of these cases.
+- **Wrong provider.** An administrator who signed in through another provider than the approver identity provider
+  is refused (403 `approver_idp_mismatch`) and has to sign in again through the right one.
+- **Who is not affected.** Revoking temporary grants, reading requests and grants, and rejections by API tokens of
+  a deciding role work as before; API tokens still cannot approve. The setting applies to every decision made
+  after the change, including requests that are already pending.
+
+**Recommendation.** Set the approver identity provider whenever more than one identity provider is configured,
+even while only one of them has an admin client. While it is not set, the approver identity provider follows
+whichever single provider allows admin login, so adding an admin client to another provider, or disabling the
+company provider, changes who can approve without anybody choosing it.
+
+**Disabling and deleting the chosen provider.** The setting is never changed implicitly.
+
+- *Disable* is always allowed, because it is the response to a compromised or misbehaving directory. The setting
+  keeps naming the provider, and every decision fails closed until the provider is enabled again or a System
+  Administrator chooses another one.
+- *Delete* is refused with 409 `in_use` while the setting names the provider. Choose another provider or clear
+  the setting first (the change is audited as `admin.update` of the settings), then delete.
+
+**The notice above the queue.** When an administrator with the Policy Administrator or Access Approver role cannot
+decide any request, *Access requests* shows a notice with the reason and no decision buttons
+(`decisions_blocked_reason` in the Admin API list):
+
+| Reason | Meaning | What to do |
+| --- | --- | --- |
+| `approver_idp_not_configured` | No approver identity provider can be determined: more than one enabled provider has an admin client and none is chosen, or the chosen one is disabled, has no admin client or no longer exists | A System Administrator chooses the approver identity provider (the notice links to the settings for those who may open them) |
+| `approver_idp_mismatch` | You signed in through another provider than the approver identity provider | Sign in through the approver identity provider; its name is shown when your role may read identity providers |
+| `person_key_missing` | Your sign-in carries no person identifier, so ZeroRay cannot check that a request is not your own (see below) | Sign in again, or check the provider's *Person identifier claim* |
+
+When several apply, the notice shows the first in this order. A refused approve or reject writes no audit event;
+it appears in the request log with the problem code.
+
+**What it does not cover.** The rule cannot recognise a person whose approver account is in the approver
+identity provider and who files the request through a portal account in another provider. Such an approval is
+auditable (the approval event names the approver, the request names the requester's provider) but not detected
+automatically, because requesters from other providers are normal. Keep it an organisational rule that approvers
+hold no portal account in another provider, and let an Auditor review approvals (threat model,
+[section 7](../security/threat-model.md#7-time-limited-access-with-an-approval-workflow-adr-0069), row TA3 and
+procedure 7.1).
 
 ### Nobody decides their own request
 
@@ -778,8 +838,10 @@ Operator caveats:
   it back at their next claim refresh (within 15 minutes); others when they next sign in. Until then they cannot
   request or decide.
 - **Several identity providers.** One person with accounts in two providers is not recognised as the same
-  person; there is no identifier shared across providers. Give approvers accounts in one provider only, and let
-  the SIEM or an Auditor review approvals (threat model, [section 7](../security/threat-model.md#7-time-limited-access-with-an-approval-workflow-adr-0069)).
+  person; there is no identifier shared across providers. The approver identity provider (above) keeps a second
+  provider from producing an approver; set it whenever more than one provider is configured, give approvers no
+  portal account in another provider, and let the SIEM or an Auditor review approvals (threat model,
+  [section 7](../security/threat-model.md#7-time-limited-access-with-an-approval-workflow-adr-0069)).
 - **Editable email or user name.** In a realm where users can change their own email address or user name, a
   user can copy an approver's value and so stop that approver from deciding their requests (other approvers
   still can). Turn off *Edit username* in Keycloak and require verified email addresses.

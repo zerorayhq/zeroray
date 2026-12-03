@@ -6,7 +6,7 @@ flow A, and the requirement traceability report for gate M1 (NFR-QA-01). Design:
 | Path | Content |
 | --- | --- |
 | `flow_a_test.go`, `flow_c_test.go` | Go scenarios, run against the simulated or a live system |
-| `access_request_test.go` | Time-limited access with approval (ADR-0069, priority L), live only: request, refusal order, API-token approval refused, rejection and cancellation; with an approver login also no self-decision, approval, use, revocation within 10 seconds and, optionally, expiry |
+| `access_request_test.go` | Time-limited access with approval (ADR-0069, priority L), live only: request, refusal order, API-token approval refused, rejection and cancellation; with an approver login also no self-decision, the approver identity provider rule, approval, use, revocation within 10 seconds and, optionally, expiry |
 | `security_test.go` | Security tests of the threat model ([docs/security/threat-model.md](../../docs/security/threat-model.md)): stolen session cookie replayed from another browser, MFA required by policy (FR-IDN-04) |
 | `harness/` | Configuration, login driver (password and TOTP), API clients, flow helpers |
 | `harness/sim/` | Real data plane (edge, tunnel server) and ray with a simulated control plane and identity provider |
@@ -34,7 +34,7 @@ never logged; keep them out of the repository.
 
 | Variable | Required | Meaning |
 | --- | --- | --- |
-| `ZERORAY_E2E_ADMIN_URL` | yes | Admin API base URL, for example `https://admin.zeroray.localhost/api/admin/v1` |
+| `ZERORAY_E2E_ADMIN_URL` | yes | Admin API base URL, for example `https://localhost:18444/api/admin/v1` (the Admin API port-forward of the k3d install) |
 | `ZERORAY_E2E_ADMIN_TOKEN` | yes | API token of a System Administrator (or the bootstrap token from WS2) |
 | `ZERORAY_E2E_POLICY_ADMIN_TOKEN` | no | API token of a Policy Administrator, used to create and assign policies (section 5.9); default `ZERORAY_E2E_ADMIN_TOKEN`. The k3d install writes it to the env file (WS12) |
 | `ZERORAY_E2E_PORTAL_URL` | yes | `https://portal.<base-domain>` |
@@ -99,10 +99,18 @@ and everybody else may request for at most an hour, and one nobody may open with
   Policy Administrator token with 403 `approval_requires_user`; that token then rejects the request with a
   comment the user reads, and the user cancels another one.
 - `TestAccessRequest_ApproveUseRevoke` (FR-POL-08 to FR-POL-10, FR-ADM-05, FR-AUD-05) needs a person as
-  approver and skips at the start when the identity provider has no `admin_client`. It removes leftover
-  "e2e access approvers" mappings, maps the approver's group to Access Approver for its run, and logs the
-  approver in to the admin UI. The approver is refused a decision on their own request
-  (`self_decision_forbidden`), approves the user's request for 30 of the 60 minutes, a new request is refused
+  approver and skips at the start when the identity provider has no `admin_client` (the k3d install has one
+  since #145). It removes leftover "e2e access approvers" mappings, maps the approver's group to Access Approver
+  for its run, and logs the approver in to the admin UI. The approver is refused a decision on their own request
+  (`self_decision_forbidden`). Then the approver identity provider rule (ADR-0069 decision 5, amendment #147,
+  FR-ADM-05) is checked: the test registers a disabled "e2e approver idp" provider, points
+  `Settings.policy.access_approver_idp_id` at it, and expects 403 `approver_idp_not_configured` on approve and
+  reject, no decision in `allowed_actions`, the queue's `decisions_blocked_reason`, and 409 `in_use` when the
+  provider is deleted; naming the approver's own provider allows decisions again. The setting is global: it is
+  changed for a few seconds only, a cleanup registered before the first change restores the original value
+  before the provider is deleted, and leftovers of crashed runs are removed at the start. Do not run it at the
+  same time as other approvals on the same installation. The step skips while the control plane does not apply
+  the rule (before #150). The approver then approves the user's request for 30 of the 60 minutes, a new request is refused
   with `access_active`, the user reaches the target with `temporary_access_until` on the launcher, and revoking
   the grant must refuse the user within 10 seconds. With `ZERORAY_E2E_ACCESS_EXPIRY=1` a 15-minute grant also
   expires.
