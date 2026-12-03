@@ -34,13 +34,13 @@ jobs:
             /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell
           df -h /
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@v5
       - name: Install k3d
         run: curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/v5.8.3/install.sh | TAG=v5.8.3 bash
       - name: Helm install on k3d
