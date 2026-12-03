@@ -10,6 +10,8 @@ import { Launch } from "./pages/Launch.tsx";
 import { Launcher } from "./pages/Launcher.tsx";
 import { LoggedOut } from "./pages/LoggedOut.tsx";
 import { Login } from "./pages/Login.tsx";
+import { MyRequests } from "./pages/MyRequests.tsx";
+import { RequestAccess } from "./pages/RequestAccess.tsx";
 import { NotFound } from "./pages/NotFound.tsx";
 import { useMe } from "./queries.ts";
 import { match, useLocation } from "./router.ts";
@@ -64,6 +66,9 @@ function SessionRoutes({ location }: { location: ReturnType<typeof useLocation> 
 
   if (path === "/") return <Launcher me={me.data} />;
   if (path === "/denied") return <Denied me={me.data} location={location} />;
+  // Time-limited access requests (FR-POL-09, ADR-0069).
+  if (path === "/requests/new") return <RequestAccess me={me.data} location={location} />;
+  if (path === "/requests") return <MyRequests me={me.data} location={location} />;
   const launch = match("/launch/:id", path);
   if (launch?.id) return <Launch key={launch.id} me={me.data} id={launch.id} />;
   const session = match("/session/:id", path);

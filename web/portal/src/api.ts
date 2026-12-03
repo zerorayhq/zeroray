@@ -10,6 +10,8 @@ export type PortalApplication = Schemas["PortalApplication"];
 export type LaunchResult = Schemas["LaunchResult"];
 export type RemoteLaunch = NonNullable<LaunchResult["remote"]>;
 export type DenyReason = NonNullable<Schemas["AccessProblem"]["reason"]>;
+export type RequestableApplication = Schemas["RequestableApplication"];
+export type AccessRequest = Schemas["AccessRequest"];
 
 export const apiBase = "/api/portal/v1";
 
@@ -137,6 +139,36 @@ export function launchApplication(id: string, csrfToken: string, recordingNotice
       headers: { "X-Zeroray-CSRF": csrfToken },
       body: { recording_notice_acknowledged: recordingNoticeAcknowledged },
     }),
+  );
+}
+
+/** Applications the user may request time-limited access to (FR-POL-09, ADR-0069). */
+export async function listRequestableApplications(): Promise<RequestableApplication[]> {
+  const list = await call<Schemas["RequestableApplicationList"]>(() => client.GET("/requestable-applications"));
+  return [...list.items];
+}
+
+/** The user's own access requests, newest first. */
+export async function listAccessRequests(): Promise<AccessRequest[]> {
+  const list = await call<Schemas["AccessRequestList"]>(() => client.GET("/access-requests"));
+  return [...list.items];
+}
+
+export function createAccessRequest(
+  csrfToken: string,
+  body: { applicationId: string; durationSeconds: number; justification: string },
+): Promise<AccessRequest> {
+  return call<AccessRequest>(() =>
+    client.POST("/access-requests", {
+      headers: { "X-Zeroray-CSRF": csrfToken },
+      body: { application_id: body.applicationId, duration_seconds: body.durationSeconds, justification: body.justification },
+    }),
+  );
+}
+
+export function cancelAccessRequest(id: string, csrfToken: string): Promise<AccessRequest> {
+  return call<AccessRequest>(() =>
+    client.POST("/access-requests/{id}:cancel", { params: { path: { id } }, headers: { "X-Zeroray-CSRF": csrfToken } }),
   );
 }
 

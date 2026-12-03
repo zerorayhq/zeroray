@@ -1,6 +1,7 @@
 // Shared fixtures: every test checks that the page made no request to
 // another origin, raised no CSP violation and that every Portal API call it
 // made was valid against the contract (the fake records violations).
+import AxeBuilder from "@axe-core/playwright";
 import { errors, expect, test as base, type Page, type Request, type Response } from "@playwright/test";
 
 type Fixtures = { scenario: string; guard: { violations: string[] } };
@@ -210,4 +211,15 @@ export async function signIn(page: Page, provider = "Company login"): Promise<vo
   await page.locator("#continue").click();
   await expect(page.getByRole("heading", { name: "Applications" })).toBeVisible();
   await expect(page.getByTestId("app-list").or(page.getByTestId("launcher-empty"))).toBeVisible();
+}
+
+/** Runs axe on the page: WCAG 2.1 A and AA rules, including contrast (section 10, WS7 and WS8). */
+export async function expectAccessible(page: Page): Promise<void> {
+  const results = await new AxeBuilder({ page: page as unknown as ConstructorParameters<typeof AxeBuilder>[0]["page"] })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+    .analyze();
+  expect(
+    results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`),
+    "axe violations",
+  ).toEqual([]);
 }
