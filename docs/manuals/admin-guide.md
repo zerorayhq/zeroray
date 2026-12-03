@@ -36,6 +36,7 @@ Contents:
 19. [Backup and restore](#19-backup-and-restore)
 20. [Upgrades](#20-upgrades)
 21. [Troubleshooting](#21-troubleshooting)
+22. [Time-limited access requests](#22-time-limited-access-requests)
 
 Conventions: `<domain>` is your base domain (for example `example.com`). `$ADMIN` is the Admin API base URL
 `https://admin.<domain>/api/admin/v1` and `$TOKEN` an API token (section 6). Every Admin API write that
@@ -78,6 +79,9 @@ may use it*.
 A System Administrator can publish an application but cannot grant anyone access to it; a Policy
 Administrator can grant access but cannot change where an application points. A person who needs both holds
 both roles, through two group mappings. The admin UI shows only the areas and buttons your roles allow.
+
+A fourth role, **Access Approver**, approves and rejects time-limited access requests and revokes temporary
+grants, and does nothing else; Policy Administrators can decide requests too (section 22).
 
 ## 3. Signing in to the admin UI
 
@@ -159,6 +163,7 @@ To add a provider, select **New identity provider** and fill in:
 | Claims | User name, email, display name and groups claims (defaults `preferred_username`, `email`, `name`, `groups`) |
 | Email domains | Users who enter an address in one of these domains go straight to this provider |
 | Admin client ID, Admin client secret | A separate client for **admin** login, redirect URI `https://admin.<domain>/api/admin/v1/auth/callback`. Leave empty to disallow admin login through this provider |
+| Person identifier claim | Keycloak only. A claim that both the portal client and the admin client put in the ID token with the same value for the same person; default `sub`. Set it when either client uses pairwise subjects (section 22) |
 | Enabled | Disable to stop new sign-ins; existing sessions end at their next claim refresh, within 15 minutes |
 
 With one enabled provider, the portal sends users straight to it. With several, the portal asks for the email
@@ -213,6 +218,7 @@ installer creates only the `zeroray-admins` mapping; create the others yourself)
 | `zeroray-admins` | System Administrator |
 | `zeroray-policy-admins` | Policy Administrator |
 | `zeroray-auditors` | Auditor |
+| `zeroray-access-approvers` | Access Approver (section 22) |
 
 Create the groups in the identity provider first. The last System Administrator mapping cannot be changed or
 deleted unless the break-glass account is enabled (section 18), so you cannot lock everyone out by accident.
@@ -383,6 +389,7 @@ Condition types:
 | **Country** | The client's country (ISO codes such as `CZ`) is listed. Needs the GeoIP database (`controlplane.geoip`); unknown locations never match |
 | **IP range** | The client address is in one of the CIDR ranges |
 | **External check (webhook)** | An external system says allow (section 11). *While no verdict is known* and *On error or timeout* choose what the rule counts as |
+| **Temporary access (approved request)** | The user holds an approved, unexpired, unrevoked temporary grant for this application. Makes the application requestable in the portal; *Maximum duration (hours)* limits requests (section 22) |
 
 Browser and operating system are reported by the user's device and can be forged. Use them as hygiene
 signals, not as proof of device state.
@@ -565,6 +572,7 @@ For Prometheus, Grafana and Zabbix integration and what to alert on first, see
 | Waiting page timeout | 10 s | How long the waiting page retries a pending webhook decision |
 | Default trust for HTTPS targets (PEM) | | CA certificates trusted for every HTTPS target; the private ACME root is always trusted too |
 | Allow emergency login | off | Enables the break-glass account (section 18) |
+| Access request decision timeout | 86400 s (24 h) | An access request nobody decides expires after this time (3600 to 604800 s, 1 hour to 7 days; section 22) |
 
 ## 18. Emergency access: break-glass token and break-glass account
 
@@ -679,3 +687,142 @@ Start with the user's **request ID** and time: search the audit log for it.
 | ACME certificate **Failed** | Open it for *Last error*: DNS provider credentials, DNS propagation (`controlplane.pki.acme.dnsPropagationDelay`), or rate limits at the CA. Then **Renew now**. |
 | SIEM *Events not yet sent* grows | Check the receiver, the TLS settings and *Last error*. Nothing is lost; delivery resumes. |
 | *The chain is broken* | Treat it as a security incident: secure the database, compare with the SIEM copy, and restore from a known good backup if needed. |
+
+## 22. Time-limited access requests
+
+Users can ask in the portal for access to an application for a limited time; a person with the **Access
+Approver** or **Policy Administrator** role approves or rejects the request, and access ends on its own when the
+approved time is up. The design is [ADR-0069](../adr/0069-time-limited-access-requests.md); the feature has
+priority L (built after release 1.0).
+
+### How it fits the policy
+
+The policy decides which applications can be requested and what still applies while a grant is used. Add the
+condition **Temporary access (approved request)** to the application's policy where an approved request
+should count, for example:
+
+**All of** { *Groups* `finance`, *Multi-factor authentication* `otp`, `hwk`, **Any of** { *Groups*
+`finance-close`, *Temporary access*, maximum 4 hours } }
+
+- Members of `finance-close` have standing access; other members of `finance` may request up to 4 hours.
+- A grant makes only the temporary access condition true. Every other condition of the tree still applies at
+  every use: the MFA rule, groups and users, time windows, IP ranges, countries, browsers and webhooks. A grant
+  never widens what the policy allows.
+- **Who may request.** The portal offers an application when its policy has a temporary access condition and the
+  tree would allow the user if that condition were true. Only users and groups count for this; time,
+  network, country, browser, second factor and webhooks are ignored when deciding who may request, and are checked
+  when the grant is used. So a user can request outside office hours and use the grant later inside the window,
+  and a user who has access from the office can request access for working from home. An application the user
+  can already open, or for which they have a pending request or an active grant, is not offered.
+- **Dry-run** on a saved policy shows *User could request access* and *Longest duration the user may request*
+  for the described user; tick *Assume an active temporary grant* to see whether the allow would depend on the
+  grant (*Allowed only because of the temporary grant*).
+
+### Limits
+
+| Limit | Value | Where |
+| --- | --- | --- |
+| Maximum duration of a request | 8 hours unless the condition sets *Maximum duration (hours)*; 1 to 720 hours | Policy condition. With several temporary access conditions, the user gets the largest maximum of the branches they can reach |
+| Hard limit | 30 days (720 hours) | Fixed |
+| Shortest grant | 15 minutes, whole minutes | Fixed |
+| Pending timeout | 24 hours by default, 1 hour to 7 days | *System > Settings*, *Access request decision timeout* (System Administrator) |
+| Justification | 1 to 1000 characters | Shown to approvers, written to the audit log and exported to the SIEM |
+| Approver comment, revocation reason | at most 500 characters | Shown to the user (comment) and audited |
+
+The timeout is copied into each request when it is created, so changing it affects only new requests. A request
+past its deadline is reported as *Expired* everywhere at once, even before the background job records it.
+
+### Configuring approvers
+
+1. Create a group for approvers at the identity provider, for example `zeroray-access-approvers`, and add team
+   leads or application owners.
+2. *System > Administrator roles* (System Administrator): map the group to **Access Approver** (section 6). The
+   identity provider needs an admin client, because approvers sign in to the admin UI.
+3. An Access Approver sees only *Time-limited access > Access requests* and *Temporary grants*; every other
+   page shows the permission page. Policy Administrators see the same pages in addition to their own.
+
+The role is global: an approver can decide requests for every requestable application. There is no approver list
+per application in this version; if different teams must approve different applications, keep the requestable
+applications of each team in separate installations or give the role only to people trusted for all of them.
+
+**API tokens cannot approve.** A token is not tied to a person, so the self-approval rule cannot be checked; an
+approval with a token fails with 403 `approval_requires_user`. Tokens with the Policy Administrator or Access
+Approver role may reject requests and revoke grants, which only reduce access. The break-glass account is a
+System Administrator and can only read requests and grants.
+
+### Nobody decides their own request
+
+Approving or rejecting one's own request fails with 403 *You cannot decide your own access request*, and the
+buttons are not shown. The requester cancels instead. ZeroRay recognises the same person by the user record, by
+the identity provider's **person identifier**, and, within one identity provider, by the same email address or
+user name.
+
+The person identifier matters because the portal and the admin UI sign in through two different OIDC clients,
+and some providers give the same person a different `sub` per client (pairwise subjects):
+
+- **Microsoft Entra ID** always issues a pairwise `sub` per app registration. ZeroRay uses the tenant and object
+  ID (`tid` and `oid`) instead, which are the same for every app registration. Keep the scope `profile`; ZeroRay
+  refuses to save an Entra ID provider without it, because `oid` would be missing from the ID token.
+- **Keycloak** uses the claim named in *Person identifier claim* on the identity provider (default `sub`). The
+  default is right only while neither client uses a *Pairwise subject identifier* mapper. With pairwise subjects,
+  add a mapper to **both** clients that puts the same stable value in the ID token (for example a *User Property*
+  mapper for `id` into a claim `zeroray_person`) and enter that claim name.
+
+Operator caveats:
+
+- **A missing identifier fails closed at the feature, never at login.** A user whose ID token lacks the claim
+  signs in as usual but sees no requestable applications, and an administrator without it gets 403
+  *person_key_missing* on approve and reject (revoking still works). Check this after changing mappers.
+- **Changing the claim** clears the identifier of every user of that provider. Users with an active session get
+  it back at their next claim refresh (within 15 minutes); others when they next sign in. Until then they cannot
+  request or decide.
+- **Several identity providers.** One person with accounts in two providers is not recognised as the same
+  person; there is no identifier shared across providers. Give approvers accounts in one provider only, and let
+  the SIEM or an Auditor review approvals (threat model, [section 7](../security/threat-model.md#7-time-limited-access-with-an-approval-workflow-adr-0069)).
+- **Editable email or user name.** In a realm where users can change their own email address or user name, a
+  user can copy an approver's value and so stop that approver from deciding their requests (other approvers
+  still can). Turn off *Edit username* in Keycloak and require verified email addresses.
+
+### Deciding requests
+
+*Time-limited access > Access requests* opens on the pending queue, oldest decision deadline first. The badge in
+the navigation counts pending requests and refreshes every 30 seconds while the admin UI is open; there are no
+email or chat notifications in this version, so approvers need to look at the queue (or watch the
+`access.request_create` events in the SIEM).
+
+- **Approve** opens a dialog with the requested duration, which you may shorten (never lengthen, at least 15
+  minutes), and an optional comment the user sees. Access starts at approval; there is no scheduled start. The
+  user can open the application right away.
+- **Reject** asks for an optional comment the user sees.
+- Approval checks again that the application exists, is enabled and still offers the request to the user, and
+  that the duration is within the current maximum; otherwise it fails and the request stays pending until it is
+  rejected, cancelled or expires.
+
+The justification is user input shown as plain text. Treat links or instructions in it with the same caution as
+in an email from an unknown sender.
+
+### Temporary grants
+
+*Time-limited access > Temporary grants* lists active grants first with the time remaining. **Revoke** asks for a
+reason; the user's open sessions to the application end within about 10 seconds, other applications are not
+affected. When the grant's time is up it ends on its own the same way. Users cannot extend a grant or end it
+early; they file a new request after it ends.
+
+A grant belongs to the user, not to a session: it survives logout and is used by every session of the user. If
+a policy loses its temporary access condition, active grants stop giving access but stay listed until they end
+or are revoked. If the control plane is unreachable, revocations cannot be sent; access still ends at the
+grant's end time, because the data plane never holds a decision beyond it.
+
+### Audit and SIEM
+
+Every step is audited in class `access` with the application as target: `request_create` (with the
+justification), `request_approve`, `request_reject`, `request_cancel`, `request_expire`, `grant_revoke`,
+`grant_expire`, and `grant_use` at the first use in a session. They are exported to the SIEM like other events
+([siem.md](../operations/siem.md)).
+
+### What users see
+
+The portal's launcher has **Request access** and **My requests**; a tile opened through a grant shows *Access
+until <time>*. Users are told not to put passwords or other secrets in the justification. The
+[user guide](user-guide.md#12-requesting-time-limited-access) describes the portal side. The access-denied page
+has no request button; users go to **Request access** in the launcher.

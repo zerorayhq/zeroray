@@ -1,7 +1,8 @@
 # Audit log and SIEM export
 
 Sources: specification section 5.10, FR-AUD-01 to FR-AUD-04, IF-8 ([`api/spec/audit-cef-mapping.md`](../../api/spec/audit-cef-mapping.md)
-and the IF-1 audit and SIEM operations), ADR-0016, ADR-0020, ADR-0033.
+and the IF-1 audit and SIEM operations), ADR-0016, ADR-0020, ADR-0033, ADR-0037; time-limited access events:
+FR-AUD-05, ADR-0069.
 
 ## The audit log
 
@@ -9,10 +10,31 @@ Every security-relevant event is written to the append-only `audit_events` table
 
 | Class | Events |
 | --- | --- |
-| `access` | allow and deny decisions (with a reference to the decision trace), application session start and end |
+| `access` | allow and deny decisions (with a reference to the decision trace), application session start and end, revocations, session recording start and end, and the time-limited access workflow (see below) |
 | `auth` | login (success and failure), logout |
 | `admin` | every create, update and delete through the Admin API, with before and after values and secrets redacted, attributed to the administrator or API token (FR-AUD-02) |
 | `system` | ray enrollment, data plane joins, certificate events, component state |
+
+Time-limited access (priority L, ADR-0069) adds eight `access` actions. Each has outcome `success`, the
+application as target and `details.access_request_id`; the CEF signature ID is `access.<action>`:
+
+| Action | Actor | CEF name | Severity | Details besides the request ID |
+| --- | --- | --- | --- | --- |
+| `request_create` | user (portal session) | Access requested | 3 | `requested_duration_s`, `justification`, `decision_deadline` |
+| `request_approve` | administrator | Access request approved | 5 | `user_id`, `temporary_grant_id`, `not_before`, `not_after`, `before`, `after`, `comment` |
+| `request_reject` | administrator or API token | Access request rejected | 3 | `user_id`, `before`, `after`, `comment` |
+| `request_cancel` | user (portal session) | Access request cancelled | 2 | none |
+| `request_expire` | system | Access request expired | 3 | `user_id` |
+| `grant_revoke` | administrator or API token | Temporary access revoked | 5 | `user_id`, `temporary_grant_id`, `reason`, `before`, `after` |
+| `grant_expire` | system | Temporary access expired | 3 | `user_id`, `temporary_grant_id`, `not_after` |
+| `grant_use` | user (portal session) | Temporary access used | 4 | `temporary_grant_id`, `decision_id`, `grant_jti` (once per session and grant, at the first use) |
+
+`access.allow` carries `details.temporary_grant_id` when the allow depended on a grant, and `access.revoke`
+has the reason `temporary_access_ended` when a grant was revoked or expired. The justification and the comments
+are free text entered by users and approvers: the export escapes them like every other field, but treat them as
+untrusted in SIEM rules and dashboards. Useful alerts: `access.request_approve` outside working hours, many
+approvals by one approver, and approvals where the approver and the requester look like the same person in
+different identity providers (threat model section 7.1).
 
 Read and search it with `GET $ADMIN/audit-events` (filters for class, action, outcome, actor, target, session
 and time range) or in the admin UI. Every role can read it (section 5.9).
@@ -76,8 +98,8 @@ For example, two replicas with the defaults need 2 × (16 + 8) = 48 connections 
 
 ## Status
 
-- **The SIEM export is not on `main` yet.** It is in WS9 !126 (FR-AUD-04). Until it merges, the
-  `/siem-destinations` operations answer 501 "this operation is not available yet". Read the audit log through
-  `GET /audit-events` and forward it with your own job if you need it in a SIEM now.
-- The audit log, the hash chain, the verification endpoint and job, and signed checkpoints are on `main`
-  (WS9, WS1 !197).
+- The audit log, the hash chain, the verification endpoint and job, signed checkpoints and the SIEM export
+  (FR-AUD-04, ADR-0037, both formats, signed checkpoints included in the export) are on `main`.
+- The CEF names and severities of the eight time-limited access actions come with WS9 #143. Until it merges, the
+  exporter sends those events with the signature ID as their name and the default severity 5 (failure 7); the
+  key-value format is complete either way.
