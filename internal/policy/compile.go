@@ -61,7 +61,12 @@ type Compiled struct {
 	root      *cnode
 	webhooks  int      // number of webhook leaves
 	endpoints []string // webhook endpoint IDs, sorted, without duplicates
+	temporary int      // number of temporary_access occurrences
 }
+
+// HasTemporaryAccess reports whether the expanded policy holds a
+// temporary_access occurrence of either polarity (ADR-0069).
+func (c *Compiled) HasTemporaryAccess() bool { return c.temporary > 0 }
 
 // Endpoints returns the webhook endpoint IDs the policy uses, sub-policies
 // included, sorted and without duplicates. The caller reads their cached
@@ -110,14 +115,15 @@ func Compile(d *Document, r Resolver) (*Compiled, error) {
 		}
 	})
 	slices.Sort(eps)
-	return &Compiled{root: root, webhooks: c.webhooks, endpoints: slices.Compact(eps)}, nil
+	return &Compiled{root: root, webhooks: c.webhooks, endpoints: slices.Compact(eps), temporary: c.temporary}, nil
 }
 
 type compiler struct {
-	r        Resolver
-	locs     map[string]*time.Location
-	webhooks int
-	nodes    int
+	r         Resolver
+	locs      map[string]*time.Location
+	webhooks  int
+	temporary int
+	nodes     int
 }
 
 func (c *compiler) location(tz, path string) (*time.Location, error) {
@@ -302,6 +308,12 @@ func (c *compiler) rule(cn *cnode) error {
 		}
 		cn.leaf, cn.cost = c.webhooks, costWebhook
 		c.webhooks++
+	case RuleTemporaryAccess:
+		if n.MaxHours != nil && (*n.MaxHours < 1 || *n.MaxHours > MaxHoursLimit) {
+			return bad("temporary_access max_hours must be between 1 and %d", MaxHoursLimit)
+		}
+		cn.cost = costContext
+		c.temporary++
 	default:
 		return bad("unknown rule type %q", n.Rule)
 	}

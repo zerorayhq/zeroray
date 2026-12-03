@@ -23,13 +23,24 @@ const (
 	RuleIPRange           = "ip_range"
 	RuleMFA               = "mfa"
 	RuleWebhook           = "webhook"
+	// RuleTemporaryAccess is true while the user holds an active temporary
+	// grant for the application (priority L, FR-POL-08, ADR-0069).
+	RuleTemporaryAccess = "temporary_access"
 )
 
-// RuleTypes lists all eleven rule types in schema order.
+// RuleTypes lists all twelve rule types in schema order: the eleven of
+// version 1 and temporary_access (priority L, ADR-0069).
 var RuleTypes = []string{
 	RuleUser, RuleGroup, RuleBrowser, RuleBrowserMinVersion, RuleOS, RuleDateRange,
-	RuleTimePeriod, RuleCountry, RuleIPRange, RuleMFA, RuleWebhook,
+	RuleTimePeriod, RuleCountry, RuleIPRange, RuleMFA, RuleWebhook, RuleTemporaryAccess,
 }
+
+// Limits of the temporary_access rule's max_hours parameter
+// (api/schema/policy.json, api/spec/policy-evaluation.md section 4.3).
+const (
+	DefaultMaxHours = 8
+	MaxHoursLimit   = 720
+)
 
 // Kind is the shape of a node.
 type Kind int
@@ -87,6 +98,16 @@ type Node struct {
 	Endpoint  string         // webhook
 	OnPending string         // webhook: pending (default), allow, deny
 	OnError   string         // webhook: allow, deny (default)
+	MaxHours  *int           // temporary_access: nil means DefaultMaxHours
+}
+
+// MaxHoursOrDefault returns the max_hours of a temporary_access rule, or
+// DefaultMaxHours when the parameter is absent.
+func (n *Node) MaxHoursOrDefault() int {
+	if n.MaxHours == nil {
+		return DefaultMaxHours
+	}
+	return *n.MaxHours
 }
 
 // Name is the node name used in traces: all, any, not, ref or the rule type.
@@ -260,6 +281,7 @@ func parseRule(n *Node, data json.RawMessage, path string) error {
 		Endpoint  *string        `json:"endpoint"`
 		OnPending *string        `json:"on_pending"`
 		OnError   *string        `json:"on_error"`
+		MaxHours  *int           `json:"max_hours"`
 	}
 	if err := strictUnmarshal(data, &r); err != nil {
 		return fmt.Errorf("%w: %s: %w", ErrSyntax, path, err)
@@ -273,12 +295,13 @@ func parseRule(n *Node, data json.RawMessage, path string) error {
 	}
 	n.IDP, n.In, n.Min, n.From, n.To, n.Days = str(r.IDP), r.In, r.Min, str(r.From), str(r.To), r.Days
 	n.Methods, n.ACR, n.Endpoint, n.OnPending, n.OnError = r.Methods, r.ACR, str(r.Endpoint), str(r.OnPending), str(r.OnError)
+	n.MaxHours = r.MaxHours
 
 	// Parameters each rule type allows and requires (api/schema/policy.json).
 	present := map[string]bool{
 		"idp": r.IDP != nil, "in": r.In != nil, "min": r.Min != nil, "from": r.From != nil, "to": r.To != nil,
 		"days": r.Days != nil, "methods": r.Methods != nil, "acr": r.ACR != nil, "endpoint": r.Endpoint != nil,
-		"on_pending": r.OnPending != nil, "on_error": r.OnError != nil,
+		"on_pending": r.OnPending != nil, "on_error": r.OnError != nil, "max_hours": r.MaxHours != nil,
 	}
 	var required, optional []string
 	switch r.Rule {
@@ -299,6 +322,8 @@ func parseRule(n *Node, data json.RawMessage, path string) error {
 		}
 	case RuleWebhook:
 		required, optional = []string{"endpoint"}, []string{"on_pending", "on_error"}
+	case RuleTemporaryAccess:
+		optional = []string{"max_hours"}
 	default:
 		return fmt.Errorf("%w: %s: unknown rule type %q", ErrSyntax, path, r.Rule)
 	}
