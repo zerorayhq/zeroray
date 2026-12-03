@@ -126,6 +126,8 @@ func (e *Edge) serveReserved(w http.ResponseWriter, r *http.Request, cfg *Config
 		setCookie(w, CookieApp, v, 0)
 		clearCookie(w, CookieHandoff)
 		http.Redirect(w, r, localPath(q.Get("return_to")), http.StatusFound) //nolint:gosec // G710: localPath returns a same-host path only.
+	case reservedPrefix + "login":
+		e.appHostLogin(w, r, cfg, host)
 	case reservedPrefix + "logout":
 		clearCookie(w, CookieApp)
 		http.Redirect(w, r, "https://"+cfg.PortalHost()+"/", http.StatusFound)
@@ -142,6 +144,34 @@ func (e *Edge) serveReserved(w http.ResponseWriter, r *http.Request, cfg *Config
 		}
 		writeProblem(w, r, probNotFound)
 	}
+}
+
+// appHostLogin serves GET /.zeroray/login (IF-6 appHostLogin, FR-IDN-04,
+// ADR-0065): it starts a login on the portal host with this host's handoff
+// binding, optionally forcing a new identity provider authentication with
+// prompt=login. It is served even when the request carries a valid
+// application cookie, which it keeps: the application session ends with
+// the previous portal session only when the new login replaces it.
+func (e *Edge) appHostLogin(w http.ResponseWriter, r *http.Request, cfg *Config, host string) {
+	if e.rateLimited(w, r) {
+		return
+	}
+	q := r.URL.Query()
+	prompt := q.Get("prompt")
+	if q.Has("prompt") && prompt != promptLogin {
+		http.Redirect(w, r, "/.zeroray/error?code=prompt_invalid&request_id="+url.QueryEscape(logging.RequestID(r.Context())), http.StatusFound)
+		return
+	}
+	binding, err := handoffBinding(w, r)
+	if err != nil {
+		e.errorPage(w, r, http.StatusServiceUnavailable, "error")
+		return
+	}
+	v := url.Values{"return_to": {"https://" + host + localPath(q.Get("return_to"))}, "binding": {binding}}
+	if prompt != "" {
+		v.Set("prompt", prompt)
+	}
+	http.Redirect(w, r, "https://"+cfg.PortalHost()+portalAPIBase+"/auth/start?"+v.Encode(), http.StatusFound)
 }
 
 // builtinPage renders the denied and error pages when no portal build is

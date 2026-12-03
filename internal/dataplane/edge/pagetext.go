@@ -149,6 +149,16 @@ var errorText = map[string][7]string{
 		"Platnost přihlašovacího odkazu vypršela. Otevřete prosím aplikaci znovu z portálu.",
 		"Linkul de autentificare a expirat. Deschideți din nou aplicația din portal.",
 	},
+	// FR-IDN-04: /.zeroray/login was called with a prompt other than login.
+	"prompt_invalid": {
+		"The sign-in link is not valid. Please open the application again.",
+		"Der Anmeldelink ist ungültig. Bitte öffnen Sie die Anwendung erneut.",
+		"Il link di accesso non è valido. Apri di nuovo l'applicazione.",
+		"Ссылка для входа недействительна. Откройте приложение снова.",
+		"Връзката за вход е невалидна. Моля, отворете приложението отново.",
+		"Přihlašovací odkaz je neplatný. Otevřete prosím aplikaci znovu.",
+		"Linkul de autentificare nu este valid. Deschideți din nou aplicația.",
+	},
 	"controlplane_unavailable": {
 		"The service is temporarily unavailable. Please try again later.",
 		"Der Dienst ist vorübergehend nicht verfügbar. Bitte versuchen Sie es später erneut.",
