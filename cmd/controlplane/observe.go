@@ -24,14 +24,14 @@ import (
 //
 // The dashboard's recent denials come from denials (WS9's audit store)
 // and zeroray_controlplane_sessions_active from p.Sessions (WS2's session
-// store), when WS2 is plugged. Options.Remote stays unset: the control
-// plane has no source of active remote sessions, because the data plane
-// does not report its IF-7 channels over IF-2 (#43).
-func plugObservability(p *Plugged, d pluginDeps, certs observability.CertificateLister, denials observability.DenialSource) (*observability.Service, error) {
+// store), when WS2 is plugged. The dashboard's active remote sessions come
+// from remote, which counts the IF-7 channels from their audit events
+// (ADR-0067); nil leaves the count at 0.
+func plugObservability(p *Plugged, d pluginDeps, certs observability.CertificateLister, denials observability.DenialSource, remote observability.RemoteSessionCounter) (*observability.Service, error) {
 	svc, err := observability.New(observability.Options{
 		Pool: d.pool, Replica: d.replica, Version: version,
 		Metrics: d.cpMetrics, Gatherer: d.gatherer,
-		Rays: d.readers, Certificates: certs, Denials: denials, Sessions: p.Sessions,
+		Rays: d.readers, Certificates: certs, Denials: denials, Remote: remote, Sessions: p.Sessions,
 		Revisions: observability.RevisionFunc(func(ctx context.Context) (uint64, error) {
 			return store.CurrentRevision(ctx, d.pool)
 		}),

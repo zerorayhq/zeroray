@@ -53,7 +53,7 @@ func TestSessionsActiveWired(t *testing.T) {
 	}
 
 	p.Sessions = fixedSessions(3)
-	svc, err := plugObservability(&p, d, nil, nil)
+	svc, err := plugObservability(&p, d, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
