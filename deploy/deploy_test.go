@@ -2760,6 +2760,14 @@ func TestK3dApproverLogin_FR_ADM_05(t *testing.T) {
 		`--set "controlplane.identity.adminURL=https://localhost:$ADMIN_PORT"`,
 		`"admin_client": {"client_id": d["admin-client-id"], "client_secret": d["admin-client-secret"]}`,
 		"\n    set_idp_admin_client\n",
+		// The reused provider is patched on every run, as a merge patch
+		// with the ETag of the read (If-Match).
+		`admin_api PATCH "/identity-providers/$IDP_ID" "@$WORK/idp-patch.json" application/merge-patch+json "$etag"`,
+		`[[ $# -ge 3 ]] && args+=(-H "Content-Type: ${4:-application/json}" --data-binary "$3")`,
+		`[[ $# -ge 5 ]] && args+=(-H "If-Match: $5")`,
+		// Both paths name the chart setting when the admin client is missing.
+		"\n  require_admin_client\n  start_admin_api\n  admin_api GET /identity-providers ",
+		"no admin-client-id (keycloak.bundled.adminClient.enabled)",
 		"\nZERORAY_E2E_APPROVER_USER=bob\n",
 		"\nZERORAY_E2E_APPROVER_PASSWORD=$bob\n",
 		"\nZERORAY_E2E_APPROVER_GROUP=engineering\n",
@@ -2768,6 +2776,11 @@ func TestK3dApproverLogin_FR_ADM_05(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Errorf("deploy/ci/k3d-install.sh does not contain %q", want)
 		}
+	}
+	fn := s[strings.Index(s, "\nset_idp_admin_client() {"):]
+	fn = fn[:strings.Index(fn, "\n}\n")]
+	if strings.Contains(fn, "return 0") {
+		t.Error("set_idp_admin_client returns before the PATCH; it must refresh the client secret on every run")
 	}
 }
 

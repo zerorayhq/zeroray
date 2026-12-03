@@ -86,7 +86,7 @@ reach the same URL from inside the cluster, where `*.localhost` does not resolve
 3. The script fetches the discovery document from inside the control plane pod, then registers the provider
    through the Admin API (`POST /identity-providers`, client secret from `zeroray-controlplane-oidc`) with the
    realm's separate admin client `zeroray-admin` as `admin_client` (`keycloak.bundled.adminClient`, section 5.2);
-   a provider it reuses gets the admin client by `PATCH`. Admin login redirects to
+   a provider it reuses gets the admin client ID and secret by `PATCH` on every run. Admin login redirects to
    `https://localhost:$ADMIN_PORT/api/admin/v1/auth/callback`, the Admin API port-forward below
    (`controlplane.identity.adminURL`), which is the admin URL of the e2e harness and of the feature tour's k3d
    profile.
