@@ -3,7 +3,7 @@
 | Path | Content |
 | --- | --- |
 | [`helm/zeroray/`](helm/zeroray/README.md) | Helm chart, single-cluster profile (section 5.13); `values-k3d.yaml` is the documented values file for k3d, CI and development |
-| [`single-node/`](single-node/README.md) | Installation bundle for one Ubuntu server with a public DNS name: `build-bundle.sh <tag>` packs installer, chart, all images and Helm into `zeroray-<tag>-linux-<arch>.tar.gz`; `install.sh` installs it (K3s, Let's Encrypt front, ray, applications); guide `single-node/README.md`, ADR-0058 |
+| [`single-node/`](single-node/README.md) | Installation bundle for one Ubuntu server with a public DNS name: `build-bundle.sh <tag>` packs installer, chart, all images and Helm into `zeroray-<tag>-linux-<arch>.tar.gz`; `install.sh` installs it (K3s, Let's Encrypt front, ray, applications) and removes it again (`UNINSTALL=1`); guide `single-node/README.md`, ADR-0058 |
 | [`kubernetes/`](kubernetes/README.md) | Step-by-step guide for installing into an existing Kubernetes cluster by hand, with its values file (`values-existing-cluster.yaml`), the Keycloak realm script (security key as second factor, TOTP as alternative), and manifests for the Keycloak ingress, cert-manager certificates and an in-cluster ray; shipped in the bundle as `kubernetes/` |
 | [`ray/`](ray/compose.yaml) | Compose file for the ray (FR-CON-01), the ray image with guacd (`Dockerfile`, ADR-0035) and the overlay with the sample remote-access targets (`compose.targets.yaml`) |
 | [`targets/`](targets/Dockerfile) | Sample SSH, telnet, VNC and RDP targets for the WS6 end-to-end tests and the demo profile (test fixtures only) |

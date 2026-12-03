@@ -161,6 +161,7 @@ Rerunning the script is safe: finished steps are skipped. Settings are environme
 | `K3S_VERSION` | `v1.31.5+k3s1` | K3s release, used only when K3s is not installed yet |
 | `STATE_DIR` | `/var/lib/zeroray-install` | Install state (mode 0700) |
 | `RESET` | empty | `1` deletes the earlier installation and all its data first |
+| `UNINSTALL` | empty | `1` removes the installation instead of installing; see [Remove or start over](#remove-or-start-over) (with `UNINSTALL_DATA`, `UNINSTALL_K3S`, `DRY_RUN`) |
 
 At the end the script prints the URLs.
 
@@ -354,8 +355,46 @@ the router's or the node's private address, which has no country (see Limitation
 
 ## Remove or start over
 
-`RESET=1` with the other settings deletes the installation, including all data, and installs again. Use it when
-`DOMAIN` changes. To remove everything, including K3s: `sudo /usr/local/bin/k3s-uninstall.sh`.
+**Start over.** `RESET=1` with the other settings deletes the installation, including all data, and installs
+again. Use it when `DOMAIN` changes.
+
+**Remove.** `UNINSTALL=1` removes what the installer created. Run it from the bundle you installed with (with
+`get.sh`: `/opt/zeroray/zeroray-<version>-linux-<arch>/`); `DOMAIN` and the other settings are not needed:
+
+```sh
+sudo UNINSTALL=1 DRY_RUN=1 ./install.sh           # print the steps, change nothing
+sudo UNINSTALL=1 ./install.sh                     # remove; asks before deleting the data
+sudo UNINSTALL=1 UNINSTALL_DATA=1 ./install.sh    # remove, data included, without asking
+sudo UNINSTALL=1 UNINSTALL_DATA=1 UNINSTALL_K3S=1 ./install.sh   # also remove K3s
+```
+
+| Removed | Always | With the data |
+| --- | --- | --- |
+| Helm release `zeroray` | yes | yes |
+| The front (namespace `zeroray-front`) and the ray (namespace `zeroray-ray`) | workloads | with their volumes |
+| Namespaces `zeroray`, `zeroray-controlplane`, `zeroray-dataplane`, `zeroray-idp`, with their PersistentVolumeClaims and Secrets (database, session recordings, keys, Keycloak users) | kept | yes |
+| PersistentVolumes of these namespaces, also retained ones, and their K3s local-path directories | kept | yes |
+| Key `zeroray.override` of ConfigMap `kube-system/coredns-custom` (other keys stay) | yes | yes |
+| Images of the installation (ZeroRay, chart dependencies, front); an image another pod still runs stays | yes | yes |
+| GeoIP refresh: `zeroray-geoip-update.timer`, `.service`, `/usr/local/sbin/zeroray-geoip-update`, user `zeroray-geoip` | yes | yes |
+| K3s drop-in `/etc/rancher/k3s/config.yaml.d/50-zeroray.yaml` (K3s restarts and deploys its bundled Traefik again) | yes | yes |
+| `/etc/rancher/k3s/registries.yaml` and `/usr/local/bin/helm`, when the installer wrote them | yes | yes |
+| `/var/lib/zeroray` (GeoIP database) and `/var/lib/zeroray-install` (`STATE_DIR`, install state and secrets) | kept | yes |
+
+**Data protection.** The data goes only with `UNINSTALL_DATA=1`, or when you type `delete` at the prompt. Without
+a terminal (a pipe, cron, CI) and without `UNINSTALL_DATA`, the data stays and the script says so;
+`UNINSTALL_DATA=0` keeps it without asking. The kept namespaces hold the volume claims and Secrets as the chart
+leaves them on uninstall (`helm.sh/resource-policy: keep`); the volumes stay under `/var/lib/rancher/k3s/storage`.
+Rerun with `UNINSTALL=1 UNINSTALL_DATA=1` to delete them later. Back up first (see [Backup](#backup)) if you may need it.
+
+**K3s** stays unless `UNINSTALL_K3S=1`, and goes only together with the data (its removal deletes every volume)
+and only when the installer installed it (it records that in `STATE_DIR`; installations from a version before
+this mode have no record). Otherwise remove it yourself with `sudo /usr/local/bin/k3s-uninstall.sh`, which also
+deletes everything else in the cluster.
+
+Each step checks first, so rerunning the removal after an interruption finishes it. When K3s is installed but
+stopped, the script asks you to start it first. The unpacked bundle (or `/opt/zeroray` of `get.sh`) is not
+removed: delete it yourself.
 
 ## Troubleshooting
 

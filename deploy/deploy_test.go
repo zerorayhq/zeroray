@@ -2978,15 +2978,15 @@ func TestSingleNodeGeoIP_FR_POL_02(t *testing.T) {
 		"https://download.db-ip.com/free/dbip-country-lite-$m.mmdb.gz",
 		"GeoLite2-Country",
 		`$'\xab\xcd\xefMaxMind.com'`, // format check before the replace
-		"zeroray-geoip-update.timer",
+		"GEOIP_UNIT=zeroray-geoip-update", `"/etc/systemd/system/$GEOIP_UNIT.timer"`,
 		"--proto '=https' --proto-redir '=https'", // no downgrade to HTTP
-		`"$url.sha256"`,                           // MaxMind checksum
-		"User=zeroray-geoip", "ProtectSystem=strict", "CapabilityBoundingSet=\n", "NoNewPrivileges=yes",
+		`"$url.sha256"`, // MaxMind checksum
+		"GEOIP_USER=zeroray-geoip", "User=$GEOIP_USER", "ProtectSystem=strict", "CapabilityBoundingSet=\n", "NoNewPrivileges=yes",
 		"--no-same-owner", `! -L "$f"`, // archive member is a regular file
 		`rm -f "$STATE_DIR/maxmind-account"`,
-		"systemctl disable --now zeroray-geoip-update.timer",
+		`systemctl disable --now "$GEOIP_UNIT.timer"`,
 		"hostPath: {path: $GEOIP_DIR, type: Directory}",
-		`"persistentVolumeClaim":{"claimName":"zeroray-geoip","readOnly":true}`,
+		"GEOIP_PV=zeroray-geoip", `"persistentVolumeClaim":{"claimName":"'"$GEOIP_PV"'","readOnly":true}`,
 		`[[ "$GEOIP" != off && -s "$GEOIP_DIR/country.mmdb" ]] || return 0`,
 	} {
 		if !strings.Contains(string(script), want) {
