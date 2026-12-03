@@ -262,9 +262,7 @@ preflight() {
   KEYCLOAK_URL=https://keycloak.$DOMAIN
   OIDC_ISSUER=$KEYCLOAK_URL/realms/$REALM
   ADMIN_HOST=admin.$DOMAIN
-  mkdir -p "$STATE_DIR"
-  chmod 700 "$STATE_DIR"
-  : > "$STATE_DIR/$STATE_SENTINEL"
+  mark_state_dir
   # Read the break-glass token fresh in every run.
   rm -f "$STATE_DIR/admin-auth.header"
   log "domain $DOMAIN ($PUBLIC_IP), image tag $TAG"
@@ -1483,6 +1481,44 @@ protected_path() {
   return 1
 }
 
+# installer_state_entry <name>: whether this script writes that name in
+# STATE_DIR.
+installer_state_entry() {
+  local f
+  case "$1" in "$STATE_SENTINEL"|*.tmp|resp.*|helm-v*-linux-*.tar.gz*|linux-amd64|linux-arm64) return 0 ;; esac
+  for f in "${LEGACY_STATE_FILES[@]}"; do [[ "$1" != "$f" ]] || return 0; done
+  return 1
+}
+
+# foreign_state_entries: names in STATE_DIR this script does not write.
+foreign_state_entries() {
+  local name
+  while IFS= read -r name; do
+    installer_state_entry "$name" || printf '%s\n' "$name"
+  done < <(find "$STATE_DIR" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null)
+}
+
+# Creates STATE_DIR and marks it with STATE_SENTINEL, which lets the
+# removal delete it as a whole, only while it holds nothing but this
+# script's files (new, empty, or an earlier installation's state). A
+# directory shared with other files (the bundle's, /srv/data) stays
+# unmarked, and the removal deletes only this script's files in it.
+mark_state_dir() {
+  local dir foreign
+  [[ "$STATE_DIR" == /* ]] || die "STATE_DIR must be an absolute path, not $STATE_DIR"
+  dir=$(realpath -m -- "$STATE_DIR") || die "cannot resolve STATE_DIR $STATE_DIR"
+  ! protected_path "$dir" || die "STATE_DIR $STATE_DIR ($dir) is a system or user directory; choose a directory of its own, such as /var/lib/zeroray-install"
+  mkdir -p "$STATE_DIR"
+  chmod 700 "$STATE_DIR"
+  foreign=$(foreign_state_entries | head -n 5 | tr '\n' ' ')
+  if [[ -z "$foreign" ]]; then
+    : > "$STATE_DIR/$STATE_SENTINEL"
+  else
+    rm -f "$STATE_DIR/$STATE_SENTINEL"
+    log "warning: STATE_DIR $STATE_DIR also holds other files ($foreign); it stays unmarked, and UNINSTALL=1 removes only this installer's files in it"
+  fi
+}
+
 # Checks STATE_DIR before the removal changes anything: canonical, not a
 # protected directory, and this script's (STATE_SENTINEL; for an earlier
 # version, its known files). Sets STATE_MODE: absent, sentinel, legacy or
@@ -1492,9 +1528,12 @@ check_state_dir() {
   local dir f
   dir=$(realpath -m -- "$STATE_DIR") || die "cannot resolve STATE_DIR $STATE_DIR"
   ! protected_path "$dir" || die "STATE_DIR $STATE_DIR ($dir) is a system or user directory, not an install state directory; nothing was changed"
+  # A STATE_DIR given as a symbolic link: the link goes with its target.
+  STATE_LINK=""
+  if [[ -L "${STATE_DIR%/}" ]]; then STATE_LINK=${STATE_DIR%/}; fi
   STATE_DIR=$dir
   if [[ ! -e "$STATE_DIR" ]]; then STATE_MODE=absent; return 0; fi
-  [[ -d "$STATE_DIR" && ! -L "$STATE_DIR" ]] || die "STATE_DIR $STATE_DIR is not a directory; nothing was changed"
+  [[ -d "$STATE_DIR" ]] || die "STATE_DIR $STATE_DIR is not a directory; nothing was changed"
   if [[ -f "$STATE_DIR/$STATE_SENTINEL" ]]; then STATE_MODE=sentinel; return 0; fi
   for f in join-ca-fingerprint realm.json.tmpl "$MARK_K3S" "$MARK_HELM" "$MARK_REGISTRIES"; do
     if [[ -f "$STATE_DIR/$f" ]]; then STATE_MODE=legacy; return 0; fi
@@ -1503,33 +1542,31 @@ check_state_dir() {
   die "STATE_DIR $STATE_DIR has neither $STATE_SENTINEL nor files of this installer; nothing was changed"
 }
 
-# Deletes STATE_DIR the way check_state_dir allowed.
+# Deletes STATE_DIR the way check_state_dir allowed, and a symbolic link
+# STATE_DIR was given as once its target is gone.
 delete_state_dir() {
   case "$STATE_MODE" in
     absent) log "$STATE_DIR: not present" ;;
     sentinel) act "delete $STATE_DIR" rm -rf -- "$STATE_DIR" ;;
     legacy|empty)
-      local f files=()
-      for f in "${LEGACY_STATE_FILES[@]}"; do
-        if [[ -e "$STATE_DIR/$f" ]]; then files+=("$STATE_DIR/$f"); fi
-      done
-      for f in "$STATE_DIR"/*.tmp "$STATE_DIR"/resp.* "$STATE_DIR"/helm-v*-linux-*.tar.gz*; do
-        if [[ -f "$f" ]]; then files+=("$f"); fi
-      done
-      for f in "$STATE_DIR"/linux-amd64 "$STATE_DIR"/linux-arm64; do
-        if [[ -d "$f" && ! -L "$f" ]]; then files+=("$f"); fi
-      done
+      local name files=()
+      while IFS= read -r name; do
+        if installer_state_entry "$name"; then files+=("$STATE_DIR/$name"); fi
+      done < <(find "$STATE_DIR" -mindepth 1 -maxdepth 1 -printf '%f\n')
       if (( ${#files[@]} > 0 )); then
-        act "delete the installer's files in $STATE_DIR (no $STATE_SENTINEL: earlier version): ${files[*]##*/}" rm -rf -- "${files[@]}"
+        act "delete the installer's files in $STATE_DIR (no $STATE_SENTINEL: earlier version or shared directory): ${files[*]##*/}" rm -rf -- "${files[@]}"
       fi
       if [[ -n "$DRY_RUN" ]]; then
         log "dry run: would delete $STATE_DIR if nothing else is left in it"
       elif rmdir -- "$STATE_DIR" 2>/dev/null; then
         log "deleted $STATE_DIR"
       else
-        log "kept $STATE_DIR: it holds files this installer did not write ($(find "$STATE_DIR" -mindepth 1 -maxdepth 1 -printf '%f ' | head -c 200))"
+        log "kept $STATE_DIR: it holds files this installer did not write ($(foreign_state_entries | head -n 5 | tr '\n' ' '))"
       fi ;;
   esac
+  if [[ -n "${STATE_LINK:-}" && -L "$STATE_LINK" ]] && { [[ -n "$DRY_RUN" ]] || [[ ! -e "$STATE_LINK" ]]; }; then
+    act "remove the symbolic link $STATE_LINK" rm -f -- "$STATE_LINK"
+  fi
 }
 
 # pod_images in|out namespace...: image references the pods in (or outside)
@@ -1611,8 +1648,12 @@ remove_images() {
     k3s ctr -n k8s.io images ls -q 2>/dev/null | grep -E '/(mirrored-)?pause[:@]' || true)
   while read -r ref; do
     [[ -n "$ref" ]] || continue
+    k3s crictl inspecti "$ref" >/dev/null 2>&1 || continue
     info=$(image_info "$ref") || info=""
-    [[ -n "$info" ]] || continue
+    if [[ -z "$info" ]]; then
+      log "warning: cannot read the names of image $ref; kept"
+      continue
+    fi
     id=${info%% *}
     [[ "$seen" != *" $id "* ]] || continue
     seen+=" $id "
@@ -1770,6 +1811,7 @@ uninstall_host() {
 uninstall() {
   # Also the dry run: the install state (markers) is readable by root only.
   [[ $EUID -eq 0 ]] || die "run as root (sudo), also with DRY_RUN=1"
+  command -v python3 >/dev/null || die "python3 not found (apt-get install python3): the removal reads cluster and image data with it"
   check_state_dir
   log "UNINSTALL: removing the single-node installation${DRY_RUN:+ (dry run, nothing is changed)}"
   decide_data
@@ -1805,6 +1847,9 @@ uninstall() {
     log "${DRY_RUN:+dry run: }removal finished; the data stays (namespaces with volumes, $DATA_DIR, $STATE_DIR): rerun with UNINSTALL=1 UNINSTALL_DATA=1 to delete it"
   fi
 }
+
+# Sourced (tests), the script only defines its functions.
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 
 if [[ -n "$UNINSTALL" ]]; then
   uninstall

@@ -73,6 +73,7 @@ case "$*" in
       *traefik*) echo '{"status": {"id": "sha256:traefik", "repoTags": ["docker.io/library/traefik:v3.3.4", "docker.io/library/traefik:mine"]}}' ;;
       *) echo "{\"status\": {\"id\": \"sha256:$(echo "$5" | tr -c 'a-z0-9\n' x)\", \"repoTags\": [\"$5\"]}}" ;;
     esac ;;
+  "crictl inspecti "*) exit 0 ;;
   *) echo "unexpected k3s call: $*" >&2; exit 3 ;;
 esac
 `,
@@ -372,8 +373,8 @@ func TestSingleNodeUninstallSharedNames_NFR_OPS_01(t *testing.T) {
 // file of someone else keeps the directory.
 func TestSingleNodeUninstallLegacyState_NFR_OPS_01(t *testing.T) {
 	r := runUninstallDryRun(t, stateWith("join-ca-fingerprint", "pf.log", "notes.txt"), "UNINSTALL_DATA=1")
-	r.expect(t, "would delete the installer's files in "+r.stateDir+" (no .zeroray-install-state: earlier version)",
-		"earlier version): join-ca-fingerprint pf.log", "would delete "+r.stateDir+" if nothing else is left in it")
+	r.expect(t, "would delete the installer's files in "+r.stateDir+" (no .zeroray-install-state: earlier version or shared directory): ",
+		"join-ca-fingerprint", "pf.log", "would delete "+r.stateDir+" if nothing else is left in it")
 	r.reject(t, "notes.txt", "would delete "+r.stateDir+"\n")
 }
 
@@ -395,7 +396,7 @@ func TestSingleNodeUninstallRefusesStateDir_NFR_OPS_01(t *testing.T) {
 		runInstaller(t, stateWith("id_ed25519"), "UNINSTALL=1", "DRY_RUN=1", "UNINSTALL_DATA=1").
 			refused(t, "has neither .zeroray-install-state nor files of this installer")
 	})
-	t.Run("sentinel in a protected directory", func(t *testing.T) {
+	t.Run("symlink to a protected directory", func(t *testing.T) {
 		// realpath resolves a symbolic link to a protected directory.
 		link := func(t *testing.T, dir string) string {
 			l := filepath.Join(dir, "state")
@@ -461,5 +462,85 @@ func TestSingleNodeUninstallNeedsRoot_NFR_OPS_01(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "run as root (sudo), also with DRY_RUN=1") {
 		t.Errorf("dry run as a regular user: %v\n%s", err, out)
+	}
+}
+
+// TestSingleNodeUninstallStateLink_NFR_OPS_01: a STATE_DIR given as a
+// symbolic link deletes its target and then the link.
+func TestSingleNodeUninstallStateLink_NFR_OPS_01(t *testing.T) {
+	var target string
+	link := func(t *testing.T, dir string) string {
+		target = newState(t, dir)
+		l := filepath.Join(dir, "state-link")
+		if err := os.Symlink(target, l); err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	r := runUninstallDryRun(t, link, "UNINSTALL_DATA=1")
+	r.expect(t, "would delete "+target, "would remove the symbolic link "+r.stateDir)
+}
+
+// TestSingleNodeInstallMarksStateDir_NFR_OPS_01: the install marks
+// STATE_DIR with the sentinel only while it holds nothing but the
+// installer's files, removes a sentinel from a directory shared with other
+// files, and refuses system and user directories (mark_state_dir, run from
+// the sourced script).
+func TestSingleNodeInstallMarksStateDir_NFR_OPS_01(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the installer runs on Linux")
+	}
+	script := filepath.Join(repoRoot(t), "deploy/single-node/install.sh")
+	mark := func(t *testing.T, state string) (string, error) {
+		t.Helper()
+		cmd := exec.Command("bash", "-c", `source "$1" && STATE_DIR=$2 && mark_state_dir`, "test", script, state)
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir()}
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	sentinel := func(state string) bool {
+		_, err := os.Stat(filepath.Join(state, ".zeroray-install-state"))
+		return err == nil
+	}
+	for name, files := range map[string][]string{
+		"new":      nil,
+		"empty":    {},
+		"legacy":   {"join-ca-fingerprint", "realm.json.tmpl", "pf.log", "x.tmp"},
+		"marked":   {".zeroray-install-state", "installed-k3s"},
+		"shared":   {"install.sh", "VERSION"},
+		"poisoned": {".zeroray-install-state", "join-ca-fingerprint", "data.db"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := filepath.Join(t.TempDir(), "state")
+			if files != nil {
+				if err := os.Mkdir(state, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				for _, f := range files {
+					if err := os.WriteFile(filepath.Join(state, f), nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			out, err := mark(t, state)
+			if err != nil {
+				t.Fatalf("mark_state_dir: %v\n%s", err, out)
+			}
+			shared := name == "shared" || name == "poisoned"
+			if sentinel(state) == shared {
+				t.Errorf("sentinel present = %v, want %v\n%s", sentinel(state), !shared, out)
+			}
+			if shared != strings.Contains(out, "stays unmarked, and UNINSTALL=1 removes only this installer's files") {
+				t.Errorf("warning about a shared STATE_DIR: got %q", out)
+			}
+		})
+	}
+	for _, dir := range []string{"/srv", "/opt", "/etc/zeroray", "/var/lib//", "/home/alice"} {
+		t.Run("refuses "+dir, func(t *testing.T) {
+			out, err := mark(t, dir)
+			if err == nil || !strings.Contains(out, "is a system or user directory") {
+				t.Errorf("STATE_DIR=%s accepted: %v\n%s", dir, err, out)
+			}
+		})
 	}
 }
