@@ -41,14 +41,17 @@ match the Compose file in `deploy/ray/` (agreed with WS12 on #38):
    allow-list checks; then WS6's gateway (`internal/ray/remote`) verifies the signed connection
    parameters, opens stored credentials and runs the guacd session. Revoking the session or the ray,
    or removing the application from the group, ends the session (ADR-0029).
-   For SSH applications the ray first runs its own SSH key exchange with the target (ADR-0050), offering
-   host key algorithms in guacd's libssh2 order (ECDSA, Ed25519, RSA), so it learns the key guacd will check:
-   - With a pinned key in the signed parameters, a different key is refused with
+   For SSH applications the ray first runs its own SSH key exchange with the target (ADR-0050), so it learns
+   the key guacd will check:
+   - With a pinned key in the signed parameters, the ray offers only host key algorithms of the pinned type,
+     and the image's guacd negotiates the same type, because a preloaded library limits its libssh2 to the
+     type of the `host-key` parameter (ADR-0050 decision 11, `deploy/ray/hostkey-pref`). A pin of any
+     accepted type therefore works on a target that has several keys, such as an Ed25519 pin on a default
+     OpenSSH host. A different key of that type, or no key of that type, is refused with
      `STREAM_REJECT_CODE_HOST_KEY_MISMATCH` and audited as `system.host_key_mismatch`
-     (`detected_by: ray_refusal`). A correct pin of a type guacd would not negotiate (for example RSA
-     on a target that also has an Ed25519 key) is refused with the same code and a message naming the type to
-     pin, without a mismatch event.
-   - Without a pinned key (first use), the learned key goes to guacd as `host-key`, and after `StreamAccept`
+     (`detected_by: ray_refusal`).
+   - Without a pinned key (first use), the ray offers host key algorithms in libssh2's default order (ECDSA,
+     Ed25519, RSA), the learned key goes to guacd as `host-key`, and after `StreamAccept`
      the ray sends one `SshHostKeyReport` on that tunnel, signed with the key of the client certificate the
      tunnel presented. The data plane relays it only for a remote stream it opened on that tunnel for the same
      application and grant; the control plane pins the first valid report.

@@ -52,9 +52,11 @@ var errNoKeyOfType = errors.New("target offers no host key of the pinned type")
 var errKeyExchangeDone = errors.New("host key received")
 
 // gatewayHostKeyOrder is the host key algorithm preference of guacd's
-// libssh2 (1.11, no LIBSSH2_METHOD_HOSTKEY preference set by guacd 1.6), so
-// the ray learns the key of the type guacd will negotiate and check
-// against the host-key parameter.
+// libssh2 (1.11, no LIBSSH2_METHOD_HOSTKEY preference set by guacd 1.6).
+// On first use the ray learns the key of the type guacd would negotiate.
+// The ray image's guacd then negotiates the type of its host-key parameter
+// (deploy/ray/hostkey-pref, ADR-0050 decision 11), so with a pin the ray
+// learns the target's key of the pinned type instead.
 var gatewayHostKeyOrder = []string{
 	ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521, ssh.KeyAlgoED25519,
 	ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA,
@@ -126,8 +128,11 @@ func (a *Agent) checkHostKey(ctx context.Context, sess HostKeySession, open *tun
 			return "", false, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_PARAMETERS_INVALID, "pinned host key invalid"
 		}
 	}
-	// The key of the type guacd will negotiate (gatewayHostKeyOrder).
-	presented, presentedRaw, code, msg := a.presentedKey(ctx, app, "", claims)
+	// With a pin, the target's key of the pinned type, which guacd
+	// negotiates because its host-key parameter has that type (ADR-0050
+	// decision 11); before first use, the key of the type guacd negotiates
+	// by default (gatewayHostKeyOrder).
+	presented, presentedRaw, code, msg := a.presentedKey(ctx, app, pinned.Type, claims)
 	if code != tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_UNSPECIFIED {
 		return "", false, code, msg
 	}
@@ -137,30 +142,6 @@ func (a *Agent) checkHostKey(ctx context.Context, sess HostKeySession, open *tun
 	if presented.Equal(pinned) {
 		return presentedRaw, false, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_UNSPECIFIED, ""
 	}
-	if presented.Type != pinned.Type {
-		// Compare with the target's key of the pinned type, if it has one.
-		raw, err := a.learnHostKey(ctx, app, pinned.Type)
-		switch {
-		case err == nil:
-			if k, perr := hostkey.Parse(raw); perr == nil {
-				if k.Equal(pinned) {
-					// The pin is right, but guacd would negotiate the other
-					// key type and refuse the session; say so instead of
-					// letting it fail later. Not a mismatch, so no audit.
-					a.log.Warn("pinned ssh host key is not of the type the gateway negotiates; pin the target's key of that type",
-						"application_id", claims.AppID, "pinned_type", pinned.Type, "negotiated_type", presented.Type)
-					return "", false, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_HOST_KEY_MISMATCH, "pinned host key type is not negotiated by the gateway; pin the target's " + presented.Type + " key"
-				}
-				presented = k
-			}
-		case !errors.Is(err, errNoKeyOfType):
-			// A transient failure is not evidence of a different key.
-			a.log.Info("ssh key exchange with the target failed", "application_id", claims.AppID, "key_type", pinned.Type, "error", err)
-			return "", false, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_TARGET_UNREACHABLE, "ssh key exchange with the target failed"
-		}
-		// The target offers no key of the pinned type: the key it
-		// presents mismatches.
-	}
 	a.log.Warn("ssh host key mismatch; stream refused", "application_id", claims.AppID, "jti", claims.JTI,
 		"presented", presented.Fingerprint(), "pinned", pinned.Fingerprint())
 	a.auditHostKeyMismatch(open, claims, presented, pinned)
@@ -168,10 +149,15 @@ func (a *Agent) checkHostKey(ctx context.Context, sess HostKeySession, open *tun
 }
 
 // presentedKey learns and parses the target's key, offering only keyType
-// when set.
+// when set. A target that offers no key of keyType presents its key of the
+// type guacd negotiates by default, which then mismatches the pin.
 func (a *Agent) presentedKey(ctx context.Context, app *tunnelv1.RayApplication, keyType string, claims *GrantClaims) (hostkey.Key, string, tunnelv1.StreamRejectCode, string) {
 	raw, err := a.learnHostKey(ctx, app, keyType)
+	if keyType != "" && errors.Is(err, errNoKeyOfType) {
+		raw, err = a.learnHostKey(ctx, app, "")
+	}
 	if err != nil {
+		// A transient failure is not evidence of a different key.
 		a.log.Info("ssh key exchange with the target failed", "application_id", claims.AppID, "key_type", keyType, "error", err)
 		return hostkey.Key{}, "", tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_TARGET_UNREACHABLE, "ssh key exchange with the target failed"
 	}
