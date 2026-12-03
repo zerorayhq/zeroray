@@ -152,7 +152,9 @@ func runInstaller(t *testing.T, state stateSetup, env ...string) uninstallRun {
 	stateDir := state(t, dir)
 	stubLog := filepath.Join(dir, "calls.log")
 	full := append([]string{
-		"PATH=" + bin + ":/usr/bin:/bin",
+		// /usr/local/bin is listed after the stubs so install.sh does not
+		// prepend it (GitHub runners have a real helm there).
+		"PATH=" + bin + ":/usr/local/bin:/usr/bin:/bin",
 		"HOME=" + dir,
 		"STUB_LOG=" + stubLog,
 		"STATE_DIR=" + stateDir,
