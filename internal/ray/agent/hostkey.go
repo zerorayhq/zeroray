@@ -218,8 +218,10 @@ func (a *Agent) auditHostKeyMismatch(open *tunnelv1.StreamOpen, claims *GrantCla
 // stream on the tunnel that carried it (ADR-0050 decision 3), signed with
 // the key of the client certificate that tunnel presented (IF-3
 // certificate_serial). A tunnel whose certificate is not known (a test
-// connection without TLS) uses the ray's current certificate.
-func (a *Agent) reportHostKey(t *tunnelclient.Tunnel, claims *GrantClaims, key string, observed time.Time) {
+// connection without TLS) uses the ray's current certificate. configRevision
+// is the revision of the configuration whose application entry the stream
+// dialed; it is reported and signed (signature v2, ADR-0050 decision 12).
+func (a *Agent) reportHostKey(t *tunnelclient.Tunnel, claims *GrantClaims, key string, observed time.Time, configRevision uint64) {
 	cert, ok := reportCertificate(t.ClientCertificate(), a.o.State.Certificate())
 	if !ok {
 		// The tunnel still runs on a superseded certificate, which the
@@ -249,6 +251,7 @@ func (a *Agent) reportHostKey(t *tunnelclient.Tunnel, claims *GrantClaims, key s
 		HostKey:           key,
 		CertificateSerial: hostkey.SerialHex(cert.Leaf.SerialNumber),
 		ObservedAt:        observed.UTC(),
+		ConfigRevision:    configRevision,
 	}
 	sum := sha256.Sum256(hostkey.SigningInput(r))
 	sig, err := signer.Sign(rand.Reader, sum[:], crypto.SHA256)
@@ -263,6 +266,7 @@ func (a *Agent) reportHostKey(t *tunnelclient.Tunnel, claims *GrantClaims, key s
 		ObservedAt:        timestamppb.New(r.ObservedAt),
 		CertificateSerial: r.CertificateSerial,
 		Signature:         sig,
+		ConfigRevision:    r.ConfigRevision,
 	}}})
 	if err != nil {
 		a.log.Warn("ssh host key report not sent", "application_id", claims.AppID, "error", err)

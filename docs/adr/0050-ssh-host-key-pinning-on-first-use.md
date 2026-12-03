@@ -215,6 +215,6 @@ the relay must not be trusted with the report's content or its attribution.
     key carries a grant issued after the reset. This window lasts until the ray applies the new revision.
 
   Both fail closed: the new target's key mismatches, sessions are denied, and an administrator clears the pin.
-  Decision 12 (enforced once #123 lands; until then the windows stay open) closes both windows for reports that carry `config_revision`: a ray that dials the old target
-  runs a configuration older than the reset revision, whatever the grant's issue time. They stay open for
-  rays that do not send the field yet.
+  Decision 12 (enforced since #123) closes both windows for reports that carry `config_revision`: a ray that dials
+  the old target runs a configuration older than the reset revision, whatever the grant's issue time. They stay
+  open for rays that do not send the field yet.

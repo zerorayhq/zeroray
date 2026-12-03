@@ -53,8 +53,12 @@ match the Compose file in `deploy/ray/` (agreed with WS12 on #38):
    - Without a pinned key (first use), the ray offers host key algorithms in libssh2's default order (ECDSA,
      Ed25519, RSA), the learned key goes to guacd as `host-key`, and after `StreamAccept`
      the ray sends one `SshHostKeyReport` on that tunnel, signed with the key of the client certificate the
-     tunnel presented. The data plane relays it only for a remote stream it opened on that tunnel for the same
-     application and grant; the control plane pins the first valid report.
+     tunnel presented. The report carries `config_revision`, the revision of the signed configuration the
+     stream's application entry (and so the dialed target) was taken from when the stream was checked, and is
+     signed over it (signing input v2, ADR-0050 decision 12). The data plane relays it only for a remote stream
+     it opened on that tunnel for the same application and grant; the control plane pins the first valid report
+     and drops one whose `config_revision` is older than the application's last pin reset, so a ray that has
+     not yet applied a target change cannot pin the old target's key.
 5. Degraded grace (ADR-0042, NFR-HA-02): a grant past its expiry is still accepted for its signed `dgr`
    seconds only while the newest signed configuration the ray holds was issued at or before the
    grant's expiry, that is while the control plane has not been heard from since. The control plane re-signs

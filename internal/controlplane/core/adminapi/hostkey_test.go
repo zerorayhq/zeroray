@@ -110,7 +110,7 @@ func TestSSHHostKeyPatchAndResets(t *testing.T) {
 	// A first-use pin, as the report handler writes it.
 	first := testHostKey(t)
 	pin := `{"algorithm":"ssh-ed25519","fingerprint_sha256":"x","public_key":"` + first + `","source":"first_use","pinned_at":"2026-11-28T00:00:00Z"}`
-	if ok, err := store.PinSSHHostKey(ctx, h.pool, app.ID, exampleGroupID, []byte(pin), time.Now().Add(time.Second)); err != nil || !ok {
+	if ok, err := store.PinSSHHostKey(ctx, h.pool, app.ID, exampleGroupID, []byte(pin), time.Now().Add(time.Second), 0); err != nil || !ok {
 		t.Fatalf("pin: %v %v", ok, err)
 	}
 	resp, b = h.do(t, http.MethodGet, path, "", "")
@@ -157,7 +157,7 @@ func TestSSHHostKeyPatchAndResets(t *testing.T) {
 		t.Fatal("clearing recorded no pin reset")
 	}
 	// A grant issued before the reset cannot pin.
-	if ok, err := store.PinSSHHostKey(ctx, h.pool, app.ID, exampleGroupID, []byte(pin), before); err != nil || ok {
+	if ok, err := store.PinSSHHostKey(ctx, h.pool, app.ID, exampleGroupID, []byte(pin), before, 0); err != nil || ok {
 		t.Fatalf("a grant from before the reset pinned: %v %v", ok, err)
 	}
 
@@ -194,4 +194,67 @@ func TestSSHHostKeyPatchAndResets(t *testing.T) {
 func jsonContains(b []byte, s string) bool {
 	q, _ := json.Marshal(s)
 	return strings.Contains(string(b), string(q[1:len(q)-1]))
+}
+
+// TestSSHHostKeyResetRevision_FR_ACC_03 covers ADR-0050 decision 12 (#123):
+// creating an application and every pin reset store the configuration
+// revision their transaction published as the pin reset revision; a change
+// that resets nothing keeps it.
+func TestSSHHostKeyResetRevision_FR_ACC_03(t *testing.T) {
+	h := newHarness(t)
+	seedExamples(t, h.pool)
+	ctx := context.Background()
+	latest := func() uint64 {
+		t.Helper()
+		var rev uint64
+		if err := h.pool.QueryRow(ctx, `SELECT max(revision) FROM config_revisions`).Scan(&rev); err != nil {
+			t.Fatal(err)
+		}
+		return rev
+	}
+	resp, b := h.do(t, http.MethodPost, "/applications", "application/json",
+		`{"name":"Bastion","slug":"bastion","protocol":"ssh","target":{"host":"10.20.4.22","port":22},"ray_group_id":"`+exampleGroupID+`"}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create: %d %s", resp.StatusCode, b)
+	}
+	var app struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(b, &app)
+	etag := resp.Header.Get("ETag")
+	resetRevision := func() uint64 {
+		t.Helper()
+		a, err := store.GetApplication(ctx, h.pool, app.ID, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.SSHHostKeyResetRevision
+	}
+	patch := func(body string) {
+		t.Helper()
+		resp, b := h.do(t, http.MethodPatch, "/applications/"+app.ID, "application/merge-patch+json", body, "If-Match", etag)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("PATCH %s: %d %s", body, resp.StatusCode, b)
+		}
+		etag = resp.Header.Get("ETag")
+	}
+	created := latest()
+	if got := resetRevision(); got == 0 || got != created {
+		t.Fatalf("pin reset revision after create %d, want the create revision %d", got, created)
+	}
+	patch(`{"name":"Bastion 2"}`)
+	if got := resetRevision(); got != created || latest() <= created {
+		t.Fatalf("a rename moved the pin reset revision to %d (create %d, latest %d)", got, created, latest())
+	}
+	for _, body := range []string{
+		`{"remote":{"ssh_host_key":{"public_key":"` + testHostKey(t) + `"}}}`,
+		`{"remote":{"ssh_host_key":null}}`,
+		`{"target":{"host":"10.20.4.23"}}`,
+	} {
+		before := resetRevision()
+		patch(body)
+		if got, want := resetRevision(), latest(); got != want || got <= before {
+			t.Fatalf("PATCH %s: pin reset revision %d, want the update revision %d", body, got, want)
+		}
+	}
 }

@@ -111,6 +111,9 @@ type stream struct {
 	cancel context.CancelFunc
 	target net.Conn
 	closed tunnelv1.StreamRejectCode // why it was closed; UNSPECIFIED while open
+	// configRevision is the revision of the configuration the stream's
+	// application entry was taken from (ADR-0050 decision 12).
+	configRevision uint64
 }
 
 // New returns an agent.
@@ -348,14 +351,14 @@ func (a *Agent) HandleStream(t *tunnelclient.Tunnel, conn net.Conn) {
 		return
 	}
 	_ = conn.SetReadDeadline(time.Time{})
-	claims, app, code, msg := a.check(t, open)
+	claims, app, rev, code, msg := a.check(t, open)
 	if code != tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_UNSPECIFIED {
 		a.reject(conn, open, claims, code, msg)
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	s := &stream{kind: streamKind(open), claims: claims, conn: conn, cancel: cancel}
+	s := &stream{kind: streamKind(open), claims: claims, conn: conn, cancel: cancel, configRevision: rev}
 	if !a.register(s) {
 		a.reject(conn, open, claims, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_OVERLOADED, "stream limit reached")
 		return
@@ -410,21 +413,22 @@ func (a *Agent) HandleStream(t *tunnelclient.Tunnel, conn net.Conn) {
 
 // check runs the header checks, the per-tunnel revocation gate and the
 // grant verification, and resolves the target. The order puts header
-// problems first so the reported code is the most specific one.
-func (a *Agent) check(t *tunnelclient.Tunnel, open *tunnelv1.StreamOpen) (*GrantClaims, *tunnelv1.RayApplication, tunnelv1.StreamRejectCode, string) {
+// problems first so the reported code is the most specific one. It also
+// returns the revision of the configuration the target came from.
+func (a *Agent) check(t *tunnelclient.Tunnel, open *tunnelv1.StreamOpen) (*GrantClaims, *tunnelv1.RayApplication, uint64, tunnelv1.StreamRejectCode, string) {
 	switch {
 	case open.GetAccessGrant() == "":
-		return nil, nil, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_GRANT_MISSING, "access grant missing"
+		return nil, nil, 0, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_GRANT_MISSING, "access grant missing"
 	case open.GetStreamType() == tunnelv1.StreamType_STREAM_TYPE_UNSPECIFIED:
-		return nil, nil, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_UNSUPPORTED_STREAM_TYPE, "stream type unspecified"
+		return nil, nil, 0, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_UNSUPPORTED_STREAM_TYPE, "stream type unspecified"
 	case !requestIDPattern.MatchString(open.GetRequestId()):
-		return nil, nil, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_MALFORMED, "request ID invalid"
+		return nil, nil, 0, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_MALFORMED, "request ID invalid"
 	case a.revoked.Load():
-		return nil, nil, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_REVOKED, "ray revoked"
+		return nil, nil, 0, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_REVOKED, "ray revoked"
 	case a.draining.Load() || t.Draining():
-		return nil, nil, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_DRAINING, "ray draining"
+		return nil, nil, 0, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_DRAINING, "ray draining"
 	case !t.RevokeReady():
-		return nil, nil, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_REVOKED, "initial revocation list not received"
+		return nil, nil, 0, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_REVOKED, "initial revocation list not received"
 	}
 	cfg := a.o.Config.Current()
 	newest, _ := a.o.Config.NewestIssuedAt()
@@ -441,31 +445,34 @@ func (a *Agent) check(t *tunnelclient.Tunnel, open *tunnelv1.StreamOpen) (*Grant
 		ConfigIssuedAt: newest,
 	})
 	if code != tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_UNSPECIFIED {
-		return claims, nil, code, "access grant refused"
+		return claims, nil, 0, code, "access grant refused"
 	}
 	if open.GetApplicationId() != claims.AppID {
-		return claims, nil, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_APPLICATION_NOT_ALLOWED, "application differs from the grant"
+		return claims, nil, 0, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_APPLICATION_NOT_ALLOWED, "application differs from the grant"
 	}
-	app, ok := a.o.Config.Application(claims.AppID)
+	// The entry and its revision together: the stream dials this entry's
+	// target, and a host key report names the revision it came from
+	// (ADR-0050 decision 12).
+	app, rev, ok := a.o.Config.ApplicationWithRevision(claims.AppID)
 	if !ok {
-		return claims, nil, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_APPLICATION_NOT_ALLOWED, "application not in the allow-list"
+		return claims, nil, 0, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_APPLICATION_NOT_ALLOWED, "application not in the allow-list"
 	}
 	switch open.GetStreamType() {
 	case tunnelv1.StreamType_STREAM_TYPE_TCP:
 		if !isWebProtocol(app.GetProtocol()) {
-			return claims, nil, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_UNSUPPORTED_STREAM_TYPE, "application does not accept tcp streams"
+			return claims, nil, 0, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_UNSUPPORTED_STREAM_TYPE, "application does not accept tcp streams"
 		}
 	case tunnelv1.StreamType_STREAM_TYPE_REMOTE:
 		switch {
 		case a.o.Remote == nil:
-			return claims, nil, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_UNSUPPORTED_STREAM_TYPE, "remote streams not supported by this ray"
+			return claims, nil, 0, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_UNSUPPORTED_STREAM_TYPE, "remote streams not supported by this ray"
 		case isWebProtocol(app.GetProtocol()) || app.GetProtocol() == commonv1.ApplicationProtocol_APPLICATION_PROTOCOL_UNSPECIFIED:
-			return claims, nil, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_UNSUPPORTED_STREAM_TYPE, "application does not accept remote streams"
+			return claims, nil, 0, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_UNSUPPORTED_STREAM_TYPE, "application does not accept remote streams"
 		}
 	default:
-		return claims, nil, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_UNSUPPORTED_STREAM_TYPE, "stream type not supported by this ray"
+		return claims, nil, 0, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_UNSUPPORTED_STREAM_TYPE, "stream type not supported by this ray"
 	}
-	return claims, app, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_UNSPECIFIED, ""
+	return claims, app, rev, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_UNSPECIFIED, ""
 }
 
 // noteGrace logs a stream accepted with a grant in its degraded grace
@@ -552,7 +559,7 @@ func (a *Agent) handleRemote(ctx context.Context, t *tunnelclient.Tunnel, s *str
 	defer stop()
 	a.noteGrace(open, claims)
 	if reportKey {
-		a.reportHostKey(t, claims, learnedKey, observed)
+		a.reportHostKey(t, claims, learnedKey, observed, s.configRevision)
 	}
 	sess.Run(ctx, countingConn{Conn: conn, c: a.o.Metrics.StreamBytes.WithLabelValues(s.kind)})
 }

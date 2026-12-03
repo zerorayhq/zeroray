@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
@@ -137,16 +138,51 @@ func (e *env) grant(iat time.Time) string {
 	return jti
 }
 
-// report returns a report signed with key for serial.
+// report returns a report signed with key for serial, without a
+// configuration revision.
 func (e *env) report(jti, hostKey, serial string, key *ecdsa.PrivateKey, observed time.Time) *edgev1.SshHostKeyReport {
-	r := hostkey.Report{ApplicationID: e.app.ID, GrantJTI: jti, HostKey: hostKey, CertificateSerial: serial, ObservedAt: observed}
+	return e.reportRev(jti, hostKey, serial, key, observed, 0)
+}
+
+// reportRev returns a report from configuration revision rev signed with
+// key for serial (the v2 signing input when rev is not 0).
+func (e *env) reportRev(jti, hostKey, serial string, key *ecdsa.PrivateKey, observed time.Time, rev uint64) *edgev1.SshHostKeyReport {
+	r := hostkey.Report{ApplicationID: e.app.ID, GrantJTI: jti, HostKey: hostKey, CertificateSerial: serial, ObservedAt: observed, ConfigRevision: rev}
 	sum := sha256.Sum256(hostkey.SigningInput(r))
 	sig, err := ecdsa.SignASN1(rand.Reader, key, sum[:])
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	return &edgev1.SshHostKeyReport{ApplicationId: r.ApplicationID, GrantJti: jti, HostKey: hostKey,
-		ObservedAt: timestamppb.New(observed), CertificateSerial: serial, Signature: sig}
+		ObservedAt: timestamppb.New(observed), CertificateSerial: serial, Signature: sig, ConfigRevision: rev}
+}
+
+// resetPin records a pin reset of the application the way the Admin API
+// does (ADR-0050 decisions 5 and 12): the reset time, a revision and that
+// revision as the pin reset revision, in one transaction. A pinned key
+// stays, as when an administrator replaces it. It returns the revision.
+func (e *env) resetPin() uint64 {
+	e.t.Helper()
+	ctx := context.Background()
+	var rev uint64
+	err := e.st.Tx(ctx, func(tx pgx.Tx) error {
+		a, err := store.GetApplication(ctx, tx, e.app.ID, true)
+		if err != nil {
+			return err
+		}
+		a.ResetSSHHostKey = true
+		if _, err := store.UpdateApplication(ctx, tx, a); err != nil {
+			return err
+		}
+		if rev, err = store.BumpRevision(ctx, tx, "application updated"); err != nil {
+			return err
+		}
+		return store.SetSSHHostKeyResetRevision(ctx, tx, e.app.ID, rev)
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return rev
 }
 
 // pinned returns the stored ssh_host_key of the application.
@@ -484,8 +520,7 @@ func TestReportStaleGrantWithPinnedKey(t *testing.T) {
 // TestReportConfigRevisionSignature covers the IF-2 `config_revision` field
 // of ADR-0050 decision 12 (FR-ACC-03): a report signed with the v2 input
 // over its configuration revision verifies and pins, and the same report
-// with the revision stripped or changed in the relay is dropped. The pin
-// reset revision rule itself is a follow-up (#123).
+// with the revision stripped or changed in the relay is dropped.
 func TestReportConfigRevisionSignature(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
@@ -510,4 +545,84 @@ func TestReportConfigRevisionSignature(t *testing.T) {
 	if res := e.h.Report(ctx, e.ray, msg(7)); res != hostkeys.Pinned {
 		t.Fatalf("v2 report: %v", res)
 	}
+}
+
+// TestReportConfigRevisionBeforePinReset_FR_ACC_03 covers ADR-0050 decision
+// 12 (#123): a report whose config_revision is lower than the application's
+// pin reset revision is dropped, pins nothing and writes no audit event,
+// even with a grant issued after the reset; a report from the reset
+// revision on pins; a report without a revision (a ray built before the
+// field) is checked without the rule.
+func TestReportConfigRevisionBeforePinReset_FR_ACC_03(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("first use", func(t *testing.T) {
+		e := newEnv(t)
+		e.resetPin() // so that the revision before the reset is not 0
+		reset := e.resetPin()
+		if a, err := store.GetApplication(ctx, e.st.Pool, e.app.ID, false); err != nil || a.SSHHostKeyResetRevision != reset {
+			t.Fatalf("pin reset revision %d, want %d (%v)", a.SSHHostKeyResetRevision, reset, err)
+		}
+		now := time.Now().Add(time.Second)
+		jti := e.grant(now)
+		if res := e.h.Report(ctx, e.ray, e.reportRev(jti, sshKey(t), e.serial, e.key, now, reset-1)); res != hostkeys.Dropped {
+			t.Fatalf("report from revision %d, before the reset %d: %v", reset-1, reset, res)
+		}
+		if _, ok := e.pinned(); ok {
+			t.Fatal("a report from before the reset pinned")
+		}
+		if evs := e.events(); len(evs) != 0 || e.audited.Load() != 0 {
+			t.Fatalf("a dropped report was audited: %v", evs)
+		}
+		if res := e.h.Report(ctx, e.ray, e.reportRev(jti, sshKey(t), e.serial, e.key, now, reset)); res != hostkeys.Pinned {
+			t.Fatalf("report from the reset revision: %v", res)
+		}
+	})
+
+	t.Run("without revision", func(t *testing.T) {
+		e := newEnv(t)
+		e.resetPin()
+		now := time.Now().Add(time.Second)
+		if res := e.h.Report(ctx, e.ray, e.report(e.grant(now), sshKey(t), e.serial, e.key, now)); res != hostkeys.Pinned {
+			t.Fatalf("report with config_revision 0: %v", res)
+		}
+	})
+
+	t.Run("pinned key", func(t *testing.T) {
+		e := newEnv(t)
+		now := time.Now().Add(time.Second)
+		if res := e.h.Report(ctx, e.ray, e.report(e.grant(now), sshKey(t), e.serial, e.key, now)); res != hostkeys.Pinned {
+			t.Fatalf("first report: %v", res)
+		}
+		reset := e.resetPin()
+		now = time.Now().Add(2 * time.Second)
+		jti := e.grant(now)
+		// Neither a mismatch nor an audit, and it leaves the mismatch audit
+		// slot to the real mismatch that follows.
+		if res := e.h.Report(ctx, e.ray, e.reportRev(jti, sshKey(t), e.serial, e.key, now, reset-1)); res != hostkeys.Dropped {
+			t.Fatalf("other key from before the reset: %v", res)
+		}
+		if evs := e.events(); len(evs) != 1 {
+			t.Fatalf("the report from before the reset was audited: %v", evs)
+		}
+		if res := e.h.Report(ctx, e.ray, e.reportRev(jti, sshKey(t), e.serial, e.key, now, reset+1)); res != hostkeys.Mismatch {
+			t.Fatalf("other key from after the reset: %v", res)
+		}
+	})
+
+	t.Run("conditional write", func(t *testing.T) {
+		// A reset that commits after the checks read the application is
+		// still caught by the write itself.
+		e := newEnv(t)
+		e.resetPin() // so that the revision before the reset is not 0
+		reset := e.resetPin()
+		pin := []byte(`{"algorithm":"ssh-ed25519","fingerprint_sha256":"x","public_key":"` + sshKey(t) + `","source":"first_use","pinned_at":"2026-12-01T00:00:00Z"}`)
+		later := time.Now().Add(time.Second)
+		if ok, err := store.PinSSHHostKey(ctx, e.st.Pool, e.app.ID, e.group, pin, later, reset-1); err != nil || ok {
+			t.Fatalf("write from revision %d before the reset %d: %v %v", reset-1, reset, ok, err)
+		}
+		if ok, err := store.PinSSHHostKey(ctx, e.st.Pool, e.app.ID, e.group, pin, later, reset); err != nil || !ok {
+			t.Fatalf("write from the reset revision: %v %v", ok, err)
+		}
+	})
 }
