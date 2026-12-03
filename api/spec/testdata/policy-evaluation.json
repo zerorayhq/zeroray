@@ -5394,6 +5394,63 @@
       }
     },
     {
+      "name": "second_factor_polarity_direct",
+      "description": "Section 4.2 item 3 without references: the mfa(hwk) rule under the NOT has negative polarity and stays false, so the NOT is true; the positive mfa(fido) rule is taken as true, so the root is true. An engine that ignores polarity also flips mfa(hwk) and gets policy_denied.",
+      "policy": {
+        "schema": "zeroray.policy/v1",
+        "root": {
+          "all": [
+            {
+              "not": {
+                "rule": "mfa",
+                "methods": [
+                  "hwk"
+                ]
+              }
+            },
+            {
+              "rule": "mfa",
+              "methods": [
+                "fido"
+              ]
+            }
+          ]
+        }
+      },
+      "context": {
+        "time": "2026-11-23T10:00:00Z",
+        "user": {
+          "idp": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f",
+          "subject": "u-alice",
+          "groups": [
+            "grp-ops",
+            "grp-all"
+          ],
+          "amr": [
+            "pwd",
+            "otp"
+          ],
+          "acr": "urn:example:acr:mfa"
+        },
+        "client": {
+          "ip": "10.20.1.5",
+          "country": "CZ",
+          "browser": {
+            "family": "chrome",
+            "major": 141
+          },
+          "os": "linux"
+        },
+        "webhooks": {}
+      },
+      "expected": {
+        "root": "false",
+        "decision": "deny",
+        "reason": "second_factor_required",
+        "webhook_calls": []
+      }
+    },
+    {
       "name": "second_factor_double_not",
       "description": "Section 4.2 item 3: two NOT nodes give positive polarity.",
       "policy": {

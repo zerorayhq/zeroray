@@ -170,10 +170,11 @@ OpenAPI documents) must be regenerated, and map the value to `policy_denied` unt
 
 The shared suite (section 7) records `second_factor_required` for `mfa_method_absent`, `mfa_no_claims` and
 `spec_example_outside_office_without_mfa` (an `mfa` rule inside an OR inside an AND; taken as true, the root
-is true). Its `second_factor_*` cases cover an AND with a webhook without a verdict (each `on_pending`
-value), with a cached verdict and with a failed call; an `mfa` rule under one and under two NOT nodes; a
-sub-policy referenced at both polarities; an `mfa` rule that short-circuiting skips, and a skipped
-non-`mfa` rule whose value is false; and a pending root, which keeps reason `pending`.
+is true). Its `second_factor_*` cases cover an AND with a webhook without a verdict (each `on_pending` value),
+with a cached verdict and with a failed call; an `mfa` rule under one and under two NOT nodes, and next to an
+`mfa` rule of positive polarity; a sub-policy referenced at both polarities; an `mfa` rule that
+short-circuiting skips, and a skipped non-`mfa` rule whose value is false; and a pending root, which keeps
+reason `pending`.
 
 ## 5. Structural rules
 

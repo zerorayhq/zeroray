@@ -81,8 +81,9 @@ export type paths = {
          *
          *     The request never reaches the target. It does not clear the application cookie: the application
          *     session ends with the previous portal session when the new login replaces it, and stays when the
-         *     new login fails. A `return_to` that is not a path on this host (it must start with a single `/`) is
-         *     replaced by `/`. A `prompt` other than `login` redirects to `/.zeroray/error?code=prompt_invalid`.
+         *     new login fails. `return_to` is validated like `return_to` of `/.zeroray/auth`: it must be a path
+         *     with an optional query on this host, starting with a single `/`, with no `//` prefix, no backslash,
+         *     no control characters and no scheme, host or userinfo; any other value is replaced by `/`. A `prompt` other than `login` redirects to `/.zeroray/error?code=prompt_invalid`.
          *     Requests are rate limited per client IP like `/auth/start`. The page `/.zeroray/denied` links here
          *     with `prompt=login` for reason `second_factor_required`.
          *
@@ -670,7 +671,7 @@ export interface operations {
                  */
                 prompt?: "login";
                 /**
-                 * @description Path on this host to return to after the login, default `/`.
+                 * @description Path (with optional query) on this host to return to after the login, default `/`. Validated like `return_to` of `/.zeroray/auth`; an invalid value is replaced by `/`.
                  * @example /
                  */
                 return_to?: string;

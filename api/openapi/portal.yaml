@@ -72,7 +72,8 @@ info:
     5. The redirect to `/.zeroray/auth` and the responses of `/.zeroray/auth` carry
        `Referrer-Policy: no-referrer`, so a ticket URL does not leak to the target or to other sites, and
        redemption is rate limited per client IP like `/auth/start`. A request to an application host that
-       already has a valid application cookie never starts a handoff.
+       already has a valid application cookie never starts a handoff, except `GET /.zeroray/login`, which
+       starts one on request (FR-IDN-04).
 
     The `__Host-zeroray-` prefix is reserved on application hosts: the data plane strips such cookies
     from requests to the target and from its responses. Script running on the application host's origin
@@ -527,8 +528,9 @@ paths:
 
         The request never reaches the target. It does not clear the application cookie: the application
         session ends with the previous portal session when the new login replaces it, and stays when the
-        new login fails. A `return_to` that is not a path on this host (it must start with a single `/`) is
-        replaced by `/`. A `prompt` other than `login` redirects to `/.zeroray/error?code=prompt_invalid`.
+        new login fails. `return_to` is validated like `return_to` of `/.zeroray/auth`: it must be a path
+        with an optional query on this host, starting with a single `/`, with no `//` prefix, no backslash,
+        no control characters and no scheme, host or userinfo; any other value is replaced by `/`. A `prompt` other than `login` redirects to `/.zeroray/error?code=prompt_invalid`.
         Requests are rate limited per client IP like `/auth/start`. The page `/.zeroray/denied` links here
         with `prompt=login` for reason `second_factor_required`.
 
@@ -550,10 +552,11 @@ paths:
         - name: return_to
           in: query
           required: false
-          description: Path on this host to return to after the login, default `/`.
+          description: Path (with optional query) on this host to return to after the login, default `/`.
+            Validated like `return_to` of `/.zeroray/auth`; an invalid value is replaced by `/`.
           schema:
             type: string
-            pattern: ^/
+            pattern: '^/([^/\\\x00-\x1F\x7F][^\\\x00-\x1F\x7F]*)?$'
           example: /
       responses:
         '302':
