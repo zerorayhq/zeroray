@@ -14,13 +14,18 @@ import (
 )
 
 // Administration roles of section 5.9, verbatim (ADR-0005 decision 3).
+// Access Approver is the fourth role of time-limited access requests
+// (priority L, FR-ADM-05, ADR-0069 decision 5); it is assigned like the
+// others, by IdP group mapping or role-scoped API token.
 const (
 	RoleSystemAdministrator = "System Administrator"
 	RolePolicyAdministrator = "Policy Administrator"
 	RoleAuditor             = "Auditor"
+	RoleAccessApprover      = "Access Approver"
 )
 
-var allRoles = []string{RoleSystemAdministrator, RolePolicyAdministrator, RoleAuditor}
+// allRoles lists the roles in the order of section 5.9.
+var allRoles = []string{RoleSystemAdministrator, RolePolicyAdministrator, RoleAuditor, RoleAccessApprover}
 
 func validRole(r string) bool {
 	for _, x := range allRoles {

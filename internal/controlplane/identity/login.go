@@ -312,6 +312,9 @@ func (s *Service) completeLogin(ctx context.Context, kind, code, state, binding,
 		return nil, fail(p.ID, "invalid_id_token", err)
 	}
 	claims := parseClaims(raw, p.Claims)
+	// A missing person identifier never fails the login (ADR-0069
+	// decision 5); the user is stored with person_key NULL.
+	claims.PersonKey = personKeyFrom(p, raw)
 	if claims.Subject == "" {
 		return nil, fail(p.ID, "invalid_id_token", nil)
 	}
@@ -432,16 +435,19 @@ func stringsOrEmpty(v []string) []any {
 }
 
 // upsertUser creates or updates the shadow user keyed by (idp_id, subject)
-// and returns its ID.
+// and returns its ID. person_key is rewritten at every login, to NULL when
+// the ID token lacks the identifier (ADR-0069 decision 5).
 func (s *Service) upsertUser(ctx context.Context, tx *txn, idpID string, c idClaims) (string, error) {
 	now := s.now()
 	var id string
-	err := tx.QueryRow(ctx, `INSERT INTO users (id, idp_id, subject, username, display_name, email, created_at, last_seen_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
+	err := tx.QueryRow(ctx, `INSERT INTO users (id, idp_id, subject, username, display_name, email, created_at, last_seen_at,
+			person_key)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $7, NULLIF($8, ''))
 		ON CONFLICT (idp_id, subject) DO UPDATE SET username = EXCLUDED.username,
-			display_name = EXCLUDED.display_name, email = EXCLUDED.email, last_seen_at = EXCLUDED.last_seen_at
+			display_name = EXCLUDED.display_name, email = EXCLUDED.email, last_seen_at = EXCLUDED.last_seen_at,
+			person_key = EXCLUDED.person_key
 		RETURNING id`,
-		newID(), idpID, c.Subject, c.Username, displayName(c), c.Email, now).Scan(&id)
+		newID(), idpID, c.Subject, c.Username, displayName(c), c.Email, now, c.PersonKey).Scan(&id)
 	return id, err
 }
 

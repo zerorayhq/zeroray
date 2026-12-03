@@ -58,7 +58,25 @@ func toAPIIdP(p *idpRow) adminapi.IdentityProvider {
 			ClientSecretSet *bool  `json:"client_secret_set,omitempty"`
 		}{ClientId: *p.AdminClientID, ClientSecretSet: ptr(len(p.AdminClientSecretSealed) > 0)}
 	}
+	if p.Type == providerKeycloak {
+		// The effective claim: a provider without one uses sub.
+		out.PersonIdClaim = ptr(personIDClaim(p))
+	}
 	return out
+}
+
+// setPersonIDClaim stores a requested person_id_claim. The default, sub,
+// is stored as NULL, so that "not configured" has one representation
+// (ADR-0069 data model: the backfill treats NULL as sub).
+func setPersonIDClaim(p *idpRow, v *string) {
+	if v == nil {
+		return
+	}
+	if *v == defaultPersonIDClaim && p.Type == providerKeycloak {
+		p.PersonIDClaim = nil
+		return
+	}
+	p.PersonIDClaim = ptr(*v)
 }
 
 // idpInput is the desired state of a provider after a create or update,
@@ -99,6 +117,19 @@ func (h *idpHandlers) validate(ctx context.Context, in *idpInput) *validationErr
 	}
 	if p.Type != providerEntra && p.Entra != nil {
 		v.add("/entra", "is only allowed when type is entra")
+	}
+	// ADR-0069 decision 5: Entra ID identifies a person by tid and oid, and
+	// the ID token carries oid only with the profile scope.
+	if p.Type == providerEntra && p.PersonIDClaim != nil {
+		v.add("/person_id_claim", "is not allowed when type is entra, which uses tid and oid")
+	}
+	if p.Type == providerEntra && !slices.Contains(p.Scopes, "profile") {
+		v.add("/scopes", "must contain profile when type is entra, so that the ID token carries oid")
+	}
+	if p.PersonIDClaim != nil {
+		if n := len([]rune(*p.PersonIDClaim)); n < 1 || n > 100 {
+			v.add("/person_id_claim", "must have 1 to 100 characters")
+		}
 	}
 	seen := map[string]bool{}
 	for i, d := range p.EmailDomains {
@@ -274,6 +305,7 @@ func (h *idpHandlers) CreateIdentityProvider(ctx context.Context, r adminapi.Cre
 	if b.Enabled != nil {
 		p.Enabled = *b.Enabled
 	}
+	setPersonIDClaim(p, b.PersonIdClaim)
 	if v := h.validate(ctx, in); !v.empty() {
 		return adminapi.CreateIdentityProvider422ApplicationProblemPlusJSONResponse{
 			ValidationFailedApplicationProblemPlusJSONResponse: adminapi.ValidationFailedApplicationProblemPlusJSONResponse(v.problem(ctx)),
@@ -290,9 +322,10 @@ func (h *idpHandlers) CreateIdentityProvider(ctx context.Context, r adminapi.Cre
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO identity_providers (`+idpColumns+`)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
 			p.ID, p.DisplayName, p.Type, p.Issuer, p.ClientID, p.ClientSecretSealed, p.Scopes, p.Claims, p.Entra,
-			p.EmailDomains, p.AdminClientID, p.AdminClientSecretSealed, p.Enabled, p.CreatedAt, p.UpdatedAt, p.Version); err != nil {
+			p.EmailDomains, p.AdminClientID, p.AdminClientSecretSealed, p.Enabled, p.CreatedAt, p.UpdatedAt, p.Version,
+			p.PersonIDClaim); err != nil {
 			return err
 		}
 		ev := h.s.adminEvent(ctx, "create", "identity_provider", p.ID, p.DisplayName)
@@ -422,6 +455,7 @@ func (h *idpHandlers) UpdateIdentityProvider(ctx context.Context, r adminapi.Upd
 		if b.Enabled != nil {
 			p.Enabled = *b.Enabled
 		}
+		setPersonIDClaim(p, b.PersonIdClaim)
 		if v := h.validate(ctx, in); !v.empty() {
 			resp = adminapi.UpdateIdentityProvider422ApplicationProblemPlusJSONResponse{
 				ValidationFailedApplicationProblemPlusJSONResponse: adminapi.ValidationFailedApplicationProblemPlusJSONResponse(v.problem(ctx)),
@@ -443,10 +477,19 @@ func (h *idpHandlers) UpdateIdentityProvider(ctx context.Context, r adminapi.Upd
 		p.Version = cur.Version + 1
 		if _, err := tx.Exec(ctx, `UPDATE identity_providers SET display_name = $2, issuer = $3, client_id = $4,
 			client_secret_sealed = $5, scopes = $6, claims = $7, entra = $8, email_domains = $9, admin_client_id = $10,
-			admin_client_secret_sealed = $11, enabled = $12, updated_at = $13, version = $14 WHERE id = $1`,
+			admin_client_secret_sealed = $11, enabled = $12, updated_at = $13, version = $14, person_id_claim = $15
+			WHERE id = $1`,
 			p.ID, p.DisplayName, p.Issuer, p.ClientID, p.ClientSecretSealed, p.Scopes, p.Claims, p.Entra, p.EmailDomains,
-			p.AdminClientID, p.AdminClientSecretSealed, p.Enabled, p.UpdatedAt, p.Version); err != nil {
+			p.AdminClientID, p.AdminClientSecretSealed, p.Enabled, p.UpdatedAt, p.Version, p.PersonIDClaim); err != nil {
 			return err
+		}
+		if personIDClaim(cur) != personIDClaim(p) {
+			// Stored keys were read from the old claim. Fail closed until
+			// the next login or claim refresh reads the new one (ADR-0069
+			// decision 5): a NULL key neither requests nor decides.
+			if _, err := tx.Exec(ctx, `UPDATE users SET person_key = NULL WHERE idp_id = $1`, p.ID); err != nil {
+				return err
+			}
 		}
 		ev := h.s.adminEvent(ctx, "update", "identity_provider", p.ID, p.DisplayName)
 		before, after := toAuditMap(toAPIIdP(cur)), toAuditMap(toAPIIdP(p))

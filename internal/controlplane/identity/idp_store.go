@@ -53,20 +53,24 @@ type idpRow struct {
 	EmailDomains            []string
 	AdminClientID           *string
 	AdminClientSecretSealed []byte
-	Enabled                 bool
-	CreatedAt               time.Time
-	UpdatedAt               time.Time
-	Version                 int64
+	// PersonIDClaim names the claim that carries the person identifier of
+	// a Keycloak provider (ADR-0069 decision 5); nil means sub. Always nil
+	// for Entra ID, which uses tid and oid.
+	PersonIDClaim *string
+	Enabled       bool
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	Version       int64
 }
 
 const idpColumns = `id, display_name, type, issuer, client_id, client_secret_sealed, scopes, claims, entra,
-	email_domains, admin_client_id, admin_client_secret_sealed, enabled, created_at, updated_at, version`
+	email_domains, admin_client_id, admin_client_secret_sealed, enabled, created_at, updated_at, version, person_id_claim`
 
 func scanIdP(r pgx.Row) (*idpRow, error) {
 	var p idpRow
 	err := r.Scan(&p.ID, &p.DisplayName, &p.Type, &p.Issuer, &p.ClientID, &p.ClientSecretSealed, &p.Scopes,
 		&p.Claims, &p.Entra, &p.EmailDomains, &p.AdminClientID, &p.AdminClientSecretSealed, &p.Enabled,
-		&p.CreatedAt, &p.UpdatedAt, &p.Version)
+		&p.CreatedAt, &p.UpdatedAt, &p.Version, &p.PersonIDClaim)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, contracts.ErrNotFound
 	}

@@ -323,7 +323,7 @@ func (h *harness) seedIdP(id string, f *fakeIdP, typ string, domains ...string) 
 		domains = []string{}
 	}
 	if _, err := h.db.Exec(ctx, `INSERT INTO identity_providers (`+idpColumns+`)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, NULL, true, $11, $11, 1)`,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, NULL, true, $11, $11, 1, NULL)`,
 		id, "IdP "+id[len(id)-4:], typ, f.issuer(), f.clientID, sealed, defaultScopes, defaultClaims(), entra, domains, now); err != nil {
 		h.t.Fatal(err)
 	}

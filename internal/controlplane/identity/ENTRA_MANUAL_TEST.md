@@ -48,6 +48,8 @@ https://graph.microsoft.com/GroupMember.Read.All`, claims mapping `groups` = `gr
 | 8 | Log out from the portal. | Session ends with reason `logout`; the browser is sent to the Entra end-session endpoint. |
 | 9 | Admin login through the admin app as a user in a group mapped to `Auditor`. | Admin UI opens with the Auditor role only; a user in no mapped group gets 403. |
 | 10 | Scan the control plane logs of the run for the client secret, `eyJ` (JWTs) and refresh tokens. | No match. |
+| 11 | (Priority L, ADR-0069.) Log in to the portal and, with the same Entra user, to the admin UI through the admin app; then read `SELECT subject, person_key FROM users WHERE idp_id = '<idp-id>'`. | Two rows with different `subject` values (pairwise per app registration) and the same `person_key`, `<tenant-id>/<object-id of the user>`. |
+| 12 | (Priority L, ADR-0069.) `PATCH` the provider with `scopes` without `profile`. | 422, the problem names `/scopes`; the provider is unchanged. |
 
 ## 4. Clean up
 
