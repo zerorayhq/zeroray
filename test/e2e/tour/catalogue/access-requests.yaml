@@ -12,6 +12,7 @@ features:
     needs: [existing-http-app]
     covers:
       operations: [listAccessRequests, getAccessRequest, approveAccessRequest]
+      portal_routes: [/requests/new]
     given: The profile names an HTTP application whose policy lets the denied user request access with a temporary_access rule.
     steps:
       - The user opens Request access in the portal, picks the application, one hour and a justification, and sends the request.
@@ -31,6 +32,7 @@ features:
     needs: [existing-http-app]
     covers:
       operations: [rejectAccessRequest]
+      portal_routes: [/requests]
     steps:
       - The user requests access to the requestable application.
       - The Policy Administrator rejects the request with a comment.
