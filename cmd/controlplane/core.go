@@ -188,8 +188,10 @@ func plugged(d pluginDeps) (Plugged, error) {
 			return p, err
 		}
 	}
-	// WS10 needs only the database.
-	if _, err := plugObservability(&p, d, certs, auditDenials{store: auditStore}); err != nil {
+	// WS10 needs only the database. Recent denials and active remote
+	// sessions come from WS9's audit store (ADR-0067).
+	remote := newAuditRemoteSessions(auditStore, d.readers)
+	if _, err := plugObservability(&p, d, certs, auditDenials{store: auditStore}, remote); err != nil {
 		return p, err
 	}
 	// The checkpoint and chain verification jobs run on every replica; a
