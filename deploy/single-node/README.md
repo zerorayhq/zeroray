@@ -137,7 +137,9 @@ The script takes 5 to 15 minutes. It logs each step and does, in order:
 
 1. Checks the host, the DNS records and the settings.
 2. Installs K3s without its Traefik (if K3s is missing) with a pinned node name, waits until the node is
-   registered and ready, and installs Helm from the bundle.
+   registered and ready, and installs the bundle's Helm as `/usr/local/lib/zeroray/helm`, a copy of its own
+   that the script calls by path. A `helm` you installed yourself (in `/usr/local/bin` or elsewhere, any
+   version) is not used, replaced or removed.
 3. Imports the images from the bundle into K3s.
 4. Installs the chart with `values-single-node.yaml`, with the break-glass token turned on for the setup.
 5. Starts the front and waits for the first Let's Encrypt certificate.
@@ -256,6 +258,14 @@ Remote applications ask the user for the target credentials at connect time; sto
 SSH key, needed for servers that refuse passwords) are set per application in the admin UI. Web applications
 need their DNS name (covered by the wildcard record) and the rerun, which adds a route and a certificate to the
 front.
+
+**SSH targets** must allow what the application offers. Asking the user (the default) sends the typed user name
+and password, so the target's `sshd_config` needs `PasswordAuthentication yes` or `KbdInteractiveAuthentication
+yes`. A target that accepts only public keys (the default of many cloud images) needs stored credentials with
+an SSH private key in the admin UI, and the public key in the account's `authorized_keys`. Otherwise the session
+ends right after it starts: the user sees *Session ended*, and the audit log shows `target_error`
+`client_unauthorized`. See [SSH target authentication](../../docs/manuals/admin-guide.md#ssh-target-authentication) in the
+admin guide.
 
 **In the admin UI.** Applications, policies and assignments can also be created in the admin UI. A web
 application created there additionally needs a route on the front: add it to `APPS` and rerun the script (the
@@ -421,7 +431,8 @@ sudo UNINSTALL=1 UNINSTALL_DATA=1 UNINSTALL_K3S=1 UNINSTALL_UNMARKED=1 ./install
 | GeoIP refresh: `zeroray-geoip-update.timer`, `.service`, `/usr/local/sbin/zeroray-geoip-update`, user `zeroray-geoip` | yes | yes |
 | K3s drop-in `/etc/rancher/k3s/config.yaml.d/50-zeroray.yaml` (K3s restarts and deploys its bundled Traefik again) | yes | yes |
 | K3s drop-in `/etc/rancher/k3s/config.yaml.d/40-zeroray-node-name.yaml` (the pinned node name). Kept when K3s stays and its node name is not the host name: without it the K3s restart of the removal would register a new node and leave your other workloads on a `NotReady` one; the script says how to remove it later | yes | yes |
-| `/etc/rancher/k3s/registries.yaml` and `/usr/local/bin/helm`, when the installer wrote them | yes | yes |
+| The installer's own Helm `/usr/local/lib/zeroray/helm` (and the directory, when empty) | yes | yes |
+| `/etc/rancher/k3s/registries.yaml`, and `/usr/local/bin/helm` when an installer up to v0.1.0 put it there (marker `installed-helm`; for rc.1 and rc.2 see below) | yes | yes |
 | `/var/lib/zeroray` (GeoIP database) and `/var/lib/zeroray-install` (`STATE_DIR`, install state and secrets) | kept | yes |
 
 **Data protection.** The data goes only with `UNINSTALL_DATA=1`, or when you type `delete` at the prompt. Without
@@ -429,6 +440,10 @@ a terminal (a pipe, cron, CI) and without `UNINSTALL_DATA`, the data stays and t
 `UNINSTALL_DATA=0` keeps it without asking. The kept namespaces hold the volume claims and Secrets as the chart
 leaves them on uninstall (`helm.sh/resource-policy: keep`); the volumes stay under `/var/lib/rancher/k3s/storage`.
 Rerun with `UNINSTALL=1 UNINSTALL_DATA=1` to delete them later. Back up first (see [Backup](#backup)) if you may need it.
+
+**Helm.** The removal deletes only the installer's own copy in `/usr/local/lib/zeroray`. A `helm` in
+`/usr/local/bin` stays unless an installer up to v0.1.0 recorded it as its own (those versions installed Helm
+there when it was missing or not v3) or it is one of rc.1 and rc.2 (below).
 
 **K3s** stays unless `UNINSTALL_K3S=1`, and goes only together with the data (its removal deletes every volume)
 and only when the installer installed it (it records that in `STATE_DIR`). Otherwise remove it yourself with
@@ -481,6 +496,8 @@ removed: delete it yourself.
 | Portal login loops or shows an error | `sudo kubectl -n zeroray-controlplane logs deploy/zeroray-controlplane` |
 | Ray not `online` | `sudo kubectl -n zeroray-ray logs deploy/ray` |
 | A web application answers 404 on the front | It is missing in `APPS`: add it and rerun the script. |
+| An SSH application ends with *Session ended* right after it starts; the audit log shows `target_error` `client_unauthorized` | The target refuses the offered authentication: allow password or keyboard-interactive authentication on it (for users asked at connect time), or store an SSH private key for the application. See [SSH target authentication](../../docs/manuals/admin-guide.md#ssh-target-authentication). |
+| `Warning: would violate PodSecurity "restricted:latest": hostPort ...` for namespace `zeroray-front` | Expected. The front binds ports 80 and 443 with host ports, which `restricted` forbids; the namespace enforces `privileged` and keeps `restricted` for warnings and audit only (see [Limitations](#limitations), ADR-0058). Nothing to fix; do not change the namespace labels. |
 | Pods not running | `sudo kubectl get pods -A`; `sudo kubectl -n <namespace> describe pod <pod>` |
 
 ## Limitations
