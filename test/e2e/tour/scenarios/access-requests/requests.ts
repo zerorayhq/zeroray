@@ -154,11 +154,33 @@ export async function approveByApi(a: AdminActor, requestId: string, durationSec
   });
 }
 
-/** Whether the data plane refuses the user on the application host (403 or the denied page). */
+/**
+ * Whether the data plane refuses the user on the application host: 403 or
+ * the denied page. The redirects are followed as a browser would: without a
+ * session cookie of the application host (the user never opened it) the host
+ * first sends the browser to the portal's /auth/start, whose handoff ends
+ * either at the denied page or with a ticket for the host (IF-6, ADR-0043).
+ * A sign-in page of the identity provider is neither: the portal session
+ * ended, and the check throws.
+ */
 export async function refused(u: UserActor, app: RequestableApp): Promise<boolean> {
-  const res = await u.page.request.get(`https://${app.hostname}/`, { maxRedirects: 0, failOnStatusCode: false });
-  const location = res.headers().location ?? '';
-  return res.status() === 403 || location.includes('/.zeroray/denied');
+  let url = `https://${app.hostname}/`;
+  const hops: string[] = [];
+  for (let i = 0; i < 10; i++) {
+    const res = await u.page.request.get(url, { maxRedirects: 0, failOnStatusCode: false });
+    const next = new URL(url);
+    hops.push(`${res.status()} ${next.host}${next.pathname}`);
+    if (res.status() === 403) return true;
+    if (next.pathname.startsWith('/.zeroray/denied')) return true;
+    const location = res.headers().location;
+    if (res.status() >= 300 && res.status() < 400 && location) {
+      url = new URL(location, url).toString();
+      continue;
+    }
+    if (res.status() < 300 && next.hostname === app.hostname && !next.pathname.startsWith('/.zeroray/')) return false;
+    break;
+  }
+  throw new Error(`neither refused nor served on ${app.hostname}: ${hops.join(' > ')}`);
 }
 
 /** Opens the application in the user's page and waits until it is shown on its own host. */
