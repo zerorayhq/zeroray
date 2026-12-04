@@ -10,7 +10,7 @@ features:
     roles: [auditor]
     covers: {}
     steps:
-      - The tour opens TLS connections to the portal, the admin UI, the identity provider and the hostnames of the existing applications.
+      - The tour opens TLS connections to the portal, the admin UI, the identity provider (when it is served over https) and the hostnames of the existing applications, each on the port of its URL.
     expect:
       - Each presents a chain that verifies against the system roots or the profile's CA bundle, matches the host name and is valid for at least 14 more days.
     spec: scenarios/certificates/public-chain.spec.ts

@@ -53,6 +53,13 @@ All are priority V1.
 | ID | Requirement |
 | --- | --- |
 | NFR-QA-01 | Coverage |
+
+### 3.8 Release
+All are priority R (release v0.1.0).
+
+| ID | Requirement |
+| --- | --- |
+| NFR-QA-02 | Release gate |
 `
 	got := map[string]Requirement{}
 	for _, r := range ParseRequirements(spec) {
@@ -69,6 +76,37 @@ All are priority V1.
 	}
 	if r := got["NFR-QA-01"]; r.Priority != "" {
 		t.Errorf("NFR-QA-01: %+v", r)
+	}
+	// Priority R (release v0.1.0, section 3.8) is read explicitly and stays
+	// out of the M and V1 gates (NFR-QA-02, issue #157).
+	if r := got["NFR-QA-02"]; r.Priority != "R" || r.InGate("M") || r.InGate("V1") {
+		t.Errorf("NFR-QA-02: %+v", r)
+	}
+}
+
+// TestSpecificationReleaseRequirementsArePriorityR pins the requirements of
+// section 3.8 to priority R and keeps them out of the strict V1 gate until
+// the specification moves them (issue #157).
+//
+//reqtrace:ignore
+func TestSpecificationReleaseRequirementsArePriorityR(t *testing.T) {
+	spec, err := os.ReadFile("../../../docs/spec/zeroray-specification.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range ParseRequirements(string(spec)) {
+		if r.Priority == "R" {
+			got = append(got, r.ID)
+			if r.InGate("M") || r.InGate("V1") {
+				t.Errorf("%s (priority R) is in a gate: %+v", r.ID, r)
+			}
+		}
+	}
+	sort.Strings(got)
+	want := []string{"FR-ADM-06", "FR-ADM-07", "FR-MON-04", "FR-MON-05", "NFR-QA-02"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("priority R requirements\n got %v\nwant %v", got, want)
 	}
 }
 

@@ -47,7 +47,8 @@
 #
 # E2E_ENV_FILE=<path> writes the ZERORAY_E2E_* settings this installation
 # provides for test/e2e (Admin API URL and token, portal URL, CA bundle,
-# users, ray commands, sample target, the fault injection hooks of the
+# users, the feature tour's secrets file (UXT_SECRETS_FILE, accounts per
+# tour role), ray commands, sample target, the fault injection hooks of the
 # drills: control plane stop/start, replica kill and, with
 # K3D_DATABASE=cloudnativepg, the PostgreSQL primary kill), the CA certificates next to it,
 # and leaves port-forwards to the Admin API (localhost:$ADMIN_PORT) and to
@@ -1018,6 +1019,40 @@ check_lb_keycloak() {
   die "Keycloak not reachable through the load balancer on 127.0.0.1:$KEYCLOAK_PORT: $(head -c 300 <<<"$body")"
 }
 
+# create_tour_accounts <secrets file>: the feature tour's accounts, one per
+# tour role (system-admin, policy-admin, auditor, access-approver,
+# user-allowed, user-denied, user-totp), in the realm (ADR-0061, NFR-QA-02,
+# issue #157). test/e2e/tour/bin/keycloak-accounts.py creates them through
+# the Keycloak admin API with random passwords and TOTP secrets generated
+# here, and writes them only to the 0600 secrets file; the realm template
+# holds none of them. Each admin role has a realm group of its own, which
+# gets an admin role mapping to exactly that role here. Needs the Keycloak
+# port-forward of write_e2e_env and IDP_ID.
+create_tour_accounts() {
+  local out=$1 mappings group role
+  log "feature tour: test accounts in realm $REALM_NAME"
+  # The administrator's password goes on stdin, never on a command line.
+  mappings=$(secret_value keycloak-admin-password | python3 "$ROOT/test/e2e/tour/bin/keycloak-accounts.py" \
+    --base-url "http://$KEYCLOAK_HOST:$KEYCLOAK_PORT" --connect "127.0.0.1:$KEYCLOAK_LOCAL_PORT" \
+    --realm "$REALM_NAME" --out "$out") || die "cannot create the feature tour accounts"
+  [[ -s "$out" ]] || die "no feature tour secrets file"
+  start_admin_api
+  admin_api GET /admin-role-mappings > "$WORK/role-mappings.json" \
+    || { stop_admin_api; die "Admin API refused to list admin role mappings"; }
+  while IFS=$'\t' read -r group role; do
+    [[ -n "$group" ]] || continue
+    if python3 -c 'import json,sys; sys.exit(0 if any(m.get("idp_id") == sys.argv[2] and m.get("group_id") == sys.argv[3] for m in json.load(open(sys.argv[1])).get("items", [])) else 1)' \
+      "$WORK/role-mappings.json" "$IDP_ID" "$group"; then
+      continue
+    fi
+    log "feature tour: realm group $group -> $role"
+    admin_api POST /admin-role-mappings \
+      "$(python3 -c 'import json,sys; print(json.dumps({"idp_id": sys.argv[1], "group_id": sys.argv[2], "group_display_name": sys.argv[2], "role": sys.argv[3]}))' "$IDP_ID" "$group" "$role")" >/dev/null \
+      || { stop_admin_api; die "Admin API refused the admin role mapping $group -> $role"; }
+  done <<<"$mappings"
+  stop_admin_api
+}
+
 # write_e2e_env writes what test/e2e needs from this installation, including
 # the Admin API URL, the break-glass token, a Policy Administrator API
 # token and the person who approves access requests in the admin UI
@@ -1061,6 +1096,7 @@ write_e2e_env() {
     || die "no port-forward to Keycloak on $KEYCLOAK_LOCAL_PORT"
   echo "$pf" > "$dir/keycloak-port-forward.pid"
   check_host_keycloak
+  create_tour_accounts "$dir/tour-secrets.json"
   local tmp="$E2E_ENV_FILE.tmp.$$"
   (
     umask 077
@@ -1091,6 +1127,7 @@ ZERORAY_E2E_TARGET_PORT=8080
 ZERORAY_E2E_REMOTE_TARGETS=ssh=target-ssh:22,telnet=target-telnet:23,vnc=target-vnc:5900,rdp=target-rdp:3389
 ZERORAY_E2E_REMOTE_USER=demo
 ZERORAY_E2E_REMOTE_PASSWORD=$ZERORAY_E2E_REMOTE_PASSWORD
+UXT_SECRETS_FILE=$dir/tour-secrets.json
 ENV
     # Fault injection hooks of the WS13 drills (test/e2e/README.md, "Fault
     # injection drills"); each is a script without arguments.

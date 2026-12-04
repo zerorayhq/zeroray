@@ -102,7 +102,9 @@ cases:
     policy: { rule: mfa, methods: [hwk] }
     subject: { subject: uxt-alice, amr: [pwd] }
     decision: deny
-    reason: policy_denied
+    # ADR-0065: the only rule that fails is an mfa rule, so the sign-in
+    # without a second factor is the reason.
+    reason: second_factor_required
   - id: and-with-not-blocked
     policy:
       all:
