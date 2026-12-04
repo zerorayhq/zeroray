@@ -63,9 +63,11 @@ ZeroRay was specified and implemented by AI agents (see section 12) under the di
 
 ## 3. Requirements
 
-Each requirement has a stable ID that workstreams, tests and commits reference. Priority: **M** = walking skeleton (milestone M1), **V1** = required for version 1, **L** = later, designed for but not built in version 1.
+Each requirement has a stable ID that workstreams, tests and commits reference. Priority: **M** = walking skeleton (milestone M1), **V1** = required for version 1, **L** = later, designed for but not built in version 1, **R** = exit criterion of a release gate such as v0.1.0 (section 11): built now and checked by that gate's release checklist, outside the strict V1 traceability gate until its evidence can be collected automatically.
 
 Time-limited access with an approval workflow (FR-POL-08 to FR-POL-10, FR-ADM-05, FR-AUD-05) was added by owner decision on 3 Dec 2026 (#54) with priority L: it is designed in [ADR-0069](../adr/0069-time-limited-access-requests.md) and its contracts are in `api/`, and it is built after release 1.0, outside gates M1 to M3.
+
+The OpenTofu provider, the observability deliverables of the Helm charts and the feature tour release gate (FR-ADM-06, FR-ADM-07, FR-MON-04, FR-MON-05, NFR-QA-02, section 3.8) were added by owner decision on 4 Dec 2026 (#155, #156) with priority R; they are exit criteria of release v0.1.0 (section 11).
 
 ### 3.1 Access and protocols
 
@@ -170,6 +172,18 @@ All are priority V1.
 | NFR-OPS-03 | Control plane and data plane are deployable to separate Kubernetes clusters (management and DMZ) from the first release; this split topology is the reference for testing. A single-cluster profile exists for development and demo. |
 | NFR-SEC-05 | No connection is opened from the DMZ into the management network: the control plane dials out to the data planes. |
 | NFR-HA-03 | PostgreSQL runs as a replicated cluster with automatic failover; recording and audit storage survive the loss of one node. |
+
+### 3.8 Requirements added by owner decision on 4 Dec 2026 (release v0.1.0)
+
+All are priority R (release v0.1.0). They are exit criteria of release v0.1.0 (section 11, #155) and are checked by that gate. They join the strict V1 traceability gate once WS13's report can count their evidence, including the provider repository's acceptance test results.
+
+| ID | Requirement |
+| --- | --- |
+| FR-ADM-06 | An OpenTofu provider manages ZeroRay through the public Admin API (IF-1) only, authenticated with an API token: it has a resource for every mutable Admin API resource, a data source for each of them, and import of existing objects. Updates and deletes send the `ETag` read last in `If-Match` and fail with a clear drift message on `412` instead of overwriting a concurrent change. Secret values (IdP client secrets, target credentials, webhook secrets, uploaded private keys) are write-only: they are never read back from the API and never stored in plan or state. The provider also works with Terraform. |
+| FR-ADM-07 | The provider is developed and released from the separate repository `zerorayhq/terraform-provider-zeroray` (ADR-0070). Its acceptance tests exercise every resource, data source and import against ZeroRay installed on k3d, and every release is signed and published to the OpenTofu and Terraform registries with documentation and an example for every resource and data source. |
+| FR-MON-04 | The Helm charts can install, each switched on separately and off by default: a `ServiceMonitor` or `PodMonitor` for every component's observability listener, a `PrometheusRule` with the shipped alert rules, and the shipped Grafana dashboards as ConfigMaps for Grafana's dashboard provisioning. With the Prometheus Operator and Grafana in the cluster, scraping, alerts and dashboards work without manual steps. |
+| FR-MON-05 | Two Grafana dashboards are shipped: the overview dashboard and a security-and-access dashboard (proposed by the release lead in #159; sign-ins and failures, second-factor denials, access allows and denies per application, grant revocations, stream rejects at data plane and ray, webhook rule failures, admin changes, audit and SIEM export health). Both use only metrics documented in `api/spec/observability.md`. |
+| NFR-QA-02 | Release gate: the feature tour (ADR-0061) runs in CI on k3d at level `full`, on `main` and for every release, and a release needs 100% pass: every catalogue feature ends `pass` in that run (none fails, is not run, not implemented or not applicable). No catalogue feature is `planned` or `quarantined`; requirements that no tour feature can walk are listed in `catalogue/excluded.yaml` with the reason and where they are tested instead. |
 
 ## 4. System architecture
 
@@ -637,6 +651,11 @@ One monorepo at github.com/zerorayhq/zeroray holds three Go binaries, two React 
 - **PostgreSQL high availability:** CloudNativePG operator, three instances.
 - **Languages:** catalogs in every shipped language (FR-UI-01) for both web applications and the help content; a CI check fails on a key missing in any language.
 
+**Added by owner decision on 4 Dec 2026**
+
+- **OpenTofu provider:** a separate repository, `zerorayhq/terraform-provider-zeroray`, because the OpenTofu and Terraform registries require one repository per provider named `terraform-provider-<name>`. Go with `terraform-plugin-framework` and `terraform-plugin-go` (MPL-2.0, the licence exception of ADR-0070); it talks to ZeroRay only over the Admin API (FR-ADM-06, FR-ADM-07).
+- **Monitoring with the Prometheus Operator and Grafana:** optional `ServiceMonitor`, `PodMonitor` and `PrometheusRule` resources and Grafana dashboard ConfigMaps in the charts (FR-MON-04).
+
 ```text
 zeroray/
   api/                 contracts: proto/, openapi/, schema/, spec/   (frozen after phase 0)
@@ -685,7 +704,7 @@ The work is split into 14 workstreams. WS0 runs first and alone; WS1 to WS12 the
 | WS | Name | Owns (paths) | Provides | Needs |
 | --- | --- | --- | --- | --- |
 | WS0 | Foundation and contracts | `api/`, `internal/contracts/`, `internal/platform/`, `Makefile`, CI, `test/fixtures/` | All IF contracts, generated code and fakes, dev environment | none |
-| WS1 | Control plane core and Admin API | `cmd/controlplane/`, `internal/controlplane/core/` | IF-1, IF-2 server, config distribution, RBAC | WS0 |
+| WS1 | Control plane core and Admin API | `cmd/controlplane/`, `internal/controlplane/core/`; the external repository `zerorayhq/terraform-provider-zeroray` | IF-1, IF-2 server, config distribution, RBAC, OpenTofu provider | WS0 |
 | WS2 | Identity and sessions | `internal/controlplane/identity/` | `AuthService`, session store, admin login | WS0 |
 | WS3 | Policy engine | `internal/policy/`, `internal/controlplane/policy/` | `AccessService`, IF-5, IF-9, webhook worker | WS0 |
 | WS4 | Data plane edge and HTTP proxy | `cmd/dataplane/`, `internal/dataplane/edge/`, `httpproxy/` | IF-6 server, PEP, HTTP publishing | WS0 |
@@ -694,10 +713,10 @@ The work is split into 14 workstreams. WS0 runs first and alone; WS1 to WS12 the
 | WS7 | Admin UI | `web/admin/`, `web/ui-kit/` | Admin web application, online help shell | WS0 |
 | WS8 | Portal | `web/portal/` | Login, launcher, remote client shell | WS0 |
 | WS9 | Audit and SIEM export | `internal/controlplane/audit/` | Audit store, chain verification, syslog export | WS0 |
-| WS10 | Observability | `internal/controlplane/observability/`, `internal/platform/metrics/`, `deploy/zabbix/`, `deploy/grafana/` | Metrics, health, dashboard data, Zabbix template, example Grafana dashboard | WS0 |
+| WS10 | Observability | `internal/controlplane/observability/`, `internal/platform/metrics/`, `deploy/zabbix/`, `deploy/grafana/` | Metrics, health, dashboard data, Zabbix template, Grafana dashboards and alert rules | WS0 |
 | WS11 | PKI and certificates | `internal/controlplane/pki/` | Internal CA, IF-4, server certificates, ACME | WS0 |
-| WS12 | Deployment and packaging | `deploy/` | Helm chart, ray image, HA setup, supply-chain checks | WS0 |
-| WS13 | Quality, security and documentation | `test/e2e/`, `docs/` | End-to-end suite, security review, operator and admin guides | WS0 |
+| WS12 | Deployment and packaging | `deploy/` | Helm chart, ray image, HA setup, supply-chain checks, monitoring resources in the chart | WS0 |
+| WS13 | Quality, security and documentation | `test/e2e/`, `docs/` | End-to-end suite, security review, operator and admin guides, release gate checks | WS0 |
 
 Feature tour scenarios are shared: `test/e2e/tour/catalogue/` and `test/e2e/tour/scenarios/` may be changed by any workstream, and the workstream that owns a feature writes its catalogue entry and scenario there. WS13 owns the rest of `test/e2e/tour/` (the framework, the catalogue schema and the `tour-coverage` check) and reviews scenario changes.
 
@@ -718,7 +737,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 
 ### WS1 Control plane core and Admin API
 
-**Scope:** Admin API server with all non-identity, non-policy resources (applications, ray groups, settings), RBAC middleware with the declarative role matrix, optimistic concurrency, configuration revisions and the `WatchConfig` stream, component registry endpoints, leader-safe job runner. Hosts the services implemented by WS2, WS3, WS9, WS10 and WS11 through `internal/contracts` interfaces.
+**Scope:** Admin API server with all non-identity, non-policy resources (applications, ray groups, settings), RBAC middleware with the declarative role matrix, optimistic concurrency, configuration revisions and the `WatchConfig` stream, component registry endpoints, leader-safe job runner. Hosts the services implemented by WS2, WS3, WS9, WS10 and WS11 through `internal/contracts` interfaces. Also owns the OpenTofu provider in the external repository `zerorayhq/terraform-provider-zeroray` (ADR-0070), which uses only the public Admin API with API tokens and imports no Go package from this repository.
 
 **Acceptance criteria**
 
@@ -728,6 +747,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - Two control plane replicas run concurrently without duplicate job execution (advisory-lock test).
 - Every mutating request writes its audit event in the same transaction (FR-AUD-02), verified by a failure-injection test.
 - Priority L (ADR-0069, outside gates M1 to M3): the role matrix includes Access Approver with exactly the permissions of section 5.9, the access request and temporary grant areas of WS3 are served, and `AccessRequestService` is registered on the edge link (FR-ADM-05).
+- Release v0.1.0 (ADR-0070): the OpenTofu provider has a resource and a data source for every mutable Admin API resource, imports existing objects, sends `If-Match` on every update and delete and fails on `412`, and never reads back or stores a secret value (FR-ADM-06); its acceptance tests pass against a k3d installation of the release candidate, and the release is signed and published to the OpenTofu and Terraform registries (FR-ADM-07). A check in the provider repository fails when `admin.yaml` of the supported ZeroRay version has a mutable resource without a provider resource.
 
 ### WS2 Identity and sessions
 
@@ -836,7 +856,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 
 ### WS10 Observability
 
-**Scope:** metrics conventions and registry, health and readiness semantics, request ID propagation, component registry and issue detection (ray down, certificate expiring, webhook failing, SIEM backlog, revision drift), dashboard data API, Zabbix template, example Grafana dashboard and alert rules.
+**Scope:** metrics conventions and registry, health and readiness semantics, request ID propagation, component registry and issue detection (ray down, certificate expiring, webhook failing, SIEM backlog, revision drift), dashboard data API, Zabbix template, Grafana dashboards (overview, security and access) and alert rules.
 
 **Acceptance criteria**
 
@@ -844,6 +864,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - The Zabbix template imports into Zabbix 7.0 LTS and discovers data planes and rays in the dev environment.
 - Each issue type is raised within 60 seconds of its fault being injected and clears after recovery.
 - One request ID is visible in the logs of data plane, control plane and ray for a single user request.
+- Release v0.1.0: `deploy/grafana/` holds the overview and the security-and-access dashboards and the alert rules; every query uses only metrics documented in `observability.md` (missing metrics are added through a contract change), passes `promtool` checks, and shows data on the k3d installation after one allowed and one denied access (FR-MON-05).
 
 ### WS11 PKI and certificates
 
@@ -860,7 +881,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 
 ### WS12 Deployment and packaging
 
-**Scope:** Helm chart (namespaces, NetworkPolicies, PodDisruptionBudgets, anti-affinity, probes, resource defaults, PostgreSQL either bundled through an operator or external), ray image with `guacd` and Compose file, image hardening, SBOM and signing, upgrade and rollback procedure, backup and restore of database and keys.
+**Scope:** Helm chart (namespaces, NetworkPolicies, PodDisruptionBudgets, anti-affinity, probes, resource defaults, PostgreSQL either bundled through an operator or external), ray image with `guacd` and Compose file, image hardening, SBOM and signing, upgrade and rollback procedure, backup and restore of database and keys, optional monitoring resources (`ServiceMonitor`, `PodMonitor`, `PrometheusRule`, Grafana dashboard ConfigMaps built from `deploy/grafana/`).
 
 **Acceptance criteria**
 
@@ -870,6 +891,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - Rolling upgrade from the previous release tag passes with zero failed new requests in the load test.
 - All containers run as non-root with read-only root filesystem; images are signed and carry an SBOM; the vulnerability scan has no critical finding.
 - Backup and restore drill is scripted and passes in CI. The demo profile installs on a single-node K3s VM with one command and ends with a working MFA login through the bundled Keycloak and one reachable application per protocol. All images are published for amd64 and arm64. The split topology installs on two K3s clusters from the two charts, and a network test proves that no connection can be opened from the DMZ cluster into the management cluster (NFR-OPS-03, NFR-SEC-05). step-ca with SoftHSM2, CloudNativePG with three instances and the object store are installed by the charts; killing the PostgreSQL primary causes no failed login after 30 seconds (NFR-HA-03).
+- Release v0.1.0: each monitoring resource of FR-MON-04 has its own switch, off by default, and renders only when enabled; the dashboards and rules in the charts are identical to `deploy/grafana/` (checked by a test). On k3d with the Prometheus Operator and Grafana installed, every component's target is up, the rules are loaded and both dashboards are provisioned without manual steps (FR-MON-04).
 
 ### WS13 Quality, security and documentation
 
@@ -884,6 +906,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - Operator guide covers install, upgrade, backup, ray rollout, certificate setup, IdP setup for Entra ID and Keycloak, SIEM and monitoring integration.
 - The feature tour (ADR-0061) runs against any installation: WS13 owns its framework, catalogue schema and the `tour-coverage` CI check, and reviews the scenarios that other workstreams add.
 - Priority L (ADR-0069, outside gates M1 to M3): the access request tour scenarios are active and an end-to-end flow requests, approves, uses and revokes access on k3d; the threat model has rows for self-approval under a second login, self-approval across two identity providers (mitigated by the single approver identity provider, with the residual case recorded), approver escalation, the revocation race, and a user who edits their email or username to block an approver from deciding their requests.
+- Release v0.1.0: the feature tour runs in CI on k3d at level `full` against a profile that provides every capability the catalogue needs, on `main` and in the release workflow; a release is blocked unless every feature passes, no feature is `planned` or `quarantined`, and every entry of `catalogue/excluded.yaml` names its reason and where it is tested (NFR-QA-02). The traceability report counts the provider repository's acceptance test results for FR-ADM-06 and FR-ADM-07.
 
 ## 11. Phases, milestones and integration
 
@@ -895,6 +918,14 @@ Delivery runs in four phases, each closed by a gate that is a set of automated c
 | 1. Walking skeleton | WS1, WS2, WS3, WS4, WS5, WS8, WS11, WS12, WS13 in parallel | The thinnest slice of flow A and flow C on real components: Keycloak login, user and group rules, one HTTP application through one ray, token enrollment, Helm install on k3d, audit of access events | **M1:** end-to-end test of flows A and C passes on k3d; all requirements marked M have a passing test |
 | 2. Feature complete | All of WS1 to WS13 in parallel | Remaining rule types and webhook, multi-IdP and Entra ID, remote protocols, admin UI, audit chain and SIEM, certificates and ACME, observability, ray groups, role separation | **M2:** every workstream's acceptance criteria pass; all V1 requirements have a passing test; threat-model review done |
 | 3. Hardening and release | WS12 and WS13 lead; others fix findings | HA and upgrade drills, load test, security test pass, documentation, release packaging | **M3:** load and failover tests pass; no open high security finding; guides complete; release 1.0 tagged |
+
+**Release gate v0.1.0** (owner decision of 4 Dec 2026, #155). Release v0.1.0 is the first stable release. It is tagged only when all of the following pass; WS13 checks the gate and the release workflow enforces the automated parts. It does not replace gate M3, which still tags release 1.0.
+
+1. The feature tour runs in CI on k3d at level `full` and passes 100%, with no feature `planned` or `quarantined` and every exclusion documented in `catalogue/excluded.yaml` (NFR-QA-02).
+2. Everything an administrator can do is possible through the Admin API with API tokens (FR-ADM-03): the admin UI uses only operations of `admin.yaml`, and an installation is bootstrapped and configured end to end without the UI (break-glass account, then an API token).
+3. The OpenTofu provider manages ZeroRay through the Admin API, its acceptance tests pass against the release candidate on k3d, and a compatible provider release is published (FR-ADM-06, FR-ADM-07).
+4. Prometheus metrics, alert rules and the Grafana dashboards work out of the box with the Helm charts (FR-MON-04, FR-MON-05).
+5. CI and the k3d end-to-end workflow are green on `main` for the release commit; no test is skipped or quarantined because it is flaky.
 
 **Integration rules**
 
@@ -943,7 +974,7 @@ Sixteen agent roles implement the plan: one per workstream plus an orchestrator 
 **Conventions**
 
 - **Work comes from GitHub issues.** All agent work is managed in the issues of `zerorayhq/zeroray` on GitHub. Only the coordinator (agent role `orchestrator`) creates issues, and it assigns each one to exactly one agent role through a label `agent:<name>` plus a workstream label `ws<N>`. An agent works only on issues assigned to it and never starts unassigned work.
-- **Issue content.** Every issue states the goal, the specification sections and requirement IDs it covers, the acceptance criteria to meet, the contracts involved, and its dependencies as links to other issues. Phase and gate are tracked with milestones `G0`, `M1`, `M2`, `M3`.
+- **Issue content.** Every issue states the goal, the specification sections and requirement IDs it covers, the acceptance criteria to meet, the contracts involved, and its dependencies as links to other issues. Phase and gate are tracked with milestones `G0`, `M1`, `M2`, `M3`; release gates such as v0.1.0 (section 11) have a milestone of their own.
 - **Issue lifecycle.** The agent comments when it starts, opens a pull request that references the issue (`Closes #<n>`), and reports blockers as comments on the issue. The issue closes when the pull request merges. The coordinator reads the comments and reacts.
 - **Needs outside your paths.** An agent that needs a change in another workstream, a contract change, or a decision writes that as a comment on its own issue addressed to the coordinator. The coordinator creates and assigns the follow-up issue; agents do not create issues for each other.
 - **Ownership.** An agent edits only its owned paths.
@@ -951,7 +982,7 @@ Sixteen agent roles implement the plan: one per workstream plus an orchestrator 
 - **Definition of done.** Code, tests that name the requirement IDs they cover, updated documentation, passing CI, reviewer approval, the issue's acceptance criteria checked off in the pull request. A pull request that adds or changes a user-visible feature also adds or extends its feature tour scenario: the catalogue entry in `test/e2e/tour/catalogue/<area>.yaml` and its spec in `test/e2e/tour/scenarios/<area>/` (ADR-0061). User-visible means anything a person can see or do in the admin UI, the portal, the remote client, the Admin API, or the outputs an operator consumes (audit, recordings, SIEM, metrics). A feature that the available test installations cannot exercise yet gets a catalogue entry with `status: planned` and a note saying why. The tour-coverage guard (`make test`) checks that requirements, Admin API operations, admin pages and portal routes are covered; the reviewer checks that a changed feature has an updated scenario.
 - **Tests first at the boundary.** Each workstream starts by writing contract tests against the fakes, then makes them pass with the real implementation.
 - **Decisions.** A design decision that is not in this document is recorded as an ADR in `docs/adr/` before the code that depends on it merges.
-- **Security.** No secrets in the repository, logs, issues or test fixtures; new dependencies need a license (permissive only) and maintenance check noted in the pull request.
+- **Security.** No secrets in the repository, logs, issues or test fixtures; new dependencies need a license (permissive only) and maintenance check noted in the pull request. The one recorded exception is the MPL-2.0 HashiCorp plugin libraries in the separately distributed OpenTofu provider (ADR-0070).
 - **Commits.** Conventional Commits with the workstream as scope, for example `feat(ws5): reject streams with expired grant (FR-CON-04) (#42)`.
 - **CI and merge.** `ci/README.md` defines which GitHub Actions workflows run when and what a pull request needs before merge: reviewer approval and green checks on the head commit, including the end-to-end suite on k3d for changes that are not documentation only.
 
@@ -961,9 +992,10 @@ The owner answered every open question on 23 Nov 2026, so nothing in this sectio
 
 **Decided**
 
+- **Release v0.1.0 (#155).** Decided on 4 Dec 2026: the exit criteria of section 11; an OpenTofu provider over the Admin API in a separate repository, owned by WS1, licensed MPL-2.0, with the Admin API description in `api/openapi/` also licensed Apache-2.0 (ADR-0070); opt-in Prometheus Operator and Grafana resources in the charts (WS12); the feature tour as release gate (WS13). Requirements FR-ADM-06, FR-ADM-07, FR-MON-04, FR-MON-05 and NFR-QA-02. The security-and-access dashboard of FR-MON-05 (WS10) was proposed by the release lead in #159.
 - **Time-limited access with approval (#54).** Decided on 3 Dec 2026: built after release 1.0 as priority L requirements FR-POL-08 to FR-POL-10, FR-ADM-05 and FR-AUD-05; design, contract changes and the open follow-up questions in ADR-0069.
 - **Technology stack.** Go backends, React and TypeScript frontends, PostgreSQL, as in section 9.
-- **Repository.** Monorepo at [github.com/zerorayhq/zeroray](https://github.com/zerorayhq/zeroray).
+- **Repository.** Monorepo at [github.com/zerorayhq/zeroray](https://github.com/zerorayhq/zeroray). The OpenTofu provider is the one exception: it lives in `zerorayhq/terraform-provider-zeroray` (decided on 4 Dec 2026, ADR-0070).
 - **MFA and identity provider.** Keycloak is the identity provider and performs MFA; ZeroRay verifies it through claims and builds no second factor of its own. Keycloak with MFA is part of the test and demo deployment. Entra ID support stays a version 1 requirement, tested against fixtures.
 - **Application addressing.** One hostname per application under a base domain; the owner supplies wildcard DNS when needed.
 - **Product name.** The software is called ZeroRay.
