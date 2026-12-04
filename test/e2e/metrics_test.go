@@ -162,7 +162,7 @@ func scrape(ctx context.Context, hook, rayName string, spec metrics.Spec) (map[s
 	if err != nil {
 		return nil, nil, err
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, "sh", "-c", hook) //nolint:gosec // operator-supplied hook
