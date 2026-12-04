@@ -10,7 +10,11 @@ feature('siem.cef-delivery', async ({ admin, user, apps, profile, name, step, si
   const app = await application(sys.api, firstHttpApp(apps('http', 'https')).name);
   const id = await step(1, () => sinkDestination(sys, kit, name('cef'), 'cef'));
   cleanup('delete SIEM destination', () => sys.api.remove(`/siem-destinations/${id}`));
-  const allowed = await user('user-allowed');
+  // A fresh session: the data plane reuses a grant it already holds for a
+  // session and application, so a shared session that opened this
+  // application in an earlier feature would cause no new decision and no
+  // access event after the destination was created.
+  const allowed = await user('user-allowed', { fresh: true });
   const denied = await user('user-denied');
   await step(2, async () => {
     await openApp(allowed, app.hostname);
