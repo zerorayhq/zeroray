@@ -121,6 +121,36 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/.zeroray/portal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Go back to the portal launcher from an application host
+         * @description Redirects to the portal launcher `https://<settings.portal_hostname>/` (FR-ACC-01). The access-denied
+         *     and error pages on an application host link here for "Back to applications": they run on the
+         *     application host, make no Portal API call and cannot derive the configurable portal hostname from
+         *     their own host, so they need a fixed same-origin path.
+         *
+         *     Unlike `GET /.zeroray/logout`, this path changes nothing: it neither sets nor clears the application
+         *     cookie `__Host-zeroray-app` or the handoff cookie, and it leaves the portal session alone, so going
+         *     back to the launcher is never a logout (FR-IDN-06). It takes no parameters, accepts no return URL
+         *     (the target is always the portal launcher, so it cannot be used as an open redirect) and needs no
+         *     authentication. The request never reaches the target. The response carries the same security headers
+         *     as the other reserved paths, including `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
+         */
+        get: operations["appHostPortal"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/access-requests": {
         parameters: {
             query?: never;
@@ -878,6 +908,25 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Redirect to the portal. */
+            302: {
+                headers: {
+                    Location: components["headers"]["Location"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    appHostPortal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redirect to `https://<settings.portal_hostname>/`. No `Set-Cookie` header. */
             302: {
                 headers: {
                     Location: components["headers"]["Location"];
