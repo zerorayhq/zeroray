@@ -18,6 +18,7 @@ import (
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
 	"github.com/zerorayhq/zeroray/internal/contracts"
 	"github.com/zerorayhq/zeroray/internal/controlplane/core/adminaudit"
+	"github.com/zerorayhq/zeroray/internal/platform/mergepatch"
 	"github.com/zerorayhq/zeroray/internal/platform/problem"
 	"github.com/zerorayhq/zeroray/internal/policy"
 )
@@ -374,9 +375,7 @@ func (s *Service) UpdatePolicy(ctx context.Context, req adminapi.UpdatePolicyReq
 	if b.Name != nil {
 		next.Name = *b.Name
 	}
-	if b.Description != nil {
-		next.Description = *b.Description
-	}
+	mergepatch.Value(&next.Description, b.Description) // null clears it (issue #190)
 	if b.Enabled != nil {
 		next.Enabled = *b.Enabled
 	}

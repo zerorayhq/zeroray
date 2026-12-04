@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/oapi-codegen/nullable"
 
 	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
 	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
@@ -164,7 +165,7 @@ func TestSIEMFencing(t *testing.T) {
 		}
 	})
 
-	t.Run("PatchClearsTLS_FR_AUD_04", func(t *testing.T) {
+	t.Run("PatchClearsTLS_FR_AUD_04_FR_ADM_06", func(t *testing.T) {
 		e := c.newEnv(t, nil)
 		r := newReceiver(t)
 		dest := e.create(t, tlsDest("clear", r, "kv"))
@@ -182,18 +183,37 @@ func TestSIEMFencing(t *testing.T) {
 			return ok.Body
 		}
 		var b adminapi.SiemDestinationUpdate
-		b.Tls = &struct {
-			CaBundlePem *string `json:"ca_bundle_pem,omitempty"`
-			ServerName  *string `json:"server_name,omitempty"`
-		}{ServerName: ptr("")}
+		b.Tls = nullable.NewNullableWithValue(adminapi.SiemDestinationTlsUpdate{ServerName: nullable.NewNullableWithValue("")})
 		got := patch(*dest.Etag, b)
 		if got.Tls == nil || got.Tls.ServerName != nil || got.Tls.CaBundlePem == nil {
 			t.Fatalf("empty server_name: %+v", got.Tls)
 		}
-		b.Tls.ServerName = nil
+		b.Tls = nullable.NewNullableWithValue(adminapi.SiemDestinationTlsUpdate{})
 		got = patch(*got.Etag, b)
 		if got.Tls != nil {
 			t.Fatalf("empty tls object: %+v", got.Tls)
+		}
+		// RFC 7396 null semantics (issue #190, FR-ADM-06): null clears one
+		// setting, "tls": null both, and null classes export all classes.
+		set := adminapi.SiemDestinationUpdate{Classes: nullable.NewNullableWithValue([]string{"admin"})}
+		set.Tls = nullable.NewNullableWithValue(adminapi.SiemDestinationTlsUpdate{
+			ServerName: nullable.NewNullableWithValue("siem.test"), CaBundlePem: nullable.NewNullableWithValue(r.pem)})
+		got = patch(*got.Etag, set)
+		if got.Tls == nil || got.Tls.ServerName == nil || got.Tls.CaBundlePem == nil || got.Classes == nil || len(*got.Classes) != 1 {
+			t.Fatalf("set: %+v %v", got.Tls, got.Classes)
+		}
+		var one adminapi.SiemDestinationUpdate
+		one.Tls = nullable.NewNullableWithValue(adminapi.SiemDestinationTlsUpdate{ServerName: nullable.NewNullNullable[string]()})
+		got = patch(*got.Etag, one)
+		if got.Tls == nil || got.Tls.ServerName != nil || got.Tls.CaBundlePem == nil {
+			t.Fatalf("null server_name: %+v", got.Tls)
+		}
+		var both adminapi.SiemDestinationUpdate
+		both.Tls.SetNull()
+		both.Classes.SetNull()
+		got = patch(*got.Etag, both)
+		if got.Tls != nil || got.Classes != nil && len(*got.Classes) != 0 {
+			t.Fatalf("null tls and classes: %+v %v", got.Tls, got.Classes)
 		}
 		long := adminapi.SiemDestinationUpdate{Name: ptr(strings.Repeat("é", 101))}
 		resp, err := e.svc.UpdateSiemDestination(t.Context(), adminapi.UpdateSiemDestinationRequestObject{

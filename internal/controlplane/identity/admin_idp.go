@@ -15,6 +15,7 @@ import (
 
 	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
 	"github.com/zerorayhq/zeroray/internal/contracts"
+	"github.com/zerorayhq/zeroray/internal/platform/mergepatch"
 )
 
 // idpHandlers serves the "Identity providers" area of the Admin API
@@ -65,6 +66,35 @@ func toAPIIdP(p *idpRow) adminapi.IdentityProvider {
 		out.PersonIdClaim = ptr(personIDClaim(p))
 	}
 	return out
+}
+
+// adminClientReplaced reports whether an update removes the admin client
+// of a provider or replaces it with another client ID.
+func adminClientReplaced(cur, next *idpRow) bool {
+	return cur.AdminClientID != nil && (next.AdminClientID == nil || *next.AdminClientID != *cur.AdminClientID)
+}
+
+// endAdminSessionsTx ends every active admin session established through
+// provider idpID, revoking their grants and auditing each end as an
+// administrator's termination.
+func (s *Service) endAdminSessionsTx(ctx context.Context, tx *txn, idpID, note string) error {
+	rows, err := tx.Query(ctx, `SELECT `+sessionColumns+` FROM sessions s JOIN users u ON u.id = s.user_id
+		WHERE s.idp_id = $1 AND s.kind = '`+sessionKindAdmin+`' AND s.ended_at IS NULL ORDER BY s.id FOR UPDATE OF s`, idpID)
+	if err != nil {
+		return err
+	}
+	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (*sessionRow, error) { return scanSession(r) })
+	if err != nil {
+		return err
+	}
+	pr, _ := principalFrom(ctx)
+	by := principalActor(pr)
+	for _, x := range list {
+		if err := s.endSessionTx(ctx, tx, x, endTerminated, endInfo{by: &by, note: note}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // setPersonIDClaim stores a requested person_id_claim. The default, sub,
@@ -268,7 +298,7 @@ func (h *idpHandlers) CreateIdentityProvider(ctx context.Context, r adminapi.Cre
 			BadRequestApplicationProblemPlusJSONResponse: adminapi.BadRequestApplicationProblemPlusJSONResponse(problemBadRequest(ctx, "missing body")),
 		}, nil
 	}
-	now := h.s.now()
+	now := h.s.storedNow()
 	in := &idpInput{row: idpRow{
 		ID:          newID(),
 		DisplayName: b.DisplayName,
@@ -394,7 +424,14 @@ func (h *idpHandlers) UpdateIdentityProvider(ctx context.Context, r adminapi.Upd
 		result *idpRow
 	)
 	err := h.s.inTx(ctx, func(tx *txn) error {
-		cur, err := scanIdP(tx.QueryRow(ctx, `SELECT `+idpColumns+` FROM identity_providers WHERE id = $1 FOR UPDATE`, r.Id.String()))
+		// FOR NO KEY UPDATE, not FOR UPDATE: a claim refresh holds its
+		// session row lock while syncing groups, and inserting a group
+		// takes a FOR KEY SHARE lock on this provider through the foreign
+		// key. FOR UPDATE would conflict with it while this transaction
+		// then waits for that session in endAdminSessionsTx, a deadlock.
+		// The update never changes the key, so the weaker mode is enough;
+		// DeleteIdentityProvider keeps FOR UPDATE.
+		cur, err := scanIdP(tx.QueryRow(ctx, `SELECT `+idpColumns+` FROM identity_providers WHERE id = $1 FOR NO KEY UPDATE`, r.Id.String()))
 		if errors.Is(err, contracts.ErrNotFound) {
 			resp = adminapi.UpdateIdentityProvider404ApplicationProblemPlusJSONResponse{
 				NotFoundApplicationProblemPlusJSONResponse: adminapi.NotFoundApplicationProblemPlusJSONResponse(problemNotFound(ctx)),
@@ -441,23 +478,34 @@ func (h *idpHandlers) UpdateIdentityProvider(ctx context.Context, r adminapi.Upd
 			}
 			p.Entra = &e
 		}
-		if b.EmailDomains != nil {
-			p.EmailDomains = normalizeDomains(*b.EmailDomains)
+		// null clears an optional member (RFC 7396, issue #190).
+		if b.EmailDomains.IsSpecified() {
+			p.EmailDomains = []string{}
+			if d := mergepatch.Get(b.EmailDomains); d != nil {
+				p.EmailDomains = normalizeDomains(*d)
+			}
 		}
-		if b.AdminClient != nil {
-			if b.AdminClient.ClientId != nil {
-				if cur.AdminClientID == nil || *cur.AdminClientID != *b.AdminClient.ClientId {
+		if b.AdminClient.IsSpecified() && b.AdminClient.IsNull() {
+			// Admin login through this provider ends with its client.
+			p.AdminClientID, p.AdminClientSecretSealed = nil, nil
+		}
+		if ac := mergepatch.Get(b.AdminClient); ac != nil {
+			if ac.ClientId != nil {
+				if cur.AdminClientID == nil || *cur.AdminClientID != *ac.ClientId {
 					// A new admin client needs its own secret.
 					p.AdminClientSecretSealed = nil
 				}
-				p.AdminClientID = ptr(*b.AdminClient.ClientId)
+				p.AdminClientID = ptr(*ac.ClientId)
 			}
-			in.adminClientSecret = b.AdminClient.ClientSecret
+			in.adminClientSecret = ac.ClientSecret
 		}
 		if b.Enabled != nil {
 			p.Enabled = *b.Enabled
 		}
-		setPersonIDClaim(p, b.PersonIdClaim)
+		if b.PersonIdClaim.IsSpecified() && b.PersonIdClaim.IsNull() {
+			p.PersonIDClaim = nil // the default, sub
+		}
+		setPersonIDClaim(p, mergepatch.Get(b.PersonIdClaim))
 		if v := h.validate(ctx, in); !v.empty() {
 			resp = adminapi.UpdateIdentityProvider422ApplicationProblemPlusJSONResponse{
 				ValidationFailedApplicationProblemPlusJSONResponse: adminapi.ValidationFailedApplicationProblemPlusJSONResponse(v.problem(ctx)),
@@ -475,7 +523,7 @@ func (h *idpHandlers) UpdateIdentityProvider(ctx context.Context, r adminapi.Upd
 		if err := h.sealInputs(ctx, in); err != nil {
 			return err
 		}
-		p.UpdatedAt = h.s.now()
+		p.UpdatedAt = h.s.storedNow()
 		p.Version = cur.Version + 1
 		if _, err := tx.Exec(ctx, `UPDATE identity_providers SET display_name = $2, issuer = $3, client_id = $4,
 			client_secret_sealed = $5, scopes = $6, claims = $7, entra = $8, email_domains = $9, admin_client_id = $10,
@@ -484,6 +532,14 @@ func (h *idpHandlers) UpdateIdentityProvider(ctx context.Context, r adminapi.Upd
 			p.ID, p.DisplayName, p.Issuer, p.ClientID, p.ClientSecretSealed, p.Scopes, p.Claims, p.Entra, p.EmailDomains,
 			p.AdminClientID, p.AdminClientSecretSealed, p.Enabled, p.UpdatedAt, p.Version, p.PersonIDClaim); err != nil {
 			return err
+		}
+		if adminClientReplaced(cur, p) {
+			// Admin sessions hold refresh tokens of the old admin client:
+			// they end with it instead of lingering until a refresh fails
+			// (issue #190, ADR-0075, FR-IDN-06).
+			if err := h.s.endAdminSessionsTx(ctx, tx, p.ID, "admin client removed or replaced"); err != nil {
+				return err
+			}
 		}
 		if personIDClaim(cur) != personIDClaim(p) {
 			// Stored keys were read from the old claim. Fail closed until

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	openapi_types "github.com/oapi-codegen/runtime/types"
+	"github.com/oapi-codegen/nullable"
 
 	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
 	"github.com/zerorayhq/zeroray/internal/platform/problem"
@@ -97,10 +97,10 @@ func TestUploadCertificate(t *testing.T) {
 	}
 	acme := adminapi.CertificateUpdate{}
 	acme.Acme = &struct {
-		AccountEmail *openapi_types.Email                     `json:"account_email,omitempty"`
+		AccountEmail nullable.Nullable[string]                `json:"account_email,omitempty"`
 		Challenge    *adminapi.CertificateUpdateAcmeChallenge `json:"challenge,omitempty"`
 		DirectoryUrl *string                                  `json:"directory_url,omitempty"`
-		DnsProvider  *string                                  `json:"dns_provider,omitempty"`
+		DnsProvider  nullable.Nullable[string]                `json:"dns_provider,omitempty"`
 	}{}
 	if r, err := upd(*created.Etag, acme); err != nil {
 		t.Fatal(err)

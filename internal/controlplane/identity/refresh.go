@@ -187,6 +187,11 @@ func (s *Service) refreshClaimsRaw(ctx context.Context, x *sessionRow, fromIDTok
 	if !p.Enabled {
 		return idClaims{}, "", errors.New("identity provider disabled")
 	}
+	if x.Kind == sessionKindAdmin && (p.AdminClientID == nil || len(p.AdminClientSecretSealed) == 0) {
+		// The admin client was removed (issue #190): no refresh can
+		// succeed again, so the session ends instead of being postponed.
+		return idClaims{}, "", errors.New("identity provider has no admin client")
+	}
 	cl, err := s.providers.get(ctx, p)
 	if err != nil {
 		return idClaims{}, "", errors.Join(errTransient, err)

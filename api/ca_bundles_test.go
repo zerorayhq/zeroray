@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"testing"
 
 	tunnelv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/tunnel/v1"
@@ -16,7 +17,9 @@ func TestWebhookInboundClientCA(t *testing.T) {
 		props := dig(t, doc, "components", "schemas", schema, "properties").(map[string]any)
 		for _, name := range []string{"inbound_client_identity", "inbound_client_ca_pem"} {
 			p, ok := props[name].(map[string]any)
-			if !ok || p["type"] != "string" {
+			// The update takes null to clear the member (issue #190).
+			nullable := schema == "WebhookEndpointUpdate" && fmt.Sprint(p["type"]) == "[string null]"
+			if !ok || p["type"] != "string" && !nullable {
 				t.Errorf("%s.%s: missing or not a string", schema, name)
 			}
 		}

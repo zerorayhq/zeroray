@@ -1296,7 +1296,8 @@ export type components = {
         };
         /** @description JSON merge patch (RFC 7396) for an AdminRoleMapping. Omitted properties keep their value; write-only secrets are replaced only when present. */
         AdminRoleMappingUpdate: {
-            group_display_name?: string;
+            /** @description Absent keeps the name; `null` or an empty string clears it, and it is filled again from the group's name when the group is known. */
+            group_display_name?: string | null;
             /** @description External group ID at the provider. */
             group_id?: string;
             /** @description Identity provider with an `admin_client`. */
@@ -1569,20 +1570,24 @@ export type components = {
         };
         /** @description JSON merge patch (RFC 7396) for an Application. Omitted properties keep their value; write-only secrets are replaced only when present. */
         ApplicationUpdate: {
-            description?: string;
+            /** @description Absent keeps the value; `null` clears it. */
+            description?: string | null;
             enabled?: boolean;
             /** @description Options for protocols http and https; rejected for other protocols. */
             http?: {
-                /** @description Per-application trust bundle that replaces the settings upstream bundle for this application; the private ACME root is always included (FR-CRT-03). Absent means the settings upstream bundle. */
-                ca_bundle_pem?: string;
+                /** @description Per-application trust bundle that replaces the settings upstream bundle for this application; the private ACME root is always included (FR-CRT-03). Absent means the settings upstream bundle. `null` clears it, so the settings upstream bundle applies again. */
+                ca_bundle_pem?: string | null;
                 /** @description Inject `X-Zeroray-User` and `X-Zeroray-Groups` toward the target. */
                 identity_headers?: boolean;
                 max_request_body_bytes?: number;
                 /** @description Send the public hostname as Host instead of the target host. */
                 preserve_host?: boolean;
                 request_timeout_seconds?: number;
-                /** Format: hostname */
-                tls_server_name?: string;
+                /**
+                 * Format: hostname
+                 * @description Name sent as SNI and verified in the upstream certificate instead of the target host. `null` clears it, so the target host is used again.
+                 */
+                tls_server_name?: string | null;
                 /** @description Verify the upstream certificate for protocol https (FR-ACC-07). Disabling it writes an audit entry. */
                 tls_verify?: boolean;
             };
@@ -1605,13 +1610,15 @@ export type components = {
                     private_key_passphrase?: string;
                     /** @description SSH private key. */
                     private_key_pem?: string;
-                    username?: string;
+                    /** @description Absent keeps the value; `null` clears it. */
+                    username?: string | null;
                 };
                 /** @description FR-ACC-05. */
                 file_transfer?: boolean;
                 /** @description RDP-specific options. */
                 rdp?: {
-                    domain?: string;
+                    /** @description Absent keeps the value; `null` clears it. */
+                    domain?: string | null;
                     ignore_certificate?: boolean;
                     /** @enum {string} */
                     security?: "any" | "nla" | "tls" | "rdp";
@@ -1623,7 +1630,7 @@ export type components = {
                      * @enum {string}
                      */
                     mode?: "off" | "on" | "required";
-                    /** @description Retention for this application's recordings; null uses the settings default (90 days, FR-REC-03). */
+                    /** @description Retention for this application's recordings; null uses the settings default (90 days, FR-REC-03). Absent keeps the value; `null` clears it. */
                     retention_days?: number | null;
                 };
                 /** @description SSH only. Absent leaves the pinned key alone. `null` clears it, so the next connection pins the key it learns (trust on first use, section 5.6). An object replaces it with `public_key` (`source` becomes `admin`). Both are audited as `admin.update` with the old and new fingerprints. A change of the target host or port, or of the protocol away from `ssh`, clears the pinned key unless the same request sets one (ADR-0050). Rejected for other protocols. Go clients use `nullable.Nullable`, so leaving the field unset never sends `null` by accident. */
@@ -1757,8 +1764,11 @@ export type components = {
         CertificateUpdate: {
             /** @description Required for source acme. */
             acme?: {
-                /** Format: email */
-                account_email?: string;
+                /**
+                 * Format: email
+                 * @description Absent keeps the value; `null` clears it, so the ACME account has no contact address.
+                 */
+                account_email?: string | null;
                 /**
                  * @description ACME challenge type. `dns-01` is answered by the control plane through the DNS provider, `tls-alpn-01` by every data plane replica on port 443 (ADR-0053). `http-01` is not offered (no inbound port 80, section 4.1) and is rejected with 422 `challenge_not_available`; so is `tls-alpn-01` while not every connected data plane replica supports it.
                  * @enum {string}
@@ -1766,8 +1776,8 @@ export type components = {
                 challenge?: "dns-01" | "http-01" | "tls-alpn-01";
                 /** Format: uri */
                 directory_url?: string;
-                /** @description DNS-01 provider name, for example `google-cloud-dns` (section 5.14). */
-                dns_provider?: string;
+                /** @description DNS-01 provider name, for example `google-cloud-dns` (section 5.14). `null` clears it, as needed when the challenge changes from dns-01 to http-01 or tls-alpn-01. */
+                dns_provider?: string | null;
             };
             /** @description Leaf and chain. Written for source upload, returned for all sources. */
             certificate_pem?: string;
@@ -2096,6 +2106,11 @@ export type components = {
             /** Format: date-time */
             readonly updated_at: string;
         };
+        /** @description The admin client of an identity provider as set by an update (`IdentityProviderUpdate.admin_client`, ADR-0075). */
+        IdentityProviderAdminClientUpdate: {
+            client_id?: string;
+            client_secret?: string;
+        };
         /** @description Request body for creating an IdentityProvider. */
         IdentityProviderCreate: {
             /** @description Separate OIDC client for admin login through this provider (section 5.2). Omit to disallow admin login. */
@@ -2165,11 +2180,11 @@ export type components = {
         };
         /** @description JSON merge patch (RFC 7396) for an IdentityProvider. Omitted properties keep their value; write-only secrets are replaced only when present. */
         IdentityProviderUpdate: {
-            /** @description Separate OIDC client for admin login through this provider (section 5.2). Omit to disallow admin login. */
+            /** @description Separate OIDC client for admin login through this provider (section 5.2). Omit to disallow admin login. `null` removes the admin client and its stored secret, so admin login through this provider is no longer possible; admin role mappings and the approver identity provider setting that name the provider stay and match no login until an admin client is set again. Removing the admin client or changing its `client_id` ends the active admin sessions established through it at once (audited as terminations). */
             admin_client?: {
-                client_id?: string;
-                client_secret?: string;
-            };
+                client_id?: components["schemas"]["IdentityProviderAdminClientUpdate"]["client_id"];
+                client_secret?: components["schemas"]["IdentityProviderAdminClientUpdate"]["client_secret"];
+            } | null;
             /** @description Claim mapping. */
             claims?: {
                 display_name?: string;
@@ -2183,10 +2198,10 @@ export type components = {
             client_secret?: string;
             /** @description Label on the login page. */
             display_name?: string;
-            /** @description Email domains routed to this provider by home realm discovery (FR-IDN-02). */
-            email_domains?: string[];
+            /** @description Email domains routed to this provider by home realm discovery (FR-IDN-02). `null` clears the list, like an empty list. */
+            email_domains?: string[] | null;
             enabled?: boolean;
-            /** @description Entra ID settings; required when type is entra, rejected otherwise. */
+            /** @description Entra ID settings; required when type is entra, rejected otherwise. It cannot be cleared, because the type cannot change; `null` fails with 422 (for an entra provider it is required, and another provider never has it). */
             entra?: {
                 /** @description Resolve groups through Microsoft Graph `transitiveMemberOf` on overage. */
                 resolve_group_overage?: boolean;
@@ -2198,8 +2213,8 @@ export type components = {
              * @description OIDC issuer URL used for discovery.
              */
             issuer?: string;
-            /** @description Claim whose value identifies the same person in the ID tokens of the portal client and of `admin_client` (priority L, ADR-0069). The control plane stores it with the user and refuses an access request decision by the requester under another login. Rejected when type is entra, which always uses the pair `tid` and `oid` (stable across app registrations, unlike the pairwise `sub`); an entra provider must request the `profile` scope so that the ID token carries `oid`, otherwise saving fails with 422. For keycloak the default is `sub`, which is right only while neither client uses a pairwise subject mapper; with pairwise subjects set a claim both clients emit, for example a user attribute mapper for the Keycloak user ID. A login whose ID token lacks the claim still succeeds; that user can neither request nor decide access requests until a login or claim refresh carries it. */
-            person_id_claim?: string;
+            /** @description Claim whose value identifies the same person in the ID tokens of the portal client and of `admin_client` (priority L, ADR-0069). The control plane stores it with the user and refuses an access request decision by the requester under another login. Rejected when type is entra, which always uses the pair `tid` and `oid` (stable across app registrations, unlike the pairwise `sub`); an entra provider must request the `profile` scope so that the ID token carries `oid`, otherwise saving fails with 422. For keycloak the default is `sub`, which is right only while neither client uses a pairwise subject mapper; with pairwise subjects set a claim both clients emit, for example a user attribute mapper for the Keycloak user ID. A login whose ID token lacks the claim still succeeds; that user can neither request nor decide access requests until a login or claim refresh carries it. `null` clears it, so a keycloak provider uses the default `sub` again. */
+            person_id_claim?: string | null;
             scopes?: string[];
         };
         /** @description An open or resolved issue raised by the control plane. Issues resolve automatically when the condition clears. */
@@ -2302,7 +2317,8 @@ export type components = {
         };
         /** @description JSON merge patch (RFC 7396) for a Policy. Omitted properties keep their value; write-only secrets are replaced only when present. */
         PolicyUpdate: {
-            description?: string;
+            /** @description Absent keeps the value; `null` clears it. */
+            description?: string | null;
             document?: components["schemas"]["PolicyDocument"];
             /** @description A disabled policy denies (section 7.4). */
             enabled?: boolean;
@@ -2431,7 +2447,8 @@ export type components = {
         };
         /** @description JSON merge patch (RFC 7396) for a RayGroup. Omitted properties keep their value; write-only secrets are replaced only when present. */
         RayGroupUpdate: {
-            description?: string;
+            /** @description Absent keeps the value; `null` clears it. */
+            description?: string | null;
             name?: string;
         };
         /** @description One page of Ray resources. */
@@ -2442,7 +2459,8 @@ export type components = {
         };
         /** @description JSON merge patch (RFC 7396) for a Ray. Omitted properties keep their value; write-only secrets are replaced only when present. */
         RayUpdate: {
-            description?: string;
+            /** @description Absent keeps the value; `null` clears it. */
+            description?: string | null;
             name?: string;
         };
         /** @description Index entry of a session recording (IF-10, FR-REC-03). */
@@ -2641,8 +2659,8 @@ export type components = {
                 idle_timeout_seconds?: number;
             };
             upstream_trust?: {
-                /** @description Default trust bundle for HTTPS targets; the private ACME root is always included (FR-CRT-03). */
-                ca_bundle_pem?: string;
+                /** @description Default trust bundle for HTTPS targets; the private ACME root is always included (FR-CRT-03). `null` or an empty string clears it. */
+                ca_bundle_pem?: string | null;
             };
         };
         /** @description SiemDestination as returned by the API. */
@@ -2720,10 +2738,17 @@ export type components = {
             /** @description Cursor for the next page; null on the last page. */
             next_cursor: string | null;
         };
+        /** @description The trust settings of a SIEM destination as set by an update (`SiemDestinationUpdate.tls`, ADR-0075). */
+        SiemDestinationTlsUpdate: {
+            /** @description Absent keeps the value; `null` or an empty string clears it, so the system trust store applies. */
+            ca_bundle_pem?: string | null;
+            /** @description Absent keeps the value; `null` or an empty string clears it, so `host` is verified. */
+            server_name?: string | null;
+        };
         /** @description JSON merge patch (RFC 7396) for a SiemDestination. Omitted properties keep their value; write-only secrets are replaced only when present. */
         SiemDestinationUpdate: {
-            /** @description Event classes to export; empty or absent means all. */
-            classes?: ("access" | "auth" | "admin" | "system")[];
+            /** @description Event classes to export; empty or absent means all. `null` clears the list, so all classes are exported. */
+            classes?: ("access" | "auth" | "admin" | "system")[] | null;
             enabled?: boolean;
             /**
              * @description ArcSight CEF or structured key-value (FR-AUD-04).
@@ -2733,11 +2758,11 @@ export type components = {
             host?: string;
             name?: string;
             port?: number;
-            /** @description Trust settings for tcp_tls. */
+            /** @description Trust settings for tcp_tls. `null` clears both settings, like an empty object. */
             tls?: {
-                ca_bundle_pem?: string;
-                server_name?: string;
-            };
+                ca_bundle_pem?: components["schemas"]["SiemDestinationTlsUpdate"]["ca_bundle_pem"];
+                server_name?: components["schemas"]["SiemDestinationTlsUpdate"]["server_name"];
+            } | null;
             /**
              * @description RFC 5424 syslog over TLS; UDP is optional and unencrypted.
              * @enum {string}
@@ -2881,8 +2906,8 @@ export type components = {
         };
         /** @description JSON merge patch (RFC 7396) for a WebhookEndpoint. Omitted properties keep their value; write-only secrets are replaced only when present. */
         WebhookEndpointUpdate: {
-            /** @description Trust bundle for the outbound TLS connection. */
-            ca_bundle_pem?: string;
+            /** @description Trust bundle for the outbound TLS connection. `null` or an empty string clears it. */
+            ca_bundle_pem?: string | null;
             /** @description Verdict cache lifetime when a response or push carries no ttl. */
             default_ttl_seconds?: number;
             /** @description Shared secret for HMAC-SHA256 signatures in both directions. Stored encrypted, never returned. */
@@ -2892,10 +2917,10 @@ export type components = {
              * @enum {string}
              */
             inbound_auth?: "hmac" | "mutual_tls";
-            /** @description PEM bundle of the CA certificates that issue the external system's client certificates; required when inbound_auth is mutual_tls (ADR-0041), which the control plane checks when the endpoint is saved. */
-            inbound_client_ca_pem?: string;
-            /** @description Expected client certificate subject alternative name (URI or DNS) when inbound_auth is mutual_tls. */
-            inbound_client_identity?: string;
+            /** @description PEM bundle of the CA certificates that issue the external system's client certificates; required when inbound_auth is mutual_tls (ADR-0041), which the control plane checks when the endpoint is saved. `null` or an empty string clears it; rejected with 422 while `inbound_auth` is `mutual_tls`. */
+            inbound_client_ca_pem?: string | null;
+            /** @description Expected client certificate subject alternative name (URI or DNS) when inbound_auth is mutual_tls. `null` or an empty string clears it; rejected with 422 while `inbound_auth` is `mutual_tls`. */
+            inbound_client_identity?: string | null;
             name?: string;
             timeout_ms?: number;
             /**
@@ -3221,6 +3246,7 @@ export type SchemaEnrollmentTokenList = components['schemas']['EnrollmentTokenLi
 export type SchemaEvaluationRequest = components['schemas']['EvaluationRequest'];
 export type SchemaEvaluationResult = components['schemas']['EvaluationResult'];
 export type SchemaIdentityProvider = components['schemas']['IdentityProvider'];
+export type SchemaIdentityProviderAdminClientUpdate = components['schemas']['IdentityProviderAdminClientUpdate'];
 export type SchemaIdentityProviderCreate = components['schemas']['IdentityProviderCreate'];
 export type SchemaIdentityProviderList = components['schemas']['IdentityProviderList'];
 export type SchemaIdentityProviderUpdate = components['schemas']['IdentityProviderUpdate'];
@@ -3256,6 +3282,7 @@ export type SchemaSettingsUpdate = components['schemas']['SettingsUpdate'];
 export type SchemaSiemDestination = components['schemas']['SiemDestination'];
 export type SchemaSiemDestinationCreate = components['schemas']['SiemDestinationCreate'];
 export type SchemaSiemDestinationList = components['schemas']['SiemDestinationList'];
+export type SchemaSiemDestinationTlsUpdate = components['schemas']['SiemDestinationTlsUpdate'];
 export type SchemaSiemDestinationUpdate = components['schemas']['SiemDestinationUpdate'];
 export type SchemaSshHostKeyUpdate = components['schemas']['SshHostKeyUpdate'];
 export type SchemaTemporaryGrant = components['schemas']['TemporaryGrant'];
@@ -4223,11 +4250,13 @@ export interface operations {
             content: {
                 /**
                  * @example {
+                 *       "description": null,
                  *       "target": {
                  *         "port": 8443
                  *       },
                  *       "http": {
-                 *         "tls_verify": false
+                 *         "tls_verify": false,
+                 *         "tls_server_name": null
                  *       }
                  *     }
                  */

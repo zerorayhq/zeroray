@@ -12,6 +12,7 @@ import (
 	"github.com/zerorayhq/zeroray/internal/contracts"
 	"github.com/zerorayhq/zeroray/internal/controlplane/core/adminaudit"
 	"github.com/zerorayhq/zeroray/internal/controlplane/core/store"
+	"github.com/zerorayhq/zeroray/internal/platform/mergepatch"
 	"github.com/zerorayhq/zeroray/internal/platform/problem"
 )
 
@@ -157,9 +158,7 @@ func (s *Server) UpdateRayGroup(ctx context.Context, req adminapi.UpdateRayGroup
 		if req.Body.Name != nil {
 			next.Name = *req.Body.Name
 		}
-		if req.Body.Description != nil {
-			next.Description = req.Body.Description
-		}
+		mergepatch.Ptr(&next.Description, req.Body.Description)
 		row, err := store.UpdateRayGroup(ctx, tx, next)
 		if err != nil {
 			return err
@@ -362,9 +361,7 @@ func (s *Server) UpdateRay(ctx context.Context, req adminapi.UpdateRayRequestObj
 		if req.Body.Name != nil {
 			next.Name = *req.Body.Name
 		}
-		if req.Body.Description != nil {
-			next.Description = req.Body.Description
-		}
+		mergepatch.Ptr(&next.Description, req.Body.Description)
 		row, err := store.UpdateRay(ctx, tx, next)
 		if err != nil {
 			return err
