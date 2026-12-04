@@ -7,6 +7,7 @@ flow A, and the requirement traceability report for gate M1 (NFR-QA-01). Design:
 | --- | --- |
 | `flow_a_test.go`, `flow_c_test.go` | Go scenarios, run against the simulated or a live system |
 | `access_request_test.go` | Time-limited access with approval (ADR-0069, priority L), live only: request, refusal order, API-token approval refused, rejection and cancellation; with an approver login also no self-decision, the approver identity provider rule, approval, use, revocation within 10 seconds and, optionally, expiry |
+| `metrics_test.go` | Live only: after one allowed and one denied access through a ray, scrapes every component through `ZERORAY_E2E_SCRAPE_CMD`, checks each exposition against `api/spec/observability.md` and that every metric of the shipped Grafana dashboards and alert rules is exported, except the after-event metrics of `deploy/grafana/metrics-after-event.yaml` (FR-MON-02, FR-MON-05) |
 | `security_test.go` | Security tests of the threat model ([docs/security/threat-model.md](../../docs/security/threat-model.md)): stolen session cookie replayed from another browser, MFA required by policy (FR-IDN-04) |
 | `harness/` | Configuration, login driver (password and TOTP), API clients, flow helpers |
 | `harness/sim/` | Real data plane (edge, tunnel server) and ray with a simulated control plane and identity provider |
@@ -55,6 +56,7 @@ never logged; keep them out of the repository.
 | `ZERORAY_E2E_APPROVER_USER`, `ZERORAY_E2E_APPROVER_PASSWORD` | no | Person who approves access requests in the admin UI through the identity provider's `admin_client`; default the allowed user |
 | `ZERORAY_E2E_APPROVER_GROUP` | no | A group of the approver that the access request scenario maps to Access Approver for its run (and removes again); default `ZERORAY_E2E_ALLOWED_GROUP` |
 | `ZERORAY_E2E_ACCESS_EXPIRY` | no | `1` also lets a 15-minute temporary grant expire (FR-POL-10); run `go test` with `-timeout 30m` |
+| `ZERORAY_E2E_SCRAPE_CMD` | for the metrics check | Writes the `/metrics` output of every control plane and data plane instance and of the ray named in `ZERORAY_E2E_RAY_NAME` to `ZERORAY_E2E_SCRAPE_DIR`, one `<component>-<instance>.prom` file each (`ci/scripts/k3d-scrape-metrics.sh`, which the k3d install writes); without it the metrics check skips |
 | `ZERORAY_E2E_TIMEOUT` | no | Wait for eventual states, default `60s` |
 | `ZERORAY_E2E_CONTROLPLANE_STOP_CMD`, `ZERORAY_E2E_CONTROLPLANE_START_CMD` | for the control plane drill | Make the control plane unreachable for the data plane and bring it back; each returns once the state is reached |
 | `ZERORAY_E2E_DATAPLANE_KILL_CMD` | for the replica drill | Kills one data plane replica without a graceful shutdown |
