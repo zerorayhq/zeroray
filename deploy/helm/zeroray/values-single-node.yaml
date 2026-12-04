@@ -83,6 +83,10 @@ keycloak:
     enabled: true
     service:
       type: ClusterIP
+    # The login pages say "ZeroRay", not the test realm's development
+    # wording (install.sh REALM_DISPLAY_NAME; it also renames a realm an
+    # earlier installation imported).
+    realmDisplayName: ZeroRay
     # TLS ends at the front, which sets X-Forwarded-*.
     proxyHeaders: xforwarded
     # The front blocks /admin on keycloak.<domain>; the admin console runs

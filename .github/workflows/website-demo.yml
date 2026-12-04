@@ -1,0 +1,155 @@
+# Records the website demo videos on a fresh k3d installation (website/demo/README.md).
+# Runs on pull requests labeled "record-demo" and by hand; uploads the videos as an artifact.
+name: Website demo videos
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled, synchronize]
+
+permissions:
+  contents: write  # only to push the takes to a demo-videos/<run> branch for review
+
+concurrency:
+  group: website-demo-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  record:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'record-demo')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      KEEP_CLUSTER: "1"
+      BACKUP_DRILL: "0"
+      E2E_ENV_FILE: /tmp/e2e/e2e.env
+      DEMO_OUT: /tmp/demo/raw
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: azure/setup-helm@v4
+      - name: Install k3d and ffmpeg
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/v5.8.3/install.sh | TAG=v5.8.3 bash
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Helm install on k3d
+        run: |
+          mkdir -p /tmp/e2e /tmp/demo
+          deploy/ci/k3d-install.sh 2>&1 | tee /tmp/demo/install.log
+          test "${PIPESTATUS[0]}" = 0 || { ci/scripts/k3d-diagnostics.sh install; exit 1; }
+      - name: Sample applications and browser fixture
+        run: |
+          set -a; . "$E2E_ENV_FILE"; set +a
+          go run ./test/e2e/cmd/e2eprepare -out bin/e2e/browser-fixture.json
+          for u in $(jq -r '.portal_url, .app_url' bin/e2e/browser-fixture.json); do
+            h=${u#*://}; h=${h%%[:/]*}; d=${h#*.}
+            for name in "$h" "beach-bar.$d" "wiki.$d"; do
+              case "$name" in *.localhost) grep -q " $name\$" /etc/hosts || echo "127.0.0.1 $name" | sudo tee -a /etc/hosts ;; esac
+            done
+          done
+      - name: Weather webhook in the cluster
+        # In the cluster because k3d's load balancer holds port 443 on the host, and the control plane
+        # may only call webhook endpoints on 443 (controlplane.networkPolicy.externalEgressPorts).
+        run: |
+          cd /tmp/demo
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=weather.weather.svc" \
+            -addext "subjectAltName=DNS:weather.weather.svc,DNS:weather.weather.svc.cluster.local" \
+            -keyout weather.key -out weather.crt 2>/dev/null
+          secret=$(openssl rand -hex 32); echo "::add-mask::$secret"; echo "WEATHER_SECRET=$secret" >> "$GITHUB_ENV"
+          kubectl create namespace weather
+          kubectl -n weather create secret generic weather --from-file=tls.crt=weather.crt --from-file=tls.key=weather.key \
+            --from-literal=hmac="$secret"
+          kubectl -n weather create configmap weather-code --from-file="$GITHUB_WORKSPACE/website/demo/weather-webhook/weather_webhook.py"
+          kubectl apply -f - <<'YAML'
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata: {name: weather, namespace: weather}
+          spec:
+            replicas: 1
+            selector: {matchLabels: {app: weather}}
+            template:
+              metadata: {labels: {app: weather}}
+              spec:
+                containers:
+                  - name: weather
+                    image: python:3.13-slim
+                    command: ["sh", "-c", "echo '{\"weather_code\": 0, \"temperature_2m\": 24}' > /data/weather.json && exec python3 -u /code/weather_webhook.py"]
+                    env:
+                      - {name: PORT, value: "443"}
+                      - {name: TLS_CERT, value: /tls/tls.crt}
+                      - {name: TLS_KEY, value: /tls/tls.key}
+                      - {name: WEATHER_FILE, value: /data/weather.json}
+                      - {name: VERDICT_TTL, value: "60"}
+                      - {name: PUSH_INSECURE, value: "1"}
+                      - {name: CALLBACK_URL, value: "https://zeroray-controlplane.zeroray-controlplane.svc/api/webhook/v1/verdicts"}
+                      - name: WEBHOOK_SECRET
+                        valueFrom: {secretKeyRef: {name: weather, key: hmac}}
+                    ports: [{containerPort: 443}]
+                    readinessProbe: {tcpSocket: {port: 443}, periodSeconds: 2}
+                    volumeMounts:
+                      - {name: code, mountPath: /code}
+                      - {name: tls, mountPath: /tls}
+                      - {name: data, mountPath: /data}
+                volumes:
+                  - {name: code, configMap: {name: weather-code}}
+                  - {name: tls, secret: {secretName: weather}}
+                  - {name: data, emptyDir: {}}
+          ---
+          apiVersion: v1
+          kind: Service
+          metadata: {name: weather, namespace: weather}
+          spec:
+            selector: {app: weather}
+            ports: [{port: 443, targetPort: 443}]
+          YAML
+          kubectl -n weather rollout status deploy/weather --timeout=180s
+          kubectl -n weather exec deploy/weather -- python3 -c "import urllib.request,ssl; print(urllib.request.urlopen('https://localhost/verdict?city=seville', context=ssl._create_unverified_context()).read().decode())"
+      - name: Record
+        run: |
+          set -a; . "$E2E_ENV_FILE"; set +a
+          export ALICE_PASSWORD=$(kubectl -n zeroray-controlplane get secret zeroray-generated -o jsonpath='{.data.alice-password}' | base64 -d)
+          [ -n "$ALICE_PASSWORD" ] || { kubectl get secret -A | grep generated; exit 1; }
+          export ZERORAY_E2E_BROWSER_FIXTURE="$GITHUB_WORKSPACE/bin/e2e/browser-fixture.json"
+          export INSTALL_LOG=/tmp/demo/install.log WEATHER_URL=https://weather.weather.svc/verdict
+          export WEATHER_CA=/tmp/demo/weather.crt NODE_TLS_REJECT_UNAUTHORIZED=0
+          export WEATHER_SET_CMD="kubectl -n weather exec -i deploy/weather -- sh -c 'cat > /data/weather.json'"
+          cd test/e2e/tour
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx playwright install --with-deps chromium webkit
+          cp "$GITHUB_WORKSPACE/website/demo/record/record.mjs" ./demo-record.mjs
+          node demo-record.mjs
+      - name: Assemble
+        if: always()
+        run: website/demo/record/assemble.sh /tmp/demo/raw /tmp/demo/out || true
+      - name: Publish the results to the branch demo-videos/${{ github.run_id }}
+        # Lets agents without artifact access review the takes; the branch is deleted after review.
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/demo/publish && cd /tmp/demo/publish
+          cp /tmp/demo/out/* . 2>/dev/null || true
+          mkdir -p debug && cp /tmp/demo/raw/debug/*.png /tmp/demo/raw/debug/*.txt debug/ 2>/dev/null || true
+          cp /tmp/demo/raw/failures.txt . 2>/dev/null || true
+          kubectl -n weather logs deploy/weather > weather.log 2>&1 || true
+          kubectl -n zeroray-controlplane logs -l app.kubernetes.io/component=controlplane --tail=-1 --prefix 2>&1 | grep -i -E 'webhook|verdict|policy' | tail -300 > controlplane.log || true
+          git init -q -b demo && git add -A
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "Demo videos from run ${{ github.run_id }}"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" "demo:refs/heads/demo-videos/${{ github.run_id }}"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: demo-videos
+          path: |
+            /tmp/demo/out/
+            /tmp/demo/raw/
+          retention-days: 7

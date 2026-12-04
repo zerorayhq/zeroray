@@ -568,6 +568,13 @@ keycloak:
     # values; the realm name is read from the file. Pass with
     # --set-file keycloak.bundled.realmTemplate=<file>.
     realmTemplate: ""
+    # Name the login and account pages show (the realm's displayName),
+    # replacing the realm file's. Empty keeps the file's, which for the
+    # test realm says "development (fixture data only)": right for
+    # development and CI, wrong for an installation people log in to. The
+    # single-node profile sets "ZeroRay" (issue #167). Applies when Keycloak
+    # imports the realm, that is to a new realm only.
+    realmDisplayName: ""
     # Add the "amr" claim to the realm (FR-IDN-04): a browser flow whose
     # password and OTP forms carry the reference values pwd and otp, and the
     # AMR mapper on the zeroray-controlplane client. Parts the realm file

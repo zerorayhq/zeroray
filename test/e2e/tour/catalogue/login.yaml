@@ -267,3 +267,19 @@ features:
       - The user's portal API answers 401 within 10 seconds.
       - The session shows the end reason terminated and the termination is audited.
     spec: scenarios/login/session-terminate.spec.ts
+
+  - id: login.single-node-identity-provider-pages
+    title: The bundled identity provider of a single-node install shows the product name and no internal redirect
+    requirements: [FR-IDN-01]
+    owner: { ws: 12, agent: platform-engineer }
+    status: planned
+    note: Single-node installer only (deploy/single-node/install.sh, issues 166 and 167); the k3d installation keeps the test realm's fixture name and has no front. Activate when a tour profile targets a single-node install; deploy/single_node_install_test.go covers the generated configuration.
+    level: smoke
+    roles: [user-allowed]
+    covers: {}
+    steps:
+      - The allowed user opens https://keycloak.<domain>/ in the browser.
+      - The allowed user opens the portal and is sent to the identity provider's login page.
+    expect:
+      - The identity provider root ends on the realm's account console under https://keycloak.<domain>/, never on localhost or /admin.
+      - The login page title is the configured display name (default ZeroRay) and does not mention development or fixture data.

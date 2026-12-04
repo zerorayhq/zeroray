@@ -74,7 +74,8 @@ load balancer), so it sees the real address of every client.
 - Ubuntu 22.04 or 24.04, amd64 or arm64, freshly installed. K3s is installed by the script (default release
   `v1.31.5+k3s1`, the one CI runs; `K3S_VERSION` to change it). An existing K3s is reused, but its bundled
   Traefik is turned off. It must enforce NetworkPolicies with its built-in controller (the default): the script
-  refuses a K3s started with `disable-network-policy` or with `flannel-backend: none`.
+  refuses a K3s started with `disable-network-policy` or with `flannel-backend: none`. The script pins the K3s
+  node name (see [Host name changes](#host-name-changes)).
 - At least 4 vCPU, 8 GB RAM and 40 GB disk.
 - Root access (`sudo`), and `curl` and `python3` (present on a standard Ubuntu server).
 - Nothing else listening on ports 80 and 443, including other `LoadBalancer` Services on those ports.
@@ -135,7 +136,8 @@ sudo DOMAIN=demo.example.com ADMIN_ALLOW=203.0.113.0/24 ./install.sh
 The script takes 5 to 15 minutes. It logs each step and does, in order:
 
 1. Checks the host, the DNS records and the settings.
-2. Installs K3s without its Traefik (if K3s is missing), and Helm from the bundle.
+2. Installs K3s without its Traefik (if K3s is missing) with a pinned node name, waits until the node is
+   registered and ready, and installs Helm from the bundle.
 3. Imports the images from the bundle into K3s.
 4. Installs the chart with `values-single-node.yaml`, with the break-glass token turned on for the setup.
 5. Starts the front and waits for the first Let's Encrypt certificate.
@@ -159,9 +161,11 @@ Rerunning the script is safe: finished steps are skipped. Settings are environme
 | `PUBLIC_IP` | what `portal.<domain>` resolves to | Address used for the DNS check |
 | `EXTRA_VALUES` | empty | Your own additional Helm values file |
 | `K3S_VERSION` | `v1.31.5+k3s1` | K3s release, used only when K3s is not installed yet |
+| `NODE_NAME` | the node of an existing K3s, else the host name | K3s node name, pinned in `/etc/rancher/k3s/config.yaml.d/40-zeroray-node-name.yaml` (see [Host name changes](#host-name-changes)) |
+| `REALM_DISPLAY_NAME` | `ZeroRay` | Name the Keycloak login and account pages show (letters, digits, spaces, `.`, `-`, `_`, parentheses; at most 64). Unset, a rerun replaces only the test fixture's development wording and keeps a name you gave the realm in Keycloak's console; set, it always applies |
 | `STATE_DIR` | `/var/lib/zeroray-install` | Install state (mode 0700) |
 | `RESET` | empty | `1` deletes the earlier installation and all its data first |
-| `UNINSTALL` | empty | `1` removes the installation instead of installing; see [Remove or start over](#remove-or-start-over) (with `UNINSTALL_DATA`, `UNINSTALL_K3S`, `DRY_RUN`) |
+| `UNINSTALL` | empty | `1` removes the installation instead of installing; see [Remove or start over](#remove-or-start-over) (with `UNINSTALL_DATA`, `UNINSTALL_K3S`, `UNINSTALL_UNMARKED`, `DRY_RUN`) |
 
 At the end the script prints the URLs.
 
@@ -294,6 +298,9 @@ Create users in realm `zeroray-dev` and put them in group `engineering` (users),
 (System Administrators) or `zeroray-policy-admins` (Policy Administrators). Keycloak keeps its data on the volume `zeroray-keycloak-data`, so users and their second
 factors survive restarts and upgrades.
 
+The public `https://keycloak.<domain>/` sends browsers to the realm's account console
+(`https://keycloak.<domain>/realms/zeroray-dev/account/`); `/admin` there answers 404.
+
 To use your organization's identity provider (Keycloak or Microsoft Entra ID) instead, see
 [identity-providers.md](../../docs/operations/identity-providers.md).
 
@@ -316,9 +323,41 @@ as before. Data, users and applications stay. Rays on other hosts are upgraded a
 Never change chart objects by hand (`kubectl edit`, `kubectl set image`): the next run of the script would
 conflict with them. Put changes in an `EXTRA_VALUES` file.
 
+**From v0.1.0-rc.1 or rc.2.** The first run of a later installer also:
+
+- pins the K3s node name to the node the installation runs on (see [Host name changes](#host-name-changes)). If
+  the host was restarted already and K3s lists two nodes, the installer takes the one the control plane pods are
+  bound to, restarts K3s under that name and names the other node for you to delete;
+- renames the realm from "ZeroRay development (fixture data only)" to `REALM_DISPLAY_NAME` (default `ZeroRay`);
+  a name you already gave the realm in Keycloak's console stays unless you set `REALM_DISPLAY_NAME`;
+- sends `https://keycloak.<domain>/` to the account console instead of `http://localhost:8080/admin/`.
+
+These installers recorded nothing about the K3s and Helm they installed; for their removal see
+[K3s and Helm of rc.1 and rc.2](#k3s-and-helm-of-rc1-and-rc2).
+
 **Data plane join token.** The data plane joins with a token valid for one year. Before it expires (or after it
 was revoked), delete `/var/lib/zeroray-install/join-ca-fingerprint` and rerun the script: it creates a new
 token and updates the Secret.
+
+## Host name changes
+
+K3s registers its node under the host name it finds at start. On cloud VMs the host name can differ between
+boots (for example the short name before the guest agent sets the full one), and K3s then registers a second
+node: the pods stay bound to the old one, which turns `NotReady`, and ports 80 and 443 stop answering. The
+installer therefore pins the node name in `/etc/rancher/k3s/config.yaml.d/40-zeroray-node-name.yaml`: the
+node of an existing K3s, otherwise the current host name (`NODE_NAME` to choose another). When your own K3s
+configuration already sets `node-name` (`config.yaml`, another drop-in, `K3S_NODE_NAME` or `--node-name`), the
+installer leaves it alone.
+
+To repair a host that an older installer set up and that lost its node at a restart, rerun the installer of
+this version (see [Upgrade](#upgrade)), or by hand:
+
+```sh
+sudo kubectl get nodes                                    # the old node NotReady, a new one Ready
+printf 'node-name: "%s"\n' <old node name> | sudo tee /etc/rancher/k3s/config.yaml.d/40-zeroray-node-name.yaml
+sudo systemctl restart k3s
+sudo kubectl delete node <new node name>                  # once the old node is Ready again
+```
 
 ## Backup
 
@@ -368,6 +407,7 @@ sudo UNINSTALL=1 DRY_RUN=1 ./install.sh           # print the steps, change noth
 sudo UNINSTALL=1 ./install.sh                     # remove; asks before deleting the data
 sudo UNINSTALL=1 UNINSTALL_DATA=1 ./install.sh    # remove, data included, without asking
 sudo UNINSTALL=1 UNINSTALL_DATA=1 UNINSTALL_K3S=1 ./install.sh   # also remove K3s
+sudo UNINSTALL=1 UNINSTALL_DATA=1 UNINSTALL_K3S=1 UNINSTALL_UNMARKED=1 ./install.sh   # also K3s and Helm of rc.1/rc.2
 ```
 
 | Removed | Always | With the data |
@@ -380,6 +420,7 @@ sudo UNINSTALL=1 UNINSTALL_DATA=1 UNINSTALL_K3S=1 ./install.sh   # also remove K
 | Images of the installation (ZeroRay, chart dependencies, front); an image another pod still runs stays | yes | yes |
 | GeoIP refresh: `zeroray-geoip-update.timer`, `.service`, `/usr/local/sbin/zeroray-geoip-update`, user `zeroray-geoip` | yes | yes |
 | K3s drop-in `/etc/rancher/k3s/config.yaml.d/50-zeroray.yaml` (K3s restarts and deploys its bundled Traefik again) | yes | yes |
+| K3s drop-in `/etc/rancher/k3s/config.yaml.d/40-zeroray-node-name.yaml` (the pinned node name). Kept when K3s stays and its node name is not the host name: without it the K3s restart of the removal would register a new node and leave your other workloads on a `NotReady` one; the script says how to remove it later | yes | yes |
 | `/etc/rancher/k3s/registries.yaml` and `/usr/local/bin/helm`, when the installer wrote them | yes | yes |
 | `/var/lib/zeroray` (GeoIP database) and `/var/lib/zeroray-install` (`STATE_DIR`, install state and secrets) | kept | yes |
 
@@ -390,9 +431,25 @@ leaves them on uninstall (`helm.sh/resource-policy: keep`); the volumes stay und
 Rerun with `UNINSTALL=1 UNINSTALL_DATA=1` to delete them later. Back up first (see [Backup](#backup)) if you may need it.
 
 **K3s** stays unless `UNINSTALL_K3S=1`, and goes only together with the data (its removal deletes every volume)
-and only when the installer installed it (it records that in `STATE_DIR`; installations from a version before
-this mode have no record). Otherwise remove it yourself with `sudo /usr/local/bin/k3s-uninstall.sh`, which also
-deletes everything else in the cluster.
+and only when the installer installed it (it records that in `STATE_DIR`). Otherwise remove it yourself with
+`sudo /usr/local/bin/k3s-uninstall.sh`, which also deletes everything else in the cluster. When the first run of
+the installer finds K3s or Helm already installed, it records them as yours (`found-k3s`, `found-helm`), and the
+removal never offers to remove them.
+
+### K3s and Helm of rc.1 and rc.2
+
+The installers of v0.1.0-rc.1 and rc.2 installed K3s `v1.31.5+k3s1` and Helm `v3.19.0` when they were missing,
+but recorded nothing. The removal treats K3s and Helm without a record as possibly theirs when `STATE_DIR` holds
+an earlier installer run and the versions are exactly these, and then still asks, because you may have installed
+them yourself:
+
+- `UNINSTALL_UNMARKED=1` removes them (K3s only together with `UNINSTALL_K3S=1` and the data);
+- `UNINSTALL_UNMARKED=0` keeps them;
+- unset, the script asks once on the terminal (type `remove`; one answer covers both K3s and Helm), and keeps
+  them without a terminal. `DRY_RUN=1` lists them.
+
+K3s or Helm of another version, or recorded as yours, is never removed. To remove them by hand instead:
+`sudo /usr/local/bin/k3s-uninstall.sh` (after the removal with `UNINSTALL_DATA=1`) and `sudo rm /usr/local/bin/helm`.
 
 `UNINSTALL`, `UNINSTALL_K3S` and `DRY_RUN` take `1`, `0` (off) or nothing; any other value stops the script.
 Before it changes anything, the removal checks `STATE_DIR`: it refuses system and user directories (after
@@ -416,6 +473,8 @@ removed: delete it yourself.
 | `bundle files do not match SHA256SUMS`, `cannot import ...` or `image ... expected config ...` | The bundle is damaged or for another architecture: unpack a fresh copy. |
 | `LoadBalancer Services already use ports 80 or 443` | Another ingress (for example the bundled Traefik of an older K3s setup) holds the ports: remove it. |
 | `... without its network policy controller ...` | The existing K3s does not enforce NetworkPolicies; see Requirements. |
+| `K3s registered no node ...` or `K3s node ... not ready` | `sudo journalctl -u k3s`; `sudo kubectl get nodes`. Rerunning the installer is safe. |
+| `K3s has several nodes ...`, or after a restart pods `Pending`/`Unknown` and ports 80 and 443 silent | The host name changed and K3s registered a second node: see [Host name changes](#host-name-changes). |
 | A pod shows `ErrImageNeverPull` | An image of the bundle is missing in K3s: rerun the installer of the bundle, which imports it again. |
 | `cannot pull ...` (checkout without bundle) | `TAG` must exist in the registry; the token needs `read_registry`. |
 | `no trusted certificate on https://keycloak...` | Ports 80 and 443 must reach the server from the internet. `sudo kubectl -n zeroray-front logs deploy/front` shows the Let's Encrypt errors. Let's Encrypt limits failed attempts; fix the cause before retrying. |
@@ -445,4 +504,5 @@ These hold for this installation only (ADR-0058):
   not the wildcard certificate over DNS-01 that the control plane will manage itself (FR-CRT-02).
 - **New web applications** need a rerun of the script to get a route and a certificate on the front.
 - **Test realm.** The realm comes from `test/fixtures/keycloak`: fixed user names, a second factor required
-  (security key first by default, TOTP as an alternative).
+  (security key first by default, TOTP as an alternative). Its login pages show `REALM_DISPLAY_NAME`, not the
+  fixture's development wording; its name stays `zeroray-dev` (it is part of the token issuer URL).

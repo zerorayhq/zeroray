@@ -800,3 +800,16 @@ control plane uses MinIO's root key pair (test dependency only).
 {{- end -}}
 {{- toJson $r -}}
 {{- end -}}
+
+{{/*
+zeroray.kc.withDisplayName: the realm JSON (first argument) with the display
+name (second argument) that Keycloak's login and account pages show, from
+keycloak.bundled.realmDisplayName (issue #167). An HTML display name in the
+realm file goes, so the plain name is the one shown.
+*/}}
+{{- define "zeroray.kc.withDisplayName" -}}
+{{- $r := index . 0 | mustFromJson -}}
+{{- $_ := set $r "displayName" (index . 1 | toString) -}}
+{{- $_ := unset $r "displayNameHtml" -}}
+{{- $r | mustToJson -}}
+{{- end -}}

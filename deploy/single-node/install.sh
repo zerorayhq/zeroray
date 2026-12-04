@@ -51,13 +51,19 @@
 #                        reachable from anywhere
 #   EXTRA_VALUES         additional Helm values file
 #   K3S_VERSION          K3s release to install when K3s is missing
+#   NODE_NAME            K3s node name, pinned in a K3s drop-in so that a
+#                        restart keeps it even when the host name changes
+#                        (cloud VMs, Spot preemption); default: the node of
+#                        an existing K3s, else the host name
+#   REALM_DISPLAY_NAME   name the login pages show (default "ZeroRay")
 #   STATE_DIR            install state (default /var/lib/zeroray-install)
 #   RESET=1              remove an earlier installation first (all data!)
 #
 # Removal (UNINSTALL=1; DOMAIN and the other settings are not needed):
 #   UNINSTALL=1          remove what this script created: the Helm release,
 #                        the front, the ray, the CoreDNS key, the K3s
-#                        drop-in that disables Traefik, the GeoIP refresh and
+#                        drop-ins that disable Traefik and pin the node
+#                        name, the GeoIP refresh and
 #                        its user, Helm and the registry credentials (if this
 #                        script installed them) and the images
 #   UNINSTALL_DATA       1: also delete the data (namespaces with their
@@ -66,6 +72,12 @@
 #                        a terminal and keeps the data when it cannot ask.
 #   UNINSTALL_K3S=1      also uninstall K3s, only if this script installed it
 #                        and only together with the data
+#   UNINSTALL_UNMARKED   K3s and Helm that an installer before v0.1.0 (rc.1,
+#                        rc.2) installed carry no marker. When their version
+#                        and the install state match such an installer:
+#                        1 removes them too (K3s only with UNINSTALL_K3S=1),
+#                        0 keeps them; unset, the script asks on a terminal
+#                        and keeps them when it cannot ask.
 #   DRY_RUN=1            print the removal steps without changing anything
 #                        (as root too: the install state is root-only)
 #
@@ -108,6 +120,10 @@ EXTRA_VALUES=${EXTRA_VALUES:-}
 # The release CI runs (deploy/ci/k3d-install.sh); the install script of the
 # same tag verifies the binary.
 K3S_VERSION=${K3S_VERSION:-v1.31.5+k3s1}
+NODE_NAME=${NODE_NAME:-}
+# Set by the operator: also renames a realm renamed in the console since.
+REALM_DISPLAY_NAME_SET=${REALM_DISPLAY_NAME:+1}
+REALM_DISPLAY_NAME=${REALM_DISPLAY_NAME:-ZeroRay}
 RESET=${RESET:-}
 TIMEOUT=${TIMEOUT:-15m}
 HELM_VERSION=v3.19.0
@@ -130,6 +146,7 @@ fi
 UNINSTALL=${UNINSTALL:-}
 UNINSTALL_DATA=${UNINSTALL_DATA:-}
 UNINSTALL_K3S=${UNINSTALL_K3S:-}
+UNINSTALL_UNMARKED=${UNINSTALL_UNMARKED:-}
 DRY_RUN=${DRY_RUN:-}
 # Switches take "", 0 or 1 only; 0 is off, as if unset.
 for flag in UNINSTALL UNINSTALL_K3S DRY_RUN; do
@@ -140,6 +157,11 @@ for flag in UNINSTALL UNINSTALL_K3S DRY_RUN; do
   esac
 done
 unset flag
+# Three states: 1 remove, 0 keep without asking, empty ask.
+case "$UNINSTALL_UNMARKED" in
+  ""|0|1) ;;
+  *) printf 'zeroray-install: FAIL: UNINSTALL_UNMARKED must be 1 (remove K3s and Helm of an installer before markers), 0 (keep them) or empty (ask), not "%s"\n' "$UNINSTALL_UNMARKED" >&2; exit 1 ;;
+esac
 # Names of everything the installation creates, shared by the install and
 # the removal (UNINSTALL=1): keep every new host or cluster object here.
 RELEASE=zeroray
@@ -154,6 +176,9 @@ REALM=zeroray-dev
 ZERORAY_NAMESPACES=("$CONN_NS" "$FRONT_NS" "$DP_NS" "$IDP_NS" "$CP_NS" "$RELEASE_NS")
 K3S_DIR=/etc/rancher/k3s
 K3S_DROPIN=$K3S_DIR/config.yaml.d/50-zeroray.yaml
+# Pins the node name (issue #165): K3s otherwise registers a new node when
+# the host name changes at a restart, and the pods stay on the old one.
+K3S_NODE_DROPIN=$K3S_DIR/config.yaml.d/40-zeroray-node-name.yaml
 K3S_REGISTRIES=$K3S_DIR/registries.yaml
 K3S_UNINSTALL=/usr/local/bin/k3s-uninstall.sh
 # Local-path volumes of the bundled K3s storage class.
@@ -168,6 +193,14 @@ GEOIP_SCRIPT=/usr/local/sbin/zeroray-geoip-update
 MARK_K3S=installed-k3s
 MARK_HELM=installed-helm
 MARK_REGISTRIES=wrote-registries
+# K3s or Helm that the first run of a marker-aware installer found already
+# installed: the user's, never offered for removal.
+MARK_FOUND_K3S="found-k3s"
+MARK_FOUND_HELM="found-helm"
+# Versions the installers before markers (v0.1.0-rc.1, v0.1.0-rc.2) pinned
+# and installed when they were missing (issue #168).
+UNMARKED_K3S_VERSIONS=(v1.31.5+k3s1)
+UNMARKED_HELM_VERSIONS=(v3.19.0)
 UNINSTALL_IMAGES=uninstall-images
 # Marks STATE_DIR as this script's: the removal deletes it as a whole only
 # when the file is there.
@@ -177,12 +210,13 @@ STATE_SENTINEL=.zeroray-install-state
 LEGACY_STATE_FILES=(join-ca-fingerprint ray-group geoip-source maxmind-account realm.json.tmpl
   controlplane-ca.crt dataplane-ca.crt front-dynamic.yaml keycloak-realm.log pf.log admin-auth.header
   registries.tmp idp.tmp join.tmp enroll.tmp policy-auth.tmp k3s-install.sh
-  "$MARK_K3S" "$MARK_HELM" "$MARK_REGISTRIES" "$UNINSTALL_IMAGES")
+  "$MARK_K3S" "$MARK_HELM" "$MARK_REGISTRIES" "$MARK_FOUND_K3S" "$MARK_FOUND_HELM" "$UNINSTALL_IMAGES")
 PORT_FORWARD_PID=""
 ADMIN_LOCAL_PORT=""
 IDP_ID=""
 BREAK_GLASS=false
 BREAK_GLASS_LIVE=""
+EARLIER_RUN=""
 export KUBECONFIG=$K3S_DIR/k3s.yaml
 case ":$PATH:" in *:/usr/local/bin:*) ;; *) PATH=/usr/local/bin:$PATH ;; esac
 export PATH
@@ -218,6 +252,10 @@ json() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 
 # --- settings and host checks -------------------------------------------
 
+# valid_display_name <name>: plain text for the realm display name, without
+# markup, quotes, backslashes or commas (Helm and kcadm arguments).
+valid_display_name() { [[ "$1" =~ ^[[:alnum:]][[:alnum:]\ ._()-]{0,63}$ ]]; }
+
 preflight() {
   [[ $EUID -eq 0 ]] || die "run as root (sudo)"
   local tool
@@ -242,6 +280,8 @@ preflight() {
     *) die "GEOIP must be dbip, maxmind, off or the absolute path of an .mmdb file" ;;
   esac
   [[ "$RAY_GROUP" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]] || die "RAY_GROUP: letters, digits, dot, dash, underscore"
+  valid_display_name "$REALM_DISPLAY_NAME" \
+    || die "REALM_DISPLAY_NAME: up to 64 letters, digits, spaces, dot, dash, underscore, parentheses"
   if [[ -z "$PUBLIC_IP" ]]; then
     PUBLIC_IP=$(getent ahostsv4 "portal.$DOMAIN" | awk 'NR==1 {print $1}')
     [[ -n "$PUBLIC_IP" ]] || die "portal.$DOMAIN does not resolve; create the DNS records first (see the guide)"
@@ -261,6 +301,7 @@ preflight() {
   fi
   KEYCLOAK_URL=https://keycloak.$DOMAIN
   OIDC_ISSUER=$KEYCLOAK_URL/realms/$REALM
+  KEYCLOAK_ACCOUNT_URL=$OIDC_ISSUER/account/
   ADMIN_HOST=admin.$DOMAIN
   mark_state_dir
   # Read the break-glass token fresh in every run.
@@ -270,19 +311,129 @@ preflight() {
 
 # --- K3s, registry access, Helm -----------------------------------------
 
+# Waits until the K3s API answers (after a start or restart).
+wait_k3s_api() {
+  local deadline=$((SECONDS + 300))
+  until kubectl get --raw /readyz >/dev/null 2>&1; do
+    (( SECONDS < deadline )) || die "the K3s API does not answer after 5 minutes (journalctl -u k3s)"
+    sleep 5
+  done
+}
+
+# Waits until the K3s node NODE_NAME is registered and Ready. Right after
+# K3s starts, the API answers with an empty node list for a while; a
+# "kubectl wait --all" then finds nothing and fails at once (issue #165).
+wait_node_ready() {
+  local deadline=$((SECONDS + 600)) left
+  wait_k3s_api
+  until kubectl get node "$NODE_NAME" >/dev/null 2>&1; do
+    (( SECONDS < deadline )) || die "K3s registered no node $NODE_NAME within 10 minutes (kubectl get nodes; journalctl -u k3s)"
+    sleep 5
+  done
+  left=$((deadline - SECONDS))
+  (( left > 60 )) || left=60
+  kubectl wait --for=condition=Ready "node/$NODE_NAME" --timeout="${left}s" >/dev/null \
+    || die "K3s node $NODE_NAME not ready (kubectl describe node $NODE_NAME; journalctl -u k3s)"
+}
+
+# Other nodes that are not Ready: what an earlier K3s left when it
+# registered under a changed host name. Pods bound to them do not move, so
+# the installer only names them; the guide says how to delete them.
+stale_nodes_hint() {
+  local stale
+  stale=$(kubectl get nodes --no-headers 2>/dev/null | awk -v me="$NODE_NAME" '$1 != me && $2 !~ /^Ready/ {print $1}' | tr '\n' ' ')
+  [[ -z "$stale" ]] || log "warning: K3s also lists the nodes ${stale}(not Ready): if they are this host under an earlier name, delete them with kubectl delete node <name> (guide: \"Host name changes\")"
+}
+
+# node_name_elsewhere: whether the K3s configuration outside this
+# installer's drop-in already sets the node name.
+node_name_elsewhere() {
+  local f
+  for f in "$K3S_DIR/config.yaml" "$K3S_DIR"/config.yaml.d/*; do
+    [[ -f "$f" && "$f" != "$K3S_NODE_DROPIN" ]] || continue
+    if grep -qE '^[[:space:]]*"?node-name"?[[:space:]]*:' "$f"; then return 0; fi
+  done
+  grep -qsE '^[[:space:]]*K3S_NODE_NAME=' /etc/systemd/system/k3s.service.env && return 0
+  grep -qsE -- '--node-name' /etc/systemd/system/k3s.service && return 0
+  return 1
+}
+
+# pinned_node_name: the name K3S_NODE_DROPIN pins, if any.
+pinned_node_name() {
+  sed -n 's/^node-name:[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p' "$K3S_NODE_DROPIN" 2>/dev/null | head -n1
+}
+
+# Decides NODE_NAME and pins it in K3S_NODE_DROPIN (issue #165): NODE_NAME
+# when set; else the name the drop-in already pins; else the node of the
+# running K3s (with several nodes, the one the control plane runs on);
+# else the host name, which a new K3s would take. Returns 1 when an
+# installed K3s must restart to take the pinned name.
+pin_node_name() {
+  local nodes was want
+  was=$(pinned_node_name)
+  [[ -n "$NODE_NAME" ]] || NODE_NAME=$was
+  if [[ -z "$NODE_NAME" ]] && command -v k3s >/dev/null && kubectl get --raw /readyz >/dev/null 2>&1; then
+    nodes=$(kubectl get nodes -o name 2>/dev/null | sed 's|^node/||')
+    if [[ -n "$nodes" && "$(wc -l <<<"$nodes")" -eq 1 ]]; then
+      NODE_NAME=$nodes
+    elif [[ -n "$nodes" ]]; then
+      # An earlier K3s registered a second node after a host name change:
+      # the installation is on the node its control plane pods run on.
+      NODE_NAME=$(kubectl -n "$CP_NS" get pods -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' 2>/dev/null | sed '/^$/d' | sort -u)
+      [[ -n "$NODE_NAME" && "$(wc -l <<<"$NODE_NAME")" -eq 1 ]] \
+        || die "K3s has several nodes ($(tr '\n' ' ' <<<"$nodes")) and the installation is not on exactly one of them: set NODE_NAME to this host's node"
+      log "K3s: several nodes; the installation runs on $NODE_NAME"
+    fi
+  fi
+  if node_name_elsewhere; then
+    # The user's own setting wins; this installer writes none.
+    if [[ -e "$K3S_NODE_DROPIN" ]]; then
+      log "K3s: node-name is set in the K3s configuration; removing $K3S_NODE_DROPIN"
+      rm -f "$K3S_NODE_DROPIN"
+    fi
+    if [[ -z "$NODE_NAME" ]]; then
+      NODE_NAME=$(sed -n 's/^[[:space:]]*"\{0,1\}node-name"\{0,1\}[[:space:]]*:[[:space:]]*["'\'']\{0,1\}\([^"'\'' #]*\).*/\1/p' \
+        "$K3S_DIR/config.yaml" "$K3S_DIR"/config.yaml.d/* 2>/dev/null | tail -n1)
+    fi
+    [[ -n "$NODE_NAME" ]] || die "the K3s configuration sets node-name, but the installer cannot read it: set NODE_NAME to the same name"
+    return 0
+  fi
+  [[ -n "$NODE_NAME" ]] || NODE_NAME=$(hostname | tr '[:upper:]' '[:lower:]')
+  [[ "$NODE_NAME" =~ ^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$ ]] || die "NODE_NAME \"$NODE_NAME\" is not a lowercase DNS name (set NODE_NAME)"
+  want=$(printf '# Written by the ZeroRay single-node installer: K3s keeps this node name\n# when the host name changes (removed by UNINSTALL=1).\nnode-name: "%s"' "$NODE_NAME")
+  [[ "$(cat "$K3S_NODE_DROPIN" 2>/dev/null)" != "$want" ]] || return 0
+  mkdir -p "$(dirname "$K3S_NODE_DROPIN")"
+  printf '%s\n' "$want" > "$K3S_NODE_DROPIN"
+  chmod 644 "$K3S_NODE_DROPIN"
+  log "K3s: node name $NODE_NAME pinned in $K3S_NODE_DROPIN"
+  command -v k3s >/dev/null || return 0
+  # A running K3s whose node is Ready under this name takes the pin at its
+  # next start. A node that is missing or not Ready under it (K3s runs
+  # under another name now) needs a restart.
+  [[ "$(kubectl get node "$NODE_NAME" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" == True ]] || return 1
+  return 0
+}
+
 # K3s without its Traefik: ports 80 and 443 go to ZeroRay's front.
 install_k3s() {
   mkdir -p "$(dirname "$K3S_DROPIN")"
-  local cfg=$K3S_DROPIN
+  local cfg=$K3S_DROPIN restart=""
   if [[ ! -s "$cfg" ]]; then
     printf 'disable:\n  - traefik\nwrite-kubeconfig-mode: "0600"\n' > "$cfg"
-    if systemctl is-active --quiet k3s; then
-      log "K3s: disabling the bundled Traefik"
-      systemctl restart k3s
-    fi
+    log "K3s: disabling the bundled Traefik"
+    restart=1
   fi
+  if command -v k3s >/dev/null; then
+    # The running K3s tells the name of its node (pin_node_name).
+    if ! systemctl is-active --quiet k3s; then
+      log "K3s: starting"
+      systemctl start k3s
+    fi
+    wait_k3s_api
+  fi
+  pin_node_name || restart=1
   if ! command -v k3s >/dev/null; then
-    log "K3s: installing $K3S_VERSION"
+    log "K3s: installing $K3S_VERSION (node $NODE_NAME)"
     # The install script of the same release; it checks the binary against
     # the release's sha256 list.
     curl -sfL "https://raw.githubusercontent.com/k3s-io/k3s/${K3S_VERSION/+/%2B}/install.sh" -o "$STATE_DIR/k3s-install.sh" \
@@ -290,10 +441,12 @@ install_k3s() {
     INSTALL_K3S_VERSION="$K3S_VERSION" sh "$STATE_DIR/k3s-install.sh" >/dev/null
     rm -f "$STATE_DIR/k3s-install.sh"
     : > "$STATE_DIR/$MARK_K3S"
+  elif [[ -n "$restart" ]]; then
+    log "K3s: restarting to apply its configuration"
+    systemctl restart k3s
   fi
-  local i
-  for (( i = 0; i < 60; i++ )); do kubectl get nodes >/dev/null 2>&1 && break; sleep 5; done
-  kubectl wait --for=condition=Ready nodes --all --timeout=300s >/dev/null || die "K3s node not ready"
+  wait_node_ready
+  stale_nodes_hint
   # The data plane trusts X-Forwarded-For from the pod network because a
   # NetworkPolicy lets only the front reach its public port (ADR-0059): an
   # existing K3s must enforce policies with its embedded controller.
@@ -301,6 +454,7 @@ install_k3s() {
       /etc/rancher/k3s/config.yaml /etc/rancher/k3s/config.yaml.d /etc/systemd/system/k3s.service /etc/systemd/system/k3s.service.env; then
     die "this K3s runs without its network policy controller or with another CNI (disable-network-policy or flannel-backend none); the installation needs NetworkPolicy enforcement (ADR-0059)"
   fi
+  local i
   for (( i = 0; i < 60; i++ )); do
     kubectl -n kube-system get deploy traefik >/dev/null 2>&1 || break
     kubectl -n kube-system delete helmchart traefik traefik-crd --ignore-not-found >/dev/null 2>&1 || true
@@ -338,7 +492,7 @@ PY
     install -m 600 "$STATE_DIR/registries.tmp" "$want"
     : > "$STATE_DIR/$MARK_REGISTRIES"
     systemctl restart k3s
-    kubectl wait --for=condition=Ready nodes --all --timeout=300s >/dev/null
+    wait_node_ready
   fi
   rm -f "$STATE_DIR/registries.tmp"
 }
@@ -603,6 +757,7 @@ install_chart() {
     --set "controlplane.identity.adminURL=https://$ADMIN_HOST"
     --set "controlplane.breakGlassToken.generate=$BREAK_GLASS"
     --set "keycloak.bundled.secondFactor=$SECOND_FACTOR"
+    --set-string "keycloak.bundled.realmDisplayName=$REALM_DISPLAY_NAME"
     --set-file "keycloak.bundled.realmTemplate=$STATE_DIR/realm.json.tmpl")
   # The data plane takes the client address from the front's
   # X-Forwarded-For (ADR-0059); only the front reaches its public port
@@ -815,7 +970,7 @@ keycloak_admin_console() {
 # realms imported by an older installation and a changed SECOND_FACTOR in
 # line. Keep the two aligned.
 keycloak_realm_mfa() {
-  kubectl -n "$IDP_NS" exec -i deploy/zeroray-keycloak -- env REALM="$REALM" FIRST="$SECOND_FACTOR" /bin/bash -e >"$STATE_DIR/keycloak-realm.log" 2>&1 <<'SH' \
+  kubectl -n "$IDP_NS" exec -i deploy/zeroray-keycloak -- env REALM="$REALM" FIRST="$SECOND_FACTOR" DISPLAY_NAME="$REALM_DISPLAY_NAME" DISPLAY_NAME_SET="$REALM_DISPLAY_NAME_SET" /bin/bash -e >"$STATE_DIR/keycloak-realm.log" 2>&1 <<'SH' \
     || { tail -n 20 "$STATE_DIR/keycloak-realm.log" >&2; die "could not configure the second factor and the password-grant block in realm $REALM (Keycloak, output above and in $STATE_DIR/keycloak-realm.log); MFA is not enforced until a rerun succeeds"; }
 c=$(mktemp); trap 'rm -f "$c"' EXIT
 k() { /opt/keycloak/bin/kcadm.sh "$@" --config "$c"; }
@@ -935,6 +1090,14 @@ done
 # password is the first factor.
 k update "realms/$REALM" -s webAuthnPolicyRpEntityName="ZeroRay" -s webAuthnPolicyRpId="" \
   -s webAuthnPolicyAuthenticatorAttachment=cross-platform -s webAuthnPolicyUserVerificationRequirement=discouraged
+# The name the login pages show (issue #167): the chart sets it on a new
+# realm (keycloak.bundled.realmDisplayName); a realm imported by an earlier
+# installation still carries the test fixture's wording. A name an operator
+# gave the realm in the console stays unless REALM_DISPLAY_NAME is set.
+current=$(k get "realms/$REALM" --fields displayName --format csv --noquotes 2>/dev/null || true)
+if [[ -n "$DISPLAY_NAME_SET" || -z "$current" || "$current" == *"fixture data only"* ]]; then
+  k update "realms/$REALM" -s "displayName=$DISPLAY_NAME"
+fi
 # A first login with a new password and a key registration takes longer
 # than Keycloak's default 5 minutes per step (expired_code, flow restarted).
 k update "realms/$REALM" -s accessCodeLifespanUserAction=900
@@ -1019,6 +1182,16 @@ install_front() {
     echo "      entryPoints: [websecure]"
     echo "      service: keycloak"
     echo "      tls: {certResolver: le}"
+    # Keycloak sends its root to the admin console on its admin URL (the
+    # port-forward, http://localhost:8080/admin/; issue #166): the root goes
+    # to the realm's account page on the public host instead.
+    echo "    keycloak-root:"
+    echo "      rule: \"Host(\`keycloak.$DOMAIN\`) && Path(\`/\`)\""
+    echo "      priority: 10000"
+    echo "      entryPoints: [websecure]"
+    echo "      service: keycloak"
+    echo "      middlewares: [keycloak-root]"
+    echo "      tls: {certResolver: le}"
     echo "    admin:"
     echo "      rule: \"Host(\`$ADMIN_HOST\`)\""
     echo "      entryPoints: [websecure]"
@@ -1037,6 +1210,10 @@ install_front() {
     # Traefik adds X-Forwarded-Server (its pod name) and friends, which the
     # data plane would pass on; some targets refuse an unknown host there.
     echo "  middlewares:"
+    echo "    keycloak-root:"
+    echo "      redirectRegex:"
+    echo "        regex: \"^https?://[^/]+/?([?].*)?\$\""
+    echo "        replacement: \"$KEYCLOAK_ACCOUNT_URL\""
     echo "    no-front-headers:"
     echo "      headers:"
     echo "        customRequestHeaders:"
@@ -1505,6 +1682,18 @@ foreign_state_entries() {
   done < <(find "$STATE_DIR" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null)
 }
 
+# earlier_install_state: whether STATE_DIR holds files that an earlier run
+# of this installer, of any version, wrote (rc.1 and rc.2 wrote no
+# sentinel and no markers).
+earlier_install_state() {
+  local f
+  for f in "$STATE_SENTINEL" join-ca-fingerprint realm.json.tmpl ray-group geoip-source front-dynamic.yaml \
+      "$MARK_K3S" "$MARK_HELM" "$MARK_REGISTRIES" "$MARK_FOUND_K3S" "$MARK_FOUND_HELM"; do
+    [[ ! -e "$STATE_DIR/$f" ]] || return 0
+  done
+  return 1
+}
+
 # Creates STATE_DIR and marks it with STATE_SENTINEL, which lets the
 # removal delete it as a whole, only while it holds nothing but this
 # script's files (new, empty, or an earlier installation's state). A
@@ -1515,6 +1704,10 @@ mark_state_dir() {
   [[ "$STATE_DIR" == /* ]] || die "STATE_DIR must be an absolute path, not $STATE_DIR"
   dir=$(realpath -m -- "$STATE_DIR") || die "cannot resolve STATE_DIR $STATE_DIR"
   ! protected_path "$dir" || die "STATE_DIR $STATE_DIR ($dir) is a system or user directory; choose a directory of its own, such as /var/lib/zeroray-install"
+  # An earlier run of any installer version left its state here; read
+  # before this run adds its own files.
+  EARLIER_RUN=""
+  if earlier_install_state; then EARLIER_RUN=1; fi
   mkdir -p "$STATE_DIR"
   chmod 700 "$STATE_DIR"
   foreign=$(foreign_state_entries | head -n 5 | tr '\n' ' ')
@@ -1523,6 +1716,13 @@ mark_state_dir() {
   else
     rm -f "$STATE_DIR/$STATE_SENTINEL"
     log "warning: STATE_DIR $STATE_DIR also holds other files ($foreign); it stays unmarked, and UNINSTALL=1 removes only this installer's files in it"
+  fi
+  # The first run on a host with K3s or Helm already installed: the user's,
+  # which the removal never offers to remove. Recorded here, before any
+  # step can fail, so a failed first run does not lose the record.
+  if [[ -z "$EARLIER_RUN" ]]; then
+    if command -v k3s >/dev/null; then : > "$STATE_DIR/$MARK_FOUND_K3S"; fi
+    if command -v helm >/dev/null || [[ -e "$HELM_BIN" ]]; then : > "$STATE_DIR/$MARK_FOUND_HELM"; fi
   fi
 }
 
@@ -1802,8 +2002,27 @@ uninstall_host() {
   else
     log "K3s drop-in $K3S_DROPIN: not present"
   fi
+  if [[ -e "$K3S_NODE_DROPIN" ]]; then
+    local pinned host
+    pinned=$(pinned_node_name)
+    host=$(hostname | tr '[:upper:]' '[:lower:]')
+    if [[ -n "$pinned" && "$pinned" != "$host" && -z "${REMOVING_K3S:-}" ]] && command -v k3s >/dev/null; then
+      # Without the pin the restart below would register the node under the
+      # host name, and the pods and volumes on node $pinned would stay on a
+      # NotReady node (issue #165).
+      log "kept $K3S_NODE_DROPIN: K3s stays and its node is $pinned, not the host name $host; removing the pin would make K3s register a new node at its next start. To remove it later, move your workloads first, then: rm $K3S_NODE_DROPIN && systemctl restart k3s && kubectl delete node $pinned"
+    else
+      act "remove $K3S_NODE_DROPIN (the pinned K3s node name ${pinned:-?})" rm -f -- "$K3S_NODE_DROPIN"
+    fi
+  else
+    log "K3s node name drop-in $K3S_NODE_DROPIN: not present"
+  fi
   if [[ -e "$HELM_BIN" && -e "$STATE_DIR/$MARK_HELM" ]]; then
     act "remove $HELM_BIN (installed by this script)" rm -f -- "$HELM_BIN" "$STATE_DIR/$MARK_HELM"
+  elif [[ -e "$HELM_BIN" && -n "${HELM_UNMARKED:-}" && -n "${REMOVE_UNMARKED:-}" ]]; then
+    act "remove $HELM_BIN $(unmarked_version helm) (installed by an installer before markers, confirmed)" rm -f -- "$HELM_BIN"
+  elif [[ -e "$HELM_BIN" && -n "${HELM_UNMARKED:-}" ]]; then
+    log "kept $HELM_BIN $(unmarked_version helm): no marker of this installer; if an installer before v0.1.0 (rc.1, rc.2) installed it, rerun with UNINSTALL_UNMARKED=1, or delete it yourself"
   elif [[ -e "$HELM_BIN" ]]; then
     log "kept $HELM_BIN: not installed by this script"
   fi
@@ -1815,6 +2034,69 @@ uninstall_host() {
   fi
 }
 
+# unmarked_version k3s|helm: the installed version ("v1.31.5+k3s1",
+# "v3.19.0"), empty when it cannot be read.
+unmarked_version() {
+  case "$1" in
+    k3s) k3s --version 2>/dev/null | awk 'NR == 1 {print $3}' ;;
+    helm) "$HELM_BIN" version --short 2>/dev/null | sed 's/+.*//' ;;
+  esac
+}
+
+# unmarked_candidate k3s|helm: whether K3s or Helm without this installer's
+# marker looks like what an installer before markers (v0.1.0-rc.1, rc.2)
+# installed (issue #168): STATE_DIR holds an earlier run's state, the first
+# marker-aware run did not record it as found (the user's), and its version
+# is one those installers pinned. Still a guess: the removal asks first
+# (decide_unmarked).
+unmarked_candidate() {
+  local found v want
+  if [[ ! -d "$STATE_DIR" ]] || ! earlier_install_state; then return 1; fi
+  case "$1" in
+    k3s) command -v k3s >/dev/null || return 1; found=$MARK_FOUND_K3S ;;
+    helm) [[ -x "$HELM_BIN" ]] || return 1; found=$MARK_FOUND_HELM ;;
+    *) return 1 ;;
+  esac
+  [[ ! -e "$STATE_DIR/$found" ]] || return 1
+  v=$(unmarked_version "$1")
+  [[ -n "$v" ]] || return 1
+  if [[ "$1" == k3s ]]; then
+    for want in "${UNMARKED_K3S_VERSIONS[@]}"; do [[ "$v" != "$want" ]] || return 0; done
+  else
+    for want in "${UNMARKED_HELM_VERSIONS[@]}"; do [[ "$v" != "$want" ]] || return 0; done
+  fi
+  return 1
+}
+
+# decide_unmarked <k3s candidate> <helm candidate>: sets REMOVE_UNMARKED
+# from UNINSTALL_UNMARKED, or from a confirmation typed on the terminal.
+# Without a terminal (pipe, cron, CI) both stay.
+decide_unmarked() {
+  REMOVE_UNMARKED=""
+  [[ -n "$1" || -n "$2" ]] || return 0
+  local what=""
+  [[ -z "$1" ]] || what="K3s $(unmarked_version k3s)"
+  [[ -z "$2" ]] || what+="${what:+ and }$HELM_BIN $(unmarked_version helm)"
+  case "$UNINSTALL_UNMARKED" in
+    1) REMOVE_UNMARKED=1; return 0 ;;
+    0) return 0 ;;
+  esac
+  if [[ -n "$DRY_RUN" ]]; then
+    log "dry run: $what carry no marker of this installer but match an installer before markers; UNINSTALL_UNMARKED is not set, so they stay unless confirmed on the terminal (UNINSTALL_UNMARKED=1 shows their removal)"
+    return 0
+  fi
+  if ! ( exec </dev/tty ) 2>/dev/null; then
+    log "UNINSTALL_UNMARKED is not set and there is no terminal to ask: keeping $what"
+    return 0
+  fi
+  local answer=""
+  printf '%s\n' "This host has $what without a marker of this installer." \
+    "Their versions and the install state in $STATE_DIR match an installer before v0.1.0 (rc.1, rc.2)," \
+    "which installed them when they were missing; but you may have installed them yourself." >/dev/tty
+  read -r -p 'Type "remove" to remove them, anything else keeps them: ' answer </dev/tty || answer=""
+  if [[ "$answer" == remove ]]; then REMOVE_UNMARKED=1; fi
+}
+
 uninstall() {
   # Also the dry run: the install state (markers) is readable by root only.
   [[ $EUID -eq 0 ]] || die "run as root (sudo), also with DRY_RUN=1"
@@ -1823,17 +2105,31 @@ uninstall() {
   log "UNINSTALL: removing the single-node installation${DRY_RUN:+ (dry run, nothing is changed)}"
   decide_data
   # Read before STATE_DIR goes with the data.
-  local remove_k3s=""
+  local remove_k3s="" k3s_unmarked=""
   if [[ "$UNINSTALL_K3S" == 1 ]]; then
     if [[ -z "$DELETE_DATA" ]]; then
       log "kept K3s: UNINSTALL_K3S=1 needs the data deleted too (K3s's removal deletes every volume)"
-    elif [[ ! -e "$STATE_DIR/$MARK_K3S" ]]; then
-      log "kept K3s: not installed by this script (or by a version before $MARK_K3S markers); remove it with $K3S_UNINSTALL"
-    else
+    elif [[ -e "$STATE_DIR/$MARK_K3S" ]]; then
       remove_k3s=1
+    elif unmarked_candidate k3s; then
+      k3s_unmarked=1
+    else
+      log "kept K3s: not installed by this script; remove it with $K3S_UNINSTALL"
+    fi
+  fi
+  HELM_UNMARKED=""
+  if [[ -e "$HELM_BIN" && ! -e "$STATE_DIR/$MARK_HELM" ]] && unmarked_candidate helm; then HELM_UNMARKED=1; fi
+  decide_unmarked "$k3s_unmarked" "$HELM_UNMARKED"
+  if [[ -n "$k3s_unmarked" ]]; then
+    if [[ -n "$REMOVE_UNMARKED" ]]; then
+      log "K3s $(unmarked_version k3s): installed by an installer before markers (confirmed), it goes too"
+      remove_k3s=1
+    else
+      log "kept K3s $(unmarked_version k3s): no marker of this installer; if an installer before v0.1.0 (rc.1, rc.2) installed it, rerun with UNINSTALL_UNMARKED=1, or remove it with $K3S_UNINSTALL"
     fi
   fi
   RESTART_K3S=""
+  REMOVING_K3S=$remove_k3s
   if command -v kubectl >/dev/null && kubectl get --raw /readyz >/dev/null 2>&1; then
     uninstall_cluster
   elif systemctl is-enabled --quiet k3s 2>/dev/null && [[ -z "$remove_k3s" ]]; then

@@ -120,6 +120,7 @@ deployment/zeroray-controlplane` after the upgrade, then export the CA again.
 | `controlplane.recordings.objectStorage.caConfigMap` | `""` | ConfigMap with `ca.crt` for a store whose certificate is from a private CA |
 | `keycloak.bundled.enabled` | `false` | Bundled Keycloak; needs `keycloak.bundled.realmTemplate` |
 | `keycloak.bundled.hostname` | `""` | Browser-facing URL and token issuer (k3d: `http://keycloak.zeroray.localhost:8080`) |
+| `keycloak.bundled.realmDisplayName` | `""` (single-node: `ZeroRay`) | Name the login and account pages show, replacing the realm file's `displayName` (and dropping its `displayNameHtml`); empty keeps the file's, which for the test realm is the development wording (issue #167). Applies when Keycloak imports the realm, that is on a fresh data volume; `deploy/single-node/install.sh` also renames an existing realm |
 | `keycloak.bundled.persistence.existingClaim` | `""` | Existing ReadWriteOnce claim for Keycloak's data (users, credentials); empty is an emptyDir that loses changes on restart. Switches the Deployment to `Recreate` |
 | `keycloak.bundled.persistence.size`, `.storageClass` | `""` | Without `existingClaim`: the chart creates the claim `zeroray-keycloak-data` of this size (kept on uninstall) |
 | `dataplane.forwarded.trustedCIDRs` | `[]` | Reverse proxies whose `X-Forwarded-For` carries the client address (ADR-0059, `server.forwarded.trusted_cidrs`); restrict `dataplane.networkPolicy.publicIngressFrom` to them. The single-node install sets the node pod CIDR |
