@@ -77,10 +77,12 @@ func (s *Service) DetectOnce(ctx context.Context) error {
 	if err := s.expireReplicas(ctx, now); err != nil {
 		return fmt.Errorf("observability: expire replicas: %w", err)
 	}
-	comps, err := s.loadComponents(ctx, now)
+	all, err := s.loadComponents(ctx, now)
 	if err != nil {
 		return fmt.Errorf("observability: load components: %w", err)
 	}
+	// Replaced replicas raise no component_down or revision_drift (#171).
+	comps := s.visible(all, now)
 	open, err := s.openIssueKeys(ctx)
 	if err != nil {
 		return err

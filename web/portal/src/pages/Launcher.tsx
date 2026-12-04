@@ -79,7 +79,6 @@ export function Launcher({ me }: { me: Me }) {
             <a
               className="app-card"
               href={`/launch/${encodeURIComponent(app.id)}`}
-              aria-describedby={app.temporary_access_until ? `until-${app.id}` : undefined}
               data-testid="app"
               data-app-id={app.id}
               onClick={(event) => {
@@ -101,7 +100,9 @@ export function Launcher({ me }: { me: Me }) {
                   <span className="tag">{t(kindLabel(app))}</span>
                   {app.temporary_access_until && (
                     // Access from an approved request ends at this time (FR-POL-08, ADR-0069).
-                    <span className="tag tag-temporary" id={`until-${app.id}`} data-testid="temporary-tag">
+                    // It is part of the link's accessible name like the other tags, so it
+                    // is not also referenced as a description (read once, #142).
+                    <span className="tag tag-temporary" data-testid="temporary-tag">
                       {t("launcher.temporaryUntil", { time: time.format(new Date(app.temporary_access_until)) })}
                     </span>
                   )}

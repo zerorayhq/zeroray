@@ -137,7 +137,7 @@ export function ResourceForm<T extends Record<string, unknown>>({ fields, mode, 
     <form className="resource-form" onSubmit={onSubmit} noValidate data-testid={testId ?? `form-${mode}`}>
       {failure ? <ErrorView error={failure} /> : null}
       {other.length > 0 ? (
-        <Alert tone="danger" title={t("form.serverInvalid")}>
+        <Alert tone="danger" title={t("form.serverInvalid")} testId="server-invalid">
           {other.map((o) => (
             <p key={o}>{o}</p>
           ))}

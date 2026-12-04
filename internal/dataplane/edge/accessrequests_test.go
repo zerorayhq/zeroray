@@ -270,6 +270,7 @@ func TestCreateAccessRequestRelay(t *testing.T) {
 		"missing justification":      `{"application_id":"` + ledgerID + `","duration_seconds":3600}`,
 		"empty justification":        `{"application_id":"` + ledgerID + `","duration_seconds":3600,"justification":""}`,
 		"only spaces":                `{"application_id":"` + ledgerID + `","duration_seconds":3600,"justification":"   \n"}`,
+		"only no-break spaces":       `{"application_id":"` + ledgerID + `","duration_seconds":3600,"justification":"\u00a0\u00a0"}`,
 		"control character":          `{"application_id":"` + ledgerID + `","duration_seconds":3600,"justification":"a\tb"}`,
 		"C1 control character":       `{"application_id":"` + ledgerID + `","duration_seconds":3600,"justification":"a\u0085b"}`,
 		"justification too long":     `{"application_id":"` + ledgerID + `","duration_seconds":3600,"justification":"` + long + `"}`,

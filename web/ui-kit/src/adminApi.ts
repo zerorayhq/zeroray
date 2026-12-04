@@ -9,11 +9,48 @@
 
 export const adminApiBase = "/api/admin/v1";
 
+/**
+ * One field-level validation error of a problem document: the contract's
+ * Problem.errors[] item (IF-1), a JSON pointer into the request body and
+ * the explanation in `detail`.
+ */
 export interface ProblemField {
-  field?: string;
   pointer?: string;
-  message?: string;
+  detail?: string;
   code?: string;
+}
+
+/**
+ * Reads Problem.errors[] defensively: items that are not objects are
+ * dropped and only string members are kept, so a malformed problem
+ * document never breaks the error display.
+ */
+export function problemErrors(raw: unknown): ProblemField[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: ProblemField[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const r = item as Record<string, unknown>;
+    const f: ProblemField = {};
+    if (typeof r.pointer === "string") f.pointer = r.pointer;
+    if (typeof r.detail === "string") f.detail = r.detail;
+    if (typeof r.code === "string") f.code = r.code;
+    if (f.pointer !== undefined || f.detail !== undefined || f.code !== undefined) out.push(f);
+  }
+  return out;
+}
+
+/** Turns a parsed error body (a problem document or anything else) into an ApiError. */
+export function problemToError(status: number, parsed: unknown): ApiError {
+  const p = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
+  return new ApiError({
+    status,
+    code: typeof p.code === "string" ? p.code : undefined,
+    title: typeof p.title === "string" ? p.title : undefined,
+    detail: typeof p.detail === "string" ? p.detail : undefined,
+    requestId: typeof p.request_id === "string" ? p.request_id : undefined,
+    errors: problemErrors(p.errors),
+  });
 }
 
 /** A failed Admin API call. status 0 means the server was not reached. */
@@ -120,17 +157,7 @@ export async function request<T = unknown>(method: string, path: string, options
       parsed = text;
     }
   }
-  if (!response.ok) {
-    const p = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
-    throw new ApiError({
-      status: response.status,
-      code: typeof p.code === "string" ? p.code : undefined,
-      title: typeof p.title === "string" ? p.title : undefined,
-      detail: typeof p.detail === "string" ? p.detail : undefined,
-      requestId: typeof p.request_id === "string" ? p.request_id : undefined,
-      errors: Array.isArray(p.errors) ? (p.errors as ProblemField[]) : undefined,
-    });
-  }
+  if (!response.ok) throw problemToError(response.status, parsed);
   const objEtag =
     typeof parsed === "object" && parsed !== null && typeof (parsed as { etag?: unknown }).etag === "string"
       ? ((parsed as { etag: string }).etag)
@@ -173,19 +200,13 @@ export async function requestRaw(method: string, path: string, accept = "applica
     throw new ApiError({ status: 0 });
   }
   if (!response.ok) {
-    let p: Record<string, unknown> = {};
+    let p: unknown = undefined;
     try {
-      p = (await response.json()) as Record<string, unknown>;
+      p = await response.json();
     } catch {
       // not a problem document
     }
-    throw new ApiError({
-      status: response.status,
-      code: typeof p.code === "string" ? p.code : undefined,
-      title: typeof p.title === "string" ? p.title : undefined,
-      detail: typeof p.detail === "string" ? p.detail : undefined,
-      requestId: typeof p.request_id === "string" ? p.request_id : undefined,
-    });
+    throw problemToError(response.status, p);
   }
   return response;
 }

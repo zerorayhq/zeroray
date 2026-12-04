@@ -170,6 +170,8 @@ CP_NS=zeroray-controlplane
 DP_NS=zeroray-dataplane
 IDP_NS=zeroray-idp
 CONN_NS=zeroray-ray
+# Host name of the ray pod, and so the ray's initial display name.
+RAY_HOSTNAME=zeroray-ray
 FRONT_NS=zeroray-front
 REALM=zeroray-dev
 # Namespaces in removal order: the installer's own workloads first.
@@ -1456,6 +1458,9 @@ install_ray() {
     stop_admin_api
     [[ -n "$group" ]] || die "ray group $RAY_GROUP not found (set RAY_GROUP to the group of the existing ray)"
     echo "$group" > "$STATE_DIR/ray-group"
+    # Deployments of earlier installers lack the stable host name; the
+    # enrolled ray keeps its name (rename it under Rays if it names an old pod).
+    kubectl -n "$CONN_NS" patch deployment ray --type=merge -p "{\"spec\":{\"template\":{\"spec\":{\"hostname\":\"$RAY_HOSTNAME\"}}}}" >/dev/null
     kubectl -n "$CONN_NS" set image deployment/ray "ray=$REGISTRY/ray:$TAG" >/dev/null
     kubectl -n "$CONN_NS" rollout status deployment/ray --timeout "$TIMEOUT" >/dev/null
     return 0
@@ -1497,6 +1502,9 @@ spec:
       labels:
         app: zeroray-ray
     spec:
+      # A stable host name: the ray reports it at enrollment as its initial
+      # display name, which would otherwise name the first pod for good (#171).
+      hostname: $RAY_HOSTNAME
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true

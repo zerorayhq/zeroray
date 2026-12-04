@@ -1,4 +1,8 @@
 /bin/
+# Binaries that a plain `go build` writes into the command directories
+/cmd/controlplane/controlplane
+/cmd/dataplane/dataplane
+/cmd/ray/ray
 /coverage.out
 *.test
 node_modules/

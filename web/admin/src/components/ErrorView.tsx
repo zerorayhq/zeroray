@@ -2,6 +2,7 @@ import { Alert, isApiError } from "@zeroray/ui-kit";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../i18n/catalog.ts";
 import { decisionProblem } from "../access/model.ts";
+import { problemFieldText } from "../resources/form.ts";
 
 const known = [0, 400, 401, 403, 404, 409, 412, 422, 428, 429, 500, 502, 503] as const;
 
@@ -32,7 +33,9 @@ export function ErrorView({ error, testId }: { error: unknown; testId?: string }
         </p>
       ) : null}
       {api?.errors.map((e, i) => (
-        <p key={i}>{[e.pointer ?? e.field, e.message].filter(Boolean).join(": ")}</p>
+        <p key={i} data-testid="error-field">
+          {problemFieldText(e)}
+        </p>
       ))}
       {api?.requestId ? <p className="muted">{t("error.requestId", { id: api.requestId })}</p> : null}
     </Alert>

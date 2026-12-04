@@ -66,6 +66,10 @@ func (s *Server) reportTunnels(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// The registry learns this replica's software version from a
+	// ComponentState event, sent once per stream so it is back after a
+	// control plane restart or after the replica left the registry (#171).
+	s.relayEvent(s.stateEvent())
 	tick := time.NewTicker(s.o.ReportInterval)
 	defer tick.Stop()
 	for {
@@ -97,6 +101,18 @@ func (s *Server) reportTunnels(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+// stateEvent is this replica's own ComponentState (IF-3 TelemetryService,
+// FR-ADM-04): its ID and software version. The status stays unspecified,
+// since the tunnel reports already mark the replica ready.
+func (s *Server) stateEvent() *edgev1.TelemetryEvent {
+	return &edgev1.TelemetryEvent{Event: &edgev1.TelemetryEvent_ComponentState{ComponentState: &edgev1.ComponentState{
+		Kind:        edgev1.ComponentKind_COMPONENT_KIND_DATA_PLANE,
+		ComponentId: s.o.ReplicaID,
+		Version:     s.o.Version,
+		ObservedAt:  timestamppb.New(s.o.Now()),
+	}}}
 }
 
 func (s *Server) relayEvent(ev *edgev1.TelemetryEvent) {

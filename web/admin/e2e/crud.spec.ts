@@ -1,7 +1,7 @@
 // Full CRUD for every Admin API resource the UI manages, through the UI,
 // checked against the fake's store (WS7 acceptance criteria; FR-ADM-01,
 // FR-ADM-03).
-import { changeBehindTheScenes, expect, fill, ready, store, storedSettings, test, type Role } from "./fixtures.ts";
+import { changeBehindTheScenes, expect, field, fill, ready, store, storedSettings, test, type Role } from "./fixtures.ts";
 
 type Case = {
   key: string;
@@ -216,4 +216,35 @@ test.describe("policy assignment", () => {
     const stored = (await store(page, "applications")).find((a) => a.id === app!.id)!;
     expect(stored.policy_id).toBe(String(app!.policy_id) === policy.id ? null : policy.id);
   });
+});
+
+test("FR-ADM-01: field errors of a 422 keep their detail text (#142)", async ({ page }) => {
+  // Problem.errors[] items carry `pointer` and `detail` (IF-1); one points at
+  // a form field, one at a member the form does not show.
+  await page.route("**/api/admin/v1/ray-groups", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    await route.fulfill({
+      status: 422,
+      contentType: "application/problem+json",
+      body: JSON.stringify({
+        type: "urn:zeroray:problem:validation-failed",
+        title: "Validation failed",
+        status: 422,
+        code: "validation_failed",
+        errors: [
+          { pointer: "/name", detail: "is already used by another ray group" },
+          { pointer: "/labels/zone", detail: "is not a known label" },
+        ],
+      }),
+    });
+  });
+  const before = await store(page, "ray-groups");
+  await page.goto("/ray-groups");
+  await ready(page);
+  await page.getByTestId("create").click();
+  await fill(page, "name", "E2E duplicate");
+  await page.getByTestId("save").click();
+  await expect(field(page, "name")).toHaveAccessibleDescription(/is already used by another ray group/);
+  await expect(page.getByTestId("server-invalid")).toContainText("labels.zone: is not a known label");
+  expect(await store(page, "ray-groups")).toHaveLength(before.length);
 });

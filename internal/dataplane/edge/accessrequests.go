@@ -185,7 +185,7 @@ func validJustification(s string) bool {
 		if control && r != '\n' {
 			return false
 		}
-		if r != ' ' && r != ' ' && !control {
+		if r != ' ' && r != '\u00a0' && !control {
 			visible = true
 		}
 	}

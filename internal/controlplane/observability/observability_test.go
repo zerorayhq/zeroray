@@ -232,10 +232,16 @@ VALUES ($1, $2, '', 3, $4), ($1, $3, '', 3, $4)`, oldCP, sampleIntegrity, sample
 			t.Errorf("status.json data planes = %+v, want only %s online", st.Dataplanes, newDP)
 		}
 
-		// newDP stops while oldDP (back under its name) keeps reporting:
-		// newDP stays registered and down until ReplicaRetention after its
-		// last report, then leaves.
+		// oldDP comes back under its name and runs beside newDP for longer
+		// than ReplacementWindow; then newDP stops while oldDP keeps
+		// reporting. That is a lost replica, not a replaced one: newDP stays
+		// registered and down until ReplicaRetention after its last report,
+		// then leaves.
 		const replicaRetention = 15 * time.Minute // the documented default (ADR-0030)
+		besideFrom := e.clock.Now()
+		e.until(7*time.Minute, func() { e.report(newDP, 0); e.report(oldDP, 0) }, func() bool {
+			return e.clock.Now().Sub(besideFrom) >= 6*time.Minute
+		})
 		newID := e.componentID(kindDataPlane, newDP)
 		var lastNew time.Time
 		if err := e.owner.QueryRow(t.Context(), `SELECT last_seen_at FROM components WHERE id = $1`, newID).Scan(&lastNew); err != nil {
@@ -261,6 +267,10 @@ VALUES ($1, $2, '', 3, $4), ($1, $3, '', 3, $4)`, oldCP, sampleIntegrity, sample
 			t.Errorf("stopped replica still registered %s after its last report", e.clock.Now().Sub(lastNew))
 		}
 	})
+
+	// Replicas replaced by a restart, a reboot or a rolling update are hidden
+	// at once; lost replicas still show down (#171, replaced_test.go).
+	t.Run("replaced replicas FR-ADM-04 FR-MON-03", func(t *testing.T) { replacedReplicaScenarios(t, c) })
 
 	// Certificate expiring: warning within 30 days, critical within 7,
 	// resolved after renewal.

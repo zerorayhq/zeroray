@@ -6,6 +6,15 @@ and opens the HPKE-sealed stored credentials; `Session.Run` reads the initial si
 handshake from the signed parameters only and relays the session, replacing guacd error texts with status
 names.
 
+Until guacd's first `sync` the relay holds back browser input that guacd 1.6 cannot take before it has connected
+to the target (ADR-0074, issue #154): it keeps the latest `size` and sends it right after that `sync`, and drops
+`mouse` and `touch`. guacd's VNC plugin otherwise dies with SIGSEGV on a resize or pointer event that arrives
+during the RFB handshake. Until then the ray also sends guacd a `nop` every second, so a connection process
+of guacd that died is noticed, and a session that guacd closes before its first frame without an `error` (and
+without a `disconnect` from either side) ends with `error` 512 (`Server error`) and the log line
+`remote: guacd ended the session before the first frame`.
+`remote: first frame from guacd` logs the time from `ready` to the first frame.
+
 ## Wiring (WS5, internal/ray/agent and cmd/ray)
 
 ```go
@@ -59,8 +68,10 @@ loopback (WS12 image or pod sidecar).
 
 `TestRealGuacdFirstSync_FR_ACC_03_FR_ACC_06` runs `Prepare` and `Run` with stored credentials against a real
 guacd and a sample target of `deploy/targets`, and waits for guacd's first `sync` (the check of the browser
-flow B). It fails on `error` and on `required`: the data plane drops a `required` when the application stores
-credentials (IF-7 section 3.2), so guacd would wait and the session would show nothing. It is skipped unless
+flow B). Like the browser, it sends a resize and pointer motion right behind the initial size, the input that
+crashed guacd's VNC plugin before ADR-0074 (issue #154). It fails on `error` and on `required`: the data plane
+drops a `required` when the application stores credentials (IF-7 section 3.2), so guacd would wait and the
+session would show nothing. It is skipped unless
 the variables below are set:
 
 ```sh

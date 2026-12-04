@@ -2993,7 +2993,7 @@ paths:
         '412':
           $ref: '#/components/responses/PreconditionFailed'
         '422':
-          description: The approved duration is not in whole minutes, shorter than 15 minutes or longer than requested.
+          description: The approved duration is not in whole minutes, shorter than 15 minutes, longer than requested or above the current policy maximum.
           content:
             application/problem+json:
               schema:
