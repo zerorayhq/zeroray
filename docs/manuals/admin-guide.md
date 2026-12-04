@@ -299,7 +299,7 @@ Select **New application**:
 **Remote applications (RDP, VNC, SSH, telnet):**
 
 - *Allow clipboard*, *Allow file transfer*: both off by default.
-- *Target credentials*: **Ask the user** (the user types a user name and password for each session; nothing
+- *Target credentials*: **Ask the user** (the user types a user name and password, and for RDP a domain, for each session; nothing
   is stored) or **Stored credentials** (section 9). For SSH, **Ask the user** works only when the target
   accepts password or keyboard-interactive authentication; see [SSH target authentication](#ssh-target-authentication).
 - RDP: *RDP security mode* (Network Level Authentication by default, TLS, Standard RDP or Negotiate), *RDP
@@ -541,7 +541,7 @@ The result is *The chain is intact*, or *The chain is broken* with the first pro
 after the audit retention (section 17); a signed checkpoint keeps the remaining chain verifiable. Verify after
 every restore and upgrade.
 
-In the Admin API verification is a read, `GET /audit-events:verify` (any administrator role; `POST` is answered
+In the Admin API, verification is a read, `GET /audit-events:verify` (System Administrator, Policy Administrator or Auditor; `POST` is answered
 with 405). The optional `from` (inclusive) and `to` (exclusive) bound the check by time; without them it covers
 everything since the last checkpoint:
 
