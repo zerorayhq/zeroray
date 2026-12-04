@@ -47,10 +47,7 @@ func (r *Runner) Up(ctx context.Context, migs []Migration) ([]int, error) {
 	if r.Pool == nil {
 		return nil, errors.New("migrate: no database pool")
 	}
-	log := r.Logger
-	if log == nil {
-		log = slog.New(slog.DiscardHandler)
-	}
+	log := r.logger()
 	conn, err := r.Pool.Acquire(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("migrate: acquire connection: %w", err)
@@ -109,6 +106,13 @@ func (r *Runner) Up(ctx context.Context, migs []Migration) ([]int, error) {
 	return appliedNow, nil
 }
 
+func (r *Runner) logger() *slog.Logger {
+	if r.Logger == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return r.Logger
+}
+
 // lock polls pg_try_advisory_lock instead of blocking in pg_advisory_lock: a
 // blocked statement keeps a transaction open, and CREATE INDEX CONCURRENTLY
 // in the lock holder would wait for it, which PostgreSQL reports as deadlock.
@@ -157,8 +161,12 @@ func (r *Runner) apply(ctx context.Context, conn *pgx.Conn, m Migration) error {
 	start := time.Now()
 	insert := `INSERT INTO schema_migrations (version, workstream, name, checksum, duration_ms) VALUES ($1, $2, $3, $4, $5)`
 	if m.NoTx {
-		if _, err := conn.Exec(ctx, m.SQL); err != nil {
-			return fmt.Errorf("migrate: %04d %s: %w", m.Seq, m.Path(), err)
+		if stmts := indexStatements(m.SQL); stmts != nil {
+			if err := r.applyIndexes(ctx, conn, m, stmts); err != nil {
+				return err
+			}
+		} else if _, err := conn.Exec(ctx, m.SQL); err != nil {
+			return fmt.Errorf("migrate: %04d %s: %w (the migration ran outside a transaction, so statements before the failing one may be applied; see docs/operations/upgrade.md, \"Interrupted migrations\")", m.Seq, m.Path(), err)
 		}
 		if _, err := conn.Exec(ctx, insert, m.Seq, m.Workstream, m.File, m.Checksum, time.Since(start).Milliseconds()); err != nil {
 			return fmt.Errorf("migrate: record %04d: %w", m.Seq, err)

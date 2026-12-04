@@ -1,0 +1,71 @@
+# ADR-0073: Resumable concurrent index migrations and a migrate init container
+
+- **Status:** accepted
+- **Date:** 2026-12-04
+- **Workstream:** WS0 (migrations runner); with WS12 (chart) and WS13 (operator documentation)
+- **Issue:** #130 (part of the v0.1.0 tracking issue #155)
+- **Requirements:** NFR-OPS-01
+
+## Context
+
+The control plane applies the forward-only migrations at startup (NFR-OPS-01, ADR-0006 decision 9). The
+first migration that runs outside a transaction, ws9/0030, builds an index on `audit_events` with
+`CREATE INDEX CONCURRENTLY`. On a table with 400 days of events at up to 1,000 events per second that build
+can take longer than the chart's startup probe allows (about 300 s), and the migrations ran before the health
+server existed. The kubelet then killed the pod part way through the build.
+
+An interrupted concurrent build leaves one of two states: an INVALID index of that name (the build was
+cancelled or its session ended), or a valid index without a `schema_migrations` row (the build finished but
+the session ended before the bookkeeping row). Running the file again then fails with "relation already
+exists", every restart fails the same way, and the control plane crash-loops. The specification is silent on
+recovering from a partly applied migration and on the time budget of migrations.
+
+## Decision
+
+1. **The runner resumes concurrent index migrations.** A no-transaction migration whose statements are all
+   named `CREATE [UNIQUE] INDEX CONCURRENTLY [IF NOT EXISTS] <name> ON <table>` runs statement by statement.
+   Before each statement the runner looks for a relation named `<name>` in the schema of `<table>`:
+   - none: the statement runs;
+   - an INVALID index on `<table>`: the runner logs a warning, drops it with `DROP INDEX CONCURRENTLY` and
+     runs the statement;
+   - a valid index on `<table>`: the runner logs a warning and skips the statement; the migration is
+     recorded once all statements are done;
+   - anything else (a table, sequence or view of that name, or an index on another table): the runner stops
+     with `ErrIndexConflict`, names the relation and points to the upgrade notes. That relation was not left
+     by an interrupted build, so the runner does not remove it.
+
+   A valid index is accepted without comparing its definition: the name and the table identify it, names are
+   unique within a schema, and migrations are the only writers of the schema.
+2. **`Load` refuses concurrent index migrations that cannot be resumed:** an unnamed
+   `CREATE INDEX CONCURRENTLY`, a file that mixes it with other statements, or a file with dollar quoting or
+   an unterminated quote or comment (the runner's statement scanner does not follow them). SEQUENCE.md
+   already asks for a single statement in such files. Other no-transaction migrations run as before; their
+   error says that statements before the failing one may already be applied.
+3. **Migrations get their own time budget in the chart: an init container.** `controlplane migrate` loads the
+   control plane configuration, checks only `database.url` and `database.migrations_dir`, applies the pending
+   migrations and exits. The chart runs it as the last init container `migrate` of the control plane pod
+   whenever a database is configured. Kubernetes applies no startup probe to init containers, so a long
+   migration keeps the pod in `Init` until it finishes; a failed attempt restarts with back-off and resumes
+   by decision 1. The server still runs the migrations at startup (`database.migrate`) and finds nothing to
+   do, so installations without the chart behave as before.
+
+   Alternatives considered: a longer startup probe still has a fixed limit, and the right limit depends on
+   the table size; a Helm `pre-install`/`pre-upgrade` hook Job cannot reach the bundled PostgreSQL or the
+   CloudNativePG cluster on the first install (the hook runs before the chart creates them and their
+   Secrets), and it breaks installs that apply the rendered manifests without Helm hooks.
+
+## Consequences
+
+- An interrupted concurrent index build needs no manual step: the next attempt drops an INVALID index and
+  builds it again, or records a finished one. `docs/operations/upgrade.md` ("Interrupted migrations")
+  describes the behaviour and the one case that needs the operator.
+- New no-transaction migrations that build indexes must name each index and contain nothing else. A
+  migration that needs another no-transaction statement (for example `ALTER TYPE ... ADD VALUE`) goes into its
+  own file and is not resumable; keep such files to one idempotent statement.
+- The migrate init container sees the configuration and the projected secrets of the control plane, but not
+  the PKCS#11 token volume or the security officer PIN.
+- While a long migration runs, the control plane does not serve. With the `Recreate` strategy the old pod is
+  gone by then, so the release notes name migrations that build indexes on large tables.
+- Revisit when the control plane runs more than one replica: a rolling upgrade then keeps the old replicas
+  serving while the new pod is in `Init`, but they must tolerate the new schema (ADR-0006 already requires
+  forward-compatible migrations for that).
