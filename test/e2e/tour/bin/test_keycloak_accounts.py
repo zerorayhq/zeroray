@@ -1,4 +1,4 @@
-"""Unit tests of keycloak-accounts.py (issue #158, follow-up of #179).
+"""Unit tests of keycloak-accounts.py (NFR-QA-02, issue #158, follow-up of #179).
 
 A fake Keycloak admin API records what the script sends; the tests check the
 accounts, groups and TOTP credentials it creates, the secrets file (mode
@@ -82,13 +82,13 @@ class KeycloakAccountsTest(unittest.TestCase):
         with open(self.out) as f:
             return json.load(f)
 
-    def run_script(self, password=ADMIN_PASSWORD):
+    def run_script(self, password=ADMIN_PASSWORD, *extra):
         return subprocess.run(
             [sys.executable, "-I", SCRIPT, "--base-url", "http://keycloak.example.test:8080",
-             "--connect", f"127.0.0.1:{self.port}", "--realm", "zeroray dev", "--out", self.out],
+             "--connect", f"127.0.0.1:{self.port}", "--realm", "zeroray dev", "--out", self.out, *extra],
             input=password, capture_output=True, text=True, timeout=60)
 
-    def test_creates_one_account_per_role_with_password_and_totp(self):
+    def test_nfr_qa_02_creates_one_account_per_role_with_password_and_totp(self):
         res = self.run_script()
         self.assertEqual(res.returncode, 0, res.stderr)
         secrets = self.load()
@@ -122,7 +122,27 @@ class KeycloakAccountsTest(unittest.TestCase):
         self.assertEqual(by_name["tour-totp"]["groups"], ["/engineering"])
         self.assertEqual(by_name["tour-denied"]["groups"], ["/contractors"])
 
-    def test_prints_group_mappings_and_no_secret(self):
+    def test_nfr_qa_02_keycloak_admin_is_a_realm_user_with_user_and_group_roles_only(self):
+        res = self.run_script(ADMIN_PASSWORD, "--keycloak-admin")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        secrets = self.load()
+        self.assertEqual(set(secrets["accounts"]), ROLES)
+        kc = secrets["keycloak_admin"]
+        self.assertEqual(kc["username"], "tour-keycloak-admin")
+        self.assertEqual(kc["realm"], "zeroray dev")
+        self.assertGreaterEqual(len(kc["password"]), 24)
+        users = json.loads([c for c in FakeKeycloak.calls if c["path"].endswith("/partialImport")][1]["body"])["users"]
+        u = next(x for x in users if x["username"] == "tour-keycloak-admin")
+        self.assertEqual(u["clientRoles"], {"realm-management": ["manage-users", "view-users", "query-users", "query-groups"]})
+        self.assertEqual(u["groups"], [])
+        self.assertEqual([c["type"] for c in u["credentials"]], ["password"])
+        self.assertEqual(u["credentials"][0]["value"], kc["password"])
+        self.assertNotIn(kc["password"], res.stdout + res.stderr)
+        # Without the option there is none.
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertNotIn("keycloak_admin", self.load())
+
+    def test_nfr_qa_02_prints_group_mappings_and_no_secret(self):
         res = self.run_script()
         self.assertEqual(res.returncode, 0, res.stderr)
         lines = sorted(res.stdout.strip().splitlines())
@@ -136,7 +156,7 @@ class KeycloakAccountsTest(unittest.TestCase):
             self.assertNotIn(acc["password"], output)
             self.assertNotIn(acc["totp_seed"], output)
 
-    def test_runs_again_with_new_secrets(self):
+    def test_nfr_qa_02_runs_again_with_new_secrets(self):
         self.assertEqual(self.run_script().returncode, 0)
         first = self.load()
         self.assertEqual(self.run_script().returncode, 0)
@@ -145,13 +165,13 @@ class KeycloakAccountsTest(unittest.TestCase):
             self.assertNotEqual(first["accounts"][role]["password"], second["accounts"][role]["password"])
             self.assertNotEqual(first["accounts"][role]["totp_seed"], second["accounts"][role]["totp_seed"])
 
-    def test_refuses_an_empty_password_and_writes_nothing(self):
+    def test_nfr_qa_02_refuses_an_empty_password_and_writes_nothing(self):
         res = self.run_script(password="")
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("password is expected on stdin", res.stderr)
         self.assertFalse(os.path.exists(self.out))
 
-    def test_wrong_password_and_failed_import_fail_without_a_file(self):
+    def test_nfr_qa_02_wrong_password_and_failed_import_fail_without_a_file(self):
         res = self.run_script(password="wrong")
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("HTTP 401", res.stderr)

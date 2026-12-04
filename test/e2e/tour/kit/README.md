@@ -24,7 +24,9 @@ process.
 ## Control API
 
 The install forwards the control API to `http://localhost:18091`, which the
-profile names as `siem_sink` and `webhook_stub`. The tour's client is
+profile names as `siem_sink` and `webhook_stub`. It has no authentication,
+so the kit's Service exposes only the webhook stub and the syslog sink; the
+port-forward goes to the Deployment's pod (`deploy/tour-kit`). The tour's client is
 `framework/kit.ts`.
 
 | Request | Meaning |

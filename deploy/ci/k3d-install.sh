@@ -552,7 +552,8 @@ PF_MARKER=zeroray-port-forward
 # (zeroray-admin-port-forward: the marker of older runs, still stopped.)
 
 # persistent_port_forward <namespace> <service> <local port>:<service port> <log>:
-# like admin_port_forward on a fixed port, but outlives the script and starts
+# <service> is a Service name, or a resource with its kind such as
+# deploy/tour-kit for a port that no Service exposes. Like admin_port_forward on a fixed port, but outlives the script and starts
 # kubectl again when it exits. kubectl binds one pod, so a single
 # port-forward would die with every restart of that pod (the control plane
 # Deployment uses Recreate; Keycloak restarts on a chart upgrade). Prints the PID of the loop; killing it also stops
@@ -567,7 +568,8 @@ persistent_port_forward() {
     fails=0
     while [ "$fails" -lt 150 ]; do
       start=$SECONDS
-      "$1" -n "$2" port-forward "svc/$3" "$4" & child=$!; wait "$child"
+      case "$3" in */*) res=$3 ;; *) res=svc/$3 ;; esac
+      "$1" -n "$2" port-forward "$res" "$4" & child=$!; wait "$child"
       if [ $((SECONDS - start)) -lt 10 ]; then fails=$((fails + 1)); else fails=0; fi
       sleep 1
     done
@@ -1050,7 +1052,10 @@ check_lb_keycloak() {
 # issue #157). test/e2e/tour/bin/keycloak-accounts.py creates them through
 # the Keycloak admin API with random passwords and TOTP secrets generated
 # here, and writes them only to the 0600 secrets file; the realm template
-# holds none of them. Each admin role has a realm group of its own, which
+# holds none of them. --keycloak-admin adds keycloak_admin: a realm user with
+# only the realm-management roles for users and groups, for the tour features
+# that change group membership or create accounts (capability keycloak-admin).
+# Each admin role has a realm group of its own, which
 # gets an admin role mapping to exactly that role here. Needs the Keycloak
 # port-forward of write_e2e_env and IDP_ID.
 create_tour_accounts() {
@@ -1059,7 +1064,7 @@ create_tour_accounts() {
   # The administrator's password goes on stdin, never on a command line.
   mappings=$(secret_value keycloak-admin-password | python3 "$ROOT/test/e2e/tour/bin/keycloak-accounts.py" \
     --base-url "http://$KEYCLOAK_HOST:$KEYCLOAK_PORT" --connect "127.0.0.1:$KEYCLOAK_LOCAL_PORT" \
-    --realm "$REALM_NAME" --out "$out") || die "cannot create the feature tour accounts"
+    --realm "$REALM_NAME" --keycloak-admin --out "$out") || die "cannot create the feature tour accounts"
   [[ -s "$out" ]] || die "no feature tour secrets file"
   start_admin_api
   admin_api GET /admin-role-mappings > "$WORK/role-mappings.json" \
@@ -1196,7 +1201,9 @@ setup_tour_kit() {
   "$KUBECTL" -n "$TOUR_KIT_NS" rollout status deployment/tour-kit --timeout "$TIMEOUT" >/dev/null \
     || { "$KUBECTL" -n "$TOUR_KIT_NS" describe pods >&2 || true; die "the tour kit services did not start"; }
   stop_persistent_port_forward "$dir/tour-kit-port-forward.pid"
-  pf=$(persistent_port_forward "$TOUR_KIT_NS" tour-kit "$TOUR_KIT_PORT:8080" "$dir/tour-kit-port-forward.log") \
+  # The control API has no authentication and no Service port: only this
+  # port-forward to the pod reaches it from outside the pod network.
+  pf=$(persistent_port_forward "$TOUR_KIT_NS" deploy/tour-kit "$TOUR_KIT_PORT:8080" "$dir/tour-kit-port-forward.log") \
     || die "no port-forward to the tour kit on $TOUR_KIT_PORT"
   echo "$pf" > "$dir/tour-kit-port-forward.pid"
   for _ in $(seq 1 15); do

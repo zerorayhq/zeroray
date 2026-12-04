@@ -67,9 +67,16 @@ export function hasVirtualAuthenticator(browser: Browser): boolean {
   return browser === 'chrome' || browser === 'edge';
 }
 
+/** Passwords of accounts that features created at run time (framework/keycloak.ts), masked like the secrets file's. */
+const runtimeMasks: string[] = [];
+
+export function addMask(value: string): void {
+  if (value && !runtimeMasks.includes(value)) runtimeMasks.push(value);
+}
+
 /** Values to mask wherever text leaves the run (errors, logs). */
 export function secretValues(s: Secrets): string[] {
-  const out: string[] = [];
+  const out: string[] = [...runtimeMasks];
   for (const a of Object.values(s.accounts)) {
     if (!a) continue;
     out.push(a.password);

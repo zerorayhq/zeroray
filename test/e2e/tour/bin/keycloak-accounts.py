@@ -17,6 +17,14 @@ the requests to another address (a port-forward) with the base URL's Host
 header. Running it again gives every account a new password and a new TOTP
 secret (partial import with OVERWRITE); the groups are kept.
 
+--keycloak-admin also creates "<prefix>keycloak-admin", a user of the same
+realm that holds only the realm-management roles for users and groups
+(KEYCLOAK_ADMIN_ROLES) and no second factor, and writes it as keycloak_admin
+of the secrets file (capability keycloak-admin: features that change group
+membership or create accounts, framework/keycloak.ts). It gets its token by a
+password grant on the realm's admin-cli client, so this needs a realm that
+allows password grants (the k3d realm keeps the realm file's flows).
+
 The k3d install (deploy/ci/k3d-install.sh) runs it for the tour job of the
 end-to-end workflow (NFR-QA-02, issue #157). Test realms only: never point it
 at a production identity provider.
@@ -44,6 +52,11 @@ ACCOUNTS = {
     "user-denied": ("denied", ["contractors"], None),
     "user-totp": ("totp", ["engineering"], None),
 }
+
+
+# Realm-management roles of the --keycloak-admin user: read and change users
+# and groups of this realm, nothing else (no clients, flows or realm settings).
+KEYCLOAK_ADMIN_ROLES = ["manage-users", "view-users", "query-users", "query-groups"]
 
 
 class Keycloak:
@@ -105,6 +118,8 @@ def main():
     ap.add_argument("--admin-user", default="admin")
     ap.add_argument("--username-prefix", default="tour-")
     ap.add_argument("--email-domain", default="tour.zeroray.invalid")
+    ap.add_argument("--keycloak-admin", action="store_true",
+                    help="also create a realm user for user and group administration (keycloak_admin)")
     a = ap.parse_args()
 
     admin_password = sys.stdin.read().strip()
@@ -140,6 +155,22 @@ def main():
             ],
         })
         out["accounts"][role] = {"username": username, "password": password, "totp_seed": seed}
+    if a.keycloak_admin:
+        username = a.username_prefix + "keycloak-admin"
+        password = secrets.token_urlsafe(24)
+        users.append({
+            "username": username,
+            "email": f"{username}@{a.email_domain}",
+            "emailVerified": True,
+            "firstName": "Tour",
+            "lastName": "keycloak-admin",
+            "enabled": True,
+            "requiredActions": [],
+            "groups": [],
+            "clientRoles": {"realm-management": KEYCLOAK_ADMIN_ROLES},
+            "credentials": [{"type": "password", "value": password, "temporary": False}],
+        })
+        out["keycloak_admin"] = {"username": username, "password": password, "realm": a.realm}
     kc.call("POST", f"/admin/realms/{realm}/partialImport", {"ifResourceExists": "OVERWRITE", "users": users})
 
     fd = os.open(a.out + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
