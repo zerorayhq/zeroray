@@ -271,6 +271,12 @@ func defaultConfig() *Config {
 }
 
 func main() {
+	// No core dumps and no ptrace or /proc/<pid>/mem access by the same
+	// user: the in-process PKCS#11 token's state is part of this process's
+	// memory (ADR-0071).
+	if err := pki.HardenProcessMemory(); err != nil {
+		fmt.Fprintln(os.Stderr, "warning:", err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	if err := run(ctx, os.Args[1:], os.LookupEnv, os.Stdout, nil); err != nil {
