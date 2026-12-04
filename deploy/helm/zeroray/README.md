@@ -220,7 +220,11 @@ network test.
   migration, such as a concurrent index build on a large `audit_events` table, keeps the pod in `Init`
   until it finishes; `kubectl -n zeroray-controlplane logs deploy/zeroray-controlplane -c migrate` shows its
   progress. An interrupted index build resumes on the next attempt
-  ([upgrade notes](../../../docs/operations/upgrade.md#interrupted-migrations)).
+  ([upgrade notes](../../../docs/operations/upgrade.md#interrupted-migrations)). The container mounts only
+  the configuration and a projected volume holding the migration role's URL, plus the database CA with
+  CloudNativePG. From `controlplane.extraEnv` it gets every variable except those ending in `_FILE`. It is
+  left out when `controlplane.config.database.migrate` is `false`. With `--wait` or `--atomic`, set
+  `--timeout` longer than the longest migration.
 - The data plane has a readiness probe but no startup probe: it is not ready until the control plane sends
   a configuration snapshot, and a startup probe would restart it in a loop while it waits. Without
   `dataplane.edge.enabled` and a control plane that dials the edge link (WS1), the replicas never become
