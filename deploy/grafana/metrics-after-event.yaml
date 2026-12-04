@@ -1,0 +1,14 @@
+# Metrics the shipped dashboards and alert rules use that a scrape shows
+# only after an event: their series carry a label from an open set
+# (endpoint, reason), so a series exists once the first event of that kind
+# has happened (internal/platform/metrics). Every other referenced metric
+# must be exported by a fresh installation after one allowed and one denied
+# access; test/e2e/metrics_test.go checks that on k3d (FR-MON-05) and
+# causes the events it can: Admin API calls, sign-ins, a ray in a group, an
+# allowed and a denied access through the ray, a logout.
+#
+# metric: event that makes it appear
+zeroray_controlplane_webhook_calls_total: a policy with a webhook rule calls a webhook endpoint (IF-9)
+zeroray_controlplane_siem_backlog_events: a SIEM destination is configured (FR-AUD-03)
+zeroray_dataplane_stream_rejects_total: a data plane answers a stream with StreamReject (IF-3), for example for an expired or revoked grant
+zeroray_ray_stream_rejects_total: a ray rejects a stream (IF-5 rejection codes), for example a target outside its allow-list
