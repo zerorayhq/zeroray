@@ -52,9 +52,11 @@ recovering from a partly applied migration and on the time budget of migrations.
 3. **Migrations get their own time budget in the chart: an init container.** `controlplane migrate` loads the
    control plane configuration, checks only `database.migrations_dir` and a connection URL
    (`database.migrations_url`, or `database.url` when that is unset, which is for development only), applies the
-   pending migrations and exits. It applies nothing when `database.migrate` is `false`. The chart runs it as the
-   last init container `migrate` of the control plane pod whenever a database is configured and the merged
-   configuration does not set `database.migrate: false`. Kubernetes applies no startup probe to init
+   pending migrations and exits. It always applies them: `database.migrate` controls only the server's automatic
+   run, and an operator who sets it to `false` uses this command to apply the migrations out of band before an
+   upgrade (`docs/operations/upgrade.md`). The chart runs the command as the last init container `migrate` of
+   the control plane pod whenever a database is configured, unless the merged configuration sets
+   `database.migrate: false`. Kubernetes applies no startup probe to init
    containers, so a long migration keeps the pod in `Init` until it finishes; a failed attempt restarts with
    back-off and resumes by decision 1. The server still runs the migrations at startup (`database.migrate`)
    and finds nothing to do, so installations without the chart behave as before. A runner waiting for the
@@ -64,8 +66,9 @@ recovering from a partly applied migration and on the time budget of migrations.
    **Least privilege.** The init container mounts the configuration, `/tmp`, the CloudNativePG CA when that
    database is used, and its own projected volume `migrate-secrets` with exactly one item: the migration
    role's URL. It does not get the runtime URL, the PKCS#11 PIN or token, the break-glass token, or the
-   object storage keys. From `controlplane.extraEnv` it gets every variable except those ending in `_FILE`,
-   since those name files in volumes that only the server container mounts.
+   object storage keys. From `controlplane.extraEnv` it gets every variable except two kinds: those ending in
+   `_FILE`, which name files in volumes that only the server container mounts, and those taken from a Secret
+   (`valueFrom.secretKeyRef`).
 
    Alternatives considered: a longer startup probe still has a fixed limit, and the right limit depends on
    the table size; a Helm `pre-install`/`pre-upgrade` hook Job cannot reach the bundled PostgreSQL or the

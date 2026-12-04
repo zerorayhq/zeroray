@@ -158,7 +158,7 @@ func (r *Runner) lock(ctx context.Context, conn *pgx.Conn) error {
 // the log; errors yield nil (the role may not see other sessions).
 func lockHolders(ctx context.Context, conn *pgx.Conn) []int32 {
 	rows, err := conn.Query(ctx, `SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted
-AND ((classid::int8 << 32) | objid::int8) = $1 AND pid <> pg_backend_pid()`, LockKey)
+AND objsubid = 1 AND ((classid::int8 << 32) | objid::int8) = $1 AND pid <> pg_backend_pid()`, LockKey)
 	if err != nil {
 		return nil
 	}

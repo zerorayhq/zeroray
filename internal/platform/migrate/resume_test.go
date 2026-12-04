@@ -71,6 +71,16 @@ func TestLoadRejectsUnresumableIndexMigration(t *testing.T) {
 	if _, err := Load(other); err != nil {
 		t.Fatalf("other no-transaction migration refused: %v", err)
 	}
+	// Exactly 63 bytes is PostgreSQL's limit and is accepted, quoted too.
+	for name, idx := range map[string]string{"plain": strings.Repeat("x", 63), "quoted": `"` + strings.Repeat("X", 63) + `"`} {
+		fsys := fstest.MapFS{
+			"SEQUENCE.md":    {Data: []byte(seq("| 0001 | ws0 | 0001_a.sql | x |"))},
+			"ws0/0001_a.sql": {Data: []byte(NoTransactionMarker + "\nCREATE INDEX CONCURRENTLY " + idx + " ON a (id);\n")},
+		}
+		if _, err := Load(fsys); err != nil {
+			t.Fatalf("63-byte %s index name refused: %v", name, err)
+		}
+	}
 }
 
 // slowIndexMigrations builds an index whose expression sleeps per row, so
