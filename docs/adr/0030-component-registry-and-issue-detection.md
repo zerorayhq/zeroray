@@ -85,7 +85,21 @@ certificate expiring, webhook failing, SIEM backlog, revision drift) and require
    another replica of the same kind is reporting. Its `component_down` and `revision_drift` issues resolve
    when that run stores its issues (or the next run, if storing fails) and stay listed under
    `state=resolved`. While no replica of the kind reports (a complete outage), stale replicas stay listed
-   and down. A partial outage that Kubernetes does not repair is therefore visible for 15 minutes on the
+   and down.
+
+   A replica that was replaced leaves at once instead (amendment #171, after users read the old names as
+   an outage after every restart). A stale replica counts as replaced when at least as many replicas of
+   its kind report now as were running when it stopped: itself plus every other replica of the kind that
+   was already reporting 5 minutes (`ReplacementWindow`) before its last report and still reported within
+   `ReportStale` of it. Replicas that started within that window are left out of the count, because a
+   rolling update starts the new pod before it stops the old one. A restarted pod, a rolling update and a
+   rebooted node whose replicas all came back therefore show no down replica; a node that comes back with
+   fewer replicas, or a replica lost without a replacement, shows down until `ReplicaRetention` as before.
+   The dashboard and `/status.json` apply the same rule when they read the registry, so a replaced replica
+   is not shown down between two detection runs or on a replica that is not the leader. Data plane
+   replicas send their software version as a `ComponentState` event at the start of every tunnel report
+   stream; the control plane records a data plane's own state under the replica name from its
+   certificate. A partial outage that Kubernetes does not repair is therefore visible for 15 minutes on the
    dashboard and then only as a resolved issue. `zeroray_controlplane_issues_open` drops and the Zabbix
    discovery from `/status.json` loses the replica's items, so a separate signal covers that case:
    - the Prometheus rules `ZeroRayDataPlaneReplicasMissing` and `ZeroRayControlPlaneReplicasMissing`

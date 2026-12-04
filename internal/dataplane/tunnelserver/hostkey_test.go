@@ -36,6 +36,9 @@ func startRelay(t *testing.T) *relayFixture {
 			}
 			n++
 			for _, e := range r.GetEvents() {
+				if e.GetComponentState() != nil {
+					continue // the replica's own state, not a relayed event
+				}
 				got <- e
 			}
 		}

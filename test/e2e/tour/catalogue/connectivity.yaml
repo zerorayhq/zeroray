@@ -17,9 +17,26 @@ features:
       - The Auditor opens Issues.
     expect:
       - The dashboard shows the components, the active sessions and the rays, with numbers that match the Admin API dashboard.
-      - At least one ray is online and no component is down.
+      - At least one ray is online and no component is down, also after earlier pod restarts (replaced replicas are not listed, #171).
+      - Every control plane and data plane component shows its software version.
       - The issues page lists the open issues of the Admin API.
     spec: scenarios/connectivity/dashboard.spec.ts
+
+  - id: connectivity.replaced-replicas
+    title: Replicas replaced by a restart leave the dashboard at once
+    requirements: [FR-ADM-04]
+    owner: { ws: 10, agent: observability-engineer }
+    status: planned
+    note: The tour cannot restart pods of the installation it tours. The rule is covered by the Go test TestObservability "replaced replicas leave at once" in internal/controlplane/observability (#171); activate when the framework gets a hook that restarts a component.
+    level: full
+    roles: [auditor]
+    covers: {}
+    steps:
+      - An operator restarts the data plane and control plane pods (or reboots the host).
+      - The Auditor opens the dashboard once the new pods report.
+    expect:
+      - The dashboard lists only the new replicas, all healthy and with their versions; the old replica names are gone and no component_down issue is open for them.
+      - A replica stopped without a replacement still shows as down.
 
   - id: connectivity.rays-online
     title: Rays and data planes report their state

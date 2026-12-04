@@ -43,9 +43,19 @@ type snapshot struct {
 
 func (s *Service) snapshot(ctx context.Context) (*snapshot, error) {
 	now := s.now()
-	comps, err := s.loadComponents(ctx, now)
+	all, err := s.loadComponents(ctx, now)
 	if err != nil {
 		return nil, err
+	}
+	// Replaced replicas are left out at once, on every replica, rather
+	// than shown down until the leader's next detection run removes them
+	// (#171).
+	repl := s.replaced(all, now)
+	comps := make([]componentRow, 0, len(all))
+	for _, c := range all {
+		if !repl[c.id] {
+			comps = append(comps, c)
+		}
 	}
 	sn := &snapshot{now: now, comps: comps, issues: map[string]int{}}
 	for _, c := range comps {

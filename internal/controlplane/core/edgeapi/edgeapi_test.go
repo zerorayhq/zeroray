@@ -562,3 +562,61 @@ func TestRegisterAccessRequestService(t *testing.T) {
 		s.Stop()
 	}
 }
+
+// eventStream is a TelemetryService.ReportEvents server stream fed from a
+// slice.
+type eventStream struct {
+	grpc.ServerStream
+	ctx  context.Context
+	reqs []*edgev1.ReportEventsRequest
+	resp *edgev1.ReportEventsResponse
+}
+
+func (s *eventStream) Context() context.Context { return s.ctx }
+
+func (s *eventStream) Recv() (*edgev1.ReportEventsRequest, error) {
+	if len(s.reqs) == 0 {
+		return nil, io.EOF
+	}
+	r := s.reqs[0]
+	s.reqs = s.reqs[1:]
+	return r, nil
+}
+
+func (s *eventStream) SendAndClose(r *edgev1.ReportEventsResponse) error {
+	s.resp = r
+	return nil
+}
+
+// TestDataPlaneStateNamesTheCaller: a data plane's own ComponentState is
+// recorded under the replica named by its certificate, whatever ID the
+// event carries, so one replica cannot report for another; relayed ray
+// state keeps its ID (FR-ADM-04, #171).
+func TestDataPlaneStateNamesTheCaller(t *testing.T) {
+	states := &recordingStates{}
+	svc := &edgeapi.TelemetryService{States: states}
+	ray := "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a75"
+	stream := &eventStream{
+		ctx: edgelink.WithReplica(t.Context(), "dataplane-7"),
+		reqs: []*edgev1.ReportEventsRequest{{BatchSequence: 0, Events: []*edgev1.TelemetryEvent{
+			{Event: &edgev1.TelemetryEvent_ComponentState{ComponentState: &edgev1.ComponentState{
+				Kind: edgev1.ComponentKind_COMPONENT_KIND_DATA_PLANE, ComponentId: "dataplane-0", Version: "1.2.3",
+			}}},
+			{RelayedFromRayId: ray, Event: &edgev1.TelemetryEvent_ComponentState{ComponentState: &edgev1.ComponentState{
+				Kind: edgev1.ComponentKind_COMPONENT_KIND_RAY, ComponentId: ray, Version: "1.0.0",
+			}}},
+		}}},
+	}
+	if err := svc.ReportEvents(stream); err != nil {
+		t.Fatal(err)
+	}
+	if stream.resp.GetBatchesPersisted() != 1 {
+		t.Fatalf("batches persisted = %d", stream.resp.GetBatchesPersisted())
+	}
+	states.mu.Lock()
+	defer states.mu.Unlock()
+	if len(states.states) != 2 || states.states[0].GetComponentId() != "dataplane-7" || states.states[0].GetVersion() != "1.2.3" ||
+		states.states[1].GetComponentId() != ray {
+		t.Fatalf("recorded states %v", states.states)
+	}
+}
