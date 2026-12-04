@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium, firefox, webkit, type Browser as PwBrowser, type BrowserContext, type Page } from '@playwright/test';
 import { TotpFile, secretFromSetupForm } from '../../browser/lib/totp';
 import type { Browser } from './catalogue';
-import { unusedCode } from './otp';
+import { unusedCode, wrongCode } from './otp';
 import { stateDir } from './paths';
 import type { Profile } from './profile';
 import { hasVirtualAuthenticator, type Account } from './secrets';
@@ -33,6 +33,8 @@ export interface SignInResult {
   factor: 'webauthn' | 'otp' | 'none';
   /** Pages walked, for error messages (origins and kinds only, never values). */
   trail: string[];
+  /** With badSetupCodeFirst: the identity provider refused the wrong code and kept the setup page. */
+  rejectedBadCode?: boolean;
 }
 
 export type Surface = 'portal' | 'admin';
@@ -71,6 +73,11 @@ export interface SignInOptions {
   surface: Surface;
   /** Stop after the password page and report which second factor the IdP asked for (no session). */
   passwordOnly?: boolean;
+  /**
+   * On the one-time code setup page, first send a wrong code; the sign-in
+   * fails unless the identity provider shows the setup page again.
+   */
+  badSetupCodeFirst?: boolean;
 }
 
 /**
@@ -120,6 +127,7 @@ export async function signInHere(opts: SignInOptions): Promise<SignInResult> {
     const home = new URL(base).hostname;
     const trail: string[] = [];
     let factor: SignInResult['factor'] = 'none';
+    let rejectedBadCode = false;
     await page.goto(base + '/');
     let last = '';
     for (let i = 0; i < 12; i++) {
@@ -174,6 +182,17 @@ export async function signInHere(opts: SignInOptions): Promise<SignInResult> {
           if (!raw) throw new Error('one-time code enrollment page without a secret');
           const secret = secretFromSetupForm(raw);
           totp().put(account.username, secret);
+          if (opts.badSetupCodeFirst && !rejectedBadCode) {
+            await field('totp').fill(wrongCode(secret));
+            if ((await field('userLabel').count()) > 0) await field('userLabel').fill('zeroray-tour');
+            await Promise.all([page.waitForNavigation(), submit.click()]);
+            const after = new URL(page.url()).hostname === home ? 'session' : await idpPageKind(page);
+            trail.push(`idp:${after} after a wrong code`);
+            if (after !== 'otp-setup') throw new Error(`after a wrong one-time code on the setup page the identity provider showed ${after} instead of the setup page again`);
+            rejectedBadCode = true;
+            last = '';
+            break;
+          }
           await field('totp').fill(await unusedCode(account.username, secret));
           if ((await field('userLabel').count()) > 0) await field('userLabel').fill('zeroray-tour');
           await Promise.all([page.waitForNavigation(), submit.click()]);
@@ -198,7 +217,7 @@ export async function signInHere(opts: SignInOptions): Promise<SignInResult> {
     // required action) counts as a security key sign-in: the realm's setup
     // subflow records amr "hwk" for it (issue #169), so the session is used
     // as it is, and a scenario that checks the amr also checks the fix.
-    return { state: await context.storageState(), factor, trail };
+    return { state: await context.storageState(), factor, trail, rejectedBadCode };
   } finally {
     await b.close();
   }

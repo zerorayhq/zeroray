@@ -55,20 +55,20 @@ features:
   - id: login.first-sign-in-second-factor
     title: The first sign-in that sets up the second factor counts as a second factor
     requirements: [FR-IDN-04]
-    status: planned
+    status: active
     level: full
-    roles: [user-allowed]
-    needs: [keycloak-admin, existing-http-app]
+    roles: [system-admin, policy-admin]
+    needs: [keycloak-admin, existing-http-app, app-routing]
     covers: {}
-    given: A run-scoped user without a second factor, in the allowed group, and an existing HTTP application whose policy requires hwk or otp.
+    given: The tour creates a run-scoped account without a second factor in the allowed user's group at the identity provider (keycloak_admin of the secrets) and publishes a run-scoped copy of the profile's HTTP application whose policy requires that group and hwk or otp. The account is deleted at the end.
     steps:
-      - The new user signs in to the portal for the first time and sets up a security key or an authenticator app at the identity provider.
+      - The new user signs in to the portal for the first time and sets up a security key or an authenticator app at the identity provider, sending a wrong one-time code on the setup page first.
       - The user opens the application from the launcher.
     expect:
       - The session's authentication methods (amr) name the factor just set up (hwk or otp), without a second sign-in.
       - The application opens; there is no "did not use a second factor" denial (issue #169).
       - A wrong one-time code on the setup page keeps the user at the identity provider without a session.
-    note: Needs an account that has never set up a second factor in every run, so the Keycloak admin credential in the secrets (open owner decision, as login.groups-refresh). Until then the Keycloak integration test of the control plane (TestKeycloakEndToEnd) and the tour's own first sign-in of a fresh account cover it.
+    spec: scenarios/login/first-sign-in-second-factor.spec.ts
 
   - id: login.single-sign-on
     title: One sign-in covers the portal and the applications
@@ -110,10 +110,10 @@ features:
     owner: { ws: 8, agent: portal-ui-engineer }
     status: active
     level: smoke
-    roles: [user-allowed]
-    needs: [multiple-idps]
+    roles: [system-admin]
     covers:
       portal_routes: [/]
+    given: Where several providers exist the feature only reads. With a single one it adds a second, run-scoped provider for its duration (level full on a mutable profile only, else not run), enabled with an issuer that never resolves; it is removed at the end and the portal offers one provider again before the next feature.
     steps:
       - A visitor without a session opens the portal.
     expect:
@@ -139,17 +139,18 @@ features:
   - id: login.groups-refresh
     title: Group membership is re-read at every sign-in
     requirements: [FR-IDN-03]
-    status: planned
+    status: active
     level: full
-    roles: [user-allowed]
-    needs: [keycloak-admin]
+    roles: [system-admin, policy-admin, user-allowed]
+    needs: [keycloak-admin, existing-http-app, app-routing]
     covers: {}
+    given: The tour creates a run-scoped group at the identity provider (keycloak_admin of the secrets) and a run-scoped copy of the profile's HTTP application whose policy allows only that group; group and application are removed at the end.
     steps:
       - The tour adds a run-scoped group to the allowed user at the identity provider.
       - The user signs in again.
     expect:
       - An application allowed only for that group appears in the launcher after the new sign-in and disappears after the group is removed.
-    note: Changing group membership needs the Keycloak admin credential in the secrets (open owner decision).
+    spec: scenarios/login/groups-refresh.spec.ts
 
   - id: login.identity-providers
     title: Administrators see the configured identity providers
@@ -172,17 +173,18 @@ features:
     title: A System Administrator adds, changes and removes an identity provider
     requirements: [FR-IDN-02, FR-ADM-03, FR-AUD-02]
     owner: { ws: 7, agent: admin-ui-engineer }
-    status: planned
+    status: active
     level: full
     roles: [system-admin]
     covers:
       operations: [createIdentityProvider, updateIdentityProvider, deleteIdentityProvider]
+    given: The provider is disabled and its issuer (under .invalid) never resolves; the control plane does not contact an issuer when a provider is saved.
     steps:
       - System Administrator adds a disabled run-scoped identity provider.
       - System Administrator renames it and deletes it.
     expect:
       - Each change is audited with before and after values and login is unaffected.
-    note: Needs a second OpenID provider (or a realm of the test Keycloak) the control plane can discover; a wrong one may block saving.
+    spec: scenarios/login/identity-provider-changes.spec.ts
 
   - id: login.admin-sign-in
     title: Each admin role signs in to the admin UI through the identity provider
@@ -231,7 +233,7 @@ features:
       - The break-glass administrator signs in with user name, password and one-time code on the admin login page.
     expect:
       - The admin UI opens with type break_glass and the sign-in is audited.
-    note: The break-glass credential is not in the tour secrets yet (owner decision); using it raises an alert by design.
+    note: "k3d has the break-glass token only, no break-glass account (identity.break_glass_username, break_glass_password_hash, break_glass_totp_secret are not set). Part 2b of issue 158: k3d-install.sh generates the account into a Secret for controlplane.extraEnv, writes break_glass to the tour secrets, and the feature enables Settings break_glass for its run. Using it raises an alert by design."
 
   - id: login.session-settings
     title: Session idle timeout and lifetime are visible and configurable

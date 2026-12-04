@@ -66,3 +66,9 @@ test('the strict release gate fails every row that did not pass, excused or not'
   );
   assert.deepEqual(gateProblems([row('a.passes', 'pass')], false, { UXT_REQUIRE_ALL_PASS: '1' }).problems, []);
 });
+
+test('the strict release gate fails a run narrowed with --only or --area, even when everything selected passed', () => {
+  const g = gateProblems([row('a.passes', 'pass')], true, { UXT_PROFILE: profile, UXT_REQUIRE_ALL_PASS: '1' });
+  assert.equal(g.problems.length, 1, g.problems.join('\n'));
+  assert.match(g.problems[0]!, /needs the whole catalogue/);
+});

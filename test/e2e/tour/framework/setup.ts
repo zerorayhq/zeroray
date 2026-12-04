@@ -14,7 +14,9 @@ import { outputDir } from './paths';
 import { loadProfile, type Profile } from './profile';
 import { isStale, newRunId, type RunInfo } from './run';
 import { loadSecrets, mask, type Secrets } from './secrets';
+import { KeycloakAdmin } from './keycloak';
 import { session } from './sessions';
+import { enabledProviderStaleMs, isSweepable } from './sweep';
 
 /** Collections the sweeper looks at, the field that holds the run-scoped name and the role that may delete. */
 const sweepable: { collection: string; field: string; role: 'system-admin' | 'policy-admin' }[] = [
@@ -31,8 +33,6 @@ const sweepable: { collection: string; field: string; role: 'system-admin' | 'po
   { collection: '/identity-providers', field: 'display_name', role: 'system-admin' },
 ];
 
-/** A run-scoped approver identity provider older than this is a crashed run's, not a concurrent run's. */
-const approverIdpStaleMs = 3600 * 1000;
 
 export default async function globalSetup(config: FullConfig): Promise<void> {
   let secrets: Secrets | undefined;
@@ -194,7 +194,8 @@ async function sweep(run: RunInfo, profile: Profile, secrets: Secrets, browser: 
         throw err;
       }
       for (const item of items) {
-        if (isStale(item[s.field] as string | undefined)) {
+        // An enabled run-scoped identity provider goes after an hour, not a day (framework/sweep.ts).
+        if (isSweepable(s.collection, item, item[s.field] as string | undefined)) {
           await api.remove(`${s.collection}/${item.id}`).catch((err) => console.warn(`tour: sweeper could not remove ${s.collection}/${item.id}: ${String(err)}`));
           removed++;
         }
@@ -203,6 +204,7 @@ async function sweep(run: RunInfo, profile: Profile, secrets: Secrets, browser: 
   } finally {
     await policyAdmin?.dispose();
   }
+  if (secrets.keycloak_admin) removed += await sweepKeycloak(profile);
   if (removed > 0) console.log(`tour: sweeper removed ${removed} stale run-scoped objects`);
 }
 
@@ -232,7 +234,22 @@ async function clearStaleApproverIdp(sysadmin: AdminApi): Promise<void> {
     if (err instanceof ApiError && err.status === 404) return;
     throw err;
   }
-  if (!isStale(idp.display_name, Date.now(), approverIdpStaleMs)) return;
+  if (!isStale(idp.display_name, Date.now(), enabledProviderStaleMs)) return;
   await sysadmin.patch('/settings', { policy: { access_approver_idp_id: null } });
   console.warn(`tour: sweeper cleared the approver identity provider setting, which named the stale run-scoped provider ${idp.display_name} (${id}); set it again if the installation had another value before`);
+}
+
+/**
+ * Removes run-scoped Keycloak groups and users of crashed runs (older than
+ * 24 hours; login.groups-refresh, login.first-sign-in-second-factor) with
+ * the keycloak_admin credential. A failure is logged, never fatal.
+ */
+async function sweepKeycloak(profile: Profile): Promise<number> {
+  try {
+    const kc = await KeycloakAdmin.connect(profile);
+    return await kc.sweep();
+  } catch (err) {
+    console.warn(`tour: sweeper could not clean up the identity provider's run-scoped groups and users: ${String(err)}`);
+    return 0;
+  }
 }

@@ -10,7 +10,9 @@ feature('access-requests.expiry', async (ctx) => {
   const sys = await admin('system-admin');
   const pa = await admin('policy-admin');
   const app = await requestableApp(ctx, sys, pa);
-  const u = await user('user-denied');
+  // A session of its own: the shared one would sit unused for 15 minutes
+  // and could reach the claims refresh in the middle of a later feature.
+  const u = await user('user-denied', { fresh: true });
   endAccessAtCleanup(ctx, u, pa, app.id);
 
   const notAfter = await step(1, async () => {
@@ -33,8 +35,15 @@ feature('access-requests.expiry', async (ctx) => {
   await step('expect', async () => {
     await expect.poll(() => refused(u, app), { timeout: 10_000, intervals: [250] }).toBe(true);
     console.log(`tour: access ended ${Date.now() - notAfter} ms after not_after`);
-    expect((await ownRequest(u, app.id))?.grant?.status).toBe('expired');
-    expect((await u.api.applications()).map((a) => a.id)).not.toContain(app.id);
+    // The grant's status is derived at every read (expired once now >=
+    // not_after, ADR-0069), and the expiry job records it within 5 seconds.
+    // The portal API states not_after in whole seconds (RFC 3339 without a
+    // fraction), so the real end is up to a second after the time this
+    // feature waited for, while the data plane already refuses at the whole
+    // second (the dependent grant's exp is in seconds too). 15 seconds
+    // cover the second, one job interval and a margin.
+    await expect.poll(async () => (await ownRequest(u, app.id))?.grant?.status, { timeout: 15_000, intervals: [500] }).toBe('expired');
+    await expect.poll(async () => (await u.api.applications()).map((a) => a.id), { timeout: 15_000, intervals: [500] }).not.toContain(app.id);
     await u.page.goto(`${profile.portal_url}/requests`, { waitUntil: 'domcontentloaded' });
     await expect(u.page.locator('[data-testid="request-grant"][data-grant-status="expired"]').first()).toBeVisible({ timeout: 30_000 });
     await expectAudited(pa, since, app.id, ['request_create', 'request_approve', 'grant_use', 'grant_expire']);

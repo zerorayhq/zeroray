@@ -44,7 +44,7 @@ UXT_SECRETS_FILE=~/secrets/tour.yaml npm run tour -- run --profile my-install.ya
 | `--browsers <list>` | `UXT_BROWSERS` | `chrome`, `edge`, `firefox`, `webkit`; default the profile's, else `chrome` |
 | `--evidence failures\|full` | `UXT_EVIDENCE` | Traces and videos of failures only (default) or of every feature |
 | `--include-quarantined` | `UXT_INCLUDE_QUARANTINED=1` | Also run quarantined features |
-| `--require-all-pass` | `UXT_REQUIRE_ALL_PASS=1` | Strict gate for release runs: every selected feature must pass; not run, not implemented and not applicable fail the run |
+| `--require-all-pass` | `UXT_REQUIRE_ALL_PASS=1` | Strict gate for release runs: every feature must pass; not run, not implemented and not applicable fail the run, and so does a run narrowed with `--only` or `--area` |
 | `--output <dir>` | `UXT_OUTPUT_DIR` | Results directory, default `tour-results/` |
 | | `UXT_STATE_DIR` | Run state outside the repository (TOTP secrets, registered security keys, cached sessions); default `bin/tour/state` of the repository (ignored by git) |
 | | `UXT_LOGS_CMD` | Optional shell command that prints component logs for `UXT_FROM`..`UXT_TO` (ISO times); its masked output is attached to each failure |
@@ -92,8 +92,21 @@ UXT_SECRETS_FILE=/run/secrets/tour.json npm run tour -- run
    that, the approver identity provider setting is cleared to null when it names
    a run-scoped provider of a run that started more than an hour ago, so a
    crashed `access-requests.approver-idp` run does not leave approvals blocked.
-4. **Features** run one at a time. Every object a feature creates is named
+   An enabled run-scoped identity provider (`login.provider-choice`,
+   `access-requests.approver-idp-ambiguous`) is offered on the login pages,
+   so it is removed after an hour instead of 24 hours. With `keycloak_admin`
+   the sweeper also removes run-scoped groups and users of crashed runs at
+   the identity provider.
+4. **Features** run one at a time. Concurrent runs against one installation
+   are not supported: several features change global settings for their
+   duration, and the one-hour rule above would remove another run's enabled
+   providers. Every object a feature creates is named
    with the run ID and removed by the feature's cleanup, also when it fails.
+5. **Teardown** (level full): what a feature left behind, for example after
+   hitting its timeout, which skips its cleanup: this run's enabled
+   identity providers (the approver identity provider setting is reset to
+   null first if it names one) and this run's groups and users at the
+   identity provider. Failures there are logged and do not change the result.
 
 ### Sign-in
 
@@ -143,8 +156,10 @@ exceptions that the report's `Gate:` line names:
   every active feature's `needs` must be among its capabilities, or the
   feature must be in `allow_not_run`.
 - **Strict gate** (`--require-all-pass`, `UXT_REQUIRE_ALL_PASS=1`): every
-  selected feature must pass. This is the release gate of NFR-QA-02; pull
-  request CI does not enable it.
+  feature must pass, and a run narrowed with `--only` or `--area` fails the
+  gate, because it cannot show that. This is the release gate of NFR-QA-02;
+  pull request CI does not enable it. When the profile cannot be loaded,
+  the reporter says that the not-run guard is off.
 
 Traces, videos and `results.json` of failures can contain short-lived
 session material (session cookies, CSRF tokens, the run's object names) of
@@ -180,7 +195,24 @@ The accounts come from the k3d install (`deploy/ci/k3d-install.sh`):
 `user-totp`) in realm `zeroray-dev` with a random password and a TOTP
 credential generated at install time, and writes them only to
 `tour-secrets.json` (mode 0600) next to the e2e settings, which point to it
-with `UXT_SECRETS_FILE`. Each admin role has a realm group of its own
+with `UXT_SECRETS_FILE`. The same file holds `keycloak_admin`: the realm user
+`tour-keycloak-admin`, which holds only the realm-management roles
+`manage-users`, `view-users`, `query-users` and `query-groups` and no second
+factor; `framework/keycloak.ts` signs it in with a password grant on the
+realm's `admin-cli` client (administration of the test identity provider,
+never a sign-in of a test account) to create the run-scoped groups and
+accounts of `login.groups-refresh` and `login.first-sign-in-second-factor`.
+Its requests go through Node's HTTP client, so neither the credential nor
+the token reaches a trace. Treat it as being as strong as a System
+Administrator: `manage-users` can reset any realm user's password or second
+factor and change group membership, and groups map to admin roles. It exists
+only in the disposable k3d realm and only in the 0600 secrets file. The
+password grant works because the k3d profile keeps the realm file's flows
+(`keycloak.bundled.secondFactor: realm`); the chart's `webauthn` and `totp`
+modes deny password grants, so such an installation needs another
+`keycloak_admin` (issue #158). The profile declares `long-running`, so
+`access-requests.expiry` waits for its 15-minute grant to end in every run
+(about 17 minutes of the job). Each admin role has a realm group of its own
 (`tour-system-admins`, `tour-policy-admins`, `tour-auditors`,
 `tour-access-approvers`) that the install maps to exactly that role;
 `user-allowed` and `user-totp` are in `engineering`, `user-denied` in
@@ -224,7 +256,7 @@ accounts:
   user-totp:    { username: tom, password: "...", totp_seed: "..." }
   access-approver: { username: anna, password: "..." }  # only Access Approver; for the time-limited access features
   user-allowed@firefox: { username: bob-totp, password: "...", totp_seed: "..." }
-# keycloak_admin: { username: ..., password: ..., realm: master }   # enables keycloak-admin features
+# keycloak_admin: { username: ..., password: ..., realm: master }   # enables keycloak-admin features (users and groups of the issuer's realm)
 # break_glass: { username: ..., password: ..., totp_seed: ... }      # enables break-glass features
 ```
 
@@ -293,7 +325,8 @@ never count as coverage.
    ```
 
    The context gives `admin(role)` and `user(role)` (signed-in page, UI
-   helpers and API client), `anonymous()`, `apps(protocol)`, `name(suffix)`
+   helpers and API client), `userAccount(account)` for an account the
+   feature created itself (`framework/keycloak.ts`), `anonymous()`, `apps(protocol)`, `name(suffix)`
    for run-scoped names, `cleanup(label, fn)` for everything the feature
    creates, `notRun(reason)` for a missing precondition found at run time,
    `variant` and `case` for matrix and data rows. Use `data-testid`

@@ -3,9 +3,12 @@
 # 6514) where the control plane reaches them, and the control API (8080)
 # that the tour reads through a port-forward. deploy/ci/k3d-install.sh
 # applies it with IMAGE_TAG substituted. A test fixture only: the
-# certificates come from a throwaway CA generated at start-up, and the
-# control API has no authentication (it is reached only through
-# kubectl port-forward).
+# certificates come from a throwaway CA generated at start-up. The control
+# API has no authentication, so the Service does not expose it: the tour
+# reaches it through kubectl port-forward to the Deployment's pod. Inside
+# the disposable cluster it stays reachable at the pod address; it returns
+# only what the stubs received (webhook calls and syslog lines of the tour's
+# run-scoped objects) and sets the stubs' answers.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -89,6 +92,3 @@ spec:
     - name: syslog
       port: 6514
       targetPort: syslog
-    - name: control
-      port: 8080
-      targetPort: control

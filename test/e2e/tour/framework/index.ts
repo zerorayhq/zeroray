@@ -10,10 +10,10 @@
 import { test, expect, type Browser as PwBrowser, type BrowserContext, type Page, type TestInfo } from '@playwright/test';
 import { AdminApi, ApiError, PortalApi } from './api';
 import { adminRoles, dataCases, featureById, type Browser, type Feature, type Role } from './catalogue';
-import type { StorageState, Surface } from './idp';
+import { signIn, type StorageState, type Surface } from './idp';
 import { loadProfile, type ExistingApp, type Profile } from './profile';
 import { runInfo, scopedName, type RunInfo } from './run';
-import { accountFor, loadSecrets, mask, type Account, type Secrets } from './secrets';
+import { accountFor, addMask, loadSecrets, mask, type Account, type Secrets } from './secrets';
 import { NoAccount, session as storedSession } from './sessions';
 import { AdminUi, PortalUi } from './ui';
 
@@ -55,6 +55,13 @@ export interface TourContext {
   admin(role: Role, opts?: { fresh?: boolean }): Promise<AdminActor>;
   /** A signed-in end user in the portal. fresh: a new session that is not shared with later features. */
   user(role: Role, opts?: { fresh?: boolean }): Promise<UserActor>;
+  /**
+   * A new portal session of an account the feature created itself (never
+   * one of the secrets file), signed in through the identity provider like
+   * any other. badSetupCodeFirst: on the one-time code setup page, first
+   * send a wrong code and require the identity provider to keep the page.
+   */
+  userAccount(account: Account, opts?: { badSetupCodeFirst?: boolean }): Promise<UserActor & { rejectedBadCode: boolean }>;
   /** A browser page without any session (a visitor). */
   anonymous(): Promise<Page>;
   /** Runs catalogue step n (1-based) or the expectations ('expect'), named with the catalogue's text. */
@@ -196,6 +203,24 @@ async function runFeature(
         contexts.push({ role, page });
         return { role, username: s.account.username, context, page, ui: new PortalUi(page, profile.portal_url), api, factor: s.factor };
       }
+    },
+    async userAccount(account, opts = {}) {
+      addMask(account.password);
+      const s = await signIn({ browser, profile, account, surface: 'portal', badSetupCodeFirst: opts.badSetupCodeFirst === true });
+      const context = await newContext(s.state);
+      const page = await context.newPage();
+      const api = new PortalApi(context.request, `${profile.portal_url}/api/portal/v1`);
+      contexts.push({ role: account.username, page });
+      return {
+        role: 'user-allowed',
+        username: account.username,
+        context,
+        page,
+        ui: new PortalUi(page, profile.portal_url),
+        api,
+        factor: s.factor,
+        rejectedBadCode: s.rejectedBadCode === true,
+      };
     },
     async anonymous() {
       const context = await pw.newContext({ ignoreHTTPSErrors: profile.tls_insecure || Boolean(profile.ca_file) });

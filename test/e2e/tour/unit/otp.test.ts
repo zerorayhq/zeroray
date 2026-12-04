@@ -1,4 +1,4 @@
-// Unit tests of framework/otp.ts (issue #158, follow-up of #179): a TOTP
+// Unit tests of framework/otp.ts (NFR-QA-02, issue #158, follow-up of #179): a TOTP
 // period that an account used is never used again, within one state
 // directory. Run with `npm run unit`.
 import assert from 'node:assert/strict';
@@ -23,7 +23,7 @@ function clock(...instants: number[]): () => number {
   return () => instants[Math.min(i++, instants.length - 1)]!;
 }
 
-test('the first code of an account is the code of the current period and is recorded (mode 600)', async () => {
+test('NFR-QA-02: the first code of an account is the code of the current period and is recorded (mode 600)', async () => {
   const code = await unusedCode('alice', secret, clock(t0 + 1_000));
   assert.equal(code, totp(secret, t0));
   const used = JSON.parse(readFileSync(join(dir, 'totp-used.json'), 'utf8')) as Record<string, number>;
@@ -31,7 +31,7 @@ test('the first code of an account is the code of the current period and is reco
   assert.equal(statSync(join(dir, 'totp-used.json')).mode & 0o777, 0o600);
 });
 
-test('a second sign-in in the same period waits for the next period', async () => {
+test('NFR-QA-02: a second sign-in in the same period waits for the next period', async () => {
   // The wait is computed from the clock: 200 ms before the period ends, so
   // the test waits about 400 ms of real time.
   const started = Date.now();
@@ -41,14 +41,14 @@ test('a second sign-in in the same period waits for the next period', async () =
   assert.ok(Date.now() - started >= 300, 'it waited for the next period');
 });
 
-test('another account in the same period does not wait', async () => {
+test('NFR-QA-02: another account in the same period does not wait', async () => {
   const started = Date.now();
   const code = await unusedCode('bob', secret, clock(t0 + 2_000));
   assert.equal(code, totp(secret, t0));
   assert.ok(Date.now() - started < 300);
 });
 
-test('a damaged state file costs a wait at most, never an error', async () => {
+test('NFR-QA-02: a damaged state file costs a wait at most, never an error', async () => {
   writeFileSync(join(dir, 'totp-used.json'), '{not json');
   const code = await unusedCode('carol', secret, clock(t0 + 3_000));
   assert.equal(code, totp(secret, t0));
