@@ -69,9 +69,8 @@ Keycloak setup that ZeroRay ships for tests and demos, it works as follows.
 
 From then on, every sign-in asks for your password and the current code from the app.
 
-Note: the very first sign-in, in which you set up the app, may count as a sign-in *without* two-step
-verification. If an application requires two-step verification and denies access right after the setup, sign
-out and sign in again.
+The sign-in in which you set up the app (or register a security key) already counts as two-step verification:
+applications that require it open right away.
 
 ### Optional: a security key (for example a YubiKey)
 
@@ -220,7 +219,7 @@ of the application.
 | **No applications are available to you right now.** | No rule currently allows you any application. Rules can depend on time, location, network or device. Check with your administrator. |
 | An application you used before is missing | The rules no longer allow it under the current conditions (for example outside working hours or from another country). |
 | **Access denied** - *A policy denies access under the current conditions.* | The rules exist but your situation does not match them (group, time, location, network, browser, two-step verification). Try again from your usual place or device, or after signing in with two-step verification. |
-| **Access denied** - *Your sign-in did not use a second factor.* | The application requires two-step verification, but your sign-in used only the password. This happens, for example, right after you set up a security key, because setting it up does not count as using it. Select **Sign in again** and confirm with your security key or one-time code. If you opened the application directly, go back to the portal and open it from there to get the button. |
+| **Access denied** - *Your sign-in did not use a second factor.* | The application requires two-step verification, but your sign-in used only the password. This happens, for example, when the identity provider reused an earlier sign-in that had no second factor. Select **Sign in again** and confirm with your security key or one-time code. If you opened the application directly, go back to the portal and open it from there to get the button. |
 | *The identity provider did not ask you to sign in again.* | ZeroRay asked for a new sign-in, but the identity provider reused your earlier one. Close the browser, open the portal again and sign in with your second factor. If it repeats, contact your administrator. |
 | **Access denied** - *No policy grants access to this application.* / *The access policy of this application is invalid.* / *This application is disabled.* | A configuration problem on the administrator's side. Contact your administrator with the request ID. |
 | **Access denied** - *An additional check did not confirm access in time.* | The external approval did not answer. Try again later. |

@@ -119,6 +119,13 @@ func (j insecureJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 type browser struct {
 	t      *testing.T
 	client *http.Client
+	// wrongSetupCodeFirst makes the TOTP setup page get a wrong code once
+	// before the right one; Keycloak must show the setup page again
+	// instead of returning to the callback (FR-IDN-04, issue #169).
+	wrongSetupCodeFirst bool
+	// setupRejected records that Keycloak showed the setup page again,
+	// with the same secret, after the wrong code.
+	setupRejected bool
 }
 
 func newBrowser(t *testing.T) *browser {
@@ -208,6 +215,63 @@ func totp(secret string, at time.Time) string {
 	return fmt.Sprintf("%06d", code%1_000_000)
 }
 
+// wrongCode returns a code of the same length that differs from code.
+func wrongCode(code string) string {
+	if code == "000000" {
+		return "111111"
+	}
+	return "000000"
+}
+
+// toSetup opens authURL, submits the password and returns the TOTP setup
+// form. Reaching the callback, or any other page, fails the test: a user
+// without a second factor must not get past the password alone.
+func (b *browser) toSetup(authURL, username, password string) *form {
+	b.t.Helper()
+	resp, err := b.client.Get(authURL) //nolint:bodyclose // b.page closes it
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	for step := 0; step < 3; step++ {
+		f, title := b.page(resp)
+		switch {
+		case f == nil:
+			b.t.Fatalf("Keycloak page %q (status %d) has no form", title, resp.StatusCode)
+		case f.fields.Has("totpSecret"):
+			return f
+		case f.fields.Has("username") || f.fields.Has("password"):
+			f.fields.Set("username", username)
+			f.fields.Set("password", password)
+		default:
+			b.t.Fatalf("unexpected Keycloak page %q before the TOTP setup", title)
+		}
+		if resp, err = b.client.PostForm(f.action, f.fields); err != nil { //nolint:bodyclose // b.page closes it
+			b.t.Fatal(err)
+		}
+	}
+	b.t.Fatal("the TOTP setup page did not appear")
+	return nil
+}
+
+// page reads resp and returns its form. A redirect to the portal callback
+// fails the test when it carries an authorization code.
+func (b *browser) page(resp *http.Response) (*form, string) {
+	b.t.Helper()
+	raw, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusSeeOther {
+		loc, err := resp.Location()
+		if err != nil {
+			b.t.Fatal(err)
+		}
+		if loc.Query().Get("code") != "" {
+			b.t.Fatalf("Keycloak issued an authorization code without a second factor (redirect to %s)", loc.Redacted())
+		}
+		return nil, "redirect without a code: " + loc.Query().Get("error")
+	}
+	return parseForm(b.t, resp.Request.URL, string(raw))
+}
+
 // login drives Keycloak's pages from the authorization URL to the callback:
 // username and password, then TOTP enrollment (first login, the realm
 // requires it) or a TOTP code. It returns the callback query.
@@ -217,7 +281,7 @@ func (b *browser) login(authURL, username, password string, otpSecret *string, o
 	if err != nil {
 		b.t.Fatal(err)
 	}
-	for step := 0; step < 6; step++ {
+	for step := 0; step < 8; step++ {
 		raw, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		if resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusSeeOther {
@@ -239,8 +303,15 @@ func (b *browser) login(authURL, username, password string, otpSecret *string, o
 			f.fields.Set("username", username)
 			f.fields.Set("password", password)
 		case f.fields.Has("totpSecret"):
+			if b.wrongSetupCodeFirst && *otpSecret != "" && *otpSecret == f.fields.Get("totpSecret") {
+				b.setupRejected = true
+			}
 			*otpSecret = f.fields.Get("totpSecret")
-			f.fields.Set("totp", totp(*otpSecret, otpAt))
+			code := totp(*otpSecret, otpAt)
+			if b.wrongSetupCodeFirst && !b.setupRejected {
+				code = wrongCode(code)
+			}
+			f.fields.Set("totp", code)
 			f.fields.Set("userLabel", "zeroray-test")
 		case f.fields.Has("otp"):
 			if *otpSecret == "" {
@@ -314,9 +385,10 @@ func (k *keycloak) adminRemoveFromGroup(t *testing.T, username, group string) {
 	t.Fatalf("Keycloak group %s not found", group)
 }
 
-// TestKeycloakEndToEnd covers FR-IDN-01, FR-IDN-03, FR-IDN-05, FR-IDN-06
-// and FR-AUD-01 against Keycloak 26 with the realm of make dev (TOTP
-// required): login with TOTP enrollment, a second login with a TOTP code,
+// TestKeycloakEndToEnd covers FR-IDN-01, FR-IDN-03, FR-IDN-04, FR-IDN-05,
+// FR-IDN-06 and FR-AUD-01 against Keycloak 26 with the realm of make dev
+// (TOTP required): login with TOTP enrollment, which counts as a second
+// factor (amr otp, issue #169), a second login with a TOTP code,
 // group resolution, claim refresh after a group removal, and logout with an
 // audit event and a grant revocation. No Keycloak secret or token appears
 // in logs or Edge API responses.
@@ -341,12 +413,12 @@ func TestKeycloakEndToEnd(t *testing.T) {
 	}
 
 	var otpSecret string
-	loginOnce := func(otpAt time.Time) *edgev1.CompleteLoginResponse {
+	loginOnce := func(b *browser, otpAt time.Time) *edgev1.CompleteLoginResponse {
 		start, err := h.client.StartLogin(ctx, &edgev1.StartLoginRequest{IdpId: id, Context: testContext})
 		if err != nil {
 			t.Fatalf("StartLogin: %v", err)
 		}
-		q := newBrowser(t).login(start.AuthorizationUrl, "alice", k.passwords["alice"], &otpSecret, otpAt)
+		q := b.login(start.AuthorizationUrl, "alice", k.passwords["alice"], &otpSecret, otpAt)
 		if q.Get("error") != "" {
 			t.Fatalf("Keycloak returned error %q", q.Get("error"))
 		}
@@ -359,7 +431,46 @@ func TestKeycloakEndToEnd(t *testing.T) {
 		return res
 	}
 
-	first := loginOnce(time.Now())
+	// A login that has not set up its factor yet never gets a code
+	// (FR-IDN-04, issue #169), here with bob, who has no TOTP yet:
+	// cancelling the setup through an app-initiated action (kc_action plus
+	// cancel-aia) does not skip it, and an abandoned setup is asked for
+	// again, after the password, at the next login.
+	authURL := func() string {
+		start, err := h.client.StartLogin(ctx, &edgev1.StartLoginRequest{IdpId: id, Context: testContext})
+		if err != nil {
+			t.Fatalf("StartLogin: %v", err)
+		}
+		return start.AuthorizationUrl
+	}
+	aia := newBrowser(t)
+	f := aia.toSetup(authURL()+"&kc_action=CONFIGURE_TOTP", "bob", k.passwords["bob"])
+	f.fields.Del("totp")
+	f.fields.Set("cancel-aia", "true")
+	resp, err := aia.client.PostForm(f.action, f.fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, title := aia.page(resp); g == nil || !g.fields.Has("totpSecret") {
+		t.Logf("after cancel-aia: %q (no code)", title)
+	}
+	newBrowser(t).toSetup(authURL(), "bob", k.passwords["bob"]) // abandoned
+	newBrowser(t).toSetup(authURL(), "bob", k.passwords["bob"]) // asked again
+
+	// The first login sets up TOTP. A wrong code from the new
+	// authenticator keeps the setup page (no callback, no session); the
+	// right one completes the login, and that login counts as a second
+	// factor (FR-IDN-04, issue #169): amr ["pwd","otp"], so an mfa rule
+	// with otp does not deny it with second_factor_required.
+	enrol := newBrowser(t)
+	enrol.wrongSetupCodeFirst = true
+	first := loginOnce(enrol, time.Now())
+	if !enrol.setupRejected {
+		t.Error("Keycloak accepted a wrong code on the TOTP setup page, or did not show the page again")
+	}
+	if !slices.Contains(first.Session.Amr, "otp") || !slices.Contains(first.Session.Amr, "pwd") {
+		t.Errorf("amr of the login that set up TOTP = %v, want pwd and otp (issue #169)", first.Session.Amr)
+	}
 	if first.Session.User.Email != "alice@dev.zeroray.invalid" || first.Session.User.IdpId != id {
 		t.Errorf("user = %v", first.Session.User)
 	}
@@ -370,7 +481,10 @@ func TestKeycloakEndToEnd(t *testing.T) {
 
 	// Second login with the enrolled TOTP. Keycloak refuses a reused code,
 	// so use the next period, which the realm's look-ahead window accepts.
-	second := loginOnce(time.Now().Add(30 * time.Second))
+	second := loginOnce(newBrowser(t), time.Now().Add(30*time.Second))
+	if !slices.Equal(second.Session.Amr, []string{"pwd", "otp"}) {
+		t.Errorf("amr of the login with a TOTP code = %v, want [pwd otp]", second.Session.Amr)
+	}
 
 	// Group removal in Keycloak shows after one refresh.
 	k.adminRemoveFromGroup(t, "alice", "engineering")

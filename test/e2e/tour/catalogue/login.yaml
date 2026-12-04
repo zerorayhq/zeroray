@@ -52,6 +52,24 @@ features:
       - The identity provider asks for a second factor (security key or one-time code) instead of returning to the portal.
     spec: scenarios/login/second-factor-enforced.spec.ts
 
+  - id: login.first-sign-in-second-factor
+    title: The first sign-in that sets up the second factor counts as a second factor
+    requirements: [FR-IDN-04]
+    status: planned
+    level: full
+    roles: [user-allowed]
+    needs: [keycloak-admin, existing-http-app]
+    covers: {}
+    given: A run-scoped user without a second factor, in the allowed group, and an existing HTTP application whose policy requires hwk or otp.
+    steps:
+      - The new user signs in to the portal for the first time and sets up a security key or an authenticator app at the identity provider.
+      - The user opens the application from the launcher.
+    expect:
+      - The session's authentication methods (amr) name the factor just set up (hwk or otp), without a second sign-in.
+      - The application opens; there is no "did not use a second factor" denial (issue #169).
+      - A wrong one-time code on the setup page keeps the user at the identity provider without a session.
+    note: Needs an account that has never set up a second factor in every run, so the Keycloak admin credential in the secrets (open owner decision, as login.groups-refresh). Until then the Keycloak integration test of the control plane (TestKeycloakEndToEnd) and the tour's own first sign-in of a fresh account cover it.
+
   - id: login.single-sign-on
     title: One sign-in covers the portal and the applications
     requirements: [FR-IDN-05]

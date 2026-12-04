@@ -61,8 +61,17 @@ setting names it. Details: [admin guide, section 22](../manuals/admin-guide.md#a
    Reference (AMR)** mapper on the client, and the authenticators in the browser flow need reference values
    (`pwd` for the password form, `otp` for the OTP form). The chart's bundled realm shows a working setup
    (`keycloak.bundled.amr.enabled`, described in the chart README). A TOTP login then yields
-   `amr: ["pwd","otp"]`. A user's first login that enrolls TOTP yields only `["pwd"]`, so a policy requiring
-   `otp` denies that first session.
+   `amr: ["pwd","otp"]`. A login that only enrolls a factor through a required action (`CONFIGURE_TOTP`,
+   `webauthn-register`) yields `["pwd"]`: Keycloak reports only authenticators that completed, and a required
+   action adds nothing. A policy requiring `otp` then denies the user's first session. The realms ZeroRay ships
+   avoid this (ADR-0072): the browser flow runs a setup subflow for a login that used no second factor, with
+   the factor's authenticator REQUIRED (which adds the required action) followed by a REQUIRED *Allow access*
+   step whose authenticator config sets `default.reference.value` to the factor (`otp` or `hwk`) and
+   `default.reference.maxAge` to the SSO session maximum. Keycloak issues the code only after the required
+   action succeeded, so that login reports the factor. In your own realm, add *Allow access* only in that
+   position: inside a subflow that runs only when no second factor was used (condition *Condition -
+   credential*, credentials `otp` and `webauthn` not included) and directly after the factor's REQUIRED
+   authenticator. Anywhere else it would report a factor that was never used.
 4. Register the provider with `type: "keycloak"` and `issuer` set to the realm URL
    (`https://<keycloak>/realms/<realm>`). The issuer must be the exact URL that browsers see. If the control
    plane reaches Keycloak under another name, as in the k3d profile, make that name resolve inside the

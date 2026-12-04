@@ -430,7 +430,7 @@ you can check it in the Keycloak admin console (see [Users](#users) for how to o
 | --- | --- |
 | Authentication > Required actions | *Webauthn Register*, *Configure OTP*, *Update Password* and *Delete Credential* on, none of them a default action: the login flow below decides when a user enrols a second factor |
 | Authentication > Flows > *zeroray browser otp* | *WebAuthn Authenticator* added as an alternative to the OTP form, first in order, with the reference `hwk` |
-| Authentication > Flows > *zeroray browser forms* | New step *zeroray browser second factor setup* after it: when a login used no second factor (a new user, or one who deleted the last one), the user must register a security key before the login completes, or an authenticator app if the user holds the realm role `zeroray-totp` (for people without a key). Without this step such a user would get in with the password alone. |
+| Authentication > Flows > *zeroray browser forms* | New step *zeroray browser second factor setup* after it: when a login used no second factor (a new user, or one who deleted the last one), the user must register a security key before the login completes, or an authenticator app if the user holds the realm role `zeroray-totp` (for people without a key). Without this step such a user would get in with the password alone. After the factor, an *Allow access* step records its reference (`hwk` or `otp`, configs `amr setup default` and `amr setup alternative`), so the login that registers the factor already counts as using it. |
 | Authentication > Flows > *zeroray direct grant denied*, bound as the realm's direct grant flow; Clients > each client > *Direct access grants* off | No client can trade a password alone for a token (password grant), so nobody can reach the account API without the second factor |
 | Realm roles | `zeroray-totp` (with TOTP as the default: `zeroray-security-key`), see above |
 
@@ -617,10 +617,10 @@ As `alice` in the admin UI:
    `otp` (the form's default) denies everyone who uses a security key.
 3. Open the application again, choose the policy in the **Access policy** box and select **Assign policy**.
 
-Check: log out of the portal as `bob` and log in again with the key. (The first login of step 11 registered
-the key and so carried no `hwk`; the policy's MFA rule counts only the methods of the current login.) Then
-`bob` sees *Wiki* in the portal and opens `https://wiki.<domain>/`; `carol` does not see it and gets
-*Access denied* on the address. **Audit log** shows an `access` / `allow` entry for bob.
+Check: `bob`, still signed in from step 11, sees *Wiki* in the portal and opens `https://wiki.<domain>/`: the
+first login, which registered the key, already counts as a login with the key (`hwk`). (A realm set up by an
+earlier version of the script reports only `pwd` for that login; run `keycloak-realm-setup.sh` again, or log
+out and log in again with the key.) `carol` does not see it and gets *Access denied* on the address. **Audit log** shows an `access` / `allow` entry for bob.
 
 No DNS record or certificate is needed per application: the wildcard record and certificate cover every
 `<label>.<domain>`.

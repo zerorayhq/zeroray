@@ -102,7 +102,7 @@ export async function signIn(opts: SignInOptions): Promise<SignInResult> {
 }
 
 /** The sign-in itself; called in the child process only. */
-export async function signInHere(opts: SignInOptions, again = false): Promise<SignInResult> {
+export async function signInHere(opts: SignInOptions): Promise<SignInResult> {
   const { browser, profile, account, surface } = opts;
   const b = await launcher(browser, profile)();
   try {
@@ -195,13 +195,13 @@ export async function signInHere(opts: SignInOptions, again = false): Promise<Si
     if (!(await signedIn(page, surface, base))) throw new Error(`sign-in to the ${surface} did not finish; pages: ${trail.join(' > ')}`);
     if (key) await key.persistIfNew(account.username, known);
     // A sign-in that registered the key (Keycloak's webauthn-register
-    // required action) yields a session whose amr is only "pwd": sign in
-    // once more with the new key, in a fresh browser.
-    if (!(trail.includes('idp:webauthn-register') && !again)) return { state: await context.storageState(), factor, trail };
+    // required action) counts as a security key sign-in: the realm's setup
+    // subflow records amr "hwk" for it (issue #169), so the session is used
+    // as it is, and a scenario that checks the amr also checks the fix.
+    return { state: await context.storageState(), factor, trail };
   } finally {
     await b.close();
   }
-  return signInHere(opts, true);
 }
 
 async function signedIn(page: Page, surface: Surface, base: string): Promise<boolean> {

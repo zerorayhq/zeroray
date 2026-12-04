@@ -1021,8 +1021,8 @@ k get roles/zeroray-totp $R >/dev/null 2>&1 || k create roles $R -s name=zeroray
   -s 'description=Sets up an authenticator app (TOTP) instead of a security key when security keys are the default.'
 k get roles/zeroray-security-key $R >/dev/null 2>&1 || k create roles $R -s name=zeroray-security-key \
   -s 'description=Sets up a security key instead of an authenticator app when TOTP is the default.'
-alt_role=zeroray-totp default_auth=webauthn-authenticator alt_auth=auth-otp-form
-[[ "$FIRST" == webauthn ]] || { alt_role=zeroray-security-key default_auth=auth-otp-form alt_auth=webauthn-authenticator; }
+alt_role=zeroray-totp default_auth=webauthn-authenticator alt_auth=auth-otp-form default_ref=hwk alt_ref=otp
+[[ "$FIRST" == webauthn ]] || { alt_role=zeroray-security-key default_auth=auth-otp-form alt_auth=webauthn-authenticator default_ref=otp alt_ref=hwk; }
 # subflow PARENT_URL ALIAS PRIORITY: a CONDITIONAL basic subflow.
 subflow() {
   local id; id=$(k get "$1" $R --fields id,displayName --format csv --noquotes | grep ",$2\$" | cut -d, -f1)
@@ -1045,11 +1045,22 @@ step() {
 }
 # auth FLOW_URL PROVIDER: the flow's one authenticator.
 auth() {
-  local x
-  for x in $(k get "$1" $R --fields id,providerId --format csv --noquotes | grep -E ',(webauthn-authenticator|auth-otp-form)$' | grep -v ",$2\$" | cut -d, -f1); do
+  local x others
+  # The wanted factor first: deleting the other one first would leave the
+  # subflow as condition plus Allow access for a moment, and a password-only
+  # login then would get the factor's amr value (fail open).
+  step "$1" "$2" 10
+  others=$(k get "$1" $R --fields id,providerId --format csv --noquotes | grep -E ',(webauthn-authenticator|auth-otp-form)$' | grep -v ",$2\$" | cut -d, -f1 || true)
+  [[ -n "$others" ]] || return 0
+  # A factor swap: Allow access goes before the old factor, so it never
+  # follows the wrong factor or stands alone; the allow-access step below
+  # adds it again with the new factor's amr value (issue #169).
+  for x in $(k get "$1" $R --fields id,providerId --format csv --noquotes | grep ',allow-access-authenticator$' | cut -d, -f1 || true); do
     k delete "authentication/executions/$x" $R
   done
-  step "$1" "$2" 10
+  for x in $others; do
+    k delete "authentication/executions/$x" $R
+  done
 }
 S="zeroray browser second factor setup"
 subflow "$P" "$S" 30
@@ -1063,6 +1074,13 @@ step "$FD" conditional-user-role 0 "without the alternative role" "{\"condUserRo
 step "$FA" conditional-user-role 0 "with the alternative role" "{\"condUserRole\":\"$alt_role\",\"negate\":\"false\"}"
 auth "$FD" "$default_auth"
 auth "$FA" "$alt_auth"
+# After the factor, allow access records its amr value: the login that sets
+# up a key or TOTP counts as a second factor (issue #169). Keycloak issues
+# the code only after the required action has registered the key or
+# accepted a code from the new authenticator; a required action alone adds
+# nothing to amr.
+step "$FD" allow-access-authenticator 20 "amr setup default" "{\"default.reference.value\":\"$default_ref\",\"default.reference.maxAge\":\"36000\"}"
+step "$FA" allow-access-authenticator 20 "amr setup alternative" "{\"default.reference.value\":\"$alt_ref\",\"default.reference.maxAge\":\"36000\"}"
 # The direct grant (password grant) bypasses the browser flow: with a public
 # client such as admin-cli a password alone yields a token, and with
 # manage-account that token can delete the user's security key. No component
