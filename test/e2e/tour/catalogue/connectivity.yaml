@@ -17,7 +17,7 @@ features:
       - The Auditor opens Issues.
     expect:
       - The dashboard shows the components, the active sessions and the rays, with numbers that match the Admin API dashboard.
-      - At least one ray is online and no component is down.
+      - At least one ray is online, and the control plane and the data plane each have a healthy replica (a replica replaced by a restart shows as down until the registry's retention ends, ADR-0030).
       - The issues page lists the open issues of the Admin API.
     spec: scenarios/connectivity/dashboard.spec.ts
 
