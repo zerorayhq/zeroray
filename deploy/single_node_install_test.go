@@ -115,10 +115,10 @@ echo "rc=$rc node=$NODE_NAME"
 cat "$K3S_NODE_DROPIN" 2>/dev/null || echo "no drop-in"
 `
 
-// TestSingleNodePinsNodeName_NFR_HA_01 (#165): the installer pins the K3s
+// TestSingleNodePinsNodeName_NFR_OPS_01 (#165): the installer pins the K3s
 // node name in a drop-in, so a restart keeps the node the pods are bound
 // to even when the host name changes (cloud VMs, Spot preemption).
-func TestSingleNodePinsNodeName_NFR_HA_01(t *testing.T) {
+func TestSingleNodePinsNodeName_NFR_OPS_01(t *testing.T) {
 	t.Run("new K3s takes the host name, lowercased", func(t *testing.T) {
 		r, _ := runSourced(t, "", pinSnippet)
 		want := []string{"rc=0 node=demo-1.c.example.internal", `node-name: "demo-1.c.example.internal"`}
@@ -317,7 +317,11 @@ func TestSingleNodeRealmDisplayName_FR_IDN_01(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{`--set-string "keycloak.bundled.realmDisplayName=$REALM_DISPLAY_NAME"`,
-		`DISPLAY_NAME="$REALM_DISPLAY_NAME"`, `k update "realms/$REALM" -s "displayName=$DISPLAY_NAME"`} {
+		`DISPLAY_NAME="$REALM_DISPLAY_NAME"`, `k update "realms/$REALM" -s "displayName=$DISPLAY_NAME"`,
+		// A rerun keeps a name an operator gave the realm in the console
+		// unless REALM_DISPLAY_NAME is set; it replaces only the fixture's.
+		`REALM_DISPLAY_NAME_SET=${REALM_DISPLAY_NAME:+1}`, `DISPLAY_NAME_SET="$REALM_DISPLAY_NAME_SET"`,
+		`[[ -n "$DISPLAY_NAME_SET" || -z "$current" || "$current" == *"fixture data only"* ]]`} {
 		if !strings.Contains(string(script), want) {
 			t.Errorf("install.sh does not contain %q", want)
 		}
@@ -370,29 +374,55 @@ UNINSTALL_UNMARKED=$DECIDE DRY_RUN=1 decide_unmarked "" 1; echo "remove=${REMOVE
 			}
 		})
 	}
-	r, _ := runSourced(t, "", `UNINSTALL_UNMARKED=yes decide_unmarked 1 ""`)
-	if r.err == nil || !strings.Contains(r.out, "UNINSTALL_UNMARKED must be 1") {
-		t.Errorf("invalid UNINSTALL_UNMARKED accepted\n%s", r.out)
-	}
 }
 
 // TestSingleNodeFoundMarkers_NFR_OPS_01 (#168): the first run of a
-// marker-aware installer records K3s it found installed as the user's
-// (found-k3s), so the removal never offers to uninstall it; a run over an
+// marker-aware installer records K3s and Helm it finds installed as the
+// user's (found-k3s, found-helm) as soon as it marks STATE_DIR, before any
+// step can fail, so the removal never offers to remove them; a run over an
 // earlier installer's state records nothing, because that installer may
-// have installed it.
+// have installed them.
 func TestSingleNodeFoundMarkers_NFR_OPS_01(t *testing.T) {
 	const snippet = `for f in $STATE_FILES; do : > "$STATE_DIR/$f"; done
+printf '#!/bin/sh\necho v3.16.2\n' > "$TEST_DIR/bin/helm"; chmod 755 "$TEST_DIR/bin/helm"
 mark_state_dir
-install_k3s >/dev/null 2>&1 || true
-[[ -e "$STATE_DIR/found-k3s" ]] && echo found || echo not-found
+for m in found-k3s found-helm; do [[ -e "$STATE_DIR/$m" ]] && echo "has $m" || echo "lacks $m"; done
 `
-	r, _ := runSourced(t, "v1.31.5+k3s1", snippet, "STUB_NODES=vm-a", "STATE_FILES=")
-	if !strings.Contains(r.out, "\nfound") && !strings.HasPrefix(r.out, "found") {
-		t.Errorf("first run on an existing K3s did not record found-k3s\n%s", r.out)
+	r, _ := runSourced(t, "v1.31.5+k3s1", snippet, "STATE_FILES=")
+	for _, w := range []string{"has found-k3s", "has found-helm"} {
+		if !strings.Contains(r.out, w) {
+			t.Errorf("first run on existing K3s and Helm: output lacks %q\n%s", w, r.out)
+		}
 	}
-	r, _ = runSourced(t, "v1.31.5+k3s1", snippet, "STUB_NODES=vm-a", "STATE_FILES=join-ca-fingerprint realm.json.tmpl")
-	if !strings.Contains(r.out, "not-found") {
-		t.Errorf("run over an earlier installer's state recorded found-k3s\n%s", r.out)
+	r, _ = runSourced(t, "v1.31.5+k3s1", snippet, "STATE_FILES=join-ca-fingerprint realm.json.tmpl")
+	for _, w := range []string{"lacks found-k3s", "lacks found-helm"} {
+		if !strings.Contains(r.out, w) {
+			t.Errorf("run over an earlier installer's state: output lacks %q\n%s", w, r.out)
+		}
+	}
+}
+
+// TestSingleNodeUninstallKeepsNodePin_NFR_OPS_01 (#165, #168): the removal
+// deletes the node-name drop-in, except when K3s stays and its node is not
+// the host name: the K3s restart of the same removal would otherwise
+// register a new node and leave the workloads on a NotReady one.
+func TestSingleNodeUninstallKeepsNodePin_NFR_OPS_01(t *testing.T) {
+	const snippet = `printf 'node-name: "%s"\n' "$PIN" > "$K3S_NODE_DROPIN"
+DRY_RUN=1 DELETE_DATA="" REMOVING_K3S=$REMOVING uninstall_host 2>&1 | grep 40-zeroray-node-name
+`
+	for name, c := range map[string]struct {
+		pin, removing, k3s, want string
+	}{
+		"pin differs, K3s stays":   {"vm-a.example.internal", "", "v1.31.5+k3s1", "kept "},
+		"pin is the host name":     {"demo-1.c.example.internal", "", "v1.31.5+k3s1", "would remove "},
+		"pin differs, K3s removed": {"vm-a.example.internal", "1", "v1.31.5+k3s1", "would remove "},
+		"no K3s left":              {"vm-a.example.internal", "", "", "would remove "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, _ := runSourced(t, c.k3s, snippet, "PIN="+c.pin, "REMOVING="+c.removing)
+			if !strings.Contains(r.out, c.want) {
+				t.Errorf("output lacks %q\n%s", c.want, r.out)
+			}
+		})
 	}
 }

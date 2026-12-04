@@ -121,6 +121,8 @@ EXTRA_VALUES=${EXTRA_VALUES:-}
 # same tag verifies the binary.
 K3S_VERSION=${K3S_VERSION:-v1.31.5+k3s1}
 NODE_NAME=${NODE_NAME:-}
+# Set by the operator: also renames a realm renamed in the console since.
+REALM_DISPLAY_NAME_SET=${REALM_DISPLAY_NAME:+1}
 REALM_DISPLAY_NAME=${REALM_DISPLAY_NAME:-ZeroRay}
 RESET=${RESET:-}
 TIMEOUT=${TIMEOUT:-15m}
@@ -155,6 +157,11 @@ for flag in UNINSTALL UNINSTALL_K3S DRY_RUN; do
   esac
 done
 unset flag
+# Three states: 1 remove, 0 keep without asking, empty ask.
+case "$UNINSTALL_UNMARKED" in
+  ""|0|1) ;;
+  *) printf 'zeroray-install: FAIL: UNINSTALL_UNMARKED must be 1 (remove K3s and Helm of an installer before markers), 0 (keep them) or empty (ask), not "%s"\n' "$UNINSTALL_UNMARKED" >&2; exit 1 ;;
+esac
 # Names of everything the installation creates, shared by the install and
 # the removal (UNINSTALL=1): keep every new host or cluster object here.
 RELEASE=zeroray
@@ -417,9 +424,6 @@ install_k3s() {
     restart=1
   fi
   if command -v k3s >/dev/null; then
-    # The first run of this installer on a K3s it did not install: the
-    # user's K3s, which the removal never offers to uninstall.
-    if [[ -z "$EARLIER_RUN" && ! -e "$STATE_DIR/$MARK_K3S" ]]; then : > "$STATE_DIR/$MARK_FOUND_K3S"; fi
     # The running K3s tells the name of its node (pin_node_name).
     if ! systemctl is-active --quiet k3s; then
       log "K3s: starting"
@@ -527,11 +531,7 @@ pull_images() {
 }
 
 install_helm() {
-  if command -v helm >/dev/null && [[ "$(helm version --short 2>/dev/null)" == v3.* ]]; then
-    # First run on a Helm this installer did not install: the user's.
-    if [[ -z "$EARLIER_RUN" && ! -e "$STATE_DIR/$MARK_HELM" ]]; then : > "$STATE_DIR/$MARK_FOUND_HELM"; fi
-    return 0
-  fi
+  if command -v helm >/dev/null && [[ "$(helm version --short 2>/dev/null)" == v3.* ]]; then return 0; fi
   if [[ -n "$BUNDLE" && -x "$HERE/bin/helm" ]]; then
     install -m 755 "$HERE/bin/helm" "$HELM_BIN"
     : > "$STATE_DIR/$MARK_HELM"
@@ -970,7 +970,7 @@ keycloak_admin_console() {
 # realms imported by an older installation and a changed SECOND_FACTOR in
 # line. Keep the two aligned.
 keycloak_realm_mfa() {
-  kubectl -n "$IDP_NS" exec -i deploy/zeroray-keycloak -- env REALM="$REALM" FIRST="$SECOND_FACTOR" DISPLAY_NAME="$REALM_DISPLAY_NAME" /bin/bash -e >"$STATE_DIR/keycloak-realm.log" 2>&1 <<'SH' \
+  kubectl -n "$IDP_NS" exec -i deploy/zeroray-keycloak -- env REALM="$REALM" FIRST="$SECOND_FACTOR" DISPLAY_NAME="$REALM_DISPLAY_NAME" DISPLAY_NAME_SET="$REALM_DISPLAY_NAME_SET" /bin/bash -e >"$STATE_DIR/keycloak-realm.log" 2>&1 <<'SH' \
     || { tail -n 20 "$STATE_DIR/keycloak-realm.log" >&2; die "could not configure the second factor and the password-grant block in realm $REALM (Keycloak, output above and in $STATE_DIR/keycloak-realm.log); MFA is not enforced until a rerun succeeds"; }
 c=$(mktemp); trap 'rm -f "$c"' EXIT
 k() { /opt/keycloak/bin/kcadm.sh "$@" --config "$c"; }
@@ -1085,8 +1085,12 @@ k update "realms/$REALM" -s webAuthnPolicyRpEntityName="ZeroRay" -s webAuthnPoli
   -s webAuthnPolicyAuthenticatorAttachment=cross-platform -s webAuthnPolicyUserVerificationRequirement=discouraged
 # The name the login pages show (issue #167): the chart sets it on a new
 # realm (keycloak.bundled.realmDisplayName); a realm imported by an earlier
-# installation still carries the test fixture's wording.
-k update "realms/$REALM" -s "displayName=$DISPLAY_NAME"
+# installation still carries the test fixture's wording. A name an operator
+# gave the realm in the console stays unless REALM_DISPLAY_NAME is set.
+current=$(k get "realms/$REALM" --fields displayName --format csv --noquotes 2>/dev/null || true)
+if [[ -n "$DISPLAY_NAME_SET" || -z "$current" || "$current" == *"fixture data only"* ]]; then
+  k update "realms/$REALM" -s "displayName=$DISPLAY_NAME"
+fi
 # A first login with a new password and a key registration takes longer
 # than Keycloak's default 5 minutes per step (expired_code, flow restarted).
 k update "realms/$REALM" -s accessCodeLifespanUserAction=900
@@ -1706,6 +1710,13 @@ mark_state_dir() {
     rm -f "$STATE_DIR/$STATE_SENTINEL"
     log "warning: STATE_DIR $STATE_DIR also holds other files ($foreign); it stays unmarked, and UNINSTALL=1 removes only this installer's files in it"
   fi
+  # The first run on a host with K3s or Helm already installed: the user's,
+  # which the removal never offers to remove. Recorded here, before any
+  # step can fail, so a failed first run does not lose the record.
+  if [[ -z "$EARLIER_RUN" ]]; then
+    if command -v k3s >/dev/null; then : > "$STATE_DIR/$MARK_FOUND_K3S"; fi
+    if command -v helm >/dev/null || [[ -e "$HELM_BIN" ]]; then : > "$STATE_DIR/$MARK_FOUND_HELM"; fi
+  fi
 }
 
 # Checks STATE_DIR before the removal changes anything: canonical, not a
@@ -1988,9 +1999,13 @@ uninstall_host() {
     local pinned host
     pinned=$(pinned_node_name)
     host=$(hostname | tr '[:upper:]' '[:lower:]')
-    act "remove $K3S_NODE_DROPIN (the pinned K3s node name ${pinned:-?})" rm -f -- "$K3S_NODE_DROPIN"
-    if [[ -n "$pinned" && "$pinned" != "$host" && -z "${REMOVING_K3S:-}" ]]; then
-      log "warning: K3s stays and takes the host name $host as its node name at its next start, not $pinned; to keep $pinned, put node-name: \"$pinned\" in $K3S_DIR/config.yaml"
+    if [[ -n "$pinned" && "$pinned" != "$host" && -z "${REMOVING_K3S:-}" ]] && command -v k3s >/dev/null; then
+      # Without the pin the restart below would register the node under the
+      # host name, and the pods and volumes on node $pinned would stay on a
+      # NotReady node (issue #165).
+      log "kept $K3S_NODE_DROPIN: K3s stays and its node is $pinned, not the host name $host; removing the pin would make K3s register a new node at its next start. To remove it later, move your workloads first, then: rm $K3S_NODE_DROPIN && systemctl restart k3s && kubectl delete node $pinned"
+    else
+      act "remove $K3S_NODE_DROPIN (the pinned K3s node name ${pinned:-?})" rm -f -- "$K3S_NODE_DROPIN"
     fi
   else
     log "K3s node name drop-in $K3S_NODE_DROPIN: not present"
@@ -2051,10 +2066,6 @@ unmarked_candidate() {
 # Without a terminal (pipe, cron, CI) both stay.
 decide_unmarked() {
   REMOVE_UNMARKED=""
-  case "$UNINSTALL_UNMARKED" in
-    1|0|"") ;;
-    *) die "UNINSTALL_UNMARKED must be 1 (remove K3s and Helm of an installer before markers) or 0 (keep them)" ;;
-  esac
   [[ -n "$1" || -n "$2" ]] || return 0
   local what=""
   [[ -z "$1" ]] || what="K3s $(unmarked_version k3s)"

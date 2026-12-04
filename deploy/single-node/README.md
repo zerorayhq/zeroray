@@ -162,7 +162,7 @@ Rerunning the script is safe: finished steps are skipped. Settings are environme
 | `EXTRA_VALUES` | empty | Your own additional Helm values file |
 | `K3S_VERSION` | `v1.31.5+k3s1` | K3s release, used only when K3s is not installed yet |
 | `NODE_NAME` | the node of an existing K3s, else the host name | K3s node name, pinned in `/etc/rancher/k3s/config.yaml.d/40-zeroray-node-name.yaml` (see [Host name changes](#host-name-changes)) |
-| `REALM_DISPLAY_NAME` | `ZeroRay` | Name the Keycloak login and account pages show (letters, digits, spaces, `.`, `-`, `_`, parentheses; at most 64) |
+| `REALM_DISPLAY_NAME` | `ZeroRay` | Name the Keycloak login and account pages show (letters, digits, spaces, `.`, `-`, `_`, parentheses; at most 64). Unset, a rerun replaces only the test fixture's development wording and keeps a name you gave the realm in Keycloak's console; set, it always applies |
 | `STATE_DIR` | `/var/lib/zeroray-install` | Install state (mode 0700) |
 | `RESET` | empty | `1` deletes the earlier installation and all its data first |
 | `UNINSTALL` | empty | `1` removes the installation instead of installing; see [Remove or start over](#remove-or-start-over) (with `UNINSTALL_DATA`, `UNINSTALL_K3S`, `UNINSTALL_UNMARKED`, `DRY_RUN`) |
@@ -327,6 +327,7 @@ conflict with them. Put changes in an `EXTRA_VALUES` file.
   the host was restarted already and K3s lists two nodes, the installer takes the one the control plane pods are
   bound to, restarts K3s under that name and names the other node for you to delete;
 - renames the realm from "ZeroRay development (fixture data only)" to `REALM_DISPLAY_NAME` (default `ZeroRay`);
+  a name you already gave the realm in Keycloak's console stays unless you set `REALM_DISPLAY_NAME`;
 - sends `https://keycloak.<domain>/` to the account console instead of `http://localhost:8080/admin/`.
 
 These installers recorded nothing about the K3s and Helm they installed; for their removal see
@@ -417,7 +418,7 @@ sudo UNINSTALL=1 UNINSTALL_DATA=1 UNINSTALL_K3S=1 UNINSTALL_UNMARKED=1 ./install
 | Images of the installation (ZeroRay, chart dependencies, front); an image another pod still runs stays | yes | yes |
 | GeoIP refresh: `zeroray-geoip-update.timer`, `.service`, `/usr/local/sbin/zeroray-geoip-update`, user `zeroray-geoip` | yes | yes |
 | K3s drop-in `/etc/rancher/k3s/config.yaml.d/50-zeroray.yaml` (K3s restarts and deploys its bundled Traefik again) | yes | yes |
-| K3s drop-in `/etc/rancher/k3s/config.yaml.d/40-zeroray-node-name.yaml` (the pinned node name; a K3s that stays takes the host name again at its next start, and the script warns when that differs) | yes | yes |
+| K3s drop-in `/etc/rancher/k3s/config.yaml.d/40-zeroray-node-name.yaml` (the pinned node name). Kept when K3s stays and its node name is not the host name: without it the K3s restart of the removal would register a new node and leave your other workloads on a `NotReady` one; the script says how to remove it later | yes | yes |
 | `/etc/rancher/k3s/registries.yaml` and `/usr/local/bin/helm`, when the installer wrote them | yes | yes |
 | `/var/lib/zeroray` (GeoIP database) and `/var/lib/zeroray-install` (`STATE_DIR`, install state and secrets) | kept | yes |
 
@@ -442,8 +443,8 @@ them yourself:
 
 - `UNINSTALL_UNMARKED=1` removes them (K3s only together with `UNINSTALL_K3S=1` and the data);
 - `UNINSTALL_UNMARKED=0` keeps them;
-- unset, the script asks on the terminal (type `remove`), and keeps them without a terminal. `DRY_RUN=1` lists
-  them.
+- unset, the script asks once on the terminal (type `remove`; one answer covers both K3s and Helm), and keeps
+  them without a terminal. `DRY_RUN=1` lists them.
 
 K3s or Helm of another version, or recorded as yours, is never removed. To remove them by hand instead:
 `sudo /usr/local/bin/k3s-uninstall.sh` (after the removal with `UNINSTALL_DATA=1`) and `sudo rm /usr/local/bin/helm`.

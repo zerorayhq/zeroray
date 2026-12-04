@@ -147,7 +147,9 @@ browsers reach a single node with publicly trusted certificates before the contr
    (cloud guest agents, Spot restarts) then no longer makes K3s register a second node while the pods stay on
    the first. A `node-name` the operator set elsewhere wins and the drop-in is not written. The installer waits
    for its own node to be registered and Ready rather than for all nodes, which fails at once on the empty node
-   list right after K3s starts. Other nodes that are not Ready are named, never deleted.
+   list right after K3s starts. Other nodes that are not Ready are named, never deleted. The removal keeps the
+   drop-in when K3s stays and its node name differs from the host name, because its own K3s restart would
+   otherwise register a new node and strand the remaining workloads.
 12. **Keycloak root and realm name on the public host (issues #166, #167).** The admin console stays off the
    public host and keeps its port-forward URL (`KC_HOSTNAME_ADMIN`), so Keycloak's own root redirect points
    there; the front instead redirects exactly `/` of `keycloak.<domain>` to the realm's account console. The

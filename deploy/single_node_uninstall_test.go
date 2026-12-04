@@ -589,6 +589,8 @@ func TestSingleNodeUninstallUnmarkedK3s_NFR_OPS_01(t *testing.T) {
 			r.reject(t, "it goes too", "uninstall K3s (")
 		})
 	}
-	runInstaller(t, rc2, "UNINSTALL=1", "DRY_RUN=1", "UNINSTALL_DATA=1", "UNINSTALL_UNMARKED=yes").
-		expect(t, "UNINSTALL_UNMARKED must be 1")
+	// An invalid value stops the script before anything runs, the data
+	// prompt included.
+	runInstaller(t, rc2, "UNINSTALL=1", "DRY_RUN=1", "UNINSTALL_UNMARKED=yes").
+		refused(t, "UNINSTALL_UNMARKED must be 1")
 }
