@@ -1,0 +1,94 @@
+# The feature tour kit's in-cluster services for the k3d profile (ADR-0061,
+# issue #158): the webhook stub (HTTPS on 443) and the syslog sink (TLS on
+# 6514) where the control plane reaches them, and the control API (8080)
+# that the tour reads through a port-forward. deploy/ci/k3d-install.sh
+# applies it with IMAGE_TAG substituted. A test fixture only: the
+# certificates come from a throwaway CA generated at start-up, and the
+# control API has no authentication (it is reached only through
+# kubectl port-forward).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: zeroray-tourkit
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tour-kit
+  namespace: zeroray-tourkit
+  labels:
+    app.kubernetes.io/name: zeroray-tour-kit
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: zeroray-tour-kit
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: zeroray-tour-kit
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+        # The control plane's egress NetworkPolicy matches the destination
+        # pod's port (externalEgressPorts), so the stub listens on 443
+        # itself; this sysctl is in Kubernetes' safe set.
+        sysctls:
+          - name: net.ipv4.ip_unprivileged_port_start
+            value: "0"
+      containers:
+        - name: tourkit
+          image: zeroray/tourkit:IMAGE_TAG
+          imagePullPolicy: Never
+          args:
+            - services
+            - -webhook=:443
+            - -syslog=:6514
+            - -control=:8080
+            - -names=tour-kit.zeroray-tourkit.svc.cluster.local,tour-kit.zeroray-tourkit.svc,tour-kit
+          ports:
+            - name: webhook
+              containerPort: 443
+            - name: syslog
+              containerPort: 6514
+            - name: control
+              containerPort: 8080
+          readinessProbe:
+            tcpSocket:
+              port: control
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tour-kit
+  namespace: zeroray-tourkit
+spec:
+  selector:
+    app.kubernetes.io/name: zeroray-tour-kit
+  ports:
+    - name: webhook
+      port: 443
+      targetPort: webhook
+    - name: syslog
+      port: 6514
+      targetPort: syslog
+    - name: control
+      port: 8080
+      targetPort: control

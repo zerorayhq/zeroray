@@ -54,6 +54,13 @@ export default async function globalSetup(config: FullConfig): Promise<void> {
 
     await probeEndpoints(profile);
     run.capabilities = await capabilities(profile, secrets);
+    const missing = profile.expect_capabilities.filter((c) => !run.capabilities.includes(c));
+    if (missing.length > 0) {
+      // A capability regression (a kit service, an account or a profile
+      // entry gone) would otherwise turn the dependent features into
+      // "not run" without failing anything.
+      throw new Error(`the profile expects the capabilities ${missing.join(', ')}, which this installation does not offer (have: ${run.capabilities.join(', ') || 'none'})`);
+    }
 
     if (secrets.accounts['system-admin']) {
       const admin = await adminApi(run, profile, secrets, browsers[0] ?? 'chrome', 'system-admin');
@@ -120,6 +127,7 @@ async function capabilities(profile: Profile, secrets: Secrets): Promise<Capabil
   if (profile.existing_apps.some((a) => a.protocol === 'http' || a.protocol === 'https')) out.add('existing-http-app');
   if (profile.existing_apps.some((a) => remote.includes(a.protocol))) out.add('existing-remote-app');
   if (profile.existing_apps.some((a) => a.recording === 'on' || a.recording === 'required')) out.add('recording');
+  if (profile.existing_apps.some((a) => a.kit === 'echo')) out.add('echo-target');
   const accounts = Object.values(secrets.accounts);
   if (accounts.some((a) => a?.totp_seed) || secrets.accounts['user-totp']) out.add('totp-user');
   if (accounts.some((a) => a?.webauthn)) out.add('webauthn-user');

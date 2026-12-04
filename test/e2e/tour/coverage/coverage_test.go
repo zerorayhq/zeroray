@@ -181,3 +181,28 @@ func TestInvalidProfileFails(t *testing.T) {
 	edit(t, filepath.Join(root, profilesDir, "example.yaml"), "kind: other", "kind: mainframe")
 	wantProblem(t, root, "profiles/example.yaml: does not match schema/profile.schema.json")
 }
+
+// TestGateProfileNotRunGuard: a profile with expect_run must offer every
+// capability of an active feature or excuse the feature, and may excuse
+// active features only (NFR-QA-02).
+func TestGateProfileNotRunGuard(t *testing.T) {
+	features := []Feature{
+		{ID: "a.runs", Status: "active", Needs: []string{"echo-target"}},
+		{ID: "a.lacks", Status: "active", Needs: []string{"webauthn-user"}},
+		{ID: "a.planned", Status: "planned", Needs: []string{"kit-ray"}},
+	}
+	p := gateProfile{Capabilities: []string{"app-routing"}, ExpectCapabilities: []string{"echo-target"}, ExpectRun: true}
+	got := strings.Join(p.check("profiles/k3d.yaml", features), "\n")
+	if !strings.Contains(got, "a.lacks needs webauthn-user") || strings.Contains(got, "a.runs") || strings.Contains(got, "a.planned") {
+		t.Fatalf("problems: %s", got)
+	}
+	p.AllowNotRun = map[string]string{"a.lacks": "no security key account here", "a.planned": "not active"}
+	got = strings.Join(p.check("profiles/k3d.yaml", features), "\n")
+	if strings.Contains(got, "a.lacks needs") || !strings.Contains(got, "allow_not_run names a.planned, which is not an active feature") {
+		t.Fatalf("problems with allow_not_run: %s", got)
+	}
+	p = gateProfile{}
+	if got := p.check("profiles/example.yaml", features); len(got) != 0 {
+		t.Fatalf("a profile without expect_run: %v", got)
+	}
+}

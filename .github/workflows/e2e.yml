@@ -8,6 +8,21 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      tour_require_all_pass:
+        description: >-
+          Release gate of the feature tour (NFR-QA-02): fail unless every
+          catalogue feature passes (not run, not implemented, not applicable
+          and quarantined fail too)
+        type: boolean
+        default: false
+  # The release workflow calls this one with tour_require_all_pass: true
+  # once the tour passes completely (issue #158).
+  workflow_call:
+    inputs:
+      tour_require_all_pass:
+        type: boolean
+        default: false
   pull_request:
     types: [labeled, synchronize]
 
@@ -86,19 +101,24 @@ jobs:
       # role that the install created in the realm (UXT_SECRETS_FILE of the
       # e2e settings). It runs when an earlier e2e step failed too, so its
       # report is always there; the step fails when any active feature
-      # fails (NFR-QA-02, issue #157). Not run and planned features do not
-      # fail it; the report counts them.
+      # fails (NFR-QA-02, issue #157). The k3d profile has expect_run: an
+      # active feature that ends not run fails it too, unless the profile's
+      # allow_not_run lists it; planned features do not, except with the
+      # release gate (input tour_require_all_pass, --require-all-pass), where
+      # every feature must pass (issue #158).
       - name: Feature tour (level full, Chromium; NFR-QA-02)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           UXT_OUTPUT_DIR: ${{ github.workspace }}/bin/e2e/tour
           UXT_STATE_DIR: /tmp/e2e/tour-state
           UXT_SUITE_COMMIT: ${{ github.sha }}
+          UXT_REQUIRE_ALL_PASS: ${{ inputs.tour_require_all_pass && '1' || '' }}
           # Component logs of each failure's time window (framework/reporter.ts).
           UXT_LOGS_CMD: >-
-            for ns in zeroray-controlplane zeroray-dataplane; do
-            timeout 30s kubectl -n "$ns" logs -l app.kubernetes.io/name=zeroray --all-containers --prefix --timestamps
-            --since-time="$UXT_FROM" --tail=-1 --max-log-requests=10 2>&1 | awk -v to="$UXT_TO" '$2 <= to'; done
+            for sel in zeroray-controlplane:zeroray zeroray-dataplane:zeroray zeroray-tourkit:zeroray-tour-kit; do
+            timeout 30s kubectl -n "${sel%%:*}" logs -l "app.kubernetes.io/name=${sel#*:}" --all-containers --prefix --timestamps
+            --since-time="$UXT_FROM" --tail=-1 --max-log-requests=10 2>&1 | awk -v to="$UXT_TO" '$2 <= to'; done;
+            docker logs --timestamps --since "$UXT_FROM" --until "$UXT_TO" zeroray-ray-tour-kit-tour-echo-1 2>&1 | sed 's/^/[tour-echo] /'
         run: |
           set -a; . "$E2E_ENV_FILE"; set +a
           export UXT_CA_FILE="$ZERORAY_E2E_CA_FILE"

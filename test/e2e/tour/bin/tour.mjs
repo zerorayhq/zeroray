@@ -4,12 +4,15 @@
 //   tour run --profile <name|file> [--level smoke|full] [--only <ids>] [--area <a>]
 //            [--browsers chrome[,firefox,...]] [--evidence failures|full]
 //            [--secrets <file>] [--include-quarantined] [--output <dir>]
+//            [--require-all-pass]
 //   tour sweep --profile <name|file> [--secrets <file>]
 //   tour list
 //
 // Every option can also be given as a UXT_* variable (UXT_PROFILE,
 // UXT_LEVEL, UXT_ONLY, UXT_AREA, UXT_BROWSERS, UXT_EVIDENCE,
-// UXT_SECRETS_FILE, UXT_OUTPUT_DIR); options win.
+// UXT_SECRETS_FILE, UXT_OUTPUT_DIR, UXT_REQUIRE_ALL_PASS=1); options win.
+// --require-all-pass is the release gate of NFR-QA-02: the run fails unless
+// every feature passes (framework/reporter.ts, gateProblems).
 import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -32,7 +35,7 @@ const flags = {
 };
 
 function usage(code) {
-  console.error('usage: tour run --profile <name> [--level smoke|full] [--only <ids>] [--area <area>] [--browsers chrome] [--evidence failures|full] [--secrets <file>]');
+  console.error('usage: tour run --profile <name> [--level smoke|full] [--only <ids>] [--area <area>] [--browsers chrome] [--evidence failures|full] [--secrets <file>] [--require-all-pass]');
   console.error('       tour sweep --profile <name> [--secrets <file>]');
   console.error('       tour list');
   process.exit(code);
@@ -43,6 +46,7 @@ for (let i = 0; i < rest.length; i++) {
   const a = rest[i];
   const [name, inline] = a.includes('=') ? [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)] : [a, undefined];
   if (name === '--include-quarantined') env.UXT_INCLUDE_QUARANTINED = '1';
+  else if (name === '--require-all-pass') env.UXT_REQUIRE_ALL_PASS = '1';
   else if (name === '--file-issues') {
     console.error('tour: --file-issues is not implemented yet (tour-triage follow-up, ADR-0061); failures.json is written as usual');
   } else if (flags[name]) {

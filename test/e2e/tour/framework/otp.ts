@@ -4,6 +4,12 @@
 // its own (signin-child.ts), so the last period used per account is kept in
 // the state directory: a second sign-in of the same account within one
 // 30-second period waits for the next one instead of failing.
+//
+// The file is read and written without a lock: this relies on
+// playwright.config.ts running the tour with workers: 1, so at most one
+// sign-in child process uses it at a time. More workers would need a lock
+// (two sign-ins of one account could pick the same period). Unit tests:
+// unit/otp.test.ts.
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { totp } from '../../browser/lib/totp';
