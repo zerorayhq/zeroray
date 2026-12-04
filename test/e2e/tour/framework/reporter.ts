@@ -106,7 +106,8 @@ interface GateRow {
  *
  * - Strict release gate (UXT_REQUIRE_ALL_PASS=1, `tour run --require-all-pass`):
  *   every row must pass; not run, not implemented, not applicable and
- *   quarantined fail the run.
+ *   quarantined fail the run, and so does a run narrowed with --only or
+ *   --area.
  * - Not-run guard (profile `expect_run: true`): an active feature that ends
  *   not run fails the run unless the profile's `allow_not_run` lists it, so a
  *   lost capability or account cannot silently turn a passing feature into
@@ -118,13 +119,18 @@ export function gateProblems(rows: GateRow[], filtered: boolean, env: NodeJS.Pro
   const hints: string[] = [];
   const label = (r: GateRow) => `${r.feature.id}${r.variant ? `[${r.variant}]` : ''} (${r.browser})`;
   if (env.UXT_REQUIRE_ALL_PASS === '1') {
-    if (filtered) hints.push('the strict release gate covers only the features selected with --only or --area');
+    // A release run covers the whole catalogue: a run narrowed with --only
+    // or --area cannot prove that every feature passes.
+    if (filtered) problems.push('the strict release gate needs the whole catalogue, but the run was narrowed with --only or --area (UXT_ONLY, UXT_AREA)');
     for (const r of rows) if (r.outcome !== 'pass') problems.push(`${label(r)}: ${r.outcome}${r.note ? ` (${r.note})` : ''}; the release gate needs every feature to pass`);
   }
   let profile: ReturnType<typeof loadProfile> | undefined;
   try {
     profile = loadProfile(env);
-  } catch {
+  } catch (err) {
+    // Without the profile the not-run guard cannot apply; say so instead of
+    // switching it off silently.
+    console.warn(`tour: the not-run guard is off: the profile could not be loaded (${err instanceof Error ? err.message : String(err)})`);
     profile = undefined;
   }
   if (profile?.expect_run && !filtered) {
