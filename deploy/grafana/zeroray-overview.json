@@ -12,7 +12,7 @@
     "from": "now-6h",
     "to": "now"
   },
-  "description": "Sample dashboard for an ZeroRay deployment scraped by Prometheus (api/spec/observability.md). The admin UI dashboard needs none of this.",
+  "description": "Dashboard for a ZeroRay deployment scraped by Prometheus (api/spec/observability.md). The admin UI dashboard needs none of this.",
   "templating": {
     "list": [
       {
@@ -255,7 +255,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (ray_group) (zeroray_controlplane_rays{outcome=\"success\"})",
+          "expr": "max by (ray_group) (zeroray_controlplane_rays{outcome=\"success\"})",
           "legendFormat": "{{ray_group}}"
         },
         {
@@ -264,7 +264,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(zeroray_controlplane_rays{outcome=\"failure\"})",
+          "expr": "sum(max by (ray_group) (zeroray_controlplane_rays{outcome=\"failure\"}))",
           "legendFormat": "offline (all groups)"
         }
       ],

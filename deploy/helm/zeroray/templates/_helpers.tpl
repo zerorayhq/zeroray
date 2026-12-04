@@ -380,6 +380,14 @@ spec:
 {{- end }}
 {{- end }}
 {{- end }}
+{{- with .Values.monitoring }}
+{{- if and .serviceMonitor.enabled .podMonitor.enabled }}
+{{- fail "monitoring.serviceMonitor.enabled and monitoring.podMonitor.enabled scrape the same pods twice; switch on one of them" }}
+{{- end }}
+{{- if and (or .serviceMonitor.enabled .podMonitor.enabled) (not $.Values.metrics.enabled) }}
+{{- fail "monitoring.serviceMonitor.enabled and monitoring.podMonitor.enabled need metrics.enabled (the observability listener stays on loopback otherwise)" }}
+{{- end }}
+{{- end }}
 {{- $dbModes := 0 -}}
 {{- range (list .Values.database.bundled.enabled .Values.database.cloudnativepg.enabled .Values.database.external.existingSecret) -}}
 {{- if . -}}{{- $dbModes = add1 $dbModes -}}{{- end -}}
