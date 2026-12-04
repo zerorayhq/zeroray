@@ -89,6 +89,9 @@
 {{- end }}
 {{- $extra := tpl (toYaml $cp.config) . | fromYaml }}
 {{- $cfg = mustMergeOverwrite $cfg $extra }}
+{{- /* The migrate init container (ADR-0073) runs unless controlplane.config
+     turns automatic migrations off (database.migrate: false). */}}
+{{- $migrate := and $dbEnabled (get ($cfg.database | default dict) "migrate") }}
 {{- /* The control plane refuses an http admin_url without
      allow_insecure_issuers; fail the render instead of a crash loop. */}}
 {{- $idCfg := $cfg.identity | default dict }}
@@ -192,7 +195,7 @@ spec:
       terminationGracePeriodSeconds: 30
       securityContext:
         {{- include "zeroray.podSecurityContext" dict | nindent 8 }}
-      {{- if or $cp.pkcs11.enabled (include "zeroray.database.managed" .) }}
+      {{- if or $cp.pkcs11.enabled (include "zeroray.database.managed" .) $migrate }}
       initContainers:
         {{- if $cp.pkcs11.enabled }}
         # Initializes the SoftHSM2 token on first start; a no-op afterwards.
@@ -257,6 +260,50 @@ spec:
               memory: 16Mi
             limits:
               memory: 64Mi
+        {{- end }}
+        {{- if $migrate }}
+        # Applies the pending schema migrations before the server starts
+        # (NFR-OPS-01, ADR-0073). No startup probe limits an init container,
+        # so a long migration (a concurrent index build on a large audit
+        # table) runs to the end instead of being killed after the probe's
+        # budget. If it is interrupted anyway, the next attempt resumes it.
+        # The server runs the migrations again at startup and finds nothing
+        # to do. It sees only the migration role's URL, no other secret.
+        - name: migrate
+          image: {{ include "zeroray.image" (dict "root" . "image" .Values.images.controlplane) }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          args: ["migrate"]
+          securityContext:
+            {{- include "zeroray.containerSecurityContext" . | nindent 12 }}
+          env:
+            - name: ZERORAY_CONFIG
+              value: /etc/zeroray/config/config.yaml
+            - name: ZERORAY_DATABASE_MIGRATIONS_URL_FILE
+              value: /etc/zeroray/migrate-secrets/database-migrations-url
+            {{- /* extraEnv without *_FILE variables (they point into volumes
+                 that only the server container mounts) and without values
+                 from Secrets (least privilege: only the migration URL). */}}
+            {{- range $cp.extraEnv }}
+            {{- if not (or (hasSuffix "_FILE" .name) (dig "valueFrom" "secretKeyRef" "" .)) }}
+            - {{ toJson . }}
+            {{- end }}
+            {{- end }}
+          resources:
+            {{- toYaml $cp.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/zeroray/config
+              readOnly: true
+            - name: migrate-secrets
+              mountPath: /etc/zeroray/migrate-secrets
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.database.cloudnativepg.enabled }}
+            - name: database-ca
+              mountPath: /etc/zeroray/database-ca
+              readOnly: true
+            {{- end }}
         {{- end }}
       {{- end }}
       containers:
@@ -485,6 +532,18 @@ spec:
                       path: pkcs11-pin
                     - key: {{ include "zeroray.pkcs11.soPinKey" . }}
                       path: pkcs11-so-pin
+        {{- end }}
+        {{- if $migrate }}
+        # Only the migration role's URL, for the migrate init container.
+        - name: migrate-secrets
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: {{ include "zeroray.database.secretName" . }}
+                  items:
+                    - key: {{ include "zeroray.database.migrationsUrlKey" . }}
+                      path: database-migrations-url
         {{- end }}
         {{- if $tlsSecret }}
         - name: api-tls

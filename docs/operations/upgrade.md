@@ -20,11 +20,19 @@ helm upgrade zeroray oci://ghcr.io/zerorayhq/zeroray/charts/zeroray \
   --version <new chart version> --namespace zeroray -f my-values.yaml --timeout 10m
 ```
 
+`--timeout` only matters for flags that make Helm wait (`--wait`, `--atomic`, `--rollback-on-failure`). If
+you use one of them, set `--timeout` longer than the longest migration of the release (the release notes name
+long index builds), or leave those flags out and watch the rollout yourself. With `--atomic` an upgrade that
+times out is rolled back: the new pod is deleted in the middle of its index build. The build resumes on the
+next upgrade (see [Interrupted migrations](#interrupted-migrations)), but the time it took is lost.
+
 What happens:
 
 - **Control plane.** With the PKCS#11 token on a ReadWriteOnce volume, the Deployment uses `Recreate`: the
-  old pod stops before the new one starts. The new control plane runs the pending database migrations at
-  startup with the migration role (`database.migrate`), then serves. While it is away, the data planes keep
+  old pod stops before the new one starts. The new pod's `migrate` init container applies the pending
+  database migrations with the migration role, then the control plane starts and serves. The init container
+  has no time limit, so a long migration keeps the pod in `Init` instead of being killed by the startup probe
+  (see [Interrupted migrations](#interrupted-migrations)). While it is away, the data planes keep
   serving established sessions from their cached grants and the degraded grace (section 6.5, up to 5
   minutes), and new logins fail closed. Plan the upgrade so that the control plane is back within that time.
   A fault injection drill for this behaviour is in review (WS13 !230).
@@ -58,6 +66,82 @@ From 0.1.0-rc.2 or earlier, once: rays in Kubernetes now get the fixed host name
 (single-node installer, `deploy/kubernetes/ray.yaml`). A ray keeps the display name it got at enrollment,
 which for a ray enrolled earlier is the name of its first pod. Rename such a ray under
 **Connectivity > Rays** (#171).
+
+## Interrupted migrations
+
+Some migrations build an index with `CREATE INDEX CONCURRENTLY`, so audited requests keep working while the
+index builds. On a large `audit_events` table such a build can take many minutes. Watch it with:
+
+```sh
+kubectl -n zeroray-controlplane logs deploy/zeroray-controlplane -c migrate -f
+```
+
+and, in PostgreSQL, `SELECT phase, blocks_done, blocks_total FROM pg_stat_progress_create_index;`.
+
+If the build is interrupted (the pod is deleted or evicted, the node restarts, the database fails over, or
+someone cancels the statement), PostgreSQL either leaves an INVALID index of that name behind or finishes
+the index without the migration being recorded in `schema_migrations`. **No manual step is needed.** On the
+next attempt the control plane checks for an index of the same name on the same table:
+
+| What it finds | What it does |
+| --- | --- |
+| No index of that name | Builds the index |
+| An INVALID index | Logs `dropping INVALID index left by an interrupted migration`, drops it with `DROP INDEX CONCURRENTLY` and builds it again |
+| A valid index | Logs `index of an interrupted migration already exists and is valid`, keeps it and records the migration |
+| A table, sequence or other relation of that name, or an index of that name on another table | Stops with `existing relation blocks a concurrent index migration` and names the relation |
+
+**Orphaned build.** When the pod is killed, PostgreSQL may not notice the lost connection until the
+statement ends, so the old session can keep building the index and keep holding the migration lock. The new
+`migrate` init container then logs `waiting for migration lock` right away and every 30 seconds, with the
+holder's backend PID (`holder_pids`). This is expected: once the old build ends, the lock is released and
+the new attempt records the finished index or rebuilds an INVALID one. To check on the old session, run
+`SELECT pid, state, query_start, query FROM pg_stat_activity WHERE pid = <holder pid>;`. Only end it with
+`SELECT pg_terminate_backend(<pid>);` if you would rather start the build again than wait.
+
+The last case in the table is not left over by an interrupted build, so the control plane does not remove
+it. Find out where the relation comes from (a manual change, a restore into the wrong database), then rename
+or drop it with the migration role. The `migrate` init container retries on its own with Kubernetes' restart
+back-off (up to 5 minutes between attempts); delete the control plane pod to retry at once:
+
+```sh
+psql "$MIGRATIONS_URL" -c 'ALTER INDEX public.<name> RENAME TO <name>_old;'   # or DROP INDEX CONCURRENTLY
+kubectl -n zeroray-controlplane delete pod -l app.kubernetes.io/component=controlplane
+```
+
+A migration that runs outside a transaction and does not only build indexes cannot be resumed this way. If
+one fails, its error says that statements before the failing one may already be applied: compare the
+database with the migration file in `/usr/share/zeroray/migrations` and the release notes before you retry,
+and restore the backup if in doubt.
+
+The `migrate` init container runs whenever the chart configures a database. It sees only the migration
+role's URL. Of `controlplane.extraEnv` it gets every variable except two kinds: those ending in `_FILE`, which
+point into volumes that only the server container mounts, and those taken from a Secret (`valueFrom.secretKeyRef`).
+
+**Applying migrations yourself (`database.migrate: false`).** With `controlplane.config.database.migrate: false`
+the chart leaves out the init container and the server does not migrate. You then apply the migrations of the
+new release before you upgrade, with the new image's `controlplane migrate`. The command always applies them,
+whatever `database.migrate` says. It needs the configuration's `database.migrations_dir` (the image has them in
+`/usr/share/zeroray/migrations`) and the migration role's URL:
+
+```sh
+# From a host that reaches PostgreSQL; the file holds only the migration role's URL.
+docker run --rm -v "$PWD/migrations-url:/run/secrets/migrations-url:ro" \
+  -e ZERORAY_DATABASE_MIGRATIONS_DIR=/usr/share/zeroray/migrations \
+  -e ZERORAY_DATABASE_MIGRATIONS_URL_FILE=/run/secrets/migrations-url \
+  ghcr.io/zerorayhq/zeroray/controlplane:<new version> migrate
+```
+
+The URL holds the migration role's password, so pass it as a file (`ZERORAY_DATABASE_MIGRATIONS_URL_FILE`), not
+on the command line. Inside the cluster, run the same container as a one-off Job. The namespaces enforce the
+restricted Pod Security Standard, so copy the security context of the control plane pod. The network policies
+admit only the chart's pods to PostgreSQL, so give the Job the control plane's labels or allow it explicitly.
+The command prints JSON logs and exits non-zero on failure. Interrupted index builds resume the same way as
+described above.
+
+While the migrations run, the new control plane does not serve yet. With the `Recreate` strategy (PKCS#11
+token volume) the old pod is already gone, so new logins fail closed for as long as the migrations take,
+beyond the degraded grace of the data planes. Plan upgrades that add an index to `audit_events` for a quiet
+period; the release notes name such migrations.
 
 ## Rollback
 

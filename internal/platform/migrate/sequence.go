@@ -11,7 +11,9 @@
 // only one replica migrates at a time; the others wait and then find nothing
 // to do. Each migration runs in its own transaction together with its
 // bookkeeping row in schema_migrations, unless its first line is
-// "-- zeroray:no-transaction" (needed for CREATE INDEX CONCURRENTLY).
+// "-- zeroray:no-transaction" (needed for CREATE INDEX CONCURRENTLY). A
+// no-transaction file of named CREATE INDEX CONCURRENTLY statements resumes
+// after an interrupted build (see resume.go).
 package migrate
 
 import (
@@ -181,11 +183,17 @@ func Load(fsys fs.FS) ([]Migration, error) {
 		}
 		sum := sha256.Sum256(body)
 		first, _, _ := strings.Cut(string(body), "\n")
+		noTx := strings.TrimSpace(first) == NoTransactionMarker
+		if noTx {
+			if err := checkIndexNames(string(body)); err != nil {
+				return nil, fmt.Errorf("migrate: %s: %w", e.Path(), err)
+			}
+		}
 		migs = append(migs, Migration{
 			Entry:    e,
 			SQL:      string(body),
 			Checksum: hex.EncodeToString(sum[:]),
-			NoTx:     strings.TrimSpace(first) == NoTransactionMarker,
+			NoTx:     noTx,
 		})
 	}
 	var unlisted []string

@@ -72,9 +72,12 @@ UXT_SECRETS_FILE=/run/secrets/tour.json npm run tour -- run
    hundreds of failures.
 2. **Capabilities**: the profile's `capabilities` plus those that follow
    from it (`existing-http-app` and `existing-remote-app` from
-   `existing_apps`, `totp-user` from a TOTP account, `siem-sink` and
-   `webhook-stub` from their URLs, `keycloak-admin` and `break-glass` from
-   the secrets). `long-running` is only ever declared: it admits features
+   `existing_apps`, `totp-user` from a TOTP account, `webauthn-user` from a
+   stored security key in the secrets, `siem-sink` and `webhook-stub` from
+   their URLs, `keycloak-admin` and `break-glass` from the secrets). A
+   profile whose identity provider asks the accounts for a security key
+   declares `webauthn-user` itself (the key is then registered on the first
+   sign-in). `long-running` is only ever declared: it admits features
    that wait more than ten minutes, such as the expiry of a 15-minute
    temporary grant. A feature that needs a missing capability is **not run**,
    never passed.
@@ -124,6 +127,36 @@ per run in the state directory (mode 600) and deleted at the end.
 
 The exit code is non-zero when a feature failed. Not run and not
 implemented features do not fail a run; the report counts them.
+
+### In CI on k3d (NFR-QA-02)
+
+The end-to-end workflow (`.github/workflows/e2e.yml`, on `main` and on pull
+requests labelled `full-e2e`) runs the tour in the same job and on the same
+k3d cluster as the Go end-to-end flows, after them: profile `k3d`, level
+`full`, Chromium. The step fails when any active feature fails; the
+artifact `feature-tour` holds `report.html`, `report.md`, `failures.json`,
+`results.json`, `junit.xml`, `run.json` and the evidence of failures, and
+`report.md` is also the job summary. Component logs of each failure's time
+window come from `kubectl logs` (`UXT_LOGS_CMD`).
+
+The accounts come from the k3d install (`deploy/ci/k3d-install.sh`):
+`bin/keycloak-accounts.py` creates one account per tour role (`system-admin`,
+`policy-admin`, `auditor`, `access-approver`, `user-allowed`, `user-denied`,
+`user-totp`) in realm `zeroray-dev` with a random password and a TOTP
+credential generated at install time, and writes them only to
+`tour-secrets.json` (mode 0600) next to the e2e settings, which point to it
+with `UXT_SECRETS_FILE`. Each admin role has a realm group of its own
+(`tour-system-admins`, `tour-policy-admins`, `tour-auditors`,
+`tour-access-approvers`) that the install maps to exactly that role;
+`user-allowed` and `user-totp` are in `engineering`, `user-denied` in
+`contractors`. Nothing of this is committed, and the passwords and seeds
+never reach the job log. To run the tour against a local k3d install:
+
+```sh
+E2E_ENV_FILE=/tmp/e2e/e2e.env KEEP_CLUSTER=1 deploy/ci/k3d-install.sh
+set -a; . /tmp/e2e/e2e.env; set +a
+cd test/e2e/tour && npm run tour -- run --profile k3d --level full
+```
 
 ## Profiles
 

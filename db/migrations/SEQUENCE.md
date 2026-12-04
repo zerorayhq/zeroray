@@ -14,7 +14,9 @@ Rules:
   migration and refuses to start when a file changed. Fix mistakes with a new migration.
 - A workstream writes only its own tables (section 7.1).
 - A file whose first line is `-- zeroray:no-transaction` runs outside a transaction (for example
-  `CREATE INDEX CONCURRENTLY`); keep such a file to a single statement.
+  `CREATE INDEX CONCURRENTLY`); keep such a file to a single statement. A `CREATE INDEX CONCURRENTLY` must
+  name its index and be the only kind of statement in its file, so the runner can resume an interrupted
+  build (ADR-0073); the runner refuses other files with it.
 - Only the table between the markers is read by the runner. Keep the four columns; the description is
   required.
 

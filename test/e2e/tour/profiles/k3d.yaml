@@ -3,7 +3,12 @@
 # balancer; *.localhost resolves to 127.0.0.1, the admin API is
 # port-forwarded to localhost:18444. Self-signed certificates: pass the
 # install's CA with UXT_CA_FILE (ca-bundle.crt of the e2e env dir) or set
-# UXT_TLS_INSECURE=1. Disposable, so level full is allowed.
+# UXT_TLS_INSECURE=1. Disposable, so level full is allowed. The install
+# creates one account per tour role in the realm and writes them to
+# tour-secrets.json next to the e2e settings (UXT_SECRETS_FILE there); the
+# end-to-end workflow runs the tour with this profile at level full
+# (NFR-QA-02). The realm asks for password and one-time code, so there is no
+# webauthn-user here.
 name: k3d
 kind: k3d
 portal_url: https://portal.zeroray.localhost

@@ -1,5 +1,6 @@
-# Helm install on k3d, the live end-to-end flows and the strict V1
-# requirement traceability gate (ci/README.md, NFR-QA-01).
+# Helm install on k3d, the live end-to-end flows, the feature tour at level
+# full (NFR-QA-02) and the strict V1 requirement traceability gate
+# (ci/README.md, NFR-QA-01).
 # Runs on main, on demand, and on pull requests labeled "full-e2e".
 name: End-to-end on k3d
 
@@ -47,6 +48,7 @@ jobs:
       - name: Install k3d
         run: curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/v5.8.3/install.sh | TAG=v5.8.3 bash
       - name: Helm install on k3d
+        id: install
         run: |
           mkdir -p /tmp/e2e
           deploy/ci/k3d-install.sh || { ci/scripts/k3d-diagnostics.sh install; exit 1; }
@@ -79,6 +81,58 @@ jobs:
             DIAG_SUMMARY=1 ci/scripts/k3d-diagnostics.sh browsers
             exit "$rc"
           fi
+      # The feature tour (ADR-0061) on the same cluster, after the flows
+      # above: profile k3d, level full, Chromium, with the accounts per tour
+      # role that the install created in the realm (UXT_SECRETS_FILE of the
+      # e2e settings). It runs when an earlier e2e step failed too, so its
+      # report is always there; the step fails when any active feature
+      # fails (NFR-QA-02, issue #157). Not run and planned features do not
+      # fail it; the report counts them.
+      - name: Feature tour (level full, Chromium; NFR-QA-02)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          UXT_OUTPUT_DIR: ${{ github.workspace }}/bin/e2e/tour
+          UXT_STATE_DIR: /tmp/e2e/tour-state
+          UXT_SUITE_COMMIT: ${{ github.sha }}
+          # Component logs of each failure's time window (framework/reporter.ts).
+          UXT_LOGS_CMD: >-
+            for ns in zeroray-controlplane zeroray-dataplane; do
+            timeout 30s kubectl -n "$ns" logs -l app.kubernetes.io/name=zeroray --all-containers --prefix --timestamps
+            --since-time="$UXT_FROM" --tail=-1 --max-log-requests=10 2>&1 | awk -v to="$UXT_TO" '$2 <= to'; done
+        run: |
+          set -a; . "$E2E_ENV_FILE"; set +a
+          export UXT_CA_FILE="$ZERORAY_E2E_CA_FILE"
+          unset ZERORAY_E2E_ADMIN_TOKEN ZERORAY_E2E_POLICY_ADMIN_TOKEN ZERORAY_E2E_REMOTE_PASSWORD ZERORAY_E2E_ALLOWED_PASSWORD ZERORAY_E2E_DENIED_PASSWORD ZERORAY_E2E_APPROVER_PASSWORD
+          for h in portal.zeroray.localhost keycloak.zeroray.localhost; do
+            grep -q " $h\$" /etc/hosts || echo "127.0.0.1 $h" | sudo tee -a /etc/hosts
+          done
+          mkdir -p "$UXT_OUTPUT_DIR" "$UXT_STATE_DIR"
+          chmod 700 "$UXT_STATE_DIR"
+          cd test/e2e/tour
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx playwright install --with-deps chromium
+          rc=0
+          npm run tour -- run --profile k3d --level full --browsers chrome || rc=$?
+          [ -f "$UXT_OUTPUT_DIR/report.md" ] && cat "$UXT_OUTPUT_DIR/report.md" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$rc" != 0 ]; then
+            cd "$GITHUB_WORKSPACE"
+            ci/scripts/k3d-diagnostics.sh tour
+            exit "$rc"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: feature-tour
+          path: |
+            bin/e2e/tour/report.html
+            bin/e2e/tour/report.md
+            bin/e2e/tour/failures.json
+            bin/e2e/tour/results.json
+            bin/e2e/tour/junit.xml
+            bin/e2e/tour/run.json
+            bin/e2e/tour/evidence/
+          if-no-files-found: warn
+          retention-days: 14
       - uses: actions/upload-artifact@v7
         if: always()
         with:

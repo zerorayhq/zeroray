@@ -6,7 +6,7 @@ helper scripts they call live in [`ci/scripts/`](scripts/).
 | Workflow | Runs on | What |
 | --- | --- | --- |
 | `CI` ([ci.yml](../.github/workflows/ci.yml)) | every pull request, every push to `main` | `make check-generated`, `make lint`, `make test`, PKCS#11 tests against SoftHSM2, `make build`, cgo-free builds of the data plane and the ray, requirement traceability; portal and admin UI checks with Playwright in Chromium; remote client unit tests; type check of the end-to-end browser suite and of the feature tour suite (the tour-coverage guard itself runs in `make test`, ADR-0061) |
-| `End-to-end on k3d` ([e2e.yml](../.github/workflows/e2e.yml)) | every push to `main`, manual runs, pull requests labeled `full-e2e` | Helm install on a fresh k3d cluster (`deploy/ci/k3d-install.sh`), the live end-to-end flows A and C (`test/e2e`), flows A and B in Chromium, the unit, contract and PKCS#11 tests again for their `go test -json` events, and the strict V1 requirement traceability gate; on failure `ci/scripts/k3d-diagnostics.sh` keeps pod logs, events and descriptions as an artifact |
+| `End-to-end on k3d` ([e2e.yml](../.github/workflows/e2e.yml)) | every push to `main`, manual runs, pull requests labeled `full-e2e` | Helm install on a fresh k3d cluster (`deploy/ci/k3d-install.sh`), the live end-to-end flows A and C (`test/e2e`), flows A and B in Chromium, the feature tour at level `full` in Chromium on the same cluster with the artifact `feature-tour` (report, `failures.json`, evidence; NFR-QA-02, `test/e2e/tour/README.md`), the unit, contract and PKCS#11 tests again for their `go test -json` events, and the strict V1 requirement traceability gate; on failure `ci/scripts/k3d-diagnostics.sh` keeps pod logs, events and descriptions as an artifact |
 | `Release` ([release.yml](../.github/workflows/release.yml)) | tags `v<SemVer>` on `main` | images for linux/amd64 and linux/arm64 on `ghcr.io/zerorayhq/zeroray/*`, the Helm chart as an OCI artifact, static binaries of the data plane and the ray, single-node installation bundles, SBOMs and third-party notices, cosign signatures when the signing key is configured, and the GitHub release |
 
 ## Before merge
@@ -26,7 +26,7 @@ In CI the step `Requirement traceability (informational)` of `CI` only lists whi
 gate is the job `Requirement traceability (V1, strict)` of `End-to-end on k3d`: it runs after the k3d job and a
 job that repeats the unit, contract and PKCS#11 tests (with `ZERORAY_REQUIRE_HELM=1`, so the chart tests cannot
 skip), and runs `go run ./test/e2e/cmd/tracereport -gate V1` over those events, the live end-to-end events and
-the Playwright report. It fails when an M or V1 requirement has no passing test, writes the report to the job
+the Playwright report. Requirements of priority R (section 3.8, release v0.1.0) are listed by the parser but are in neither gate. It fails when an M or V1 requirement has no passing test, writes the report to the job
 summary and keeps it as the artifact `traceability-V1` for 90 days. Browser tests count when they pass in
 every Playwright project the k3d job runs (`-browser-projects`, today `chrome`). Pull requests get the gate
 with the label `full-e2e`; plain pull request CI stays as it is.
