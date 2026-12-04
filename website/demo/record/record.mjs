@@ -35,6 +35,10 @@ async function api(method, path, body, token = env('ZERORAY_E2E_ADMIN_TOKEN'), e
   return { body: text ? JSON.parse(text) : {}, etag: res.headers.get('etag') };
 }
 const policyApi = (m, p, b, extra) => api(m, p, b, env('ZERORAY_E2E_POLICY_ADMIN_TOKEN'), extra);
+async function assignPolicy(appId, policyId) {
+  const cur = await api('GET', `/applications/${appId}`);
+  return policyApi('PUT', `/applications/${appId}/policy`, { policy_id: policyId }, { 'If-Match': cur.etag ?? '*' });
+}
 async function patch(path, body, viaPolicy = false) {
   const call = viaPolicy ? policyApi : api;
   const cur = await call('GET', path);
@@ -221,7 +225,7 @@ async function boring(ctx) {
     await caption(page, 'Published at wiki.<your domain>', 'Nobody can open it yet: no policy, no access.');
     await pause(page, 3000);
   });
-  if (appId) await patch(`/applications/${appId}`, { policy_id: staffPolicy.id }, true).catch((e) => log('assign', e.message));
+  if (appId) await assignPolicy(appId, staffPolicy.id).catch((e) => log('assign', e.message));
 
   await r.scene('policy', chromium, adminState, async (page) => {
     await page.goto(`${ADMIN}/policies/${staffPolicy.id}`);
@@ -304,7 +308,7 @@ async function weather(ctx) {
     name: 'Beach bar', slug: 'beach-bar', protocol: tmpl.protocol,
     target: { host: tmpl.target.host, port: tmpl.target.port }, ray_group_id: tmpl.ray_group_id,
   });
-  await patch(`/applications/${app.body.id}`, { policy_id: policy.body.id }, true);
+  await assignPolicy(app.body.id, policy.body.id);
   const appUrl = `https://beach-bar.${new URL(fixture.app_url).hostname.split('.').slice(1).join('.')}/`;
   writeFileSync(env('WEATHER_FILE'), JSON.stringify({ weather_code: 0, temperature_2m: 24 }));
 

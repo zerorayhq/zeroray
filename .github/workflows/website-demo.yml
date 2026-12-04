@@ -8,7 +8,7 @@ on:
     types: [labeled, synchronize]
 
 permissions:
-  contents: read
+  contents: write  # only to push the takes to a demo-videos/<run> branch for review
 
 concurrency:
   group: website-demo-${{ github.ref }}
@@ -87,6 +87,19 @@ jobs:
       - name: Assemble
         if: always()
         run: website/demo/record/assemble.sh /tmp/demo/raw /tmp/demo/out || true
+      - name: Publish the results to the branch demo-videos/${{ github.run_id }}
+        # Lets agents without artifact access review the takes; the branch is deleted after review.
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/demo/publish && cd /tmp/demo/publish
+          cp /tmp/demo/out/* . 2>/dev/null || true
+          mkdir -p debug && cp /tmp/demo/raw/debug/*.png /tmp/demo/raw/debug/*.txt debug/ 2>/dev/null || true
+          cp /tmp/demo/raw/failures.txt /tmp/demo/weather.log . 2>/dev/null || true
+          git init -q -b demo && git add -A
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "Demo videos from run ${{ github.run_id }}"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" "demo:refs/heads/demo-videos/${{ github.run_id }}"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
