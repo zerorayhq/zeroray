@@ -25,6 +25,16 @@ gcloud services enable run.googleapis.com secretmanager.googleapis.com cloudsche
 gcloud iam service-accounts describe "$SA" >/dev/null 2>&1 ||
   gcloud iam service-accounts create "$SA_NAME" --display-name "ZeroRay enquiries" >/dev/null
 
+# Environment values go through YAML files: values may contain commas and @ (gcloud's dict syntax breaks on them).
+ENV_DIR=$(mktemp -d); trap 'rm -rf "$ENV_DIR"' EXIT
+envfile() { # KEY VALUE [KEY VALUE ...] -> path of a YAML file
+  local f; f=$(mktemp "$ENV_DIR/env.XXXX.yaml")
+  while [ $# -ge 2 ]; do
+    python3 -c 'import json,sys; print(sys.argv[1] + ": " + json.dumps(sys.argv[2]))' "$1" "$2" >> "$f"; shift 2
+  done
+  echo "$f"
+}
+
 secret() { # name prompt
   local name=$1 prompt=$2 value
   read -r -s -p "$prompt: " value; echo
@@ -45,7 +55,7 @@ secret zeroray-enquiries-imap-password "IMAP password or app password for $IMAP_
 echo "Deploying the contact service..."
 gcloud run deploy zeroray-contact --source . --region "$REGION" --service-account "$SA" \
   --allow-unauthenticated --max-instances 2 --memory 256Mi --cpu 1 --concurrency 20 \
-  --set-env-vars "^@^ALLOWED_ORIGINS=$ALLOWED_ORIGINS@SITE_URL=$SITE_URL@ENQUIRIES_REPO=$ENQUIRIES_REPO" \
+  --env-vars-file "$(envfile ALLOWED_ORIGINS "$ALLOWED_ORIGINS" SITE_URL "$SITE_URL" ENQUIRIES_REPO "$ENQUIRIES_REPO")" \
   --set-secrets "GITHUB_TOKEN=zeroray-enquiries-github-token:latest" --quiet >/dev/null
 URL=$(gcloud run services describe zeroray-contact --region "$REGION" --format='value(status.url)')
 IMAGE=$(gcloud run services describe zeroray-contact --region "$REGION" --format='value(spec.template.spec.containers[0].image)')
@@ -53,7 +63,7 @@ IMAGE=$(gcloud run services describe zeroray-contact --region "$REGION" --format
 echo "Deploying the mail bridge job..."
 gcloud run jobs deploy zeroray-mailbridge --image "$IMAGE" --region "$REGION" --service-account "$SA" \
   --command python --args mailbridge.py --max-retries 0 --task-timeout 300s --memory 256Mi \
-  --set-env-vars "^@^IMAP_HOST=$IMAP_HOST@IMAP_USER=$IMAP_USER@ENQUIRIES_REPO=$ENQUIRIES_REPO" \
+  --env-vars-file "$(envfile IMAP_HOST "$IMAP_HOST" IMAP_USER "$IMAP_USER" ENQUIRIES_REPO "$ENQUIRIES_REPO")" \
   --set-secrets "GITHUB_TOKEN=zeroray-enquiries-github-token:latest,IMAP_PASSWORD=zeroray-enquiries-imap-password:latest" \
   --quiet >/dev/null
 

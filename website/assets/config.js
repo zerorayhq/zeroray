@@ -8,7 +8,7 @@ window.ZERORAY_SITE = {
 
   // URL of the contact service (website/backend), printed by setup-gcp.sh, ending in /enquiry.
   // Leave empty until it is deployed: the form then explains that it is not available yet.
-  contactEndpoint: "",
+  contactEndpoint: "https://zeroray-contact-815972565479.europe-west3.run.app/enquiry",
 };
 
 // Applied before first paint so hidden prices never flash.
