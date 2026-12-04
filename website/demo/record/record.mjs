@@ -324,7 +324,7 @@ async function weather(ctx) {
   await r.scene('sunny', chromium, bobState, async (page) => {
     await page.goto(`${PORTAL}/`);
     await page.locator('[data-testid="app-list"]').waitFor({ timeout: 30000 });
-    await caption(page, 'Seville: clear sky, 24 °C', 'Bob, engineer, in Chrome.');
+    await caption(page, 'Seville: clear sky, 24 °C', 'Bob, engineer, in Chrome. (Weather feed simulated for this recording.)');
     await pause(page, 2500);
     for (let i = 0; i < 20; i++) {
       await page.goto(appUrl).catch(() => {});
