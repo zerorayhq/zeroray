@@ -20,6 +20,15 @@ import http from 'node:http';
 import https from 'node:https';
 import type { Profile } from './profile';
 import { loadSecrets, mask } from './secrets';
+import { keycloakSweepable } from './sweep';
+
+/** The admin URL prefix and the realm of a Keycloak issuer URL (https://host/realms/<realm>, also under a path prefix). */
+export function realmOf(issuer: string): { prefix: string; realm: string } {
+  const u = new URL(issuer);
+  const m = /^(.*)\/realms\/([^/]+)\/?$/.exec(u.pathname);
+  if (!m) throw new Error(`the identity provider issuer ${issuer} is not a Keycloak realm URL`);
+  return { prefix: u.origin + m[1], realm: decodeURIComponent(m[2]!) };
+}
 
 interface Reply {
   status: number;
@@ -65,11 +74,7 @@ export class KeycloakAdmin {
     const secrets = loadSecrets();
     const cred = secrets.keycloak_admin;
     if (!cred) throw new Error('the secrets file has no keycloak_admin');
-    const issuer = new URL(profile.idp_issuer);
-    const m = /^(.*)\/realms\/([^/]+)$/.exec(issuer.pathname);
-    if (!m) throw new Error(`the identity provider issuer ${profile.idp_issuer} is not a Keycloak realm URL`);
-    const prefix = issuer.origin + m[1];
-    const realm = decodeURIComponent(m[2]!);
+    const { prefix, realm } = realmOf(profile.idp_issuer);
     const tls = { insecure: profile.tls_insecure, ca: profile.ca_file ? readFileSync(profile.ca_file, 'utf8') : undefined };
     const form = new URLSearchParams({ grant_type: 'password', client_id: 'admin-cli', username: cred.username, password: cred.password }).toString();
     const res = await send(
@@ -94,7 +99,7 @@ export class KeycloakAdmin {
     );
     if (!ok.includes(res.status)) {
       // Keycloak's error bodies carry no request values; cut them short anyway.
-      throw new Error(`Keycloak ${method} ${path.split('?')[0]}: HTTP ${res.status} ${res.body.slice(0, 200)}`);
+      throw new Error(`Keycloak ${method} ${path.split('?')[0]}: HTTP ${res.status} ${mask(res.body.slice(0, 200), loadSecrets())}`);
     }
     const location = typeof res.headers.location === 'string' ? res.headers.location : '';
     return { status: res.status, location, json: res.body ? (JSON.parse(res.body) as unknown) : undefined };
@@ -157,5 +162,26 @@ export class KeycloakAdmin {
 
   async deleteUser(id: string): Promise<void> {
     await this.call('DELETE', `/users/${id}`, undefined, [204, 404]);
+  }
+
+  /**
+   * Deletes run-scoped groups and users (uxt-<run>-…): those of runId, and
+   * those of runs older than 24 hours. Returns how many it deleted.
+   */
+  async sweep(runId?: string): Promise<number> {
+    let removed = 0;
+    const groups = (await this.call('GET', '/groups?search=uxt-&max=500&briefRepresentation=true')).json as { id: string; name: string }[];
+    for (const g of groups) {
+      if (!keycloakSweepable(g.name, runId)) continue;
+      await this.deleteGroup(g.id);
+      removed++;
+    }
+    const users = (await this.call('GET', '/users?search=uxt-&max=500&briefRepresentation=true')).json as { id: string; username: string }[];
+    for (const u of users) {
+      if (!keycloakSweepable(u.username, runId)) continue;
+      await this.deleteUser(u.id);
+      removed++;
+    }
+    return removed;
   }
 }

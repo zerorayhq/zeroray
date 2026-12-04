@@ -15,9 +15,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium, firefox, webkit, type Browser as PwBrowser, type BrowserContext, type Page } from '@playwright/test';
-import { TotpFile, secretFromSetupForm, totp as totpAt } from '../../browser/lib/totp';
+import { TotpFile, secretFromSetupForm } from '../../browser/lib/totp';
 import type { Browser } from './catalogue';
-import { unusedCode } from './otp';
+import { unusedCode, wrongCode } from './otp';
 import { stateDir } from './paths';
 import type { Profile } from './profile';
 import { hasVirtualAuthenticator, type Account } from './secrets';
@@ -183,11 +183,7 @@ export async function signInHere(opts: SignInOptions): Promise<SignInResult> {
           const secret = secretFromSetupForm(raw);
           totp().put(account.username, secret);
           if (opts.badSetupCodeFirst && !rejectedBadCode) {
-            // A code that is valid in no period near now (the realm's look-ahead window is one period).
-            const near = [-1, 0, 1].map((d) => totpAt(secret, Date.now() + d * 30_000));
-            let bad = '000000';
-            for (let n = 0; near.includes(bad); n++) bad = String(n * 7919 % 1_000_000).padStart(6, '0');
-            await field('totp').fill(bad);
+            await field('totp').fill(wrongCode(secret));
             if ((await field('userLabel').count()) > 0) await field('userLabel').fill('zeroray-tour');
             await Promise.all([page.waitForNavigation(), submit.click()]);
             const after = new URL(page.url()).hostname === home ? 'session' : await idpPageKind(page);

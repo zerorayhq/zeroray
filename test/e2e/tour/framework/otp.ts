@@ -45,3 +45,16 @@ export async function unusedCode(username: string, secret: string, now: () => nu
   chmodSync(file(), 0o600);
   return totp(secret, period * periodMs);
 }
+
+/**
+ * A six-digit code that is valid in no period near now (the period before,
+ * the current one and the next: the realm's look-ahead window is one
+ * period), for the sign-in option badSetupCodeFirst (framework/idp.ts).
+ */
+export function wrongCode(secret: string, now = Date.now()): string {
+  const near = [-1, 0, 1].map((d) => totp(secret, now + d * periodMs));
+  for (let n = 0; ; n++) {
+    const c = String((n * 7919) % 1_000_000).padStart(6, '0');
+    if (!near.includes(c)) return c;
+  }
+}

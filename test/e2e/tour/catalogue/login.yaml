@@ -109,11 +109,11 @@ features:
     requirements: [FR-IDN-02]
     owner: { ws: 8, agent: portal-ui-engineer }
     status: active
-    level: full
+    level: smoke
     roles: [system-admin]
     covers:
       portal_routes: [/]
-    given: An installation with a single identity provider gets a second, run-scoped one for the duration of the feature (enabled, with an issuer that never resolves, so nobody can sign in through it); it is removed at the end and the portal offers one provider again before the next feature.
+    given: Where several providers exist the feature only reads. With a single one it adds a second, run-scoped provider for its duration (level full on a mutable profile only, else not run), enabled with an issuer that never resolves; it is removed at the end and the portal offers one provider again before the next feature.
     steps:
       - A visitor without a session opens the portal.
     expect:

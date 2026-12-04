@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { expect, feature } from '../../framework';
+import { addMask } from '../../framework/secrets';
 import type { PortalMe } from '../../framework/api';
 import { KeycloakAdmin } from '../../framework/keycloak';
 import { application, assignPolicy, createLike, firstHttpApp } from '../http-publishing/apps';
@@ -17,6 +18,7 @@ feature('login.first-sign-in-second-factor', async (ctx) => {
   // The allowed user's group, so that the application's group rule matches.
   const allowedGroup = 'engineering';
   const account = { username: name('first'), password: randomBytes(18).toString('base64url') };
+  addMask(account.password);
   const id = await kc.createUser(account.username, account.password, [allowedGroup]);
   cleanup('delete the Keycloak user', () => kc.deleteUser(id));
 

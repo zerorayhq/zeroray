@@ -14,8 +14,9 @@ type Provider = { id: string; enabled: boolean; admin_client?: { client_id: stri
 // feature at a time): enabled with an admin client, so the rule counts it,
 // but with an issuer that never resolves, so nobody can sign in through it.
 // It is removed at the end, also when the feature fails, after the setting
-// is restored; the sweeper removes an enabled leftover of a crashed run
-// after an hour and clears a setting that names it.
+// is restored. When the feature hits its timeout and skips its cleanup, the
+// run's teardown resets the setting and removes the provider; the next
+// run's sweeper removes an enabled leftover of a crashed run after an hour.
 feature('access-requests.approver-idp-ambiguous', async (ctx) => {
   const { admin, user, anonymous, step, cleanup, name, profile } = ctx;
   const sys = await admin('system-admin');
@@ -62,8 +63,13 @@ feature('access-requests.approver-idp-ambiguous', async (ctx) => {
     // Registered after the restore, so it runs first: the setting is back
     // before the provider is deleted (a provider the setting names cannot be).
     cleanup('delete the second identity provider', async () => {
-      await restore();
-      await sys.api.remove(`/identity-providers/${second}`);
+      try {
+        await restore();
+      } finally {
+        // Deleted even when the restore failed; a provider the setting
+        // still names is refused (409 in_use), which the teardown handles.
+        await sys.api.remove(`/identity-providers/${second}`);
+      }
       // Later features sign in through the portal and the admin UI: wait until neither offers it.
       await expect.poll(portalProviders, { timeout: 60_000, message: 'the second provider gone from the portal login options' }).not.toContain(second);
     });

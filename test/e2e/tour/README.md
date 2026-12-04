@@ -94,9 +94,19 @@ UXT_SECRETS_FILE=/run/secrets/tour.json npm run tour -- run
    crashed `access-requests.approver-idp` run does not leave approvals blocked.
    An enabled run-scoped identity provider (`login.provider-choice`,
    `access-requests.approver-idp-ambiguous`) is offered on the login pages,
-   so it is removed after an hour instead of 24 hours.
-4. **Features** run one at a time. Every object a feature creates is named
+   so it is removed after an hour instead of 24 hours. With `keycloak_admin`
+   the sweeper also removes run-scoped groups and users of crashed runs at
+   the identity provider.
+4. **Features** run one at a time. Concurrent runs against one installation
+   are not supported: several features change global settings for their
+   duration, and the one-hour rule above would remove another run's enabled
+   providers. Every object a feature creates is named
    with the run ID and removed by the feature's cleanup, also when it fails.
+5. **Teardown** (level full): what a feature left behind, for example after
+   hitting its timeout, which skips its cleanup: this run's enabled
+   identity providers (the approver identity provider setting is reset to
+   null first if it names one) and this run's groups and users at the
+   identity provider. Failures there are logged and do not change the result.
 
 ### Sign-in
 
@@ -193,7 +203,14 @@ realm's `admin-cli` client (administration of the test identity provider,
 never a sign-in of a test account) to create the run-scoped groups and
 accounts of `login.groups-refresh` and `login.first-sign-in-second-factor`.
 Its requests go through Node's HTTP client, so neither the credential nor
-the token reaches a trace. The profile declares `long-running`, so
+the token reaches a trace. Treat it as being as strong as a System
+Administrator: `manage-users` can reset any realm user's password or second
+factor and change group membership, and groups map to admin roles. It exists
+only in the disposable k3d realm and only in the 0600 secrets file. The
+password grant works because the k3d profile keeps the realm file's flows
+(`keycloak.bundled.secondFactor: realm`); the chart's `webauthn` and `totp`
+modes deny password grants, so such an installation needs another
+`keycloak_admin` (issue #158). The profile declares `long-running`, so
 `access-requests.expiry` waits for its 15-minute grant to end in every run
 (about 17 minutes of the job). Each admin role has a realm group of its own
 (`tour-system-admins`, `tour-policy-admins`, `tour-auditors`,
