@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -30,7 +31,7 @@ func TestTourKitEchoReflectsHeadersNFRQA02(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	var got Reflection
 	if err := json.NewDecoder(res.Body).Decode(&got); err != nil {
 		t.Fatal(err)
@@ -51,11 +52,14 @@ func TestTourKitEchoWebSocketAndSSENFRQA02(t *testing.T) {
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/kit/ws", nil)
+	c, res, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/kit/ws", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.CloseNow()
+	if res != nil && res.Body != nil {
+		_ = res.Body.Close()
+	}
+	defer func() { _ = c.CloseNow() }()
 	if err := c.Write(ctx, websocket.MessageText, []byte("one")); err != nil {
 		t.Fatal(err)
 	}
@@ -88,13 +92,13 @@ func TestTourKitEchoCertificateChainsToItsCANFRQA02(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HTTPS with the kit CA: %v", err)
 	}
-	res.Body.Close()
+	_ = res.Body.Close()
 	other, _ := newAuthority("other")
 	wrong := x509.NewCertPool()
 	wrong.AppendCertsFromPEM(other.pem)
 	client = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: wrong, ServerName: "tour-echo", MinVersion: tls.VersionTLS12}}}
 	if res, err := client.Get(srv.URL + "/"); err == nil {
-		res.Body.Close()
+		_ = res.Body.Close()
 		t.Fatal("an unrelated CA verified the echo certificate")
 	}
 }
@@ -105,21 +109,21 @@ func TestTourKitWebhookStubAnswersAndRecordsNFRQA02(t *testing.T) {
 	defer hook.Close()
 	control := httptest.NewServer(st.controlHandler(Info{WebhookBaseURL: "https://x/hook/"}, []byte("pem")))
 	defer control.Close()
-	call := func(key string) *http.Response {
+	call := func(key string) int {
 		res, err := http.Post(hook.URL+"/hook/"+key, "application/json", strings.NewReader(`{"decision_id":"d1"}`))
 		if err != nil {
 			t.Fatal(err)
 		}
-		res.Body.Close()
-		return res
+		_ = res.Body.Close()
+		return res.StatusCode
 	}
-	if res := call("k"); res.StatusCode != http.StatusNotFound {
-		t.Fatalf("unconfigured hook answered %d", res.StatusCode)
+	if got := call("k"); got != http.StatusNotFound {
+		t.Fatalf("unconfigured hook answered %d", got)
 	}
 	for verdict, status := range map[string]int{"allow": 200, "deny": 200, "pending": 202, "error": 500} {
 		put(t, control.URL+"/hooks/k", fmt.Sprintf(`{"verdict":%q,"ttl":5}`, verdict))
-		if res := call("k"); res.StatusCode != status {
-			t.Errorf("%s: answered %d, want %d", verdict, res.StatusCode, status)
+		if got := call("k"); got != status {
+			t.Errorf("%s: answered %d, want %d", verdict, got, status)
 		}
 	}
 	var calls struct{ Items []HookCall }
@@ -137,7 +141,7 @@ func TestTourKitSyslogFramingNFRQA02(t *testing.T) {
 	var got []string
 	for {
 		m, err := readFrame(r)
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -158,7 +162,7 @@ func TestTourKitSyslogSinkOverTLSNFRQA02(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 	st := newState()
 	go func() { _ = st.serveSyslog(ln) }()
 	pool := x509.NewCertPool()
@@ -168,8 +172,10 @@ func TestTourKitSyslogSinkOverTLSNFRQA02(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg := "<110>1 2026-12-04T10:00:00Z host ZeroRay - access.allow - CEF:0|ZeroRay|ZeroRay|1|access.allow|Access allowed|3|dhost=app"
-	fmt.Fprintf(c, "%d %s", len(msg), msg)
-	c.Close()
+	if _, err := fmt.Fprintf(c, "%d %s", len(msg), msg); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
 	control := httptest.NewServer(st.controlHandler(Info{}, nil))
 	defer control.Close()
 	deadline := time.Now().Add(5 * time.Second)
@@ -197,7 +203,7 @@ func get(t *testing.T, url string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	b, _ := io.ReadAll(res.Body)
 	return string(b)
 }
@@ -209,7 +215,7 @@ func put(t *testing.T, url, body string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res.Body.Close()
+	_ = res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("PUT %s: %d", url, res.StatusCode)
 	}

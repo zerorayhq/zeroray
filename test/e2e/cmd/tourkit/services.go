@@ -262,7 +262,7 @@ func (s *state) serveSyslog(ln net.Listener) error {
 			return err
 		}
 		go func() {
-			defer c.Close()
+			defer func() { _ = c.Close() }()
 			r := bufio.NewReaderSize(c, 64<<10)
 			for {
 				msg, err := readFrame(r)
