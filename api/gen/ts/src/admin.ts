@@ -3535,7 +3535,7 @@ export interface operations {
                 };
             };
             412: components["responses"]["PreconditionFailed"];
-            /** @description The approved duration is not in whole minutes, shorter than 15 minutes or longer than requested. */
+            /** @description The approved duration is not in whole minutes, shorter than 15 minutes, longer than requested or above the current policy maximum. */
             422: {
                 headers: {
                     [name: string]: unknown;
