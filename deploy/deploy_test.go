@@ -1376,6 +1376,22 @@ func TestKeycloakRealmSecondFactor_FR_IDN_04(t *testing.T) {
 				t.Errorf("%s does not contain %q, which the chart's realm uses", script, want)
 			}
 		}
+		// A factor swap must never leave the setup subflow as condition
+		// plus Allow access (a password-only login would get the factor's
+		// amr value, issue #169): auth() adds the wanted factor first, then
+		// removes Allow access, then the old factor.
+		body := string(raw)
+		if i := strings.Index(body, "\nauth() {\n"); i < 0 {
+			t.Errorf("%s has no auth() helper", script)
+		} else {
+			body = body[i : i+strings.Index(body[i:], "\n}\n")]
+			add := strings.Index(body, `step "$1" "$2" 10`)
+			allow := strings.Index(body, "allow-access-authenticator")
+			old := strings.Index(body, "for x in $others")
+			if add < 0 || allow < 0 || old < 0 || add > allow || allow > old || add > strings.Index(body, "k delete") {
+				t.Errorf("%s: auth() must add the wanted factor, then remove Allow access, then the other factor:\n%s", script, body)
+			}
+		}
 	}
 	installer, err := os.ReadFile(filepath.Join(root, "deploy/single-node/install.sh"))
 	if err != nil {

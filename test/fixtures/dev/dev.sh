@@ -338,11 +338,22 @@ step "$FA" conditional-user-role 0 "with the alternative role" '{"condUserRole":
 # auth FLOW_URL PROVIDER: the flow's one authenticator (the realm file's
 # setup subflow has the OTP form where the security key goes).
 auth() {
-  local x
-  for x in $(k get "$1" $R --fields id,providerId --format csv --noquotes | grep -E ',(webauthn-authenticator|auth-otp-form)$' | grep -v ",$2\$" | cut -d, -f1); do
+  local x others
+  # The wanted factor first: deleting the other one first would leave the
+  # subflow as condition plus Allow access for a moment, and a password-only
+  # login then would get the factor's amr value (fail open).
+  step "$1" "$2" 10
+  others=$(k get "$1" $R --fields id,providerId --format csv --noquotes | grep -E ',(webauthn-authenticator|auth-otp-form)$' | grep -v ",$2\$" | cut -d, -f1 || true)
+  [[ -n "$others" ]] || return 0
+  # A factor swap: Allow access goes before the old factor, so it never
+  # follows the wrong factor or stands alone; the allow-access step below
+  # adds it again with the new factor's amr value (issue #169).
+  for x in $(k get "$1" $R --fields id,providerId --format csv --noquotes | grep ',allow-access-authenticator$' | cut -d, -f1 || true); do
     k delete "authentication/executions/$x" $R
   done
-  step "$1" "$2" 10
+  for x in $others; do
+    k delete "authentication/executions/$x" $R
+  done
 }
 auth "$FD" webauthn-authenticator
 auth "$FA" auth-otp-form
