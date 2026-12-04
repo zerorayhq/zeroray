@@ -88,21 +88,38 @@ certificate expiring, webhook failing, SIEM backlog, revision drift) and require
    and down.
 
    A replica that has its own successor is hidden at once instead (amendment #171, after users read the
-   old names as an outage after every restart). Each kind is matched as a whole and one to one: the stale
-   replicas, earliest stopped first, each take at most one successor of the same kind that was first seen
-   after the stale replica's last report minus 5 minutes (`ReplacementWindow`; a rolling update starts the
-   new pod shortly before it stops the old one) and at least `ReplacementWindow` after the stale replica
-   was first seen (replicas that started together, in one install or one rollout, are never each other's
-   replacement). A successor may have stopped since. Replaced replicas are only hidden: the dashboard,
-   `/status.json` and issue detection leave them out, but their rows stay until `ReplicaRetention` like
-   every other stale replica, so the replicas of an earlier rollout keep their successors and a later loss
-   among those successors finds none. A restarted pod, a rolling update and a rebooted node whose replicas
-   all came back therefore show no down replica. A replica lost without a replacement, a node that comes
-   back with fewer replicas, and a scale-down still show down, and raise `component_down`, until
-   `ReplicaRetention` as before. A replica replaced again less than `ReplacementWindow` after it started
-   (two rollouts within 5 minutes, a crash-looping new pod) is not matched and shows down until
-   `ReplicaRetention`; this errs on the side of showing a loss. Data plane
-   replicas send their software version as a `ComponentState` event at the start of every tunnel report
+   old names as an outage after every restart). Each kind is matched as a whole and one to one: each
+   stale replica takes at most one successor of the same kind. A valid successor was first seen after the
+   stale replica's last report minus 5 minutes (`ReplacementWindow`; a rolling update starts the new pod
+   shortly before it stops the old one), after the stale replica itself was first seen, and outside the
+   stale replica's cohort. The cohort is told apart by the generation, the replica name without its last
+   `-` segment (for a Kubernetes pod `<deployment>-<pod-template-hash>-<suffix>`, its ReplicaSet): a
+   replica of the same generation first seen within 1 minute (`CohortWindow`) of the stale one, while the
+   stale one still reported, started together with it (one install, one rollout) and is its peer, not its
+   replacement. A replica of another generation, or of the same generation first seen after the stale
+   one's last report (the same ReplicaSet recreated after a delete and restore), is a valid successor at
+   any age, so a replica replaced shortly after it started (two rollouts a few minutes apart, a backup
+   taken mid-rollout and restored) is matched. Pairs are taken closest first, by the distance between
+   the successor's first report and the stale replica's last report, so that when successors run short
+   the replicas that really lost theirs, not those replaced earlier, are shown down; augmenting paths then
+   give every stale replica that can be matched at all a successor. A successor may have stopped since.
+   Replaced replicas are only hidden: the dashboard, `/status.json` and issue detection leave them out,
+   but their rows stay until `ReplicaRetention` like every other stale replica, so the replicas of an
+   earlier rollout keep their successors and a later loss among those successors finds none. A restarted
+   pod, a rolling update, rollouts in quick succession, a restore and a rebooted node whose replicas all
+   came back therefore show no down replica. A replica lost without a replacement, a node that comes back
+   with fewer replicas, and a scale-down still show down, and raise `component_down`, until
+   `ReplicaRetention` as before.
+
+   Known limitation: without the desired replica count the registry cannot tell a scale-up from the extra
+   pod of a rolling update (`maxSurge`). A replica added by a scale-up (or by a ReplicaSet replacing a pod
+   more than `CohortWindow` after the cohort started) within `ReplacementWindow` before another replica
+   is lost counts as that replica's successor and hides the loss at once. This is the same blind spot
+   the replica-count signals below have after a scale-up, so neither shows such a loss; it errs on the
+   side of hiding, which the registry cannot avoid without the desired replica count from the cluster. A
+   crash-looping pod keeps its name and is not affected.
+
+   Data plane replicas send their software version as a `ComponentState` event at the start of every tunnel report
    stream; the control plane records a data plane's own state under the replica name from its
    certificate. A partial outage that Kubernetes does not repair is therefore visible for 15 minutes on the
    dashboard and then only as a resolved issue. `zeroray_controlplane_issues_open` drops and the Zabbix

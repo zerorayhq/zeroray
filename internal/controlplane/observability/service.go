@@ -141,10 +141,15 @@ type Thresholds struct {
 	// ReplacementWindow: a stopped replica is hidden from the dashboard,
 	// /status.json and issue detection (and leaves the registry only after
 	// ReplicaRetention) when it has its own successor of the same kind: one
-	// first seen after its last report minus this window and at least this
-	// long after it was first seen itself (Service.replaced). Default 5 min
-	// (#171).
+	// first seen after its last report minus this window and after the
+	// stopped replica itself (Service.replaced). Default 5 min (#171).
 	ReplacementWindow time.Duration
+	// CohortWindow: replicas of the same generation (pod name up to its
+	// last "-") first seen within this window of each other, while the
+	// earlier one still reported, started together (an install, one
+	// rollout) and never count as each other's successor
+	// (Service.replaced). Default 1 min (#171).
+	CohortWindow time.Duration
 	// ResolvedRetention is how long resolved issues are kept. Default 30 days.
 	ResolvedRetention time.Duration
 }
@@ -168,6 +173,7 @@ func (t Thresholds) withDefaults() Thresholds {
 	def(&t.IntegrityClear, 24*time.Hour)
 	def(&t.ReplicaRetention, 15*time.Minute)
 	def(&t.ReplacementWindow, 5*time.Minute)
+	def(&t.CohortWindow, time.Minute)
 	def(&t.ResolvedRetention, 30*24*time.Hour)
 	if t.WebhookMinFailures <= 0 {
 		t.WebhookMinFailures = 3

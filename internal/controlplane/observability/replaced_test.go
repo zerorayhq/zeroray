@@ -208,6 +208,60 @@ VALUES ($1, 'controlplane', $2, $2, 'ready', $3, $4)`, uuid.Must(uuid.NewV7()), 
 		expect(e, "after losing one", map[string]adminapi.ComponentState{"h1": adminapi.Down, "h2": adminapi.Healthy})
 	})
 
+	// Kubernetes pod names: <deployment>-<pod-template-hash>-<suffix>.
+	const (
+		ga = "zeroray-dataplane-aaa-"
+		gb = "zeroray-dataplane-bbb-"
+		gc = "zeroray-dataplane-ccc-"
+	)
+	noneDown := func(e rt, what string) {
+		e.t.Helper()
+		for name, st := range dashboard(e) {
+			if st == adminapi.Down {
+				e.t.Errorf("%s: %s is down", what, name)
+			}
+		}
+		for k := range e.openIssues() {
+			e.t.Errorf("%s: open issue %s", what, k)
+		}
+	}
+
+	// The install flow of the k3d tour (review of #181): a rollout, then
+	// another one two minutes later, so the replicas of the first rollout
+	// are replaced well within ReplacementWindow of their start.
+	t.Run("rollout then another rollout two minutes later", func(t *testing.T) {
+		e := setup(t)
+		run(e, 10*time.Minute, ga+"x1", ga+"x2")
+		run(e, 20*time.Second, ga+"x1", ga+"x2", gb+"y1")
+		run(e, 20*time.Second, ga+"x2", gb+"y1", gb+"y2")
+		run(e, 2*time.Minute, gb+"y1", gb+"y2")
+		run(e, 20*time.Second, gb+"y1", gb+"y2", gc+"z1")
+		run(e, 20*time.Second, gb+"y2", gc+"z1", gc+"z2")
+		run(e, 2*time.Minute, gc+"z1", gc+"z2")
+		noneDown(e, "after two rollouts")
+		expect(e, "after two rollouts", map[string]adminapi.ComponentState{
+			ga + "x1": "", ga + "x2": "", gb + "y1": "", gb + "y2": "",
+			gc + "z1": adminapi.Healthy, gc + "z2": adminapi.Healthy,
+		})
+	})
+
+	// A backup taken in the middle of a rolling restart and restored a
+	// minute later: the old replica and both new ones stop together, and
+	// the same ReplicaSet starts its pods again after the restore.
+	t.Run("restore right after a restart", func(t *testing.T) {
+		e := setup(t)
+		run(e, 10*time.Minute, ga+"x1", ga+"x2")
+		run(e, 10*time.Second, ga+"x1", ga+"x2", gb+"y1")
+		run(e, 10*time.Second, ga+"x2", gb+"y1", gb+"y2")
+		e.clock.Advance(70 * time.Second)
+		run(e, 3*time.Minute, gb+"y3", gb+"y4")
+		noneDown(e, "after the restore")
+		expect(e, "after the restore", map[string]adminapi.ComponentState{
+			ga + "x1": "", ga + "x2": "", gb + "y1": "", gb + "y2": "",
+			gb + "y3": adminapi.Healthy, gb + "y4": adminapi.Healthy,
+		})
+	})
+
 	t.Run("scale-down shows down until retention", func(t *testing.T) {
 		e := setup(t)
 		run(e, 10*time.Minute, "i1", "i2", "i3")

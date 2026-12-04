@@ -92,12 +92,24 @@ test("FR-POL-09: an out-of-range duration and an empty justification are refused
   const minutes = page.getByRole("textbox", { name: "Duration in minutes" });
   await minutes.fill("300");
   await page.getByTestId("request-justification").fill("   ");
+  // Record aria-invalid at the moment focus arrives on a field, so the
+  // check sees what a screen reader announces (#181 review).
+  await page.evaluate(() => {
+    const seen: (string | null)[] = [];
+    (window as unknown as { focusAriaInvalid: (string | null)[] }).focusAriaInvalid = seen;
+    document.addEventListener("focusin", (e) => {
+      const el = e.target as HTMLElement;
+      if (el.tagName === "INPUT" || el.tagName === "SELECT" || el.tagName === "TEXTAREA") {
+        seen.push(el.getAttribute("aria-invalid"));
+      }
+    });
+  });
   await page.getByTestId("request-submit").click();
   await expect(page.getByTestId("request-duration-error")).toHaveText("Enter a duration from 15 minutes up to 4 h.");
   await expect(minutes).toHaveAttribute("aria-invalid", "true");
   await expect(minutes).toBeFocused();
   // Focus lands on a field that already carries its error (#181 review).
-  expect(await page.evaluate(() => document.activeElement?.getAttribute("aria-invalid"))).toBe("true");
+  expect(await page.evaluate(() => (window as unknown as { focusAriaInvalid: (string | null)[] }).focusAriaInvalid)).toEqual(["true"]);
   await expect(page.getByTestId("request-justification-error")).toHaveText("Enter a justification.");
   await minutes.fill("10");
   await expect(page.getByTestId("request-duration-error")).toHaveText("Enter a duration from 15 minutes up to 4 h.");

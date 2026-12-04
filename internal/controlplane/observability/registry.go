@@ -224,16 +224,25 @@ func (s *Service) fresh(c componentRow, now time.Time) bool {
 }
 
 // replaced returns the control plane and data plane replicas that stopped
-// reporting and have a successor (Thresholds.ReplacementWindow, ADR-0030,
-// #171). Each kind is matched as a whole, one to one: the stale replicas,
-// earliest stopped first, each take at most one successor of the same kind
-// that was first seen
+// reporting and have a successor (Thresholds.ReplacementWindow and
+// CohortWindow, ADR-0030, #171). Each kind is matched as a whole, one to
+// one: each stale replica takes at most one successor of the same kind,
+// and a valid successor was first seen
 //   - after the stale replica's last report minus ReplacementWindow (a
 //     rolling update starts the new pod shortly before it stops the old
-//     one), and
-//   - at least ReplacementWindow after the stale replica was first seen, so
-//     replicas that started together (an install, one rollout) never count
-//     as each other's replacement.
+//     one),
+//   - after the stale replica was first seen itself, and
+//   - outside its cohort: a replica of the same generation (see
+//     generation) first seen within CohortWindow of the stale one, and
+//     while the stale one still reported, started together with it (an
+//     install, one rollout) and is its peer, not its replacement. One first
+//     seen after the stale replica's last report is a replacement even
+//     within CohortWindow (the same ReplicaSet recreated after a restore).
+//
+// Pairs are taken closest first (successor first seen nearest to the stale
+// replica's last report), so that when successors run short the replicas
+// that really lost theirs are the ones shown down; augmenting paths then
+// give every stale replica that can still be matched a successor.
 //
 // A successor may itself have stopped since: the rows of replaced replicas
 // stay in the registry until ReplicaRetention, so the replicas of an earlier
@@ -256,35 +265,98 @@ func (s *Service) replaced(rows []componentRow, now time.Time) map[uuid.UUID]boo
 				stale = append(stale, c)
 			}
 		}
-		sort.SliceStable(stale, func(i, j int) bool {
-			if !stale[i].lastSeen.Equal(stale[j].lastSeen) {
-				return stale[i].lastSeen.Before(stale[j].lastSeen)
-			}
-			return stale[i].key < stale[j].key
-		})
-		used := map[uuid.UUID]bool{}
-		for _, st := range stale {
-			after := st.lastSeen.Add(-s.th.ReplacementWindow)
-			if t := st.firstSeen.Add(s.th.ReplacementWindow); t.After(after) {
-				after = t
-			}
-			best := -1
-			for i, r := range reps {
-				if used[r.id] || !r.firstSeen.After(after) {
-					continue
-				}
-				if best < 0 || r.firstSeen.Before(reps[best].firstSeen) ||
-					r.firstSeen.Equal(reps[best].firstSeen) && r.key < reps[best].key {
-					best = i
-				}
-			}
-			if best >= 0 {
-				used[reps[best].id] = true
-				out[st.id] = true
+		for i, j := range s.matchSuccessors(stale, reps) {
+			if j >= 0 {
+				out[stale[i].id] = true
 			}
 		}
 	}
 	return out
+}
+
+// matchSuccessors returns, for each stale replica, the index in reps of
+// its successor or -1 (see replaced).
+func (s *Service) matchSuccessors(stale, reps []componentRow) []int {
+	type pair struct {
+		st, rep int
+		gap     time.Duration
+	}
+	var pairs []pair
+	cands := make([][]int, len(stale))
+	for i, st := range stale {
+		after := st.lastSeen.Add(-s.th.ReplacementWindow)
+		for j, r := range reps {
+			if !r.firstSeen.After(after) || !r.firstSeen.After(st.firstSeen) {
+				continue
+			}
+			if generation(r.key) == generation(st.key) && !r.firstSeen.After(st.firstSeen.Add(s.th.CohortWindow)) &&
+				!r.firstSeen.After(st.lastSeen) {
+				continue
+			}
+			gap := r.firstSeen.Sub(st.lastSeen)
+			if gap < 0 {
+				gap = -gap
+			}
+			pairs = append(pairs, pair{i, j, gap})
+		}
+	}
+	sort.SliceStable(pairs, func(a, b int) bool {
+		pa, pb := pairs[a], pairs[b]
+		if pa.gap != pb.gap {
+			return pa.gap < pb.gap
+		}
+		if ka, kb := stale[pa.st].key, stale[pb.st].key; ka != kb {
+			return ka < kb
+		}
+		return reps[pa.rep].key < reps[pb.rep].key
+	})
+	match := make([]int, len(stale))
+	for i := range match {
+		match[i] = -1
+	}
+	owner := make([]int, len(reps))
+	for j := range owner {
+		owner[j] = -1
+	}
+	for _, p := range pairs {
+		cands[p.st] = append(cands[p.st], p.rep)
+		if match[p.st] < 0 && owner[p.rep] < 0 {
+			match[p.st], owner[p.rep] = p.rep, p.st
+		}
+	}
+	// Augmenting paths keep every matched stale replica matched and add
+	// the ones the closest-first pass left without a successor.
+	var augment func(i int, seen []bool) bool
+	augment = func(i int, seen []bool) bool {
+		for _, j := range cands[i] {
+			if seen[j] {
+				continue
+			}
+			seen[j] = true
+			if owner[j] < 0 || augment(owner[j], seen) {
+				match[i], owner[j] = j, i
+				return true
+			}
+		}
+		return false
+	}
+	for i := range stale {
+		if match[i] < 0 {
+			augment(i, make([]bool, len(reps)))
+		}
+	}
+	return match
+}
+
+// generation is a replica key without its last "-" segment: for a
+// Kubernetes pod name (<deployment>-<pod-template-hash>-<suffix>) the
+// ReplicaSet that created it. A key without "-" has generation "", so
+// such replicas are told apart by CohortWindow alone.
+func generation(key string) string {
+	if i := strings.LastIndexByte(key, '-'); i > 0 {
+		return key[:i]
+	}
+	return ""
 }
 
 // visible leaves out replaced replicas (see replaced): the dashboard,
