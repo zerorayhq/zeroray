@@ -23,7 +23,7 @@ case "$(uname -m)" in
 esac
 
 if [[ -z "${VERSION:-}" ]]; then
-  VERSION=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" |
+  VERSION=$(curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 "https://api.github.com/repos/$REPO/releases/latest" |
     python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])')
 fi
 name="zeroray-${VERSION#v}-linux-$arch"
@@ -32,8 +32,8 @@ base="https://github.com/$REPO/releases/download/$VERSION"
 mkdir -p "$WORKDIR"
 cd "$WORKDIR"
 echo "Downloading $name.tar.gz ($VERSION)"
-curl -fL --retry 3 -o "$name.tar.gz" "$base/$name.tar.gz"
-curl -fsSL --retry 3 -o "$name.tar.gz.sha256" "$base/$name.tar.gz.sha256"
+curl -fL --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 -o "$name.tar.gz" "$base/$name.tar.gz"
+curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 -o "$name.tar.gz.sha256" "$base/$name.tar.gz.sha256"
 sha256sum -c "$name.tar.gz.sha256"
 tar -xzf "$name.tar.gz"
 cd "$name"

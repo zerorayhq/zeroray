@@ -118,16 +118,37 @@ DATA_DIR=/var/lib/zeroray
 GEOIP_DIR=$DATA_DIR/geoip
 RAY_GROUP=${RAY_GROUP:-local}
 EXTRA_VALUES=${EXTRA_VALUES:-}
-# The release CI runs (deploy/ci/k3d-install.sh); the install script of the
-# same tag verifies the binary.
-K3S_VERSION=${K3S_VERSION:-v1.31.5+k3s1}
+# The release CI runs (deploy/ci/k3d-install.sh). Its install script and
+# binary are checked against the sha256 values pinned below, not against
+# files from the same server (NFR-OPS-01): taken from the release's
+# sha256sum-<arch>.txt and checked against a second download. Another
+# K3S_VERSION needs K3S_INSTALL_SH_SHA256 (install.sh at that tag) and
+# K3S_SHA256 (the k3s binary for this host's architecture).
+K3S_PINNED_VERSION=v1.31.5+k3s1
+K3S_VERSION=${K3S_VERSION:-$K3S_PINNED_VERSION}
+if [[ "$K3S_VERSION" == "$K3S_PINNED_VERSION" ]]; then
+  K3S_INSTALL_SH_SHA256=f60c3d8940dfc896f7d83aaf57726c91cf21afc4bca40036472df108d9700b4b
+  K3S_SHA256_amd64=399b87b432ce55013fa81adad572a8e4ecf56e0df97369cf02d4b8a41f039091
+  K3S_SHA256_arm64=b719566c43ab1379fe2a7ce477e02bc1c79ea106bdaa7223fa9f6e19a735b477
+else
+  K3S_INSTALL_SH_SHA256=${K3S_INSTALL_SH_SHA256:-}
+  K3S_SHA256_amd64=${K3S_SHA256:-}
+  K3S_SHA256_arm64=${K3S_SHA256:-}
+fi
 NODE_NAME=${NODE_NAME:-}
 # Set by the operator: also renames a realm renamed in the console since.
 REALM_DISPLAY_NAME_SET=${REALM_DISPLAY_NAME:+1}
 REALM_DISPLAY_NAME=${REALM_DISPLAY_NAME:-ZeroRay}
 RESET=${RESET:-}
 TIMEOUT=${TIMEOUT:-15m}
+# The one tested Helm (ADR-0058 decision 14) and the sha256 of its archives
+# helm-<version>-linux-<arch>.tar.gz, pinned here and checked against the
+# GPG-signed .sha256sum.asc of the Helm release, so a download is checked
+# against a value that did not come from the same server (NFR-OPS-01).
+# Change all three together, and in build-bundle.sh too.
 HELM_VERSION=v3.19.0
+HELM_SHA256_amd64=a7f81ce08007091b86d8bd696eb4d86b8d0f2e1b9f6c714be62f82f96a594496
+HELM_SHA256_arm64=440cf7add0aee27ebc93fada965523c1dc2e0ab340d4348da2215737fc0d76ad
 # Pinned by tag and digest (ADR-0048 decision 7); MIT licence, run unmodified.
 FRONT_IMAGE=${FRONT_IMAGE:-docker.io/library/traefik:v3.3.4@sha256:cc11989f418e2cfe5e60fc40c92c1813be847f58eda15eced7d5ac890255ad9e}
 PULL_POLICY=IfNotPresent
@@ -221,7 +242,7 @@ STATE_SENTINEL=.zeroray-install-state
 # removal deletes only these there, then the directory if it is empty.
 LEGACY_STATE_FILES=(join-ca-fingerprint ray-group geoip-source maxmind-account realm.json.tmpl
   controlplane-ca.crt dataplane-ca.crt front-dynamic.yaml keycloak-realm.log pf.log admin-auth.header
-  registries.tmp idp.tmp join.tmp enroll.tmp policy-auth.tmp k3s-install.sh
+  registries.tmp idp.tmp join.tmp enroll.tmp policy-auth.tmp k3s-install.sh k3s.download
   "$MARK_K3S" "$MARK_HELM" "$MARK_REGISTRIES" "$MARK_FOUND_K3S" "$MARK_FOUND_HELM" "$UNINSTALL_IMAGES")
 PORT_FORWARD_PID=""
 ADMIN_LOCAL_PORT=""
@@ -426,6 +447,52 @@ pin_node_name() {
   return 0
 }
 
+# fetch <url> <file>: HTTPS only, also after a redirect, TLS 1.2 or later.
+fetch() {
+  curl -sfL --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 --max-time 600 -o "$2" "$1"
+}
+
+# check_sha256 <file> <pinned sha256>: whether the file has that checksum.
+# An empty or malformed pin never matches.
+check_sha256() {
+  [[ "$2" =~ ^[0-9a-f]{64}$ && "$(sha256sum < "$1" | cut -d' ' -f1)" == "$2" ]]
+}
+
+# host_arch: amd64 or arm64.
+host_arch() {
+  case "$(uname -m)" in aarch64|arm64) echo arm64 ;; *) echo amd64 ;; esac
+}
+
+# download_k3s: the K3s install script of K3S_VERSION to
+# $STATE_DIR/k3s-install.sh and the k3s binary to /usr/local/bin/k3s, both
+# checked against the pinned sha256 values before anything runs or is
+# placed (K3S_BINARY overrides the target path in tests).
+download_k3s() {
+  local arch tag bin_sha=$K3S_SHA256_amd64 asset=k3s target=${K3S_BINARY:-/usr/local/bin/k3s}
+  arch=$(host_arch)
+  tag=${K3S_VERSION/+/%2B}
+  if [[ "$arch" == arm64 ]]; then bin_sha=$K3S_SHA256_arm64 asset=k3s-arm64; fi
+  if [[ -z "$K3S_INSTALL_SH_SHA256" || -z "$bin_sha" ]]; then
+    die "K3S_VERSION $K3S_VERSION is not the pinned $K3S_PINNED_VERSION: set K3S_INSTALL_SH_SHA256 (sha256 of install.sh at that tag) and K3S_SHA256 (sha256 of the k3s binary for linux-$arch, from the release's sha256sum-$arch.txt)"
+  fi
+  fetch "https://raw.githubusercontent.com/k3s-io/k3s/$tag/install.sh" "$STATE_DIR/k3s-install.sh" \
+    || { rm -f "$STATE_DIR/k3s-install.sh"; die "cannot download the K3s $K3S_VERSION install script"; }
+  if ! check_sha256 "$STATE_DIR/k3s-install.sh" "$K3S_INSTALL_SH_SHA256"; then
+    rm -f "$STATE_DIR/k3s-install.sh"
+    die "the K3s $K3S_VERSION install script does not match its pinned sha256"
+  fi
+  fetch "https://github.com/k3s-io/k3s/releases/download/$tag/$asset" "$STATE_DIR/k3s.download" \
+    || { rm -f "$STATE_DIR/k3s-install.sh" "$STATE_DIR/k3s.download"; die "cannot download the K3s $K3S_VERSION binary"; }
+  if ! check_sha256 "$STATE_DIR/k3s.download" "$bin_sha"; then
+    rm -f "$STATE_DIR/k3s-install.sh" "$STATE_DIR/k3s.download"
+    die "the K3s $K3S_VERSION binary (linux-$arch) does not match its pinned sha256"
+  fi
+  install -d -m 755 "$(dirname "$target")"
+  install -m 755 "$STATE_DIR/k3s.download" "$target.tmp"
+  mv -f -- "$target.tmp" "$target"
+  rm -f "$STATE_DIR/k3s.download"
+}
+
 # K3s without its Traefik: ports 80 and 443 go to ZeroRay's front.
 install_k3s() {
   mkdir -p "$(dirname "$K3S_DROPIN")"
@@ -446,11 +513,11 @@ install_k3s() {
   pin_node_name || restart=1
   if ! command -v k3s >/dev/null; then
     log "K3s: installing $K3S_VERSION (node $NODE_NAME)"
-    # The install script of the same release; it checks the binary against
-    # the release's sha256 list.
-    curl -sfL "https://raw.githubusercontent.com/k3s-io/k3s/${K3S_VERSION/+/%2B}/install.sh" -o "$STATE_DIR/k3s-install.sh" \
-      || die "cannot download the K3s $K3S_VERSION install script"
-    INSTALL_K3S_VERSION="$K3S_VERSION" sh "$STATE_DIR/k3s-install.sh" >/dev/null
+    download_k3s
+    # The install script of the same release sets up the service around the
+    # binary placed (and checked) above; it downloads no binary itself.
+    INSTALL_K3S_VERSION="$K3S_VERSION" INSTALL_K3S_SKIP_DOWNLOAD=binary INSTALL_K3S_BIN_DIR=/usr/local/bin \
+      sh "$STATE_DIR/k3s-install.sh" >/dev/null
     rm -f "$STATE_DIR/k3s-install.sh"
     : > "$STATE_DIR/$MARK_K3S"
   elif [[ -n "$restart" ]]; then
@@ -550,27 +617,38 @@ place_helm() {
   mv -f -- "$HELM.tmp" "$HELM"
 }
 
-# Installs the pinned Helm as $HELM, from the bundle or from get.helm.sh
-# (checksum verified), unless that version is already there. Never touches
-# a helm on the PATH (issue #175).
+# helm_is_pinned <binary>: whether it runs and reports HELM_VERSION.
+helm_is_pinned() {
+  [[ "$("$1" version --short 2>/dev/null)" == "$HELM_VERSION"+* ]]
+}
+
+# Installs the pinned Helm as $HELM, from the bundle (its version checked)
+# or from get.helm.sh (checked against the pinned sha256), unless that
+# version is already there. Never touches a helm on the PATH (issue #175).
 install_helm() {
-  local arch=amd64 f
+  local arch f sha
   if [[ -n "$BUNDLE" && -x "$HERE/bin/helm" ]]; then
+    helm_is_pinned "$HERE/bin/helm" \
+      || die "the bundle's Helm is $("$HERE/bin/helm" version --short 2>/dev/null || echo "not runnable here"), not $HELM_VERSION: unpack a bundle of this release built for this architecture"
     if [[ -x "$HELM" ]] && cmp -s "$HERE/bin/helm" "$HELM"; then return 0; fi
     log "Helm from the bundle as $HELM"
     place_helm "$HERE/bin/helm"
     return 0
   fi
-  if [[ -x "$HELM" && "$("$HELM" version --short 2>/dev/null)" == "$HELM_VERSION"+* ]]; then return 0; fi
-  [[ "$(uname -m)" == aarch64 ]] && arch=arm64
+  if [[ -x "$HELM" ]] && helm_is_pinned "$HELM"; then return 0; fi
+  arch=$(host_arch)
+  sha=$HELM_SHA256_amd64
+  [[ "$arch" == amd64 ]] || sha=$HELM_SHA256_arm64
   f=helm-$HELM_VERSION-linux-$arch.tar.gz
   log "Helm $HELM_VERSION as $HELM"
-  curl -sfL "https://get.helm.sh/$f" -o "$STATE_DIR/$f"
-  curl -sfL "https://get.helm.sh/$f.sha256sum" -o "$STATE_DIR/$f.sha256sum"
-  ( cd "$STATE_DIR" && sha256sum -c "$f.sha256sum" >/dev/null ) || die "Helm download checksum mismatch"
+  fetch "https://get.helm.sh/$f" "$STATE_DIR/$f" || { rm -f "${STATE_DIR:?}/$f"; die "cannot download Helm $HELM_VERSION from get.helm.sh"; }
+  if ! check_sha256 "$STATE_DIR/$f" "$sha"; then
+    rm -f "${STATE_DIR:?}/$f"
+    die "Helm download checksum mismatch: $f does not match its pinned sha256"
+  fi
   tar -xzf "$STATE_DIR/$f" -C "$STATE_DIR" "linux-$arch/helm"
   place_helm "$STATE_DIR/linux-$arch/helm"
-  rm -rf "${STATE_DIR:?}/linux-$arch" "${STATE_DIR:?}/$f" "${STATE_DIR:?}/$f.sha256sum"
+  rm -rf "${STATE_DIR:?}/linux-$arch" "${STATE_DIR:?}/$f"
 }
 
 # Removes an earlier installation so that a new DOMAIN or issuer starts
@@ -1948,9 +2026,13 @@ drop_coredns_key() {
 }
 
 # uninstall_helm: the Helm the removal uses: the installer's own, else the
-# one on the PATH (installations by v0.1.0 and earlier), else empty.
+# bundle's (installations by v0.1.0-rc and earlier have no private copy, and
+# an operator's Helm on the PATH may not be v3), else the one on the PATH,
+# else empty.
 uninstall_helm() {
-  if [[ -x "$HELM" ]]; then printf '%s\n' "$HELM"; else command -v helm || true; fi
+  if [[ -x "$HELM" ]]; then printf '%s\n' "$HELM"
+  elif [[ -n "$BUNDLE" && -x "$HERE/bin/helm" ]]; then printf '%s\n' "$HERE/bin/helm"
+  else command -v helm || true; fi
 }
 
 uninstall_cluster() {

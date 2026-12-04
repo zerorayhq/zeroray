@@ -34,8 +34,9 @@
 # shasum), and registry credentials for crane (crane auth login, or
 # REGISTRY_TOKEN_FILE with "<user>:<token>" of a deploy token, used for this
 # run only). HELM_BIN names a linux helm binary to use instead of
-# downloading Helm. --print-images lists the third-party images with their
-# pins and exits.
+# downloading Helm: it must be built for <arch>, run on this host and report
+# HELM_VERSION, or the build stops. --print-images lists the third-party
+# images with their pins and exits.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -72,7 +73,14 @@ ARCH=${2:-amd64}
 REGISTRY=${REGISTRY:-ghcr.io/zerorayhq/zeroray}
 REGISTRY_TOKEN_FILE=${REGISTRY_TOKEN_FILE:-}
 HELM_BIN=${HELM_BIN:-}
+# The one tested Helm (ADR-0058 decision 14) and the sha256 of its archives
+# helm-<version>-linux-<arch>.tar.gz, checked against the GPG-signed
+# .sha256sum.asc of the Helm release; the same values as in install.sh
+# (NFR-OPS-01). A download is checked against these, never against a
+# checksum file from the same server.
 HELM_VERSION=v3.19.0
+HELM_SHA256_amd64=a7f81ce08007091b86d8bd696eb4d86b8d0f2e1b9f6c714be62f82f96a594496
+HELM_SHA256_arm64=440cf7add0aee27ebc93fada965523c1dc2e0ab340d4348da2215737fc0d76ad
 OUT=${OUT:-$HOME/zeroray-bundles}
 NAME=zeroray-$VERSION-linux-$ARCH
 
@@ -82,6 +90,33 @@ die() { log "FAIL: $*"; exit 1; }
 [[ "$VERSION" =~ ^[A-Za-z0-9._-]+$ ]] || die "version $VERSION is not a valid image tag"
 for tool in crane curl git python3 tar; do command -v "$tool" >/dev/null || die "$tool not found"; done
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+
+# elf_arch <file>: amd64 or arm64 from the ELF header of a linux binary,
+# empty for anything else.
+elf_arch() {
+  local magic machine
+  magic=$(od -An -tx1 -N4 "$1" 2>/dev/null | tr -d ' \n')
+  [[ "$magic" == 7f454c46 ]] || return 0
+  machine=$(od -An -tx1 -j18 -N2 "$1" 2>/dev/null | tr -d ' \n')
+  case "$machine" in 3e00) echo amd64 ;; b700) echo arm64 ;; esac
+}
+
+# check_helm_bin <binary>: refuses a HELM_BIN that is not linux-$ARCH or
+# does not report HELM_VERSION (the bundle carries the one tested Helm).
+check_helm_bin() {
+  local arch v
+  [[ -f "$1" ]] || die "HELM_BIN $1 is not a file"
+  arch=$(elf_arch "$1")
+  [[ -n "$arch" ]] || die "HELM_BIN $1 is not a linux amd64 or arm64 binary"
+  [[ "$arch" == "$ARCH" ]] || die "HELM_BIN $1 is a linux-$arch binary, not linux-$ARCH"
+  v=$("$1" version --short 2>/dev/null) \
+    || die "cannot run HELM_BIN $1 on this host to check its version: build on a linux-$ARCH host or leave HELM_BIN unset to download Helm $HELM_VERSION"
+  [[ "$v" == "$HELM_VERSION"+* ]] || die "HELM_BIN $1 is Helm $v, not $HELM_VERSION"
+}
+
+# Before anything is pulled: a HELM_BIN of another version or architecture
+# stops the build at once.
+[[ -z "$HELM_BIN" ]] || check_helm_bin "$HELM_BIN"
 
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
@@ -149,9 +184,11 @@ if [[ -n "$HELM_BIN" ]]; then
 else
   log "Helm $HELM_VERSION"
   f=helm-$HELM_VERSION-linux-$ARCH.tar.gz
-  curl -sfL "https://get.helm.sh/$f" -o "$STAGE/$f" || die "cannot download Helm (set HELM_BIN to a linux-$ARCH helm binary)"
-  curl -sfL "https://get.helm.sh/$f.sha256sum" -o "$STAGE/$f.sha256sum" || die "cannot download the Helm checksum"
-  ( cd "$STAGE" && sha256 -c "$f.sha256sum" >/dev/null ) || die "Helm checksum mismatch"
+  pinned=$HELM_SHA256_amd64
+  [[ "$ARCH" == amd64 ]] || pinned=$HELM_SHA256_arm64
+  curl -sfL --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 -o "$STAGE/$f" "https://get.helm.sh/$f" \
+    || die "cannot download Helm (set HELM_BIN to a linux-$ARCH helm $HELM_VERSION binary)"
+  [[ "$(sha256 "$STAGE/$f" | cut -d' ' -f1)" == "$pinned" ]] || die "Helm checksum mismatch: $f does not match its pinned sha256"
   tar -xzf "$STAGE/$f" -C "$STAGE" "linux-$ARCH/helm" "linux-$ARCH/LICENSE"
   mv "$STAGE/linux-$ARCH/helm" "$B/bin/helm"
   mv "$STAGE/linux-$ARCH/LICENSE" "$B/licenses/helm-LICENSE"
