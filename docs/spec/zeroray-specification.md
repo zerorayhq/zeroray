@@ -63,11 +63,11 @@ ZeroRay was specified and implemented by AI agents (see section 12) under the di
 
 ## 3. Requirements
 
-Each requirement has a stable ID that workstreams, tests and commits reference. Priority: **M** = walking skeleton (milestone M1), **V1** = required for version 1, **L** = later, designed for but not built in version 1.
+Each requirement has a stable ID that workstreams, tests and commits reference. Priority: **M** = walking skeleton (milestone M1), **V1** = required for version 1, **L** = later, designed for but not built in version 1, **R** = exit criterion of a release gate such as v0.1.0 (section 11): built now and checked by that gate's release checklist, outside the strict V1 traceability gate until its evidence can be collected automatically.
 
 Time-limited access with an approval workflow (FR-POL-08 to FR-POL-10, FR-ADM-05, FR-AUD-05) was added by owner decision on 3 Dec 2026 (#54) with priority L: it is designed in [ADR-0069](../adr/0069-time-limited-access-requests.md) and its contracts are in `api/`, and it is built after release 1.0, outside gates M1 to M3.
 
-The OpenTofu provider, the observability deliverables of the Helm charts and the feature tour release gate (FR-ADM-06, FR-ADM-07, FR-MON-04, FR-MON-05, NFR-QA-02, section 3.8) were added by owner decision on 4 Dec 2026 (#155, #156) with priority V1; they are exit criteria of release v0.1.0 (section 11).
+The OpenTofu provider, the observability deliverables of the Helm charts and the feature tour release gate (FR-ADM-06, FR-ADM-07, FR-MON-04, FR-MON-05, NFR-QA-02, section 3.8) were added by owner decision on 4 Dec 2026 (#155, #156) with priority R; they are exit criteria of release v0.1.0 (section 11).
 
 ### 3.1 Access and protocols
 
@@ -175,14 +175,14 @@ All are priority V1.
 
 ### 3.8 Requirements added by owner decision on 4 Dec 2026 (release v0.1.0)
 
-All are priority V1. They are exit criteria of release v0.1.0 (section 11, #155).
+All are priority R (release v0.1.0). They are exit criteria of release v0.1.0 (section 11, #155) and are checked by that gate. They join the strict V1 traceability gate once WS13's report can count their evidence, including the provider repository's acceptance test results.
 
 | ID | Requirement |
 | --- | --- |
 | FR-ADM-06 | An OpenTofu provider manages ZeroRay through the public Admin API (IF-1) only, authenticated with an API token: it has a resource for every mutable Admin API resource, a data source for each of them, and import of existing objects. Updates and deletes send the `ETag` read last in `If-Match` and fail with a clear drift message on `412` instead of overwriting a concurrent change. Secret values (IdP client secrets, target credentials, webhook secrets, uploaded private keys) are write-only: they are never read back from the API and never stored in plan or state. The provider also works with Terraform. |
 | FR-ADM-07 | The provider is developed and released from the separate repository `zerorayhq/terraform-provider-zeroray` (ADR-0070). Its acceptance tests exercise every resource, data source and import against ZeroRay installed on k3d, and every release is signed and published to the OpenTofu and Terraform registries with documentation and an example for every resource and data source. |
 | FR-MON-04 | The Helm charts can install, each switched on separately and off by default: a `ServiceMonitor` or `PodMonitor` for every component's observability listener, a `PrometheusRule` with the shipped alert rules, and the shipped Grafana dashboards as ConfigMaps for Grafana's dashboard provisioning. With the Prometheus Operator and Grafana in the cluster, scraping, alerts and dashboards work without manual steps. |
-| FR-MON-05 | Two Grafana dashboards are shipped: the overview dashboard and a security-and-access dashboard (sign-ins and failures, second-factor denials, access allows and denies per application, grant revocations, stream rejects at data plane and ray, webhook rule failures, admin changes, audit and SIEM export health). Both use only metrics documented in `api/spec/observability.md`. |
+| FR-MON-05 | Two Grafana dashboards are shipped: the overview dashboard and a security-and-access dashboard (proposed by the release lead in #159; sign-ins and failures, second-factor denials, access allows and denies per application, grant revocations, stream rejects at data plane and ray, webhook rule failures, admin changes, audit and SIEM export health). Both use only metrics documented in `api/spec/observability.md`. |
 | NFR-QA-02 | Release gate: the feature tour (ADR-0061) runs in CI on k3d at level `full`, on `main` and for every release, and a release needs 100% pass: every catalogue feature ends `pass` in that run (none fails, is not run, not implemented or not applicable). No catalogue feature is `planned` or `quarantined`; requirements that no tour feature can walk are listed in `catalogue/excluded.yaml` with the reason and where they are tested instead. |
 
 ## 4. System architecture
@@ -992,7 +992,7 @@ The owner answered every open question on 23 Nov 2026, so nothing in this sectio
 
 **Decided**
 
-- **Release v0.1.0 (#155).** Decided on 4 Dec 2026: the exit criteria of section 11; an OpenTofu provider over the Admin API in a separate repository, owned by WS1, licence proposed MPL-2.0 (ADR-0070); opt-in Prometheus Operator and Grafana resources in the charts (WS12) and a security-and-access dashboard (WS10); the feature tour as release gate (WS13). Requirements FR-ADM-06, FR-ADM-07, FR-MON-04, FR-MON-05 and NFR-QA-02.
+- **Release v0.1.0 (#155).** Decided on 4 Dec 2026: the exit criteria of section 11; an OpenTofu provider over the Admin API in a separate repository, owned by WS1, licensed MPL-2.0, with the Admin API description in `api/openapi/` also licensed Apache-2.0 (ADR-0070); opt-in Prometheus Operator and Grafana resources in the charts (WS12); the security-and-access dashboard (WS10) is the release lead's proposal in #159, not an owner decision; the feature tour as release gate (WS13). Requirements FR-ADM-06, FR-ADM-07, FR-MON-04, FR-MON-05 and NFR-QA-02.
 - **Time-limited access with approval (#54).** Decided on 3 Dec 2026: built after release 1.0 as priority L requirements FR-POL-08 to FR-POL-10, FR-ADM-05 and FR-AUD-05; design, contract changes and the open follow-up questions in ADR-0069.
 - **Technology stack.** Go backends, React and TypeScript frontends, PostgreSQL, as in section 9.
 - **Repository.** Monorepo at [github.com/zerorayhq/zeroray](https://github.com/zerorayhq/zeroray). The OpenTofu provider is the one exception: it lives in `zerorayhq/terraform-provider-zeroray` (decided on 4 Dec 2026, ADR-0070).

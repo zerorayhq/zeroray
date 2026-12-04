@@ -1,0 +1,14 @@
+The API description documents in this directory (api/openapi/*.yaml) are
+licensed under the GNU Affero General Public License, version 3 only
+(see ../../LICENSE), and, in addition, under the Apache License, Version 2.0.
+You may use them under either licence.
+
+The additional Apache-2.0 grant (owner decision of 4 December 2026, ADR-0070)
+lets clients generated from these documents, such as the OpenTofu provider
+in github.com/zerorayhq/terraform-provider-zeroray, be distributed without
+AGPL obligations. It covers only the files in this directory; the rest of the
+repository is AGPL-3.0-only.
+
+SPDX-License-Identifier: AGPL-3.0-only OR Apache-2.0
+
+Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0

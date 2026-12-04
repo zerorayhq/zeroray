@@ -18,13 +18,3 @@ excluded:
     reason: Connection direction between DMZ and management network is a network property; covered by the threat model and the k3d network policies.
   - id: NFR-HA-03
     reason: Database failover is disruptive; the fault drills (test/e2e/drill_test.go) cover it.
-  - id: FR-ADM-06
-    reason: The OpenTofu provider is a separate program in its own repository (ADR-0070); its acceptance tests create, import, update and delete every resource against ZeroRay on k3d, and the traceability report counts them. The Admin API operations it uses are walked by the tour features that cover them.
-  - id: FR-ADM-07
-    reason: Repository, acceptance tests and signed registry releases of the provider are release properties of zerorayhq/terraform-provider-zeroray (ADR-0070), checked by its CI and release workflow.
-  - id: FR-MON-04
-    reason: ServiceMonitor, PodMonitor, PrometheusRule and dashboard ConfigMaps are chart resources not visible from the browser; the WS12 chart tests and the k3d monitoring check of the v0.1.0 gate cover them.
-  - id: FR-MON-05
-    reason: The Grafana dashboards are artifacts for an external Grafana; the WS10 tests in deploy/grafana check their queries against the documented metrics and the k3d monitoring check shows them with data.
-  - id: NFR-QA-02
-    reason: The release gate is a property of the tour run itself, enforced by the tour job on k3d and the release workflow.

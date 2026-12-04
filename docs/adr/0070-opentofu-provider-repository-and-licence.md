@@ -1,10 +1,10 @@
 # ADR-0070: OpenTofu provider in a separate repository, with an MPL-2.0 licence exception
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-04
 - **Workstream:** WS0 (specification); implemented by WS1 (control plane core and Admin API), with WS13
 - **Issue:** #156 (part of the v0.1.0 tracking issue #155)
-- **Requirements:** FR-ADM-06, FR-ADM-07 (priority V1, exit criteria of release v0.1.0)
+- **Requirements:** FR-ADM-06, FR-ADM-07 (priority R, exit criteria of release v0.1.0)
 
 ## Context
 
@@ -31,14 +31,16 @@ Three forces decide where the provider lives and what it may link:
    MPL-2.0, including any change made to them.
 
 The owner decided on 2026-12-04 that the provider lives in a separate repository and uses only the public Admin
-API (IF-1) with API tokens.
+API (IF-1) with API tokens, and that the provider is licensed MPL-2.0 while the Admin API description in
+`api/openapi/` is additionally licensed Apache-2.0.
 
 ## Decision
 
 1. **Repository.** The provider is developed and released from `github.com/zerorayhq/terraform-provider-zeroray`,
    provider address `zerorayhq/zeroray` in both registries. It is the one exception to the monorepo of section
    13. WS1 (`controlplane-engineer`) owns it as the owner of the Admin API; its issues are created and assigned
-   by the coordinator like any other WS1 work, in the provider repository or in this one with a link.
+   by the coordinator like any other WS1 work, in `zerorayhq/zeroray` (labels and milestones live there); provider
+   pull requests reference them with a cross-repository `Closes zerorayhq/zeroray#<n>`.
 2. **Boundary.** The provider uses only the public Admin API at `/api/admin/v1` with an API token (`Authorization:
    Bearer`), never the admin session cookie, the edge link or the database. It imports no Go package from this
    repository; its HTTP client is generated or written in the provider repository from the published
@@ -50,10 +52,12 @@ API (IF-1) with API tokens.
    distributed separately from the ZeroRay images and charts. Each provider release lists its dependencies and
    their licences, with the source location of every MPL-2.0 module, in a notice shipped with the release
    assets. Code in this repository does not gain an MPL-2.0 dependency through this ADR.
-4. **Provider licence.** Proposed: MPL-2.0, the licence used by most providers in both registries, so that the
-   provider can be combined with users' configurations and other tooling without AGPL obligations. The owner may
-   still choose another licence; the choice is recorded in the provider repository's `LICENSE` and in an
-   amendment to this ADR.
+4. **Licences (owner decision 2026-12-04).** The provider is licensed MPL-2.0, the licence used by most
+   providers in both registries, so that it can be combined with users' configurations and other tooling
+   without AGPL obligations. The documents in `api/openapi/` (the published API descriptions) are licensed
+   under AGPL-3.0-only and, in addition, under Apache-2.0 (`api/openapi/LICENSE`), so that a client generated
+   from `admin.yaml` carries no AGPL obligations into the provider. The rest of this repository stays
+   AGPL-3.0-only.
 5. **Behaviour (FR-ADM-06).**
    - A resource for every mutable Admin API resource (those with `ETag` and `If-Match`, `admin.yaml`), and a
      data source for each of them. Singletons such as settings are resources with a fixed ID whose delete
@@ -91,19 +95,16 @@ API (IF-1) with API tokens.
 - The v0.1.0 release gate (section 11) needs a published provider release that passes its acceptance tests
   against the release candidate, so the provider repository's CI must be able to install a ZeroRay release
   candidate on k3d.
-- WS13's traceability report counts the provider repository's acceptance test results for FR-ADM-06 and
-  FR-ADM-07, which no test in this repository can cover. How the results are fetched (for example the
-  `go test -json` output attached to the provider release) is WS13's choice.
+- The requirements of section 3.8 have priority R: the v0.1.0 release checklist (#162) checks them, and the
+  strict V1 traceability job on `main` does not count them yet, so `main` stays green while they are built.
+  WS13 later makes the traceability report count the provider repository's acceptance test results for
+  FR-ADM-06 and FR-ADM-07 (for example the `go test -json` output attached to the provider release); then
+  they move into the strict gate.
 - The supply-chain notice of ADR-0048 and ADR-0066 does not cover the provider; the provider release carries
   its own notice (decision 3).
-- Open questions for the owner:
-  1. The provider's client is derived from `api/openapi/admin.yaml`, which is part of this AGPL-3.0 repository.
-     If the provider is licensed MPL-2.0, the owner should also license the Admin API description (the
-     `api/openapi/` documents) under a permissive licence or MPL-2.0, so that a generated client does not carry
-     AGPL obligations into the provider. Alternatively the provider is licensed AGPL-3.0, which both registries
-     accept but which is unusual for providers.
-  2. Whether create-only resources whose secret the API returns once (ray enrollment tokens, data plane join
+- Open question for the owner:
+  1. Whether create-only resources whose secret the API returns once (ray enrollment tokens, data plane join
      tokens, API tokens) become provider resources, and if so whether the secret may sit in state as a
      sensitive value or only in an ephemeral resource. Until decided, the provider does not manage them.
 - Revisit if the registries accept monorepo providers, if a permissively licensed plugin library becomes
-  available, or if the owner chooses a different provider licence.
+  available, or if the owner changes the licences of decision 4.
