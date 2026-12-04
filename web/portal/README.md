@@ -83,5 +83,13 @@ including contrast) on the launcher and the request pages in light and dark sche
 
 ## Dependencies
 
-Development only besides the runtime dependencies above: `@axe-core/playwright` 4.14.1 (MPL-2.0, used only in
-the Playwright tests and not shipped in the build, the same package and licence the admin UI uses).
+Development only besides the runtime dependencies above: TypeScript, Vite, the React plugin and Playwright.
+
+Weak-copyleft development tools, unmodified and never shipped in the build (licence exception in section
+10 of the specification):
+
+| Package | Licence | Use |
+| --- | --- | --- |
+| `@axe-core/playwright` 4.14.1 | MPL-2.0 | accessibility checks in the Playwright tests |
+| `axe-core` 4.14.1 | MPL-2.0 | rule engine of `@axe-core/playwright` |
+| `lightningcss` 1.33.0 | MPL-2.0 | CSS tool that Vite installs; used at build time only |

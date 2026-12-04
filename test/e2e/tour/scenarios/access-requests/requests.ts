@@ -85,6 +85,11 @@ export async function requestInPortal(u: UserActor, app: RequestableApp, duratio
     await u.page.getByTestId('request-custom').check();
     await u.page.getByTestId('request-minutes').fill(String(duration.minutes));
   }
+  // Without a justification nothing is sent and focus moves to the first
+  // invalid field (#142).
+  await u.page.getByTestId('request-submit').click();
+  await expect(u.page.getByTestId('request-justification-error')).toBeVisible();
+  await expect(u.page.getByTestId('request-justification')).toBeFocused();
   await u.page.getByTestId('request-justification').fill(justification);
   await u.page.getByTestId('request-submit').click();
   await u.page.waitForURL((url) => url.pathname === '/requests' && url.searchParams.has('created'), { timeout: 30_000 });

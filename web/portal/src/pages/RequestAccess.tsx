@@ -60,6 +60,7 @@ export function RequestAccess({ me, location }: { me: Me; location: Location }) 
   const [justification, setJustification] = useState("");
   const [submitted, setSubmitted] = useState(false);
   const [refusal, setRefusal] = useState<MessageKey | null>(null);
+  const [focusRequest, setFocusRequest] = useState(0);
 
   useEffect(() => {
     if (apps.isError) handleUnauthenticated(client, apps.error);
@@ -83,6 +84,16 @@ export function RequestAccess({ me, location }: { me: Me; location: Location }) 
   const textProblem = justificationProblem(justification);
   const durationSeconds = selected === customChoice ? Number(minutes.trim()) * 60 : Number(selected);
   const params = { duration: maxLabel, max: maxJustificationLength };
+
+  // After a refused submit, move focus to the first field with a problem, in
+  // form order, so keyboard and screen reader users land on what needs
+  // fixing; by then the field carries aria-invalid and its error text.
+  const firstInvalid = appProblem ? ids.app : durationProblem ? ids.custom : textProblem ? ids.justification : null;
+  useEffect(() => {
+    if (focusRequest > 0 && firstInvalid) document.getElementById(firstInvalid)?.focus();
+    // Only a new submit moves focus, not later edits, so firstInvalid is
+    // deliberately not a dependency.
+  }, [focusRequest]);
 
   const create = useMutation({
     mutationFn: async (input: { applicationId: string; durationSeconds: number; justification: string }) => {
@@ -116,7 +127,12 @@ export function RequestAccess({ me, location }: { me: Me; location: Location }) 
     event.preventDefault();
     setSubmitted(true);
     setRefusal(null);
-    if (!app || appProblem || durationProblem || textProblem) return;
+    if (!app || appProblem || durationProblem || textProblem) {
+      // Focus moves after the render that sets aria-invalid and the error
+      // references (effect below).
+      setFocusRequest((n) => n + 1);
+      return;
+    }
     create.mutate({ applicationId: app.id, durationSeconds, justification });
   };
 

@@ -238,7 +238,7 @@ func run(ctx context.Context, args []string, lookupEnv func(string) (string, boo
 	}
 	// The WS5 tunnel server reports tunnels and relays ray events over
 	// the edge link pool (IF-2) and serves rays on the tunnel host.
-	tunnels := tunnelserver.New(tunnelserver.Options{ReplicaID: replica, EdgeAPI: links, Logger: a.Logger})
+	tunnels := tunnelserver.New(tunnelserver.Options{ReplicaID: replica, Version: version, EdgeAPI: links, Logger: a.Logger})
 	opts := edge.Options{
 		Logger:     a.Logger,
 		Conn:       links,

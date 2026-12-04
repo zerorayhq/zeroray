@@ -22,8 +22,10 @@ test("FR-POL-08: the launcher shows when temporary access ends and links to the 
   const wiki = page.getByRole("link", { name: "Open Wiki" });
   await expect(wiki.getByTestId("temporary-tag")).toContainText("Access until");
   await expect(wiki.getByTestId("temporary-tag")).toContainText("2026");
-  // The end time is part of the tile's accessible description.
-  await expect(wiki).toHaveAccessibleDescription(/^Access until /);
+  // The end time is read once, as part of the tile's accessible name, not
+  // again as its description (#142).
+  await expect(wiki).toHaveAccessibleName(/Access until /);
+  await expect(wiki).toHaveAccessibleDescription("");
   await expect(page.getByTestId("temporary-tag")).toHaveCount(1);
   await expect(page.getByRole("navigation", { name: "Access requests" }).getByRole("link")).toHaveText(["Request access", "My requests"]);
 });
@@ -82,15 +84,32 @@ test("FR-POL-09: an out-of-range duration and an empty justification are refused
   await page.getByTestId("request-submit").click();
   await expect(page.getByText("Choose an application.")).toBeVisible();
   await expect(page.getByTestId("request-justification-error")).toHaveText("Enter a justification.");
+  // Focus moves to the first invalid field (#142).
+  await expect(page.getByTestId("request-application")).toBeFocused();
 
   await page.getByTestId("request-application").selectOption({ label: "Production database host (Terminal (SSH))" });
   await page.getByTestId("request-custom").check();
   const minutes = page.getByRole("textbox", { name: "Duration in minutes" });
   await minutes.fill("300");
   await page.getByTestId("request-justification").fill("   ");
+  // Record aria-invalid at the moment focus arrives on a field, so the
+  // check sees what a screen reader announces (#181 review).
+  await page.evaluate(() => {
+    const seen: (string | null)[] = [];
+    (window as unknown as { focusAriaInvalid: (string | null)[] }).focusAriaInvalid = seen;
+    document.addEventListener("focusin", (e) => {
+      const el = e.target as HTMLElement;
+      if (el.tagName === "INPUT" || el.tagName === "SELECT" || el.tagName === "TEXTAREA") {
+        seen.push(el.getAttribute("aria-invalid"));
+      }
+    });
+  });
   await page.getByTestId("request-submit").click();
   await expect(page.getByTestId("request-duration-error")).toHaveText("Enter a duration from 15 minutes up to 4 h.");
   await expect(minutes).toHaveAttribute("aria-invalid", "true");
+  await expect(minutes).toBeFocused();
+  // Focus lands on a field that already carries its error (#181 review).
+  expect(await page.evaluate(() => (window as unknown as { focusAriaInvalid: (string | null)[] }).focusAriaInvalid)).toEqual(["true"]);
   await expect(page.getByTestId("request-justification-error")).toHaveText("Enter a justification.");
   await minutes.fill("10");
   await expect(page.getByTestId("request-duration-error")).toHaveText("Enter a duration from 15 minutes up to 4 h.");
@@ -118,7 +137,7 @@ test.describe("policy changed after the list was loaded", () => {
     await page.getByTestId("request-justification").fill("Quarter close.");
     await page.getByTestId("request-submit").click();
     await expect(page.getByTestId("request-refusal")).toHaveText(
-      "The duration is outside the range allowed for this application. Choose a shorter duration.",
+      "The duration is longer than this application currently allows. Choose a shorter duration.",
     );
     await expect(page.getByRole("heading", { name: "Request access" })).toBeVisible();
     // A shorter duration is accepted.

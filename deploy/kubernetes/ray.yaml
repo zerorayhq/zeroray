@@ -42,6 +42,11 @@ spec:
       labels:
         app: zeroray-ray
     spec:
+      # A stable host name: the ray reports it at enrollment as its initial
+      # display name, which would otherwise name the first pod for good.
+      # Change it together with the Deployment name when you apply this
+      # again for another ray.
+      hostname: zeroray-ray
       automountServiceAccountToken: false
       # Remove with images from your own registry (no pull Secret).
       imagePullSecrets:

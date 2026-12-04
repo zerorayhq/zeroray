@@ -1,7 +1,7 @@
 // Pure form logic of the generic resource pages: projecting an API object
 // onto form values, building create bodies and merge patches, client-side
 // validation and mapping server validation errors to fields.
-import { mergePatch, splitLines, type ProblemField } from "@zeroray/ui-kit";
+import { mergePatch, splitLines } from "@zeroray/ui-kit";
 import type { FieldDef, Values } from "./types.ts";
 
 const { getPath, setPath, diff } = mergePatch;
@@ -168,19 +168,7 @@ export function validate(fields: readonly FieldDef[], mode: Mode, values: Values
   return errors;
 }
 
-/** Maps RFC 9457 `errors` (JSON pointer or field name) to field paths. */
-export function serverErrors(fields: readonly FieldDef[], errors: readonly ProblemField[]): { byField: FieldErrors; other: string[] } {
-  const byField: FieldErrors = {};
-  const other: string[] = [];
-  for (const e of errors) {
-    const ref = (e.pointer ?? e.field ?? "").replace(/^#?\//, "").replace(/\//g, ".");
-    const field = fields.find((f) => ref === f.path || ref.startsWith(`${f.path}.`));
-    const message = e.message ?? e.code ?? "";
-    if (field) byField[field.path] = { kind: "server", message };
-    else if (message) other.push(ref ? `${ref}: ${message}` : message);
-  }
-  return { byField, other };
-}
+export { problemFieldText, serverErrors } from "./serverErrors.ts";
 
 /** Field paths whose API values differ between two value sets. */
 export function changedPaths(fields: readonly FieldDef[], a: Values, b: Values): string[] {

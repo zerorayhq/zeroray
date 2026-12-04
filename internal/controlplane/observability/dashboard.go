@@ -43,10 +43,12 @@ type snapshot struct {
 
 func (s *Service) snapshot(ctx context.Context) (*snapshot, error) {
 	now := s.now()
-	comps, err := s.loadComponents(ctx, now)
+	all, err := s.loadComponents(ctx, now)
 	if err != nil {
 		return nil, err
 	}
+	// Replaced replicas are left out (#171).
+	comps := s.visible(all, now)
 	sn := &snapshot{now: now, comps: comps, issues: map[string]int{}}
 	for _, c := range comps {
 		if c.kind != kindRay {

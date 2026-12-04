@@ -17,10 +17,11 @@ features:
       portal_routes: [/requests/new]
     given: The tour publishes a run-scoped copy of the profile's HTTP application whose policy holds only a temporary_access rule with a maximum of four hours.
     steps:
-      - The user opens Request access in the portal, picks the application, one hour and a justification, and sends the request.
+      - The user opens Request access in the portal, picks the application and one hour, first sends without a justification, then adds one and sends the request.
       - The Policy Administrator sees the pending badge, opens Access requests and approves the request for 30 minutes with a comment.
       - The user opens the application from the launcher.
     expect:
+      - Without a justification nothing is sent, the field shows its error and has the focus.
       - The application opens, the launcher shows when access ends, the grant lasts 30 minutes, and the request, the approval and the first use are audited.
     spec: scenarios/access-requests/request-and-approve.spec.ts
 

@@ -382,6 +382,49 @@ func TestRegistryReport_FR_CON_03(t *testing.T) {
 	}
 }
 
+// TestReplicaState checks that the replica reports its own ID and software
+// version as a ComponentState event for the component registry, so the
+// dashboard shows the data plane version (FR-ADM-04, #171).
+func TestReplicaState_FR_ADM_04(t *testing.T) {
+	edge := fakes.StartEdgeAPI(t)
+	edge.Handle(edgev1.TunnelRegistryService_ReportTunnels_FullMethodName, fakes.ClientStream(func(ctx context.Context, recv func() (*edgev1.ReportTunnelsRequest, error)) (*edgev1.ReportTunnelsResponse, error) {
+		for {
+			if _, err := recv(); err != nil {
+				return &edgev1.ReportTunnelsResponse{}, nil
+			}
+		}
+	}))
+	got := make(chan *edgev1.TelemetryEvent, 10)
+	edge.Handle(edgev1.TelemetryService_ReportEvents_FullMethodName, fakes.ClientStream(func(ctx context.Context, recv func() (*edgev1.ReportEventsRequest, error)) (*edgev1.ReportEventsResponse, error) {
+		var n uint64
+		for {
+			r, err := recv()
+			if err != nil {
+				return &edgev1.ReportEventsResponse{BatchesPersisted: n}, nil
+			}
+			n++
+			for _, e := range r.GetEvents() {
+				got <- e
+			}
+		}
+	}))
+	f := newFixture(t, newID(t))
+	f.s.o.EdgeAPI = edge.Conn()
+	f.s.o.Version = "1.2.3-test"
+	go func() { _ = f.s.Run(f.ctx) }()
+	select {
+	case e := <-got:
+		st := e.GetComponentState()
+		if e.GetRelayedFromRayId() != "" || st.GetKind() != edgev1.ComponentKind_COMPONENT_KIND_DATA_PLANE ||
+			st.GetComponentId() != "dataplane-test" || st.GetVersion() != "1.2.3-test" || st.GetObservedAt() == nil ||
+			st.GetStatus() != commonv1.ComponentStatus_COMPONENT_STATUS_UNSPECIFIED {
+			t.Fatalf("state event %v", e)
+		}
+	case <-time.After(wait):
+		t.Fatal("no state event")
+	}
+}
+
 // TestEventRelay checks that ray audit events reach
 // TelemetryService.ReportEvents marked with the ray ID.
 func TestEventRelay_FR_AUD_01(t *testing.T) {
@@ -396,6 +439,9 @@ func TestEventRelay_FR_AUD_01(t *testing.T) {
 			}
 			n++
 			for _, e := range r.GetEvents() {
+				if e.GetComponentState() != nil {
+					continue // the replica's own state, not a relayed event
+				}
 				got <- e
 			}
 		}
@@ -579,6 +625,9 @@ func TestEventRelayRetry_FR_AUD_01(t *testing.T) {
 			}
 			n++
 			for _, e := range r.GetEvents() {
+				if e.GetComponentState() != nil {
+					continue // the replica's own state, not a relayed event
+				}
 				got <- e.GetAudit().GetEventId()
 			}
 		}

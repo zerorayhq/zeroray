@@ -96,7 +96,8 @@ type HostKeyReports interface {
 // ReportEvents implements the client stream.
 func (t *TelemetryService) ReportEvents(stream edgev1.TelemetryService_ReportEventsServer) error {
 	ctx := stream.Context()
-	if _, err := replicaOf(ctx); err != nil {
+	replica, err := replicaOf(ctx)
+	if err != nil {
 		return err
 	}
 	var persisted uint64
@@ -108,14 +109,14 @@ func (t *TelemetryService) ReportEvents(stream edgev1.TelemetryService_ReportEve
 		if err != nil {
 			return err
 		}
-		if err := t.persist(ctx, req); err != nil {
+		if err := t.persist(ctx, replica, req); err != nil {
 			return err
 		}
 		persisted++
 	}
 }
 
-func (t *TelemetryService) persist(ctx context.Context, req *edgev1.ReportEventsRequest) error {
+func (t *TelemetryService) persist(ctx context.Context, replica string, req *edgev1.ReportEventsRequest) error {
 	if err := protocheck.Validate(req); err != nil {
 		return invalid(err)
 	}
@@ -130,6 +131,14 @@ func (t *TelemetryService) persist(ctx context.Context, req *edgev1.ReportEvents
 			}
 			audits++
 		case *edgev1.TelemetryEvent_ComponentState:
+			if e.ComponentState.Kind == edgev1.ComponentKind_COMPONENT_KIND_DATA_PLANE {
+				if ev.RelayedFromRayId != "" {
+					continue // a ray cannot report data plane state
+				}
+				// A data plane replica reports only its own state: the ID
+				// comes from its certificate, as for tunnel reports.
+				e.ComponentState.ComponentId = replica
+			}
 			states = append(states, e.ComponentState)
 		case *edgev1.TelemetryEvent_SshHostKeyReport:
 			reports = append(reports, ev)

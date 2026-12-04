@@ -46,6 +46,9 @@ var ErrNoTunnel = errors.New("tunnelserver: no healthy ray tunnel for the ray gr
 type Options struct {
 	// ReplicaID is this data plane replica's name.
 	ReplicaID string
+	// Version is the data plane software version, reported to the
+	// component registry (FR-ADM-04).
+	Version string
 	// EdgeAPI is the Edge API connection (the edge link pool of WS4), used
 	// for ReportTunnels and ReportEvents. Nil disables reporting (tests).
 	EdgeAPI grpc.ClientConnInterface
