@@ -75,7 +75,7 @@ envfile mailbridge.yaml IMAP_HOST "$IMAP_HOST" IMAP_USER "$IMAP_USER" ENQUIRIES_
 
 echo "Deploying the mail bridge job..."
 gcloud run jobs deploy zeroray-mailbridge --image "$IMAGE" --region "$REGION" --service-account "$SA" \
-  --command python --args mailbridge.py --max-retries 0 --task-timeout 300s --memory 256Mi \
+  --command python --args mailbridge.py --max-retries 0 --task-timeout 300s --memory 512Mi --cpu 1 \
   --env-vars-file "$ENV_DIR/mailbridge.yaml" \
   --set-secrets "GITHUB_TOKEN=zeroray-enquiries-github-token:latest,IMAP_PASSWORD=zeroray-enquiries-imap-password:latest" \
   --quiet >/dev/null
