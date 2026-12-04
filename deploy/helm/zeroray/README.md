@@ -134,6 +134,12 @@ deployment/zeroray-controlplane` after the upgrade, then export the CA again.
 | `metrics.enabled` | `false` | Scrapable observability listener (below); needs `metrics.scrapeFrom` and a certificate per component |
 | `metrics.scrapeFrom` | `[]` | NetworkPolicy peers of Prometheus or Zabbix, the only sources admitted on `metrics.port` (9090) |
 | `metrics.tls.controlplaneSecret`, `metrics.tls.dataplaneSecret`, `metrics.tls.selfSigned` | `""`, `""`, `false` | Listener certificate per component (`kubernetes.io/tls` Secret in its namespace), or self-signed for development |
+| `monitoring.serviceMonitor.enabled` | `false` | A `ServiceMonitor` per component for the Prometheus Operator (below); needs `metrics.enabled` |
+| `monitoring.podMonitor.enabled` | `false` | A `PodMonitor` per component instead; not together with `serviceMonitor` |
+| `monitoring.serviceMonitor.labels`, `.interval`, `.scrapeTimeout` (same under `podMonitor`) | `{}`, `30s`, `10s` | Extra labels (the `serviceMonitorSelector` or `podMonitorSelector` of your Prometheus) and scrape timing |
+| `monitoring.tlsCA.key` | `""` | Key of the listener Secret with the issuer the monitors trust; empty: `tls.crt` with `metrics.tls.selfSigned`, `ca.crt` with an existing Secret |
+| `monitoring.prometheusRule.enabled`, `.namespace`, `.labels` | `false`, `""`, `{}` | A `PrometheusRule` with the rules of `deploy/grafana/zeroray-alerts.yaml`; namespace empty: the control plane namespace (`dmz`: the data plane namespace) |
+| `monitoring.grafanaDashboards.enabled`, `.namespace`, `.labels`, `.annotations` | `false`, `""`, `{grafana_dashboard: "1"}`, `{}` | A ConfigMap `zeroray-grafana-dashboards` with the overview and security-and-access dashboards for Grafana's dashboard sidecar |
 
 See [`values.yaml`](values.yaml) for every value.
 
@@ -159,6 +165,18 @@ it sets the TLS server name to the Service name:
 
 With `metrics.tls.selfSigned` the CA file is the certificate itself (`tls.crt` of
 `zeroray-<component>-metrics-tls`). The Zabbix HTTP agent items of `deploy/zabbix` use the same URLs.
+
+### Prometheus Operator and Grafana
+
+With the Prometheus Operator in the cluster, `monitoring.serviceMonitor.enabled` (or `podMonitor`) replaces the
+scrape configuration above: one monitor per component in its namespace scrapes the `metrics` port over HTTPS,
+with the Service name as TLS server name and the issuer from the component's listener Secret.
+`monitoring.prometheusRule.enabled` installs the alert rules and `monitoring.grafanaDashboards.enabled` the
+dashboards. Each is off by default (FR-MON-04). The rules and dashboards are copies of `deploy/grafana/` in
+[`files/grafana/`](files/grafana/); `go test ./deploy/` fails when they differ, so copy the files again after
+changing them there. Example values and the checks after an upgrade are in the administrator guide, section 16
+"Monitoring with Prometheus and Grafana". The `monitoring.coreos.com` CRDs must exist before the install,
+because Helm cannot create objects of an unknown kind.
 
 ## Private ACME CA
 
