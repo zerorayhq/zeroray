@@ -16,20 +16,23 @@ export async function openRemote(page: Page, portalURL: string, appId: string, t
   let noticeShown = false;
   const attempts: string[] = [];
   while (Date.now() < deadline) {
-    const wsPromise = page.waitForEvent('websocket', {
-      predicate: (ws) => ws.url().includes('/remote/v1/connect') && ws.url().includes(appId),
-      timeout: 30_000,
-    });
+    // Listen to the channel from the moment it opens: guacd's first sync can
+    // come within milliseconds, while the recording notice is still being
+    // looked for, and a static screen (RDP with an idle xterm) sends no
+    // other sync after it.
+    const budget = Math.max(5_000, Math.min(30_000, deadline - Date.now()));
+    const syncPromise = page
+      .waitForEvent('websocket', {
+        predicate: (ws) => ws.url().includes('/remote/v1/connect') && ws.url().includes(appId),
+        timeout: 30_000,
+      })
+      .then(
+        (ws) => waitForSync(ws, budget),
+        () => `the portal opened no IF-7 channel (page ${new URL(page.url()).pathname})`,
+      );
     await page.goto(`${portalURL}/launch/${encodeURIComponent(appId)}`, { waitUntil: 'commit', timeout: 30_000 });
     noticeShown = (await acceptNotices(page)) || noticeShown;
-    let ws: WebSocket;
-    try {
-      ws = await wsPromise;
-    } catch {
-      last = `the portal opened no IF-7 channel (page ${new URL(page.url()).pathname})`;
-      continue;
-    }
-    last = await waitForSync(ws, Math.max(5_000, Math.min(30_000, deadline - Date.now())));
+    last = await syncPromise;
     if (last === '' || last.startsWith('credential prompt')) return { error: last, noticeShown };
     attempts.push(last);
     await page.waitForTimeout(2_000);

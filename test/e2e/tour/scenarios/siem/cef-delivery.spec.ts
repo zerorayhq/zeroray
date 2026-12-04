@@ -20,7 +20,7 @@ feature('siem.cef-delivery', async ({ admin, user, apps, profile, name, step, si
     const events = [await accessEvent(sys, since, app.id, allowed), await accessEvent(sys, since, app.id, denied)];
     expect(events[0]!.outcome, 'the two access events differ in outcome').not.toBe(events[1]!.outcome);
     for (const ev of events) {
-      const line = await received(kit, 'CEF:0|ZeroRay|ZeroRay|', `externalId=${ev.id}`);
+      const line = await received(kit, sys, id, 'CEF:0|ZeroRay|ZeroRay|', `externalId=${ev.id}`);
       const ext = cefExtension(line);
       expect(ext, `CEF line of audit event ${ev.id}`).toMatchObject({
         externalId: ev.id,

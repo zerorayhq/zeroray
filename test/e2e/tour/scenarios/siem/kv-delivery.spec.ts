@@ -14,7 +14,7 @@ feature('siem.kv-delivery', async ({ admin, user, apps, profile, name, step, sin
   await step(2, () => openApp(allowed, app.hostname));
   await step('expect', async () => {
     const ev = await accessEvent(sys, since, app.id, allowed);
-    const line = await received(kit, `id="${ev.id}"`, 'class="access"');
+    const line = await received(kit, sys, id, `id="${ev.id}"`, 'class="access"');
     const kv = kvPairs(line);
     expect(kv, `key-value line of audit event ${ev.id}`).toMatchObject({
       id: ev.id,

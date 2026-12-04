@@ -49,15 +49,29 @@ export async function accessEvent(a: AdminActor, since: Date, appId: string, u: 
   return found!;
 }
 
-/** Waits until the sink holds a message containing every string; returns it. */
-export async function received(kit: KitServices, ...contains: string[]): Promise<string> {
+/**
+ * Waits until the sink holds a message containing every string; returns it.
+ * On a timeout the error names the destination's delivery state and what
+ * the sink holds for each string alone, so a slow export, a delivery error
+ * and a format mismatch can be told apart.
+ */
+export async function received(kit: KitServices, a: AdminActor, destinationId: string, ...contains: string[]): Promise<string> {
   let msg = '';
-  await expect
-    .poll(async () => {
-      msg = (await kit.messages(...contains))[0]?.message ?? '';
-      return msg !== '';
-    }, { timeout: 60_000, intervals: [2_000], message: `a syslog message with ${contains.join(' and ')}` })
-    .toBe(true);
+  try {
+    await expect
+      .poll(async () => {
+        msg = (await kit.messages(...contains))[0]?.message ?? '';
+        return msg !== '';
+      }, { timeout: 60_000, intervals: [2_000] })
+      .toBe(true);
+  } catch (err) {
+    const dest = await a.api.get<{ delivery?: unknown }>(`/siem-destinations/${destinationId}`).catch((e: unknown) => ({ delivery: String(e) }));
+    const partial = await Promise.all(contains.map(async (c) => `${c}: ${(await kit.messages(c)).length}`));
+    throw new Error(
+      `no syslog message with ${contains.join(' and ')} within 60 s; destination delivery ${JSON.stringify(dest.delivery ?? null)}; messages per string ${partial.join(', ')}`,
+      { cause: err },
+    );
+  }
   return msg;
 }
 
