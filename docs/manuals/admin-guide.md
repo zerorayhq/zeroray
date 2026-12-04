@@ -40,8 +40,9 @@ Contents:
 
 Conventions: `<domain>` is your base domain (for example `example.com`). `$ADMIN` is the Admin API base URL
 `https://admin.<domain>/api/admin/v1` and `$TOKEN` an API token (section 6). Every Admin API write that
-changes an existing resource needs `If-Match` with the resource's `etag`. The contract is
-[`api/openapi/admin.yaml`](../../api/openapi/admin.yaml).
+changes an existing resource needs `If-Match` with the resource's `etag`. Every `PATCH` is a JSON Merge Patch
+(RFC 7396) and must be sent with `Content-Type: application/merge-patch+json`; the API refuses
+`application/json` on `PATCH`. The contract is [`api/openapi/admin.yaml`](../../api/openapi/admin.yaml).
 
 ## 1. How ZeroRay works
 
@@ -298,8 +299,9 @@ Select **New application**:
 **Remote applications (RDP, VNC, SSH, telnet):**
 
 - *Allow clipboard*, *Allow file transfer*: both off by default.
-- *Target credentials*: **Ask the user** (the user types them for each session; nothing is stored) or
-  **Stored credentials** (section 9).
+- *Target credentials*: **Ask the user** (the user types a user name and password, and for RDP a domain, for each session; nothing
+  is stored) or **Stored credentials** (section 9). For SSH, **Ask the user** works only when the target
+  accepts password or keyboard-interactive authentication; see [SSH target authentication](#ssh-target-authentication).
 - RDP: *RDP security mode* (Network Level Authentication by default, TLS, Standard RDP or Negotiate), *RDP
   domain*, *Ignore the RDP server certificate*.
 - *Session recording*: **Off**, **On** (the session continues if recording fails) or **Required** (the
@@ -334,6 +336,32 @@ the browser; only the ray receives them for the session.
 **Changing the target host or port clears the stored credentials.** Enter them again after you move an
 application to another host or port, so a password never goes to a host it was not meant for.
 
+### SSH target authentication
+
+The ray's SSH client signs in to the target with what the application provides. Check that the target's SSH
+server (`sshd_config`) allows the matching method:
+
+| Target credentials | What the ray offers | The target must allow |
+| --- | --- | --- |
+| **Ask the user** | The user name and password the user types | `PasswordAuthentication yes` or `KbdInteractiveAuthentication yes` (keyboard-interactive) |
+| **Stored credentials** with a password | The stored user name and password | The same as above |
+| **Stored credentials** with an *SSH private key (PEM)* | The stored user name and key (and passphrase) | `PubkeyAuthentication yes` and the public key in the account's `authorized_keys` |
+
+The user is never asked for a key: a target that accepts only public keys (for example
+`PasswordAuthentication no` and keyboard-interactive off, the default of many cloud images) needs **Stored
+credentials** with a private key.
+
+When the target refuses every method the ray offers, the session ends right after it starts:
+
+- the user sees *Session ended* with *The target system cannot be reached right now.*,
+- the audit log has `access.session_end` with outcome *failure*, `reason` `target_closed`, `target_error`
+  `client_unauthorized` and `target_status` `769`,
+- the ray's log may show guacd's own message, for example *Password and keyboard-interactive authentication are
+  not supported by the SSH server*.
+
+Fix it on the target (allow password or keyboard-interactive authentication) or store a private key for the
+application. A wrong password or an unknown user name ends the same way.
+
 ### SSH host keys
 
 ZeroRay protects SSH sessions against a changed or impersonated target:
@@ -349,10 +377,13 @@ owner and clear the pin through the Admin API, so that the next connection pins 
 directly:
 
 ```sh
+APP=<application id>
+ETAG=$(curl -sSi -H "Authorization: Bearer $TOKEN" "$ADMIN/applications/$APP" | awk 'tolower($1)=="etag:"{print $2}' | tr -d '\r')
 # clear the pin
-curl -sS -X PATCH -H "Authorization: Bearer $TOKEN" -H "If-Match: <etag>" -H 'Content-Type: application/json' \
-  -d '{"remote":{"ssh_host_key":null}}' "$ADMIN/applications/<id>"
-# or set it: {"remote":{"ssh_host_key":{"public_key":"ssh-ed25519 AAAA..."}}}
+curl -sS -X PATCH -H "Authorization: Bearer $TOKEN" -H "If-Match: $ETAG" \
+  -H 'Content-Type: application/merge-patch+json' \
+  -d '{"remote":{"ssh_host_key":null}}' "$ADMIN/applications/$APP"
+# or set it: -d '{"remote":{"ssh_host_key":{"public_key":"ssh-ed25519 AAAA..."}}}'
 ```
 
 Changing the target host, port or protocol also clears the pin. To avoid any first-use window, create the
@@ -510,6 +541,21 @@ The result is *The chain is intact*, or *The chain is broken* with the first pro
 after the audit retention (section 17); a signed checkpoint keeps the remaining chain verifiable. Verify after
 every restore and upgrade.
 
+In the Admin API, verification is a read, `GET /audit-events:verify` (System Administrator, Policy Administrator or Auditor; `POST` is answered
+with 405). The optional `from` (inclusive) and `to` (exclusive) bound the check by time; without them it covers
+everything since the last checkpoint:
+
+```sh
+curl -sS -H "Authorization: Bearer $TOKEN" "$ADMIN/audit-events:verify"
+# a time range:
+curl -sS -G -H "Authorization: Bearer $TOKEN" --data-urlencode 'from=2026-11-01T00:00:00Z' \
+  --data-urlencode 'to=2026-12-01T00:00:00Z' "$ADMIN/audit-events:verify"
+```
+
+The answer has `valid`, `checked_events`, the `checkpoint` it started from (with `signature_valid`) and, for a
+broken chain, `broken_at` with the first bad `event_id` and the `reason`. A broken chain is `valid: false` with
+status 200, not an error.
+
 ### SIEM export
 
 *Audit > SIEM export* (System Administrator). Audit entries are forwarded over syslog to your SIEM:
@@ -631,7 +677,8 @@ During an identity provider outage nobody can sign in to the admin UI to change 
 
 ```sh
 ETAG=$(curl -sSi -H "Authorization: Bearer $TOKEN" "$ADMIN/settings" | awk 'tolower($1)=="etag:"{print $2}' | tr -d '\r')
-curl -sS -X PATCH -H "Authorization: Bearer $TOKEN" -H "If-Match: $ETAG" -H 'Content-Type: application/json' \
+curl -sS -X PATCH -H "Authorization: Bearer $TOKEN" -H "If-Match: $ETAG" \
+  -H 'Content-Type: application/merge-patch+json' \
   -d '{"break_glass":{"enabled":true}}' "$ADMIN/settings"
 ```
 
@@ -663,7 +710,8 @@ The full procedure: [backup-and-restore.md](../operations/backup-and-restore.md)
    database; meanwhile established sessions continue for up to 5 minutes and new logins wait. The data plane
    rolls without downtime.
 4. Upgrade the rays afterwards, one per group at a time.
-5. Sign in at the portal, open an application, and **Verify** the audit chain.
+5. Sign in at the portal, open an application, and **Verify** the audit chain (or `GET
+   $ADMIN/audit-events:verify`, section 14).
 
 `helm rollback` does not undo database migrations; if the upgrade migrated the database, roll back together
 with the backup. The full procedure: [upgrade.md](../operations/upgrade.md). For the single-node install,
@@ -683,6 +731,9 @@ Start with the user's **request ID** and time: search the audit log for it.
 | Admin login page offers no provider | Set `controlplane.identity.adminURL` and the provider's admin client, and register the admin redirect URI at the identity provider. |
 | A web application shows an error page, or a remote session says *The target system cannot be reached right now.* | Its ray group has no online ray, or the ray cannot reach the target. Check *Rays* and *Issues*. |
 | SSH application suddenly unreachable | Look for `system.host_key_mismatch` in the audit log (section 9). |
+| SSH session shows *Session ended* right after it starts; the audit has `target_error` `client_unauthorized` | The target refused the sign-in: it accepts no password or keyboard-interactive authentication and no key is stored, or the credentials are wrong. See [SSH target authentication](#ssh-target-authentication). |
+| An API `PATCH` fails with *request content type 'application/json' does not exist* | Send `Content-Type: application/merge-patch+json` (see Conventions at the top). |
+| Single-node `install.sh` prints `Warning: would violate PodSecurity "restricted:latest": hostPort (container "traefik" uses hostPorts 443, 80)` | Expected and harmless. The front binds the host's ports 80 and 443 with `hostPort`, which the restricted level forbids. Its namespace `zeroray-front` enforces `privileged` and only warns and audits at `restricted`, so every other deviation from restricted would still be reported (ADR-0058). Nothing is blocked. |
 | A remote session ends with a recording error | The application's recording is *Required* and the object store is unavailable. Check the issues and the object store. |
 | Ray stays offline | See [rays.md](../operations/rays.md) (expired or used token, wrong tunnel URL, untrusted certificate). |
 | ACME certificate **Failed** | Open it for *Last error*: DNS provider credentials, DNS propagation (`controlplane.pki.acme.dnsPropagationDelay`), or rate limits at the CA. Then **Renew now**. |
@@ -761,7 +812,8 @@ provider, the **approver identity provider**. Without this rule, a person with a
 account filed. The design is ADR-0069 decision 5, amendment #147.
 
 **Setting.** *System > Settings*, *Approver identity provider* (System Administrator; Admin API
-`PATCH /settings` with `{"policy": {"access_approver_idp_id": "<provider ID>"}}`, `null` clears it). It is
+`PATCH /settings`, `Content-Type: application/merge-patch+json`, with
+`{"policy": {"access_approver_idp_id": "<provider ID>"}}`, `null` clears it). It is
 *Not set* by default.
 
 - **Not set.** The approver identity provider is the only provider that is enabled and has an admin client. With
