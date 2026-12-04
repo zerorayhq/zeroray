@@ -139,7 +139,9 @@ The script takes 5 to 15 minutes. It logs each step and does, in order:
 2. Installs K3s without its Traefik (if K3s is missing) with a pinned node name, waits until the node is
    registered and ready, and installs the bundle's Helm as `/usr/local/lib/zeroray/helm`, a copy of its own
    that the script calls by path. A `helm` you installed yourself (in `/usr/local/bin` or elsewhere, any
-   version) is not used, replaced or removed.
+   version) is not used, replaced or removed. The script checks that the bundle's Helm is the one tested version
+   and stops otherwise; K3s, its install script and Helm downloaded without a bundle are checked against sha256
+   values pinned in the script, not against checksum files from the same server.
 3. Imports the images from the bundle into K3s.
 4. Installs the chart with `values-single-node.yaml`, with the break-glass token turned on for the setup.
 5. Starts the front and waits for the first Let's Encrypt certificate.
@@ -162,7 +164,7 @@ Rerunning the script is safe: finished steps are skipped. Settings are environme
 | `RAY_GROUP` | `local` | Ray group of the ray in the cluster and of `APPS` |
 | `PUBLIC_IP` | what `portal.<domain>` resolves to | Address used for the DNS check |
 | `EXTRA_VALUES` | empty | Your own additional Helm values file |
-| `K3S_VERSION` | `v1.31.5+k3s1` | K3s release, used only when K3s is not installed yet |
+| `K3S_VERSION` | `v1.31.5+k3s1` | K3s release, used only when K3s is not installed yet. Another release also needs `K3S_INSTALL_SH_SHA256` (sha256 of its `install.sh`) and `K3S_SHA256` (sha256 of its `k3s` binary for the host's architecture, from the release's `sha256sum-<arch>.txt`); the script refuses unpinned downloads |
 | `NODE_NAME` | the node of an existing K3s, else the host name | K3s node name, pinned in `/etc/rancher/k3s/config.yaml.d/40-zeroray-node-name.yaml` (see [Host name changes](#host-name-changes)) |
 | `REALM_DISPLAY_NAME` | `ZeroRay` | Name the Keycloak login and account pages show (letters, digits, spaces, `.`, `-`, `_`, parentheses; at most 64). Unset, a rerun replaces only the test fixture's development wording and keeps a name you gave the realm in Keycloak's console; set, it always applies |
 | `STATE_DIR` | `/var/lib/zeroray-install` | Install state (mode 0700) |
@@ -332,6 +334,11 @@ as before. Data, users and applications stay. Rays on other hosts are upgraded a
 
 Never change chart objects by hand (`kubectl edit`, `kubectl set image`): the next run of the script would
 conflict with them. Put changes in an `EXTRA_VALUES` file.
+
+To run Helm by hand (to look at the release, or for a `helm rollback`), call the installer's own copy by path,
+as root so that it reads the K3s kubeconfig: `sudo KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+/usr/local/lib/zeroray/helm -n zeroray status zeroray` (release `zeroray` in the namespace `zeroray`); a `helm`
+on your PATH may be another version.
 
 **From v0.1.0-rc.1 or rc.2.** The first run of a later installer also:
 

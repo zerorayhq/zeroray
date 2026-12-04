@@ -785,7 +785,9 @@ The full procedure: [backup-and-restore.md](../operations/backup-and-restore.md)
 
 `helm rollback` does not undo database migrations; if the upgrade migrated the database, roll back together
 with the backup. The full procedure: [upgrade.md](../operations/upgrade.md). For the single-node install,
-follow its [upgrade section](../../deploy/single-node/README.md#upgrade).
+follow its [upgrade section](../../deploy/single-node/README.md#upgrade); where it needs `helm upgrade` or
+`helm rollback` by hand, use the installer's own Helm, `sudo KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+/usr/local/lib/zeroray/helm -n zeroray ...`, not a `helm` on the PATH.
 
 ## 21. Troubleshooting
 
