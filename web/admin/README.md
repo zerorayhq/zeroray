@@ -61,5 +61,5 @@ go test ./web/admin    # handler, headers, role table matches the contract
 ## Dependencies
 
 Runtime: React, React DOM, TanStack Query and openapi-fetch, the same versions as the portal. Development
-only: TypeScript, Vite, the React plugin, Playwright and `@axe-core/playwright` 4.11.0 (MPL-2.0, used only
+only: TypeScript, Vite, the React plugin, Playwright and `@axe-core/playwright` 4.14.1 (MPL-2.0, used only
 in tests, like the portal's lightningcss).
