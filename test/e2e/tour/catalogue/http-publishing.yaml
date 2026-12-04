@@ -38,6 +38,23 @@ features:
       - The application address shows a denied page, the launch address a denied or not-available page without leaving the portal, and the denial is audited.
     spec: scenarios/http-publishing/denied-user-refused.spec.ts
 
+  - id: http-publishing.denied-page-back-to-launcher
+    title: The denied page on an application host leads back to the launcher without signing out
+    requirements: [FR-ACC-01, FR-IDN-06]
+    status: active
+    level: smoke
+    roles: [user-denied, auditor]
+    needs: [existing-http-app]
+    covers:
+      portal_routes: [/.zeroray/denied]
+    steps:
+      - The denied user types the application's address into the browser and gets the denied page.
+      - The user follows "Back to applications".
+    expect:
+      - The page links back through the application host's /.zeroray/portal and offers no sign-out link in its place.
+      - The browser lands on the portal launcher, still signed in, and the application host's cookie is unchanged.
+    spec: scenarios/http-publishing/denied-page-back-to-launcher.spec.ts
+
   - id: http-publishing.default-deny
     title: An application without a policy is invisible and cannot be launched
     requirements: [FR-POL-01]

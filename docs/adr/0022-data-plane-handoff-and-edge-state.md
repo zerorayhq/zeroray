@@ -63,3 +63,9 @@ in ADR-0011 on its branch.
   and forge application cookies and tickets; such keys should not be reused for the portal host.
 - Revisit after M1: a dedicated handoff key in `EdgeSettings` (contract change through the coordinator)
   would decouple sealing from certificate rotation.
+
+## Update (2026-12-04, #178)
+
+Application hosts also serve `GET /.zeroray/portal` in the data plane itself: a 302 to the portal launcher that
+sets and clears no cookie (IF-6 `appHostPortal`). The denied and error pages link "Back to applications"
+there instead of `/.zeroray/logout`.

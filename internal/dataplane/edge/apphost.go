@@ -131,6 +131,11 @@ func (e *Edge) serveReserved(w http.ResponseWriter, r *http.Request, cfg *Config
 	case reservedPrefix + "logout":
 		clearCookie(w, CookieApp)
 		http.Redirect(w, r, "https://"+cfg.PortalHost()+"/", http.StatusFound)
+	case reservedPrefix + "portal":
+		// IF-6 appHostPortal (FR-ACC-01, FR-IDN-06): back to the launcher
+		// without touching any cookie or the portal session. The target is
+		// fixed and the query is ignored, so it is not an open redirect.
+		http.Redirect(w, r, "https://"+cfg.PortalHost()+"/", http.StatusFound)
 	case reservedPrefix + "denied", reservedPrefix + "error":
 		if e.portal != nil {
 			e.portal.ServeHTTP(w, r)

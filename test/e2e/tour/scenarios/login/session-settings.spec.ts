@@ -27,6 +27,10 @@ feature('login.session-settings', async ({ admin, step, cleanup }) => {
     await expect(a.page.getByTestId('settings-saved')).toBeVisible({ timeout: 30_000 });
   });
   await step('expect', async () => {
-    expect((await a.api.get<Settings>('/settings')).session?.idle_timeout_seconds).toBe(original);
+    // The saved notice of step 2 can still be visible when step 3 clicks
+    // save, so wait for the second save to reach the Admin API.
+    await expect
+      .poll(async () => (await a.api.get<Settings>('/settings')).session?.idle_timeout_seconds, { timeout: 30_000 })
+      .toBe(original);
   });
 });

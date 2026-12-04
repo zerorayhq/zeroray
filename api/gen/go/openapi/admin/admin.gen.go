@@ -5645,7 +5645,7 @@ type ClientInterface interface {
 
 	// ReplayRecording Replay the decrypted recording
 	//
-	// Returns the decrypted recording in the format of `api/spec/recording.md` (Guacamole protocol dump) for the admin UI player, inline (`Content-Disposition` is never `attachment`). Supports a single `Range` (RFC 9110) for seeking. Every request, with or without `Range`, must carry a replay token from `POST /recordings/{id}:replay` in the `Zeroray-Replay-Token` header; that call wrote the `admin.replay` audit entry (FR-REC-04), so stream requests write none. A missing or malformed header is refused with 400 by request validation; a well-formed token that is unknown or expired, or was issued for another recording or another caller, is refused with 403 `replay_token_invalid`. Neither reads any byte of the recording. Downloading the file is a separate, separately audited operation, `POST /recordings/{id}:export`. Returns 409 when the integrity check fails.
+	// Returns the decrypted recording in the format of `api/spec/recording.md` (Guacamole protocol dump) for the admin UI player, inline (`Content-Disposition` is never `attachment`). Supports a single `Range` (RFC 9110) for seeking. Every request, with or without `Range`, must carry a replay token from `POST /recordings/{id}:replay` in the `Zeroray-Replay-Token` header; that call wrote the `admin.replay` audit entry (FR-REC-04), so a successful stream request writes no audit entry of its own. A missing or malformed header is refused with 400 by request validation; a well-formed token that is unknown or expired, or was issued for another recording or another caller, is refused with 403 `replay_token_invalid`. Neither reads any byte of the recording. Downloading the file is a separate, separately audited operation, `POST /recordings/{id}:export`. Returns 409 when the integrity check fails before the body starts (a chunk, the index or the anchor changed since the replay started). An integrity failure is the one case in which a stream request is audited (`api/spec/recording.md` section 5, FR-AUD-01) and writes `admin.replay` with outcome `failure` and `details.error` `integrity_check_failed`, without `details.replay_id`, both for the 409 before the body and for a chunk that fails verification while the body is served; in the second case the response body ends with an error and the entry is written once per request.
 	//
 	// Corresponds with GET /recordings/{id}/stream (the `ReplayRecording` operationId).
 	ReplayRecording(ctx context.Context, id ResourceId, params *ReplayRecordingParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -7471,7 +7471,7 @@ func (c *Client) GetRecording(ctx context.Context, id ResourceId, reqEditors ...
 
 // ReplayRecording Replay the decrypted recording
 //
-// Returns the decrypted recording in the format of `api/spec/recording.md` (Guacamole protocol dump) for the admin UI player, inline (`Content-Disposition` is never `attachment`). Supports a single `Range` (RFC 9110) for seeking. Every request, with or without `Range`, must carry a replay token from `POST /recordings/{id}:replay` in the `Zeroray-Replay-Token` header; that call wrote the `admin.replay` audit entry (FR-REC-04), so stream requests write none. A missing or malformed header is refused with 400 by request validation; a well-formed token that is unknown or expired, or was issued for another recording or another caller, is refused with 403 `replay_token_invalid`. Neither reads any byte of the recording. Downloading the file is a separate, separately audited operation, `POST /recordings/{id}:export`. Returns 409 when the integrity check fails.
+// Returns the decrypted recording in the format of `api/spec/recording.md` (Guacamole protocol dump) for the admin UI player, inline (`Content-Disposition` is never `attachment`). Supports a single `Range` (RFC 9110) for seeking. Every request, with or without `Range`, must carry a replay token from `POST /recordings/{id}:replay` in the `Zeroray-Replay-Token` header; that call wrote the `admin.replay` audit entry (FR-REC-04), so a successful stream request writes no audit entry of its own. A missing or malformed header is refused with 400 by request validation; a well-formed token that is unknown or expired, or was issued for another recording or another caller, is refused with 403 `replay_token_invalid`. Neither reads any byte of the recording. Downloading the file is a separate, separately audited operation, `POST /recordings/{id}:export`. Returns 409 when the integrity check fails before the body starts (a chunk, the index or the anchor changed since the replay started). An integrity failure is the one case in which a stream request is audited (`api/spec/recording.md` section 5, FR-AUD-01) and writes `admin.replay` with outcome `failure` and `details.error` `integrity_check_failed`, without `details.replay_id`, both for the 409 before the body and for a chunk that fails verification while the body is served; in the second case the response body ends with an error and the entry is written once per request.
 //
 // Corresponds with GET /recordings/{id}/stream (the `ReplayRecording` operationId).
 func (c *Client) ReplayRecording(ctx context.Context, id ResourceId, params *ReplayRecordingParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -13773,7 +13773,7 @@ type ClientWithResponsesInterface interface {
 
 	// ReplayRecordingWithResponse Replay the decrypted recording
 	//
-	// Returns the decrypted recording in the format of `api/spec/recording.md` (Guacamole protocol dump) for the admin UI player, inline (`Content-Disposition` is never `attachment`). Supports a single `Range` (RFC 9110) for seeking. Every request, with or without `Range`, must carry a replay token from `POST /recordings/{id}:replay` in the `Zeroray-Replay-Token` header; that call wrote the `admin.replay` audit entry (FR-REC-04), so stream requests write none. A missing or malformed header is refused with 400 by request validation; a well-formed token that is unknown or expired, or was issued for another recording or another caller, is refused with 403 `replay_token_invalid`. Neither reads any byte of the recording. Downloading the file is a separate, separately audited operation, `POST /recordings/{id}:export`. Returns 409 when the integrity check fails.
+	// Returns the decrypted recording in the format of `api/spec/recording.md` (Guacamole protocol dump) for the admin UI player, inline (`Content-Disposition` is never `attachment`). Supports a single `Range` (RFC 9110) for seeking. Every request, with or without `Range`, must carry a replay token from `POST /recordings/{id}:replay` in the `Zeroray-Replay-Token` header; that call wrote the `admin.replay` audit entry (FR-REC-04), so a successful stream request writes no audit entry of its own. A missing or malformed header is refused with 400 by request validation; a well-formed token that is unknown or expired, or was issued for another recording or another caller, is refused with 403 `replay_token_invalid`. Neither reads any byte of the recording. Downloading the file is a separate, separately audited operation, `POST /recordings/{id}:export`. Returns 409 when the integrity check fails before the body starts (a chunk, the index or the anchor changed since the replay started). An integrity failure is the one case in which a stream request is audited (`api/spec/recording.md` section 5, FR-AUD-01) and writes `admin.replay` with outcome `failure` and `details.error` `integrity_check_failed`, without `details.replay_id`, both for the 409 before the body and for a chunk that fails verification while the body is served; in the second case the response body ends with an error and the entry is written once per request.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -22175,7 +22175,7 @@ func (c *ClientWithResponses) GetRecordingWithResponse(ctx context.Context, id R
 
 // ReplayRecordingWithResponse Replay the decrypted recording
 //
-// Returns the decrypted recording in the format of `api/spec/recording.md` (Guacamole protocol dump) for the admin UI player, inline (`Content-Disposition` is never `attachment`). Supports a single `Range` (RFC 9110) for seeking. Every request, with or without `Range`, must carry a replay token from `POST /recordings/{id}:replay` in the `Zeroray-Replay-Token` header; that call wrote the `admin.replay` audit entry (FR-REC-04), so stream requests write none. A missing or malformed header is refused with 400 by request validation; a well-formed token that is unknown or expired, or was issued for another recording or another caller, is refused with 403 `replay_token_invalid`. Neither reads any byte of the recording. Downloading the file is a separate, separately audited operation, `POST /recordings/{id}:export`. Returns 409 when the integrity check fails.
+// Returns the decrypted recording in the format of `api/spec/recording.md` (Guacamole protocol dump) for the admin UI player, inline (`Content-Disposition` is never `attachment`). Supports a single `Range` (RFC 9110) for seeking. Every request, with or without `Range`, must carry a replay token from `POST /recordings/{id}:replay` in the `Zeroray-Replay-Token` header; that call wrote the `admin.replay` audit entry (FR-REC-04), so a successful stream request writes no audit entry of its own. A missing or malformed header is refused with 400 by request validation; a well-formed token that is unknown or expired, or was issued for another recording or another caller, is refused with 403 `replay_token_invalid`. Neither reads any byte of the recording. Downloading the file is a separate, separately audited operation, `POST /recordings/{id}:export`. Returns 409 when the integrity check fails before the body starts (a chunk, the index or the anchor changed since the replay started). An integrity failure is the one case in which a stream request is audited (`api/spec/recording.md` section 5, FR-AUD-01) and writes `admin.replay` with outcome `failure` and `details.error` `integrity_check_failed`, without `details.replay_id`, both for the 409 before the body and for a chunk that fails verification while the body is served; in the second case the response body ends with an error and the entry is written once per request.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -46415,79 +46415,82 @@ var swaggerSpec = []string{
 	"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",
-	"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",
-	"MY2ykNyehw5BYgfy72IQv/z/AwA=",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

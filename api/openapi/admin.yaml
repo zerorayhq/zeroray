@@ -4691,10 +4691,17 @@ paths:
         dump) for the admin UI player, inline (`Content-Disposition` is never `attachment`). Supports a single `Range`
         (RFC 9110) for seeking. Every request, with or without `Range`, must carry a replay token from
         `POST /recordings/{id}:replay` in the `Zeroray-Replay-Token` header; that call wrote the `admin.replay`
-        audit entry (FR-REC-04), so stream requests write none. A missing or malformed header is refused with 400
-        by request validation; a well-formed token that is unknown or expired, or was issued for another recording
-        or another caller, is refused with 403 `replay_token_invalid`. Neither reads any byte of the recording. Downloading the file is a separate, separately audited operation, `POST /recordings/{id}:export`.
-        Returns 409 when the integrity check fails.
+        audit entry (FR-REC-04), so a successful stream request writes no audit entry of its own. A missing or
+        malformed header is refused with 400 by request validation; a well-formed token that is unknown or expired,
+        or was issued for another recording or another caller, is refused with 403 `replay_token_invalid`. Neither
+        reads any byte of the recording. Downloading the file is a separate, separately audited operation,
+        `POST /recordings/{id}:export`.
+        Returns 409 when the integrity check fails before the body starts (a chunk, the index or the anchor changed
+        since the replay started). An integrity failure is the one case in which a stream request is audited
+        (`api/spec/recording.md` section 5, FR-AUD-01) and writes `admin.replay` with outcome `failure` and
+        `details.error` `integrity_check_failed`, without `details.replay_id`, both for the 409 before the body and
+        for a chunk that fails verification while the body is served; in the second case the response body ends
+        with an error and the entry is written once per request.
       x-zeroray-roles:
       - System Administrator
       - Auditor

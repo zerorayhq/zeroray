@@ -244,7 +244,7 @@ test.describe("pages without a session", () => {
     // The new sign-in goes through the data plane's /.zeroray/login, which
     // adds this host's handoff binding (IF-6 appHostLogin, ADR-0065).
     await expect(page.getByTestId("denied-sign-in")).toHaveAttribute("href", "/.zeroray/login?prompt=login");
-    await expect(page.getByRole("link", { name: "Back to applications" })).toHaveAttribute("href", "/.zeroray/logout");
+    await expect(page.getByRole("link", { name: "Back to applications" })).toHaveAttribute("href", "/.zeroray/portal");
   });
 
   test("FR-IDN-04: an invalid prompt at /.zeroray/login explains what happened", async ({ page }) => {
@@ -260,8 +260,19 @@ test.describe("pages without a session", () => {
     expect(response?.status()).toBe(403);
     await expect(page.getByRole("heading", { name: "Access denied" })).toBeVisible();
     await expect(page.getByTestId("denied-reason")).toHaveAttribute("data-reason", "no_policy");
-    // "/" on an application host is the application; the way back goes through the portal.
-    await expect(page.getByRole("link", { name: "Back to applications" })).toHaveAttribute("href", "/.zeroray/logout");
+    // FR-ACC-01, FR-IDN-06: "/" on an application host is the application; the
+    // way back is IF-6 appHostPortal, which keeps the application cookie, and
+    // no link on the page signs out (#170, #178).
+    await expect(page.getByRole("link", { name: "Back to applications" })).toHaveAttribute("href", "/.zeroray/portal");
+    await expect(page.locator("a.brand")).toHaveAttribute("href", "/.zeroray/portal");
+    await expect(page.locator('a[href^="/.zeroray/logout"]')).toHaveCount(0);
+  });
+
+  test("FR-ACC-01, FR-IDN-06: the application host error page links back to the launcher without signing out", async ({ page }) => {
+    await page.goto("/.zeroray/error?code=ticket_invalid&request_id=req-1");
+    await expect(page.getByRole("heading", { name: "Something went wrong" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Back to applications" })).toHaveAttribute("href", "/.zeroray/portal");
+    await expect(page.locator('a[href^="/.zeroray/logout"]')).toHaveCount(0);
   });
 
   test("FR-IDN-05: a handoff ticket opened in another browser explains what to do", async ({ page }) => {

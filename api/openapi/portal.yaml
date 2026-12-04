@@ -35,6 +35,8 @@ info:
     - `GET /.zeroray/login` starts a login on the portal host with this host's handoff binding and returns
       to this host; with `prompt=login` it forces a new identity provider authentication (FR-IDN-04).
     - `GET /.zeroray/logout` clears the application cookie and continues to the portal logout.
+    - `GET /.zeroray/portal` redirects to the portal launcher without changing any cookie or session, so
+      a page on an application host can link back to the portal without knowing its hostname.
     - `GET /.zeroray/denied` and `GET /.zeroray/error` render the access-denied and error pages.
 
     ## Opening an HTTP application (flow A)
@@ -793,6 +795,35 @@ paths:
       responses:
         '302':
           description: Redirect to the portal.
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+  /.zeroray/portal:
+    servers:
+      - url: https://{app_host}
+        variables:
+          app_host:
+            default: crm.access.example.com
+    get:
+      operationId: appHostPortal
+      tags: [Application host]
+      summary: Go back to the portal launcher from an application host
+      description: |
+        Redirects to the portal launcher `https://<settings.portal_hostname>/` (FR-ACC-01). The access-denied
+        and error pages on an application host link here for "Back to applications": they run on the
+        application host, make no Portal API call and cannot derive the configurable portal hostname from
+        their own host, so they need a fixed same-origin path.
+
+        Unlike `GET /.zeroray/logout`, this path changes nothing: it neither sets nor clears the application
+        cookie `__Host-zeroray-app` or the handoff cookie, and it leaves the portal session alone, so going
+        back to the launcher is never a logout (FR-IDN-06). It takes no parameters, accepts no return URL
+        (the target is always the portal launcher, so it cannot be used as an open redirect) and needs no
+        authentication. The request never reaches the target. The response carries the same security headers
+        as the other reserved paths, including `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
+      security: []
+      responses:
+        '302':
+          description: Redirect to `https://<settings.portal_hostname>/`. No `Set-Cookie` header.
           headers:
             Location:
               $ref: '#/components/headers/Location'
