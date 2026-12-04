@@ -14,7 +14,9 @@ func TestControlPlaneMigrateInitContainer_NFR_OPS_01(t *testing.T) {
 	single := filepath.Join(root, "deploy/helm/zeroray/values-single-node.yaml")
 	fixture := filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl")
 	extraEnv := []string{"--set", "controlplane.extraEnv[0].name=GODEBUG", "--set", "controlplane.extraEnv[0].value=x509sha1=0",
-		"--set", "controlplane.extraEnv[1].name=ZERORAY_SOMETHING_FILE", "--set", "controlplane.extraEnv[1].value=/etc/zeroray/secrets/x"}
+		"--set", "controlplane.extraEnv[1].name=ZERORAY_SOMETHING_FILE", "--set", "controlplane.extraEnv[1].value=/etc/zeroray/secrets/x",
+		"--set", "controlplane.extraEnv[2].name=SOME_TOKEN", "--set", "controlplane.extraEnv[2].valueFrom.secretKeyRef.name=s",
+		"--set", "controlplane.extraEnv[2].valueFrom.secretKeyRef.key=k"}
 	cases := map[string]struct {
 		args      []string
 		k3d       bool
@@ -82,6 +84,9 @@ func TestControlPlaneMigrateInitContainer_NFR_OPS_01(t *testing.T) {
 			}
 			if _, ok := env["ZERORAY_SOMETHING_FILE"]; ok {
 				t.Error("migrate init container inherits an extraEnv *_FILE variable")
+			}
+			if _, ok := env["SOME_TOKEN"]; ok {
+				t.Error("migrate init container inherits an extraEnv value from a Secret")
 			}
 			if name == "k3d" && env["GODEBUG"] != "x509sha1=0" {
 				t.Error("migrate init container lacks the other extraEnv variables")

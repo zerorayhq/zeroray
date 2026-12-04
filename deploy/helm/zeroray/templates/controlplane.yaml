@@ -280,10 +280,11 @@ spec:
               value: /etc/zeroray/config/config.yaml
             - name: ZERORAY_DATABASE_MIGRATIONS_URL_FILE
               value: /etc/zeroray/migrate-secrets/database-migrations-url
-            {{- /* extraEnv without *_FILE variables: they point into volumes
-                 that only the server container mounts. */}}
+            {{- /* extraEnv without *_FILE variables (they point into volumes
+                 that only the server container mounts) and without values
+                 from Secrets (least privilege: only the migration URL). */}}
             {{- range $cp.extraEnv }}
-            {{- if not (hasSuffix "_FILE" .name) }}
+            {{- if not (or (hasSuffix "_FILE" .name) (dig "valueFrom" "secretKeyRef" "" .)) }}
             - {{ toJson . }}
             {{- end }}
             {{- end }}
