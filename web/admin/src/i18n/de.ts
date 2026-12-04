@@ -92,6 +92,8 @@ export const de: Record<MessageKey, string> = {
   "form.choose": "Bitte wählen …",
   "form.none": "Keine Angabe",
   "form.noChanges": "Es wurde nichts geändert, daher wurde nichts gespeichert.",
+  "form.confirmClearTitle": "Entfernen bestätigen",
+  "form.confirmAdminClientRemoval": "Wenn Sie die Admin-Client-ID leeren, werden der Admin-Client und sein gespeichertes Geheimnis entfernt: Die Administratoranmeldung über diesen Anbieter endet, und seine Administratorsitzungen enden sofort. Ist in den Einstellungen kein Anbieter für Genehmigende festgelegt, können Entscheidungen über Zugriffsanfragen danach über einen anderen Anbieter laufen.",
   "form.serverInvalid": "Der Server hat einige Werte abgelehnt.",
   "form.hint.lines": "Ein Wert pro Zeile.",
   "form.hint.id": "Geben Sie die Ressourcen-ID ein.",

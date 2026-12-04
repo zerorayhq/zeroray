@@ -91,6 +91,8 @@ export const en = {
   "form.choose": "Choose…",
   "form.none": "None",
   "form.noChanges": "Nothing changed, so nothing was saved.",
+  "form.confirmClearTitle": "Confirm removal",
+  "form.confirmAdminClientRemoval": "Emptying the admin client ID removes the admin client and its stored secret: admin login through this provider ends, and its admin sessions end at once. If no approver identity provider is set in the settings, access request decisions may then go through another provider.",
   "form.serverInvalid": "The server rejected some values.",
   "form.hint.lines": "One value per line.",
   "form.hint.id": "Enter the resource ID.",

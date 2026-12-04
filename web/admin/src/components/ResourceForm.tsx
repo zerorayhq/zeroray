@@ -6,6 +6,7 @@ import { Alert, Button, Dialog, api, isApiError } from "@zeroray/ui-kit";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import type { FieldDef, Values } from "../resources/types.ts";
 import { activeFields, changedPaths, createBody, initialValues, project, serverErrors, updatePatch, validate, type FieldErrors } from "../resources/form.ts";
+import { clears } from "../resources/clears.ts";
 import { FieldInput } from "./FieldInput.tsx";
 import { ErrorView } from "./ErrorView.tsx";
 
@@ -45,6 +46,8 @@ export function ResourceForm<T extends Record<string, unknown>>({ fields, mode, 
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [conflict, setConflict] = useState<Conflict<T> | null>(null);
+  // An update that clears a field with side effects waits for confirmation.
+  const [pendingClear, setPendingClear] = useState<{ message: string; vals: Values; orig: Values; ifMatch: string | undefined } | null>(null);
 
   const visible = activeFields(fields, mode, values);
 
@@ -69,7 +72,7 @@ export function ResourceForm<T extends Record<string, unknown>>({ fields, mode, 
     setFailure(e);
   };
 
-  const submit = async (vals: Values, orig: Values, ifMatch: string | undefined) => {
+  const submit = async (vals: Values, orig: Values, ifMatch: string | undefined, confirmed = false) => {
     setFailure(null);
     setOther([]);
     setNotice(null);
@@ -85,6 +88,11 @@ export function ResourceForm<T extends Record<string, unknown>>({ fields, mode, 
         const patch = updatePatch(fields, orig, vals);
         if (!patch) {
           setNotice(t("form.noChanges"));
+          return;
+        }
+        const risky = confirmed ? undefined : activeFields(fields, mode, orig).find((f) => f.confirmClear && clears(patch, f.path));
+        if (risky?.confirmClear) {
+          setPendingClear({ message: t(risky.confirmClear), vals, orig, ifMatch });
           return;
         }
         const r = await api.patch<T>(path, patch, ifMatch);
@@ -169,6 +177,32 @@ export function ResourceForm<T extends Record<string, unknown>>({ fields, mode, 
           </Button>
         ) : null}
       </div>
+      <Dialog
+        open={pendingClear !== null}
+        title={t("form.confirmClearTitle")}
+        onClose={() => setPendingClear(null)}
+        testId="confirm-clear-dialog"
+        actions={
+          <>
+            <Button
+              variant="danger"
+              onClick={() => {
+                const p = pendingClear;
+                setPendingClear(null);
+                if (p) void submit(p.vals, p.orig, p.ifMatch, true);
+              }}
+              data-testid="confirm-clear"
+            >
+              {t("common.save")}
+            </Button>
+            <Button onClick={() => setPendingClear(null)} data-testid="confirm-clear-cancel">
+              {t("common.cancel")}
+            </Button>
+          </>
+        }
+      >
+        <p>{pendingClear?.message}</p>
+      </Dialog>
       <Dialog
         open={conflict !== null}
         title={t("conflict.title")}

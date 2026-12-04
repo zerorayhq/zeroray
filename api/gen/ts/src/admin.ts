@@ -2180,7 +2180,7 @@ export type components = {
         };
         /** @description JSON merge patch (RFC 7396) for an IdentityProvider. Omitted properties keep their value; write-only secrets are replaced only when present. */
         IdentityProviderUpdate: {
-            /** @description Separate OIDC client for admin login through this provider (section 5.2). Omit to disallow admin login. `null` removes the admin client and its stored secret, so admin login through this provider is no longer possible; admin role mappings and the approver identity provider setting that name the provider stay and match no login until an admin client is set again. */
+            /** @description Separate OIDC client for admin login through this provider (section 5.2). Omit to disallow admin login. `null` removes the admin client and its stored secret, so admin login through this provider is no longer possible; admin role mappings and the approver identity provider setting that name the provider stay and match no login until an admin client is set again. Removing the admin client or changing its `client_id` ends the active admin sessions established through it at once (audited as terminations). */
             admin_client?: {
                 client_id?: components["schemas"]["IdentityProviderAdminClientUpdate"]["client_id"];
                 client_secret?: components["schemas"]["IdentityProviderAdminClientUpdate"]["client_secret"];

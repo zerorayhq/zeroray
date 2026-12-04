@@ -53,6 +53,8 @@ export interface FieldDef {
   patternMessage?: MessageKey;
   /** An empty value is sent as null instead of being left out. */
   nullable?: boolean;
+  /** Asks for confirmation with this text before an update clears the field (null in the merge patch). */
+  confirmClear?: MessageKey;
   /** Label of the empty choice of an optional select or reference (default "None"), also shown read-only. */
   emptyLabel?: MessageKey;
   /** Content under the field for the current values, across the whole form width (for example a warning). */

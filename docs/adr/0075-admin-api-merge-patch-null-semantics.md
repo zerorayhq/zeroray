@@ -36,7 +36,12 @@ The specification names the media type and is silent on which members can be cle
      tls-alpn-01);
    - identity providers: `admin_client` (removes the admin client and its sealed secret, so admin login through
      the provider ends; mappings and the approver setting that name the provider stay), `email_domains` (like an
-     empty list), `person_id_claim` (back to the default `sub` for keycloak);
+     empty list), `person_id_claim` (back to the default `sub` for keycloak). Removing the admin client, or
+     replacing it with another client ID, ends every active admin session established through the provider in
+     the same transaction, with the grants revoked and each end audited as a termination by the administrator
+     (FR-IDN-06): those sessions hold refresh tokens of the old client and must not linger until a refresh
+     fails. As a second line, a claim refresh of an admin session whose provider has no admin client or no
+     stored admin secret is a definitive failure that ends the session, not a transient one that is postponed;
    - policies, ray groups, rays: `description`;
    - settings: `upstream_trust.ca_bundle_pem` (and `policy.access_approver_idp_id`, ADR-0069);
    - SIEM destinations: `tls` (both settings), `tls.ca_bundle_pem`, `tls.server_name`, `classes` (all classes);
@@ -68,7 +73,16 @@ The specification names the media type and is silent on which members can be cle
   a `remote.recording` patch without `retention_days` now keeps the retention instead of clearing it.
 - The generated Go types of the listed members change from `*T` to `nullable.Nullable[T]` (and two inline structs
   become named types), which is a source change for Go code that builds these updates; all in-repository callers
-  are updated with this change, and the OpenTofu provider regenerates its client from the new contract. The
-  TypeScript types widen to `T | null`, which needs no change in the admin UI.
+  are updated with this change, and the OpenTofu provider regenerates its client from the new contract. Two Go
+  types narrow on the way: `CertificateUpdate.acme.account_email` changes from `openapi_types.Email` to `string`
+  (the `format: email` check stays in the schema and the server), and `SiemDestinationUpdateClasses`, the enum
+  type of the `classes` items, is no longer generated, so `classes` is a `nullable.Nullable[[]string]` (the enum
+  stays in the schema and is validated by the server). The TypeScript types widen to `T | null`, which needs no
+  change in the admin UI.
 - The admin UI can now clear these fields; the feature tour scenario `http-publishing.clear-optional-field` covers
-  it.
+  it. Its merge patch sends `null` for a field the administrator empties, so emptying "Admin client ID" of an
+  identity provider removes the admin client and its secret and ends that provider's admin sessions. While
+  `policy.access_approver_idp_id` is unset, the provider through which approvers log in is implicit (the only
+  enabled provider with an admin client, ADR-0069 decision 5), so removing an admin client can change it or leave
+  no such provider. The admin UI therefore asks for confirmation before it saves an update that clears the admin
+  client.

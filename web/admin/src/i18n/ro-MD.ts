@@ -93,6 +93,8 @@ export const roMD: Record<MessageKey, string> = {
   "form.choose": "Alegeți…",
   "form.none": "Niciuna",
   "form.noChanges": "Nu s-a schimbat nimic, deci nu s-a salvat nimic.",
+  "form.confirmClearTitle": "Confirmați eliminarea",
+  "form.confirmAdminClientRemoval": "Golirea ID-ului clientului de administrare elimină clientul și secretul său stocat: autentificarea administratorilor prin acest furnizor încetează, iar sesiunile sale de administrare se încheie imediat. Dacă în setări nu este stabilit un furnizor pentru aprobatori, deciziile privind cererile de acces pot trece apoi printr-un alt furnizor.",
   "form.serverInvalid": "Serverul a respins unele valori.",
   "form.hint.lines": "O valoare pe rând.",
   "form.hint.id": "Introduceți ID-ul resursei.",

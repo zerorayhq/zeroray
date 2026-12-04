@@ -92,6 +92,8 @@ export const cs: Record<MessageKey, string> = {
   "form.choose": "Vyberte…",
   "form.none": "Žádné",
   "form.noChanges": "Nic se nezměnilo, takže se nic neuložilo.",
+  "form.confirmClearTitle": "Potvrdit odebrání",
+  "form.confirmAdminClientRemoval": "Vymazáním ID administrátorského klienta se odebere klient i jeho uložené tajemství: přihlášení správců přes tohoto poskytovatele skončí a jeho administrátorské relace se ihned ukončí. Pokud v nastavení není určen poskytovatel pro schvalovatele, mohou pak rozhodnutí o žádostech o přístup probíhat přes jiného poskytovatele.",
   "form.serverInvalid": "Server odmítl některé hodnoty.",
   "form.hint.lines": "Jedna hodnota na řádek.",
   "form.hint.id": "Zadejte ID prostředku.",

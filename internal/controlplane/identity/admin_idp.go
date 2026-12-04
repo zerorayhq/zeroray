@@ -68,6 +68,35 @@ func toAPIIdP(p *idpRow) adminapi.IdentityProvider {
 	return out
 }
 
+// adminClientReplaced reports whether an update removes the admin client
+// of a provider or replaces it with another client ID.
+func adminClientReplaced(cur, next *idpRow) bool {
+	return cur.AdminClientID != nil && (next.AdminClientID == nil || *next.AdminClientID != *cur.AdminClientID)
+}
+
+// endAdminSessionsTx ends every active admin session established through
+// provider idpID, revoking their grants and auditing each end as an
+// administrator's termination.
+func (s *Service) endAdminSessionsTx(ctx context.Context, tx *txn, idpID, note string) error {
+	rows, err := tx.Query(ctx, `SELECT `+sessionColumns+` FROM sessions s JOIN users u ON u.id = s.user_id
+		WHERE s.idp_id = $1 AND s.kind = '`+sessionKindAdmin+`' AND s.ended_at IS NULL FOR UPDATE OF s`, idpID)
+	if err != nil {
+		return err
+	}
+	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (*sessionRow, error) { return scanSession(r) })
+	if err != nil {
+		return err
+	}
+	pr, _ := principalFrom(ctx)
+	by := principalActor(pr)
+	for _, x := range list {
+		if err := s.endSessionTx(ctx, tx, x, endTerminated, endInfo{by: &by, note: note}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // setPersonIDClaim stores a requested person_id_claim. The default, sub,
 // is stored as NULL, so that "not configured" has one representation
 // (ADR-0069 data model: the backfill treats NULL as sub).
@@ -496,6 +525,14 @@ func (h *idpHandlers) UpdateIdentityProvider(ctx context.Context, r adminapi.Upd
 			p.ID, p.DisplayName, p.Issuer, p.ClientID, p.ClientSecretSealed, p.Scopes, p.Claims, p.Entra, p.EmailDomains,
 			p.AdminClientID, p.AdminClientSecretSealed, p.Enabled, p.UpdatedAt, p.Version, p.PersonIDClaim); err != nil {
 			return err
+		}
+		if adminClientReplaced(cur, p) {
+			// Admin sessions hold refresh tokens of the old admin client:
+			// they end with it instead of lingering until a refresh fails
+			// (issue #190, ADR-0075, FR-IDN-06).
+			if err := h.s.endAdminSessionsTx(ctx, tx, p.ID, "admin client removed or replaced"); err != nil {
+				return err
+			}
 		}
 		if personIDClaim(cur) != personIDClaim(p) {
 			// Stored keys were read from the old claim. Fail closed until

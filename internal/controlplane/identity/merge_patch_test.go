@@ -96,12 +96,9 @@ func TestIdentityProviderMergePatchNullClears_FR_ADM_06(t *testing.T) {
 		"If-Match", upd["etag"].(string)); code != http.StatusUnprocessableEntity {
 		t.Errorf("admin client without secret after clearing: %d %v", code, p)
 	}
-	// entra is required for an entra provider and absent otherwise; for a
-	// keycloak provider null leaves it absent.
-	code, upd, _ = c.do(http.MethodPatch, path, map[string]any{"entra": nil}, "If-Match", upd["etag"].(string))
-	if code != http.StatusOK || upd["entra"] != nil {
-		t.Errorf("entra null on keycloak = %d %v", code, upd)
-	}
+	// entra: null is rejected with 422 by the Admin API request validator
+	// (the contract says it cannot be cleared); this harness has no
+	// validator, see internal/contracts/oas TestMergePatchNullValidation.
 }
 
 // TestAdminRoleMappingDisplayNameNullClears_FR_ADM_06: null clears the
@@ -153,4 +150,86 @@ func TestAPITokenWriteMatchesRead_FR_ADM_06(t *testing.T) {
 	}
 	delete(issued, "token")
 	sameAsRead(t, c, "/api-tokens/"+issued["id"].(string), issued, "last_used_at")
+}
+
+// TestAdminClientNullEndsAdminSessions_FR_ADM_06_FR_IDN_06: removing the
+// admin client with null ends the admin sessions established through it
+// at once, with their grants revoked and an audited termination, and the
+// update is audited with the admin client before and none after
+// (FR-AUD-02). A session whose provider lost its admin client otherwise
+// (for example a restored backup) ends at its next refresh instead of
+// being postponed as a transient failure.
+func TestAdminClientNullEndsAdminSessions_FR_ADM_06_FR_IDN_06(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.BreakGlassToken = testBreakGlass; c.AdminURL = testAdminURL })
+	f := newFakeIdP(t, "zeroray-admin", "test-client-secret-mp", h.clock.Now)
+	f.addUser(&fakeUser{sub: "sub-alice", username: "alice", groups: []string{"/zeroray-admins"}})
+	h.seedIdP(idpA, f, providerKeycloak)
+	h.seedAdminClient(idpA, f)
+	srv := adminServer(t, h)
+	bg := &apiClient{t: t, srv: srv, token: testBreakGlass}
+	ctx := context.Background()
+	if code, m, _ := bg.do(http.MethodPost, "/admin-role-mappings", map[string]any{"idp_id": idpA, "group_id": "/zeroray-admins", "role": RoleSystemAdministrator}); code != http.StatusCreated {
+		t.Fatalf("mapping = %d %v", code, m)
+	}
+	login := func() map[string]string {
+		t.Helper()
+		code, body, hdr := adminLogin(t, srv.URL, f, idpA, "alice", "")
+		token := cookieFrom(t, hdr, AdminSessionCookie)
+		if code != http.StatusFound || token == "" {
+			t.Fatalf("admin login = %d %v", code, body)
+		}
+		jar := map[string]string{AdminSessionCookie: token}
+		if code, me, _ := rawCall(t, srv.URL, http.MethodGet, "/me", nil, jar); code != http.StatusOK {
+			t.Fatalf("/me = %d %v", code, me)
+		}
+		return jar
+	}
+	jar := login()
+
+	_, idp, _ := bg.do(http.MethodGet, "/identity-providers/"+idpA, nil)
+	code, upd, _ := bg.do(http.MethodPatch, "/identity-providers/"+idpA, map[string]any{"admin_client": nil}, "If-Match", idp["etag"].(string))
+	if code != http.StatusOK || upd["admin_client"] != nil {
+		t.Fatalf("clear admin client = %d %v", code, upd)
+	}
+	if code, _, _ := rawCall(t, srv.URL, http.MethodGet, "/me", nil, jar); code != http.StatusUnauthorized {
+		t.Fatalf("/me with the session of the removed admin client = %d, want 401", code)
+	}
+	var reason string
+	if err := h.db.QueryRow(ctx, `SELECT ended_reason FROM sessions WHERE kind = 'admin'`).Scan(&reason); err != nil || reason != endTerminated {
+		t.Fatalf("admin session end reason %q, %v; want %s", reason, err, endTerminated)
+	}
+	h.flush()
+	if revs := h.revoker.list(); len(revs) == 0 {
+		t.Error("the ended admin session's grants were not revoked")
+	}
+	if len(h.audit.find("auth", "terminate")) != 1 {
+		t.Errorf("auth terminate events: %v", h.audit.all())
+	}
+	updates := h.audit.find("admin", "update")
+	if len(updates) != 1 {
+		t.Fatalf("admin update events: %v", updates)
+	}
+	d := updates[0]["details"].(map[string]any)
+	before, _ := d["before"].(map[string]any)
+	after, _ := d["after"].(map[string]any)
+	if before["admin_client"] == nil || after["admin_client"] != nil {
+		t.Errorf("null clear audited with before %v and after %v, want the admin client before and none after", before["admin_client"], after["admin_client"])
+	}
+
+	// The refresh path: the admin client vanishes without the Admin API.
+	h.seedAdminClient(idpA, f)
+	login()
+	var sid string
+	if err := h.db.QueryRow(ctx, `SELECT id FROM sessions WHERE kind = 'admin' AND ended_at IS NULL`).Scan(&sid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(ctx, `UPDATE identity_providers SET admin_client_id = NULL, admin_client_secret_sealed = NULL WHERE id = $1`, idpA); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.s.RefreshSession(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.QueryRow(ctx, `SELECT coalesce(ended_reason, '') FROM sessions WHERE id = $1`, sid).Scan(&reason); err != nil || reason != endRefreshFailed {
+		t.Fatalf("refresh without admin client: end reason %q, %v; want %s (not postponed)", reason, err, endRefreshFailed)
+	}
 }
