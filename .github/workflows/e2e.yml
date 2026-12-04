@@ -122,7 +122,8 @@ jobs:
             timeout 30s kubectl -n "${sel%%:*}" logs -l "app.kubernetes.io/name=${sel#*:}" --all-containers --prefix --timestamps
             --since-time="$UXT_FROM" --tail=-1 --max-log-requests=10 2>&1 | awk -v to="$UXT_TO" '$2 <= to'; done;
             for c in ray tour-echo target-rdp; do
-            docker logs --timestamps --since "$UXT_FROM" --until "$UXT_TO" "zeroray-ray-tour-kit-$c-1" 2>&1 | sed "s/^/[kit-$c] /"; done
+            docker logs --timestamps --since "$UXT_FROM" --until "$UXT_TO" "zeroray-ray-tour-kit-$c-1" 2>&1 | sed "s/^/[kit-$c] /"; done;
+            timeout 20s docker exec zeroray-ray-tour-kit-target-rdp-1 sh -c 'tail -n 80 /var/log/xrdp.log /var/log/xrdp-sesman.log' 2>&1 | sed 's/^/[kit-xrdp] /'
         run: |
           set -a; . "$E2E_ENV_FILE"; set +a
           export UXT_CA_FILE="$ZERORAY_E2E_CA_FILE"
