@@ -791,14 +791,35 @@ func (s *Server) DeleteApplication(ctx context.Context, req adminapi.DeleteAppli
 func revokesGrants(cur, next store.Application) bool {
 	return (cur.Enabled && !next.Enabled) ||
 		cur.TargetHost != next.TargetHost || cur.TargetPort != next.TargetPort ||
-		cur.RayGroupID != next.RayGroupID
+		cur.RayGroupID != next.RayGroupID || cur.Protocol != next.Protocol ||
+		upstreamTrust(cur.HTTPOptions) != upstreamTrust(next.HTTPOptions)
+}
+
+// upstreamTrust is the part of the HTTP options that decides which upstream
+// certificates a ray accepts (FR-ACC-07, FR-CRT-03). A change revokes the
+// application's grants, so data planes drop the upstream connections they
+// keep open and the next request connects under the new trust (section 7.5:
+// an application change revokes immediately, FR-POL-07).
+func upstreamTrust(opts []byte) string {
+	var o struct {
+		TLSVerify     *bool   `json:"tls_verify"`
+		CABundlePEM   *string `json:"ca_bundle_pem"`
+		TLSServerName *string `json:"tls_server_name"`
+	}
+	if len(opts) > 0 && json.Unmarshal(opts, &o) != nil {
+		return string(opts)
+	}
+	b, _ := json.Marshal(o)
+	return string(b)
 }
 
 // AssignApplicationPolicy implements PUT /applications/{id}/policy, the
 // Policy Administrator's half of the section 5.9 split. It takes effect on
-// data planes with the next configuration revision (FR-POL-07).
+// data planes with the next configuration revision, and a changed
+// assignment revokes the application's grants (FR-POL-07).
 func (s *Server) AssignApplicationPolicy(ctx context.Context, req adminapi.AssignApplicationPolicyRequestObject) (adminapi.AssignApplicationPolicyResponseObject, error) {
 	var out adminapi.Application
+	queued := false
 	err := s.Store.Tx(ctx, func(tx pgx.Tx) error {
 		cur, err := store.GetApplication(ctx, tx, req.Id.String(), true)
 		if err != nil {
@@ -829,6 +850,14 @@ func (s *Server) AssignApplicationPolicy(ctx context.Context, req adminapi.Assig
 		if out, err = s.applicationToAPI(stored); err != nil {
 			return err
 		}
+		// Another policy, or none, revokes the grants issued under the
+		// previous one within the FR-POL-07 bound (section 7.5).
+		if deref(cur.PolicyID) != deref(stored.PolicyID) {
+			if err := store.QueueRevocation(ctx, tx, cur.ID, edgev1.RevocationReason_REVOCATION_REASON_POLICY_CHANGED); err != nil {
+				return err
+			}
+			queued = true
+		}
 		if _, err := store.BumpRevision(ctx, tx, "application policy assigned"); err != nil {
 			return err
 		}
@@ -842,6 +871,9 @@ func (s *Server) AssignApplicationPolicy(ctx context.Context, req adminapi.Assig
 	})
 	if err != nil {
 		return nil, err
+	}
+	if queued {
+		s.revocationQueued()
 	}
 	return adminapi.AssignApplicationPolicy200JSONResponse{Body: out, Headers: adminapi.AssignApplicationPolicy200ResponseHeaders{ETag: out.Etag}}, nil
 }
