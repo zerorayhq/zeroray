@@ -116,6 +116,10 @@ export function RequestAccess({ me, location }: { me: Me; location: Location }) 
     event.preventDefault();
     setSubmitted(true);
     setRefusal(null);
+    // Move focus to the first field with a problem, in form order, so
+    // keyboard and screen reader users land on what needs fixing.
+    const invalid = appProblem ? ids.app : durationProblem ? ids.custom : textProblem ? ids.justification : null;
+    if (invalid) document.getElementById(invalid)?.focus();
     if (!app || appProblem || durationProblem || textProblem) return;
     create.mutate({ applicationId: app.id, durationSeconds, justification });
   };
