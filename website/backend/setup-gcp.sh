@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Deploys the ZeroRay website contact service and the mail bridge to Google Cloud Run.
-# Run it in Cloud Shell from a checkout of the repository:
+# Run it in Cloud Shell or on macOS/Linux with gcloud, from a checkout of the repository:
 #   git clone https://github.com/zerorayhq/zeroray && cd zeroray/website/backend && bash setup-gcp.sh
 # It asks for the secrets interactively; nothing secret is written to disk or shown.
 # Running it again updates the deployment; press Enter at a secret prompt to keep the stored value.
@@ -26,13 +26,22 @@ gcloud iam service-accounts describe "$SA" >/dev/null 2>&1 ||
   gcloud iam service-accounts create "$SA_NAME" --display-name "ZeroRay enquiries" >/dev/null
 
 # Environment values go through YAML files: values may contain commas and @ (gcloud's dict syntax breaks on them).
-ENV_DIR=$(mktemp -d); trap 'rm -rf "$ENV_DIR"' EXIT
-envfile() { # KEY VALUE [KEY VALUE ...] -> path of a YAML file
-  local f; f=$(mktemp "$ENV_DIR/env.XXXX.yaml")
+# Portable to macOS (bash 3.2, BSD tools) and Linux; needs no python.
+ENV_DIR=$(mktemp -d "${TMPDIR:-/tmp}/zeroray-setup.XXXXXX")
+trap 'rm -rf "$ENV_DIR"' EXIT
+yaml_quote() { # value -> double-quoted YAML scalar
+  local v=$1
+  v=${v//\\/\\\\}
+  v=${v//\"/\\\"}
+  printf '"%s"' "$v"
+}
+envfile() { # FILE KEY VALUE [KEY VALUE ...]
+  local f="$ENV_DIR/$1"; shift
+  : > "$f"
   while [ $# -ge 2 ]; do
-    python3 -c 'import json,sys; print(sys.argv[1] + ": " + json.dumps(sys.argv[2]))' "$1" "$2" >> "$f"; shift 2
+    printf '%s: %s\n' "$1" "$(yaml_quote "$2")" >> "$f"
+    shift 2
   done
-  echo "$f"
 }
 
 secret() { # name prompt
@@ -52,18 +61,22 @@ read -r -p "IMAP server host name (for example mail.example.com): " IMAP_HOST
 read -r -p "IMAP user name of the enquiry mailbox: " IMAP_USER
 secret zeroray-enquiries-imap-password "IMAP password or app password for $IMAP_USER"
 
+envfile contact.yaml ALLOWED_ORIGINS "$ALLOWED_ORIGINS" SITE_URL "$SITE_URL" ENQUIRIES_REPO "$ENQUIRIES_REPO"
+
 echo "Deploying the contact service..."
 gcloud run deploy zeroray-contact --source . --region "$REGION" --service-account "$SA" \
   --allow-unauthenticated --max-instances 2 --memory 256Mi --cpu 1 --concurrency 20 \
-  --env-vars-file "$(envfile ALLOWED_ORIGINS "$ALLOWED_ORIGINS" SITE_URL "$SITE_URL" ENQUIRIES_REPO "$ENQUIRIES_REPO")" \
+  --env-vars-file "$ENV_DIR/contact.yaml" \
   --set-secrets "GITHUB_TOKEN=zeroray-enquiries-github-token:latest" --quiet >/dev/null
 URL=$(gcloud run services describe zeroray-contact --region "$REGION" --format='value(status.url)')
 IMAGE=$(gcloud run services describe zeroray-contact --region "$REGION" --format='value(spec.template.spec.containers[0].image)')
 
+envfile mailbridge.yaml IMAP_HOST "$IMAP_HOST" IMAP_USER "$IMAP_USER" ENQUIRIES_REPO "$ENQUIRIES_REPO"
+
 echo "Deploying the mail bridge job..."
 gcloud run jobs deploy zeroray-mailbridge --image "$IMAGE" --region "$REGION" --service-account "$SA" \
   --command python --args mailbridge.py --max-retries 0 --task-timeout 300s --memory 256Mi \
-  --env-vars-file "$(envfile IMAP_HOST "$IMAP_HOST" IMAP_USER "$IMAP_USER" ENQUIRIES_REPO "$ENQUIRIES_REPO")" \
+  --env-vars-file "$ENV_DIR/mailbridge.yaml" \
   --set-secrets "GITHUB_TOKEN=zeroray-enquiries-github-token:latest,IMAP_PASSWORD=zeroray-enquiries-imap-password:latest" \
   --quiet >/dev/null
 
