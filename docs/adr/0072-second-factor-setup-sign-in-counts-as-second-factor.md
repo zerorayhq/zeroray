@@ -1,4 +1,4 @@
-# ADR-0071: The sign-in that sets up a second factor counts as a second factor
+# ADR-0072: The sign-in that sets up a second factor counts as a second factor
 
 - **Status:** accepted
 - **Date:** 2026-12-04
