@@ -121,10 +121,8 @@ func TestMigrateCommand(t *testing.T) {
 	if err := os.WriteFile(urlFile, []byte(dsn+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	env := apptest.Env(map[string]string{
-		"ZERORAY_DATABASE_URL":                 dsn,
-		"ZERORAY_DATABASE_MIGRATIONS_URL_FILE": urlFile,
-	})
+	// Only the migration role's URL, as in the chart's init container.
+	env := apptest.Env(map[string]string{"ZERORAY_DATABASE_MIGRATIONS_URL_FILE": urlFile})
 	var out apptest.SyncBuffer
 	if err := run(t.Context(), []string{"migrate", "-config", cfgFile}, env, &out, nil); err != nil {
 		t.Fatalf("migrate: %v\n%s", err, out.String())
@@ -141,8 +139,20 @@ func TestMigrateCommand(t *testing.T) {
 	if err := conn.QueryRow(context.Background(), "SELECT count(*) FROM schema_migrations").Scan(&n); err != nil || n == 0 {
 		t.Fatalf("no migration recorded: %d %v", n, err)
 	}
-	if err := run(t.Context(), []string{"migrate"}, apptest.Env(nil), &out, nil); err == nil || !strings.Contains(err.Error(), "database.url is required") {
+	if err := run(t.Context(), []string{"migrate"}, apptest.Env(nil), &out, nil); err == nil || !strings.Contains(err.Error(), "database.migrations_url") {
 		t.Fatalf("migrate without a database: %v", err)
+	}
+
+	// database.migrate false: the operator applies migrations, the command
+	// applies nothing (an unreachable URL proves it does not connect).
+	off := filepath.Join(dir, "off.yaml")
+	if err := os.WriteFile(off, []byte("database:\n  migrations_dir: ../../db/migrations\n  migrate: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var offOut apptest.SyncBuffer
+	offEnv := apptest.Env(map[string]string{"ZERORAY_DATABASE_MIGRATIONS_URL": "postgres://nobody@127.0.0.1:1/none"})
+	if err := run(t.Context(), []string{"migrate", "-config", off}, offEnv, &offOut, nil); err != nil || !strings.Contains(offOut.String(), "no migration applied") {
+		t.Fatalf("migrate with database.migrate false: %v\n%s", err, offOut.String())
 	}
 }
 

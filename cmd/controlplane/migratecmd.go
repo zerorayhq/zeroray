@@ -22,8 +22,8 @@ const migrateCommand = "migrate"
 
 // migrateConfig is the control plane configuration as the migrate command
 // reads it: the same file and environment, validated only for what the
-// command uses, so the init container needs no PKCS#11 token, TLS
-// certificates or other server secrets.
+// command uses, so the init container needs only the migration role's URL
+// and no PKCS#11 token, TLS certificate, runtime URL or other secret.
 type migrateConfig Config
 
 // Validate implements config.Validator.
@@ -31,8 +31,8 @@ func (c *migrateConfig) Validate() error {
 	if err := c.Common.Validate(); err != nil {
 		return err
 	}
-	if c.Database.URL == "" {
-		return errors.New("database.url is required")
+	if c.Database.MigrationsURL == "" && c.Database.URL == "" {
+		return errors.New("database.migrations_url (or, in development, database.url) is required")
 	}
 	if c.Database.MigrationsDir == "" {
 		return errors.New("database.migrations_dir is required")
@@ -40,7 +40,10 @@ func (c *migrateConfig) Validate() error {
 	return nil
 }
 
-// runMigrate implements `controlplane migrate [-config file]`.
+// runMigrate implements `controlplane migrate [-config file]`. It connects
+// with database.migrations_url, or with database.url when that is unset
+// (development only, as for the server). With database.migrate false it
+// applies nothing: the operator applies the migrations.
 func runMigrate(ctx context.Context, args []string, lookupEnv func(string) (string, bool), stdout io.Writer) error {
 	path, err := app.ConfigPath(component+" "+migrateCommand, args, lookupEnv)
 	if err != nil {
@@ -55,15 +58,23 @@ func runMigrate(ctx context.Context, args []string, lookupEnv func(string) (stri
 		return err
 	}
 	db := cfg.Database
-	db.Migrate = true
+	if !db.Migrate {
+		a.Logger.InfoContext(ctx, "database.migrate is false; no migration applied")
+		return nil
+	}
 	migs, err := knownMigrations(db, a)
 	if err != nil {
 		return err
 	}
-	pool, err := pgxpool.New(ctx, db.URL)
+	url := db.MigrationsURL
+	if url == "" {
+		url = db.URL
+	}
+	pool, err := pgxpool.New(ctx, url)
 	if err != nil {
-		return fmt.Errorf("database: %w", err)
+		return fmt.Errorf("database migrations: %w", err)
 	}
 	defer pool.Close()
+	db.MigrationsURL = ""
 	return migrateSchema(ctx, db, migs, pool, a)
 }
