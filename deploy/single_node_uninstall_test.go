@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -340,6 +341,7 @@ func TestSingleNodeUninstallSharedNames_NFR_OPS_01(t *testing.T) {
 		"/usr/local/sbin/zeroray-geoip-update":    "GEOIP_SCRIPT=/usr/local/sbin/zeroray-geoip-update",
 		"registries.yaml":                         "K3S_REGISTRIES=$K3S_DIR/registries.yaml",
 		"config.yaml.d/40-zeroray-node-name.yaml": "K3S_NODE_DROPIN=$K3S_DIR/config.yaml.d/40-zeroray-node-name.yaml",
+		"/usr/local/lib/zeroray":                  "HELM_DIR=/usr/local/lib/zeroray",
 	} {
 		if n := strings.Count(script, literal); n != 1 || !strings.Contains(script, def) {
 			t.Errorf("install.sh: %q appears %d times, want once in %q", literal, n, def)
@@ -347,12 +349,20 @@ func TestSingleNodeUninstallSharedNames_NFR_OPS_01(t *testing.T) {
 	}
 	for _, want := range []string{
 		`ZERORAY_NAMESPACES=("$CONN_NS" "$FRONT_NS" "$DP_NS" "$IDP_NS" "$CP_NS" "$RELEASE_NS")`,
-		`: > "$STATE_DIR/$MARK_K3S"`, `: > "$STATE_DIR/$MARK_HELM"`, `: > "$STATE_DIR/$MARK_REGISTRIES"`,
+		`: > "$STATE_DIR/$MARK_K3S"`, `: > "$STATE_DIR/$MARK_REGISTRIES"`, "HELM=$HELM_DIR/helm",
 		"STATE_SENTINEL=.zeroray-install-state", `: > "$STATE_DIR/$STATE_SENTINEL"`,
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("install.sh does not contain %q", want)
 		}
+	}
+	// The installer calls only its own Helm ($HELM), never a helm on the
+	// PATH, and writes no Helm into /usr/local/bin (#175).
+	if m := regexp.MustCompile(`(?m)^[^#\n]*(?:^|[\s;&|(])helm (?:upgrade|uninstall|install|rollback|status)\b`).FindAllString(script, -1); len(m) > 0 {
+		t.Errorf("install.sh calls helm from the PATH: %q", m)
+	}
+	if strings.Contains(script, `: > "$STATE_DIR/$MARK_HELM"`) || regexp.MustCompile(`install [^\n]*"\$HELM_BIN"`).MatchString(script) {
+		t.Error("install.sh still installs Helm as $HELM_BIN")
 	}
 	guide, err := os.ReadFile(filepath.Join(root, "deploy/single-node/README.md"))
 	if err != nil {
