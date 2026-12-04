@@ -1,0 +1,4 @@
+127.0.0.1 - - [04/Dec/2026 13:04:34] "GET /verdict?city=seville HTTP/1.1" 200 -
+10.42.1.12 - - [04/Dec/2026 13:07:03] "POST /verdict?city=seville&rule=sunny HTTP/1.1" 200 -
+Bob Engineer -> Beach bar: allow (clear sky, 24 °C in Seville (rule: sunny))
+pushed deny for 9024b12d-0191-447d-a44e-46f2bf726b75 (rain, 14 °C in Seville (rule: sunny)): HTTP 200
