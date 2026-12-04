@@ -79,7 +79,7 @@ func adminClientReplaced(cur, next *idpRow) bool {
 // administrator's termination.
 func (s *Service) endAdminSessionsTx(ctx context.Context, tx *txn, idpID, note string) error {
 	rows, err := tx.Query(ctx, `SELECT `+sessionColumns+` FROM sessions s JOIN users u ON u.id = s.user_id
-		WHERE s.idp_id = $1 AND s.kind = '`+sessionKindAdmin+`' AND s.ended_at IS NULL FOR UPDATE OF s`, idpID)
+		WHERE s.idp_id = $1 AND s.kind = '`+sessionKindAdmin+`' AND s.ended_at IS NULL ORDER BY s.id FOR UPDATE OF s`, idpID)
 	if err != nil {
 		return err
 	}
@@ -424,7 +424,14 @@ func (h *idpHandlers) UpdateIdentityProvider(ctx context.Context, r adminapi.Upd
 		result *idpRow
 	)
 	err := h.s.inTx(ctx, func(tx *txn) error {
-		cur, err := scanIdP(tx.QueryRow(ctx, `SELECT `+idpColumns+` FROM identity_providers WHERE id = $1 FOR UPDATE`, r.Id.String()))
+		// FOR NO KEY UPDATE, not FOR UPDATE: a claim refresh holds its
+		// session row lock while syncing groups, and inserting a group
+		// takes a FOR KEY SHARE lock on this provider through the foreign
+		// key. FOR UPDATE would conflict with it while this transaction
+		// then waits for that session in endAdminSessionsTx, a deadlock.
+		// The update never changes the key, so the weaker mode is enough;
+		// DeleteIdentityProvider keeps FOR UPDATE.
+		cur, err := scanIdP(tx.QueryRow(ctx, `SELECT `+idpColumns+` FROM identity_providers WHERE id = $1 FOR NO KEY UPDATE`, r.Id.String()))
 		if errors.Is(err, contracts.ErrNotFound) {
 			resp = adminapi.UpdateIdentityProvider404ApplicationProblemPlusJSONResponse{
 				NotFoundApplicationProblemPlusJSONResponse: adminapi.NotFoundApplicationProblemPlusJSONResponse(problemNotFound(ctx)),

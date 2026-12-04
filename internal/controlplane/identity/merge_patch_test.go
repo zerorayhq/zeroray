@@ -185,6 +185,16 @@ func TestAdminClientNullEndsAdminSessions_FR_ADM_06_FR_IDN_06(t *testing.T) {
 		return jar
 	}
 	jar := login()
+	// A portal session of the same provider is not tied to the admin
+	// client and stays active through every change below.
+	portal := h.login(f, idpA, "alice", "")
+	portalActive := func(step string) {
+		t.Helper()
+		var ended bool
+		if err := h.db.QueryRow(ctx, `SELECT ended_at IS NOT NULL FROM sessions WHERE id = $1`, portal.Session.SessionId).Scan(&ended); err != nil || ended {
+			t.Fatalf("portal session after %s: ended %v, %v; want active", step, ended, err)
+		}
+	}
 
 	_, idp, _ := bg.do(http.MethodGet, "/identity-providers/"+idpA, nil)
 	code, upd, _ := bg.do(http.MethodPatch, "/identity-providers/"+idpA, map[string]any{"admin_client": nil}, "If-Match", idp["etag"].(string))
@@ -215,6 +225,31 @@ func TestAdminClientNullEndsAdminSessions_FR_ADM_06_FR_IDN_06(t *testing.T) {
 	if before["admin_client"] == nil || after["admin_client"] != nil {
 		t.Errorf("null clear audited with before %v and after %v, want the admin client before and none after", before["admin_client"], after["admin_client"])
 	}
+	portalActive("removing the admin client")
+
+	// Rotating only the secret keeps the admin sessions; changing the
+	// client ID ends them like a removal.
+	h.seedAdminClient(idpA, f)
+	jar = login()
+	_, idp, _ = bg.do(http.MethodGet, "/identity-providers/"+idpA, nil)
+	if code, m, _ := bg.do(http.MethodPatch, "/identity-providers/"+idpA, map[string]any{"admin_client": map[string]any{"client_secret": "rotated-secret-mp"}}, "If-Match", idp["etag"].(string)); code != http.StatusOK {
+		t.Fatalf("rotate admin client secret = %d %v", code, m)
+	}
+	if code, me, _ := rawCall(t, srv.URL, http.MethodGet, "/me", nil, jar); code != http.StatusOK {
+		t.Fatalf("/me after rotating only the secret = %d %v, want 200", code, me)
+	}
+	_, idp, _ = bg.do(http.MethodGet, "/identity-providers/"+idpA, nil)
+	if code, m, _ := bg.do(http.MethodPatch, "/identity-providers/"+idpA, map[string]any{"admin_client": map[string]any{"client_id": "zeroray-admin-other", "client_secret": "other-secret-mp"}}, "If-Match", idp["etag"].(string)); code != http.StatusOK {
+		t.Fatalf("change admin client ID = %d %v", code, m)
+	}
+	if code, _, _ := rawCall(t, srv.URL, http.MethodGet, "/me", nil, jar); code != http.StatusUnauthorized {
+		t.Fatalf("/me after changing the admin client ID = %d, want 401", code)
+	}
+	h.flush()
+	if n := len(h.audit.find("auth", "terminate")); n != 2 {
+		t.Errorf("auth terminate events after the client ID change = %d, want 2", n)
+	}
+	portalActive("changing the admin client ID")
 
 	// The refresh path: the admin client vanishes without the Admin API.
 	h.seedAdminClient(idpA, f)
@@ -231,5 +266,78 @@ func TestAdminClientNullEndsAdminSessions_FR_ADM_06_FR_IDN_06(t *testing.T) {
 	}
 	if err := h.db.QueryRow(ctx, `SELECT coalesce(ended_reason, '') FROM sessions WHERE id = $1`, sid).Scan(&reason); err != nil || reason != endRefreshFailed {
 		t.Fatalf("refresh without admin client: end reason %q, %v; want %s (not postponed)", reason, err, endRefreshFailed)
+	}
+}
+
+// TestAdminClientRemovalDoesNotDeadlockWithRefresh_FR_ADM_06_FR_IDN_06: a
+// claim refresh holds its session row lock and then inserts groups that
+// reference the provider, while removing the admin client locks the
+// provider and then waits for that session. The update locks the provider
+// FOR NO KEY UPDATE so the group insert's foreign key check does not wait
+// for it, and both transactions complete.
+func TestAdminClientRemovalDoesNotDeadlockWithRefresh_FR_ADM_06_FR_IDN_06(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.BreakGlassToken = testBreakGlass; c.AdminURL = testAdminURL })
+	f := newFakeIdP(t, "zeroray-admin", "test-client-secret-mp", h.clock.Now)
+	f.addUser(&fakeUser{sub: "sub-alice", username: "alice", groups: []string{"/zeroray-admins"}})
+	h.seedIdP(idpA, f, providerKeycloak)
+	h.seedAdminClient(idpA, f)
+	srv := adminServer(t, h)
+	bg := &apiClient{t: t, srv: srv, token: testBreakGlass}
+	ctx := context.Background()
+	if code, m, _ := bg.do(http.MethodPost, "/admin-role-mappings", map[string]any{"idp_id": idpA, "group_id": "/zeroray-admins", "role": RoleSystemAdministrator}); code != http.StatusCreated {
+		t.Fatalf("mapping = %d %v", code, m)
+	}
+	if code, body, _ := adminLogin(t, srv.URL, f, idpA, "alice", ""); code != http.StatusFound {
+		t.Fatalf("admin login = %d %v", code, body)
+	}
+	_, idp, _ := bg.do(http.MethodGet, "/identity-providers/"+idpA, nil)
+
+	// The refresh side: lock the admin session as RefreshSession does.
+	tx, err := h.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT id FROM sessions WHERE kind = 'admin' AND ended_at IS NULL FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan int, 1)
+	go func() {
+		code, _, _ := bg.do(http.MethodPatch, "/identity-providers/"+idpA, map[string]any{"admin_client": nil}, "If-Match", idp["etag"].(string))
+		done <- code
+	}()
+	// Wait until the update holds the provider and waits for the session.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var n int
+		if err := h.db.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE wait_event_type = 'Lock' AND query LIKE '%FROM sessions s JOIN%'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the update never waited for the locked admin session")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// The group sync of the refresh: its foreign key check must not wait
+	// for the update's provider lock.
+	if _, err := tx.Exec(ctx, `INSERT INTO groups (id, idp_id, external_id, display_name, created_at, last_seen_at)
+		VALUES (gen_random_uuid(), $1, '/new-group', 'new-group', now(), now())`, idpA); err != nil {
+		t.Fatalf("group insert while the provider update waits: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case code := <-done:
+		if code != http.StatusOK {
+			t.Fatalf("clear admin client = %d, want 200", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the provider update did not complete")
 	}
 }

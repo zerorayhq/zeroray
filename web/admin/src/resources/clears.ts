@@ -13,3 +13,19 @@ export function clears(patch: unknown, path: string): boolean {
   }
   return false;
 }
+
+/**
+ * True when patch sets the dotted path to a new non-null value while the
+ * previous form value was not empty, that is when it replaces a value.
+ */
+export function replaces(patch: unknown, path: string, previous: unknown): boolean {
+  if (previous === undefined || previous === null || previous === "") return false;
+  let cur: unknown = patch;
+  for (const key of path.split(".")) {
+    if (cur === null || typeof cur !== "object" || Array.isArray(cur)) return false;
+    const obj = cur as Record<string, unknown>;
+    if (!(key in obj)) return false;
+    cur = obj[key];
+  }
+  return cur !== null && cur !== undefined && cur !== previous;
+}

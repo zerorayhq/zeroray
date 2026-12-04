@@ -41,7 +41,11 @@ The specification names the media type and is silent on which members can be cle
      the same transaction, with the grants revoked and each end audited as a termination by the administrator
      (FR-IDN-06): those sessions hold refresh tokens of the old client and must not linger until a refresh
      fails. As a second line, a claim refresh of an admin session whose provider has no admin client or no
-     stored admin secret is a definitive failure that ends the session, not a transient one that is postponed;
+     stored admin secret is a definitive failure that ends the session, not a transient one that is postponed.
+     Rotating only the admin client secret keeps the sessions; portal sessions of the provider are not affected.
+     The update locks the provider row `FOR NO KEY UPDATE`, not `FOR UPDATE`: a claim refresh holds its session
+     row lock while it inserts groups that reference the provider, and `FOR UPDATE` would conflict with that
+     foreign key check while the update waits for the session, a deadlock;
    - policies, ray groups, rays: `description`;
    - settings: `upstream_trust.ca_bundle_pem` (and `policy.access_approver_idp_id`, ADR-0069);
    - SIEM destinations: `tls` (both settings), `tls.ca_bundle_pem`, `tls.server_name`, `classes` (all classes);
@@ -85,4 +89,5 @@ The specification names the media type and is silent on which members can be cle
   `policy.access_approver_idp_id` is unset, the provider through which approvers log in is implicit (the only
   enabled provider with an admin client, ADR-0069 decision 5), so removing an admin client can change it or leave
   no such provider. The admin UI therefore asks for confirmation before it saves an update that clears the admin
-  client.
+  client or changes its client ID, and says that the administrator's own session ends too if it was established
+  through that provider.

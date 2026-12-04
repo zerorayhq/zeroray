@@ -6,7 +6,7 @@ import { Alert, Button, Dialog, api, isApiError } from "@zeroray/ui-kit";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import type { FieldDef, Values } from "../resources/types.ts";
 import { activeFields, changedPaths, createBody, initialValues, project, serverErrors, updatePatch, validate, type FieldErrors } from "../resources/form.ts";
-import { clears } from "../resources/clears.ts";
+import { clears, replaces } from "../resources/clears.ts";
 import { FieldInput } from "./FieldInput.tsx";
 import { ErrorView } from "./ErrorView.tsx";
 
@@ -47,7 +47,7 @@ export function ResourceForm<T extends Record<string, unknown>>({ fields, mode, 
   const [notice, setNotice] = useState<string | null>(null);
   const [conflict, setConflict] = useState<Conflict<T> | null>(null);
   // An update that clears a field with side effects waits for confirmation.
-  const [pendingClear, setPendingClear] = useState<{ message: string; vals: Values; orig: Values; ifMatch: string | undefined } | null>(null);
+  const [pendingClear, setPendingClear] = useState<{ title: string; message: string; vals: Values; orig: Values; ifMatch: string | undefined } | null>(null);
 
   const visible = activeFields(fields, mode, values);
 
@@ -90,10 +90,18 @@ export function ResourceForm<T extends Record<string, unknown>>({ fields, mode, 
           setNotice(t("form.noChanges"));
           return;
         }
-        const risky = confirmed ? undefined : activeFields(fields, mode, orig).find((f) => f.confirmClear && clears(patch, f.path));
-        if (risky?.confirmClear) {
-          setPendingClear({ message: t(risky.confirmClear), vals, orig, ifMatch });
-          return;
+        if (!confirmed) {
+          const active = activeFields(fields, mode, orig);
+          const cleared = active.find((f) => f.confirmClear && clears(patch, f.path));
+          if (cleared?.confirmClear) {
+            setPendingClear({ title: t("form.confirmClearTitle"), message: t(cleared.confirmClear), vals, orig, ifMatch });
+            return;
+          }
+          const replaced = active.find((f) => f.confirmReplace && replaces(patch, f.path, orig[f.path]));
+          if (replaced?.confirmReplace) {
+            setPendingClear({ title: t("form.confirmChangeTitle"), message: t(replaced.confirmReplace), vals, orig, ifMatch });
+            return;
+          }
         }
         const r = await api.patch<T>(path, patch, ifMatch);
         setBase({ item: r.data, etag: r.etag });
@@ -179,7 +187,7 @@ export function ResourceForm<T extends Record<string, unknown>>({ fields, mode, 
       </div>
       <Dialog
         open={pendingClear !== null}
-        title={t("form.confirmClearTitle")}
+        title={pendingClear?.title ?? ""}
         onClose={() => setPendingClear(null)}
         testId="confirm-clear-dialog"
         actions={

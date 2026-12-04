@@ -114,7 +114,7 @@ export const identityProviders: ResourceDef<Item> = {
     { path: "entra.tenant_id", label: "field.tenantId", kind: "text", required: true, when: (v) => v.type === "entra", pattern: /^[0-9a-fA-F-]{36}$/ },
     { path: "entra.resolve_group_overage", label: "field.groupOverage", hint: "hint.groupOverage", kind: "checkbox", initial: true, when: (v) => v.type === "entra" },
     { path: "email_domains", label: "field.emailDomains", hint: "hint.emailDomains", kind: "lines" },
-    { path: "admin_client.client_id", label: "field.adminClientId", hint: "hint.adminClient", kind: "text", confirmClear: "form.confirmAdminClientRemoval" },
+    { path: "admin_client.client_id", label: "field.adminClientId", hint: "hint.adminClient", kind: "text", confirmClear: "form.confirmAdminClientRemoval", confirmReplace: "form.confirmAdminClientReplace" },
     { path: "admin_client.client_secret", label: "field.adminClientSecret", kind: "secret", required: true, secretSet: "admin_client.client_secret_set", when: (v) => s(v["admin_client.client_id"]) !== "" },
     { path: "enabled", label: "field.enabled", kind: "checkbox", initial: true },
   ],
