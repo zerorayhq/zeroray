@@ -376,7 +376,10 @@ async function weather(ctx) {
     await pause(page, 4000);
   });
 
-  const webkitState = await signIn('webkit', 'portal', env('ZERORAY_E2E_ALLOWED_USER', 'bob'), env('ZERORAY_E2E_ALLOWED_PASSWORD')).catch((e) => { log(e.message); return undefined; });
+  // WebKit sign-in is occasionally flaky in CI: retry once, then reuse Bob's Chromium cookies.
+  const webkitSignIn = () => signIn('webkit', 'portal', env('ZERORAY_E2E_ALLOWED_USER', 'bob'), env('ZERORAY_E2E_ALLOWED_PASSWORD'));
+  const webkitState = await webkitSignIn().catch((e) => { log(`webkit sign-in: ${e.message}`); return webkitSignIn(); })
+    .catch((e) => { log(`webkit sign-in again: ${e.message}; using the Chromium session`); return bobState; });
   if (webkitState) {
     await r.scene('safari', webkit, webkitState, async (page) => {
       await page.goto(appUrl).catch(() => {});
