@@ -103,7 +103,9 @@ class Recorder {
     const id = `${String(this.n).padStart(2, '0')}-${name}`;
     const dir = join(OUT, this.video, `tmp-${id}`);
     const b = await browserType.launch();
-    const ctx = await b.newContext({ viewport: SIZE, recordVideo: { dir, size: SIZE }, ignoreHTTPSErrors: true, storageState: state, ...opts });
+    // Headless Chromium says "HeadlessChrome", which browser rules treat as an unknown browser.
+    const ua = browserType.name() === 'chromium' ? { userAgent: (await (await b.newPage()).evaluate(() => navigator.userAgent)).replace('HeadlessChrome/', 'Chrome/') } : {};
+    const ctx = await b.newContext({ viewport: SIZE, recordVideo: { dir, size: SIZE }, ignoreHTTPSErrors: true, storageState: state, ...ua, ...opts });
     const page = await ctx.newPage();
     log(`${this.video}/${id}`);
     try {
