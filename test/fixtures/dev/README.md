@@ -66,7 +66,10 @@ same way as `deploy/single-node/install.sh` with its default `SECOND_FACTOR=weba
 - Enrolment comes from the browser flow (subflow *zeroray browser second factor setup*), not from default
   required actions, so a user who deletes every second factor has to set one up again at the next login.
   The imported users' pending `CONFIGURE_TOTP` is removed once, on the first configuration.
-- The login that registers the factor reports `amr` `["pwd"]` only; the factor counts from the next login.
+- The login that registers the factor counts as that factor: after the factor in the setup subflow, an
+  *Allow access* step records its `amr` value, so that login reports `["pwd","hwk"]` (or `["pwd","otp"]`)
+  and opens applications whose MFA rule requires it (issue #169). Keycloak issues the code only after the key
+  is registered or a code from the new app is accepted; a required action alone adds nothing to `amr`.
   The configuration step adds one to two minutes to `make dev` (one admin CLI call per change).
 - Password grants (direct access grants) are refused in the realm, as in `deploy/single-node/install.sh`:
   they would bypass the second factor. Tools log in through the browser flow; the admin CLI uses the master
@@ -74,9 +77,10 @@ same way as `deploy/single-node/install.sh` with its default `SECOND_FACTOR=weba
 
 Automated logins cannot use a security key, so they need TOTP: give their users the role `zeroray-totp`
 (`DEV_TOTP_USERS`). The realm file `test/fixtures/keycloak/realm-zeroray-dev.json.tmpl` itself stays
-TOTP-only (`CONFIGURE_TOTP` as a default required action), because the k3d end-to-end harness, the browser
-end-to-end suite, the control plane's Keycloak integration test and the single-node bundle import it and
-enroll TOTP; `make dev` and `deploy/single-node/install.sh` add the security key on top.
+TOTP-only (`CONFIGURE_TOTP` as a default required action, and a setup subflow that records `amr` `otp` for
+the login that enrolls), because the k3d end-to-end harness, the browser end-to-end suite, the control plane's
+Keycloak integration test and the single-node bundle import it and enroll TOTP; `make dev` and
+`deploy/single-node/install.sh` add the security key on top.
 
 ## Setup on Ubuntu 24.04
 

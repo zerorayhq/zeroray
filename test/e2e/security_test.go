@@ -113,25 +113,26 @@ func TestSecurity_MFAPerPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A user's first login enrolls TOTP (the identity provider's
-	// configure-TOTP action), which runs no OTP form, so its amr has no
-	// "otp". Log in once more before deciding to skip.
-	var user *harness.PortalSession
-	var amr []string
-	for attempt := 0; attempt < 2; attempt++ {
-		if user, err = harness.LoginAs(ctx, sys, allowedUser); err != nil {
-			t.Fatal(err)
-		}
-		res, err := sys.Admin().GetSessionWithResponse(ctx, user.Me.Session.Id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if res.JSON200 == nil {
-			t.Fatalf("get session: status %d", res.StatusCode())
-		}
-		if amr = deref(res.JSON200.Amr); slices.Contains(amr, "otp") {
-			break
-		}
+	// One login is enough: a first login that enrolls TOTP (the realm's
+	// setup subflow with the configure-TOTP action) counts as a TOTP login
+	// as well, amr ["pwd","otp"] (issue #169). When this login is the one
+	// that enrolls, an amr with "pwd" but without "otp" is that bug.
+	_, hadSecret := sys.TOTP().Secret(allowedUser.Username)
+	user, err := harness.LoginAs(ctx, sys, allowedUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := sys.Admin().GetSessionWithResponse(ctx, user.Me.Session.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.JSON200 == nil {
+		t.Fatalf("get session: status %d", res.StatusCode())
+	}
+	amr := deref(res.JSON200.Amr)
+	_, hasSecret := sys.TOTP().Secret(allowedUser.Username)
+	if !hadSecret && hasSecret && slices.Contains(amr, "pwd") && !slices.Contains(amr, "otp") {
+		t.Fatalf("FR-IDN-04: the login that set up TOTP has amr %v, want otp as well (issue #169)", amr)
 	}
 	if !slices.Contains(amr, "otp") {
 		t.Skipf("the identity provider sent no amr claim with otp for a TOTP login (session amr %v): the realm needs an amr mapper", amr)
