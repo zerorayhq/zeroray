@@ -103,6 +103,69 @@ func TestSeparateMigrationRole(t *testing.T) {
 	}
 }
 
+// TestMigrateCommand covers NFR-OPS-01 (issue #130): `controlplane migrate`
+// applies the migrations and exits, so the chart can run it without a
+// startup probe deadline; it needs only the database settings.
+func TestMigrateCommand(t *testing.T) {
+	dsn := pgtest.Start(t)
+	dir := t.TempDir()
+	cfgFile := filepath.Join(dir, "config.yaml")
+	// The server would refuse this file (PKCS#11 without a PIN); the
+	// migrate command does not use the key provider.
+	cfgYAML := "database:\n  migrations_dir: ../../db/migrations\n  migrate: true\n" +
+		"key_provider:\n  type: pkcs11\n  pkcs11:\n    module_path: /nonexistent.so\n    token_label: t\n    key_label: k\n"
+	if err := os.WriteFile(cfgFile, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	urlFile := filepath.Join(dir, "migrations-url")
+	if err := os.WriteFile(urlFile, []byte(dsn+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Only the migration role's URL, as in the chart's init container.
+	env := apptest.Env(map[string]string{"ZERORAY_DATABASE_MIGRATIONS_URL_FILE": urlFile})
+	var out apptest.SyncBuffer
+	if err := run(t.Context(), []string{"migrate", "-config", cfgFile}, env, &out, nil); err != nil {
+		t.Fatalf("migrate: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "schema migrations complete") || strings.Contains(out.String(), "test-only") {
+		t.Fatalf("unexpected log:\n%s", out.String())
+	}
+	conn, err := pgx.Connect(context.Background(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	var n int
+	if err := conn.QueryRow(context.Background(), "SELECT count(*) FROM schema_migrations").Scan(&n); err != nil || n == 0 {
+		t.Fatalf("no migration recorded: %d %v", n, err)
+	}
+	if err := run(t.Context(), []string{"migrate"}, apptest.Env(nil), &out, nil); err == nil || !strings.Contains(err.Error(), "database.migrations_url") {
+		t.Fatalf("migrate without a database: %v", err)
+	}
+
+	// database.migrate false turns off only the server's automatic run: the
+	// operator applies the migrations out of band with this command, so it
+	// still applies them (here on a fresh database).
+	fresh := pgtest.Start(t)
+	off := filepath.Join(dir, "off.yaml")
+	if err := os.WriteFile(off, []byte("database:\n  migrations_dir: ../../db/migrations\n  migrate: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var offOut apptest.SyncBuffer
+	offEnv := apptest.Env(map[string]string{"ZERORAY_DATABASE_MIGRATIONS_URL": fresh})
+	if err := run(t.Context(), []string{"migrate", "-config", off}, offEnv, &offOut, nil); err != nil {
+		t.Fatalf("migrate with database.migrate false: %v\n%s", err, offOut.String())
+	}
+	fconn, err := pgx.Connect(context.Background(), fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fconn.Close(context.Background()) }()
+	if err := fconn.QueryRow(context.Background(), "SELECT count(*) FROM schema_migrations").Scan(&n); err != nil || n == 0 {
+		t.Fatalf("database.migrate false: no migration recorded: %d %v", n, err)
+	}
+}
+
 func TestConfigValidation(t *testing.T) {
 	cases := map[string]map[string]string{
 		"migrations url without url": {"ZERORAY_DATABASE_MIGRATIONS_URL": "postgres://x"},

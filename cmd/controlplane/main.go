@@ -291,6 +291,9 @@ func run(ctx context.Context, args []string, lookupEnv func(string) (string, boo
 			return run(ctx, args[2:], lookupEnv, stdout)
 		}
 	}
+	if len(args) >= 1 && args[0] == migrateCommand {
+		return runMigrate(ctx, args[1:], lookupEnv, stdout)
+	}
 	args, healthcheck := app.SplitHealthcheck(args)
 	path, err := app.ConfigPath(component, args, lookupEnv)
 	if err != nil {
