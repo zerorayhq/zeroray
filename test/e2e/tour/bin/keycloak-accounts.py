@@ -25,6 +25,14 @@ membership or create accounts, framework/keycloak.ts). It gets its token by a
 password grant on the realm's admin-cli client, so this needs a realm that
 allows password grants (the k3d realm keeps the realm file's flows).
 
+--security-key <role> (repeatable) gives that role's account the realm role
+zeroray-security-key instead of a TOTP credential: its first sign-in
+registers a security key (the realm's setup subflow for that role, amr hwk),
+which the tour's virtual authenticator does and keeps in its state directory
+(capability webauthn-user, login.portal-security-key). The secrets file then
+has no totp_seed for it. The realm must have the role and that subflow (the
+k3d realm fixture test/fixtures/keycloak/realm-zeroray-dev.json.tmpl).
+
 The k3d install (deploy/ci/k3d-install.sh) runs it for the tour job of the
 end-to-end workflow (NFR-QA-02, issue #157). Test realms only: never point it
 at a production identity provider.
@@ -53,6 +61,10 @@ ACCOUNTS = {
     "user-totp": ("totp", ["engineering"], None),
 }
 
+
+# Realm role that makes the realm's setup subflow register a security key
+# instead of TOTP at the first sign-in (--security-key).
+SECURITY_KEY_ROLE = "zeroray-security-key"
 
 # Realm-management roles of the --keycloak-admin user: read and change users
 # and groups of this realm, nothing else (no clients, flows or realm settings).
@@ -120,6 +132,8 @@ def main():
     ap.add_argument("--email-domain", default="tour.zeroray.invalid")
     ap.add_argument("--keycloak-admin", action="store_true",
                     help="also create a realm user for user and group administration (keycloak_admin)")
+    ap.add_argument("--security-key", action="append", default=[], choices=sorted(ACCOUNTS), metavar="ROLE",
+                    help="this role's account registers a security key at its first sign-in instead of getting TOTP")
     a = ap.parse_args()
 
     admin_password = sys.stdin.read().strip()
@@ -137,8 +151,7 @@ def main():
     for role, (suffix, gs, _) in ACCOUNTS.items():
         username = a.username_prefix + suffix
         password = secrets.token_urlsafe(24)
-        raw, seed = totp_secret()
-        users.append({
+        user = {
             "username": username,
             "email": f"{username}@{a.email_domain}",
             "emailVerified": True,
@@ -147,14 +160,20 @@ def main():
             "enabled": True,
             "requiredActions": [],
             "groups": ["/" + g for g in gs],
-            "credentials": [
-                {"type": "password", "value": password, "temporary": False},
-                {"type": "otp", "userLabel": "feature tour",
-                 "secretData": json.dumps({"value": raw}),
-                 "credentialData": json.dumps({"subType": "totp", "digits": 6, "counter": 0, "period": 30, "algorithm": "HmacSHA1"})},
-            ],
-        })
-        out["accounts"][role] = {"username": username, "password": password, "totp_seed": seed}
+            "credentials": [{"type": "password", "value": password, "temporary": False}],
+        }
+        account = {"username": username, "password": password}
+        if role in a.security_key:
+            user["realmRoles"] = [SECURITY_KEY_ROLE]
+        else:
+            raw, seed = totp_secret()
+            user["credentials"].append({
+                "type": "otp", "userLabel": "feature tour",
+                "secretData": json.dumps({"value": raw}),
+                "credentialData": json.dumps({"subType": "totp", "digits": 6, "counter": 0, "period": 30, "algorithm": "HmacSHA1"})})
+            account["totp_seed"] = seed
+        users.append(user)
+        out["accounts"][role] = account
     if a.keycloak_admin:
         username = a.username_prefix + "keycloak-admin"
         password = secrets.token_urlsafe(24)

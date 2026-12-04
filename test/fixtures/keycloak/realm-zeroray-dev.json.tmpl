@@ -15,11 +15,14 @@
   "otpPolicyDigits": 6,
   "otpPolicyPeriod": 30,
   "otpPolicyLookAheadWindow": 1,
+  "webAuthnPolicyRpEntityName": "ZeroRay",
+  "webAuthnPolicyAuthenticatorAttachment": "cross-platform",
+  "webAuthnPolicyUserVerificationRequirement": "discouraged",
   "browserFlow": "zeroray browser",
   "authenticationFlows": [
     {
       "alias": "zeroray browser",
-      "description": "Browser login: password, then TOTP; each step sets its amr value for ssoSessionMaxLifespan (FR-IDN-04). A login that sets up TOTP gets amr otp from the setup subflow, and finishes only after the code is confirmed.",
+      "description": "Browser login: password, then TOTP or a security key; each step sets its amr (FR-IDN-04). A login that sets up TOTP (with the role zeroray-security-key: a security key) gets amr otp (hwk) and finishes only once the factor is confirmed.",
       "providerId": "basic-flow",
       "topLevel": true,
       "builtIn": false,
@@ -31,7 +34,7 @@
     },
     {
       "alias": "zeroray browser forms",
-      "description": "Username and password form, then the OTP form, or the TOTP setup for a login that used no second factor.",
+      "description": "Username and password form, then the second step for users with a second factor, or the setup of one for a login that used none.",
       "providerId": "basic-flow",
       "topLevel": false,
       "builtIn": false,
@@ -43,13 +46,14 @@
     },
     {
       "alias": "zeroray browser otp",
-      "description": "OTP form for users with OTP configured (every fixture user must configure it).",
+      "description": "Second step for users with a second factor: a TOTP code (amr otp) or a security key (amr hwk), TOTP first, as keycloak.bundled.secondFactor=totp builds it.",
       "providerId": "basic-flow",
       "topLevel": false,
       "builtIn": false,
       "authenticationExecutions": [
         { "authenticator": "conditional-user-configured", "requirement": "REQUIRED", "priority": 10, "autheticatorFlow": false, "userSetupAllowed": false },
-        { "authenticator": "auth-otp-form", "authenticatorConfig": "amr otp", "requirement": "REQUIRED", "priority": 20, "autheticatorFlow": false, "userSetupAllowed": false }
+        { "authenticator": "auth-otp-form", "authenticatorConfig": "amr otp", "requirement": "ALTERNATIVE", "priority": 20, "autheticatorFlow": false, "userSetupAllowed": false },
+        { "authenticator": "webauthn-authenticator", "authenticatorConfig": "amr hwk", "requirement": "ALTERNATIVE", "priority": 30, "autheticatorFlow": false, "userSetupAllowed": false }
       ]
     },
     {
@@ -60,26 +64,44 @@
       "builtIn": false,
       "authenticationExecutions": [
         { "authenticator": "conditional-credential", "authenticatorConfig": "no second factor used", "requirement": "REQUIRED", "priority": 0, "autheticatorFlow": false, "userSetupAllowed": false },
-        { "flowAlias": "zeroray second factor setup default", "requirement": "REQUIRED", "priority": 10, "autheticatorFlow": true, "userSetupAllowed": false }
+        { "flowAlias": "zeroray second factor setup default", "requirement": "CONDITIONAL", "priority": 10, "autheticatorFlow": true, "userSetupAllowed": false },
+        { "flowAlias": "zeroray second factor setup alternative", "requirement": "CONDITIONAL", "priority": 20, "autheticatorFlow": true, "userSetupAllowed": false }
       ]
     },
     {
       "alias": "zeroray second factor setup default",
-      "description": "The user sets up TOTP: the OTP form adds the CONFIGURE_TOTP required action, and the login completes only after a valid code from the new authenticator. Allow access records amr otp for that login (FR-IDN-04, issue #169).",
+      "description": "Users without the role zeroray-security-key set up TOTP: the OTP form adds the CONFIGURE_TOTP required action, and the login completes only after a valid code from the new authenticator. Allow access records amr otp for that login (FR-IDN-04, issue #169).",
       "providerId": "basic-flow",
       "topLevel": false,
       "builtIn": false,
       "authenticationExecutions": [
+        { "authenticator": "conditional-user-role", "authenticatorConfig": "without the alternative role", "requirement": "REQUIRED", "priority": 0, "autheticatorFlow": false, "userSetupAllowed": false },
         { "authenticator": "auth-otp-form", "requirement": "REQUIRED", "priority": 10, "autheticatorFlow": false, "userSetupAllowed": false },
         { "authenticator": "allow-access-authenticator", "authenticatorConfig": "amr setup default", "requirement": "REQUIRED", "priority": 20, "autheticatorFlow": false, "userSetupAllowed": false }
+      ]
+    },
+    {
+      "alias": "zeroray second factor setup alternative",
+      "description": "Users with the role zeroray-security-key set up a security key: the WebAuthn authenticator adds webauthn-register, and the login completes only once the key is registered. Allow access records amr hwk (FR-IDN-04, issue #169).",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        { "authenticator": "conditional-user-role", "authenticatorConfig": "with the alternative role", "requirement": "REQUIRED", "priority": 0, "autheticatorFlow": false, "userSetupAllowed": false },
+        { "authenticator": "webauthn-authenticator", "requirement": "REQUIRED", "priority": 10, "autheticatorFlow": false, "userSetupAllowed": false },
+        { "authenticator": "allow-access-authenticator", "authenticatorConfig": "amr setup alternative", "requirement": "REQUIRED", "priority": 20, "autheticatorFlow": false, "userSetupAllowed": false }
       ]
     }
   ],
   "authenticatorConfig": [
     { "alias": "amr pwd", "config": { "default.reference.value": "pwd", "default.reference.maxAge": "36000" } },
     { "alias": "amr otp", "config": { "default.reference.value": "otp", "default.reference.maxAge": "36000" } },
+    { "alias": "amr hwk", "config": { "default.reference.value": "hwk", "default.reference.maxAge": "36000" } },
     { "alias": "amr setup default", "config": { "default.reference.value": "otp", "default.reference.maxAge": "36000" } },
-    { "alias": "no second factor used", "config": { "credentials": "otp", "included": "false" } }
+    { "alias": "amr setup alternative", "config": { "default.reference.value": "hwk", "default.reference.maxAge": "36000" } },
+    { "alias": "no second factor used", "config": { "credentials": "otp##webauthn", "included": "false" } },
+    { "alias": "without the alternative role", "config": { "condUserRole": "zeroray-security-key", "negate": "true" } },
+    { "alias": "with the alternative role", "config": { "condUserRole": "zeroray-security-key", "negate": "false" } }
   ],
   "requiredActions": [
     {
@@ -90,8 +112,22 @@
       "defaultAction": true,
       "priority": 10,
       "config": {}
+    },
+    {
+      "alias": "webauthn-register",
+      "name": "Webauthn Register",
+      "providerId": "webauthn-register",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 20,
+      "config": {}
     }
   ],
+  "roles": {
+    "realm": [
+      { "name": "zeroray-security-key", "description": "Sets up a security key instead of an authenticator app (TOTP) at the first login." }
+    ]
+  },
   "groups": [
     { "name": "zeroray-admins", "path": "/zeroray-admins" },
     { "name": "engineering", "path": "/engineering" },

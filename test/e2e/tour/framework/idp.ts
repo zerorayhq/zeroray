@@ -78,6 +78,12 @@ export interface SignInOptions {
    * fails unless the identity provider shows the setup page again.
    */
   badSetupCodeFirst?: boolean;
+  /**
+   * Sign in to the admin UI with the break-glass account (section 5.2,
+   * FR-ADM-02) on the admin login page's emergency form instead of the
+   * identity provider: account holds its user name, password and TOTP seed.
+   */
+  breakGlass?: boolean;
 }
 
 /**
@@ -111,6 +117,7 @@ export async function signIn(opts: SignInOptions): Promise<SignInResult> {
 /** The sign-in itself; called in the child process only. */
 export async function signInHere(opts: SignInOptions): Promise<SignInResult> {
   const { browser, profile, account, surface } = opts;
+  if (opts.breakGlass) return breakGlassSignIn(browser, profile, account);
   const b = await launcher(browser, profile)();
   try {
     const context = await b.newContext({ ignoreHTTPSErrors: profile.tls_insecure || Boolean(profile.ca_file) });
@@ -218,6 +225,44 @@ export async function signInHere(opts: SignInOptions): Promise<SignInResult> {
     // subflow records amr "hwk" for it (issue #169), so the session is used
     // as it is, and a scenario that checks the amr also checks the fix.
     return { state: await context.storageState(), factor, trail, rejectedBadCode };
+  } finally {
+    await b.close();
+  }
+}
+
+/**
+ * The break-glass sign-in on the admin login page (web/admin Login.tsx):
+ * the emergency form appears only while the setting break_glass.enabled is
+ * on. The fields are found by their autocomplete names. The TOTP period is
+ * taken from unusedCode, because the control plane refuses a period the
+ * account used before (last_totp_step).
+ */
+async function breakGlassSignIn(browser: Browser, profile: Profile, account: Account): Promise<SignInResult> {
+  if (!account.totp_seed) throw new Error('the break-glass account has no totp_seed');
+  const b = await launcher(browser, profile)();
+  try {
+    const context = await b.newContext({ ignoreHTTPSErrors: profile.tls_insecure || Boolean(profile.ca_file) });
+    const page = await context.newPage();
+    await page.goto(profile.admin_url + '/');
+    const form = page.getByTestId('break-glass-form');
+    const summary = page.locator('details.break-glass > summary');
+    try {
+      await summary.waitFor({ timeout: 30_000 });
+    } catch {
+      throw new Error('the admin login page offers no emergency login (is the setting break_glass.enabled on and the account configured?)');
+    }
+    await summary.click();
+    await form.locator('input[autocomplete="username"]').fill(account.username);
+    await form.locator('input[autocomplete="current-password"]').fill(account.password);
+    await form.locator('input[autocomplete="one-time-code"]').fill(await unusedCode(`break-glass:${account.username}`, account.totp_seed));
+    await form.locator('[type="submit"]').click();
+    for (let i = 0; i < 30; i++) {
+      if (await signedIn(page, 'admin', profile.admin_url)) return { state: await context.storageState(), factor: 'otp', trail: ['admin:break-glass'] };
+      await page.waitForTimeout(1_000);
+    }
+    const alert = page.locator('[data-testid="break-glass-form"] [role="alert"], [data-testid="break-glass-form"] .ok-alert').first();
+    const shown = (await alert.count()) > 0 ? ((await alert.textContent()) ?? '').trim().slice(0, 200) : 'no error shown';
+    throw new Error(`the break-glass sign-in did not create an admin session: ${shown}`);
   } finally {
     await b.close();
   }

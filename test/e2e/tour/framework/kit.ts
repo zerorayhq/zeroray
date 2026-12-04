@@ -2,9 +2,33 @@
 // webhook stub and syslog sink (the profile's webhook_stub and siem_sink
 // URLs), signed verdict pushes to the control plane (IF-9), and the echo
 // target's helpers. The kit is a test fixture (test/e2e/cmd/tourkit).
+import { execFile } from 'node:child_process';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { request, type APIRequestContext } from '@playwright/test';
+import { tourRoot } from './paths';
 import type { ExistingApp, Profile } from './profile';
+
+/**
+ * Runs the profile's kit hook (kit_cmd, capability kit-ray) with a
+ * subcommand and its arguments, from the tour's directory, and returns its
+ * standard output. env adds variables for this call only, for values that
+ * must not appear in a command line. A failure carries the end of standard
+ * error, which the hooks keep free of secrets.
+ */
+export function kitHook(profile: Pick<Profile, 'kit_cmd'>, args: string[], opts: { env?: Record<string, string>; timeoutMs?: number } = {}): Promise<string> {
+  if (!profile.kit_cmd || profile.kit_cmd === 'none') return Promise.reject(new Error('the profile has no kit hook (kit_cmd)'));
+  return new Promise((resolve, reject) => {
+    execFile(
+      'sh',
+      ['-c', `${profile.kit_cmd} "$@"`, 'kit-hook', ...args],
+      { cwd: tourRoot, env: { ...process.env, ...opts.env }, timeout: opts.timeoutMs ?? 360_000, maxBuffer: 1 << 20 },
+      (err, stdout, stderr) => {
+        if (err) reject(new Error(`kit hook ${args[0] ?? ''} failed: ${err.message.split('\n')[0]}; ${String(stderr).trim().slice(-400)}`));
+        else resolve(String(stdout));
+      },
+    );
+  });
+}
 
 /** How the control plane reaches the kit's services (GET /info). */
 export interface KitInfo {

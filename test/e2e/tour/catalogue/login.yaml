@@ -225,17 +225,21 @@ features:
     title: The break-glass account signs in when the identity provider is down
     requirements: [FR-ADM-02]
     owner: { ws: 2, agent: identity-engineer }
-    status: planned
-    level: smoke
+    status: active
+    level: full
     roles: [system-admin]
     needs: [break-glass]
     covers:
       operations: [breakGlassLogin]
+    given: The installation has a break-glass account (identity.break_glass_password_hash and break_glass_totp_secret; the k3d install generates one, k3d-install.sh prepare_tour_break_glass) and its credentials are the secrets file's break_glass. Allow emergency login stays off outside this feature; using the account raises an alert by design.
     steps:
+      - System Administrator turns on Allow emergency login for the run.
       - The break-glass administrator signs in with user name, password and one-time code on the admin login page.
+      - System Administrator turns Allow emergency login off again.
     expect:
-      - The admin UI opens with type break_glass and the sign-in is audited.
-    note: "k3d has the break-glass token only, no break-glass account (identity.break_glass_username, break_glass_password_hash, break_glass_totp_secret are not set). Part 2b of issue 158: k3d-install.sh generates the account into a Secret for controlplane.extraEnv, writes break_glass to the tour secrets, and the feature enables Settings break_glass for its run. Using it raises an alert by design."
+      - The admin UI opens for the emergency session with type break_glass and the System Administrator role, and the sign-in is audited (auth login, method break_glass_account).
+      - Turning the setting off ends the break-glass session.
+    spec: scenarios/login/break-glass.spec.ts
 
   - id: login.session-settings
     title: Session idle timeout and lifetime are visible and configurable

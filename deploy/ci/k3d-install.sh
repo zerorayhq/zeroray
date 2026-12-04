@@ -518,6 +518,7 @@ install_chart() {
   # which enable_edge turns on in a second step; the waits are explicit.
   "$HELM" upgrade --install "$RELEASE" "$CHART" \
     --namespace "$RELEASE_NS" --create-namespace "${HELM_ARGS[@]}" --timeout "$TIMEOUT"
+  apply_tour_break_glass_secret
   log "waiting for the components"
   wait_database
   "$KUBECTL" -n "$CP_NS" rollout status statefulset/zeroray-minio --timeout "$TIMEOUT"
@@ -1055,6 +1056,10 @@ check_lb_keycloak() {
 # holds none of them. --keycloak-admin adds keycloak_admin: a realm user with
 # only the realm-management roles for users and groups, for the tour features
 # that change group membership or create accounts (capability keycloak-admin).
+# --security-key user-allowed gives the allowed user the realm role
+# zeroray-security-key instead of TOTP: its first sign-in registers a
+# security key through the realm's setup subflow (amr hwk), which the
+# tour's virtual authenticator answers (login.portal-security-key, FR-IDN-04).
 # Each admin role has a realm group of its own, which
 # gets an admin role mapping to exactly that role here. Needs the Keycloak
 # port-forward of write_e2e_env and IDP_ID.
@@ -1064,7 +1069,7 @@ create_tour_accounts() {
   # The administrator's password goes on stdin, never on a command line.
   mappings=$(secret_value keycloak-admin-password | python3 "$ROOT/test/e2e/tour/bin/keycloak-accounts.py" \
     --base-url "http://$KEYCLOAK_HOST:$KEYCLOAK_PORT" --connect "127.0.0.1:$KEYCLOAK_LOCAL_PORT" \
-    --realm "$REALM_NAME" --keycloak-admin --out "$out") || die "cannot create the feature tour accounts"
+    --realm "$REALM_NAME" --keycloak-admin --security-key user-allowed --out "$out") || die "cannot create the feature tour accounts"
   [[ -s "$out" ]] || die "no feature tour secrets file"
   start_admin_api
   admin_api GET /admin-role-mappings > "$WORK/role-mappings.json" \
@@ -1127,6 +1132,7 @@ write_e2e_env() {
   echo "$pf" > "$dir/keycloak-port-forward.pid"
   check_host_keycloak
   create_tour_accounts "$dir/tour-secrets.json"
+  if [[ "$TOUR_KIT" == "1" ]]; then merge_tour_secret "$dir/tour-secrets.json" break_glass "$WORK/break-glass/tour.json"; fi
   local tmp="$E2E_ENV_FILE.tmp.$$"
   (
     umask 077
@@ -1217,6 +1223,53 @@ setup_tour_kit() {
   ( set -a; . "$E2E_ENV_FILE"; set +a
     cd "$ROOT" && go run ./test/e2e/cmd/tourprepare -image "zeroray/tourkit:$IMAGE_TAG" ) \
     || die "cannot set up the tour kit applications"
+}
+
+# Break-glass account for the feature tour (login.break-glass, FR-ADM-02,
+# issue #158). prepare_tour_break_glass generates a random password, its
+# Argon2id hash and a TOTP secret (test/e2e/cmd/tourbreakglass) into
+# $WORK/break-glass (0700/0600) and passes the hash and the secret to the
+# control plane through controlplane.extraEnv from the Secret
+# $TOUR_BREAK_GLASS_SECRET, as the administrator guide (section 18)
+# describes. The account can sign in only while the setting
+# break_glass.enabled is on, which stays off: the tour feature turns it on
+# for its run and off again. apply_tour_break_glass_secret writes the Secret
+# once the control plane namespace exists (after the install, and again
+# after the restore of the backup drill, which deletes the namespace); the
+# control plane container waits for it. The tour secrets get the user name,
+# password and TOTP secret as break_glass (write_e2e_env); nothing of it is
+# printed.
+TOUR_BREAK_GLASS_SECRET=zeroray-tour-break-glass
+prepare_tour_break_glass() {
+  [[ "$TOUR_KIT" == "1" ]] || return 0
+  (cd "$ROOT" && go run ./test/e2e/cmd/tourbreakglass -out "$WORK/break-glass") \
+    || die "cannot create the tour's break-glass account (test/e2e/cmd/tourbreakglass)"
+  local ref='{"name":"%s","valueFrom":{"secretKeyRef":{"name":"%s","key":"%s"}}}'
+  # shellcheck disable=SC2059 # the format is the fixed JSON above
+  HELM_ARGS+=(--set-json "controlplane.extraEnv=[$(printf "$ref" ZERORAY_IDENTITY_BREAK_GLASS_PASSWORD_HASH "$TOUR_BREAK_GLASS_SECRET" password-hash),$(printf "$ref" ZERORAY_IDENTITY_BREAK_GLASS_TOTP_SECRET "$TOUR_BREAK_GLASS_SECRET" totp-secret)]")
+}
+apply_tour_break_glass_secret() {
+  [[ "$TOUR_KIT" == "1" ]] || return 0
+  "$KUBECTL" -n "$CP_NS" create secret generic "$TOUR_BREAK_GLASS_SECRET" \
+    --from-file=password-hash="$WORK/break-glass/password-hash" --from-file=totp-secret="$WORK/break-glass/totp-secret" \
+    --dry-run=client -o yaml | "$KUBECTL" apply -f - >/dev/null \
+    || die "cannot write the Secret $CP_NS/$TOUR_BREAK_GLASS_SECRET"
+}
+
+# merge_tour_secret <secrets file> <key> <json file>: sets <key> of the tour
+# secrets file to the JSON object in <json file>, keeping mode 0600.
+merge_tour_secret() {
+  python3 -c '
+import json, os, sys
+path, key, src = sys.argv[1:]
+doc = json.load(open(path))
+doc[key] = json.load(open(src))
+fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump(doc, f, indent=2)
+    f.write("\n")
+os.replace(path + ".tmp", path)
+os.chmod(path, 0o600)' "$1" "$2" "$3" || die "cannot add $2 to the tour secrets"
 }
 
 # check_acme_ca: the private ACME CA (FR-CRT-03, FR-CRT-04, ADR-0056). The
@@ -1334,6 +1387,7 @@ check_backup_restore() {
   "$KUBECTL" delete namespace "$CP_NS" "$DP_NS" "$IDP_NS" --wait --timeout "$TIMEOUT" >/dev/null
   log "drill: installation deleted; restoring"
   RELEASE="$RELEASE" RELEASE_NS="$RELEASE_NS" KUBECTL="$KUBECTL" "$ROOT/deploy/backup/restore.sh" secrets "$WORK/backup/secrets"
+  apply_tour_break_glass_secret
   "$HELM" upgrade --install "$RELEASE" "$CHART" --namespace "$RELEASE_NS" --create-namespace \
     "${HELM_ARGS[@]}" --set controlplane.replicas=0 --set acmeCA.replicas=0 --timeout "$TIMEOUT" >/dev/null
   "$KUBECTL" -n "$CP_NS" rollout status statefulset/zeroray-postgresql --timeout "$TIMEOUT" >/dev/null
@@ -1400,6 +1454,7 @@ main() {
       --set "database.cloudnativepg.instances=$CNPG_INSTANCES" --set database.cloudnativepg.storage.size=1Gi)
   fi
   trap cleanup EXIT
+  prepare_tour_break_glass
   local start; start=$(date +%s)
   log "helm lint and chart tests"
   "$HELM" lint "$CHART" "${HELM_ARGS[@]}" >/dev/null

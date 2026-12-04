@@ -3,7 +3,10 @@
 // next to the kit's echo target (test/e2e/tour/kit/compose.echo.yaml) and
 // the sample remote-access targets, publishes the applications that the k3d
 // profile lists as existing_apps (test/e2e/tour/profiles/k3d.yaml), and
-// gives them one policy that allows ZERORAY_E2E_ALLOWED_GROUP. It reads the
+// gives them one policy that allows ZERORAY_E2E_ALLOWED_GROUP. It also
+// creates the kit's self-signed certificate (CertificateName), so that the
+// certificate list of the installation is not empty (certificates.inventory).
+// It reads the
 // same ZERORAY_E2E_* variables as the Go suite (ZERORAY_E2E_TARGET=live);
 // deploy/ci/k3d-install.sh runs it after writing them.
 //
@@ -37,6 +40,14 @@ import (
 
 // RayName is the kit ray's name and Compose project suffix.
 const RayName = "tour-kit"
+
+// CertificateName and CertificateHost name the kit's self-signed
+// certificate. No application uses the host name, so the data plane never
+// serves it to a browser.
+const (
+	CertificateName = "Tour kit certificate"
+	CertificateHost = "tour-kit-certificate.zeroray.localhost"
+)
 
 // App is one application of the kit, as the k3d profile names it.
 type App struct {
@@ -104,6 +115,9 @@ func run(compose, echoHost, image string) error {
 	apps := Apps(echoHost, remote)
 
 	if err := removeApps(ctx, sys, apps); err != nil {
+		return err
+	}
+	if err := replaceCertificate(ctx, sys); err != nil {
 		return err
 	}
 	// The ray keeps its identity in the Compose volume: remove the
@@ -226,4 +240,42 @@ func createApp(ctx context.Context, sys harness.System, group uuid.UUID, a App, 
 		out.ETag = *res.JSON201.Etag
 	}
 	return out, nil
+}
+
+// replaceCertificate deletes earlier kit certificates and creates a new
+// self-signed one, valid for 90 days (section 5.10).
+func replaceCertificate(ctx context.Context, sys harness.System) error {
+	src := adminapi.ListCertificatesParamsSource("self_signed")
+	res, err := sys.Admin().ListCertificatesWithResponse(ctx, &adminapi.ListCertificatesParams{Source: &src})
+	if err != nil {
+		return err
+	}
+	if res.JSON200 == nil {
+		return fmt.Errorf("list certificates: status %d", res.StatusCode())
+	}
+	for _, c := range res.JSON200.Items {
+		if c.Name != CertificateName || c.Id == nil || c.Etag == nil {
+			continue
+		}
+		del, err := sys.Admin().DeleteCertificateWithResponse(ctx, *c.Id, &adminapi.DeleteCertificateParams{IfMatch: *c.Etag})
+		if err != nil {
+			return err
+		}
+		if del.StatusCode() != http.StatusNoContent && del.StatusCode() != http.StatusNotFound {
+			return fmt.Errorf("delete earlier kit certificate: status %d", del.StatusCode())
+		}
+	}
+	raw, err := json.Marshal(map[string]any{"name": CertificateName, "source": "self_signed", "hostnames": []string{CertificateHost}})
+	if err != nil {
+		return err
+	}
+	cr, err := sys.Admin().CreateCertificateWithBodyWithResponse(ctx, "application/json", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	if cr.JSON201 == nil {
+		return fmt.Errorf("create kit certificate: status %d", cr.StatusCode())
+	}
+	fmt.Printf("tourprepare: %s (self_signed, %s)\n", CertificateName, CertificateHost)
+	return nil
 }

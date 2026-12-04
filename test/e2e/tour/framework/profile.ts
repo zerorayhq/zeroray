@@ -46,6 +46,12 @@ export interface Profile {
   allow_not_run: Record<string, string>;
   siem_sink: string;
   webhook_stub: string;
+  /**
+   * Kit hook: a shell command the tour runs with a subcommand and its
+   * arguments for changes no API offers (framework/kit.ts kitHook,
+   * kit/k3d-hook.sh), or none. Capability kit-ray.
+   */
+  kit_cmd: string;
   browsers: Browser[];
   existing_apps: ExistingApp[];
   /** Product version the installation must report; empty accepts any. */
@@ -65,6 +71,7 @@ const stringFields = [
   'ca_file',
   'siem_sink',
   'webhook_stub',
+  'kit_cmd',
   'expect_version',
 ] as const;
 
@@ -118,6 +125,7 @@ export function loadProfile(env: NodeJS.ProcessEnv = process.env): Profile {
     allow_not_run: (raw.allow_not_run as Record<string, string> | undefined) ?? {},
     siem_sink: String(raw.siem_sink ?? 'none'),
     webhook_stub: String(raw.webhook_stub ?? 'none'),
+    kit_cmd: String(raw.kit_cmd ?? 'none'),
     browsers: (raw.browsers as Browser[] | undefined) ?? ['chrome'],
     existing_apps: (raw.existing_apps as ExistingApp[] | undefined) ?? [],
     expect_version: raw.expect_version as string | undefined,

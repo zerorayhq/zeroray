@@ -127,6 +127,10 @@
       "type": "string",
       "description": "none, or the URL of a webhook stub the tour can read back."
     },
+    "kit_cmd": {
+      "type": "string",
+      "description": "none, or the kit hook: a shell command, run from test/e2e/tour, that takes a subcommand and its arguments (recording-storage stop|start, ...; kit/k3d-hook.sh) for changes to the installation that no API offers. Its presence gives capability kit-ray."
+    },
     "browsers": {
       "type": "array",
       "minItems": 1,

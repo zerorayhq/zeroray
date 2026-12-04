@@ -63,6 +63,13 @@ export interface TourContext {
    * send a wrong code and require the identity provider to keep the page.
    */
   userAccount(account: Account, opts?: { badSetupCodeFirst?: boolean }): Promise<UserActor & { rejectedBadCode: boolean }>;
+  /**
+   * A new admin session of the break-glass account of the secrets file
+   * (capability break-glass), signed in on the admin login page's emergency
+   * form in the sign-in child process. The setting break_glass.enabled must
+   * be on.
+   */
+  breakGlass(): Promise<AdminActor>;
   /** A browser page without any session (a visitor). */
   anonymous(): Promise<Page>;
   /** Runs catalogue step n (1-based) or the expectations ('expect'), named with the catalogue's text. */
@@ -205,6 +212,15 @@ async function runFeature(
         factor: s.factor,
         rejectedBadCode: s.rejectedBadCode === true,
       };
+    },
+    async breakGlass() {
+      const bg = secrets.break_glass;
+      if (!bg) throw new NotRun('the secrets file has no break_glass account');
+      const s = await signIn({ browser, profile, account: { username: bg.username, password: bg.password, totp_seed: bg.totp_seed }, surface: 'admin', breakGlass: true });
+      const context = await newContext(s.state);
+      const page = await context.newPage();
+      contexts.push({ role: 'break-glass', page });
+      return { role: 'system-admin', username: bg.username, context, page, ui: new AdminUi(page, profile.admin_url), api: new AdminApi(context.request, `${profile.admin_url}/api/admin/v1`) };
     },
     async anonymous() {
       const context = await pw.newContext({ ignoreHTTPSErrors: profile.tls_insecure || Boolean(profile.ca_file) });
