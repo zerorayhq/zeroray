@@ -426,3 +426,171 @@ DRY_RUN=1 DELETE_DATA="" REMOVING_K3S=$REMOVING uninstall_host 2>&1 | grep 40-ze
 		})
 	}
 }
+
+// privateHelmPrelude points the installer's Helm paths into the test
+// directory and puts an operator's Helm v2 on the PATH and at the path where
+// installers up to v0.1.0 put theirs ($HELM_BIN).
+const privateHelmPrelude = `HELM_DIR=$TEST_DIR/lib/zeroray
+HELM=$HELM_DIR/helm
+HELM_BIN=$TEST_DIR/usr-local-bin/helm
+mkdir -p "$TEST_DIR/usr-local-bin"
+printf '#!/bin/sh\necho v2.17.0+ga690bad\n' > "$HELM_BIN"; chmod 755 "$HELM_BIN"
+cp "$HELM_BIN" "$TEST_DIR/bin/helm"
+operator_untouched() {
+  grep -q v2.17.0 "$HELM_BIN" && grep -q v2.17.0 "$TEST_DIR/bin/helm" && echo "operator helm untouched" || echo "operator helm CHANGED"
+}
+`
+
+// TestSingleNodePrivateHelm_NFR_OPS_01 (#175): the installer puts its pinned
+// Helm in a directory of its own and calls it by path; a Helm of the
+// operator's (here v2, on the PATH and in /usr/local/bin) is neither used,
+// replaced nor marked as the installer's.
+func TestSingleNodePrivateHelm_NFR_OPS_01(t *testing.T) {
+	t.Run("from the bundle", func(t *testing.T) {
+		r, _ := runSourced(t, "", privateHelmPrelude+`BUNDLE=1
+HERE=$TEST_DIR/bundle
+mkdir -p "$HERE/bin"
+printf '#!/bin/sh\necho v3.19.0+g3d8990f\n' > "$HERE/bin/helm"; chmod 755 "$HERE/bin/helm"
+install_helm
+cmp -s "$HERE/bin/helm" "$HELM" && echo "private helm from bundle"
+"$HELM" version --short
+operator_untouched
+[[ -e "$STATE_DIR/$MARK_HELM" ]] && echo "marker written" || echo "no marker"
+install_helm && echo "second run ok"
+`)
+		for _, w := range []string{"private helm from bundle", "v3.19.0+g3d8990f", "operator helm untouched", "no marker", "second run ok"} {
+			if !strings.Contains(r.out, w) {
+				t.Errorf("output lacks %q\n%s", w, r.out)
+			}
+		}
+	})
+	t.Run("downloaded, checksum verified, once", func(t *testing.T) {
+		for _, tool := range []string{"sha256sum", "tar"} {
+			if _, err := exec.LookPath(tool); err != nil {
+				t.Skip(tool + " not found")
+			}
+		}
+		// curl serves the files from $TEST_DIR/dl and logs each download.
+		r, _ := runSourced(t, "", privateHelmPrelude+`BUNDLE=""
+arch=amd64; [[ "$(uname -m)" == aarch64 ]] && arch=arm64
+f=helm-$HELM_VERSION-linux-$arch.tar.gz
+mkdir -p "$TEST_DIR/dl/linux-$arch"
+printf '#!/bin/sh\necho %s+gpinned\n' "$HELM_VERSION" > "$TEST_DIR/dl/linux-$arch/helm"; chmod 755 "$TEST_DIR/dl/linux-$arch/helm"
+tar -czf "$TEST_DIR/dl/$f" -C "$TEST_DIR/dl" "linux-$arch/helm"
+( cd "$TEST_DIR/dl" && sha256sum "$f" > "$f.sha256sum" )
+cat > "$TEST_DIR/bin/curl" <<'SH'
+#!/bin/sh
+url=; out=
+while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift ;; -*) ;; *) url=$1 ;; esac; shift; done
+echo "curl $url" >> "$STUB_LOG"
+cp "$TEST_DIR/dl/${url##*/}" "$out"
+SH
+chmod 755 "$TEST_DIR/bin/curl"
+install_helm
+"$HELM" version --short
+operator_untouched
+echo "state: $(ls "$STATE_DIR" | tr '\n' ' ')"
+install_helm && echo "second run ok"
+`)
+		for _, w := range []string{"v3.19.0+gpinned", "operator helm untouched", "second run ok"} {
+			if !strings.Contains(r.out, w) {
+				t.Errorf("output lacks %q\n%s", w, r.out)
+			}
+		}
+		if regexp.MustCompile(`state: \S`).MatchString(r.out) {
+			t.Errorf("the download left files in STATE_DIR\n%s", r.out)
+		}
+		if n := strings.Count(r.calls, "curl https://get.helm.sh/"); n != 2 {
+			t.Errorf("%d downloads, want 2 (archive and checksum, first run only)\n%s", n, r.calls)
+		}
+	})
+	t.Run("a bad checksum installs nothing", func(t *testing.T) {
+		r, _ := runSourced(t, "", privateHelmPrelude+`BUNDLE=""
+cat > "$TEST_DIR/bin/curl" <<'SH'
+#!/bin/sh
+url=; out=
+while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift ;; -*) ;; *) url=$1 ;; esac; shift; done
+case "$url" in
+  *.sha256sum) echo "0000000000000000000000000000000000000000000000000000000000000000  ${url##*/}" | sed 's/.sha256sum$//' > "$out" ;;
+  *) echo junk > "$out" ;;
+esac
+SH
+chmod 755 "$TEST_DIR/bin/curl"
+( install_helm ) && echo "installed" || echo "refused"
+[[ -e "$HELM" ]] && echo "private helm present" || echo "no private helm"
+operator_untouched
+`)
+		for _, w := range []string{"checksum mismatch", "refused", "no private helm", "operator helm untouched"} {
+			if !strings.Contains(r.out, w) {
+				t.Errorf("output lacks %q\n%s", w, r.out)
+			}
+		}
+	})
+	t.Run("the removal uses the installer's Helm, else the PATH's", func(t *testing.T) {
+		r, _ := runSourced(t, "", privateHelmPrelude+`echo "before: $(uninstall_helm)"
+mkdir -p "$HELM_DIR"; printf '#!/bin/sh\n' > "$HELM"; chmod 755 "$HELM"
+echo "after: $(uninstall_helm)"
+`)
+		if !regexp.MustCompile(`before: \S+/bin/helm\n`).MatchString(r.out) || !regexp.MustCompile(`after: \S+/lib/zeroray/helm\n`).MatchString(r.out) {
+			t.Errorf("uninstall_helm picked the wrong Helm\n%s", r.out)
+		}
+	})
+}
+
+// uninstallHostPrelude keeps uninstall_host inside the test directory.
+const uninstallHostPrelude = `K3S_REGISTRIES=$TEST_DIR/k3s/registries.yaml
+GEOIP_SCRIPT=$TEST_DIR/geoip-update
+GEOIP_UNIT=zeroray-test-absent-unit
+GEOIP_USER=zeroray-test-absent-user
+DATA_DIR=$TEST_DIR/data
+DELETE_DATA=""
+`
+
+// TestSingleNodeUninstallPrivateHelm_NFR_OPS_01 (#175): the removal deletes
+// the installer's own Helm and its directory, keeps a Helm of the
+// operator's in /usr/local/bin, and still removes one there that an
+// installer up to v0.1.0 marked as its own.
+func TestSingleNodeUninstallPrivateHelm_NFR_OPS_01(t *testing.T) {
+	const snippet = privateHelmPrelude + uninstallHostPrelude + `mkdir -p "$HELM_DIR"; printf '#!/bin/sh\n' > "$HELM"; chmod 755 "$HELM"
+for f in $STATE_FILES; do : > "$STATE_DIR/$f"; done
+uninstall_host
+[[ -e "$HELM" ]] && echo "private helm stays" || echo "private helm gone"
+[[ -d "$HELM_DIR" ]] && echo "private dir stays" || echo "private dir gone"
+[[ -e "$HELM_BIN" ]] && echo "usr-local helm stays" || echo "usr-local helm gone"
+`
+	t.Run("operator's Helm", func(t *testing.T) {
+		r, _ := runSourced(t, "", snippet, "STATE_FILES=.zeroray-install-state found-helm")
+		for _, w := range []string{"private helm gone", "private dir gone", "usr-local helm stays", "not installed by this script"} {
+			if !strings.Contains(r.out, w) {
+				t.Errorf("output lacks %q\n%s", w, r.out)
+			}
+		}
+	})
+	t.Run("marked by an earlier version", func(t *testing.T) {
+		r, _ := runSourced(t, "", snippet, "STATE_FILES=.zeroray-install-state installed-helm")
+		for _, w := range []string{"private helm gone", "usr-local helm gone", "installed by an earlier version of this script"} {
+			if !strings.Contains(r.out, w) {
+				t.Errorf("output lacks %q\n%s", w, r.out)
+			}
+		}
+	})
+	t.Run("dry run changes nothing", func(t *testing.T) {
+		r, _ := runSourced(t, "", "DRY_RUN=1\n"+snippet, "STATE_FILES=.zeroray-install-state installed-helm")
+		for _, w := range []string{"lib/zeroray/helm (this installer's own Helm)", "private helm stays", "private dir stays", "usr-local helm stays"} {
+			if !strings.Contains(r.out, w) {
+				t.Errorf("output lacks %q\n%s", w, r.out)
+			}
+		}
+	})
+	t.Run("a directory with other files stays", func(t *testing.T) {
+		r, _ := runSourced(t, "", privateHelmPrelude+uninstallHostPrelude+`mkdir -p "$HELM_DIR"; : > "$HELM_DIR/notes"
+uninstall_host
+[[ -d "$HELM_DIR" ]] && echo "private dir stays"
+`)
+		for _, w := range []string{"not present", "not empty", "private dir stays"} {
+			if !strings.Contains(r.out, w) {
+				t.Errorf("output lacks %q\n%s", w, r.out)
+			}
+		}
+	})
+}

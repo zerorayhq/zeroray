@@ -163,6 +163,15 @@ browsers reach a single node with publicly trusted certificates before the contr
    operator may have installed the same version. To make the guess unnecessary from now on, the first run of
    a marker-aware installer records K3s or Helm it finds already installed as the operator's (`found-k3s`,
    `found-helm`), which the removal never offers to remove.
+14. **The installer's own Helm (issue #175).** Up to v0.1.0 the installer put its pinned Helm in
+   `/usr/local/bin/helm` whenever the `helm` on the `PATH` was missing or not v3, and so replaced an operator's
+   Helm v2 or v4 without asking. From then on it installs the pinned Helm (from the bundle, or downloaded and
+   checksum verified from a checkout) as `/usr/local/lib/zeroray/helm`, a directory of its own, and calls it by
+   path (`$HELM`) for every Helm command, also when the operator has a Helm v3: one tested version, and nothing
+   on the `PATH` changes. It no longer writes the `installed-helm` marker. The removal deletes the private copy
+   and its directory when empty; it uses the private copy for `helm uninstall`, else the `helm` on the `PATH`
+   (installations of earlier versions). A `/usr/local/bin/helm` is removed only as before: with the
+   `installed-helm` marker of an earlier version, or as rc.1 and rc.2 Helm after confirmation (decision 13).
 
 ## Consequences
 

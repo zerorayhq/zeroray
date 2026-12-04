@@ -64,8 +64,9 @@
 #                        the front, the ray, the CoreDNS key, the K3s
 #                        drop-ins that disable Traefik and pin the node
 #                        name, the GeoIP refresh and
-#                        its user, Helm and the registry credentials (if this
-#                        script installed them) and the images
+#                        its user, the installer's own Helm, the registry
+#                        credentials (if this script wrote them) and the
+#                        images
 #   UNINSTALL_DATA       1: also delete the data (namespaces with their
 #                        volumes, database, recordings, keys, /var/lib/zeroray
 #                        and STATE_DIR); 0: keep it. Unset, the script asks on
@@ -185,6 +186,14 @@ K3S_REGISTRIES=$K3S_DIR/registries.yaml
 K3S_UNINSTALL=/usr/local/bin/k3s-uninstall.sh
 # Local-path volumes of the bundled K3s storage class.
 K3S_STORAGE=/var/lib/rancher/k3s/storage
+# The installer's own pinned Helm (issue #175): in a directory of its own,
+# called by path, never on the PATH. A Helm of the operator's, in
+# /usr/local/bin or elsewhere, is neither used, replaced nor removed.
+HELM_DIR=/usr/local/lib/zeroray
+HELM=$HELM_DIR/helm
+# Where installers up to v0.1.0 put Helm when it was missing or not v3. The
+# removal deletes it only with this installer's marker ($MARK_HELM) or, for
+# rc.1 and rc.2, after a confirmation (UNINSTALL_UNMARKED).
 HELM_BIN=/usr/local/bin/helm
 COREDNS_KEY=zeroray.override
 GEOIP_PV=zeroray-geoip
@@ -193,6 +202,7 @@ GEOIP_UNIT=zeroray-geoip-update
 GEOIP_SCRIPT=/usr/local/sbin/zeroray-geoip-update
 # Markers in STATE_DIR: what this script installed itself and may remove.
 MARK_K3S=installed-k3s
+# Written by installers up to v0.1.0 for $HELM_BIN; no longer written.
 MARK_HELM=installed-helm
 MARK_REGISTRIES=wrote-registries
 # K3s or Helm that the first run of a marker-aware installer found already
@@ -242,7 +252,7 @@ cleanup() {
     off=$?
     set -e
     if (( off != 0 )); then
-      log "WARNING: the break-glass token may still be on. Recover with: helm -n $RELEASE_NS status $RELEASE (if pending-upgrade: helm -n $RELEASE_NS rollback $RELEASE), then rerun this script, or: helm upgrade $RELEASE $CHART -n $RELEASE_NS --reuse-values --set controlplane.breakGlassToken.generate=false && kubectl -n $CP_NS patch secret zeroray-generated --type=json -p '[{\"op\":\"remove\",\"path\":\"/data/break-glass-token\"}]'"
+      log "WARNING: the break-glass token may still be on. Recover with: $HELM -n $RELEASE_NS status $RELEASE (if pending-upgrade: $HELM -n $RELEASE_NS rollback $RELEASE), then rerun this script, or: $HELM upgrade $RELEASE $CHART -n $RELEASE_NS --reuse-values --set controlplane.breakGlassToken.generate=false && kubectl -n $CP_NS patch secret zeroray-generated --type=json -p '[{\"op\":\"remove\",\"path\":\"/data/break-glass-token\"}]'"
       (( rc != 0 )) || rc=1
     fi
   fi
@@ -532,23 +542,34 @@ pull_images() {
   done
 }
 
+# place_helm <binary>: installs it as $HELM, replaced in one rename so that
+# a helm still running is never half written.
+place_helm() {
+  install -d -m 755 "$HELM_DIR"
+  install -m 755 "$1" "$HELM.tmp"
+  mv -f -- "$HELM.tmp" "$HELM"
+}
+
+# Installs the pinned Helm as $HELM, from the bundle or from get.helm.sh
+# (checksum verified), unless that version is already there. Never touches
+# a helm on the PATH (issue #175).
 install_helm() {
-  if command -v helm >/dev/null && [[ "$(helm version --short 2>/dev/null)" == v3.* ]]; then return 0; fi
+  local arch=amd64 f
   if [[ -n "$BUNDLE" && -x "$HERE/bin/helm" ]]; then
-    install -m 755 "$HERE/bin/helm" "$HELM_BIN"
-    : > "$STATE_DIR/$MARK_HELM"
+    if [[ -x "$HELM" ]] && cmp -s "$HERE/bin/helm" "$HELM"; then return 0; fi
+    log "Helm from the bundle as $HELM"
+    place_helm "$HERE/bin/helm"
     return 0
   fi
-  local arch=amd64 f
+  if [[ -x "$HELM" && "$("$HELM" version --short 2>/dev/null)" == "$HELM_VERSION"+* ]]; then return 0; fi
   [[ "$(uname -m)" == aarch64 ]] && arch=arm64
   f=helm-$HELM_VERSION-linux-$arch.tar.gz
-  log "Helm $HELM_VERSION"
+  log "Helm $HELM_VERSION as $HELM"
   curl -sfL "https://get.helm.sh/$f" -o "$STATE_DIR/$f"
   curl -sfL "https://get.helm.sh/$f.sha256sum" -o "$STATE_DIR/$f.sha256sum"
   ( cd "$STATE_DIR" && sha256sum -c "$f.sha256sum" >/dev/null ) || die "Helm download checksum mismatch"
   tar -xzf "$STATE_DIR/$f" -C "$STATE_DIR" "linux-$arch/helm"
-  install -m 755 "$STATE_DIR/linux-$arch/helm" "$HELM_BIN"
-  : > "$STATE_DIR/$MARK_HELM"
+  place_helm "$STATE_DIR/linux-$arch/helm"
   rm -rf "${STATE_DIR:?}/linux-$arch" "${STATE_DIR:?}/$f" "${STATE_DIR:?}/$f.sha256sum"
 }
 
@@ -557,7 +578,7 @@ install_helm() {
 reset_install() {
   [[ -n "$RESET" ]] || return 0
   log "RESET: removing the earlier installation and its data"
-  helm uninstall "$RELEASE" --namespace "$RELEASE_NS" --wait --timeout "$TIMEOUT" >/dev/null 2>&1 || true
+  "$HELM" uninstall "$RELEASE" --namespace "$RELEASE_NS" --wait --timeout "$TIMEOUT" >/dev/null 2>&1 || true
   kubectl delete namespace "${ZERORAY_NAMESPACES[@]}" --ignore-not-found --wait --timeout=10m >/dev/null
   drop_coredns_key
   rm -f "${STATE_DIR:?}/join-ca-fingerprint" "${STATE_DIR:?}/ray-group"
@@ -794,7 +815,7 @@ print(json.dumps(sorted(out, key=lambda c: (ipaddress.ip_network(c).version, ipa
   args+=("${GEOIP_ARGS[@]}")
   [[ -z "$EXTRA_VALUES" ]] || args+=(-f "$EXTRA_VALUES")
   log "helm upgrade --install (break-glass token $([[ "$BREAK_GLASS" == true ]] && echo on || echo off))"
-  helm upgrade --install "$RELEASE" "$CHART" --namespace "$RELEASE_NS" --create-namespace "${args[@]}" --timeout "$TIMEOUT" >/dev/null
+  "$HELM" upgrade --install "$RELEASE" "$CHART" --namespace "$RELEASE_NS" --create-namespace "${args[@]}" --timeout "$TIMEOUT" >/dev/null
   kubectl -n "$CP_NS" rollout status statefulset/zeroray-postgresql --timeout "$TIMEOUT" >/dev/null
   kubectl -n "$IDP_NS" rollout status deployment/zeroray-keycloak --timeout "$TIMEOUT" >/dev/null
   kubectl -n "$CP_NS" rollout status deployment/zeroray-controlplane --timeout "$TIMEOUT" >/dev/null
@@ -1926,11 +1947,19 @@ drop_coredns_key() {
     -p "[{\"op\":\"remove\",\"path\":\"/data/$COREDNS_KEY\"}]" >/dev/null 2>&1 || true
 }
 
+# uninstall_helm: the Helm the removal uses: the installer's own, else the
+# one on the PATH (installations by v0.1.0 and earlier), else empty.
+uninstall_helm() {
+  if [[ -x "$HELM" ]]; then printf '%s\n' "$HELM"; else command -v helm || true; fi
+}
+
 uninstall_cluster() {
   collect_images
-  if command -v helm >/dev/null && helm status "$RELEASE" --namespace "$RELEASE_NS" >/dev/null 2>&1; then
+  local helm
+  helm=$(uninstall_helm)
+  if [[ -n "$helm" ]] && "$helm" status "$RELEASE" --namespace "$RELEASE_NS" >/dev/null 2>&1; then
     act "uninstall Helm release $RELEASE (namespace $RELEASE_NS)" \
-      helm uninstall "$RELEASE" --namespace "$RELEASE_NS" --wait --timeout "$TIMEOUT" >/dev/null
+      "$helm" uninstall "$RELEASE" --namespace "$RELEASE_NS" --wait --timeout "$TIMEOUT" >/dev/null
   else
     log "Helm release $RELEASE: not installed"
   fi
@@ -2036,8 +2065,18 @@ uninstall_host() {
   else
     log "K3s node name drop-in $K3S_NODE_DROPIN: not present"
   fi
+  if [[ -e "$HELM" ]]; then
+    act "remove $HELM (this installer's own Helm)" rm -f -- "$HELM" "$HELM.tmp"
+  else
+    log "this installer's Helm $HELM: not present"
+  fi
+  if [[ -d "$HELM_DIR" ]]; then
+    # Only when empty: anything else in it is not this script's.
+    if [[ -n "$DRY_RUN" ]]; then log "dry run: would remove $HELM_DIR if empty"
+    else rmdir -- "$HELM_DIR" 2>/dev/null || log "kept $HELM_DIR: not empty"; fi
+  fi
   if [[ -e "$HELM_BIN" && -e "$STATE_DIR/$MARK_HELM" ]]; then
-    act "remove $HELM_BIN (installed by this script)" rm -f -- "$HELM_BIN" "$STATE_DIR/$MARK_HELM"
+    act "remove $HELM_BIN (installed by an earlier version of this script)" rm -f -- "$HELM_BIN" "$STATE_DIR/$MARK_HELM"
   elif [[ -e "$HELM_BIN" && -n "${HELM_UNMARKED:-}" && -n "${REMOVE_UNMARKED:-}" ]]; then
     act "remove $HELM_BIN $(unmarked_version helm) (installed by an installer before markers, confirmed)" rm -f -- "$HELM_BIN"
   elif [[ -e "$HELM_BIN" && -n "${HELM_UNMARKED:-}" ]]; then
