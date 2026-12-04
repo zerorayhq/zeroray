@@ -74,3 +74,5 @@ to 5, and needs its own contract change.
   so the policy engine's suite test and the oracle in `api/spec_policy_test.go` check the reason from the
   same vectors.
 - Consumers that do not know the value keep treating it as `policy_denied`, as section 4.2 requires.
+- ADR-0071 (issue #169) makes the sign-in that sets up a security key or TOTP report the factor in `amr` in the
+  realms ZeroRay ships, so a new user's first sign-in no longer meets this denial.

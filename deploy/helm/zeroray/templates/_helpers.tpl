@@ -460,7 +460,13 @@ MFA-per-policy rules (FR-IDN-04, issue #127). Keycloak's AMR mapper reports
 the reference value configured on each authenticator that ran, so the realm
 gets a browser flow whose password form says "pwd" and whose OTP form says
 "otp" (a TOTP login yields amr ["pwd","otp"]), and the
-zeroray-controlplane client gets the mapper. The pieces are the same as
+zeroray-controlplane client gets the mapper. A login that used no second
+factor runs the setup subflow: the OTP form, not configured, adds the
+CONFIGURE_TOTP required action, and an allow-access step records "otp"
+(config "amr setup default"). Keycloak issues the code only after that
+action has accepted a code from the new authenticator, so the login that
+sets up TOTP counts as a second factor (issue #169); a required action
+alone adds nothing to amr. The pieces are the same as
 in WS0's realm fixture (#126, aliases "amr pwd" and "amr otp", Keycloak's
 own export key "autheticatorFlow"), so a realm file that already has them is
 left as it is: an existing oidc-amr-mapper on the client, or a realm
@@ -484,20 +490,29 @@ slow OTP entry.
 {{- end -}}
 {{- end -}}
 {{- if not $r.browserFlow -}}
-{{- $top := dict "alias" "zeroray browser" "description" "Browser login: password, then TOTP; each step sets its amr value for ssoSessionMaxLifespan (FR-IDN-04). The TOTP enrollment login runs no OTP form, so its amr is empty." "providerId" "basic-flow" "topLevel" true "builtIn" false "authenticationExecutions" (list
+{{- $top := dict "alias" "zeroray browser" "description" "Browser login: password, then TOTP; each step sets its amr value for ssoSessionMaxLifespan (FR-IDN-04). A login that sets up TOTP gets amr otp from the setup subflow, and finishes only after the code is confirmed." "providerId" "basic-flow" "topLevel" true "builtIn" false "authenticationExecutions" (list
   (dict "authenticator" "auth-cookie" "requirement" "ALTERNATIVE" "priority" 10 "autheticatorFlow" false "userSetupAllowed" false)
   (dict "authenticator" "identity-provider-redirector" "requirement" "ALTERNATIVE" "priority" 25 "autheticatorFlow" false "userSetupAllowed" false)
   (dict "flowAlias" "zeroray browser forms" "requirement" "ALTERNATIVE" "priority" 30 "autheticatorFlow" true "userSetupAllowed" false)) -}}
-{{- $forms := dict "alias" "zeroray browser forms" "description" "Username and password form, then the OTP form." "providerId" "basic-flow" "topLevel" false "builtIn" false "authenticationExecutions" (list
+{{- $forms := dict "alias" "zeroray browser forms" "description" "Username and password form, then the OTP form, or the TOTP setup for a login that used no second factor." "providerId" "basic-flow" "topLevel" false "builtIn" false "authenticationExecutions" (list
   (dict "authenticator" "auth-username-password-form" "authenticatorConfig" "amr pwd" "requirement" "REQUIRED" "priority" 10 "autheticatorFlow" false "userSetupAllowed" false)
-  (dict "flowAlias" "zeroray browser otp" "requirement" "CONDITIONAL" "priority" 20 "autheticatorFlow" true "userSetupAllowed" false)) -}}
+  (dict "flowAlias" "zeroray browser otp" "requirement" "CONDITIONAL" "priority" 20 "autheticatorFlow" true "userSetupAllowed" false)
+  (dict "flowAlias" "zeroray browser second factor setup" "requirement" "CONDITIONAL" "priority" 30 "autheticatorFlow" true "userSetupAllowed" false)) -}}
 {{- $otp := dict "alias" "zeroray browser otp" "description" "OTP form for users with OTP configured (every fixture user must configure it)." "providerId" "basic-flow" "topLevel" false "builtIn" false "authenticationExecutions" (list
   (dict "authenticator" "conditional-user-configured" "requirement" "REQUIRED" "priority" 10 "autheticatorFlow" false "userSetupAllowed" false)
   (dict "authenticator" "auth-otp-form" "authenticatorConfig" "amr otp" "requirement" "REQUIRED" "priority" 20 "autheticatorFlow" false "userSetupAllowed" false)) -}}
-{{- $_ := set $r "authenticationFlows" (concat ($r.authenticationFlows | default list) (list $top $forms $otp)) -}}
+{{- $setup := dict "alias" "zeroray browser second factor setup" "description" "Runs when the login used no second factor (issue #169)." "providerId" "basic-flow" "topLevel" false "builtIn" false "authenticationExecutions" (list
+  (dict "authenticator" "conditional-credential" "authenticatorConfig" "no second factor used" "requirement" "REQUIRED" "priority" 0 "autheticatorFlow" false "userSetupAllowed" false)
+  (dict "flowAlias" "zeroray second factor setup default" "requirement" "REQUIRED" "priority" 10 "autheticatorFlow" true "userSetupAllowed" false)) -}}
+{{- $setupDefault := dict "alias" "zeroray second factor setup default" "description" "The user sets up TOTP: the OTP form adds the CONFIGURE_TOTP required action, and the login completes only after a valid code from the new authenticator. Allow access records amr otp for that login (FR-IDN-04, issue #169)." "providerId" "basic-flow" "topLevel" false "builtIn" false "authenticationExecutions" (list
+  (dict "authenticator" "auth-otp-form" "requirement" "REQUIRED" "priority" 10 "autheticatorFlow" false "userSetupAllowed" false)
+  (dict "authenticator" "allow-access-authenticator" "authenticatorConfig" "amr setup default" "requirement" "REQUIRED" "priority" 20 "autheticatorFlow" false "userSetupAllowed" false)) -}}
+{{- $_ := set $r "authenticationFlows" (concat ($r.authenticationFlows | default list) (list $top $forms $otp $setup $setupDefault)) -}}
 {{- $_ := set $r "authenticatorConfig" (concat ($r.authenticatorConfig | default list) (list
   (dict "alias" "amr pwd" "config" (dict "default.reference.value" "pwd" "default.reference.maxAge" $maxAge))
-  (dict "alias" "amr otp" "config" (dict "default.reference.value" "otp" "default.reference.maxAge" $maxAge)))) -}}
+  (dict "alias" "amr otp" "config" (dict "default.reference.value" "otp" "default.reference.maxAge" $maxAge))
+  (dict "alias" "amr setup default" "config" (dict "default.reference.value" "otp" "default.reference.maxAge" $maxAge))
+  (dict "alias" "no second factor used" "config" (dict "credentials" "otp" "included" "false")))) -}}
 {{- $_ := set $r "browserFlow" "zeroray browser" -}}
 {{- end -}}
 {{- range $cfg := ($r.authenticatorConfig | default list) -}}
@@ -570,7 +585,12 @@ and roles, so those scripts find everything in place and change nothing:
   ("zeroray browser second factor setup"): the default factor is REQUIRED,
   so a user without it sets it up before the login completes; users with
   the alternative role (zeroray-totp with webauthn, zeroray-security-key
-  with totp) set up the other factor instead;
+  with totp) set up the other factor instead; after the factor an
+  allow-access step records its amr value (configs "amr setup default" and
+  "amr setup alternative"), so the login that sets up a key or TOTP counts
+  as a second factor (issue #169): Keycloak issues the code only after the
+  required action has registered the key or accepted a code from the new
+  authenticator, while a required action alone adds nothing to amr;
 - enrolment comes from that flow, so no second-factor required action is a
   default action, and the realm's users lose a pending CONFIGURE_TOTP or
   webauthn-register (the realm attribute zeroraySecondFactor records the
@@ -596,7 +616,11 @@ browser otp" (WS0's realm fixture, or keycloak.bundled.amr.enabled).
 {{- $altAuth := "auth-otp-form" -}}
 {{- $otpPrio := 20 -}}
 {{- $keyPrio := 10 -}}
+{{- $defaultRef := "hwk" -}}
+{{- $altRef := "otp" -}}
 {{- if eq $first "totp" -}}
+{{- $defaultRef = "otp" -}}
+{{- $altRef = "hwk" -}}
 {{- $altRole = "zeroray-security-key" -}}
 {{- $defaultAuth = "auth-otp-form" -}}
 {{- $altAuth = "webauthn-authenticator" -}}
@@ -662,16 +686,20 @@ browser otp" (WS0's realm fixture, or keycloak.bundled.amr.enabled).
   (dict "flowAlias" $setupAlt "requirement" "CONDITIONAL" "priority" 20 "autheticatorFlow" true "userSetupAllowed" false))) -}}
 {{- $flows = append $flows (dict "alias" $setupDefault "description" (printf "Users without the role %s set up the default second factor." $altRole) "providerId" "basic-flow" "topLevel" false "builtIn" false "authenticationExecutions" (list
   (dict "authenticator" "conditional-user-role" "authenticatorConfig" "without the alternative role" "requirement" "REQUIRED" "priority" 0 "autheticatorFlow" false "userSetupAllowed" false)
-  (dict "authenticator" $defaultAuth "requirement" "REQUIRED" "priority" 10 "autheticatorFlow" false "userSetupAllowed" false))) -}}
+  (dict "authenticator" $defaultAuth "requirement" "REQUIRED" "priority" 10 "autheticatorFlow" false "userSetupAllowed" false)
+  (dict "authenticator" "allow-access-authenticator" "authenticatorConfig" "amr setup default" "requirement" "REQUIRED" "priority" 20 "autheticatorFlow" false "userSetupAllowed" false))) -}}
 {{- $flows = append $flows (dict "alias" $setupAlt "description" (printf "Users with the role %s set up the alternative second factor." $altRole) "providerId" "basic-flow" "topLevel" false "builtIn" false "authenticationExecutions" (list
   (dict "authenticator" "conditional-user-role" "authenticatorConfig" "with the alternative role" "requirement" "REQUIRED" "priority" 0 "autheticatorFlow" false "userSetupAllowed" false)
-  (dict "authenticator" $altAuth "requirement" "REQUIRED" "priority" 10 "autheticatorFlow" false "userSetupAllowed" false))) -}}
+  (dict "authenticator" $altAuth "requirement" "REQUIRED" "priority" 10 "autheticatorFlow" false "userSetupAllowed" false)
+  (dict "authenticator" "allow-access-authenticator" "authenticatorConfig" "amr setup alternative" "requirement" "REQUIRED" "priority" 20 "autheticatorFlow" false "userSetupAllowed" false))) -}}
 {{- $flows = append $flows (dict "alias" $deny "description" "Password grants are refused; users log in through the browser with a second factor." "providerId" "basic-flow" "topLevel" true "builtIn" false "authenticationExecutions" (list
   (dict "authenticator" "deny-access-authenticator" "requirement" "REQUIRED" "priority" 0 "autheticatorFlow" false "userSetupAllowed" false))) -}}
 {{- $_ := set $r "authenticationFlows" $flows -}}
 {{- /* Authenticator configurations, replaced by alias. */ -}}
 {{- $cfgs := dict
   "amr hwk" (dict "default.reference.value" "hwk" "default.reference.maxAge" $maxAge)
+  "amr setup default" (dict "default.reference.value" $defaultRef "default.reference.maxAge" $maxAge)
+  "amr setup alternative" (dict "default.reference.value" $altRef "default.reference.maxAge" $maxAge)
   "no second factor used" (dict "credentials" "otp##webauthn" "included" "false")
   "without the alternative role" (dict "condUserRole" $altRole "negate" "true")
   "with the alternative role" (dict "condUserRole" $altRole "negate" "false") -}}

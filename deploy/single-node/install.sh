@@ -866,8 +866,8 @@ k get roles/zeroray-totp $R >/dev/null 2>&1 || k create roles $R -s name=zeroray
   -s 'description=Sets up an authenticator app (TOTP) instead of a security key when security keys are the default.'
 k get roles/zeroray-security-key $R >/dev/null 2>&1 || k create roles $R -s name=zeroray-security-key \
   -s 'description=Sets up a security key instead of an authenticator app when TOTP is the default.'
-alt_role=zeroray-totp default_auth=webauthn-authenticator alt_auth=auth-otp-form
-[[ "$FIRST" == webauthn ]] || { alt_role=zeroray-security-key default_auth=auth-otp-form alt_auth=webauthn-authenticator; }
+alt_role=zeroray-totp default_auth=webauthn-authenticator alt_auth=auth-otp-form default_ref=hwk alt_ref=otp
+[[ "$FIRST" == webauthn ]] || { alt_role=zeroray-security-key default_auth=auth-otp-form alt_auth=webauthn-authenticator default_ref=otp alt_ref=hwk; }
 # subflow PARENT_URL ALIAS PRIORITY: a CONDITIONAL basic subflow.
 subflow() {
   local id; id=$(k get "$1" $R --fields id,displayName --format csv --noquotes | grep ",$2\$" | cut -d, -f1)
@@ -908,6 +908,13 @@ step "$FD" conditional-user-role 0 "without the alternative role" "{\"condUserRo
 step "$FA" conditional-user-role 0 "with the alternative role" "{\"condUserRole\":\"$alt_role\",\"negate\":\"false\"}"
 auth "$FD" "$default_auth"
 auth "$FA" "$alt_auth"
+# After the factor, allow access records its amr value: the login that sets
+# up a key or TOTP counts as a second factor (issue #169). Keycloak issues
+# the code only after the required action has registered the key or
+# accepted a code from the new authenticator; a required action alone adds
+# nothing to amr.
+step "$FD" allow-access-authenticator 20 "amr setup default" "{\"default.reference.value\":\"$default_ref\",\"default.reference.maxAge\":\"36000\"}"
+step "$FA" allow-access-authenticator 20 "amr setup alternative" "{\"default.reference.value\":\"$alt_ref\",\"default.reference.maxAge\":\"36000\"}"
 # The direct grant (password grant) bypasses the browser flow: with a public
 # client such as admin-cli a password alone yields a token, and with
 # manage-account that token can delete the user's security key. No component

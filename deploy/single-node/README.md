@@ -194,8 +194,10 @@ alternative. A user who has set up both may be asked for the one registered firs
 
 A second factor is always needed: a user who has none, a new user or one who removed their only key in the
 account console, has to set one up before the login completes. Removing a key does not end sessions that are
-already open. Password grants (logging in from a script with only a password) are refused for every client of
-the realm. These flows need Keycloak 26.4 or later; the bundled Keycloak is 26.8.2.
+already open. The login in which the user sets up the factor already counts as a login with it (`amr` `hwk` or
+`otp`), so applications whose MFA rule requires it open right away; rerunning the installer brings a realm of
+an earlier version in line. Password grants (logging in from a script with only a password) are refused for
+every client of the realm. These flows need Keycloak 26.4 or later; the bundled Keycloak is 26.8.2.
 
 **Users without a security key.** Assign the user the realm role `zeroray-totp` in Keycloak's admin console
 (Users, the user, Role mapping, Assign role, filter by realm roles): at the next login the user sets up an

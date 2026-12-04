@@ -1053,7 +1053,11 @@ func TestKeycloakRealmAMR_FR_IDN_04(t *testing.T) {
 			}
 			for _, e := range list(f, "authenticationExecutions") {
 				if isFlow(e) {
-					walk(str(e, "flowAlias"))
+					// The setup subflow's OTP form only adds the
+					// CONFIGURE_TOTP action; checked below.
+					if str(e, "flowAlias") != "zeroray browser second factor setup" {
+						walk(str(e, "flowAlias"))
+					}
 					continue
 				}
 				a := str(e, "authenticator")
@@ -1073,6 +1077,46 @@ func TestKeycloakRealmAMR_FR_IDN_04(t *testing.T) {
 		walk(str(r, "browserFlow"))
 		if refs["auth-username-password-form"] != "pwd" || refs["auth-otp-form"] != "otp" {
 			t.Errorf("%s: reference values = %v, want pwd and otp", name, refs)
+		}
+		// A login that used no second factor sets up TOTP, and that login
+		// counts as a second factor (issue #169): the OTP form adds the
+		// CONFIGURE_TOTP action, then allow access records "otp".
+		var forms, setupExec any
+		for _, e := range list(flows["zeroray browser forms"], "authenticationExecutions") {
+			if str(e, "flowAlias") == "zeroray browser second factor setup" {
+				forms, setupExec = flows["zeroray browser forms"], e
+			}
+		}
+		if forms == nil || str(setupExec, "requirement") != "CONDITIONAL" {
+			t.Fatalf("%s: zeroray browser forms has no CONDITIONAL setup subflow", name)
+		}
+		var cond, sub string
+		for _, e := range list(flows["zeroray browser second factor setup"], "authenticationExecutions") {
+			if str(e, "authenticator") == "conditional-credential" {
+				cond = str(configs[str(e, "authenticatorConfig")], "config", "included")
+			}
+			if isFlow(e) {
+				sub = str(e, "flowAlias")
+			}
+		}
+		if cond != "false" || sub == "" {
+			t.Fatalf("%s: setup subflow condition included=%q, subflow %q; want no second factor used and a subflow", name, cond, sub)
+		}
+		order := []string{}
+		for _, e := range list(flows[sub], "authenticationExecutions") {
+			order = append(order, str(e, "authenticator"))
+			if str(e, "requirement") != "REQUIRED" {
+				t.Errorf("%s: %s in %s is %s, want REQUIRED", name, str(e, "authenticator"), sub, str(e, "requirement"))
+			}
+			if str(e, "authenticator") == "allow-access-authenticator" {
+				cfg := configs[str(e, "authenticatorConfig")]
+				if str(cfg, "config", "default.reference.value") != "otp" || str(cfg, "config", "default.reference.maxAge") != "36000" {
+					t.Errorf("%s: setup allow access config = %v, want otp for 36000 seconds", name, cfg)
+				}
+			}
+		}
+		if !slices.Equal(order, []string{"auth-otp-form", "allow-access-authenticator"}) {
+			t.Errorf("%s: %s = %v, want the OTP form, then allow access", name, sub, order)
 		}
 	}
 	check("fixture", renderRealm(fixture))
@@ -1127,8 +1171,8 @@ func TestKeycloakRealmAMR_FR_IDN_04(t *testing.T) {
 // bundled realm (issue #68, section 9 Demo row): with the demo profile's
 // default keycloak.bundled.secondFactor=webauthn the imported realm accepts
 // a security key (amr hwk) first and TOTP (amr otp) as the alternative,
-// makes a user who used no second factor set one up, refuses password
-// grants, and uses the flow and configuration aliases of the realm scripts
+// makes a user who used no second factor set one up, counts that setup
+// login as the factor it set up (issue #169), refuses password grants, and uses the flow and configuration aliases of the realm scripts
 // (deploy/single-node/install.sh, deploy/kubernetes/keycloak-realm-setup.sh,
 // test/fixtures/dev/dev.sh), so the three realms stay alike. With totp the
 // order and the role are reversed, and the k3d profile (secondFactor=realm)
@@ -1248,16 +1292,26 @@ func TestKeycloakRealmSecondFactor_FR_IDN_04(t *testing.T) {
 				configs[e.config]["credentials"] != "otp##webauthn" || configs[e.config]["included"] != "false" {
 				t.Errorf("setup subflow condition = %+v %v, want no otp or webauthn used", e, configs[e.config])
 			}
-			for flow, want := range map[string]struct{ auth, negate string }{
-				"zeroray second factor setup default":     {c.defaultAuth, "true"},
-				"zeroray second factor setup alternative": {c.altAuth, "false"},
+			refOf := map[string]string{"webauthn-authenticator": "hwk", "auth-otp-form": "otp"}
+			for flow, want := range map[string]struct{ auth, negate, config string }{
+				"zeroray second factor setup default":     {c.defaultAuth, "true", "amr setup default"},
+				"zeroray second factor setup alternative": {c.altAuth, "false", "amr setup alternative"},
 			} {
 				if setup[flow].requirement != "CONDITIONAL" {
 					t.Errorf("%s is not a CONDITIONAL subflow of the setup subflow", flow)
 				}
 				f := flows[flow]
-				if f[want.auth].requirement != "REQUIRED" || len(f) != 2 {
-					t.Errorf("%s = %+v, want conditional-user-role and %s REQUIRED", flow, f, want.auth)
+				if f[want.auth].requirement != "REQUIRED" || len(f) != 3 {
+					t.Errorf("%s = %+v, want conditional-user-role, %s and allow-access-authenticator REQUIRED", flow, f, want.auth)
+				}
+				// The login that sets up the factor counts as that factor
+				// (issue #169): allow access after it records its amr value.
+				allow := f["allow-access-authenticator"]
+				if allow.requirement != "REQUIRED" || allow.config != want.config || !before(order[flow], want.auth, "allow-access-authenticator") {
+					t.Errorf("%s: allow access = %+v (order %v), want REQUIRED with config %q after %s", flow, allow, order[flow], want.config, want.auth)
+				}
+				if got := configs[want.config]; got["default.reference.value"] != refOf[want.auth] || got["default.reference.maxAge"] != "36000" {
+					t.Errorf("config %q = %v, want %s for 36000 seconds", want.config, got, refOf[want.auth])
 				}
 				cfg := configs[f["conditional-user-role"].config]
 				if cfg["condUserRole"] != c.altRole || cfg["negate"] != want.negate {
@@ -1316,7 +1370,8 @@ func TestKeycloakRealmSecondFactor_FR_IDN_04(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, want := range []string{`alias="amr hwk"`, "zeroray browser second factor setup", "zeroray second factor setup default",
-			"zeroray second factor setup alternative", `"no second factor used"`, "zeroray direct grant denied", "zeroraySecondFactor"} {
+			"zeroray second factor setup alternative", `"no second factor used"`, "zeroray direct grant denied", "zeroraySecondFactor",
+			`allow-access-authenticator 20 "amr setup default"`, `allow-access-authenticator 20 "amr setup alternative"`} {
 			if !strings.Contains(string(raw), want) {
 				t.Errorf("%s does not contain %q, which the chart's realm uses", script, want)
 			}
@@ -1341,7 +1396,8 @@ func TestKeycloakRealmSecondFactor_FR_IDN_04(t *testing.T) {
 	}
 
 	// k3d: the test realm's own flow, password plus TOTP, which the
-	// end-to-end harness enrolls through CONFIGURE_TOTP.
+	// end-to-end harness enrolls through CONFIGURE_TOTP (the setup
+	// subflow of the realm file, which records amr otp for that login).
 	k3d := realmOf(t, "-f", filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml"))
 	b, _ := json.Marshal(k3d)
 	if strings.Contains(string(b), "webauthn") || k3d["directGrantFlow"] != nil {

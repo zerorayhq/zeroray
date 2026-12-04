@@ -335,8 +335,24 @@ FD="authentication/flows/zeroray%20second%20factor%20setup%20default/executions"
 FA="authentication/flows/zeroray%20second%20factor%20setup%20alternative/executions"
 step "$FD" conditional-user-role 0 "without the alternative role" '{"condUserRole":"zeroray-totp","negate":"true"}'
 step "$FA" conditional-user-role 0 "with the alternative role" '{"condUserRole":"zeroray-totp","negate":"false"}'
-step "$FD" webauthn-authenticator 10
-step "$FA" auth-otp-form 10
+# auth FLOW_URL PROVIDER: the flow's one authenticator (the realm file's
+# setup subflow has the OTP form where the security key goes).
+auth() {
+  local x
+  for x in $(k get "$1" $R --fields id,providerId --format csv --noquotes | grep -E ',(webauthn-authenticator|auth-otp-form)$' | grep -v ",$2\$" | cut -d, -f1); do
+    k delete "authentication/executions/$x" $R
+  done
+  step "$1" "$2" 10
+}
+auth "$FD" webauthn-authenticator
+auth "$FA" auth-otp-form
+# After the factor, allow access records its amr value: the login that sets
+# up a key or TOTP counts as a second factor (issue #169). Keycloak issues
+# the code only after the required action has registered the key or
+# accepted a code from the new authenticator; a required action alone adds
+# nothing to amr.
+step "$FD" allow-access-authenticator 20 "amr setup default" '{"default.reference.value":"hwk","default.reference.maxAge":"36000"}'
+step "$FA" allow-access-authenticator 20 "amr setup alternative" '{"default.reference.value":"otp","default.reference.maxAge":"36000"}'
 # Security keys are external authenticators (cross-platform), so browsers do
 # not offer to save a platform passkey instead, and a touch without the
 # key's PIN is enough because the password is the first factor.
@@ -449,11 +465,18 @@ if not otpflow or otpflow["requirement"] != "CONDITIONAL":
 setup = next((e for e in children("zeroray browser forms") if e.get("displayName") == "zeroray browser second factor setup"), None)
 if not setup or setup["requirement"] != "CONDITIONAL":
     problems.append("second factor setup subflow missing from the browser flow")
-for flow, provider, negate in (("zeroray second factor setup default", "webauthn-authenticator", "true"),
-                               ("zeroray second factor setup alternative", "auth-otp-form", "false")):
+for flow, provider, negate, ref in (("zeroray second factor setup default", "webauthn-authenticator", "true", "hwk"),
+                                    ("zeroray second factor setup alternative", "auth-otp-form", "false", "otp")):
     auth, cond = find(flow, provider), find(flow, "conditional-user-role")
     if not auth or auth["requirement"] != "REQUIRED":
         problems.append(f"{flow}: {provider} is not required")
+    others = [e["providerId"] for e in children(flow)
+              if e.get("providerId") in ("webauthn-authenticator", "auth-otp-form") and e["providerId"] != provider]
+    if others:
+        problems.append(f"{flow}: {others[0]} next to {provider}")
+    allow = find(flow, "allow-access-authenticator")
+    if not allow or allow["requirement"] != "REQUIRED" or config(allow).get("default.reference.value") != ref:
+        problems.append(f"{flow}: the login that sets up the factor does not set amr {ref} (issue #169)")
     c = config(cond)
     if c.get("condUserRole") != "zeroray-totp" or c.get("negate") != negate:
         problems.append(f"{flow}: role condition on zeroray-totp missing")
