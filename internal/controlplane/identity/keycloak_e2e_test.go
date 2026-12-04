@@ -223,6 +223,55 @@ func wrongCode(code string) string {
 	return "000000"
 }
 
+// toSetup opens authURL, submits the password and returns the TOTP setup
+// form. Reaching the callback, or any other page, fails the test: a user
+// without a second factor must not get past the password alone.
+func (b *browser) toSetup(authURL, username, password string) *form {
+	b.t.Helper()
+	resp, err := b.client.Get(authURL) //nolint:bodyclose // b.page closes it
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	for step := 0; step < 3; step++ {
+		f, title := b.page(resp)
+		switch {
+		case f == nil:
+			b.t.Fatalf("Keycloak page %q (status %d) has no form", title, resp.StatusCode)
+		case f.fields.Has("totpSecret"):
+			return f
+		case f.fields.Has("username") || f.fields.Has("password"):
+			f.fields.Set("username", username)
+			f.fields.Set("password", password)
+		default:
+			b.t.Fatalf("unexpected Keycloak page %q before the TOTP setup", title)
+		}
+		if resp, err = b.client.PostForm(f.action, f.fields); err != nil { //nolint:bodyclose // b.page closes it
+			b.t.Fatal(err)
+		}
+	}
+	b.t.Fatal("the TOTP setup page did not appear")
+	return nil
+}
+
+// page reads resp and returns its form. A redirect to the portal callback
+// fails the test when it carries an authorization code.
+func (b *browser) page(resp *http.Response) (*form, string) {
+	b.t.Helper()
+	raw, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusSeeOther {
+		loc, err := resp.Location()
+		if err != nil {
+			b.t.Fatal(err)
+		}
+		if loc.Query().Get("code") != "" {
+			b.t.Fatalf("Keycloak issued an authorization code without a second factor (redirect to %s)", loc.Redacted())
+		}
+		return nil, "redirect without a code: " + loc.Query().Get("error")
+	}
+	return parseForm(b.t, resp.Request.URL, string(raw))
+}
+
 // login drives Keycloak's pages from the authorization URL to the callback:
 // username and password, then TOTP enrollment (first login, the realm
 // requires it) or a TOTP code. It returns the callback query.
@@ -381,6 +430,32 @@ func TestKeycloakEndToEnd(t *testing.T) {
 		}
 		return res
 	}
+
+	// A login that has not set up its factor yet never gets a code
+	// (FR-IDN-04, issue #169), here with bob, who has no TOTP yet:
+	// cancelling the setup through an app-initiated action (kc_action plus
+	// cancel-aia) does not skip it, and an abandoned setup is asked for
+	// again, after the password, at the next login.
+	authURL := func() string {
+		start, err := h.client.StartLogin(ctx, &edgev1.StartLoginRequest{IdpId: id, Context: testContext})
+		if err != nil {
+			t.Fatalf("StartLogin: %v", err)
+		}
+		return start.AuthorizationUrl
+	}
+	aia := newBrowser(t)
+	f := aia.toSetup(authURL()+"&kc_action=CONFIGURE_TOTP", "bob", k.passwords["bob"])
+	f.fields.Del("totp")
+	f.fields.Set("cancel-aia", "true")
+	resp, err := aia.client.PostForm(f.action, f.fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, title := aia.page(resp); g == nil || !g.fields.Has("totpSecret") {
+		t.Logf("after cancel-aia: %q (no code)", title)
+	}
+	newBrowser(t).toSetup(authURL(), "bob", k.passwords["bob"]) // abandoned
+	newBrowser(t).toSetup(authURL(), "bob", k.passwords["bob"]) // asked again
 
 	// The first login sets up TOTP. A wrong code from the new
 	// authenticator keeps the setup page (no callback, no session); the
