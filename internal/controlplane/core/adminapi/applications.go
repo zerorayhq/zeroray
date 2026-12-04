@@ -19,6 +19,7 @@ import (
 	"github.com/zerorayhq/zeroray/internal/controlplane/core/adminaudit"
 	"github.com/zerorayhq/zeroray/internal/controlplane/core/hostkeys"
 	"github.com/zerorayhq/zeroray/internal/controlplane/core/store"
+	"github.com/zerorayhq/zeroray/internal/platform/mergepatch"
 	"github.com/zerorayhq/zeroray/internal/platform/problem"
 )
 
@@ -269,6 +270,10 @@ func (s *Server) ApplicationCredentials(ctx context.Context, applicationID strin
 	if err := proto.Unmarshal(plain, creds); err != nil {
 		return nil, err
 	}
+	// The remote options are authoritative for the username, so a username
+	// cleared by a merge patch is not taken from the sealed copy (issue
+	// #190).
+	creds.Username = ""
 	if ro.Credentials.Username != nil {
 		creds.Username = *ro.Credentials.Username
 	}
@@ -502,9 +507,7 @@ func (s *Server) UpdateApplication(ctx context.Context, req adminapi.UpdateAppli
 		if b.Name != nil {
 			next.Name = *b.Name
 		}
-		if b.Description != nil {
-			next.Description = b.Description
-		}
+		mergepatch.Ptr(&next.Description, b.Description)
 		if b.Slug != nil {
 			next.Slug = *b.Slug
 		}
@@ -532,7 +535,7 @@ func (s *Server) UpdateApplication(ctx context.Context, req adminapi.UpdateAppli
 			return err
 		}
 		if b.Http != nil {
-			if err := validateAppCABundle(b.Http.CaBundlePem); err != nil {
+			if err := validateAppCABundle(mergepatch.Get(b.Http.CaBundlePem)); err != nil {
 				return err
 			}
 		}
@@ -583,9 +586,12 @@ func (s *Server) UpdateApplication(ctx context.Context, req adminapi.UpdateAppli
 				if creds.Mode != nil {
 					r.Credentials.Mode = string(*creds.Mode)
 				}
-				if creds.Username != nil {
-					r.Credentials.Username = creds.Username
-					username = creds.Username
+				// null clears the username (RFC 7396, issue #190); the
+				// remote options are authoritative for it, see
+				// ApplicationCredentials.
+				if creds.Username.IsSpecified() {
+					r.Credentials.Username = mergepatch.Get(creds.Username)
+					username = ptr(deref(r.Credentials.Username))
 				}
 				sec = secrets{creds.Password, creds.PrivateKeyPem, creds.PrivateKeyPassphrase}
 			}
@@ -719,7 +725,9 @@ func sshHostKeyChange(cur store.Application, next *store.Application, r *remoteO
 
 // mergeJSON applies the fields present in patch onto dst (both JSON
 // objects of the same shape). Nested objects are merged recursively, so a
-// merge patch keeps the properties it omits (RFC 7396).
+// merge patch keeps the properties it omits (RFC 7396). A null member
+// stays null in the merged object, so decoding it into dst clears the
+// pointer field (issue #190); dst keeps the fields the merged object lacks.
 func mergeJSON(dst, patch any) error {
 	var base, p map[string]any
 	if err := convert(dst, &base); err != nil {

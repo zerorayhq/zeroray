@@ -12,6 +12,7 @@ import (
 	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
 	"github.com/zerorayhq/zeroray/internal/contracts"
 	"github.com/zerorayhq/zeroray/internal/controlplane/core/adminaudit"
+	"github.com/zerorayhq/zeroray/internal/platform/mergepatch"
 	"github.com/zerorayhq/zeroray/internal/policy"
 )
 
@@ -248,9 +249,11 @@ func (h webhookEndpointsHandlers) UpdateWebhookEndpoint(ctx context.Context, req
 	}
 	set(&in.name, b.Name)
 	set(&in.url, b.Url)
-	set(&in.caBundle, b.CaBundlePem)
-	set(&in.identity, b.InboundClientIdentity)
-	set(&in.clientCA, b.InboundClientCaPem)
+	// null clears an optional member like an empty string (RFC 7396,
+	// issue #190).
+	mergepatch.Value(&in.caBundle, b.CaBundlePem)
+	mergepatch.Value(&in.identity, b.InboundClientIdentity)
+	mergepatch.Value(&in.clientCA, b.InboundClientCaPem)
 	if b.InboundAuth != nil {
 		in.inboundAuth = string(*b.InboundAuth)
 	}

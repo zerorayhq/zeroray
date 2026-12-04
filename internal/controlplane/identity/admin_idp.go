@@ -15,6 +15,7 @@ import (
 
 	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
 	"github.com/zerorayhq/zeroray/internal/contracts"
+	"github.com/zerorayhq/zeroray/internal/platform/mergepatch"
 )
 
 // idpHandlers serves the "Identity providers" area of the Admin API
@@ -268,7 +269,7 @@ func (h *idpHandlers) CreateIdentityProvider(ctx context.Context, r adminapi.Cre
 			BadRequestApplicationProblemPlusJSONResponse: adminapi.BadRequestApplicationProblemPlusJSONResponse(problemBadRequest(ctx, "missing body")),
 		}, nil
 	}
-	now := h.s.now()
+	now := h.s.storedNow()
 	in := &idpInput{row: idpRow{
 		ID:          newID(),
 		DisplayName: b.DisplayName,
@@ -441,23 +442,34 @@ func (h *idpHandlers) UpdateIdentityProvider(ctx context.Context, r adminapi.Upd
 			}
 			p.Entra = &e
 		}
-		if b.EmailDomains != nil {
-			p.EmailDomains = normalizeDomains(*b.EmailDomains)
+		// null clears an optional member (RFC 7396, issue #190).
+		if b.EmailDomains.IsSpecified() {
+			p.EmailDomains = []string{}
+			if d := mergepatch.Get(b.EmailDomains); d != nil {
+				p.EmailDomains = normalizeDomains(*d)
+			}
 		}
-		if b.AdminClient != nil {
-			if b.AdminClient.ClientId != nil {
-				if cur.AdminClientID == nil || *cur.AdminClientID != *b.AdminClient.ClientId {
+		if b.AdminClient.IsSpecified() && b.AdminClient.IsNull() {
+			// Admin login through this provider ends with its client.
+			p.AdminClientID, p.AdminClientSecretSealed = nil, nil
+		}
+		if ac := mergepatch.Get(b.AdminClient); ac != nil {
+			if ac.ClientId != nil {
+				if cur.AdminClientID == nil || *cur.AdminClientID != *ac.ClientId {
 					// A new admin client needs its own secret.
 					p.AdminClientSecretSealed = nil
 				}
-				p.AdminClientID = ptr(*b.AdminClient.ClientId)
+				p.AdminClientID = ptr(*ac.ClientId)
 			}
-			in.adminClientSecret = b.AdminClient.ClientSecret
+			in.adminClientSecret = ac.ClientSecret
 		}
 		if b.Enabled != nil {
 			p.Enabled = *b.Enabled
 		}
-		setPersonIDClaim(p, b.PersonIdClaim)
+		if b.PersonIdClaim.IsSpecified() && b.PersonIdClaim.IsNull() {
+			p.PersonIDClaim = nil // the default, sub
+		}
+		setPersonIDClaim(p, mergepatch.Get(b.PersonIdClaim))
 		if v := h.validate(ctx, in); !v.empty() {
 			resp = adminapi.UpdateIdentityProvider422ApplicationProblemPlusJSONResponse{
 				ValidationFailedApplicationProblemPlusJSONResponse: adminapi.ValidationFailedApplicationProblemPlusJSONResponse(v.problem(ctx)),
@@ -475,7 +487,7 @@ func (h *idpHandlers) UpdateIdentityProvider(ctx context.Context, r adminapi.Upd
 		if err := h.sealInputs(ctx, in); err != nil {
 			return err
 		}
-		p.UpdatedAt = h.s.now()
+		p.UpdatedAt = h.s.storedNow()
 		p.Version = cur.Version + 1
 		if _, err := tx.Exec(ctx, `UPDATE identity_providers SET display_name = $2, issuer = $3, client_id = $4,
 			client_secret_sealed = $5, scopes = $6, claims = $7, entra = $8, email_domains = $9, admin_client_id = $10,

@@ -14,6 +14,7 @@ import (
 
 	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
 	"github.com/zerorayhq/zeroray/internal/contracts"
+	"github.com/zerorayhq/zeroray/internal/platform/mergepatch"
 )
 
 // roleMappingHandlers serves the "Admin role mappings" area (FR-ADM-02):
@@ -177,7 +178,7 @@ func (h *roleMappingHandlers) CreateAdminRoleMapping(ctx context.Context, r admi
 			BadRequestApplicationProblemPlusJSONResponse: adminapi.BadRequestApplicationProblemPlusJSONResponse(problemBadRequest(ctx, "missing body")),
 		}, nil
 	}
-	now := h.s.now()
+	now := h.s.storedNow()
 	m := &roleMappingRow{ID: newID(), IdpID: b.IdpId.String(), GroupID: b.GroupId, Role: string(b.Role), CreatedAt: now, UpdatedAt: now, Version: 1}
 	if b.GroupDisplayName != nil {
 		m.GroupDisplayName = strings.TrimSpace(*b.GroupDisplayName)
@@ -282,8 +283,13 @@ func (h *roleMappingHandlers) UpdateAdminRoleMapping(ctx context.Context, r admi
 		if b.GroupId != nil {
 			m.GroupID = *b.GroupId
 		}
-		if b.GroupDisplayName != nil {
-			m.GroupDisplayName = strings.TrimSpace(*b.GroupDisplayName)
+		if b.GroupDisplayName.IsSpecified() {
+			// null clears the name like an empty string; it is filled
+			// again from the group (RFC 7396, issue #190).
+			m.GroupDisplayName = ""
+			if n := mergepatch.Get(b.GroupDisplayName); n != nil {
+				m.GroupDisplayName = strings.TrimSpace(*n)
+			}
 		} else if b.IdpId != nil || b.GroupId != nil {
 			m.GroupDisplayName = "" // refilled from the new group
 		}
@@ -312,7 +318,7 @@ func (h *roleMappingHandlers) UpdateAdminRoleMapping(ctx context.Context, r admi
 				return nil
 			}
 		}
-		m.UpdatedAt, m.Version = h.s.now(), cur.Version+1
+		m.UpdatedAt, m.Version = h.s.storedNow(), cur.Version+1
 		_, err = tx.Exec(ctx, `UPDATE admin_role_mappings SET idp_id = $2, group_id = $3, group_display_name = $4, role = $5,
 			updated_at = $6, version = $7 WHERE id = $1`, m.ID, m.IdpID, m.GroupID, m.GroupDisplayName, m.Role, m.UpdatedAt, m.Version)
 		if isUniqueViolation(err) {

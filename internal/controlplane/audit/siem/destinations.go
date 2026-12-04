@@ -23,6 +23,7 @@ import (
 	"github.com/zerorayhq/zeroray/internal/contracts"
 	"github.com/zerorayhq/zeroray/internal/controlplane/audit"
 	"github.com/zerorayhq/zeroray/internal/platform/logging"
+	"github.com/zerorayhq/zeroray/internal/platform/mergepatch"
 	"github.com/zerorayhq/zeroray/internal/platform/problem"
 )
 
@@ -437,24 +438,26 @@ func (s *Service) UpdateSiemDestination(ctx context.Context, req adminapi.Update
 		if b.Enabled != nil {
 			next.Enabled = *b.Enabled
 		}
-		if b.Classes != nil {
+		// null clears an optional member (RFC 7396, issue #190); null
+		// classes export all classes, like an empty list.
+		if b.Classes.IsSpecified() {
 			next.Classes = []string{}
-			for _, c := range *b.Classes {
-				next.Classes = append(next.Classes, string(c))
+			if cs := mergepatch.Get(b.Classes); cs != nil {
+				next.Classes = append(next.Classes, *cs...)
 			}
 		}
-		if b.Tls != nil {
-			// The generated body cannot tell "tls": null from an absent
-			// member, so an empty object clears both settings and an empty
-			// string clears one (ADR-0037 item 12).
-			if b.Tls.ServerName == nil && b.Tls.CaBundlePem == nil {
+		if b.Tls.IsSpecified() {
+			// "tls": null and an empty object clear both settings; null or
+			// an empty string clears one (ADR-0037 item 12).
+			t := mergepatch.Get(b.Tls)
+			if t == nil || !t.ServerName.IsSpecified() && !t.CaBundlePem.IsSpecified() {
 				next.ServerName, next.CA = nil, nil
 			}
-			if b.Tls.ServerName != nil {
-				next.ServerName = emptyToNil(b.Tls.ServerName)
+			if t != nil && t.ServerName.IsSpecified() {
+				next.ServerName = emptyToNil(mergepatch.Get(t.ServerName))
 			}
-			if b.Tls.CaBundlePem != nil {
-				next.CA = emptyToNil(b.Tls.CaBundlePem)
+			if t != nil && t.CaBundlePem.IsSpecified() {
+				next.CA = emptyToNil(mergepatch.Get(t.CaBundlePem))
 			}
 		}
 	}

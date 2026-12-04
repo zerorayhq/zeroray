@@ -108,6 +108,11 @@ func New(deps Deps, cfg Config) (*Service, error) {
 
 func (s *Service) now() time.Time { return s.nowFn() }
 
+// storedNow is now at the precision PostgreSQL stores (microseconds), for
+// timestamps that a write response returns without reading the row back,
+// so that the write and a following read agree (issue #190).
+func (s *Service) storedNow() time.Time { return s.nowFn().Truncate(time.Microsecond) }
+
 // Run runs the background jobs until ctx ends: outbox delivery, the session
 // expiry sweep, claim refresh and cleanup of stale login transactions. Every
 // control plane replica runs it; the jobs coordinate through row locks.

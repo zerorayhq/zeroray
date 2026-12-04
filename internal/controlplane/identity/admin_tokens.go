@@ -104,7 +104,7 @@ func (h *tokenHandlers) CreateApiToken(ctx context.Context, r adminapi.CreateApi
 			BadRequestApplicationProblemPlusJSONResponse: adminapi.BadRequestApplicationProblemPlusJSONResponse(problemBadRequest(ctx, "missing body")),
 		}, nil
 	}
-	now := h.s.now()
+	now := h.s.storedNow()
 	v := &validationError{}
 	name := strings.TrimSpace(b.Name)
 	if n := len([]rune(name)); n < 1 || n > 100 {
@@ -125,7 +125,7 @@ func (h *tokenHandlers) CreateApiToken(ctx context.Context, r adminapi.CreateApi
 	}
 	p, _ := principalFrom(ctx)
 	token := apiTokenPrefix + newSecret()
-	t := &tokenRow{ID: newID(), Name: name, Role: string(b.Role), ExpiresAt: b.ExpiresAt.UTC(), CreatedAt: now, CreatedBy: principalName(p)}
+	t := &tokenRow{ID: newID(), Name: name, Role: string(b.Role), ExpiresAt: b.ExpiresAt.UTC().Truncate(time.Microsecond), CreatedAt: now, CreatedBy: principalName(p)}
 	err := h.s.inTx(ctx, func(tx *txn) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO api_tokens (id, name, role, token_sha256, expires_at, created_at, created_by)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)`, t.ID, t.Name, t.Role, hashSecret(token), t.ExpiresAt, t.CreatedAt, t.CreatedBy); err != nil {
