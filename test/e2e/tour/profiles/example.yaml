@@ -11,7 +11,7 @@ mutable: false             # true allows level full (run-scoped create/delete)
 tls_insecure: false        # true for self-signed installs
 # ca_file: example-ca.pem  # or a private CA bundle instead
 # resolve: [portal.example.test=192.0.2.10]
-capabilities: []           # e.g. app-routing, recording, multiple-idps, siem-sink
+capabilities: []           # e.g. app-routing, recording, multiple-idps, siem-sink, webauthn-user (the IdP asks for a security key)
 siem_sink: none
 webhook_stub: none
 browsers: [chrome]         # chrome, edge, firefox, webkit

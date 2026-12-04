@@ -8,6 +8,7 @@ features:
     status: active
     level: smoke
     roles: [user-allowed]
+    needs: [webauthn-user]
     browsers: [chrome, edge]
     covers:
       portal_routes: [/]

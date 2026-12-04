@@ -17,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium, firefox, webkit, type Browser as PwBrowser, type BrowserContext, type Page } from '@playwright/test';
 import { TotpFile, secretFromSetupForm } from '../../browser/lib/totp';
 import type { Browser } from './catalogue';
+import { unusedCode } from './otp';
 import { stateDir } from './paths';
 import type { Profile } from './profile';
 import { hasVirtualAuthenticator, type Account } from './secrets';
@@ -111,7 +112,9 @@ export async function signInHere(opts: SignInOptions, again = false): Promise<Si
     page.on('dialog', (d) => void d.accept('zeroray-tour'));
     const known = hasVirtualAuthenticator(browser) ? storedCredential(account.username, account.webauthn) : undefined;
     const key = hasVirtualAuthenticator(browser) ? await VirtualKey.attach(page, known) : undefined;
-    if (account.totp_seed && !totp().secret(account.username)) totp().put(account.username, account.totp_seed);
+    // The secrets file wins over a seed an earlier run enrolled (a reinstall
+    // gives the account a new one).
+    if (account.totp_seed && totp().secret(account.username) !== account.totp_seed) totp().put(account.username, account.totp_seed);
 
     const base = surface === 'portal' ? profile.portal_url : profile.admin_url;
     const home = new URL(base).hostname;
@@ -161,7 +164,7 @@ export async function signInHere(opts: SignInOptions, again = false): Promise<Si
           factor = 'otp';
           const secret = totp().secret(account.username);
           if (!secret) throw new Error('the identity provider asks for a one-time code, but the account has no totp_seed');
-          await field('otp').fill(await totp().freshCode(account.username, secret));
+          await field('otp').fill(await unusedCode(account.username, secret));
           await Promise.all([page.waitForNavigation(), submit.click()]);
           break;
         }
@@ -171,7 +174,7 @@ export async function signInHere(opts: SignInOptions, again = false): Promise<Si
           if (!raw) throw new Error('one-time code enrollment page without a secret');
           const secret = secretFromSetupForm(raw);
           totp().put(account.username, secret);
-          await field('totp').fill(await totp().freshCode(account.username, secret));
+          await field('totp').fill(await unusedCode(account.username, secret));
           if ((await field('userLabel').count()) > 0) await field('userLabel').fill('zeroray-tour');
           await Promise.all([page.waitForNavigation(), submit.click()]);
           break;
