@@ -40,7 +40,8 @@ Read and search it with `GET $ADMIN/audit-events` (filters for class, action, ou
 and time range) or in the admin UI. Every role can read it (section 5.9).
 
 **Integrity.** Each entry stores the SHA-256 hash of the previous entry. The application's database role cannot
-update or delete rows of the table. `GET $ADMIN/audit-events:verify` checks the chain, and a verification job
+update or delete rows of the table. `GET $ADMIN/audit-events:verify` (a `GET`, optionally bounded with `from` and
+`to`; example in the [admin guide, section 14](../manuals/admin-guide.md#audit-log)) checks the chain, and a verification job
 in the control plane does so regularly. Checkpoints signed with the grant signing key make the chain verifiable
 after old entries are pruned (ADR-0033). Run a verification after every restore and upgrade.
 

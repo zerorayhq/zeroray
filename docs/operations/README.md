@@ -25,7 +25,8 @@ Conventions in these guides:
 
 - `$ADMIN` is the Admin API base URL, for example `https://admin.example.com/api/admin/v1`, and `$TOKEN` an
   API token of the role the step needs (section 5.9 of the specification). Every write that changes an
-  existing resource needs `If-Match` with the resource's `etag`.
+  existing resource needs `If-Match` with the resource's `etag`. Every `PATCH` is a JSON Merge Patch (RFC 7396)
+  sent with `Content-Type: application/merge-patch+json`; `application/json` is refused on `PATCH`.
 - The Admin API contract is [`api/openapi/admin.yaml`](../../api/openapi/admin.yaml). The admin UI (served
   under `/ui/` on the Admin API host) does the same through forms.
 - Never put tokens, passwords or client secrets in shell history on shared hosts. Read them from files.
