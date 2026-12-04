@@ -108,10 +108,30 @@ one fails, its error says that statements before the failing one may already be 
 database with the migration file in `/usr/share/zeroray/migrations` and the release notes before you retry,
 and restore the backup if in doubt.
 
-The `migrate` init container runs whenever the chart configures a database. It is left out when
-`controlplane.config.database.migrate` is `false`, because the operator then applies the migrations before the
-upgrade. It sees only the migration role's URL, and of `controlplane.extraEnv` it gets every variable except
-those ending in `_FILE`, since those point into volumes that only the server container mounts.
+The `migrate` init container runs whenever the chart configures a database. It sees only the migration
+role's URL. Of `controlplane.extraEnv` it gets every variable except two kinds: those ending in `_FILE`, which
+point into volumes that only the server container mounts, and those taken from a Secret (`valueFrom.secretKeyRef`).
+
+**Applying migrations yourself (`database.migrate: false`).** With `controlplane.config.database.migrate: false`
+the chart leaves out the init container and the server does not migrate. You then apply the migrations of the
+new release before you upgrade, with the new image's `controlplane migrate`. The command always applies them,
+whatever `database.migrate` says. It needs the configuration's `database.migrations_dir` (the image has them in
+`/usr/share/zeroray/migrations`) and the migration role's URL:
+
+```sh
+# From a host that reaches PostgreSQL; the file holds only the migration role's URL.
+docker run --rm -v "$PWD/migrations-url:/run/secrets/migrations-url:ro" \
+  -e ZERORAY_DATABASE_MIGRATIONS_DIR=/usr/share/zeroray/migrations \
+  -e ZERORAY_DATABASE_MIGRATIONS_URL_FILE=/run/secrets/migrations-url \
+  ghcr.io/zerorayhq/zeroray/controlplane:<new version> migrate
+```
+
+The URL holds the migration role's password, so pass it as a file (`ZERORAY_DATABASE_MIGRATIONS_URL_FILE`), not
+on the command line. Inside the cluster, run the same container as a one-off Job. The namespaces enforce the
+restricted Pod Security Standard, so copy the security context of the control plane pod. The network policies
+admit only the chart's pods to PostgreSQL, so give the Job the control plane's labels or allow it explicitly.
+The command prints JSON logs and exits non-zero on failure. Interrupted index builds resume the same way as
+described above.
 
 While the migrations run, the new control plane does not serve yet. With the `Recreate` strategy (PKCS#11
 token volume) the old pod is already gone, so new logins fail closed for as long as the migrations take,
