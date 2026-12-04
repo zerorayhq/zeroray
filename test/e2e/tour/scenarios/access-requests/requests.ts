@@ -7,6 +7,7 @@ import type { AdminActor, TourContext, UserActor } from '../../framework';
 import type { AuditEvent, PortalAccessRequest } from '../../framework/api';
 import { application, assignPolicy, createLike, firstHttpApp } from '../http-publishing/apps';
 import { doc } from '../policies/policy';
+import { isPolicyRefusal } from './refusal';
 
 export interface RequestableApp {
   id: string;
@@ -155,23 +156,26 @@ export async function approveByApi(a: AdminActor, requestId: string, durationSec
 }
 
 /**
- * Whether the data plane refuses the user on the application host: 403 or
- * the denied page. The redirects are followed as a browser would: without a
- * session cookie of the application host (the user never opened it) the host
- * first sends the browser to the portal's /auth/start, whose handoff ends
- * either at the denied page or with a ticket for the host (IF-6, ADR-0043).
- * A sign-in page of the identity provider is neither: the portal session
- * ended, and the check throws.
+ * Whether the data plane refuses the user on the application host by policy
+ * (isPolicyRefusal). The redirects are followed as a browser would: without
+ * a session cookie of the application host (the user never opened it) the
+ * host first sends the browser to the portal's /auth/start, whose handoff
+ * ends either at the denied page or with a ticket for the host (IF-6,
+ * ADR-0043). A sign-in page of the identity provider, a 403 at another hop
+ * or a denied page with another reason is neither refused nor served: the
+ * check throws.
  */
 export async function refused(u: UserActor, app: RequestableApp): Promise<boolean> {
-  let url = `https://${app.hostname}/`;
+  const original = '/';
+  let url = `https://${app.hostname}${original}`;
   const hops: string[] = [];
   for (let i = 0; i < 10; i++) {
     const res = await u.page.request.get(url, { maxRedirects: 0, failOnStatusCode: false });
     const next = new URL(url);
-    hops.push(`${res.status()} ${next.host}${next.pathname}`);
-    if (res.status() === 403) return true;
-    if (next.pathname.startsWith('/.zeroray/denied')) return true;
+    hops.push(`${res.status()} ${next.host}${next.pathname}${next.pathname === '/.zeroray/denied' ? next.search : ''}`);
+    const body = res.status() === 403 ? await res.text().catch(() => '') : undefined;
+    if (isPolicyRefusal({ status: res.status(), url: next, body }, app.hostname, original)) return true;
+    if (res.status() === 403 || next.pathname.startsWith('/.zeroray/denied')) break;
     const location = res.headers().location;
     if (res.status() >= 300 && res.status() < 400 && location) {
       url = new URL(location, url).toString();

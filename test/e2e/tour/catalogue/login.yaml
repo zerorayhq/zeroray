@@ -111,6 +111,8 @@ features:
     status: active
     level: smoke
     roles: [system-admin]
+    # Only the path that adds a second provider signs in; the read-only check needs no account.
+    optional_roles: [system-admin]
     covers:
       portal_routes: [/]
     given: Where several providers exist the feature only reads. With a single one it adds a second, run-scoped provider for its duration (level full on a mutable profile only, else not run), enabled with an issuer that never resolves; it is removed at the end and the portal offers one provider again before the next feature.

@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -48,20 +49,22 @@ const (
 
 // Feature is the part of a catalogue entry the guard needs.
 type Feature struct {
-	ID           string              `json:"id"`
-	Title        string              `json:"title"`
-	Requirements []string            `json:"requirements"`
-	Status       string              `json:"status"`
-	Level        string              `json:"level"`
-	Generated    bool                `json:"generated"`
-	Covers       Covers              `json:"covers"`
-	Spec         string              `json:"spec"`
-	Data         string              `json:"data"`
-	Matrix       map[string][]string `json:"matrix"`
-	Needs        []string            `json:"needs"`
-	Until        string              `json:"until"`
-	Area         string              `json:"-"`
-	File         string              `json:"-"`
+	ID            string              `json:"id"`
+	Title         string              `json:"title"`
+	Requirements  []string            `json:"requirements"`
+	Status        string              `json:"status"`
+	Level         string              `json:"level"`
+	Generated     bool                `json:"generated"`
+	Covers        Covers              `json:"covers"`
+	Spec          string              `json:"spec"`
+	Data          string              `json:"data"`
+	Matrix        map[string][]string `json:"matrix"`
+	Needs         []string            `json:"needs"`
+	Roles         []string            `json:"roles"`
+	OptionalRoles []string            `json:"optional_roles"`
+	Until         string              `json:"until"`
+	Area          string              `json:"-"`
+	File          string              `json:"-"`
 }
 
 // Covers lists what a feature exercises.
@@ -372,6 +375,11 @@ func checkFeatures(root string, feats []Feature, known map[string]bool, today ti
 		for _, q := range f.Requirements {
 			if !known[q] {
 				out = append(out, fmt.Sprintf("%s: %s names %s, which is not a requirement of the specification", f.File, f.ID, q))
+			}
+		}
+		for _, r := range f.OptionalRoles {
+			if !slices.Contains(f.Roles, r) {
+				out = append(out, fmt.Sprintf("%s: %s lists %s under optional_roles but not under roles", f.File, f.ID, r))
 			}
 		}
 		if f.Spec != "" {

@@ -13,8 +13,9 @@ import { adminRoles, dataCases, featureById, type Browser, type Feature, type Ro
 import { signIn, type StorageState, type Surface } from './idp';
 import { loadProfile, type ExistingApp, type Profile } from './profile';
 import { runInfo, scopedName, type RunInfo } from './run';
-import { accountFor, addMask, loadSecrets, mask, type Account, type Secrets } from './secrets';
+import { addMask, loadSecrets, mask, type Account, type Secrets } from './secrets';
 import { NoAccount, session as storedSession } from './sessions';
+import { skipReason } from './skip';
 import { AdminUi, PortalUi } from './ui';
 
 export { expect };
@@ -83,23 +84,6 @@ function projectBrowser(info: TestInfo): Browser {
   const name = info.project.name;
   if (name === 'chrome' || name === 'firefox' || name === 'edge' || name === 'webkit') return name;
   throw new Error(`unknown browser project ${name}`);
-}
-
-/** Why the feature cannot run here, or undefined. */
-function skipReason(entry: Feature, run: RunInfo, browser: Browser, secrets: Secrets, variant?: { key: string; value: string }): string | undefined {
-  if (entry.status === 'planned') return 'not-implemented: status planned';
-  if (entry.status === 'quarantined' && process.env.UXT_INCLUDE_QUARANTINED !== '1') {
-    return `quarantined: until ${entry.until} (issue #${entry.issue})`;
-  }
-  if (entry.browsers && !entry.browsers.includes(browser)) return `not-applicable: not run in ${browser}`;
-  if (entry.level === 'full' && run.level !== 'full') return 'not-run: level full (the run is smoke)';
-  const missing = entry.needs.filter((c) => !run.capabilities.includes(c));
-  if (missing.length > 0) return `not-run: missing ${missing.join(', ')}`;
-  // A role matrix row needs only its own role's account.
-  const roles = variant?.key === 'role' ? [variant.value as Role] : entry.roles;
-  const noAccount = roles.filter((r) => !accountFor(secrets, r, browser));
-  if (noAccount.length > 0) return `not-run: no account for ${noAccount.join(', ')} in ${browser}`;
-  return undefined;
 }
 
 function variants(entry: Feature): { suffix: string; variant?: TourContext['variant']; case?: TourContext['case'] }[] {

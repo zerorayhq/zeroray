@@ -305,7 +305,11 @@ never count as coverage.
    language; the report prints them. A feature that the tour cannot run
    yet stays `status: planned` with a `note` saying what it needs.
    `matrix: { role: [...] }` or `data: data/<file>.yaml` turn one entry into
-   one test per value or row.
+   one test per value or row. A role that only some paths of a feature use
+   (for example the System Administrator who adds a second identity
+   provider in `login.provider-choice` only when there is one) goes under
+   `optional_roles` as well as `roles`: a missing account for it does not
+   skip the feature, and the path that needs it ends not run.
 
 2. **Write the spec** with one `step()` per catalogue step, in order, then
    `step('expect', ...)`:

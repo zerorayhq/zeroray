@@ -45,6 +45,8 @@ export interface Feature {
   status: 'planned' | 'active' | 'quarantined';
   level: 'smoke' | 'full';
   roles: Role[];
+  /** Roles of roles that only some paths use; their missing account does not skip the feature. */
+  optional_roles?: Role[];
   needs: Capability[];
   browsers?: Browser[];
   generated?: boolean;
