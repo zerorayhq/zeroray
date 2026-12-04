@@ -33,7 +33,7 @@ import (
 
 // Requirement is one row of a requirement table in section 3.
 type Requirement struct {
-	ID       string
+	ID string
 	// Priority is M, V1, L, R (release requirement, section 3.8), or ""
 	// when the table has none. Only M and V1 belong to a gate; R rows are
 	// exit criteria of a release and join the V1 gate only when the
