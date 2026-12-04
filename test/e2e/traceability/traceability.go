@@ -33,8 +33,12 @@ import (
 
 // Requirement is one row of a requirement table in section 3.
 type Requirement struct {
-	ID       string
-	Priority string // M, V1, L, or "" when the table has none
+	ID string
+	// Priority is M, V1, L, R (release requirement, section 3.8), or ""
+	// when the table has none. Only M and V1 belong to a gate; R rows are
+	// exit criteria of a release and join the V1 gate only when the
+	// specification moves them (NFR-QA-01, NFR-QA-02).
+	Priority string
 	// PartialM is set for rows such as "V1 (user, group: M)" whose M subset
 	// belongs to the walking skeleton.
 	PartialM bool
@@ -43,6 +47,7 @@ type Requirement struct {
 
 // InGate reports whether the requirement belongs to the given gate set:
 // "M" (M rows and partial M rows) or "V1" (everything in M plus V1).
+// Priorities L and R are in neither gate.
 func (r Requirement) InGate(gate string) bool {
 	switch gate {
 	case "M":
@@ -55,7 +60,7 @@ func (r Requirement) InGate(gate string) bool {
 
 var (
 	idCell     = regexp.MustCompile(`^(N?FR-[A-Z]+-\d{2})$`)
-	sectionAll = regexp.MustCompile(`(?i)all are priority (M|V1|L)\b`)
+	sectionAll = regexp.MustCompile(`(?i)all are priority (M|V1|L|R)\b`)
 )
 
 // ParseRequirements reads the requirement tables from the specification.
