@@ -10,72 +10,49 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
+	"unsafe"
 )
 
 // memoryScan is the result of a process memory scan.
 type memoryScan struct {
 	// found lists key material outside the token module's own state.
 	found []string
-	// inSignalFrames lists raw keys found only in the registers a signal
-	// frame saved (signalFrameRegisters); they are not failures.
+	// inSignalFrames lists raw keys found only in register slots of signal
+	// frames of the machine's frame size (signalFrames, ADR-0071); they are
+	// not failures.
 	inSignalFrames []string
-	scanned        int64
+	// frameSize is the machine's signal frame XSAVE size (0: none seen).
+	frameSize int
+	scanned   int64
 }
 
-// scanMemory is scan for process memory. b is a copy of memory starting at
-// address base; its first lead bytes are context in front of the region
-// (for recognizing a signal frame that starts there) and are not scanned.
-// Raw windows are tested at 8-byte alignment and only where they start in
-// the first span bytes of the region; later ones belong to the next region,
-// which overlaps this one. Raw keys inside a saved signal frame go to
-// inFrames instead of found.
-func (k *keyScanner) scanMemory(b []byte, base uint64, lead, span int) (found, inFrames []string) {
-	frames := signalFrameRegisters(b, base)
-	region := b[lead:]
-	found = k.scanStructured(region)
-	raw := region[:min(len(region), span+31)]
-	found = append(found, k.scanRaw(raw, 8, func(i int, f string) bool {
-		if inFrame(frames, lead+i) {
-			inFrames = append(inFrames, f)
-			return true
-		}
-		return false
-	})...)
-	for _, d := range decodedRuns(region) {
-		for _, f := range append(k.scanStructured(d), k.scanRaw(d, 1, nil)...) {
-			found = append(found, "encoded: "+f)
-		}
-	}
-	return found, inFrames
+// memRegion is the snapshot of one writable mapping.
+type memRegion struct {
+	addr uint64
+	data []byte
+	name string
 }
 
-// scanProcessMemory reads every readable and writable mapping of this
-// process (heap, stacks, anonymous and data mappings of the binary and of
-// loaded modules such as the PKCS#11 library) from /proc/self/mem and scans
-// it in parallel (Linux only).
-func (k *keyScanner) scanProcessMemory() (res memoryScan, err error) {
-	maps, err := os.Open("/proc/self/maps")
+// snapshotMemory copies every readable and writable mapping of this process
+// (heap, stacks, anonymous and data mappings of the binary and of loaded
+// modules such as the PKCS#11 library) from /proc/self/mem into one private
+// anonymous mapping outside the Go heap, before any matching starts. The
+// scan then reads only the snapshot: copies of a key that the scanner itself
+// makes while matching (parsed keys, byte-reversed windows on goroutine
+// stacks) arise after the snapshot and cannot be reported.
+func snapshotMemory() (regions []memRegion, release func(), err error) {
+	maps, err := os.ReadFile("/proc/self/maps")
 	if err != nil {
-		return res, err
+		return nil, nil, err
 	}
-	defer func() { _ = maps.Close() }()
-	mem, err := os.Open("/proc/self/mem")
-	if err != nil {
-		return res, err
-	}
-	defer func() { _ = mem.Close() }()
-	type chunk struct {
-		addr, size uint64 // region scanned
-		lead       uint64 // context read in front of addr
+	type mapping struct {
+		start, end uint64
 		name       string
 	}
-	const chunkSize = 4 << 20
-	// Regions overlap by, and are read with context of, more than the
-	// largest signal frame, so every frame is complete in the copy of each
-	// region whose raw windows it holds.
-	const overlap = maxXStateSize + 4<<10
-	var chunks []chunk
-	sc := bufio.NewScanner(maps)
+	var list []mapping
+	var total uint64
+	sc := bufio.NewScanner(strings.NewReader(string(maps)))
 	for sc.Scan() {
 		f := strings.Fields(sc.Text())
 		// Keys created at run time live in writable memory; read-only and
@@ -90,38 +67,92 @@ func (k *keyScanner) scanProcessMemory() (res memoryScan, err error) {
 		if name == "[vvar]" || name == "[vsyscall]" || name == "[vvar_vclock]" {
 			continue
 		}
-		var start, end uint64
-		if _, err := fmt.Sscanf(f[0], "%x-%x", &start, &end); err != nil {
+		var m mapping
+		if _, err := fmt.Sscanf(f[0], "%x-%x", &m.start, &m.end); err != nil {
 			continue
 		}
-		for off := start; off < end; off += chunkSize {
-			chunks = append(chunks, chunk{addr: off, size: min(chunkSize+overlap, end-off), lead: min(overlap, off-start), name: name})
+		m.name = name
+		list = append(list, m)
+		total += m.end - m.start
+	}
+	snap, err := syscall.Mmap(-1, 0, int(total), syscall.PROT_READ|syscall.PROT_WRITE, // #nosec G115 -- test process size
+		syscall.MAP_PRIVATE|syscall.MAP_ANON|syscall.MAP_NORESERVE)
+	if err != nil {
+		return nil, nil, err
+	}
+	release = func() { _ = syscall.Munmap(snap) }
+	mem, err := os.Open("/proc/self/mem")
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	defer func() { _ = mem.Close() }()
+	snapStart := uint64(uintptr(unsafe.Pointer(&snap[0])))
+	off := uint64(0)
+	for _, m := range list {
+		if m.start < snapStart+total && snapStart < m.end {
+			continue // the snapshot itself
+		}
+		n, _ := mem.ReadAt(snap[off:off+m.end-m.start], int64(m.start)) // #nosec G115 -- user-space addresses fit in int64
+		if n <= 0 {
+			continue
+		}
+		regions = append(regions, memRegion{addr: m.start, data: snap[off : off+uint64(n)], name: m.name})
+		off += uint64(n)
+	}
+	return regions, release, nil
+}
+
+// scanProcessMemory snapshots this process's writable memory and scans the
+// snapshot in parallel (Linux only).
+func (k *keyScanner) scanProcessMemory() (res memoryScan, err error) {
+	regions, release, err := snapshotMemory()
+	if err != nil {
+		return res, err
+	}
+	defer release()
+	type chunk struct {
+		region    memRegion
+		off, lead int // the chunk starts at off, its context at off-lead
+		end       int // end of the view (overlap included)
+		anonymous bool
+		label     string
+	}
+	const chunkSize = 4 << 20
+	// Chunks overlap by, and are viewed with context of, more than the
+	// largest signal frame, so every frame is complete in the view of each
+	// chunk whose raw windows it holds.
+	const overlap = maxXStateSize + 4<<10
+	var chunks []chunk
+	for _, r := range regions {
+		for off := 0; off < len(r.data); off += chunkSize {
+			chunks = append(chunks, chunk{region: r, off: off, lead: min(overlap, off), end: min(off+chunkSize+overlap, len(r.data)),
+				anonymous: r.name == "", label: fmt.Sprintf("%s@%#x", r.name, r.addr+uint64(off))})
 		}
 	}
 	var (
-		mu   sync.Mutex
-		wg   sync.WaitGroup
-		next = make(chan chunk)
+		mu    sync.Mutex
+		wg    sync.WaitGroup
+		hits  []frameHit
+		sizes []int
+		next  = make(chan chunk)
 	)
 	for range runtime.GOMAXPROCS(0) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			buf := make([]byte, overlap+chunkSize+overlap)
 			for c := range next {
-				got, _ := mem.ReadAt(buf[:c.lead+c.size], int64(c.addr-c.lead)) // #nosec G115 -- user-space addresses fit in int64
-				if got <= int(c.lead) {
-					continue
-				}
-				f, inFrames := k.scanMemory(buf[:got], c.addr-c.lead, int(c.lead), chunkSize)
+				view := c.region.data[c.off-c.lead : c.end]
+				f, h, s := k.scanMemory(view, c.region.addr+uint64(c.off-c.lead), c.lead, chunkSize, c.anonymous)
 				mu.Lock()
-				res.scanned += int64(min(got-int(c.lead), chunkSize))
-				for _, s := range f {
-					res.found = append(res.found, fmt.Sprintf("%s@%#x: %s", c.name, c.addr, s))
+				res.scanned += int64(min(c.end-c.off, chunkSize))
+				for _, x := range f {
+					res.found = append(res.found, c.label+": "+x)
 				}
-				for _, s := range inFrames {
-					res.inSignalFrames = append(res.inSignalFrames, fmt.Sprintf("%s@%#x: %s", c.name, c.addr, s))
+				for _, x := range h {
+					hits = append(hits, frameHit{finding: c.label + ": " + x.finding, size: x.size})
 				}
+				sizes = append(sizes, s...)
 				mu.Unlock()
 			}
 		}()
@@ -131,6 +162,9 @@ func (k *keyScanner) scanProcessMemory() (res memoryScan, err error) {
 	}
 	close(next)
 	wg.Wait()
+	more, exempt, machine := settleFrames(hits, sizes)
+	res.found = append(res.found, more...)
+	res.inSignalFrames, res.frameSize = exempt, machine
 	slices.Sort(res.found)
 	res.found = slices.Compact(res.found)
 	slices.Sort(res.inSignalFrames)

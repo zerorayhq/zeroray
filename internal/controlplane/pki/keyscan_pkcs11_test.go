@@ -145,10 +145,11 @@ func softhsmTokenDir() string {
 // sensitive, non-extractable token object. The scanner's positive control is
 // TestKeyScannerFindsSoftwareKeys and the database control below.
 //
-// The PKCS#11 module runs in this process, so the registers of the token's
-// own computation can be saved by the kernel in a signal frame on a Go
-// signal stack. Those are logged and not failures; any other copy fails
-// (signalFrameRegisters, TestKeyScannerSignalFrames, issue #152).
+// The PKCS#11 module runs in this process, so register values of the
+// token's own computation can be saved by the kernel in a signal frame on a
+// Go signal stack. Those are a residual risk accepted in ADR-0071: they are
+// logged, not failures. Any other copy fails (signalFrames,
+// TestKeyScannerSignalFrames, issue #152).
 func TestNoPrivateKeyOutsideToken(t *testing.T) {
 	e, ks, master := tokenEnv(t, pkcs11Config(t))
 	exercise(t, e)
@@ -204,13 +205,12 @@ func TestNoPrivateKeyOutsideToken(t *testing.T) {
 	if len(mem.found) > 0 {
 		t.Errorf("private key material in process memory: %v", mem.found)
 	}
-	// The in-process software token computes with its keys in CPU
-	// registers; a signal that interrupts it leaves those registers in a
-	// signal frame (signalFrameRegisters, issue #152). Logged, not a failure.
+	// Register residue of the in-process software token, saved in a signal
+	// frame (signalFrames, ADR-0071). Logged, not a failure.
 	if len(mem.inSignalFrames) > 0 {
-		t.Logf("token key in registers saved by a signal frame (not a copy outside the token module): %v", mem.inSignalFrames)
+		t.Logf("token key in registers saved by a signal frame of %d bytes (residual risk of ADR-0071): %v", mem.frameSize, mem.inSignalFrames)
 	}
-	t.Logf("scanned %d MiB of process memory, the database and the token files for %d keys", mem.scanned>>20, len(pubs))
+	t.Logf("scanned %d MiB of process memory (signal frame size %d), the database and the token files for %d keys", mem.scanned>>20, mem.frameSize, len(pubs))
 
 	// The master key cannot be scanned for by value; it must be a
 	// sensitive, non-extractable token key.

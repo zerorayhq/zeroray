@@ -36,8 +36,8 @@ import (
 // Raw windows are tested at every offset of small inputs and at 8-byte
 // alignment in process memory, after a cheap filter that drops windows with
 // several zero bytes or no high bit (pointers, integers, text). In process
-// memory, raw keys inside the registers a signal frame saved are reported
-// apart (signalFrameRegisters).
+// memory, raw keys in the register slots of a signal frame are reported
+// apart (signalFrames, ADR-0071).
 type keyScanner struct {
 	ec    []*ecdsa.PublicKey
 	ed    []ed25519.PublicKey
@@ -160,79 +160,196 @@ func (k *keyScanner) scanRaw(b []byte, step int, ignore func(i int, finding stri
 }
 
 // Layout of a Linux x86-64 signal frame (arch/x86/include/uapi/asm/
-// sigcontext.h). When a signal interrupts a thread, the kernel saves the
-// thread's registers on the signal stack: the general purpose registers in
-// struct sigcontext and the FPU, SSE, AVX and AVX-512 registers in an XSAVE
-// area ("fpstate", 64-byte aligned) that ends in a magic word.
+// sigcontext.h and the Intel SDM, XSAVE standard format). When a signal is
+// delivered, the kernel saves the interrupted thread's registers on the signal
+// stack: the general purpose registers in struct sigcontext, and the x87,
+// SSE, AVX and AVX-512 state in an XSAVE area ("fpstate", 64-byte aligned)
+// followed by a magic word.
 const (
 	fpXStateMagic1 = 0x46505853 // _fpx_sw_bytes.magic1, at fpstate+464
 	fpXStateMagic2 = 0x46505845 // after the XSAVE area, at fpstate+xstate_size
-	fpSWBytes      = 464        // offset of struct _fpx_sw_bytes in fpstate
+	fpSWBytes      = 464        // struct _fpx_sw_bytes: magic1, extended_size, xfeatures, xstate_size
+	xsaveHeader    = 512        // XSAVE header: xstate_bv, xcomp_bv, 48 reserved bytes
 	// Smallest XSAVE area: 512-byte legacy region and 64-byte header.
 	minXStateSize = 512 + 64
-	// Largest XSAVE area accepted (AVX-512 is about 2.7 KiB, AMX about 11 KiB).
+	// Largest XSAVE area accepted (AVX-512 is about 2.8 KiB, AMX about 11 KiB).
 	maxXStateSize = 16 << 10
-	// struct sigcontext: fpstate pointer at offset 184; the
-	// general purpose registers start at offset 0.
+	// struct sigcontext: the general purpose registers r8 to r15, rdi, rsi,
+	// rbp, rbx, rdx, rax, rcx and rsp are its first 128 bytes, and the
+	// pointer to the XSAVE area is at offset 184.
+	sigcontextGPRs    = 128
 	sigcontextFPState = 184
 )
 
-// signalFrameRegisters returns the [start, end) offsets of the register save
-// areas of x86-64 signal frames in b, a copy of process memory that starts at
-// address base. A frame is recognized only when its XSAVE area is complete
-// and consistent: 64-byte aligned, magic1 with extended_size = xstate_size +
-// 4 in the software bytes and magic2 right after the area. The range starts
-// at the frame's struct sigcontext when the pointer to the XSAVE area is
-// found in front of it, else at the XSAVE area.
+// xsaveSlots are the parts of a standard-format XSAVE area that hold vector
+// register contents, with the state component (bit of xfeatures) each
+// belongs to: XMM0-15 in the legacy region, the upper halves of YMM0-15, the
+// upper halves of ZMM0-15 and ZMM16-31. Everything else (x87 registers,
+// control words, padding, software bytes, header, MPX, opmask, PKRU) is not
+// where a register value of the token sits and is not exempt.
+var xsaveSlots = []struct{ feature, off, size int }{
+	{1, 160, 256},   // SSE: XMM0-15
+	{2, 576, 256},   // AVX: YMM_Hi128
+	{6, 1152, 512},  // AVX-512: ZMM_Hi256
+	{7, 1664, 1024}, // AVX-512: Hi16_ZMM (ZMM16-31, used by glibc's EVEX string functions)
+}
+
+// signalFrame is a signal frame recognized in a view of memory; offsets are
+// relative to that view.
+type signalFrame struct {
+	fp        int    // XSAVE area
+	size      int    // xstate_size
+	xfeatures uint64 // state components the area holds
+	gprs      int    // struct sigcontext, or -1 when its pointer was not found
+}
+
+// signalFrames returns the x86-64 signal frames in b, a view of process
+// memory that starts at address base. A frame is recognized only when its
+// XSAVE area is complete and consistent: 64-byte aligned; magic1, an
+// extended_size of xstate_size + 4, an xstate_size in range and magic2 right
+// after the area; xfeatures with x87 and SSE; an XSAVE header in standard
+// format (xstate_bv a subset of xfeatures, xcomp_bv and the reserved bytes
+// zero). Its general purpose registers are included when the pointer to the
+// XSAVE area is found in the struct sigcontext in front of it.
 //
 // Why the key scan needs this (issue #152): the control plane loads the
-// PKCS#11 module in process. A software token (SoftHSM2) computes with its
-// keys in CPU registers while it runs C_Sign or C_GenerateKeyPair on a cgo
-// thread, and glibc and OpenSSL move 32-byte values through one SIMD
-// register (an EVEX memcpy uses ymm16 to ymm31). When a signal reaches that
-// thread (for example the Go runtime's preemption signal during garbage
-// collection), the kernel saves those registers on the thread's signal
-// stack, which the Go runtime allocates in the Go heap and does not clear
-// afterwards. The saved register file of the token's own computation is
-// therefore not a copy the control plane made; with a hardware token the key
-// never reaches the host's registers at all.
-func signalFrameRegisters(b []byte, base uint64) [][2]int {
+// PKCS#11 module in process. While the software token (SoftHSM2) runs C_Sign
+// or C_GenerateKeyPair on a cgo thread, its keys pass through CPU registers;
+// glibc's EVEX memcpy, for example, moves a 32-byte scalar through one of
+// ymm16 to ymm31. Go code never uses those registers, so the value stays in
+// the thread's register file after the call returns. Any signal delivered to
+// that thread later (the Go runtime's preemption signal once it runs Go code
+// again, a profiling signal, a child's SIGCHLD) makes the kernel save all
+// registers in a frame on the thread's signal stack, which the Go runtime
+// allocates in the Go heap and does not clear. The register residue of the
+// token's own computation is accepted as a residual risk of a software token
+// (ADR-0071); it is not a copy the control plane made, and with a hardware
+// token the key never reaches the host's registers.
+func signalFrames(b []byte, base uint64) []signalFrame {
 	if runtime.GOARCH != "amd64" {
 		return nil
 	}
 	le32 := func(i int) uint32 { return binary.LittleEndian.Uint32(b[i:]) }
-	var frames [][2]int
+	le64 := func(i int) uint64 { return binary.LittleEndian.Uint64(b[i:]) }
+	var frames []signalFrame
 	first := int((64 - base%64) % 64)
-	for p := first; p+fpSWBytes+24 <= len(b); p += 64 {
+	for p := first; p+minXStateSize <= len(b); p += 64 {
 		if le32(p+fpSWBytes) != fpXStateMagic1 {
 			continue
 		}
-		ext, size := int(le32(p+fpSWBytes+4)), int(le32(p+fpSWBytes+16))
+		ext, size, xfeatures := int(le32(p+fpSWBytes+4)), int(le32(p+fpSWBytes+16)), le64(p+fpSWBytes+8)
 		if size < minXStateSize || size > maxXStateSize || ext != size+4 ||
-			p+size+4 > len(b) || le32(p+size) != fpXStateMagic2 {
+			p+size+4 > len(b) || le32(p+size) != fpXStateMagic2 || xfeatures&3 != 3 {
 			continue
 		}
-		start := p
+		if le64(p+xsaveHeader)&^xfeatures != 0 || le64(p+xsaveHeader+8) != 0 ||
+			!allZero(b[p+xsaveHeader+16:p+xsaveHeader+64]) {
+			continue
+		}
+		f := signalFrame{fp: p, size: size, xfeatures: xfeatures, gprs: -1}
 		for q := p - 8; q >= sigcontextFPState && q >= p-1024; q -= 8 {
-			if binary.LittleEndian.Uint64(b[q:]) == base+uint64(p) {
-				start = q - sigcontextFPState
+			if le64(q) == base+uint64(p) {
+				f.gprs = q - sigcontextFPState
 				break
 			}
 		}
-		frames = append(frames, [2]int{start, p + size + 4})
+		frames = append(frames, f)
 	}
 	return frames
 }
 
-// inFrame reports whether the 32-byte window at offset i lies inside one of
-// frames.
-func inFrame(frames [][2]int, i int) bool {
-	for _, f := range frames {
-		if i >= f[0] && i+32 <= f[1] {
-			return true
+func allZero(b []byte) bool {
+	for _, c := range b {
+		if c != 0 {
+			return false
 		}
 	}
-	return false
+	return true
+}
+
+// registerSlot returns the frame whose register contents hold the whole
+// 32-byte window at offset i: its general purpose registers or one vector
+// register slot of a state component the frame has.
+func registerSlot(frames []signalFrame, i int) (signalFrame, bool) {
+	in := func(start, size int) bool { return i >= start && i+32 <= start+size }
+	for _, f := range frames {
+		if f.gprs >= 0 && in(f.gprs, sigcontextGPRs) {
+			return f, true
+		}
+		for _, s := range xsaveSlots {
+			if f.xfeatures&(1<<s.feature) != 0 && s.off+s.size <= f.size && in(f.fp+s.off, s.size) {
+				return f, true
+			}
+		}
+	}
+	return signalFrame{}, false
+}
+
+// frameHit is a raw key found in a register slot of a signal frame.
+type frameHit struct {
+	finding string
+	size    int // xstate_size of the frame
+}
+
+// scanMemory is scan for process memory. b is a view of memory starting at
+// address base; its first lead bytes are context in front of the region
+// (for recognizing a signal frame that starts there) and are not scanned.
+// Raw windows are tested at 8-byte alignment and only where they start in
+// the first span bytes of the region; later ones belong to the next region,
+// which overlaps this one. In an anonymous mapping (anon), raw keys in a
+// register slot of a signal frame go to inFrames instead of found. sizes
+// lists the xstate_size of every frame whose XSAVE area starts in the
+// region's span, so the caller can tell the machine's frame size.
+func (k *keyScanner) scanMemory(b []byte, base uint64, lead, span int, anon bool) (found []string, inFrames []frameHit, sizes []int) {
+	var frames []signalFrame
+	if anon {
+		frames = signalFrames(b, base)
+		for _, f := range frames {
+			if f.fp >= lead && f.fp < lead+span {
+				sizes = append(sizes, f.size)
+			}
+		}
+	}
+	region := b[lead:]
+	found = k.scanStructured(region)
+	raw := region[:min(len(region), span+31)]
+	found = append(found, k.scanRaw(raw, 8, func(i int, f string) bool {
+		if fr, ok := registerSlot(frames, lead+i); ok {
+			inFrames = append(inFrames, frameHit{finding: f, size: fr.size})
+			return true
+		}
+		return false
+	})...)
+	for _, d := range decodedRuns(region) {
+		for _, f := range append(k.scanStructured(d), k.scanRaw(d, 1, nil)...) {
+			found = append(found, "encoded: "+f)
+		}
+	}
+	return found, inFrames, sizes
+}
+
+// settleFrames decides the raw keys found in signal frames once the whole
+// process is scanned. All signal frames of a process have the size the
+// kernel uses on this machine, so the most frequent size among the
+// recognized frames is taken as the machine's; a hit in a frame of any other
+// size is reported as found. It returns those, the hits that stay exempt and
+// the machine size (0 when no frame was recognized).
+func settleFrames(hits []frameHit, sizes []int) (found, exempt []string, machine int) {
+	count := map[int]int{}
+	for _, s := range sizes {
+		count[s]++
+		if count[s] > count[machine] || count[s] == count[machine] && s < machine {
+			machine = s
+		}
+	}
+	for _, h := range hits {
+		if h.size == machine {
+			exempt = append(exempt, h.finding)
+		} else {
+			found = append(found, h.finding+" (in a signal frame of "+strconv.Itoa(h.size)+" bytes, not the machine's "+strconv.Itoa(machine)+")")
+		}
+	}
+	return found, exempt, machine
 }
 
 // derAt returns the DER element starting at b[i] if its header is valid.
@@ -515,10 +632,12 @@ func TestKeyScannerFindsKeyInDatabase(t *testing.T) {
 	}
 }
 
-// TestKeyScannerSignalFrames covers FR-CRT-04 (issue #152): a raw key inside
-// the registers of a complete x86-64 signal frame (general purpose registers
-// and XSAVE area) is told apart from the same key anywhere else, and a frame
-// with a broken end marker or a misaligned XSAVE area is not recognized.
+// TestKeyScannerSignalFrames covers FR-CRT-04 (issue #152, ADR-0071): a raw
+// key in a register slot of a complete x86-64 signal frame (general purpose
+// registers, XMM, YMM and ZMM state) is told apart from the same key
+// anywhere else: outside the frame, in the non-register parts of the XSAVE
+// area, in a frame with inconsistent markers or header, in a mapping that is
+// not anonymous, or in a frame that does not have the machine's size.
 func TestKeyScannerSignalFrames(t *testing.T) {
 	if runtime.GOARCH != "amd64" {
 		t.Skip("signal frame layout is implemented for amd64 only")
@@ -532,55 +651,89 @@ func TestKeyScannerSignalFrames(t *testing.T) {
 	const (
 		base = uint64(0x7a5c00000000)
 		p    = 8192 // XSAVE area
-		size = 2816 // AVX-512 XSAVE area
+		size = 2816 // AVX-512 frame size
 		ptr  = p - 128
+		gprs = ptr - sigcontextFPState
 	)
-	frame := func(magic2 uint32) []byte {
+	type frameOpts struct {
+		magic2, ext, xfeatures, xstateBV, xcompBV uint64
+	}
+	good := frameOpts{magic2: fpXStateMagic2, ext: size + 4, xfeatures: 0x2e7, xstateBV: 0xe7}
+	frame := func(o frameOpts) []byte {
 		b := bytes.Repeat([]byte{0xa5, 0x5a, 0x3c, 0xc3}, 16<<10/4)
-		binary.LittleEndian.PutUint32(b[p+fpSWBytes:], fpXStateMagic1)
-		binary.LittleEndian.PutUint32(b[p+fpSWBytes+4:], size+4)
-		binary.LittleEndian.PutUint32(b[p+fpSWBytes+16:], size)
-		binary.LittleEndian.PutUint32(b[p+size:], magic2)
-		binary.LittleEndian.PutUint64(b[ptr:], base+p)
+		le := binary.LittleEndian
+		le.PutUint32(b[p+fpSWBytes:], fpXStateMagic1)
+		le.PutUint32(b[p+fpSWBytes+4:], uint32(o.ext))
+		le.PutUint64(b[p+fpSWBytes+8:], o.xfeatures)
+		le.PutUint32(b[p+fpSWBytes+16:], size)
+		le.PutUint64(b[p+xsaveHeader:], o.xstateBV)
+		le.PutUint64(b[p+xsaveHeader+8:], o.xcompBV)
+		clear(b[p+xsaveHeader+16 : p+xsaveHeader+64])
+		le.PutUint32(b[p+size:], uint32(o.magic2))
+		le.PutUint64(b[ptr:], base+p)
 		return b
 	}
-	scan := func(b []byte, base uint64) (found, inFrames []string) {
-		frames := signalFrameRegisters(b, base)
-		found = k.scanRaw(b, 8, func(i int, f string) bool {
-			if inFrame(frames, i) {
-				inFrames = append(inFrames, f)
-				return true
-			}
-			return false
-		})
-		return found, inFrames
+	scan := func(b []byte, base uint64, lead int, anon bool) (found, exempt []string) {
+		f, hits, sizes := k.scanMemory(b, base, lead, len(b)-lead, anon)
+		// Two more frames of the machine size were seen elsewhere.
+		more, exempt, _ := settleFrames(hits, append(sizes, size, size))
+		return append(f, more...), exempt
 	}
 	for name, at := range map[string]int{
-		"ymm17 in the AVX-512 area":    p + 1728,
-		"xmm2 in the legacy area":      p + 192,
-		"general purpose registers":    ptr - sigcontextFPState + 8,
-		"last bytes of the XSAVE area": p + size - 32,
+		"Hi16_ZMM (ymm17)":          p + 1728,
+		"legacy XMM (xmm2, xmm3)":   p + 192,
+		"YMM_Hi128":                 p + 576,
+		"ZMM_Hi256":                 p + 1152,
+		"general purpose registers": gprs + 8,
+		"last bytes of ZMM31":       p + 1664 + 1024 - 32,
 	} {
-		b := frame(fpXStateMagic2)
+		b := frame(good)
 		copy(b[at:], d)
-		if found, inFrames := scan(b, base); len(found) != 0 || len(inFrames) != 1 {
-			t.Errorf("%s: found %v, in frames %v; want only in frames", name, found, inFrames)
+		if found, exempt := scan(b, base, 0, true); len(found) != 0 || len(exempt) != 1 {
+			t.Errorf("%s: found %v, exempt %v; want exempt", name, found, exempt)
 		}
 	}
+	// The frame starts in the context in front of the region (the lead of
+	// scanMemory) and the key lies in the region.
+	b := frame(good)
+	copy(b[p+1728:], d)
+	if found, exempt := scan(b, base, p+1024, true); len(found) != 0 || len(exempt) != 1 {
+		t.Errorf("frame across the lead: found %v, exempt %v; want exempt", found, exempt)
+	}
+	bad := func(f func(*frameOpts)) frameOpts { o := good; f(&o); return o }
 	for name, tc := range map[string]struct {
-		at     int
-		magic2 uint32
-		base   uint64
+		at   int
+		opts frameOpts
+		anon bool
 	}{
-		"after the frame":       {at: p + size + 64, magic2: fpXStateMagic2, base: base},
-		"in front of the frame": {at: ptr - sigcontextFPState - 64, magic2: fpXStateMagic2, base: base},
-		"broken end marker":     {at: p + 1728, magic2: 0, base: base},
-		"misaligned area":       {at: p + 1728, magic2: fpXStateMagic2, base: base + 8},
+		"after the frame":            {at: p + size + 64, opts: good, anon: true},
+		"in front of the frame":      {at: gprs - 64, opts: good, anon: true},
+		"x87 registers":              {at: p + 32, opts: good, anon: true},
+		"legacy padding":             {at: p + 424, opts: good, anon: true},
+		"MPX and opmask area":        {at: p + 960, opts: good, anon: true},
+		"sigcontext after the GPRs":  {at: gprs + 136, opts: good, anon: true},
+		"ZMM slot without AVX-512":   {at: p + 1728, opts: bad(func(o *frameOpts) { o.xfeatures, o.xstateBV = 0x7, 0x7 }), anon: true},
+		"broken end marker":          {at: p + 1728, opts: bad(func(o *frameOpts) { o.magic2 = 0 }), anon: true},
+		"extended size mismatch":     {at: p + 1728, opts: bad(func(o *frameOpts) { o.ext = size }), anon: true},
+		"xstate_bv not in xfeatures": {at: p + 1728, opts: bad(func(o *frameOpts) { o.xstateBV = 0x1ff }), anon: true},
+		"compacted format":           {at: p + 1728, opts: bad(func(o *frameOpts) { o.xcompBV = 1 << 63 }), anon: true},
+		"mapping not anonymous":      {at: p + 1728, opts: good, anon: false},
 	} {
-		b := frame(tc.magic2)
+		b := frame(tc.opts)
 		copy(b[tc.at:], d)
-		if found, inFrames := scan(b, tc.base); len(found) != 1 || len(inFrames) != 0 {
-			t.Errorf("%s: found %v, in frames %v; want found", name, found, inFrames)
+		if found, exempt := scan(b, base, 0, tc.anon); len(found) != 1 || len(exempt) != 0 {
+			t.Errorf("%s: found %v, exempt %v; want found", name, found, exempt)
 		}
+	}
+	b = frame(good)
+	copy(b[p+1728:], d)
+	if found, exempt := scan(b, base+8, 0, true); len(found) != 1 || len(exempt) != 0 {
+		t.Errorf("misaligned area: found %v, exempt %v; want found", found, exempt)
+	}
+	// Right markers, but not the size of the machine's frames.
+	f, hits, _ := k.scanMemory(b, base, 0, len(b), true)
+	more, exempt, machine := settleFrames(hits, []int{size - 64, size - 64, size})
+	if len(f)+len(more) != 1 || len(exempt) != 0 || machine != size-64 {
+		t.Errorf("frame of another size: found %v %v, exempt %v, machine size %d", f, more, exempt, machine)
 	}
 }
