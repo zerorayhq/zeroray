@@ -132,6 +132,9 @@ func (t *TelemetryService) persist(ctx context.Context, replica string, req *edg
 			audits++
 		case *edgev1.TelemetryEvent_ComponentState:
 			if e.ComponentState.Kind == edgev1.ComponentKind_COMPONENT_KIND_DATA_PLANE {
+				if ev.RelayedFromRayId != "" {
+					continue // a ray cannot report data plane state
+				}
 				// A data plane replica reports only its own state: the ID
 				// comes from its certificate, as for tunnel reports.
 				e.ComponentState.ComponentId = replica

@@ -605,6 +605,10 @@ func TestDataPlaneStateNamesTheCaller(t *testing.T) {
 			{RelayedFromRayId: ray, Event: &edgev1.TelemetryEvent_ComponentState{ComponentState: &edgev1.ComponentState{
 				Kind: edgev1.ComponentKind_COMPONENT_KIND_RAY, ComponentId: ray, Version: "1.0.0",
 			}}},
+			// Data plane state relayed from a ray is dropped.
+			{RelayedFromRayId: ray, Event: &edgev1.TelemetryEvent_ComponentState{ComponentState: &edgev1.ComponentState{
+				Kind: edgev1.ComponentKind_COMPONENT_KIND_DATA_PLANE, ComponentId: "dataplane-7", Version: "6.6.6",
+			}}},
 		}}},
 	}
 	if err := svc.ReportEvents(stream); err != nil {

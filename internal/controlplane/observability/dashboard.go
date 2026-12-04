@@ -47,16 +47,8 @@ func (s *Service) snapshot(ctx context.Context) (*snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Replaced replicas are left out at once, on every replica, rather
-	// than shown down until the leader's next detection run removes them
-	// (#171).
-	repl := s.replaced(all, now)
-	comps := make([]componentRow, 0, len(all))
-	for _, c := range all {
-		if !repl[c.id] {
-			comps = append(comps, c)
-		}
-	}
+	// Replaced replicas are left out (#171).
+	comps := s.visible(all, now)
 	sn := &snapshot{now: now, comps: comps, issues: map[string]int{}}
 	for _, c := range comps {
 		if c.kind != kindRay {

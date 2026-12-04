@@ -138,12 +138,12 @@ type Thresholds struct {
 	// so the old names would otherwise stay "down" for ever; a complete
 	// outage (no replica of the kind reporting) stays visible. Default 15 min.
 	ReplicaRetention time.Duration
-	// ReplacementWindow: a stopped replica leaves at once, before
-	// ReplicaRetention, when as many replicas of its kind report as were
-	// running when it stopped; replicas that started less than this long
-	// before it stopped are counted as its possible replacements, not as
-	// running alongside it (a rolling update starts the new pod first).
-	// Default 5 min (#171).
+	// ReplacementWindow: a stopped replica is hidden from the dashboard,
+	// /status.json and issue detection (and leaves the registry only after
+	// ReplicaRetention) when it has its own successor of the same kind: one
+	// first seen after its last report minus this window and at least this
+	// long after it was first seen itself (Service.replaced). Default 5 min
+	// (#171).
 	ReplacementWindow time.Duration
 	// ResolvedRetention is how long resolved issues are kept. Default 30 days.
 	ResolvedRetention time.Duration

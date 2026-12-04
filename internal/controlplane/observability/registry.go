@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -223,92 +224,115 @@ func (s *Service) fresh(c componentRow, now time.Time) bool {
 }
 
 // replaced returns the control plane and data plane replicas that stopped
-// reporting and have been replaced (Thresholds.ReplacementWindow, ADR-0030,
-// #171). A stale replica S counts as replaced when at least as many
-// replicas of its kind report now as were running when S went silent: S
-// itself plus every other replica of the kind that was already reporting
-// ReplacementWindow before S's last report and still reported within
-// ReportStale of it. Replicas that started shortly before S stopped are left
-// out of that count, because a rolling update starts the replacement
-// before it stops the old pod. So a restarted pod, a rolling update and a
-// rebooted node with all replicas back count as replaced at once, while a
-// replica lost without a replacement stays down until ReplicaRetention.
+// reporting and have a successor (Thresholds.ReplacementWindow, ADR-0030,
+// #171). Each kind is matched as a whole, one to one: the stale replicas,
+// earliest stopped first, each take at most one successor of the same kind
+// that was first seen
+//   - after the stale replica's last report minus ReplacementWindow (a
+//     rolling update starts the new pod shortly before it stops the old
+//     one), and
+//   - at least ReplacementWindow after the stale replica was first seen, so
+//     replicas that started together (an install, one rollout) never count
+//     as each other's replacement.
+//
+// A successor may itself have stopped since: the rows of replaced replicas
+// stay in the registry until ReplicaRetention, so the replicas of an earlier
+// rollout keep their successors and a later loss among those successors
+// finds none. A replica lost without a replacement, a scale-down and a node
+// that comes back with fewer replicas therefore stay down until
+// ReplicaRetention. Replaced replicas are hidden, never deleted early.
 func (s *Service) replaced(rows []componentRow, now time.Time) map[uuid.UUID]bool {
 	out := map[uuid.UUID]bool{}
-	fresh := map[string]int{}
+	byKind := map[string][]componentRow{}
 	for _, r := range rows {
-		if r.kind != kindRay && s.fresh(r, now) {
-			fresh[r.kind]++
+		if r.kind == kindControlPlane || r.kind == kindDataPlane {
+			byKind[r.kind] = append(byKind[r.kind], r)
 		}
 	}
-	for _, st := range rows {
-		if st.kind == kindRay || fresh[st.kind] == 0 || s.fresh(st, now) {
-			continue
-		}
-		running := 1
-		for _, r := range rows {
-			if r.id == st.id || r.kind != st.kind {
-				continue
-			}
-			before := !r.firstSeen.After(st.lastSeen.Add(-s.th.ReplacementWindow))
-			alive := !r.lastSeen.Before(st.lastSeen.Add(-s.th.ReportStale))
-			if before && alive {
-				running++
+	for _, reps := range byKind {
+		var stale []componentRow
+		for _, c := range reps {
+			if !s.fresh(c, now) {
+				stale = append(stale, c)
 			}
 		}
-		if fresh[st.kind] >= running {
-			out[st.id] = true
+		sort.SliceStable(stale, func(i, j int) bool {
+			if !stale[i].lastSeen.Equal(stale[j].lastSeen) {
+				return stale[i].lastSeen.Before(stale[j].lastSeen)
+			}
+			return stale[i].key < stale[j].key
+		})
+		used := map[uuid.UUID]bool{}
+		for _, st := range stale {
+			after := st.lastSeen.Add(-s.th.ReplacementWindow)
+			if t := st.firstSeen.Add(s.th.ReplacementWindow); t.After(after) {
+				after = t
+			}
+			best := -1
+			for i, r := range reps {
+				if used[r.id] || !r.firstSeen.After(after) {
+					continue
+				}
+				if best < 0 || r.firstSeen.Before(reps[best].firstSeen) ||
+					r.firstSeen.Equal(reps[best].firstSeen) && r.key < reps[best].key {
+					best = i
+				}
+			}
+			if best >= 0 {
+				used[reps[best].id] = true
+				out[st.id] = true
+			}
 		}
 	}
 	return out
 }
 
-// expireReplicas removes control plane and data plane replicas that were
-// replaced (see replaced) or have not reported for ReplicaRetention while
-// another replica of the same kind still reports (Thresholds, ADR-0030).
-// Their open component_down and revision_drift issues resolve when the
-// issues of this detection run are stored (or of the next run, if storing
-// fails), because those categories are evaluated over the remaining
-// components.
+// visible leaves out replaced replicas (see replaced): the dashboard,
+// /status.json and issue detection all read the registry through it.
+func (s *Service) visible(rows []componentRow, now time.Time) []componentRow {
+	repl := s.replaced(rows, now)
+	out := make([]componentRow, 0, len(rows))
+	for _, c := range rows {
+		if !repl[c.id] {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// expireReplicas removes control plane and data plane replicas that have
+// not reported for ReplicaRetention while another replica of the same kind
+// still reports (Thresholds.ReplicaRetention, ADR-0030). Replaced replicas
+// are only hidden before that (see replaced), so their rows remain as
+// evidence for matching. Their open component_down and revision_drift
+// issues resolve when the issues of this detection run are stored (or of
+// the next run, if storing fails), because those categories are evaluated
+// over the remaining, visible components.
 func (s *Service) expireReplicas(ctx context.Context, now time.Time) error {
 	return s.inTx(ctx, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-SELECT id, kind, external_key, first_seen_at, last_seen_at
-FROM components WHERE kind IN ('controlplane', 'dataplane')
-ORDER BY kind, external_key
-FOR UPDATE`)
+DELETE FROM components c
+WHERE c.kind IN ('controlplane', 'dataplane') AND c.last_seen_at < $1
+  AND EXISTS (SELECT 1 FROM components f WHERE f.kind = c.kind AND f.last_seen_at >= $2)
+RETURNING c.kind, c.external_key, c.last_seen_at`,
+			now.Add(-s.th.ReplicaRetention), now.Add(-s.th.ReportStale))
 		if err != nil {
 			return err
 		}
-		reps, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (componentRow, error) {
-			var c componentRow
-			err := r.Scan(&c.id, &c.kind, &c.key, &c.firstSeen, &c.lastSeen)
-			return c, err
+		type gone struct {
+			kind, key string
+			last      time.Time
+		}
+		removed, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (gone, error) {
+			var g gone
+			err := r.Scan(&g.kind, &g.key, &g.last)
+			return g, err
 		})
 		if err != nil {
 			return err
 		}
-		repl := s.replaced(reps, now)
-		fresh := map[string]bool{}
-		for _, r := range reps {
-			if s.fresh(r, now) {
-				fresh[r.kind] = true
-			}
-		}
-		for _, g := range reps {
-			reason := ""
-			switch {
-			case repl[g.id]:
-				reason = "replaced"
-			case fresh[g.kind] && g.lastSeen.Before(now.Add(-s.th.ReplicaRetention)):
-				reason = "retention"
-			default:
-				continue
-			}
-			if _, err := tx.Exec(ctx, `DELETE FROM components WHERE id = $1`, g.id); err != nil {
-				return err
-			}
-			s.log.Info("replica left the component registry", "kind", g.kind, "replica", g.key, "last_seen", g.lastSeen.UTC(), "reason", reason)
+		for _, g := range removed {
+			s.log.Info("replica left the component registry", "kind", g.kind, "replica", g.key, "last_seen", g.last.UTC())
 			switch g.kind {
 			case kindDataPlane:
 				if _, err := tx.Exec(ctx, `DELETE FROM component_tunnels WHERE replica_key = $1`, g.key); err != nil {

@@ -87,16 +87,21 @@ certificate expiring, webhook failing, SIEM backlog, revision drift) and require
    `state=resolved`. While no replica of the kind reports (a complete outage), stale replicas stay listed
    and down.
 
-   A replica that was replaced leaves at once instead (amendment #171, after users read the old names as
-   an outage after every restart). A stale replica counts as replaced when at least as many replicas of
-   its kind report now as were running when it stopped: itself plus every other replica of the kind that
-   was already reporting 5 minutes (`ReplacementWindow`) before its last report and still reported within
-   `ReportStale` of it. Replicas that started within that window are left out of the count, because a
-   rolling update starts the new pod before it stops the old one. A restarted pod, a rolling update and a
-   rebooted node whose replicas all came back therefore show no down replica; a node that comes back with
-   fewer replicas, or a replica lost without a replacement, shows down until `ReplicaRetention` as before.
-   The dashboard and `/status.json` apply the same rule when they read the registry, so a replaced replica
-   is not shown down between two detection runs or on a replica that is not the leader. Data plane
+   A replica that has its own successor is hidden at once instead (amendment #171, after users read the
+   old names as an outage after every restart). Each kind is matched as a whole and one to one: the stale
+   replicas, earliest stopped first, each take at most one successor of the same kind that was first seen
+   after the stale replica's last report minus 5 minutes (`ReplacementWindow`; a rolling update starts the
+   new pod shortly before it stops the old one) and at least `ReplacementWindow` after the stale replica
+   was first seen (replicas that started together, in one install or one rollout, are never each other's
+   replacement). A successor may have stopped since. Replaced replicas are only hidden: the dashboard,
+   `/status.json` and issue detection leave them out, but their rows stay until `ReplicaRetention` like
+   every other stale replica, so the replicas of an earlier rollout keep their successors and a later loss
+   among those successors finds none. A restarted pod, a rolling update and a rebooted node whose replicas
+   all came back therefore show no down replica. A replica lost without a replacement, a node that comes
+   back with fewer replicas, and a scale-down still show down, and raise `component_down`, until
+   `ReplicaRetention` as before. A replica replaced again less than `ReplacementWindow` after it started
+   (two rollouts within 5 minutes, a crash-looping new pod) is not matched and shows down until
+   `ReplicaRetention`; this errs on the side of showing a loss. Data plane
    replicas send their software version as a `ComponentState` event at the start of every tunnel report
    stream; the control plane records a data plane's own state under the replica name from its
    certificate. A partial outage that Kubernetes does not repair is therefore visible for 15 minutes on the
