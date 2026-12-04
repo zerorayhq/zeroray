@@ -42,8 +42,9 @@ func (c *migrateConfig) Validate() error {
 
 // runMigrate implements `controlplane migrate [-config file]`. It connects
 // with database.migrations_url, or with database.url when that is unset
-// (development only, as for the server). With database.migrate false it
-// applies nothing: the operator applies the migrations.
+// (development only, as for the server). It always applies the migrations:
+// database.migrate only controls the server's automatic run, and an
+// operator who turned that off runs this command out of band.
 func runMigrate(ctx context.Context, args []string, lookupEnv func(string) (string, bool), stdout io.Writer) error {
 	path, err := app.ConfigPath(component+" "+migrateCommand, args, lookupEnv)
 	if err != nil {
@@ -58,10 +59,9 @@ func runMigrate(ctx context.Context, args []string, lookupEnv func(string) (stri
 		return err
 	}
 	db := cfg.Database
-	if !db.Migrate {
-		a.Logger.InfoContext(ctx, "database.migrate is false; no migration applied")
-		return nil
-	}
+	// knownMigrations treats an unreadable directory as an error only when
+	// migrations are applied, which they always are here.
+	db.Migrate = true
 	migs, err := knownMigrations(db, a)
 	if err != nil {
 		return err

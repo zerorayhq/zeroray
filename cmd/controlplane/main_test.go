@@ -143,16 +143,26 @@ func TestMigrateCommand(t *testing.T) {
 		t.Fatalf("migrate without a database: %v", err)
 	}
 
-	// database.migrate false: the operator applies migrations, the command
-	// applies nothing (an unreachable URL proves it does not connect).
+	// database.migrate false turns off only the server's automatic run: the
+	// operator applies the migrations out of band with this command, so it
+	// still applies them (here on a fresh database).
+	fresh := pgtest.Start(t)
 	off := filepath.Join(dir, "off.yaml")
 	if err := os.WriteFile(off, []byte("database:\n  migrations_dir: ../../db/migrations\n  migrate: false\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var offOut apptest.SyncBuffer
-	offEnv := apptest.Env(map[string]string{"ZERORAY_DATABASE_MIGRATIONS_URL": "postgres://nobody@127.0.0.1:1/none"})
-	if err := run(t.Context(), []string{"migrate", "-config", off}, offEnv, &offOut, nil); err != nil || !strings.Contains(offOut.String(), "no migration applied") {
+	offEnv := apptest.Env(map[string]string{"ZERORAY_DATABASE_MIGRATIONS_URL": fresh})
+	if err := run(t.Context(), []string{"migrate", "-config", off}, offEnv, &offOut, nil); err != nil {
 		t.Fatalf("migrate with database.migrate false: %v\n%s", err, offOut.String())
+	}
+	fconn, err := pgx.Connect(context.Background(), fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fconn.Close(context.Background()) }()
+	if err := fconn.QueryRow(context.Background(), "SELECT count(*) FROM schema_migrations").Scan(&n); err != nil || n == 0 {
+		t.Fatalf("database.migrate false: no migration recorded: %d %v", n, err)
 	}
 }
 
