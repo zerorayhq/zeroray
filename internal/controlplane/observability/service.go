@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -219,6 +220,11 @@ type Service struct {
 	th  Thresholds
 	log *slog.Logger
 	det *detector
+
+	// rayMu guards raySeries, the zeroray_controlplane_rays series set by
+	// the last publishRays.
+	rayMu     sync.Mutex
+	raySeries map[[2]string]int
 }
 
 // New returns a Service.

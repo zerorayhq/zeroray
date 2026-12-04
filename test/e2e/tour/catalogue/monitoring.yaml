@@ -1,0 +1,20 @@
+area: monitoring
+title: Monitoring with Prometheus and Grafana
+owner: { ws: 10, agent: observability-engineer }
+features:
+  - id: monitoring.prometheus-operator
+    title: Prometheus scrapes every component and Grafana shows both dashboards without manual steps
+    requirements: [FR-MON-04, FR-MON-05]
+    status: planned
+    level: full
+    roles: [system-admin, user-allowed, user-denied]
+    covers: {}
+    given: The Prometheus Operator and Grafana with its dashboard sidecar run in the cluster, and the chart is installed with metrics.enabled and the monitoring switches on.
+    steps:
+      - The operator opens the Prometheus targets page.
+      - The allowed user opens an application; the denied user is refused.
+      - The operator opens the ZeroRay overview and the ZeroRay security and access dashboards in Grafana.
+    expect:
+      - Every control plane and data plane target is up and the zeroray rule groups are loaded.
+      - Both dashboards are provisioned, and the policy decision panels show one allow and one deny.
+    note: The k3d profile installs no Prometheus Operator or Grafana. Until it does, the live Go test TestMetricsExported_FR_MON_02_FR_MON_05 (test/e2e/metrics_test.go) scrapes every component on k3d after one allowed and one denied access and checks every metric the dashboards and rules use, and deploy/monitoring_test.go checks the rendered resources.

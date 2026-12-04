@@ -1,0 +1,110 @@
+{{- /*
+Resources for the Prometheus Operator and Grafana (FR-MON-04), each with its
+own switch under monitoring and off by default. The dashboards and rules
+are byte-identical copies of deploy/grafana (files/grafana, checked by
+deploy/deploy_test.go). ServiceMonitor and PodMonitor scrape the
+observability listener that metrics.enabled opens, over TLS, trusting the
+listener certificate's issuer from the component's listener Secret.
+*/ -}}
+{{- $mon := .Values.monitoring }}
+{{- $components := list }}
+{{- if include "zeroray.hasCP" . }}{{ $components = append $components (dict "name" "controlplane" "namespace" (include "zeroray.cpNamespace" .) "secret" (include "zeroray.cp.metricsTLSSecretName" .) "own" .Values.metrics.tls.controlplaneSecret) }}{{ end }}
+{{- if include "zeroray.hasDP" . }}{{ $components = append $components (dict "name" "dataplane" "namespace" (include "zeroray.dpNamespace" .) "secret" (include "zeroray.dp.metricsTLSSecretName" .) "own" .Values.metrics.tls.dataplaneSecret) }}{{ end }}
+{{- $sharedNS := ternary (include "zeroray.cpNamespace" .) (include "zeroray.dpNamespace" .) (eq (include "zeroray.hasCP" .) "true") }}
+{{- range $c := $components }}
+{{- $svc := printf "zeroray-%s-metrics" $c.name }}
+{{- $caKey := $mon.tlsCA.key | default (ternary "ca.crt" "tls.crt" (ne $c.own "")) }}
+{{- $tls := dict "serverName" (printf "%s.%s.svc" $svc $c.namespace) "ca" (dict "secret" (dict "name" $c.secret "key" $caKey)) }}
+{{- if $mon.serviceMonitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: zeroray-{{ $c.name }}
+  namespace: {{ $c.namespace }}
+  labels:
+    {{- include "zeroray.labels" (dict "root" $ "component" $c.name) | nindent 4 }}
+    {{- with $mon.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "zeroray.selectorLabels" (dict "root" $ "component" $c.name) | nindent 6 }}
+  namespaceSelector:
+    matchNames: [{{ $c.namespace }}]
+  endpoints:
+    - port: metrics
+      scheme: https
+      path: /metrics
+      interval: {{ $mon.serviceMonitor.interval }}
+      scrapeTimeout: {{ $mon.serviceMonitor.scrapeTimeout }}
+      tlsConfig:
+        {{- toYaml $tls | nindent 8 }}
+{{- end }}
+{{- if $mon.podMonitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: zeroray-{{ $c.name }}
+  namespace: {{ $c.namespace }}
+  labels:
+    {{- include "zeroray.labels" (dict "root" $ "component" $c.name) | nindent 4 }}
+    {{- with $mon.podMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "zeroray.selectorLabels" (dict "root" $ "component" $c.name) | nindent 6 }}
+  namespaceSelector:
+    matchNames: [{{ $c.namespace }}]
+  podMetricsEndpoints:
+    - port: metrics
+      scheme: https
+      path: /metrics
+      interval: {{ $mon.podMonitor.interval }}
+      scrapeTimeout: {{ $mon.podMonitor.scrapeTimeout }}
+      tlsConfig:
+        {{- toYaml $tls | nindent 8 }}
+{{- end }}
+{{- end }}
+{{- if $mon.prometheusRule.enabled }}
+{{- $rules := .Files.Get "files/grafana/zeroray-alerts.yaml" | fromYaml }}
+---
+# The alert rules of deploy/grafana/zeroray-alerts.yaml.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: zeroray
+  namespace: {{ $mon.prometheusRule.namespace | default $sharedNS }}
+  labels:
+    {{- include "zeroray.labels" (dict "root" $ "component" "monitoring") | nindent 4 }}
+    {{- with $mon.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    {{- toYaml $rules.groups | nindent 4 }}
+{{- end }}
+{{- if $mon.grafanaDashboards.enabled }}
+---
+# The dashboards of deploy/grafana, for Grafana's dashboard sidecar.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: zeroray-grafana-dashboards
+  namespace: {{ $mon.grafanaDashboards.namespace | default $sharedNS }}
+  labels:
+    {{- include "zeroray.labels" (dict "root" $ "component" "monitoring") | nindent 4 }}
+    {{- with $mon.grafanaDashboards.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with $mon.grafanaDashboards.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+data:
+  {{- (.Files.Glob "files/grafana/*.json").AsConfig | nindent 2 }}
+{{- end }}

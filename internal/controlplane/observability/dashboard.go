@@ -41,15 +41,12 @@ type snapshot struct {
 	issues    map[string]int
 }
 
-func (s *Service) snapshot(ctx context.Context) (*snapshot, error) {
-	now := s.now()
-	all, err := s.loadComponents(ctx, now)
-	if err != nil {
-		return nil, err
-	}
-	// Replaced replicas are left out (#171).
-	comps := s.visible(all, now)
-	sn := &snapshot{now: now, comps: comps, issues: map[string]int{}}
+// rayStates derives the state of each ray in comps from its tunnels and
+// its record: online with a connected tunnel, draining with draining
+// tunnels only, revoked when the record says so, otherwise offline.
+// Deleted rays are left out.
+func (s *Service) rayStates(ctx context.Context, comps []componentRow) ([]rayState, error) {
+	var out []rayState
 	for _, c := range comps {
 		if c.kind != kindRay {
 			continue
@@ -70,11 +67,30 @@ func (s *Service) snapshot(ctx context.Context) (*snapshot, error) {
 				return nil, err
 			}
 			cs.name = con.Name
+			if cs.row.group == nil && con.RayGroupId != nil {
+				g := *con.RayGroupId
+				cs.row.group = &g
+			}
 			if con.RevokedAt != nil || con.State != nil && *con.State == adminapi.RayStateRevoked {
 				cs.state, cs.revoked = adminapi.RayStateRevoked, true
 			}
 		}
-		sn.rays = append(sn.rays, cs)
+		out = append(out, cs)
+	}
+	return out, nil
+}
+
+func (s *Service) snapshot(ctx context.Context) (*snapshot, error) {
+	now := s.now()
+	all, err := s.loadComponents(ctx, now)
+	if err != nil {
+		return nil, err
+	}
+	// Replaced replicas are left out (#171).
+	comps := s.visible(all, now)
+	sn := &snapshot{now: now, comps: comps, issues: map[string]int{}}
+	if sn.rays, err = s.rayStates(ctx, comps); err != nil {
+		return nil, err
 	}
 	samples, err := s.freshSamples(ctx, now)
 	if err != nil {

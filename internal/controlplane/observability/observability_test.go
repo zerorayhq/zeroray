@@ -103,6 +103,11 @@ func TestObservability(t *testing.T) {
 		if got := testGauge(t, e.m.IssuesOpen); got != 0 {
 			t.Errorf("issues_open = %v", got)
 		}
+		// FR-MON-02: zeroray_controlplane_rays follows the registry; the
+		// revoked ray counts as neither online nor offline.
+		if on, off := testGauge(t, e.m.Rays.WithLabelValues(groupA, "success")), testGauge(t, e.m.Rays.WithLabelValues(groupA, "failure")); on != 1 || off != 0 {
+			t.Errorf("rays{ray_group=%s} online/offline = %v/%v, want 1/0", groupA, on, off)
+		}
 	})
 
 	// Ray down: raised within 60 s of the tunnel closing, cleared
@@ -133,6 +138,9 @@ func TestObservability(t *testing.T) {
 		}
 		if got := testGauge(t, e.m.IssuesOpen); got != 1 {
 			t.Errorf("issues_open = %v, want 1", got)
+		}
+		if on, off := testGauge(t, e.m.Rays.WithLabelValues(groupA, "success")), testGauge(t, e.m.Rays.WithLabelValues(groupA, "failure")); on != 0 || off != 1 {
+			t.Errorf("rays{ray_group=%s} online/offline = %v/%v, want 0/1 (FR-MON-02)", groupA, on, off)
 		}
 		e.until(detectionLimit, up, e.notOpen(key))
 		resolved := adminapi.ListIssuesParamsStateResolved

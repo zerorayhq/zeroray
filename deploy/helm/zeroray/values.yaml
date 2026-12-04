@@ -477,6 +477,55 @@ metrics:
     # scraper trusts the certificate itself).
     selfSigned: false
 
+# Resources for the Prometheus Operator and Grafana (FR-MON-04), each off by
+# default and rendered only when switched on. With the operator and Grafana
+# in the cluster, scraping, alerts and dashboards then work without manual
+# steps. The dashboards and rules are those of deploy/grafana.
+monitoring:
+  # A ServiceMonitor per component in its namespace, scraping the pods of
+  # the headless Service zeroray-<component>-metrics over TLS. Needs
+  # metrics.enabled, and metrics.scrapeFrom must admit Prometheus.
+  serviceMonitor:
+    enabled: false
+    # Extra labels, for example the selector of the Prometheus resource
+    # (release: kube-prometheus-stack).
+    labels: {}
+    interval: 30s
+    scrapeTimeout: 10s
+  # The same with a PodMonitor per component, selecting the pods directly.
+  # Use either serviceMonitor or podMonitor, not both.
+  podMonitor:
+    enabled: false
+    labels: {}
+    interval: 30s
+    scrapeTimeout: 10s
+  # The monitors trust the issuer of the listener certificate from the
+  # listener Secret of each component (metrics.tls). key is the Secret key
+  # with the CA certificate; empty means tls.crt with metrics.tls.selfSigned
+  # (the certificate is its own issuer) and ca.crt with an existing Secret
+  # (as cert-manager writes it).
+  tlsCA:
+    key: ""
+  # A PrometheusRule with the alert rules of deploy/grafana/zeroray-alerts.yaml.
+  prometheusRule:
+    enabled: false
+    # Empty: the control plane namespace (topology dmz: the data plane
+    # namespace).
+    namespace: ""
+    # Extra labels, for example the ruleSelector of the Prometheus resource.
+    labels: {}
+  # A ConfigMap with both dashboards (overview, security and access) for
+  # Grafana's dashboard sidecar, which picks up ConfigMaps by label.
+  grafanaDashboards:
+    enabled: false
+    # Empty: like prometheusRule.namespace. The sidecar must watch this
+    # namespace (or all).
+    namespace: ""
+    labels:
+      grafana_dashboard: "1"
+    # For example grafana_folder: ZeroRay (sidecar folderAnnotation).
+    annotations: {}
+
 database:
   # Test dependency: a single PostgreSQL 16 instance in the control plane
   # namespace, for development and CI. For high availability use
