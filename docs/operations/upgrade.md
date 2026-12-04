@@ -20,6 +20,12 @@ helm upgrade zeroray oci://ghcr.io/zerorayhq/zeroray/charts/zeroray \
   --version <new chart version> --namespace zeroray -f my-values.yaml --timeout 10m
 ```
 
+`--timeout` only matters for flags that make Helm wait (`--wait`, `--atomic`, `--rollback-on-failure`). If
+you use one of them, set `--timeout` longer than the longest migration of the release (the release notes name
+long index builds), or leave those flags out and watch the rollout yourself. With `--atomic` an upgrade that
+times out is rolled back: the new pod is deleted in the middle of its index build. The build resumes on the
+next upgrade (see [Interrupted migrations](#interrupted-migrations)), but the time it took is lost.
+
 What happens:
 
 - **Control plane.** With the PKCS#11 token on a ReadWriteOnce volume, the Deployment uses `Recreate`: the
@@ -79,9 +85,18 @@ next attempt the control plane checks for an index of the same name on the same 
 | A valid index | Logs `index of an interrupted migration already exists and is valid`, keeps it and records the migration |
 | A table, sequence or other relation of that name, or an index of that name on another table | Stops with `existing relation blocks a concurrent index migration` and names the relation |
 
-The last case is not left over by an interrupted build, so the control plane does not remove it. Find out
-where the relation comes from (a manual change, a restore into the wrong database), then rename or drop it
-with the migration role and delete the control plane pod to try again:
+**Orphaned build.** When the pod is killed, PostgreSQL may not notice the lost connection until the
+statement ends, so the old session can keep building the index and keep holding the migration lock. The new
+`migrate` init container then logs `waiting for migration lock` right away and every 30 seconds, with the
+holder's backend PID (`holder_pids`). This is expected: once the old build ends, the lock is released and
+the new attempt records the finished index or rebuilds an INVALID one. To check on the old session, run
+`SELECT pid, state, query_start, query FROM pg_stat_activity WHERE pid = <holder pid>;`. Only end it with
+`SELECT pg_terminate_backend(<pid>);` if you would rather start the build again than wait.
+
+The last case in the table is not left over by an interrupted build, so the control plane does not remove
+it. Find out where the relation comes from (a manual change, a restore into the wrong database), then rename
+or drop it with the migration role. The `migrate` init container retries on its own with Kubernetes' restart
+back-off (up to 5 minutes between attempts); delete the control plane pod to retry at once:
 
 ```sh
 psql "$MIGRATIONS_URL" -c 'ALTER INDEX public.<name> RENAME TO <name>_old;'   # or DROP INDEX CONCURRENTLY
@@ -92,6 +107,11 @@ A migration that runs outside a transaction and does not only build indexes cann
 one fails, its error says that statements before the failing one may already be applied: compare the
 database with the migration file in `/usr/share/zeroray/migrations` and the release notes before you retry,
 and restore the backup if in doubt.
+
+The `migrate` init container runs whenever the chart configures a database. It is left out when
+`controlplane.config.database.migrate` is `false`, because the operator then applies the migrations before the
+upgrade. It sees only the migration role's URL, and of `controlplane.extraEnv` it gets every variable except
+those ending in `_FILE`, since those point into volumes that only the server container mounts.
 
 While the migrations run, the new control plane does not serve yet. With the `Recreate` strategy (PKCS#11
 token volume) the old pod is already gone, so new logins fail closed for as long as the migrations take,
