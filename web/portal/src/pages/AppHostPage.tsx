@@ -10,9 +10,11 @@ import { ErrorCard } from "./ErrorPage.tsx";
 const pendingRetryMs = 3000;
 
 // On an application host "/" is the application itself, which would only
-// repeat the denial. IF-6 documents /.zeroray/logout as clearing the
-// application cookie and continuing to the portal.
-const portalHref = "/.zeroray/logout";
+// repeat the denial, and the page cannot derive the configurable portal
+// hostname. IF-6 appHostPortal redirects to the portal launcher and, unlike
+// /.zeroray/logout, keeps the application cookie and the portal session
+// (FR-ACC-01, FR-IDN-06).
+const portalHref = "/.zeroray/portal";
 
 /**
  * Pages under the reserved prefix /.zeroray/ of an application host
