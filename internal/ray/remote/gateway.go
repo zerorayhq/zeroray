@@ -373,11 +373,12 @@ func (s *Session) Run(ctx context.Context, conn net.Conn) {
 	defer func() { _ = gd.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close(); _ = gd.Close() })
 	defer stop()
-	relay(conn, sr, gd, gr)
+	relay(conn, sr, gd, gr, log, s.g.o.Now)
 }
 
 // Guacamole status codes used in ray-generated errors.
 const (
+	statusServerError         = "512" // 0x0200 SERVER_ERROR
 	statusUpstreamUnavailable = "520" // 0x0208 UPSTREAM_UNAVAILABLE
 )
 
@@ -468,60 +469,6 @@ func (s *Session) wipe() {
 	for _, k := range sensitiveParameters {
 		delete(s.values, k)
 	}
-}
-
-// relay copies browser instructions (already filtered by the data plane)
-// to guacd unchanged and guacd instructions to the stream, rewriting the
-// text of `error` instructions.
-func relay(stream net.Conn, sr *guac.Reader, gd net.Conn, gr *guac.Reader) {
-	done := make(chan struct{}, 2)
-	go func() {
-		defer func() { done <- struct{}{} }()
-		w := guac.NewWriter(gd)
-		// The size reader may hold buffered bytes, so it keeps reading, now
-		// with the IF-7 browser instruction limit.
-		sr.SetLimit(8192)
-		for {
-			in, err := sr.Read()
-			if err != nil {
-				return
-			}
-			if err := w.Write(in); err != nil {
-				return
-			}
-		}
-	}()
-	go func() {
-		defer func() { done <- struct{}{} }()
-		w := guac.NewWriter(stream)
-		var batch []guac.Instruction
-		for {
-			in, err := gr.Read()
-			if err != nil {
-				_ = w.Write(batch...)
-				return
-			}
-			if in.Opcode == "error" {
-				code := in.Arg(1)
-				name := statusNames[code]
-				if name == "" {
-					name = "Error"
-				}
-				in = guac.New("error", name, code)
-			}
-			batch = append(batch, in)
-			if gr.Buffered() == 0 || len(batch) >= 256 {
-				if err := w.Write(batch...); err != nil {
-					return
-				}
-				batch = batch[:0]
-			}
-		}
-	}()
-	<-done
-	_ = stream.Close()
-	_ = gd.Close()
-	<-done
 }
 
 // clampGrace bounds the degraded-mode extension to 0..MaxDegradedGrace.

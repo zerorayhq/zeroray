@@ -17,8 +17,9 @@ import (
 // TestRealGuacdFirstSync_FR_ACC_03_FR_ACC_06 runs Prepare and Run against a
 // real guacd and a sample target of deploy/targets, with stored credentials
 // injected by the ray, and waits for guacd's first sync (the check of the
-// browser flow B, issue #107). It is opt-in, see README.md "Testing against
-// a real guacd":
+// browser flow B, issue #107), with the early resize and pointer input of
+// the browser that made guacd's VNC plugin crash (issue #154). It is
+// opt-in, see README.md "Testing against a real guacd":
 //
 //	ZERORAY_TEST_GUACD_ADDR       guacd, for example 127.0.0.1:4822
 //	ZERORAY_TEST_TARGET           protocol=host:port as guacd resolves it
@@ -65,7 +66,13 @@ func TestRealGuacdFirstSync_FR_ACC_03_FR_ACC_06(t *testing.T) {
 	stop := context.AfterFunc(ctx, func() { _ = dp.Close() })
 	defer stop()
 	go s.Run(ctx, conn)
-	go func() { _ = guac.NewWriter(dp).Write(guac.New("size", "1280", "720", "96")) }()
+	// Like the browser, send a resize and pointer motion right behind the
+	// initial size, before guacd has connected to the target. guacd 1.6
+	// dies on these in its VNC plugin unless the ray holds them back until
+	// the first frame (issue #154, ADR-0074).
+	go func() {
+		_ = guac.NewWriter(dp).Write(guac.New("size", "1280", "720", "96"), guac.New("size", "1024", "700"), guac.New("mouse", "10", "10", "0"))
+	}()
 	r := guac.NewReader(dp, 0)
 	for {
 		in, err := r.Read()
