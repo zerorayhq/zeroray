@@ -34,10 +34,17 @@ feature('connectivity.replaced-replicas', async ({ admin, profile, step, cleanup
   let now: Component[] = [];
   await step(2, async () => {
     // The admin session survives the restart (sessions are in the database).
+    // The Admin API port-forward reconnects to the new pod, so a request can
+    // fail at the network level for a few seconds after the restart.
     await expect
       .poll(
         async () => {
-          const res = await a.api.raw('GET', '/dashboard');
+          let res;
+          try {
+            res = await a.api.raw('GET', '/dashboard');
+          } catch {
+            return 'unreachable';
+          }
           if (res.status() !== 200) return `HTTP ${res.status()}`;
           now = server((await res.json()) as Dashboard);
           const fresh = now.filter((c) => c.state === 'healthy' && c.version && !oldNames.includes(c.name ?? ''));

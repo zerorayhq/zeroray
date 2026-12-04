@@ -60,7 +60,7 @@ features:
     needs: [kit-ray, existing-remote-app, target-account]
     covers: {}
     matrix: { switch: [off, on] }
-    given: The kit's RDP target with the secrets file's remote_target account; the kit hook lists the files on the kit ray's session drives (kit-drive-files). The feature runs without a trace.
+    given: The kit's RDP target with the secrets file's remote_target account stored in the run-scoped application (the RDP target shows its own login screen when no account is given); the kit hook lists the files on the kit ray's session drives (kit-drive-files). The feature runs without a trace.
     steps:
       - System Administrator publishes the kit's RDP target with clipboard and file transfer switched as in the row, and Policy Administrator assigns it the existing application's policy.
       - The allowed user opens it, sends clipboard text and uploads a file.

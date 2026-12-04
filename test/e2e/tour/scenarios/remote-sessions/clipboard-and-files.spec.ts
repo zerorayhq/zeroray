@@ -1,9 +1,12 @@
 // remote-sessions.clipboard-and-files (FR-ACC-05): the application's
 // clipboard and file transfer switches decide what the portal offers and
 // what reaches the target. A run-scoped RDP application on the kit's RDP
-// target, with the switches as in the row and credentials asked at launch
-// (the secrets file's remote_target, capability target-account; no trace,
-// see launchPrompted). With the switches on, an uploaded file arrives on the
+// target, with the switches as in the row and the target account stored
+// (the secrets file's remote_target, capability target-account). The RDP
+// target shows its own graphical login instead of asking through Guacamole
+// when no account is given, so the account is stored, and the feature runs
+// without a trace so that the request body that carries it cannot land in
+// the evidence. With the switches on, an uploaded file arrives on the
 // session's redirected drive, which the ray keeps on its state volume (kit
 // hook kit-drive-files); with them off neither control is offered and no
 // file arrives.
@@ -12,7 +15,7 @@ import { expect, feature } from '../../framework';
 import { kitHook } from '../../framework/kit';
 import { loadSecrets } from '../../framework/secrets';
 import { application, assignPolicy } from '../http-publishing/apps';
-import { launchPrompted } from './remote';
+import { openRemote } from './remote';
 
 test.use({ trace: 'off' });
 
@@ -39,7 +42,7 @@ feature('remote-sessions.clipboard-and-files', async ({ admin, user, apps, profi
       ray_group_id: template.ray_group_id,
       enabled: true,
       target: { host: template.target.host, port: template.target.port },
-      remote: { clipboard: on, file_transfer: on, credentials: { mode: 'prompt' }, recording: { mode: 'off' }, ...(rdp ? { rdp } : {}) },
+      remote: { clipboard: on, file_transfer: on, credentials: { mode: 'stored', username: account.username, password: account.password }, recording: { mode: 'off' }, ...(rdp ? { rdp } : {}) },
     });
     cleanup('delete application', () => sys.api.remove(`/applications/${created.id}`));
     await assignPolicy(pa, created.id, template.policy_id!);
@@ -49,8 +52,8 @@ feature('remote-sessions.clipboard-and-files', async ({ admin, user, apps, profi
   const u = await user('user-allowed', { fresh: true });
   const page = u.page;
   await step(2, async () => {
-    const launched = await launchPrompted(page, profile.portal_url, id, account);
-    await expect.poll(launched.syncsAfterEntry, { timeout: 90_000, message: 'the RDP session draws' }).toBeGreaterThan(0);
+    const launched = await openRemote(page, profile.portal_url, id, 150_000);
+    expect(launched.error, 'the RDP session draws').toBe('');
     if (on) {
       await page.getByTestId('remote-clipboard-toggle').click();
       await page.getByTestId('remote-clipboard-text').fill(`feature tour ${name('clipboard')}`);
