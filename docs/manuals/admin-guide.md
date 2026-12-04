@@ -601,8 +601,78 @@ automatically.
 plane replica that is down, a failing target or a certificate close to expiry. Filter by severity
 (**Critical**, **Warning**, **Information**) and state. An issue closes on its own when the cause is gone.
 
-For Prometheus, Grafana and Zabbix integration and what to alert on first, see
-[monitoring.md](../operations/monitoring.md).
+### Monitoring with Prometheus and Grafana
+
+The admin UI dashboard needs nothing else. Operators who already run the Prometheus Operator (for example
+kube-prometheus-stack) and Grafana can let the Helm chart set up scraping, alert rules and two dashboards
+(FR-MON-04, FR-MON-05). Every part has its own switch and is off by default:
+
+| Value | Installs |
+| --- | --- |
+| `metrics.enabled` (with `metrics.scrapeFrom` and a listener certificate) | Opens the observability listener of the control plane and data plane pods on port 9090 with TLS, and a headless Service `zeroray-<component>-metrics` per component |
+| `monitoring.serviceMonitor.enabled` or `monitoring.podMonitor.enabled` | A `ServiceMonitor` (or `PodMonitor`) per component that scrapes `/metrics` over HTTPS and trusts the listener certificate's issuer |
+| `monitoring.prometheusRule.enabled` | A `PrometheusRule` with the shipped alert rules (`deploy/grafana/zeroray-alerts.yaml`) |
+| `monitoring.grafanaDashboards.enabled` | A ConfigMap `zeroray-grafana-dashboards` labelled `grafana_dashboard: "1"` with both dashboards, for Grafana's dashboard sidecar |
+
+Example values for a kube-prometheus-stack release named `kube-prometheus-stack` in the namespace
+`monitoring`, with self-signed listener certificates:
+
+```yaml
+metrics:
+  enabled: true
+  scrapeFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+  tls:
+    selfSigned: true    # or controlplaneSecret / dataplaneSecret from your CA
+monitoring:
+  serviceMonitor:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack   # the serviceMonitorSelector of your Prometheus
+  prometheusRule:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack   # the ruleSelector of your Prometheus
+  grafanaDashboards:
+    enabled: true
+    annotations:
+      grafana_folder: ZeroRay          # if the sidecar sorts dashboards into folders
+```
+
+Check after `helm upgrade`:
+
+1. In Prometheus, *Status > Targets* lists `serviceMonitor/zeroray-controlplane/zeroray-controlplane/0` and
+   `serviceMonitor/zeroray-dataplane/zeroray-dataplane/0` with every replica **up**. A target that is down
+   with a TLS error means the CA key is wrong (`monitoring.tlsCA.key`: `tls.crt` for self-signed listener
+   certificates, `ca.crt` for Secrets from cert-manager); a timeout means `metrics.scrapeFrom` does not admit
+   the Prometheus pods.
+2. *Alerts* lists the `zeroray-*` rule groups.
+3. Grafana has the dashboards **ZeroRay overview** and **ZeroRay security and access**.
+
+Prometheus must select the resources: kube-prometheus-stack by default only picks up `ServiceMonitor`,
+`PodMonitor` and `PrometheusRule` objects with its `release` label, and Grafana's sidecar must watch the
+control plane namespace (or all namespaces) for ConfigMaps with the `grafana_dashboard` label. Both namespaces
+can be changed with `monitoring.prometheusRule.namespace` and `monitoring.grafanaDashboards.namespace`.
+
+Rays run outside the chart. To scrape a ray, give its observability listener an address and a certificate in
+its configuration and add it as a static target; the rays also appear in the control plane's
+`zeroray_controlplane_rays` gauge without that.
+
+**Overview dashboard:** health, open issues, certificate expiry, rays online, traffic and latency, tunnels and
+remote sessions, webhooks, SIEM backlog and recordings.
+
+**Security and access dashboard:** sign-ins and failed sign-ins (by gRPC code of the sign-in call), active
+sessions, policy decisions (allow, deny, pending), requests the data planes refused (401, 403), grants issued
+and renewed, revocations by reason, stream rejects at data planes and rays, access requests, approvals,
+rejections and revoked temporary grants, webhook calls and pushed verdicts, admin changes and refused Admin
+API calls, rays per group, audit events and the SIEM backlog. Metric labels never carry users, sessions or
+applications, so the dashboard shows totals; who and which application are in the audit log (section 14) and
+on the admin UI dashboard. Some panels stay empty until their event first happens (a webhook call, a SIEM
+destination, a stream reject); `deploy/grafana/metrics-after-event.yaml` lists them.
+
+For the alert rules, Zabbix and what to alert on first, see [monitoring.md](../operations/monitoring.md).
 
 ## 17. System settings
 
