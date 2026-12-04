@@ -45,6 +45,9 @@ type indexStmt struct {
 	Table string
 }
 
+// maxIdentLen is PostgreSQL's identifier limit in bytes (NAMEDATALEN - 1).
+const maxIdentLen = 63
+
 const ident = `(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)`
 
 var (
@@ -144,8 +147,14 @@ func checkIndexNames(sql string) error {
 	for _, s := range stmts {
 		if concurrentIndexRe.MatchString(s) {
 			anyIndex = true
-			if !createIndexRe.MatchString(s + " ") {
+			m := createIndexRe.FindStringSubmatch(s + " ")
+			if m == nil {
 				return errors.New("CREATE INDEX CONCURRENTLY must name its index, so an interrupted build can be resumed")
+			}
+			// PostgreSQL truncates longer names, and the runner would then
+			// look for a name that does not exist.
+			if n := unquoteIdent(m[1]); len(n) > maxIdentLen {
+				return fmt.Errorf("index name %s is %d bytes, PostgreSQL allows %d", m[1], len(n), maxIdentLen)
 			}
 		}
 	}
@@ -220,7 +229,8 @@ func (r *Runner) applyIndexes(ctx context.Context, conn *pgx.Conn, m Migration, 
 				}
 				return fmt.Errorf("%w: %04d %s creates index %s on %s, but %s already exists as %s. "+
 					"This is not a leftover of an interrupted build, so the control plane does not remove it. "+
-					"Rename or drop %s (see docs/operations/upgrade.md, \"Interrupted migrations\"), then restart the control plane",
+					"Rename or drop %s with the migration role (see docs/operations/upgrade.md, \"Interrupted migrations\"); "+
+					"the chart's migrate init container retries with back-off, or delete the control plane pod to retry at once",
 					ErrIndexConflict, m.Seq, m.Path(), st.Name, st.Table, qualified, what, qualified)
 			case e.valid:
 				log.WarnContext(ctx, "index of an interrupted migration already exists and is valid; keeping it",

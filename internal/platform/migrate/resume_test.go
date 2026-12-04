@@ -1,10 +1,13 @@
 package migrate
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -48,6 +51,8 @@ func TestLoadRejectsUnresumableIndexMigration(t *testing.T) {
 		"unnamed": "CREATE INDEX CONCURRENTLY ON a (id);\n",
 		"mixed":   "CREATE INDEX CONCURRENTLY a_idx ON a (id);\nVACUUM a;\n",
 		"dollar":  "CREATE INDEX CONCURRENTLY a_idx ON a (id) WHERE id::text <> $$x$$;\n",
+		// PostgreSQL would truncate it to 63 bytes.
+		"long name": "CREATE INDEX CONCURRENTLY " + strings.Repeat("x", 64) + " ON a (id);\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			fsys := fstest.MapFS{
@@ -197,6 +202,63 @@ func TestInterruptedConcurrentIndex(t *testing.T) {
 // interrupted CREATE INDEX CONCURRENTLY can leave behind.
 func TestResumeConcurrentIndex(t *testing.T) {
 	dsn := pgtest.Start(t)
+	ctx := context.Background()
+
+	t.Run("waiting for the lock is logged", func(t *testing.T) {
+		pool := newPool(t, dsn)
+		resetSchema(t, pool)
+		// Another session holds the lock, like the orphaned session of a
+		// killed pod whose build still runs.
+		holder, err := pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := holder.Exec(ctx, "SELECT pg_advisory_lock($1)", LockKey); err != nil {
+			t.Fatal(err)
+		}
+		var logs syncBuffer
+		r := &Runner{Pool: newPool(t, dsn), Logger: slog.New(slog.NewJSONHandler(&logs, nil)),
+			PollInterval: 20 * time.Millisecond, LockLogInterval: 50 * time.Millisecond}
+		done := make(chan error, 1)
+		go func() { _, err := r.Up(ctx, testMigrations(t, false)); done <- err }()
+		deadline := time.Now().Add(10 * time.Second)
+		for strings.Count(logs.String(), "waiting for migration lock") < 2 && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if _, err := holder.Exec(ctx, "SELECT pg_advisory_unlock($1)", LockKey); err != nil {
+			t.Fatal(err)
+		}
+		holder.Release()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		out := logs.String()
+		if strings.Count(out, "waiting for migration lock") < 2 || !strings.Contains(out, `"holder_pids":[`) {
+			t.Fatalf("lock wait not logged periodically with the holder:\n%s", out)
+		}
+	})
+
+	testResumeStates(t, dsn)
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+func testResumeStates(t *testing.T, dsn string) {
 	ctx := context.Background()
 
 	t.Run("valid index without a schema_migrations row is recorded", func(t *testing.T) {

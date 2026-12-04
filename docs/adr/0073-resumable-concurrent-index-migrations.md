@@ -38,16 +38,34 @@ recovering from a partly applied migration and on the time budget of migrations.
    unique within a schema, and migrations are the only writers of the schema.
 2. **`Load` refuses concurrent index migrations that cannot be resumed:** an unnamed
    `CREATE INDEX CONCURRENTLY`, a file that mixes it with other statements, or a file with dollar quoting or
-   an unterminated quote or comment (the runner's statement scanner does not follow them). SEQUENCE.md
-   already asks for a single statement in such files. Other no-transaction migrations run as before; their
-   error says that statements before the failing one may already be applied.
+   an unterminated quote or comment, or an index name longer than PostgreSQL's 63 bytes (PostgreSQL would
+   truncate it and the lookup would miss). SEQUENCE.md already asks for a single statement in such files.
+   Other no-transaction migrations run as before; their error says that statements before the failing one
+   may already be applied.
+
+   The runner's statement scanner is deliberately small. It removes `--` and `/* */` comments and splits at
+   semicolons outside `'...'` and `"..."` with doubled-quote escapes. It does not understand nested block
+   comments, backslash escapes in `E'...'` strings, or dollar quoting. It refuses any `$` outside a quoted
+   string (which also rules out `$1`-style parameters) and treats unterminated quotes or comments as
+   unresumable. Index migrations do not need these forms; a file that uses them is refused at load time rather
+   than resumed wrongly.
 3. **Migrations get their own time budget in the chart: an init container.** `controlplane migrate` loads the
-   control plane configuration, checks only `database.url` and `database.migrations_dir`, applies the pending
-   migrations and exits. The chart runs it as the last init container `migrate` of the control plane pod
-   whenever a database is configured. Kubernetes applies no startup probe to init containers, so a long
-   migration keeps the pod in `Init` until it finishes; a failed attempt restarts with back-off and resumes
-   by decision 1. The server still runs the migrations at startup (`database.migrate`) and finds nothing to
-   do, so installations without the chart behave as before.
+   control plane configuration, checks only `database.migrations_dir` and a connection URL
+   (`database.migrations_url`, or `database.url` when that is unset, which is for development only), applies the
+   pending migrations and exits. It applies nothing when `database.migrate` is `false`. The chart runs it as the
+   last init container `migrate` of the control plane pod whenever a database is configured and the merged
+   configuration does not set `database.migrate: false`. Kubernetes applies no startup probe to init
+   containers, so a long migration keeps the pod in `Init` until it finishes; a failed attempt restarts with
+   back-off and resumes by decision 1. The server still runs the migrations at startup (`database.migrate`)
+   and finds nothing to do, so installations without the chart behave as before. A runner waiting for the
+   migration lock logs `waiting for migration lock` right away and every 30 seconds, with the PIDs of the
+   lock holders. The holder can be the orphaned session of a killed pod whose build still runs on the server.
+
+   **Least privilege.** The init container mounts the configuration, `/tmp`, the CloudNativePG CA when that
+   database is used, and its own projected volume `migrate-secrets` with exactly one item: the migration
+   role's URL. It does not get the runtime URL, the PKCS#11 PIN or token, the break-glass token, or the
+   object storage keys. From `controlplane.extraEnv` it gets every variable except those ending in `_FILE`,
+   since those name files in volumes that only the server container mounts.
 
    Alternatives considered: a longer startup probe still has a fixed limit, and the right limit depends on
    the table size; a Helm `pre-install`/`pre-upgrade` hook Job cannot reach the bundled PostgreSQL or the
@@ -62,8 +80,10 @@ recovering from a partly applied migration and on the time budget of migrations.
 - New no-transaction migrations that build indexes must name each index and contain nothing else. A
   migration that needs another no-transaction statement (for example `ALTER TYPE ... ADD VALUE`) goes into its
   own file and is not resumable; keep such files to one idempotent statement.
-- The migrate init container sees the configuration and the projected secrets of the control plane, but not
-  the PKCS#11 token volume or the security officer PIN.
+- The migrate init container sees only the configuration and the migration role's URL (decision 3).
+- `helm upgrade --wait` or `--atomic` must use a `--timeout` longer than the longest migration. Otherwise
+  `--atomic` rolls back and deletes the pod in the middle of the build, which then starts over on the next
+  attempt.
 - While a long migration runs, the control plane does not serve. With the `Recreate` strategy the old pod is
   gone by then, so the release notes name migrations that build indexes on large tables.
 - Revisit when the control plane runs more than one replica: a rolling upgrade then keeps the old replicas

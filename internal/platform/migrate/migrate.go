@@ -31,6 +31,9 @@ type Runner struct {
 	// PollInterval is how often a waiting replica retries the lock
 	// (default 250ms).
 	PollInterval time.Duration
+	// LockLogInterval is how often a waiting replica logs "waiting for
+	// migration lock" (default 30s; the first time right away).
+	LockLogInterval time.Duration
 }
 
 type applied struct {
@@ -121,6 +124,12 @@ func (r *Runner) lock(ctx context.Context, conn *pgx.Conn) error {
 	if interval <= 0 {
 		interval = 250 * time.Millisecond
 	}
+	logEvery := r.LockLogInterval
+	if logEvery <= 0 {
+		logEvery = 30 * time.Second
+	}
+	start := time.Now()
+	var lastLog time.Time
 	for {
 		var ok bool
 		if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", LockKey).Scan(&ok); err != nil {
@@ -129,12 +138,32 @@ func (r *Runner) lock(ctx context.Context, conn *pgx.Conn) error {
 		if ok {
 			return nil
 		}
+		// Another session holds the lock: another replica migrating, or the
+		// orphaned session of a killed pod whose index build still runs on
+		// the server. Say so, so a long wait is not mistaken for a hang.
+		if time.Since(lastLog) >= logEvery {
+			lastLog = time.Now()
+			r.logger().InfoContext(ctx, "waiting for migration lock", "lock_key", LockKey,
+				"waited_s", int(time.Since(start).Seconds()), "holder_pids", lockHolders(ctx, conn))
+		}
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("migrate: waiting for advisory lock: %w", ctx.Err())
 		case <-time.After(interval):
 		}
 	}
+}
+
+// lockHolders returns the backend PIDs that hold the migration lock, for
+// the log; errors yield nil (the role may not see other sessions).
+func lockHolders(ctx context.Context, conn *pgx.Conn) []int32 {
+	rows, err := conn.Query(ctx, `SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted
+AND ((classid::int8 << 32) | objid::int8) = $1 AND pid <> pg_backend_pid()`, LockKey)
+	if err != nil {
+		return nil
+	}
+	pids, _ := pgx.CollectRows(rows, pgx.RowTo[int32])
+	return pids
 }
 
 func loadApplied(ctx context.Context, conn *pgx.Conn) (map[int]applied, int, error) {
