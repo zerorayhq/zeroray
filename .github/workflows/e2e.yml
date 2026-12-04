@@ -121,7 +121,8 @@ jobs:
             for sel in zeroray-controlplane:zeroray zeroray-dataplane:zeroray zeroray-tourkit:zeroray-tour-kit; do
             timeout 30s kubectl -n "${sel%%:*}" logs -l "app.kubernetes.io/name=${sel#*:}" --all-containers --prefix --timestamps
             --since-time="$UXT_FROM" --tail=-1 --max-log-requests=10 2>&1 | awk -v to="$UXT_TO" '$2 <= to'; done;
-            docker logs --timestamps --since "$UXT_FROM" --until "$UXT_TO" zeroray-ray-tour-kit-tour-echo-1 2>&1 | sed 's/^/[tour-echo] /'
+            for c in ray tour-echo target-rdp; do
+            docker logs --timestamps --since "$UXT_FROM" --until "$UXT_TO" "zeroray-ray-tour-kit-$c-1" 2>&1 | sed "s/^/[kit-$c] /"; done
         run: |
           set -a; . "$E2E_ENV_FILE"; set +a
           export UXT_CA_FILE="$ZERORAY_E2E_CA_FILE"
@@ -138,8 +139,18 @@ jobs:
           npm run tour -- run --profile k3d --level full --browsers chrome || rc=$?
           [ -f "$UXT_OUTPUT_DIR/report.md" ] && cat "$UXT_OUTPUT_DIR/report.md" >> "$GITHUB_STEP_SUMMARY"
           if [ "$rc" != 0 ]; then
+            # Also print the remote-access lines of the rays (the kit ray
+            # included), guacd and the data plane to the job log.
             cd "$GITHUB_WORKSPACE"
-            ci/scripts/k3d-diagnostics.sh tour
+            DIAG_SUMMARY=1 ci/scripts/k3d-diagnostics.sh tour
+            # The component log lines of each failure window that tell why
+            # (grants, revocations, decisions, remote sessions), from the
+            # masked component-logs.txt of the evidence.
+            for f in "$UXT_OUTPUT_DIR"/evidence/*/component-logs.txt; do
+              [ -f "$f" ] || continue
+              echo "----- ${f#"$UXT_OUTPUT_DIR"/}"
+              grep -Ei 'revo|grant|decision|denied|deny|policy|level=(warn|error)|rdp|guac|remote:' "$f" | tail -n 80
+            done
             exit "$rc"
           fi
       - uses: actions/upload-artifact@v7
