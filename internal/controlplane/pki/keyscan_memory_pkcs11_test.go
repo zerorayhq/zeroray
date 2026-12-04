@@ -4,6 +4,7 @@ package pki
 
 import (
 	"bufio"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"runtime"
@@ -60,10 +61,7 @@ func snapshotMemory() (regions []memRegion, release func(), err error) {
 		if len(f) < 2 || f[1][0] != 'r' || f[1][1] != 'w' {
 			continue
 		}
-		name := ""
-		if len(f) >= 6 {
-			name = f[5]
-		}
+		name := mappingName(f)
 		if name == "[vvar]" || name == "[vsyscall]" || name == "[vvar_vclock]" {
 			continue
 		}
@@ -127,7 +125,7 @@ func (k *keyScanner) scanProcessMemory() (res memoryScan, err error) {
 	for _, r := range regions {
 		for off := 0; off < len(r.data); off += chunkSize {
 			chunks = append(chunks, chunk{region: r, off: off, lead: min(overlap, off), end: min(off+chunkSize+overlap, len(r.data)),
-				anonymous: r.name == "", label: fmt.Sprintf("%s@%#x", r.name, r.addr+uint64(off))})
+				anonymous: anonymousMapping(r.name), label: fmt.Sprintf("%s@%#x", r.name, r.addr+uint64(off))})
 		}
 	}
 	var (
@@ -162,7 +160,7 @@ func (k *keyScanner) scanProcessMemory() (res memoryScan, err error) {
 	}
 	close(next)
 	wg.Wait()
-	more, exempt, machine := settleFrames(hits, sizes)
+	more, exempt, machine := settleFrames(hits, sizes, maxSignalFrameXState())
 	res.found = append(res.found, more...)
 	res.inSignalFrames, res.frameSize = exempt, machine
 	slices.Sort(res.found)
@@ -170,4 +168,24 @@ func (k *keyScanner) scanProcessMemory() (res memoryScan, err error) {
 	slices.Sort(res.inSignalFrames)
 	res.inSignalFrames = slices.Compact(res.inSignalFrames)
 	return res, nil
+}
+
+// atMinSigStkSz is the auxiliary vector entry with the kernel's minimum
+// signal stack size, which covers the largest signal frame (linux/auxvec.h).
+const atMinSigStkSz = 51
+
+// maxSignalFrameXState returns an upper bound for the XSAVE area of a signal
+// frame of this process, from AT_MINSIGSTKSZ in /proc/self/auxv, or 0 when
+// the kernel does not report it.
+func maxSignalFrameXState() int {
+	auxv, err := os.ReadFile("/proc/self/auxv")
+	if err != nil {
+		return 0
+	}
+	for i := 0; i+16 <= len(auxv); i += 16 {
+		if binary.LittleEndian.Uint64(auxv[i:]) == atMinSigStkSz {
+			return int(binary.LittleEndian.Uint64(auxv[i+8:])) // #nosec G115 -- small kernel constant
+		}
+	}
+	return 0
 }

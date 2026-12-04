@@ -202,7 +202,7 @@ listed with their rows in section 7.
   `exp`, or `exp + dgr + 30 s` if it also withholds configuration (section 8.1, ADR-0042).
 - **Ray host.** A compromised ray gains its network position; small ray groups and
   revocation limit the reach (section 8.1).
-- **Register residue of the in-process software token (ADR-0071, proposed).** SoftHSM2 runs inside the control
+- **Register residue of the in-process software token (ADR-0071).** SoftHSM2 runs inside the control
   plane process. Key values it computes with (the CA scalar, the Ed25519 signer keys, the master key's AES round
   keys) can stay in CPU registers after a PKCS#11 call. A later signal then saves them in a signal frame in Go
   heap memory. Anyone who can read that memory already holds the token PIN and can read the token files, so the

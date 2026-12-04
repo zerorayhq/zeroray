@@ -1,6 +1,7 @@
 # ADR-0071: Register residue of the in-process software token is an accepted residual risk
 
-- **Status:** proposed (pending owner sign-off)
+- **Status:** accepted (the owner accepted the residual risk on 2026-12-04, recorded in
+  [#152](https://github.com/zerorayhq/zeroray/issues/152#issuecomment-7410807119))
 - **Date:** 2026-12-04
 - **Workstream:** WS11 (PKI and certificates); one call in `cmd/controlplane/main.go` (WS1)
 - **Issue:** #152 (part of the v0.1.0 tracking issue #155)
@@ -99,3 +100,17 @@ lets such an attacker use the keys while they hold the host.
   selected by configuration (FR-CRT-04).
 - Debugging the running control plane with ptrace needs `CAP_SYS_PTRACE`, and crashes leave no core dump. Go
   tracebacks on stderr are unchanged.
+- A non-dumpable process's `/proc/<pid>` entries belong to root. Other processes of the same user (a sidecar or
+  an exec'd shell) can no longer read the control plane's `/proc/<pid>/fd`, `environ`, `maps`, `mem` or `io`.
+  The process itself keeps access to most of them through the kernel's same-process exceptions. On kernel 6.18,
+  as an unprivileged user after `PR_SET_DUMPABLE` 0, the process could still read its own `fd`, `stat` and
+  `limits`, but not `io`. The Prometheus process collector reads `stat`, `fd` and `limits`. Older kernels have
+  not been checked, and on one that lacks those exceptions `process_open_fds` and related metrics could go
+  missing without notice for a non-root container. Nothing in `deploy/` depends on them.
+- **Limit of the scan exemption.** A frame is recognized by its contents, not by where the kernel put it.
+  When stack memory is reused, the header of an old frame can survive. A key copy that some other code later
+  writes exactly into a register slot of such a stale frame would then be exempt. This needs a stale but
+  consistent header (magic words, header, the machine's size, the sigcontext pointer for the registers) and a
+  copy that lands precisely in a slot, so the gap is narrow. Signal stacks are only ever written by the kernel.
+  Frame sizes above the kernel's bound (`AT_MINSIGSTKSZ`) are not counted. The exemption is limited to
+  anonymous mappings.

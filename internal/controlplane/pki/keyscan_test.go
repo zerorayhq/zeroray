@@ -328,15 +328,38 @@ func (k *keyScanner) scanMemory(b []byte, base uint64, lead, span int, anon bool
 	return found, inFrames, sizes
 }
 
+// mappingName returns the name of a /proc/self/maps line split into fields:
+// the path, a pseudo name such as [heap], or a label such as "[anon: Go:
+// heap]" that contains spaces (Go 1.25 and later name their mappings with
+// PR_SET_VMA_ANON_NAME where the kernel supports it); "" for none.
+func mappingName(fields []string) string {
+	if len(fields) < 6 {
+		return ""
+	}
+	return strings.Join(fields[5:], " ")
+}
+
+// anonymousMapping reports whether a mapping with this name is anonymous
+// memory: unnamed, or named by its owner with an "[anon:" label, like the
+// Go heap with the goroutine and signal stacks.
+func anonymousMapping(name string) bool {
+	return name == "" || strings.HasPrefix(name, "[anon:")
+}
+
 // settleFrames decides the raw keys found in signal frames once the whole
 // process is scanned. All signal frames of a process have the size the
 // kernel uses on this machine, so the most frequent size among the
 // recognized frames is taken as the machine's; a hit in a frame of any other
-// size is reported as found. It returns those, the hits that stay exempt and
-// the machine size (0 when no frame was recognized).
-func settleFrames(hits []frameHit, sizes []int) (found, exempt []string, machine int) {
+// size is reported as found. A frame larger than the kernel's bound
+// (maxSize, from AT_MINSIGSTKSZ; 0 when unknown) is not counted. It returns
+// the hits reported as found, those that stay exempt and the machine size
+// (0 when no frame was recognized).
+func settleFrames(hits []frameHit, sizes []int, maxSize int) (found, exempt []string, machine int) {
 	count := map[int]int{}
 	for _, s := range sizes {
+		if maxSize > 0 && s+4 > maxSize {
+			continue
+		}
 		count[s]++
 		if count[s] > count[machine] || count[s] == count[machine] && s < machine {
 			machine = s
@@ -676,7 +699,7 @@ func TestKeyScannerSignalFrames(t *testing.T) {
 	scan := func(b []byte, base uint64, lead int, anon bool) (found, exempt []string) {
 		f, hits, sizes := k.scanMemory(b, base, lead, len(b)-lead, anon)
 		// Two more frames of the machine size were seen elsewhere.
-		more, exempt, _ := settleFrames(hits, append(sizes, size, size))
+		more, exempt, _ := settleFrames(hits, append(sizes, size, size), 0)
 		return append(f, more...), exempt
 	}
 	for name, at := range map[string]int{
@@ -732,8 +755,37 @@ func TestKeyScannerSignalFrames(t *testing.T) {
 	}
 	// Right markers, but not the size of the machine's frames.
 	f, hits, _ := k.scanMemory(b, base, 0, len(b), true)
-	more, exempt, machine := settleFrames(hits, []int{size - 64, size - 64, size})
+	more, exempt, machine := settleFrames(hits, []int{size - 64, size - 64, size}, 0)
 	if len(f)+len(more) != 1 || len(exempt) != 0 || machine != size-64 {
 		t.Errorf("frame of another size: found %v %v, exempt %v, machine size %d", f, more, exempt, machine)
+	}
+	// Frames larger than the kernel's bound do not count.
+	more, exempt, machine = settleFrames(hits, []int{size, size, size}, size)
+	if len(more) != 1 || len(exempt) != 0 || machine != 0 {
+		t.Errorf("frame above AT_MINSIGSTKSZ: found %v, exempt %v, machine size %d", more, exempt, machine)
+	}
+}
+
+// TestKeyScannerMappingNames covers FR-CRT-04 (issue #152): mapping names
+// with spaces, such as the Go runtime's "[anon: Go: heap]" labels, are read
+// whole, and labelled anonymous memory counts as anonymous, so signal frames
+// on Go signal stacks are recognized on kernels that show the labels.
+func TestKeyScannerMappingNames(t *testing.T) {
+	for line, want := range map[string]struct {
+		name string
+		anon bool
+	}{
+		"c000000000-c000400000 rw-p 00000000 00:00 0 ":                                             {"", true},
+		"160732800000-160733000000 rw-p 00000000 00:00 0                    [anon: Go: heap]":      {"[anon: Go: heap]", true},
+		"7f00-7f10 rw-p 00000000 00:00 0                          [anon:glibc: malloc arena]":      {"[anon:glibc: malloc arena]", true},
+		"55d0-55e0 rw-p 00000000 00:00 0                          [heap]":                          {"[heap]", false},
+		"7ffd-7ffe rw-p 00000000 00:00 0                          [stack]":                         {"[stack]", false},
+		"7f20-7f30 rw-p 0002a000 08:01 1234                       /usr/lib/softhsm/libsofthsm2.so": {"/usr/lib/softhsm/libsofthsm2.so", false},
+		"7f40-7f50 rw-p 00000000 08:01 99                         /tmp/a file with spaces":         {"/tmp/a file with spaces", false},
+	} {
+		name := mappingName(strings.Fields(line))
+		if name != want.name || anonymousMapping(name) != want.anon {
+			t.Errorf("%q: name %q anonymous %v; want %q %v", line, name, anonymousMapping(name), want.name, want.anon)
+		}
 	}
 }
