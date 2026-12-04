@@ -9,5 +9,5 @@
     "types": ["node"],
     "skipLibCheck": true
   },
-  "include": ["playwright.config.ts", "framework/**/*.ts", "scenarios/**/*.ts", "../browser/lib/totp.ts"]
+  "include": ["playwright.config.ts", "framework/**/*.ts", "scenarios/**/*.ts", "unit/**/*.ts", "../browser/lib/totp.ts"]
 }

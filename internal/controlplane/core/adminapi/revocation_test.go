@@ -205,3 +205,61 @@ func TestRevocationsContinuePastFailures(t *testing.T) {
 		t.Fatalf("left in the outbox: %+v", left)
 	}
 }
+
+// TestPolicyAssignmentAndUpstreamTrustRevokeGrants proves that assigning
+// another policy (or none) and changing the upstream trust of an HTTPS
+// application queue a revocation of its grants, so data planes drop the
+// sessions and upstream connections opened under the old settings
+// (FR-POL-07, FR-ACC-07, section 7.5), and that assigning the same policy
+// again or a change outside the upstream trust does not.
+func TestPolicyAssignmentAndUpstreamTrustRevokeGrants(t *testing.T) {
+	h := newHarness(t)
+	seedExamples(t, h.pool)
+	woken := 0
+	h.server.RevocationQueued = func() { woken++ }
+	pending := func() int { return count(t, h, "application_revocations") }
+
+	resp, b := h.do(t, http.MethodPost, "/applications", "application/json", wikiBody)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create: %d %s", resp.StatusCode, b)
+	}
+	var app struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(b, &app)
+	path := "/applications/" + app.ID
+	etag := resp.Header.Get("ETag")
+	send := func(method, p, ct, body string) {
+		t.Helper()
+		resp, b := h.do(t, method, p, ct, body, "If-Match", etag)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s %s %s: %d %s", method, p, body, resp.StatusCode, b)
+		}
+		etag = resp.Header.Get("ETag")
+	}
+	assign := func(policy string) {
+		t.Helper()
+		send(http.MethodPut, path+"/policy", "application/json", `{"policy_id":`+policy+`}`)
+	}
+
+	assign(`"` + examplePathID + `"`)
+	if n := pending(); n != 1 || woken != 1 {
+		t.Fatalf("first assignment: %d queued, woken %d", n, woken)
+	}
+	assign(`"` + examplePathID + `"`)
+	if n := pending(); n != 1 {
+		t.Fatalf("assigning the same policy queued a revocation: %d", n)
+	}
+	assign(`null`)
+	if n := pending(); n != 2 || woken != 2 {
+		t.Fatalf("unassignment: %d queued, woken %d", n, woken)
+	}
+	send(http.MethodPatch, path, "application/merge-patch+json", `{"http":{"request_timeout_seconds":30}}`)
+	if n := pending(); n != 2 {
+		t.Fatalf("a timeout change queued a revocation: %d", n)
+	}
+	send(http.MethodPatch, path, "application/merge-patch+json", `{"http":{"tls_server_name":"wiki.example.com"}}`)
+	if n := pending(); n != 3 || woken != 3 {
+		t.Fatalf("upstream trust change: %d queued, woken %d", n, woken)
+	}
+}

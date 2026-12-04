@@ -22,6 +22,8 @@ file**. Nothing about a particular installation is in the scenarios.
 | `profiles/*.yaml` | Install profiles (`schema/profile.schema.json`) |
 | `coverage/`, `../cmd/tourcoverage/` | The tour-coverage guard (Go) |
 | `bin/tour.mjs` | Command line |
+| `kit/`, `../cmd/tourkit/`, `../cmd/tourprepare/` | Tour kit services of the k3d profile: echo target, webhook stub, syslog sink, and the applications behind the kit ray ([kit/README.md](kit/README.md)) |
+| `unit/`, `bin/test_*.py` | Unit tests of the framework and the account script (`npm run unit`) |
 
 ## Running
 
@@ -42,6 +44,7 @@ UXT_SECRETS_FILE=~/secrets/tour.yaml npm run tour -- run --profile my-install.ya
 | `--browsers <list>` | `UXT_BROWSERS` | `chrome`, `edge`, `firefox`, `webkit`; default the profile's, else `chrome` |
 | `--evidence failures\|full` | `UXT_EVIDENCE` | Traces and videos of failures only (default) or of every feature |
 | `--include-quarantined` | `UXT_INCLUDE_QUARANTINED=1` | Also run quarantined features |
+| `--require-all-pass` | `UXT_REQUIRE_ALL_PASS=1` | Strict gate for release runs: every selected feature must pass; not run, not implemented and not applicable fail the run |
 | `--output <dir>` | `UXT_OUTPUT_DIR` | Results directory, default `tour-results/` |
 | | `UXT_STATE_DIR` | Run state outside the repository (TOTP secrets, registered security keys, cached sessions); default `bin/tour/state` of the repository (ignored by git) |
 | | `UXT_LOGS_CMD` | Optional shell command that prints component logs for `UXT_FROM`..`UXT_TO` (ISO times); its masked output is attached to each failure |
@@ -72,7 +75,8 @@ UXT_SECRETS_FILE=/run/secrets/tour.json npm run tour -- run
    hundreds of failures.
 2. **Capabilities**: the profile's `capabilities` plus those that follow
    from it (`existing-http-app` and `existing-remote-app` from
-   `existing_apps`, `totp-user` from a TOTP account, `webauthn-user` from a
+   `existing_apps`, `echo-target` from an existing application marked
+   `kit: echo`, `totp-user` from a TOTP account, `webauthn-user` from a
    stored security key in the secrets, `siem-sink` and `webhook-stub` from
    their URLs, `keycloak-admin` and `break-glass` from the secrets). A
    profile whose identity provider asks the accounts for a security key
@@ -80,7 +84,9 @@ UXT_SECRETS_FILE=/run/secrets/tour.json npm run tour -- run
    sign-in). `long-running` is only ever declared: it admits features
    that wait more than ten minutes, such as the expiry of a 15-minute
    temporary grant. A feature that needs a missing capability is **not run**,
-   never passed.
+   never passed. A profile can list `expect_capabilities`: when one of them
+   is missing, the probe fails, so a broken kit cannot quietly turn active
+   features into not run.
 3. **Sweep** (level full): run-scoped objects (`uxt-<yyyymmddhhmm>-<hex4>-…`)
    older than 24 hours are deleted, identity providers by `display_name`. Before
    that, the approver identity provider setting is cleared to null when it names
@@ -126,7 +132,26 @@ per run in the state directory (mode 600) and deleted at the end.
   `evidence/<feature>-<browser>/` (step screenshots, traces, videos).
 
 The exit code is non-zero when a feature failed. Not run and not
-implemented features do not fail a run; the report counts them.
+implemented features do not fail a run; the report counts them, with two
+exceptions that the report's `Gate:` line names:
+
+- **Not-run guard**: a profile with `expect_run: true` (such as `k3d`)
+  fails the run when an active feature is not run, unless the profile's
+  `allow_not_run` names it with a reason or the run was narrowed with
+  `--only` or `--area`. Features of level `full` skipped in a smoke run do
+  not count. The tour-coverage guard checks the same profile statically:
+  every active feature's `needs` must be among its capabilities, or the
+  feature must be in `allow_not_run`.
+- **Strict gate** (`--require-all-pass`, `UXT_REQUIRE_ALL_PASS=1`): every
+  selected feature must pass. This is the release gate of NFR-QA-02; pull
+  request CI does not enable it.
+
+Traces, videos and `results.json` of failures can contain short-lived
+session material (session cookies, CSRF tokens, the run's object names) of
+the installation under test. On the k3d cluster of CI that material belongs
+to a disposable installation that is deleted at the end of the job; for a
+long-lived installation keep the default `--evidence failures` and treat the
+results directory as confidential.
 
 ### In CI on k3d (NFR-QA-02)
 
@@ -137,7 +162,17 @@ k3d cluster as the Go end-to-end flows, after them: profile `k3d`, level
 artifact `feature-tour` holds `report.html`, `report.md`, `failures.json`,
 `results.json`, `junit.xml`, `run.json` and the evidence of failures, and
 `report.md` is also the job summary. Component logs of each failure's time
-window come from `kubectl logs` (`UXT_LOGS_CMD`).
+window come from `kubectl logs` and the kit's containers (`UXT_LOGS_CMD`).
+The profile sets `expect_run: true`, so an active feature that is not run
+fails the step. A manual run of the workflow with the input
+`tour_require_all_pass` sets `UXT_REQUIRE_ALL_PASS=1` for the strict release
+gate.
+
+The install also deploys the **tour kit** ([kit/README.md](kit/README.md)):
+an echo target behind a kit ray, the SSH, Telnet, VNC and RDP targets as
+existing applications, a webhook stub and a TLS syslog sink in namespace
+`zeroray-tourkit`, reachable from the runner on `http://localhost:18091`.
+Set `TOUR_KIT=0` to install without it.
 
 The accounts come from the k3d install (`deploy/ci/k3d-install.sh`):
 `bin/keycloak-accounts.py` creates one account per tour role (`system-admin`,
@@ -170,8 +205,10 @@ holds no secrets:
 | `mutable` | Whether level full may create and delete run-scoped data |
 | `tls_insecure`, `ca_file`, `resolve` | Self-signed installs, a private CA bundle, host overrides for Chromium |
 | `capabilities` | What the installation offers beyond the basics, for example `app-routing` (new application hostnames reach the data plane), `recording`, `multiple-idps`, `kit-ray`, `remote-targets` |
-| `existing_apps` | Applications the test accounts may use, with the text an HTTP application's first page shows and a remote application's recording mode |
-| `siem_sink`, `webhook_stub` | URLs of read-back stubs, or `none` |
+| `existing_apps` | Applications the test accounts may use, with the text an HTTP application's first page shows and a remote application's recording mode; `kit: echo` marks the tour kit's echo target |
+| `siem_sink`, `webhook_stub` | URLs of the control API of read-back stubs (the tour kit services), or `none` |
+| `expect_capabilities` | Capabilities the probe must find; a missing one fails the run instead of leaving features not run |
+| `expect_run`, `allow_not_run` | Not-run guard: with `expect_run: true` an active feature that is not run fails the run, unless `allow_not_run` maps its ID to a reason |
 | `browsers` | Default browser projects |
 | `expect_version` | Version the installation must report, empty for any |
 

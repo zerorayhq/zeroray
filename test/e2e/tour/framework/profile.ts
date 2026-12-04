@@ -16,6 +16,8 @@ export interface ExistingApp {
   expect?: string;
   /** Recording mode the application is configured with (remote only). */
   recording?: 'off' | 'on' | 'required';
+  /** A tour kit service: echo is the kit's echo target (test/e2e/cmd/tourkit), capability echo-target. */
+  kit?: 'echo';
 }
 
 export interface Profile {
@@ -36,6 +38,12 @@ export interface Profile {
   /** Whether the tour may create and delete run-scoped data (level full). */
   mutable: boolean;
   capabilities: Capability[];
+  /** Capabilities the installation must offer; the start-up probe fails without one (capability regression). */
+  expect_capabilities: Capability[];
+  /** Every active feature must run here, except those in allow_not_run (reporter guard). */
+  expect_run: boolean;
+  /** Active features that may end not run here, with the reason. */
+  allow_not_run: Record<string, string>;
   siem_sink: string;
   webhook_stub: string;
   browsers: Browser[];
@@ -44,8 +52,8 @@ export interface Profile {
   expect_version?: string;
 }
 
-const listFields = ['capabilities', 'browsers', 'resolve'] as const;
-const boolFields = ['mutable', 'tls_insecure'] as const;
+const listFields = ['capabilities', 'expect_capabilities', 'browsers', 'resolve'] as const;
+const boolFields = ['mutable', 'tls_insecure', 'expect_run'] as const;
 const stringFields = [
   'name',
   'kind',
@@ -105,6 +113,9 @@ export function loadProfile(env: NodeJS.ProcessEnv = process.env): Profile {
     resolve: (raw.resolve as string[] | undefined) ?? [],
     mutable: raw.mutable === true,
     capabilities: (raw.capabilities as Capability[] | undefined) ?? [],
+    expect_capabilities: (raw.expect_capabilities as Capability[] | undefined) ?? [],
+    expect_run: raw.expect_run === true,
+    allow_not_run: (raw.allow_not_run as Record<string, string> | undefined) ?? {},
     siem_sink: String(raw.siem_sink ?? 'none'),
     webhook_stub: String(raw.webhook_stub ?? 'none'),
     browsers: (raw.browsers as Browser[] | undefined) ?? ['chrome'],

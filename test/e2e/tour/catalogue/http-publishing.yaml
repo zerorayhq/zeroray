@@ -99,13 +99,12 @@ features:
     level: full
     roles: [system-admin, policy-admin, user-allowed]
     needs: [existing-http-app, app-routing]
-    covers:
-      portal_routes: [/.zeroray/error]
+    covers: {} # the data plane's own error page on the application host, not a portal route
     steps:
       - System Administrator creates a run-scoped application whose target port is closed, and Policy Administrator assigns it the existing application's policy.
       - The allowed user opens it.
     expect:
-      - Within 60 seconds the application host answers with the error page (target unreachable) rather than a timeout.
+      - Within 60 seconds the application host answers in place with status 502 and the error page (target unreachable, with the request ID) rather than a timeout.
     spec: scenarios/http-publishing/target-unreachable.spec.ts
 
   - id: http-publishing.tls-verification-off-audited
@@ -127,43 +126,46 @@ features:
   - id: http-publishing.identity-headers
     title: The target receives the user's identity headers
     requirements: [FR-ACC-02]
-    status: planned
+    status: active
     level: full
     roles: [system-admin, policy-admin, user-allowed]
-    needs: [kit-ray, app-routing]
+    needs: [echo-target, app-routing]
     covers: {}
+    given: The profile names the tour kit's echo target (kit echo), which reflects every request header.
     steps:
-      - System Administrator publishes the kit's header-echo target with identity headers on.
-      - The allowed user opens it.
+      - System Administrator publishes the kit's header-echo target as a run-scoped application with identity headers on, and the Policy Administrator gives it the echo application's policy.
+      - The allowed user opens it and sends forged X-Zeroray-User and X-Zeroray-Groups headers of its own.
     expect:
-      - The target sees X-Zeroray-User and X-Zeroray-Groups with the user's values and no client-supplied copies.
-    note: Needs the kit's echo target (test/fixtures/targets whoami); play's targets do not echo headers.
+      - The target sees exactly one X-Zeroray-User with the user's display name and one non-empty X-Zeroray-Groups, and none of the client-supplied copies.
+    spec: scenarios/http-publishing/identity-headers.spec.ts
 
   - id: http-publishing.websocket-and-sse
     title: WebSocket and server-sent events pass through the proxy
     requirements: [FR-ACC-02]
-    status: planned
+    status: active
     level: full
     roles: [user-allowed]
-    needs: [kit-ray, app-routing]
+    needs: [echo-target]
     covers: {}
+    given: The profile names the tour kit's echo target (kit echo) with its /kit/live page.
     steps:
       - The allowed user opens the kit's WebSocket and SSE test page.
     expect:
       - Messages flow both ways on the WebSocket and events arrive on the SSE stream.
-    note: Needs a kit target with WebSocket and SSE endpoints.
+    spec: scenarios/http-publishing/websocket-and-sse.spec.ts
 
   - id: http-publishing.upstream-ca-bundle
     title: An HTTPS target with a private CA is verified against the configured bundle
     requirements: [FR-ACC-07, FR-CRT-03]
-    status: planned
+    status: active
     level: full
-    roles: [system-admin, user-allowed]
-    needs: [kit-ray, app-routing]
+    roles: [system-admin, policy-admin, user-allowed]
+    needs: [echo-target, app-routing]
     covers: {}
+    given: The profile names the tour kit's echo target (kit echo), which also serves HTTPS on port 8443 with a certificate of its own CA.
     steps:
-      - System Administrator publishes the kit's HTTPS target with its CA bundle.
+      - System Administrator publishes the kit's HTTPS target with its CA bundle, and the Policy Administrator gives it the echo application's policy.
       - The allowed user opens it; then the bundle is replaced by an unrelated CA.
     expect:
-      - The page loads with the right bundle and fails with an error page with the wrong one.
-    note: Needs a kit HTTPS target with its own CA.
+      - The page loads with the right bundle and fails with an error page with the wrong one, while verification stays on.
+    spec: scenarios/http-publishing/upstream-ca-bundle.spec.ts

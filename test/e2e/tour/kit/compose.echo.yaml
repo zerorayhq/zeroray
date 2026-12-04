@@ -1,0 +1,19 @@
+# Addition to the ray's Compose project for the feature tour kit (ADR-0061,
+# issue #158): the echo target next to the kit's ray, reachable only through
+# the ray as tour-echo:8080 (HTTP) and tour-echo:8443 (HTTPS with the kit's
+# own CA). deploy/ci/e2e-ray.sh adds it when ZERORAY_E2E_RAY_COMPOSE_FILES
+# names it (test/e2e/cmd/tourprepare does). A test fixture only.
+services:
+  tour-echo:
+    image: ${TOURKIT_IMAGE:-zeroray/tourkit}:${TOURKIT_TAG:-ci}
+    command: ["echo", "-http", ":8080", "-https", ":8443", "-names", "tour-echo"]
+    restart: unless-stopped
+    read_only: true
+    user: "65532:65532"
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

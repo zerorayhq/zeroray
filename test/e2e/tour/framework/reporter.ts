@@ -9,6 +9,7 @@ import { basename, join, relative } from 'node:path';
 import type { FullResult, Reporter, TestCase, TestResult, TestStep } from '@playwright/test/reporter';
 import { catalogue, type Feature } from './catalogue';
 import { outputDir } from './paths';
+import { loadProfile } from './profile';
 import { loadSecrets, mask, type Secrets } from './secrets';
 
 export type Outcome = 'pass' | 'fail' | 'not run' | 'not implemented' | 'not applicable' | 'quarantined';
@@ -85,11 +86,66 @@ function expectedActual(message: string): { expected: string | null; actual: str
   return { expected: e?.[1]?.trim().slice(0, 500) ?? null, actual: a?.[1]?.trim().slice(0, 500) ?? null };
 }
 
+export interface Gate {
+  /** Reasons the run fails although no feature failed. */
+  problems: string[];
+  /** Notes that do not fail the run. */
+  hints: string[];
+}
+
+interface GateRow {
+  feature: Pick<Feature, 'id' | 'status'>;
+  variant: string;
+  browser: string;
+  outcome: Outcome;
+  note: string;
+}
+
+/**
+ * The gates on top of feature failures (NFR-QA-02):
+ *
+ * - Strict release gate (UXT_REQUIRE_ALL_PASS=1, `tour run --require-all-pass`):
+ *   every row must pass; not run, not implemented, not applicable and
+ *   quarantined fail the run.
+ * - Not-run guard (profile `expect_run: true`): an active feature that ends
+ *   not run fails the run unless the profile's `allow_not_run` lists it, so a
+ *   lost capability or account cannot silently turn a passing feature into
+ *   "not run". Runs filtered with --only or --area and level-related skips
+ *   are exempt.
+ */
+export function gateProblems(rows: GateRow[], filtered: boolean, env: NodeJS.ProcessEnv = process.env): Gate {
+  const problems: string[] = [];
+  const hints: string[] = [];
+  const label = (r: GateRow) => `${r.feature.id}${r.variant ? `[${r.variant}]` : ''} (${r.browser})`;
+  if (env.UXT_REQUIRE_ALL_PASS === '1') {
+    if (filtered) hints.push('the strict release gate covers only the features selected with --only or --area');
+    for (const r of rows) if (r.outcome !== 'pass') problems.push(`${label(r)}: ${r.outcome}${r.note ? ` (${r.note})` : ''}; the release gate needs every feature to pass`);
+  }
+  let profile: ReturnType<typeof loadProfile> | undefined;
+  try {
+    profile = loadProfile(env);
+  } catch {
+    profile = undefined;
+  }
+  if (profile?.expect_run && !filtered) {
+    for (const r of rows) {
+      if (r.feature.status !== 'active') continue;
+      const allowed = profile.allow_not_run[r.feature.id];
+      if (r.outcome === 'pass' && allowed) hints.push(`${label(r)} passed although allow_not_run of profile ${profile.name} lists it; remove it there`);
+      if (r.outcome !== 'not run' || allowed || r.note.startsWith('level full')) continue;
+      const p = `${label(r)}: not run (${r.note}); profile ${profile.name} expects every active feature to run: restore the capability or account, or list the feature under allow_not_run with a reason`;
+      if (!problems.some((x) => x.startsWith(`${label(r)}:`))) problems.push(p);
+    }
+  }
+  return { problems, hints };
+}
+
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const md = (s: string) => s.replace(/\|/g, '\\|').replace(/\n/g, ' ');
 
 export default class TourReporter implements Reporter {
   private rows: Row[] = [];
+  private gate: Gate = { problems: [], hints: [] };
   private secrets: Secrets | undefined;
   private filtered = false;
 
@@ -183,7 +239,7 @@ export default class TourReporter implements Reporter {
     return relative(outputDir, file);
   }
 
-  onEnd(result: FullResult): void {
+  async onEnd(result: FullResult): Promise<{ status: FullResult['status'] } | undefined> {
     // "playwright test --list" (tour list) runs nothing: write no report.
     if (process.argv.includes('--list')) return;
     const seen = new Set(this.rows.map((r) => r.feature.id));
@@ -201,10 +257,17 @@ export default class TourReporter implements Reporter {
       join(outputDir, 'failures.json'),
       JSON.stringify({ schema: 'zeroray.tour-failures/v1', run, status: result.status, failures }, null, 2) + '\n',
     );
+    this.gate = gateProblems(this.rows, this.filtered);
     writeFileSync(join(outputDir, 'report.md'), this.markdown(run, result));
     writeFileSync(join(outputDir, 'report.html'), this.html(run, result));
     const counts = this.counts();
     console.log(`tour: ${Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', ')}; report ${join(outputDir, 'report.md')}`);
+    for (const hint of this.gate.hints) console.log(`tour: ${hint}`);
+    if (this.gate.problems.length > 0) {
+      console.log(`tour: gate failed (${this.gate.problems.length}):`);
+      for (const p of this.gate.problems) console.log(`tour:   ${p}`);
+      return { status: 'failed' };
+    }
   }
 
   private counts(): Record<Outcome, number> {
@@ -219,6 +282,7 @@ export default class TourReporter implements Reporter {
       `Run: ${String(run.id ?? '?')}, started ${String(run.startedAt ?? '?')}, level ${String(run.level ?? '?')}, browsers ${((run.browsers as string[]) ?? []).join(', ')}`,
       `Suite commit: ${String(run.suiteCommit ?? '?')}; capabilities: ${((run.capabilities as string[]) ?? []).join(', ') || 'none'}`,
       `Result: ${result.status}; ${Object.entries(this.counts()).map(([k, v]) => `${v} ${k}`).join(', ')}`,
+      ...(this.gate.problems.length > 0 ? [`Gate: failed, ${this.gate.problems.length} problem(s): ${this.gate.problems.join('; ')}`] : []),
     ];
   }
 

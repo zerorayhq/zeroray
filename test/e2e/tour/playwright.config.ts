@@ -29,7 +29,9 @@ export default defineConfig({
   outputDir: join(outputDir, 'test-results'),
   globalSetup: './framework/setup.ts',
   globalTeardown: './framework/teardown.ts',
-  // Features share test accounts, one-time codes and the installation.
+  // Features share test accounts, one-time codes and the installation;
+  // framework/otp.ts keeps used one-time code periods without a lock and
+  // relies on a single worker.
   workers: 1,
   fullyParallel: false,
   retries: 0,

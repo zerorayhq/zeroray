@@ -10,7 +10,8 @@
   "scripts": {
     "tour": "node bin/tour.mjs",
     "test": "playwright test",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "unit": "node --import ./framework/ts-loader.mjs --test unit/*.test.ts && python3 -m unittest discover -s bin -p 'test_*.py'"
   },
   "dependencies": {
     "@axe-core/playwright": "4.11.0",

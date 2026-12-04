@@ -9,6 +9,13 @@
 # end-to-end workflow runs the tour with this profile at level full
 # (NFR-QA-02). The realm asks for password and one-time code, so there is no
 # webauthn-user here.
+#
+# The install also sets up the tour kit (kit/README.md, setup_tour_kit of
+# k3d-install.sh): the existing applications below behind the kit's own ray
+# (the echo target and the sample remote-access targets with stored
+# credentials, allowed for the realm group engineering), and the webhook
+# stub and syslog sink in the cluster, whose control API is port-forwarded
+# to localhost:18091.
 name: k3d
 kind: k3d
 portal_url: https://portal.zeroray.localhost
@@ -17,7 +24,31 @@ idp_issuer: http://keycloak.zeroray.localhost:8080/realms/zeroray-dev
 mutable: true
 tls_insecure: true
 capabilities: [app-routing, remote-targets]
-siem_sink: none
-webhook_stub: none
+siem_sink: http://localhost:18091
+webhook_stub: http://localhost:18091
 browsers: [chrome]
-existing_apps: []
+existing_apps:
+  - { name: Tour kit echo, protocol: http, expect: ZeroRay tour kit echo, kit: echo }
+  - { name: Tour kit SSH, protocol: ssh }
+  - { name: Tour kit Telnet, protocol: telnet }
+  - { name: Tour kit VNC, protocol: vnc }
+  - { name: Tour kit RDP, protocol: rdp }
+  - { name: Tour kit SSH recorded, protocol: ssh, recording: "on" }
+# Release gate (NFR-QA-02): the start-up probe fails when one of these is
+# missing, and an active feature that ends not run fails the run unless it
+# is listed under allow_not_run (framework/reporter.ts, gateProblems).
+expect_capabilities:
+  - app-routing
+  - remote-targets
+  - existing-http-app
+  - existing-remote-app
+  - recording
+  - echo-target
+  - totp-user
+  - siem-sink
+  - webhook-stub
+expect_run: true
+allow_not_run:
+  login.portal-security-key: The k3d realm asks every account for a one-time code; a security key account (webauthn-user) is part 2 of issue 158.
+  login.provider-choice: The k3d installation has one identity provider; a second one (multiple-idps) is part 2 of issue 158.
+  certificates.inventory: The k3d installation issues no certificates through the control plane, so the list is empty; ACME issuance in the kit (certificates.acme-issue) is part 2 of issue 158.

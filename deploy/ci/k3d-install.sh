@@ -13,6 +13,7 @@
 #   K3D_DATABASE=cloudnativepg deploy/ci/k3d-install.sh  CloudNativePG (operator + 3 instances) instead
 #                                       of the single bundled PostgreSQL, with the primary-kill
 #                                       drill (NFR-HA-03; FAILOVER_WINDOW, default 30 s)
+#   TOUR_KIT=0 deploy/ci/k3d-install.sh  leave out the feature tour kit (see setup_tour_kit)
 #   TARGETS_REGISTRY=<repo> deploy/ci/k3d-install.sh  pull the sample target images from
 #                                       <repo>/target-<name>:<content tag of deploy/targets> and build and
 #                                       push them only when missing (default when CI_REGISTRY_IMAGE is set:
@@ -52,7 +53,11 @@
 # drills: control plane stop/start, replica kill and, with
 # K3D_DATABASE=cloudnativepg, the PostgreSQL primary kill), the CA certificates next to it,
 # and leaves port-forwards to the Admin API (localhost:$ADMIN_PORT) and to
-# Keycloak (localhost:$KEYCLOAK_LOCAL_PORT) running.
+# Keycloak (localhost:$KEYCLOAK_LOCAL_PORT) running. With TOUR_KIT=1
+# (default) it also sets up the feature tour kit (setup_tour_kit): the
+# webhook stub and syslog sink in the cluster with a port-forward to their
+# control API (localhost:$TOUR_KIT_PORT), and the kit's ray with the echo
+# target and the applications of test/e2e/tour/profiles/k3d.yaml.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -90,6 +95,12 @@ REQUIRE_DATAPLANE_READY=${REQUIRE_DATAPLANE_READY:-$ENABLE_EDGE}
 BACKUP_DRILL=${BACKUP_DRILL:-1}
 # Local port of the Admin API port-forward written to E2E_ENV_FILE.
 ADMIN_PORT=${ADMIN_PORT:-18444}
+# TOUR_KIT=1 (default): the feature tour kit (ADR-0061, issue #158) with
+# E2E_ENV_FILE; its control API is port-forwarded to localhost:$TOUR_KIT_PORT
+# (the webhook_stub and siem_sink URLs of the k3d tour profile).
+TOUR_KIT=${TOUR_KIT:-1}
+TOUR_KIT_PORT=${TOUR_KIT_PORT:-18091}
+TOUR_KIT_NS=zeroray-tourkit
 E2E_ENV_FILE=${E2E_ENV_FILE:-}
 # Standard ACME client for check_acme_ca (FR-CRT-03): an unmodified upstream
 # release, pinned by digest.
@@ -217,6 +228,19 @@ build_images() {
   log "building zeroray/acme-ca:$IMAGE_TAG"
   docker build -q -f "$ROOT/deploy/acme-ca/Dockerfile" -t "zeroray/acme-ca:$IMAGE_TAG" "$ROOT/deploy/acme-ca" >/dev/null
   sample_target_images
+  tour_kit_image
+}
+
+# tour_kit_image: the feature tour kit's test services (test/e2e/cmd/tourkit,
+# ADR-0061): a static binary built on the host in a distroless image,
+# non-root. A test fixture, never released.
+tour_kit_image() {
+  [[ "$TOUR_KIT" == "1" ]] || return 0
+  log "building zeroray/tourkit:$IMAGE_TAG (feature tour kit)"
+  mkdir -p "$WORK/tourkit"
+  (cd "$ROOT" && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$WORK/tourkit/tourkit" ./test/e2e/cmd/tourkit) \
+    || die "cannot build the tour kit (test/e2e/cmd/tourkit)"
+  docker build -q -f "$ROOT/test/e2e/tour/kit/Dockerfile" -t "zeroray/tourkit:$IMAGE_TAG" "$WORK/tourkit" >/dev/null
 }
 
 # How the sample targets are built; part of their content tag, so a change
@@ -324,6 +348,7 @@ create_cluster() {
   # its manifest (fetch_cnpg_manifest).
   local extra=$EXTRA_IMAGES
   [[ "$K3D_DATABASE" == "cloudnativepg" ]] && extra="$extra $(sed -n 's/^ *image: *\(ghcr.io\/cloudnative-pg\/[^ ]*\)$/\1/p' "$WORK/cnpg.yaml" | sort -u)"
+  [[ "$TOUR_KIT" == "1" ]] && extra="$extra zeroray/tourkit:$IMAGE_TAG"
   # shellcheck disable=SC2086 # word-split image list
   import_images "$CLUSTER" "$WORK/rendered.yaml" "zeroray/controlplane:$IMAGE_TAG" "zeroray/dataplane:$IMAGE_TAG" "zeroray/acme-ca:$IMAGE_TAG" "$ACME_CLIENT_IMAGE" $extra
   "$KUBECTL" wait --for=condition=Ready nodes --all --timeout="$K3D_CREATE_TIMEOUT" >/dev/null
@@ -1149,6 +1174,42 @@ ENV
   # A new file has mode 0600 regardless of an older file's mode.
   mv -f -- "$tmp" "$E2E_ENV_FILE"
   log "wrote the end-to-end settings to $E2E_ENV_FILE (contains test passwords; keep it out of the repository)"
+  setup_tour_kit "$dir"
+}
+
+# setup_tour_kit <dir>: the feature tour kit of the k3d profile (ADR-0061,
+# issue #158, NFR-QA-02). test/e2e/tour/kit/k3d-services.yaml runs the
+# webhook stub (HTTPS 443) and the syslog sink (TLS 6514) in namespace
+# zeroray-tourkit, where the control plane reaches them; their control API
+# is port-forwarded to localhost:$TOUR_KIT_PORT, which the k3d tour profile
+# names as webhook_stub and siem_sink. test/e2e/cmd/tourprepare then
+# enrolls the kit's ray (Compose project zeroray-ray-tour-kit, with the
+# sample remote-access targets and the echo target of
+# test/e2e/tour/kit/compose.echo.yaml) and publishes the existing
+# applications of the k3d profile with a policy for the realm group
+# engineering.
+setup_tour_kit() {
+  [[ "$TOUR_KIT" == "1" ]] || return 0
+  local dir=$1 info="" pf
+  log "feature tour kit: webhook stub and syslog sink in $TOUR_KIT_NS"
+  sed "s/IMAGE_TAG/$IMAGE_TAG/" "$ROOT/test/e2e/tour/kit/k3d-services.yaml" | "$KUBECTL" apply -f - >/dev/null
+  "$KUBECTL" -n "$TOUR_KIT_NS" rollout status deployment/tour-kit --timeout "$TIMEOUT" >/dev/null \
+    || { "$KUBECTL" -n "$TOUR_KIT_NS" describe pods >&2 || true; die "the tour kit services did not start"; }
+  stop_persistent_port_forward "$dir/tour-kit-port-forward.pid"
+  pf=$(persistent_port_forward "$TOUR_KIT_NS" tour-kit "$TOUR_KIT_PORT:8080" "$dir/tour-kit-port-forward.log") \
+    || die "no port-forward to the tour kit on $TOUR_KIT_PORT"
+  echo "$pf" > "$dir/tour-kit-port-forward.pid"
+  for _ in $(seq 1 15); do
+    info=$(curl -fsS --max-time 5 "http://127.0.0.1:$TOUR_KIT_PORT/info" 2>/dev/null) && break
+    sleep 1
+  done
+  [[ "$info" == *webhook_base_url* ]] || die "the tour kit control API does not answer on localhost:$TOUR_KIT_PORT"
+  log "feature tour kit: kit ray, echo target and applications (test/e2e/cmd/tourprepare)"
+  # The e2e settings hold tokens and passwords: they reach tourprepare
+  # through its environment only.
+  ( set -a; . "$E2E_ENV_FILE"; set +a
+    cd "$ROOT" && go run ./test/e2e/cmd/tourprepare -image "zeroray/tourkit:$IMAGE_TAG" ) \
+    || die "cannot set up the tour kit applications"
 }
 
 # check_acme_ca: the private ACME CA (FR-CRT-03, FR-CRT-04, ADR-0056). The
@@ -1321,6 +1382,12 @@ main() {
     --set "images.controlplane.tag=$IMAGE_TAG" --set "images.dataplane.tag=$IMAGE_TAG" --set "images.acmeCA.tag=$IMAGE_TAG"
     --set "controlplane.identity.adminURL=https://localhost:$ADMIN_PORT"
     --set-file "keycloak.bundled.realmTemplate=$REALM")
+  if [[ "$TOUR_KIT" == "1" ]]; then
+    # The SIEM export reaches the tour kit's syslog sink on the standard
+    # syslog-over-TLS port, as an operator opens it for a SIEM (values.yaml,
+    # controlplane.networkPolicy.externalEgressPorts).
+    HELM_ARGS+=(--set-json 'controlplane.networkPolicy.externalEgressPorts=[443,6514]')
+  fi
   if [[ "$K3D_DATABASE" == "cloudnativepg" ]]; then
     HELM_ARGS+=(--set database.bundled.enabled=false --set database.cloudnativepg.enabled=true
       --set "database.cloudnativepg.instances=$CNPG_INSTANCES" --set database.cloudnativepg.storage.size=1Gi)

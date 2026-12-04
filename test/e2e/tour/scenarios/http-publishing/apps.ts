@@ -26,7 +26,7 @@ export async function createLike(
   admin: AdminActor,
   template: Application,
   name: string,
-  overrides: { protocol?: string; port?: number; tlsVerify?: boolean } = {},
+  overrides: { protocol?: string; port?: number; tlsVerify?: boolean; identityHeaders?: boolean; caBundle?: string } = {},
 ): Promise<string> {
   const protocol = overrides.protocol ?? template.protocol;
   const values: Record<string, string | boolean> = {
@@ -38,6 +38,8 @@ export async function createLike(
     ray_group_id: template.ray_group_id,
   };
   if (protocol === 'https') values['http.tls_verify'] = overrides.tlsVerify ?? template.http?.tls_verify ?? true;
+  if (protocol === 'https' && overrides.caBundle !== undefined) values['http.ca_bundle_pem'] = overrides.caBundle;
+  if (overrides.identityHeaders !== undefined) values['http.identity_headers'] = overrides.identityHeaders;
   return admin.ui.create('applications', values);
 }
 

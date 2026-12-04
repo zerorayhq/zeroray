@@ -83,6 +83,7 @@
           "totp-user",
           "webauthn-user",
           "kit-ray",
+          "echo-target",
           "remote-targets",
           "siem-sink",
           "webhook-stub",
@@ -92,6 +93,31 @@
           "long-running"
         ]
       }
+    },
+    "expect_capabilities": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "existing-http-app",
+          "existing-remote-app",
+          "app-routing",
+          "recording",
+          "multiple-idps",
+          "totp-user",
+          "webauthn-user",
+          "kit-ray",
+          "echo-target",
+          "remote-targets",
+          "siem-sink",
+          "webhook-stub",
+          "acme",
+          "keycloak-admin",
+          "break-glass",
+          "long-running"
+        ]
+      },
+      "description": "Capabilities the installation must offer. The start-up probe fails when one of them is missing (a capability regression), instead of the dependent features ending not run."
     },
     "siem_sink": {
       "type": "string",
@@ -148,12 +174,34 @@
               "on",
               "required"
             ]
+          },
+          "kit": {
+            "enum": [
+              "echo"
+            ],
+            "description": "The application is a tour kit service: echo is the kit's echo target (test/e2e/cmd/tourkit: header reflection, /kit/ws, /kit/sse, /kit/live, /kit/ca.pem, HTTPS on port 8443), which adds the capability echo-target."
           }
         }
       }
     },
     "expect_version": {
       "type": "string"
+    },
+    "expect_run": {
+      "type": "boolean",
+      "default": false,
+      "description": "Every active feature must run here: one that ends not run (a missing capability or account, or notRun at run time) fails the run unless allow_not_run lists it. Runs with --only or --area and level-related skips are exempt. The tour-coverage guard also checks that each active feature's needs are in capabilities or expect_capabilities, or that allow_not_run lists it."
+    },
+    "allow_not_run": {
+      "type": "object",
+      "description": "Active features that may end not run on this installation, by feature ID, each with the reason.",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 10
+      },
+      "propertyNames": {
+        "pattern": "^[a-z0-9-]+\\.[a-z0-9-]+$"
+      }
     }
   }
 }

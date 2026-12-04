@@ -29,6 +29,13 @@ FILES=(-f "$DIR/compose.yaml" -f "$DIR/compose.server-ca.yaml" -f "$DIR/compose.
 if [[ "${REMOTE_TARGETS:-1}" == "1" ]]; then
   FILES+=(-f "$DIR/compose.targets.yaml")
 fi
+# ZERORAY_E2E_RAY_COMPOSE_FILES: further Compose files for the project,
+# colon-separated, for example the feature tour kit's echo target
+# (test/e2e/tour/kit/compose.echo.yaml, test/e2e/cmd/tourprepare).
+IFS=: read -r -a extra_files <<<"${ZERORAY_E2E_RAY_COMPOSE_FILES:-}"
+for f in "${extra_files[@]}"; do
+  if [[ -n "$f" ]]; then FILES+=(-f "$f"); fi
+done
 
 image=${RAY_IMAGE:-zeroray/ray:ci}
 # The tag follows the last colon after the last slash, so a registry port

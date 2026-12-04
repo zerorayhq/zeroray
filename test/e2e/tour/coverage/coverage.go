@@ -58,6 +58,7 @@ type Feature struct {
 	Spec         string              `json:"spec"`
 	Data         string              `json:"data"`
 	Matrix       map[string][]string `json:"matrix"`
+	Needs        []string            `json:"needs"`
 	Until        string              `json:"until"`
 	Area         string              `json:"-"`
 	File         string              `json:"-"`
@@ -168,7 +169,7 @@ func Check(root string, today time.Time) (Result, error) {
 	r.Problems = append(r.Problems, checkCovers(r.Features, "operation", ops, func(c Covers) []string { return c.Operations }, OperationsTS)...)
 	r.Problems = append(r.Problems, checkCovers(r.Features, "admin page", pages, func(c Covers) []string { return c.Pages }, NavTS)...)
 	r.Problems = append(r.Problems, checkCovers(r.Features, "portal route", routes, func(c Covers) []string { return c.PortalRoutes }, PortalAppTSX)...)
-	profileProblems, err := checkProfiles(root)
+	profileProblems, err := checkProfiles(root, r.Features)
 	if err != nil {
 		return r, err
 	}
@@ -178,8 +179,11 @@ func Check(root string, today time.Time) (Result, error) {
 
 // checkProfiles validates the install profiles of the repository against
 // schema/profile.schema.json. A repository without the schema (fixtures of
-// the tests) has nothing to check.
-func checkProfiles(root string) ([]string, error) {
+// the tests) has nothing to check. A profile with expect_run (the release
+// gate profile, NFR-QA-02) must offer every capability an active feature
+// needs, in capabilities or expect_capabilities, or list the feature under
+// allow_not_run; allow_not_run may name active features only.
+func checkProfiles(root string, features []Feature) ([]string, error) {
 	schemaFile := filepath.Join(root, profileSchema)
 	if _, err := os.Stat(schemaFile); err != nil {
 		return nil, nil //nolint:nilerr // no profile schema, nothing to validate
@@ -206,9 +210,67 @@ func checkProfiles(root string) ([]string, error) {
 		}
 		if err := schema.Validate(toJSONValue(doc)); err != nil {
 			problems = append(problems, fmt.Sprintf("%s: does not match schema/profile.schema.json: %v", rel(root, f), err))
+			continue
 		}
+		var p gateProfile
+		if err := yaml.Unmarshal(raw, &p); err != nil {
+			problems = append(problems, fmt.Sprintf("%s: %v", rel(root, f), err))
+			continue
+		}
+		problems = append(problems, p.check(rel(root, f), features)...)
 	}
 	return problems, nil
+}
+
+// gateProfile is the part of a profile the not-run guard needs.
+type gateProfile struct {
+	Capabilities       []string          `yaml:"capabilities"`
+	ExpectCapabilities []string          `yaml:"expect_capabilities"`
+	ExpectRun          bool              `yaml:"expect_run"`
+	AllowNotRun        map[string]string `yaml:"allow_not_run"`
+}
+
+func (p gateProfile) check(file string, features []Feature) []string {
+	var problems []string
+	active := map[string]bool{}
+	for _, ft := range features {
+		if ft.Status == "active" {
+			active[ft.ID] = true
+		}
+	}
+	allowed := make([]string, 0, len(p.AllowNotRun))
+	for id := range p.AllowNotRun {
+		allowed = append(allowed, id)
+	}
+	sort.Strings(allowed)
+	for _, id := range allowed {
+		if !active[id] {
+			problems = append(problems, fmt.Sprintf("%s: allow_not_run names %s, which is not an active feature", file, id))
+		}
+	}
+	if !p.ExpectRun {
+		return problems
+	}
+	offered := map[string]bool{}
+	for _, c := range append(append([]string{}, p.Capabilities...), p.ExpectCapabilities...) {
+		offered[c] = true
+	}
+	for _, ft := range features {
+		if ft.Status != "active" || p.AllowNotRun[ft.ID] != "" {
+			continue
+		}
+		var missing []string
+		for _, c := range ft.Needs {
+			if !offered[c] {
+				missing = append(missing, c)
+			}
+		}
+		if len(missing) > 0 {
+			problems = append(problems, fmt.Sprintf("%s: active feature %s needs %s, which the profile neither offers (capabilities, expect_capabilities) nor excuses (allow_not_run); with expect_run it would end not run and fail the run",
+				file, ft.ID, strings.Join(missing, ", ")))
+		}
+	}
+	return problems
 }
 
 func rel(root, p string) string {

@@ -110,8 +110,8 @@ jobs:
       - name: End-to-end browser suite type check
         working-directory: test/e2e/browser
         run: npm ci --no-audit --no-fund && npm run typecheck
-      - name: Feature tour suite type check
+      - name: Feature tour suite type check and unit tests
         working-directory: test/e2e/tour
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
-        run: npm ci --no-audit --no-fund && npm run typecheck
+        run: npm ci --no-audit --no-fund && npm run typecheck && npm run unit

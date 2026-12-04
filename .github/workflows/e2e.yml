@@ -8,6 +8,21 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      tour_require_all_pass:
+        description: >-
+          Release gate of the feature tour (NFR-QA-02): fail unless every
+          catalogue feature passes (not run, not implemented, not applicable
+          and quarantined fail too)
+        type: boolean
+        default: false
+  # The release workflow calls this one with tour_require_all_pass: true
+  # once the tour passes completely (issue #158).
+  workflow_call:
+    inputs:
+      tour_require_all_pass:
+        type: boolean
+        default: false
   pull_request:
     types: [labeled, synchronize]
 
@@ -89,19 +104,26 @@ jobs:
       # role that the install created in the realm (UXT_SECRETS_FILE of the
       # e2e settings). It runs when an earlier e2e step failed too, so its
       # report is always there; the step fails when any active feature
-      # fails (NFR-QA-02, issue #157). Not run and planned features do not
-      # fail it; the report counts them.
+      # fails (NFR-QA-02, issue #157). The k3d profile has expect_run: an
+      # active feature that ends not run fails it too, unless the profile's
+      # allow_not_run lists it; planned features do not, except with the
+      # release gate (input tour_require_all_pass, --require-all-pass), where
+      # every feature must pass (issue #158).
       - name: Feature tour (level full, Chromium; NFR-QA-02)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           UXT_OUTPUT_DIR: ${{ github.workspace }}/bin/e2e/tour
           UXT_STATE_DIR: /tmp/e2e/tour-state
           UXT_SUITE_COMMIT: ${{ github.sha }}
+          UXT_REQUIRE_ALL_PASS: ${{ inputs.tour_require_all_pass && '1' || '' }}
           # Component logs of each failure's time window (framework/reporter.ts).
           UXT_LOGS_CMD: >-
-            for ns in zeroray-controlplane zeroray-dataplane; do
-            timeout 30s kubectl -n "$ns" logs -l app.kubernetes.io/name=zeroray --all-containers --prefix --timestamps
-            --since-time="$UXT_FROM" --tail=-1 --max-log-requests=10 2>&1 | awk -v to="$UXT_TO" '$2 <= to'; done
+            for sel in zeroray-controlplane:zeroray zeroray-dataplane:zeroray zeroray-tourkit:zeroray-tour-kit; do
+            timeout 30s kubectl -n "${sel%%:*}" logs -l "app.kubernetes.io/name=${sel#*:}" --all-containers --prefix --timestamps
+            --since-time="$UXT_FROM" --tail=-1 --max-log-requests=10 2>&1 | awk -v to="$UXT_TO" '$2 <= to'; done;
+            for c in ray tour-echo target-rdp; do
+            docker logs --timestamps --since "$UXT_FROM" --until "$UXT_TO" "zeroray-ray-tour-kit-$c-1" 2>&1 | sed "s/^/[kit-$c] /"; done;
+            timeout 20s docker exec zeroray-ray-tour-kit-target-rdp-1 sh -c 'grep -Ev "CR-TPDU|force_read|_incoming|main_loop|trans_write|Ultimatum|X.509|connection received" /var/log/xrdp.log | tail -n 80; tail -n 40 /var/log/xrdp-sesman.log; tail -n 40 /home/demo/.xorgxrdp.10.log /home/demo/.xsession-errors' 2>&1 | sed 's/^/[kit-xrdp] /'
         run: |
           set -a; . "$E2E_ENV_FILE"; set +a
           export UXT_CA_FILE="$ZERORAY_E2E_CA_FILE"
@@ -118,8 +140,20 @@ jobs:
           npm run tour -- run --profile k3d --level full --browsers chrome || rc=$?
           [ -f "$UXT_OUTPUT_DIR/report.md" ] && cat "$UXT_OUTPUT_DIR/report.md" >> "$GITHUB_STEP_SUMMARY"
           if [ "$rc" != 0 ]; then
+            # Also print the remote-access lines of the rays (the kit ray
+            # included), guacd and the data plane to the job log.
             cd "$GITHUB_WORKSPACE"
-            ci/scripts/k3d-diagnostics.sh tour
+            DIAG_SUMMARY=1 ci/scripts/k3d-diagnostics.sh tour
+            # The component log lines of each failure window that tell why
+            # (grants, revocations, decisions, remote sessions), from the
+            # masked component-logs.txt of the evidence.
+            for f in "$UXT_OUTPUT_DIR"/evidence/*/component-logs.txt; do
+              [ -f "$f" ] || continue
+              echo "----- ${f#"$UXT_OUTPUT_DIR"/}"
+              pattern='revo|grant|decision|denied|deny|policy|siem|level=(warn|error)|"level":"(WARN|ERROR)"|rdp|guac|remote:'
+              grep -v '^\[kit-' "$f" | grep -Ei "$pattern" | tail -n 80
+              case "$f" in *remote-sessions*|*recordings*) grep '^\[kit-' "$f" | grep -Ei "$pattern" | tail -n 80 ;; esac
+            done
             exit "$rc"
           fi
       - uses: actions/upload-artifact@v7

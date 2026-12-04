@@ -92,29 +92,32 @@ features:
   - id: policies.webhook-verdicts
     title: A webhook rule waits for, caches and accepts pushed verdicts
     requirements: [FR-POL-05]
-    status: planned
+    status: active
     level: full
-    roles: [policy-admin, user-allowed]
-    needs: [webhook-stub, app-routing]
+    roles: [system-admin, policy-admin, user-allowed]
+    needs: [webhook-stub, existing-http-app, app-routing]
     covers: {}
+    given: The profile names the tour kit's webhook stub, which the control plane reaches over HTTPS and whose answers the tour sets.
     steps:
-      - Policy Administrator protects a run-scoped application with a webhook rule pointing at the kit's stub.
-      - The allowed user opens it while the stub answers pending, then allow; the stub then pushes deny.
+      - Policy Administrator creates a webhook endpoint for the kit's stub and protects a run-scoped application with a webhook rule on it.
+      - The allowed user opens it while the stub answers deny, then while it answers 202 (pending); the external system then pushes allow for that decision.
+      - The external system pushes deny for the user.
     expect:
-      - The user waits on the pending page, gets in after allow, and loses access within 10 seconds of the pushed deny.
-    note: Needs the kit's webhook stub reachable from the control plane.
+      - The user is refused while the stub answers deny, waits on the pending page after the 202, gets in after the pushed allow, and loses access within 10 seconds of the pushed deny; every call to the stub carries a valid signature.
+    spec: scenarios/policies/webhook-verdicts.spec.ts
 
   - id: policies.mfa-rule-live
     title: A policy that requires a hardware key refuses a session without one
     requirements: [FR-IDN-04]
-    status: planned
+    status: active
     level: full
-    roles: [policy-admin, user-totp]
-    needs: [totp-user, app-routing]
+    roles: [system-admin, policy-admin, user-totp]
+    needs: [totp-user, existing-http-app, app-routing]
     covers: {}
+    given: The TOTP user is in the group that the existing HTTP application's policy allows.
     steps:
-      - Policy Administrator protects a run-scoped application with a group rule and an MFA rule for method hwk.
-      - The TOTP user opens it.
+      - Policy Administrator protects two run-scoped applications with the existing application's policy and an MFA rule, one for method hwk and one for method otp.
+      - The TOTP user launches both and opens the second.
     expect:
-      - The TOTP user is refused with the reason policy denied, while the security key user gets in.
-    note: Needs a TOTP user in the allowed group on the installation (play's TOTP users are in other groups); the dry-run cases cover the rule today.
+      - The session's amr holds otp; the hwk application is refused with the reason second_factor_required (ADR-0065) and the otp application opens.
+    spec: scenarios/policies/mfa-rule-live.spec.ts

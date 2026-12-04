@@ -20,6 +20,7 @@ export type Capability =
   | 'totp-user'
   | 'webauthn-user'
   | 'kit-ray'
+  | 'echo-target'
   | 'remote-targets'
   | 'siem-sink'
   | 'webhook-stub'

@@ -24,30 +24,31 @@ features:
   - id: siem.cef-delivery
     title: Audit events reach a syslog destination in CEF
     requirements: [FR-AUD-04]
-    status: planned
+    status: active
     level: full
     roles: [system-admin, user-allowed, user-denied]
-    needs: [siem-sink]
+    needs: [siem-sink, existing-http-app]
     covers: {}
-    given: A SIEM sink is reachable from the control plane.
+    given: A SIEM sink is reachable from the control plane (the tour kit's syslog sink over TLS).
     steps:
       - System Administrator creates a TLS syslog destination with format CEF pointing at the sink.
       - The allowed user opens an application; the denied user is refused.
     expect:
       - The sink receives CEF lines for both access events within 60 seconds, and user, application and decision match the audit entries.
-    note: Needs the kit's syslog sink reachable from the control plane (in-cluster mode on play).
+    spec: scenarios/siem/cef-delivery.spec.ts
 
   - id: siem.kv-delivery
     title: Audit events reach a syslog destination in the key-value format
     requirements: [FR-AUD-04]
-    status: planned
+    status: active
     level: full
     roles: [system-admin, user-allowed]
-    needs: [siem-sink]
+    needs: [siem-sink, existing-http-app]
     covers: {}
+    given: A SIEM sink is reachable from the control plane (the tour kit's syslog sink over TLS).
     steps:
       - System Administrator creates a TLS syslog destination with the key-value format pointing at the sink.
       - The allowed user opens an application.
     expect:
       - The sink receives key-value lines that parse and match the audit entries.
-    note: Needs the kit's syslog sink.
+    spec: scenarios/siem/kv-delivery.spec.ts

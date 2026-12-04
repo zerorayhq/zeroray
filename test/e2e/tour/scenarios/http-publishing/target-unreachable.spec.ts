@@ -16,13 +16,25 @@ feature('http-publishing.target-unreachable', async ({ admin, user, apps, name, 
   cleanup('delete application', () => sys.api.remove(`/applications/${id}`));
   const host = (await sys.api.get<{ hostname: string }>(`/applications/${id}`)).hostname;
   const u = await user('user-allowed');
+  // A failure while proxying is answered in place with the data plane's
+  // error page (internal/dataplane/edge/apphost.go errorPage): 502, the
+  // "target unreachable" text and the request ID, on the application host.
+  let status = 0;
+  let requestId = '';
   await step(2, async () => {
     await expect(async () => {
-      await u.page.goto(`https://${host}/`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-      await expect(u.page).toHaveURL(/\/\.zeroray\/error/, { timeout: 5_000 });
+      const res = await u.page.goto(`https://${host}/`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      status = res?.status() ?? 0;
+      requestId = res?.headers()['x-request-id'] ?? '';
+      expect(status).toBe(502);
     }).toPass({ timeout: 60_000 });
   });
   await step('expect', async () => {
-    await expect(u.page.locator('[data-testid="error"], [data-testid="request-id"]').first()).toBeVisible();
+    expect(new URL(u.page.url()).hostname, 'the error is answered on the application host').toBe(host);
+    expect(status).toBe(502);
+    await expect(u.page.locator('main')).toContainText('cannot be reached');
+    const shown = (await u.page.locator('main small').textContent())?.trim() ?? '';
+    expect(shown, 'the page shows a request ID').not.toBe('');
+    if (requestId) expect(shown).toBe(requestId);
   });
 });
