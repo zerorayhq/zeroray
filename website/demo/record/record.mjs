@@ -103,15 +103,27 @@ class Recorder {
     const id = `${String(this.n).padStart(2, '0')}-${name}`;
     const dir = join(OUT, this.video, `tmp-${id}`);
     const b = await browserType.launch();
-    // Headless Chromium says "HeadlessChrome", which browser rules treat as an unknown browser.
-    // Its Client Hints name the brand "HeadlessChrome" too, and they win over the User-Agent.
-    let ua = {};
+    // Headless Chromium says "HeadlessChrome" in its User-Agent and in its Client Hints brands,
+    // and browser rules treat that as an unknown browser. Client Hints win over the User-Agent,
+    // so both are overridden through the DevTools protocol (an extra header would be merged
+    // with the real one).
+    const ctx = await b.newContext({ viewport: SIZE, recordVideo: { dir, size: SIZE }, ignoreHTTPSErrors: true, storageState: state, ...opts });
     if (browserType.name() === 'chromium') {
-      const userAgent = (await (await b.newPage()).evaluate(() => navigator.userAgent)).replace('HeadlessChrome/', 'Chrome/');
-      const major = (userAgent.match(/Chrome\/(\d+)/) || [])[1] || '140';
-      ua = { userAgent, extraHTTPHeaders: { 'sec-ch-ua': `"Google Chrome";v="${major}", "Chromium";v="${major}", "Not_A Brand";v="24"` } };
+      const probe = await b.newPage();
+      const userAgent = (await probe.evaluate(() => navigator.userAgent)).replace('HeadlessChrome/', 'Chrome/');
+      await probe.close();
+      const full = (userAgent.match(/Chrome\/([\d.]+)/) || [])[1] || '140.0.0.0';
+      const major = full.split('.')[0];
+      const brands = [{ brand: 'Google Chrome', version: major }, { brand: 'Chromium', version: major }, { brand: 'Not_A Brand', version: '24' }];
+      const override = {
+        userAgent,
+        userAgentMetadata: { brands, fullVersionList: brands.map((x) => ({ ...x, version: x.brand === 'Not_A Brand' ? '24.0.0.0' : full })), fullVersion: full, platform: 'Linux', platformVersion: '', architecture: 'x86', model: '', mobile: false },
+      };
+      const apply = async (pg) => { const cdp = await ctx.newCDPSession(pg); await cdp.send('Emulation.setUserAgentOverride', override); };
+      ctx.on('page', (pg) => { apply(pg).catch(() => {}); });
+      const orig = ctx.newPage.bind(ctx);
+      ctx.newPage = async () => { const pg = await orig(); await apply(pg); return pg; };
     }
-    const ctx = await b.newContext({ viewport: SIZE, recordVideo: { dir, size: SIZE }, ignoreHTTPSErrors: true, storageState: state, ...ua, ...opts });
     const page = await ctx.newPage();
     log(`${this.video}/${id}`);
     try {
