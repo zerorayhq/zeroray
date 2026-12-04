@@ -69,7 +69,7 @@ feature('policies.webhook-verdicts', async ({ admin, user, apps, profile, name, 
     sawPending = true;
     // The external system answers that decision with allow; the user gets in.
     const res = await pushVerdict(profile, endpointId, secret, { decision_id: pendingCall!.body.decision_id!, verdict: 'allow', ttl: 600, reason: 'tour: allow' });
-    expect(res.status(), `pushed allow: ${await res.text()}`).toBe(200);
+    expect(res.status, `pushed allow: ${res.text}`).toBe(200);
     await expect(async () => {
       if (u.page.url().includes('/.zeroray/')) await u.page.goto(url, { waitUntil: 'domcontentloaded' });
       expect(new URL(u.page.url()).hostname).toBe(host);
@@ -83,7 +83,7 @@ feature('policies.webhook-verdicts', async ({ admin, user, apps, profile, name, 
     expect(who?.idp_id && who?.subject, 'the call names the user').toBeTruthy();
     const res = await pushVerdict(profile, endpointId, secret, { user: { idp_id: who!.idp_id!, subject: who!.subject! }, verdict: 'deny', ttl: 600, reason: 'tour: deny pushed' });
     pushedAt = Date.now();
-    expect(res.status(), `pushed deny: ${await res.text()}`).toBe(200);
+    expect(res.status, `pushed deny: ${res.text}`).toBe(200);
   });
   await step('expect', async () => {
     expect(deniedFirst, 'refused while the stub answered deny').toBe(true);

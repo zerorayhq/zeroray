@@ -13,7 +13,17 @@ feature('login.logout-ends-app-sessions', async ({ user, apps, profile, step }) 
   await step(2, async () => {
     await u.actor.ui.launcher();
     await u.actor.ui.logout();
-    await expect(u.actor.page).toHaveURL(new RegExp(`${profile.portal_url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/logged-out`), { timeout: 30_000 });
+    // ADR-0062: no id_token_hint is sent, so Keycloak asks to confirm the
+    // logout on its own page; ZeroRay has ended the session before that.
+    const loggedOut = new RegExp(`^${profile.portal_url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/logged-out`);
+    const idpOrigin = new URL(profile.idp_issuer).origin;
+    await expect
+      .poll(() => u.actor.page.url(), { timeout: 30_000 })
+      .toMatch(new RegExp(`${loggedOut.source}|^${idpOrigin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`));
+    if (u.actor.page.url().startsWith(idpOrigin)) {
+      await u.actor.page.locator('#kc-logout, form button[type="submit"], form input[type="submit"]').first().click();
+    }
+    await expect(u.actor.page).toHaveURL(loggedOut, { timeout: 30_000 });
   });
   const again = await step(3, async () => u.actor.page.request.get(u.url, { maxRedirects: 0, failOnStatusCode: false }));
   await step('expect', async () => {

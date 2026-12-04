@@ -3,7 +3,7 @@
 // URLs), signed verdict pushes to the control plane (IF-9), and the echo
 // target's helpers. The kit is a test fixture (test/e2e/cmd/tourkit).
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { request, type APIRequestContext, type APIResponse } from '@playwright/test';
+import { request, type APIRequestContext } from '@playwright/test';
 import type { ExistingApp, Profile } from './profile';
 
 /** How the control plane reaches the kit's services (GET /info). */
@@ -118,7 +118,7 @@ export async function pushVerdict(
   endpointId: string,
   secret: string,
   push: { decision_id?: string; user?: { idp_id: string; subject: string }; verdict: 'allow' | 'deny'; ttl?: number; reason?: string },
-): Promise<APIResponse> {
+): Promise<{ status: number; text: string }> {
   const body = JSON.stringify(push);
   const ts = String(Math.floor(Date.now() / 1000));
   const id = randomUUID();
@@ -135,8 +135,8 @@ export async function pushVerdict(
       },
       failOnStatusCode: false,
     });
-    await res.body(); // read before the context goes away
-    return res;
+    // The response is unusable once the context is disposed: read it here.
+    return { status: res.status(), text: (await res.text()).slice(0, 500) };
   } finally {
     await ctx.dispose();
   }

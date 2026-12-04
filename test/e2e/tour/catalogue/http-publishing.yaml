@@ -99,13 +99,12 @@ features:
     level: full
     roles: [system-admin, policy-admin, user-allowed]
     needs: [existing-http-app, app-routing]
-    covers:
-      portal_routes: [/.zeroray/error]
+    covers: {} # the data plane's own error page on the application host, not a portal route
     steps:
       - System Administrator creates a run-scoped application whose target port is closed, and Policy Administrator assigns it the existing application's policy.
       - The allowed user opens it.
     expect:
-      - Within 60 seconds the application host answers with the error page (target unreachable) rather than a timeout.
+      - Within 60 seconds the application host answers in place with status 502 and the error page (target unreachable, with the request ID) rather than a timeout.
     spec: scenarios/http-publishing/target-unreachable.spec.ts
 
   - id: http-publishing.tls-verification-off-audited

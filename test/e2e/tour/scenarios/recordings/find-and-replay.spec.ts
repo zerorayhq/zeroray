@@ -2,7 +2,7 @@ import { expect, feature } from '../../framework';
 import type { PortalMe } from '../../framework/api';
 import { recordShortSession, recordedApp } from './recorded';
 
-type Recording = { id: string; state: string; integrity: { verified: boolean | null }; started_at: string };
+type Recording = { id: string; state: string; integrity: { verified: boolean | null; audit_event_id?: string | null }; started_at: string };
 
 feature('recordings.find-and-replay', async ({ user, admin, apps, profile, step, since }) => {
   const app = recordedApp(apps('ssh', 'telnet', 'vnc', 'rdp'));
@@ -39,7 +39,15 @@ feature('recordings.find-and-replay', async ({ user, admin, apps, profile, step,
   });
   await step('expect', async () => {
     const stored = await auditor.api.get<Recording>(`/recordings/${rec!.id}`);
-    expect(stored.integrity.verified, 'integrity of the recording').toBe(true);
+    // integrity.verified is null until a check ran in the same request
+    // (internal/controlplane/audit/recordings/index.go; issue #158), so the
+    // check is the export: it verifies every chunk hash against the audit
+    // chain and answers 409 when one does not match (FR-REC-03).
+    expect(stored.integrity.verified, 'integrity of the recording').not.toBe(false);
+    expect(stored.integrity.audit_event_id, 'audit entry that anchors the chunk hashes').toBeTruthy();
+    const exported = await auditor.api.raw('POST', `/recordings/${rec!.id}:export`, { headers: { Accept: 'application/octet-stream, application/problem+json' } });
+    expect(exported.status(), `export with integrity check: ${exported.status() === 200 ? '' : await exported.text()}`).toBe(200);
+    expect((await exported.body()).length, 'exported bytes').toBeGreaterThan(0);
     const drawn = await auditor.page.getByTestId('player-canvas').evaluate((c) => {
       const canvas = c as HTMLCanvasElement;
       const data = canvas.getContext('2d')?.getImageData(0, 0, canvas.width, canvas.height).data;
