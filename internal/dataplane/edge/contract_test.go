@@ -40,7 +40,7 @@ func TestPortalAPIContract(t *testing.T) {
 			r.Header.Set(edge.HeaderCSRF, edge.CSRFToken(aliceToken))
 		},
 		RequireSuccess: []string{"getLoginOptions", "startLogin", "completeLogin", "getMe", "listApplications", "launchApplication", "logout",
-			"appHostHandoff", "appHostLogin", "appHostLogout", "appHostError",
+			"appHostHandoff", "appHostLogin", "appHostLogout", "appHostPortal", "appHostError",
 			// Time-limited access requests (FR-POL-09, ADR-0069).
 			"listRequestableApplications", "listAccessRequests", "createAccessRequest", "cancelAccessRequest"},
 	})

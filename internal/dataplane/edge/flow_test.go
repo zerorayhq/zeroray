@@ -484,7 +484,8 @@ func TestStreamRejectShowsErrorPage(t *testing.T) {
 // TestPortalMounting covers FR-ACC-04 and the WS8 mounting of ADR-0011: the
 // portal build serves every portal host path outside the Portal API, and the
 // denied, error and asset paths under /.zeroray/ on application hosts;
-// the data plane keeps the API, the handoff and the logout.
+// the data plane keeps the API, the handoff, the logout and the way back
+// to the launcher.
 func TestPortalMounting(t *testing.T) {
 	var mu sync.Mutex
 	var served []string
@@ -506,6 +507,7 @@ func TestPortalMounting(t *testing.T) {
 		"https://" + crmHost + "/.zeroray/assets/index.js",
 		"https://" + crmHost + "/.zeroray/auth?ticket=x",
 		"https://" + crmHost + "/.zeroray/logout",
+		"https://" + crmHost + "/.zeroray/portal",
 	} {
 		_, _ = get(t, c, u)
 	}
