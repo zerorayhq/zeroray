@@ -5,7 +5,7 @@
 // identity provider page, password or one-time code is ever recorded.
 //
 // Every scene is a separate clip; assemble.sh joins them with title cards.
-import { spawn } from 'node:child_process';
+import { spawn, execSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -68,23 +68,31 @@ function signIn(browser, surface, username, password) {
 }
 
 // ---------- Recording helpers ----------
-const CAPTION_CSS = `#zr-cap{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:2147483647;
-max-width:86%;padding:12px 22px;border-radius:12px;background:rgba(1,4,42,.92);color:#fff;
-font:600 21px/1.35 ui-sans-serif,system-ui,sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.35);
-border:1px solid rgba(106,124,254,.6);text-align:center;pointer-events:none}
-#zr-cap small{display:block;font-weight:500;font-size:15px;color:#c9cff5;margin-top:3px}`;
-
 async function caption(page, title, sub = '') {
-  await page.evaluate(([css, t, s]) => {
-    let st = document.getElementById('zr-cap-css');
-    if (!st) { st = document.createElement('style'); st.id = 'zr-cap-css'; st.textContent = css; document.documentElement.appendChild(st); }
+  // Inline styles through the CSSOM: the products' Content-Security-Policy blocks injected <style> elements.
+  await page.evaluate(([t, s]) => {
     let el = document.getElementById('zr-cap');
-    if (!el) { el = document.createElement('div'); el.id = 'zr-cap'; document.documentElement.appendChild(el); }
-    el.innerHTML = '';
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'zr-cap';
+      Object.assign(el.style, {
+        position: 'fixed', left: '50%', bottom: '28px', transform: 'translateX(-50%)', zIndex: '2147483647',
+        maxWidth: '86%', padding: '12px 22px', borderRadius: '12px', background: 'rgba(1,4,42,.93)', color: '#fff',
+        font: '600 21px/1.35 ui-sans-serif,system-ui,sans-serif', boxShadow: '0 8px 30px rgba(0,0,0,.35)',
+        border: '1px solid rgba(106,124,254,.6)', textAlign: 'center', pointerEvents: 'none',
+      });
+      document.documentElement.appendChild(el);
+    }
+    el.textContent = '';
     el.append(t);
-    if (s) { const sm = document.createElement('small'); sm.textContent = s; el.append(sm); }
+    if (s) {
+      const sm = document.createElement('small');
+      Object.assign(sm.style, { display: 'block', fontWeight: '500', fontSize: '15px', color: '#c9cff5', marginTop: '3px' });
+      sm.textContent = s;
+      el.append(sm);
+    }
     el.style.display = t ? '' : 'none';
-  }, [CAPTION_CSS, title, sub]).catch(() => {});
+  }, [title, sub]).catch(() => {});
 }
 const pause = (page, ms) => page.waitForTimeout(ms);
 
@@ -132,15 +140,14 @@ function cardHtml(title, sub) {
   <div class="w"><div class="r"></div><h1>${esc(title)}</h1><p>${esc(sub)}</p></div><div class="b">ZeroRay · zeroray.io</div>`;
 }
 
-function terminalHtml(lines) {
-  const esc = (s) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+function terminalHtml(lines) { // lines are HTML
   return `<!doctype html><meta charset="utf-8"><style>
   body{margin:0;background:#0b0f33;font:16px/1.55 ui-monospace,Menlo,Consolas,monospace;color:#e8ecff}
   .bar{height:34px;background:#11164a;display:flex;align-items:center;gap:8px;padding:0 14px}.bar i{width:12px;height:12px;border-radius:50%;background:#2c3378;display:block}
   pre{margin:0;padding:22px 26px;white-space:pre-wrap;height:calc(100vh - 34px);overflow:hidden}
   .p{color:#00f0ff}.ok{color:#4fd6a0}.dim{color:#7f88c7}</style>
   <div class="bar"><i></i><i></i><i></i></div><pre id="t"></pre>
-  <script>const L=${JSON.stringify(lines.map(esc))};let i=0;const t=document.getElementById('t');
+  <script>const L=${JSON.stringify(lines)};let i=0;const t=document.getElementById('t');
   function step(){if(i>=L.length)return;t.innerHTML+=L[i]+'\\n';i++;const pre=t;while(pre.scrollHeight>pre.clientHeight&&pre.firstChild){pre.innerHTML=pre.innerHTML.split('\\n').slice(1).join('\\n')}setTimeout(step,i<3?700:260)}step();</script>`;
 }
 
@@ -177,7 +184,7 @@ async function boring(ctx) {
   await r.scene('install', chromium, undefined, async (page) => {
     await page.setContent(terminalHtml([
       '$ helm install zeroray oci://ghcr.io/zerorayhq/zeroray/charts/zeroray -f values.yaml',
-      ...installLines.map((l) => `<span class="dim">›</span> ${l}`),
+      ...installLines.map((l) => `<span class="dim">›</span> ${l.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))}`),
       '<span class="ok">✓ control plane, data plane and ray are ready</span>',
     ]));
     await caption(page, 'Install with Helm', 'Here on a local k3d cluster; on one Ubuntu server it is a single command.');
@@ -280,6 +287,11 @@ async function boring(ctx) {
 }
 
 // ---------- Video 2: let the weather decide ----------
+function setWeather(w) {
+  const cmd = env('WEATHER_SET_CMD');
+  if (cmd) execSync(cmd, { input: JSON.stringify(w), stdio: ['pipe', 'inherit', 'inherit'] });
+  else writeFileSync(env('WEATHER_FILE'), JSON.stringify(w));
+}
 async function weather(ctx) {
   const r = new Recorder('weather');
   const { tmpl, groupRule } = ctx;
@@ -310,7 +322,7 @@ async function weather(ctx) {
   });
   await assignPolicy(app.body.id, policy.body.id);
   const appUrl = `https://beach-bar.${new URL(fixture.app_url).hostname.split('.').slice(1).join('.')}/`;
-  writeFileSync(env('WEATHER_FILE'), JSON.stringify({ weather_code: 0, temperature_2m: 24 }));
+  setWeather({ weather_code: 0, temperature_2m: 24 });
 
   const adminState = await signIn('chrome', 'admin', 'alice', env('ALICE_PASSWORD'));
   await r.scene('policy', chromium, adminState, async (page) => {
@@ -354,7 +366,7 @@ async function weather(ctx) {
     await pause(page, 1000);
     await caption(page, 'Bob is working happily…');
     await pause(page, 2500);
-    writeFileSync(env('WEATHER_FILE'), JSON.stringify({ weather_code: 63, temperature_2m: 14 }));
+    setWeather({ weather_code: 63, temperature_2m: 14 });
     await caption(page, 'Clouds over Seville 🌧', 'The weather service pushes a deny verdict to ZeroRay.');
     await pause(page, 4000);
     for (let i = 0; i < 8; i++) {

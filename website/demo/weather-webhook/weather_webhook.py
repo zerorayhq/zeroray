@@ -157,6 +157,9 @@ def push(callback, endpoint_id, idp_id, subject, verdict, reason):
         "Content-Type": "application/json", "Zeroray-Webhook-Endpoint": endpoint_id,
         "Zeroray-Webhook-Id": did, "Zeroray-Webhook-Timestamp": ts, "Zeroray-Webhook-Signature": "v1=" + sig})
     ctx = ssl.create_default_context(cafile=os.environ.get("CONTROLPLANE_CA") or None)
+    if os.environ.get("PUSH_INSECURE") == "1":  # demo clusters with self-signed certificates only
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
     with urllib.request.urlopen(req, timeout=10, context=ctx) as resp:
         return resp.status
 

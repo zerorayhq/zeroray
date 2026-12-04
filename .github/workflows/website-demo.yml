@@ -56,29 +56,72 @@ jobs:
               case "$name" in *.localhost) grep -q " $name\$" /etc/hosts || echo "127.0.0.1 $name" | sudo tee -a /etc/hosts ;; esac
             done
           done
-      - name: Weather webhook
+      - name: Weather webhook in the cluster
+        # In the cluster because k3d's load balancer holds port 443 on the host, and the control plane
+        # may only call webhook endpoints on 443 (controlplane.networkPolicy.externalEgressPorts).
         run: |
           cd /tmp/demo
-          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=host.k3d.internal" \
-            -addext "subjectAltName=DNS:host.k3d.internal" -keyout weather.key -out weather.crt 2>/dev/null
-          echo "WEATHER_SECRET=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
-          echo '{"weather_code": 0, "temperature_2m": 24}' > weather.json
-      - name: Start the weather webhook
-        run: |
-          set -a; . "$E2E_ENV_FILE"; set +a
-          sudo -E env WEBHOOK_SECRET="$WEATHER_SECRET" TLS_CERT=/tmp/demo/weather.crt TLS_KEY=/tmp/demo/weather.key PORT=443 \
-            WEATHER_FILE=/tmp/demo/weather.json VERDICT_TTL=60 CONTROLPLANE_CA="$ZERORAY_E2E_CA_FILE" \
-            CALLBACK_URL="${ZERORAY_E2E_ADMIN_URL%/api/admin/v1}/api/webhook/v1/verdicts" \
-            nohup python3 website/demo/weather-webhook/weather_webhook.py > /tmp/demo/weather.log 2>&1 &
-          sleep 2; curl -sk "https://localhost/verdict?city=seville"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=weather.weather.svc" \
+            -addext "subjectAltName=DNS:weather.weather.svc,DNS:weather.weather.svc.cluster.local" \
+            -keyout weather.key -out weather.crt 2>/dev/null
+          secret=$(openssl rand -hex 32); echo "::add-mask::$secret"; echo "WEATHER_SECRET=$secret" >> "$GITHUB_ENV"
+          kubectl create namespace weather
+          kubectl -n weather create secret generic weather --from-file=tls.crt=weather.crt --from-file=tls.key=weather.key \
+            --from-literal=hmac="$secret"
+          kubectl -n weather create configmap weather-code --from-file="$GITHUB_WORKSPACE/website/demo/weather-webhook/weather_webhook.py"
+          kubectl apply -f - <<'YAML'
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata: {name: weather, namespace: weather}
+          spec:
+            replicas: 1
+            selector: {matchLabels: {app: weather}}
+            template:
+              metadata: {labels: {app: weather}}
+              spec:
+                containers:
+                  - name: weather
+                    image: python:3.13-slim
+                    command: ["sh", "-c", "echo '{\"weather_code\": 0, \"temperature_2m\": 24}' > /data/weather.json && exec python3 -u /code/weather_webhook.py"]
+                    env:
+                      - {name: PORT, value: "443"}
+                      - {name: TLS_CERT, value: /tls/tls.crt}
+                      - {name: TLS_KEY, value: /tls/tls.key}
+                      - {name: WEATHER_FILE, value: /data/weather.json}
+                      - {name: VERDICT_TTL, value: "60"}
+                      - {name: PUSH_INSECURE, value: "1"}
+                      - {name: CALLBACK_URL, value: "https://zeroray-controlplane.zeroray-controlplane.svc/api/webhook/v1/verdicts"}
+                      - name: WEBHOOK_SECRET
+                        valueFrom: {secretKeyRef: {name: weather, key: hmac}}
+                    ports: [{containerPort: 443}]
+                    readinessProbe: {tcpSocket: {port: 443}, periodSeconds: 2}
+                    volumeMounts:
+                      - {name: code, mountPath: /code}
+                      - {name: tls, mountPath: /tls}
+                      - {name: data, mountPath: /data}
+                volumes:
+                  - {name: code, configMap: {name: weather-code}}
+                  - {name: tls, secret: {secretName: weather}}
+                  - {name: data, emptyDir: {}}
+          ---
+          apiVersion: v1
+          kind: Service
+          metadata: {name: weather, namespace: weather}
+          spec:
+            selector: {app: weather}
+            ports: [{port: 443, targetPort: 443}]
+          YAML
+          kubectl -n weather rollout status deploy/weather --timeout=180s
+          kubectl -n weather exec deploy/weather -- python3 -c "import urllib.request,ssl; print(urllib.request.urlopen('https://localhost/verdict?city=seville', context=ssl._create_unverified_context()).read().decode())"
       - name: Record
         run: |
           set -a; . "$E2E_ENV_FILE"; set +a
           export ALICE_PASSWORD=$(kubectl -n zeroray-controlplane get secret zeroray-generated -o jsonpath='{.data.alice-password}' | base64 -d)
           [ -n "$ALICE_PASSWORD" ] || { kubectl get secret -A | grep generated; exit 1; }
           export ZERORAY_E2E_BROWSER_FIXTURE="$GITHUB_WORKSPACE/bin/e2e/browser-fixture.json"
-          export INSTALL_LOG=/tmp/demo/install.log WEATHER_URL=https://host.k3d.internal/verdict
-          export WEATHER_CA=/tmp/demo/weather.crt WEATHER_FILE=/tmp/demo/weather.json NODE_TLS_REJECT_UNAUTHORIZED=0
+          export INSTALL_LOG=/tmp/demo/install.log WEATHER_URL=https://weather.weather.svc/verdict
+          export WEATHER_CA=/tmp/demo/weather.crt NODE_TLS_REJECT_UNAUTHORIZED=0
+          export WEATHER_SET_CMD="kubectl -n weather exec -i deploy/weather -- sh -c 'cat > /data/weather.json'"
           cd test/e2e/tour
           npm ci --ignore-scripts --no-audit --no-fund
           npx playwright install --with-deps chromium webkit
@@ -96,7 +139,8 @@ jobs:
           mkdir -p /tmp/demo/publish && cd /tmp/demo/publish
           cp /tmp/demo/out/* . 2>/dev/null || true
           mkdir -p debug && cp /tmp/demo/raw/debug/*.png /tmp/demo/raw/debug/*.txt debug/ 2>/dev/null || true
-          cp /tmp/demo/raw/failures.txt /tmp/demo/weather.log . 2>/dev/null || true
+          cp /tmp/demo/raw/failures.txt . 2>/dev/null || true
+          kubectl -n weather logs deploy/weather > weather.log 2>&1 || true
           git init -q -b demo && git add -A
           git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "Demo videos from run ${{ github.run_id }}"
           git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" "demo:refs/heads/demo-videos/${{ github.run_id }}"
@@ -107,5 +151,4 @@ jobs:
           path: |
             /tmp/demo/out/
             /tmp/demo/raw/
-            /tmp/demo/weather.log
           retention-days: 7
