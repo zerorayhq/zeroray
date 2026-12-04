@@ -21,8 +21,14 @@ export async function sinkDestination(a: AdminActor, kit: KitServices, name: str
   });
 }
 
-/** Opens the application at host as u until the application itself answers. */
+/**
+ * Opens the application at host as u until the application itself answers.
+ * The application host's cookies are dropped first: a grant cookie left by
+ * an earlier feature would let the data plane answer without a new policy
+ * decision, so no access event would be written during this feature.
+ */
 export async function openApp(u: UserActor, host: string): Promise<void> {
+  await u.page.context().clearCookies({ domain: host });
   await expect(async () => {
     await u.page.goto(`https://${host}/`, { waitUntil: 'domcontentloaded' });
     expect(new URL(u.page.url()).hostname).toBe(host);
