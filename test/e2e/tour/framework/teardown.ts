@@ -8,6 +8,8 @@
 //   them, then they are deleted.
 // - Run-scoped groups and users of this run at the identity provider
 //   (keycloak_admin) are deleted.
+// - With a kit hook (kit_cmd), its run-end command removes this run's rays
+//   and starts the recording store if a feature left it stopped.
 //
 // Each part runs on its own: a failure is logged, does not skip the other
 // part and never changes the run's result. Concurrent runs
@@ -16,6 +18,7 @@ import { request } from '@playwright/test';
 import { AdminApi, ApiError } from './api';
 import type { Browser } from './catalogue';
 import { KeycloakAdmin } from './keycloak';
+import { kitHook } from './kit';
 import { loadProfile, type Profile } from './profile';
 import type { RunInfo } from './run';
 import { loadSecrets, type Secrets } from './secrets';
@@ -42,6 +45,7 @@ async function sweepRun(run: RunInfo): Promise<void> {
   const parts: [string, () => Promise<void>][] = [];
   if (secrets.accounts['system-admin']) parts.push(['enabled identity providers of this run', () => removeOwnProviders(run, profile, secrets)]);
   if (secrets.keycloak_admin) parts.push(['groups and users of this run at the identity provider', () => sweepOwnKeycloak(run, profile)]);
+  if (profile.kit_cmd !== 'none') parts.push(['kit hook', async () => void (await kitHook(profile, ['run-end', run.id]))]);
   for (const [what, fn] of parts) {
     try {
       await fn();

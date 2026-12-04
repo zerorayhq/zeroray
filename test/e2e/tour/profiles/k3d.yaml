@@ -46,7 +46,10 @@ capabilities: [app-routing, remote-targets, long-running, webauthn-user]
 siem_sink: http://localhost:18091
 webhook_stub: http://localhost:18091
 # Kit hook (capability kit-ray): changes no API offers, on the cluster of
-# the install only (kit/k3d-hook.sh).
+# the install only (kit/k3d-hook.sh): run-scoped ray containers, a disposable
+# data plane replica, rolling restarts, the recording store, the kit ray's
+# session drives. The secrets also hold remote_target, the account of the
+# sample remote-access targets (capability target-account).
 kit_cmd: kit/k3d-hook.sh
 browsers: [chrome]
 existing_apps:
@@ -72,6 +75,7 @@ expect_capabilities:
   - webhook-stub
   - keycloak-admin
   - break-glass
+  - target-account
   - long-running
   - kit-ray
 expect_run: true

@@ -93,3 +93,53 @@ export async function closeSession(page: Page): Promise<void> {
   if ((await close.count()) > 0) await close.click();
   await expect(page.locator('[data-testid="remote-ended"], [data-testid="app-list"], [data-testid="launcher-empty"]').first()).toBeVisible({ timeout: 30_000 });
 }
+
+/**
+ * Launches an application whose credentials are asked at launch (mode
+ * prompt) and answers the portal's credential dialog with account, until
+ * the dialog stays closed. The values reach the page through an exposed
+ * function, never a recorded fill; the calling spec turns the trace off.
+ * syncsAfterEntry() counts the Guacamole sync instructions after the first
+ * entry, so a caller can wait for the session to draw.
+ */
+export async function launchPrompted(
+  page: Page,
+  portalURL: string,
+  appId: string,
+  account: { username: string; password: string },
+): Promise<{ prompts: number; syncsAfterEntry: () => number }> {
+  await page.exposeFunction('__uxtTargetSecret', (field: string) => (field === 'password' ? account.password : account.username));
+  const dialog = page.getByTestId('remote-credentials');
+  let syncs = 0;
+  let entered = false;
+  // Until the data plane knows a new application, the launch can fail.
+  await expect(async () => {
+    const ws = page.waitForEvent('websocket', { predicate: (w) => w.url().includes('/remote/v1/connect') && w.url().includes(appId), timeout: 30_000 });
+    await page.goto(`${portalURL}/launch/${encodeURIComponent(appId)}`, { waitUntil: 'commit', timeout: 30_000 });
+    await acceptNotices(page);
+    (await ws).on('framereceived', ({ payload }) => {
+      const text = typeof payload === 'string' ? payload : payload.toString('utf8');
+      if (entered && text.includes('4.sync,')) syncs++;
+    });
+    await expect(dialog).toBeVisible({ timeout: 30_000 });
+  }).toPass({ timeout: 150_000, intervals: [2_000] });
+  // A target may ask for the user name and the password one after the other.
+  let prompts = 0;
+  while (prompts < 3 && (await dialog.isVisible())) {
+    prompts++;
+    for (const field of ['username', 'password']) {
+      const input = page.getByTestId(`remote-credential-${field}`);
+      if ((await input.count()) === 0) continue;
+      await input.evaluate(async (el, f) => {
+        const value = await (window as unknown as { __uxtTargetSecret(f: string): Promise<string> }).__uxtTargetSecret(f);
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+        setter.call(el, value);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }, field);
+    }
+    entered = true;
+    await page.getByTestId('remote-credentials-submit').click();
+    await page.waitForTimeout(2_000);
+  }
+  return { prompts, syncsAfterEntry: () => syncs };
+}

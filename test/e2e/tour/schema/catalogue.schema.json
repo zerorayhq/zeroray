@@ -44,6 +44,7 @@
         "acme",
         "keycloak-admin",
         "break-glass",
+        "target-account",
         "long-running"
       ]
     },

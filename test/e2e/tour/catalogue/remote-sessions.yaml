@@ -38,30 +38,32 @@ features:
   - id: remote-sessions.prompted-credentials
     title: The user is asked for target credentials when none are stored
     requirements: [FR-ACC-06]
-    status: planned
+    status: active
     level: full
-    roles: [system-admin, user-allowed]
-    needs: [kit-ray, remote-targets]
+    roles: [system-admin, policy-admin, user-allowed]
+    needs: [existing-remote-app, target-account]
     covers: {}
+    given: The secrets file's remote_target is the account of the existing SSH application's target (the kit's sample target). The feature runs without a trace so that the typed password cannot reach the evidence.
     steps:
-      - System Administrator publishes the kit's SSH target with credentials prompted from the user.
+      - System Administrator publishes the kit's SSH target with credentials prompted from the user, and Policy Administrator assigns it the existing application's policy.
       - The allowed user launches it and enters the target account.
     expect:
       - The credential dialog is shown, the session draws after the entry, and the credentials are not stored.
-    note: Needs the kit's sample targets with a known account (test/fixtures/targets).
+    spec: scenarios/remote-sessions/prompted-credentials.spec.ts
 
   - id: remote-sessions.clipboard-and-files
     title: Clipboard and file transfer follow the application's switches
     requirements: [FR-ACC-05]
-    status: planned
+    status: active
     level: full
-    roles: [system-admin, user-allowed]
-    needs: [kit-ray, remote-targets]
+    roles: [system-admin, policy-admin, user-allowed]
+    needs: [kit-ray, existing-remote-app, target-account]
     covers: {}
     matrix: { switch: [off, on] }
+    given: The kit's RDP target with the secrets file's remote_target account; the kit hook lists the files on the kit ray's session drives (kit-drive-files). The feature runs without a trace.
     steps:
-      - System Administrator publishes the kit's RDP target with clipboard and file transfer switched as in the row.
+      - System Administrator publishes the kit's RDP target with clipboard and file transfer switched as in the row, and Policy Administrator assigns it the existing application's policy.
       - The allowed user opens it, sends clipboard text and uploads a file.
     expect:
-      - With the switches off neither control is offered and the target receives nothing; with them on both arrive.
-    note: Needs the kit's RDP target with a shared drive.
+      - With the switches off neither control is offered and no file reaches the session drive; with them on both controls work, the session stays open and the uploaded file arrives on the session drive. The text on the target's clipboard is not read back, because the RDP target image has no clipboard tool.
+    spec: scenarios/remote-sessions/clipboard-and-files.spec.ts

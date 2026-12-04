@@ -136,6 +136,7 @@ async function capabilities(profile: Profile, secrets: Secrets): Promise<Capabil
   if (profile.kit_cmd !== 'none') out.add('kit-ray');
   if (secrets.keycloak_admin) out.add('keycloak-admin');
   if (secrets.break_glass) out.add('break-glass');
+  if (secrets.remote_target) out.add('target-account');
   const ctx = await request.newContext({ ignoreHTTPSErrors: profile.tls_insecure || Boolean(profile.ca_file) });
   try {
     const res = await ctx.get(profile.portal_url + '/api/portal/v1/login-options', { failOnStatusCode: false });

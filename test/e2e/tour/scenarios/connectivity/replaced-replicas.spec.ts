@@ -1,0 +1,87 @@
+// connectivity.replaced-replicas (FR-ADM-04, #171, ADR-0030): replicas that
+// a rolling restart replaced leave the dashboard as soon as their successors
+// report, without a component_down issue, while a replica stopped without a
+// replacement shows as down. The kit hook restarts the data plane and the
+// control plane (kit/k3d-hook.sh restart) and adds and removes a data plane
+// replica (dataplane-add, dataplane-remove).
+//
+// The stopped replica stays listed as down until the registry drops it
+// (ReplicaRetention, 15 minutes by default); connectivity.dashboard runs
+// before this feature in a run.
+import { expect, feature } from '../../framework';
+import { kitHook } from '../../framework/kit';
+
+type Component = { kind: string; name?: string; state: string; version?: string };
+type Dashboard = { components: Component[] };
+type Issue = { id: string; title: string; category?: string };
+
+const server = (d: Dashboard) => d.components.filter((c) => c.kind === 'controlplane' || c.kind === 'dataplane');
+
+feature('connectivity.replaced-replicas', async ({ admin, profile, step, cleanup }) => {
+  const a = await admin('auditor');
+  const before = server(await a.api.get<Dashboard>('/dashboard'));
+  // The healthy replicas are the ones the restart replaces; a replica that
+  // was already down (for example the one connectivity.data-plane-revocation
+  // removed) is not part of this check.
+  const oldNames = before.filter((c) => c.state === 'healthy').map((c) => c.name ?? '').filter(Boolean);
+  const count = (kind: string) => before.filter((c) => c.kind === kind && c.state === 'healthy').length;
+
+  await step(1, async () => {
+    await kitHook(profile, ['restart', 'dataplane']);
+    await kitHook(profile, ['restart', 'controlplane']);
+  });
+
+  let now: Component[] = [];
+  await step(2, async () => {
+    // The admin session survives the restart (sessions are in the database).
+    await expect
+      .poll(
+        async () => {
+          const res = await a.api.raw('GET', '/dashboard');
+          if (res.status() !== 200) return `HTTP ${res.status()}`;
+          now = server((await res.json()) as Dashboard);
+          const fresh = now.filter((c) => c.state === 'healthy' && c.version && !oldNames.includes(c.name ?? ''));
+          return ['controlplane', 'dataplane'].every((k) => fresh.filter((c) => c.kind === k).length >= count(k)) ? 'reported' : 'waiting';
+        },
+        { timeout: 240_000, intervals: [2_000], message: 'the new replicas report' },
+      )
+      .toBe('reported');
+    await a.ui.goto('/');
+    await expect(a.page.getByTestId('components')).toBeVisible();
+  });
+
+  await step('expect', async () => {
+    const listed = server(await a.api.get<Dashboard>('/dashboard'));
+    expect(listed.filter((c) => oldNames.includes(c.name ?? '')).map((c) => `${c.kind} ${c.name} ${c.state}`), 'replaced replicas still listed').toEqual([]);
+    const text = (await a.page.getByTestId('components').textContent()) ?? '';
+    for (const n of oldNames) expect(text, `the dashboard page lists the replaced replica ${n}`).not.toContain(n);
+    for (const c of listed.filter((x) => !oldNames.includes(x.name ?? ''))) {
+      expect(c.version, `${c.kind} ${c.name} version`).toBeTruthy();
+    }
+    const issues = await a.api.list<Issue>('/issues', { state: 'open' });
+    expect(issues.filter((i) => oldNames.some((n) => i.title.includes(n))).map((i) => i.title), 'open issues about replaced replicas').toEqual([]);
+
+    // A replica stopped without a replacement shows as down.
+    const pod = (await kitHook(profile, ['dataplane-add'])).trim();
+    let removed = false;
+    cleanup('remove the added data plane replica', async () => {
+      if (!removed) await kitHook(profile, ['dataplane-remove', pod]);
+    });
+    await expect
+      .poll(async () => server(await a.api.get<Dashboard>('/dashboard')).find((c) => c.name === pod)?.state, {
+        timeout: 120_000,
+        intervals: [2_000],
+        message: `the added replica ${pod} reports`,
+      })
+      .toBe('healthy');
+    await kitHook(profile, ['dataplane-remove', pod]);
+    removed = true;
+    await expect
+      .poll(async () => server(await a.api.get<Dashboard>('/dashboard')).find((c) => c.name === pod)?.state, {
+        timeout: 120_000,
+        intervals: [2_000],
+        message: `the stopped replica ${pod} shows as down`,
+      })
+      .toBe('down');
+  });
+});

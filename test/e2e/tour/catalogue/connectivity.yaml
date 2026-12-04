@@ -26,17 +26,19 @@ features:
     title: Replicas replaced by a restart leave the dashboard at once
     requirements: [FR-ADM-04]
     owner: { ws: 10, agent: observability-engineer }
-    status: planned
-    note: The tour cannot restart pods of the installation it tours. The rule is covered by the Go tests TestObservability "replaced replicas" (replaced_test.go) and TestReplacedMatching (replaced_match_test.go) in internal/controlplane/observability (#171), including rollouts in quick succession and a restore right after a restart; activate when the framework gets a hook that restarts a component.
+    status: active
     level: full
     roles: [auditor]
+    needs: [kit-ray]
     covers: {}
+    given: The profile's kit hook restarts components and adds and removes a data plane replica (kit/k3d-hook.sh). The rule is also covered by the Go tests TestObservability "replaced replicas" and TestReplacedMatching (#171).
     steps:
-      - An operator restarts the data plane and control plane pods (or reboots the host, or runs two rollouts a few minutes apart).
+      - The tour restarts the data plane and the control plane (rolling restarts).
       - The Auditor opens the dashboard once the new pods report.
     expect:
-      - The dashboard lists only the new replicas, all healthy and with their versions; the old replica names are gone and no component_down issue is open for them.
-      - A replica stopped without a replacement still shows as down.
+      - The dashboard lists none of the replaced replicas and no open issue names them; the new replicas are healthy and show their versions.
+      - A data plane replica that the tour adds and then stops without a replacement shows as down.
+    spec: scenarios/connectivity/replaced-replicas.spec.ts
 
   - id: connectivity.rays-online
     title: Rays and data planes report their state
@@ -91,50 +93,53 @@ features:
   - id: connectivity.ray-enrollment
     title: A new ray enrolls with a one-time token and comes online
     requirements: [FR-CON-01, FR-CON-02]
-    status: planned
+    status: active
     level: full
     roles: [system-admin]
     needs: [kit-ray]
     covers:
       operations: [updateRay]
+    given: The profile's kit hook starts ray containers (kit/k3d-hook.sh ray-start).
     steps:
       - System Administrator issues an enrollment token for a run-scoped group.
       - The tour starts its own ray container with the token.
       - System Administrator renames the ray.
     expect:
-      - The ray is online within 60 seconds with an auto-rotated client certificate, and the token cannot be used a second time.
-    note: Needs the tour kit (own ray container); follow-up of ADR-0061.
+      - The ray is online within 60 seconds with a client certificate that has a renewal time before its expiry, and the token is used once; a second container with the same token adds no ray.
+    spec: scenarios/connectivity/ray-enrollment.spec.ts
 
   - id: connectivity.ray-revocation
     title: A revoked ray stops carrying traffic within 10 seconds
     requirements: [FR-CON-05]
-    status: planned
+    status: active
     level: full
-    roles: [system-admin, user-allowed]
-    needs: [kit-ray]
+    roles: [system-admin, policy-admin, user-allowed]
+    needs: [kit-ray, app-routing, existing-http-app]
     covers:
       operations: [revokeRay, deleteRay]
+    given: A run-scoped ray of the tour kit serves a run-scoped HTTP application (its own sample target) that has the existing HTTP application's policy; no production ray is ever revoked.
     steps:
       - The allowed user opens an application served only by the tour's ray.
       - System Administrator revokes the ray and then deletes it.
     expect:
       - Requests through the ray fail within 10 seconds of the revocation, and the revocation is audited.
-    note: Needs the tour kit; revoking a production ray is never done.
+    spec: scenarios/connectivity/ray-revocation.spec.ts
 
   - id: connectivity.ray-failover
     title: Traffic fails over between the rays of a group within 5 seconds
     requirements: [FR-CON-03]
-    status: planned
+    status: active
     level: full
-    roles: [user-allowed]
-    needs: [kit-ray]
+    roles: [system-admin, policy-admin, user-allowed]
+    needs: [kit-ray, app-routing, existing-http-app]
     covers: {}
+    given: Two run-scoped rays of the tour kit in one run-scoped group serve a run-scoped HTTP application, each through its own sample target.
     steps:
       - The tour runs two rays in one run-scoped group and the allowed user streams requests through them.
       - The tour stops one ray.
     expect:
       - Requests continue on the other ray within 5 seconds.
-    note: Needs the tour kit with two rays.
+    spec: scenarios/connectivity/ray-failover.spec.ts
 
   - id: connectivity.target-restriction
     title: A ray opens connections only to targets of its group's applications
@@ -148,19 +153,25 @@ features:
       - The tour asks its ray, through a crafted stream, for a target that no application of its group uses.
     expect:
       - The ray refuses the stream.
-    note: Needs the tour kit; the Go harness covers it in flow C today.
+    note: >-
+      Not testable black-box: the ray takes targets only from its signed configuration, and an administrator can only
+      add targets to it, so a stream for another target needs the data plane's identity (a crafted IF-3 stream).
+      Covered by the WS5 component tests; flow A checks that no application is served through another group's ray.
 
   - id: connectivity.data-plane-revocation
     title: A System Administrator revokes and removes a data plane replica
     requirements: [FR-ADM-03]
     owner: { ws: 11, agent: pki-engineer }
-    status: planned
+    status: active
     level: full
     roles: [system-admin]
+    needs: [kit-ray]
     covers:
       operations: [revokeDataPlane, deleteDataPlane]
+    given: The profile's kit hook adds a disposable data plane replica and removes it again (kit/k3d-hook.sh dataplane-add, dataplane-remove); revoking a real replica would interrupt users.
     steps:
       - System Administrator revokes a data plane replica that the tour started for the purpose.
     expect:
       - The replica is refused by the control plane and the revocation is audited.
-    note: Revoking a real replica interrupts users; needs a disposable replica (k3d profile).
+      - Once the replica is removed, its record can be deleted.
+    spec: scenarios/connectivity/data-plane-revocation.spec.ts

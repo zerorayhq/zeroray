@@ -90,6 +90,7 @@
           "acme",
           "keycloak-admin",
           "break-glass",
+          "target-account",
           "long-running"
         ]
       }
@@ -114,6 +115,7 @@
           "acme",
           "keycloak-admin",
           "break-glass",
+          "target-account",
           "long-running"
         ]
       },

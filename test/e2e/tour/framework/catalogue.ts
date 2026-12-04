@@ -27,6 +27,7 @@ export type Capability =
   | 'acme'
   | 'keycloak-admin'
   | 'break-glass'
+  | 'target-account'
   | 'long-running';
 
 export type Browser = 'chrome' | 'firefox' | 'edge' | 'webkit';

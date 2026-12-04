@@ -79,7 +79,7 @@ UXT_SECRETS_FILE=/run/secrets/tour.json npm run tour -- run
    `kit: echo`, `totp-user` from a TOTP account, `webauthn-user` from a
    stored security key in the secrets, `siem-sink` and `webhook-stub` from
    their URLs, `kit-ray` from the profile's kit hook `kit_cmd`,
-   `keycloak-admin` and `break-glass` from the secrets). A
+   `keycloak-admin`, `break-glass` and `target-account` from the secrets). A
    profile whose identity provider asks the accounts for a security key
    declares `webauthn-user` itself (the key is then registered on the first
    sign-in). `long-running` is only ever declared: it admits features
@@ -192,7 +192,16 @@ and a self-signed certificate (`Tour kit certificate`) for the certificate
 list. The profile's kit hook `kit/k3d-hook.sh` (`kit_cmd`, capability
 `kit-ray`) makes changes no API offers, only on the cluster named in
 `ZERORAY_E2E_KUBE_CONTEXT`: `recording-storage stop|start` scales the
-bundled MinIO to zero and back for `recordings.required-mode`. Set
+bundled MinIO to zero and back for `recordings.required-mode`; `ray-start`,
+`ray-kill` and `ray-stop` run run-scoped ray containers (the enrollment
+token only in the environment) next to their own sample web target for the
+ray features; `dataplane-add` and `dataplane-remove` add and remove a
+disposable data plane replica; `restart` restarts the data plane or the
+control plane; `kit-drive-files` lists the files on the kit ray's RDP
+session drives; `run-end` removes rays a run left behind (called by the
+teardown). The secrets also hold `remote_target`, the account of the
+sample remote-access targets (capability `target-account`); the features
+that type it run without a Playwright trace. Set
 `TOUR_KIT=0` to install without the kit.
 
 The accounts come from the k3d install (`deploy/ci/k3d-install.sh`):
@@ -276,6 +285,7 @@ accounts:
   user-allowed@firefox: { username: bob-totp, password: "...", totp_seed: "..." }
 # keycloak_admin: { username: ..., password: ..., realm: master }   # enables keycloak-admin features (users and groups of the issuer's realm)
 # break_glass: { username: ..., password: ..., totp_seed: ... }      # enables break-glass features
+# remote_target: { username: ..., password: ... }                     # account on the existing remote apps' targets (target-account)
 ```
 
 A feature whose role has no account is not run. Every secret value is
