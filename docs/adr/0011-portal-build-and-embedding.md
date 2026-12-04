@@ -52,3 +52,9 @@ the security headers, or how the application host pages are rendered.
   of the application host, which repeats the authorization.
 - Revisit when WS6 adds the remote client: its assets join the same build and the same CSP; the IF-7
   WebSocket on the portal host is covered by `connect-src 'self'`.
+
+## Update (2026-12-04, #178)
+
+Application hosts also serve `GET /.zeroray/portal` in the data plane itself: a 302 to the portal launcher that
+sets and clears no cookie (IF-6 `appHostPortal`). The denied and error pages link "Back to applications"
+there instead of `/.zeroray/logout`.

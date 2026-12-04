@@ -43,7 +43,7 @@ features:
     requirements: [FR-ACC-01, FR-IDN-06]
     status: active
     level: smoke
-    roles: [user-denied]
+    roles: [user-denied, auditor]
     needs: [existing-http-app]
     covers:
       portal_routes: [/.zeroray/denied]
