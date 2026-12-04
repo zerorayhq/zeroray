@@ -6,8 +6,7 @@ features:
     title: A user requests time-limited access in the portal and an approver approves it
     requirements: [FR-POL-08, FR-POL-09, FR-ADM-05, FR-AUD-05]
     owner: { ws: 7, agent: admin-ui-engineer }
-    status: planned
-    note: Spec written (ADR-0069), not yet run against a live installation; activate after a passing run on an install with an admin client and an Access Approver account.
+    status: active
     level: full
     roles: [system-admin, policy-admin, user-denied]
     needs: [existing-http-app, app-routing]
@@ -29,8 +28,7 @@ features:
     title: An approver rejects an access request with a comment the user sees
     requirements: [FR-POL-09, FR-ADM-05, FR-AUD-05]
     owner: { ws: 7, agent: admin-ui-engineer }
-    status: planned
-    note: Spec written (ADR-0069), not yet run against a live installation; activate after a passing run on an install with an admin client and an Access Approver account.
+    status: active
     level: full
     roles: [system-admin, policy-admin, user-denied]
     needs: [existing-http-app, app-routing]
@@ -50,8 +48,7 @@ features:
     title: Revoking a temporary grant ends the user's session within 10 seconds
     requirements: [FR-POL-10, FR-ADM-05, FR-AUD-05]
     owner: { ws: 7, agent: admin-ui-engineer }
-    status: planned
-    note: Spec written (ADR-0069), not yet run against a live installation; activate after a passing run on an install with an admin client and an Access Approver account.
+    status: active
     level: full
     roles: [system-admin, policy-admin, user-denied]
     needs: [existing-http-app, app-routing]
@@ -69,13 +66,12 @@ features:
   - id: access-requests.expiry
     title: A temporary grant ends on its own when its time is up
     requirements: [FR-POL-10, FR-AUD-05]
-    status: planned
-    note: Spec written (ADR-0069), not yet run against a live installation; activate after a passing run on an install with an admin client and an Access Approver account.
+    status: active
     level: full
     roles: [system-admin, policy-admin, user-denied]
     needs: [existing-http-app, app-routing, long-running]
     covers: {}
-    given: The shortest grant is 15 minutes, so this feature takes about 17 minutes and runs only where the profile declares long-running.
+    given: The shortest grant is 15 minutes (ADR-0069 decision 4, a contract minimum), so this feature takes about 17 minutes and runs only where the profile declares long-running; the k3d profile does, so it runs in every end-to-end run of CI.
     steps:
       - The user requests 15 minutes of access with a custom duration in the portal and the Policy Administrator approves it.
       - The user opens the application and keeps the session until the grant's end time has passed.
@@ -86,8 +82,7 @@ features:
   - id: access-requests.no-self-approval
     title: Nobody can approve their own access request
     requirements: [FR-ADM-05]
-    status: planned
-    note: Spec written (ADR-0069), not yet run against a live installation; activate after a passing run on an install with an admin client and an Access Approver account.
+    status: active
     level: full
     roles: [system-admin, policy-admin]
     needs: [existing-http-app, app-routing]
@@ -103,8 +98,7 @@ features:
   - id: access-requests.approver-role
     title: An Access Approver decides requests and sees nothing else
     requirements: [FR-ADM-05]
-    status: planned
-    note: Spec written (ADR-0069), not yet run against a live installation; activate after a passing run on an install with an admin client and an Access Approver account.
+    status: active
     level: full
     roles: [system-admin, policy-admin, access-approver, user-denied]
     needs: [existing-http-app, app-routing]
@@ -121,8 +115,7 @@ features:
   - id: access-requests.approver-idp
     title: Only the chosen approver identity provider can decide access requests
     requirements: [FR-ADM-05]
-    status: planned
-    note: Spec written (ADR-0069 decision 5, amendment #147), not yet run against a live installation; activate after the WS3 backend (#150) and the admin UI (#149) have merged and a run on an install with an admin client has passed.
+    status: active
     level: full
     roles: [system-admin, policy-admin, user-denied]
     needs: [existing-http-app, app-routing]
@@ -141,8 +134,7 @@ features:
     title: A Policy Administrator makes an application requestable with a temporary access rule and dry-runs it
     requirements: [FR-POL-08]
     owner: { ws: 7, agent: admin-ui-engineer }
-    status: planned
-    note: Spec written (ADR-0069), not yet run against a live installation; activate after a passing run on an install with an admin client and an Access Approver account.
+    status: active
     level: full
     roles: [policy-admin]
     covers: {}
@@ -152,3 +144,21 @@ features:
     expect:
       - The saved document holds the rule with max_hours 4; the dry-run shows that the user could request access for at most four hours, and with the assumed grant that the allow depends on it.
     spec: scenarios/access-requests/policy-rule.spec.ts
+
+  - id: access-requests.approver-idp-ambiguous
+    title: With two identity providers for admin login and no approver provider chosen, nobody can decide until one is chosen
+    requirements: [FR-ADM-05]
+    status: active
+    level: full
+    roles: [system-admin, policy-admin, user-denied]
+    needs: [existing-http-app, app-routing]
+    covers: {}
+    given: The setting is unset and only the Policy Administrator's provider allows admin login; the user requested one hour of a requestable application. The second provider exists only while the feature runs (one feature at a time) and its issuer never resolves, so nobody signs in through it; the setting is restored before it is removed.
+    steps:
+      - System Administrator adds a second enabled identity provider with an admin client and leaves the approver identity provider unset.
+      - The Policy Administrator opens Access requests and the user's request.
+      - System Administrator chooses the identity provider the Policy Administrator signed in through in Settings, and the Policy Administrator approves the request.
+    expect:
+      - With two providers for admin login and no choice, the queue shows the notice approver_idp_not_configured, the request has no approve or reject button, and the Admin API refuses approval with 403 approver_idp_not_configured.
+      - After the choice the warning is gone, the request is approved by an admin user, and the change of the setting and the new provider are audited.
+    spec: scenarios/access-requests/approver-idp-ambiguous.spec.ts

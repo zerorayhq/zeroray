@@ -9,8 +9,8 @@ features:
     status: active
     level: smoke
     generated: true
-    roles: [system-admin, policy-admin, auditor]
-    matrix: { role: [system-admin, policy-admin, auditor] }
+    roles: [system-admin, policy-admin, auditor, access-approver]
+    matrix: { role: [system-admin, policy-admin, auditor, access-approver] }
     covers: {}
     given: The role table is web/admin/src/generated/operations.ts, generated from the contract's x-zeroray-roles.
     steps:
@@ -26,8 +26,8 @@ features:
     status: active
     level: full
     generated: true
-    roles: [system-admin, policy-admin, auditor]
-    matrix: { role: [system-admin, policy-admin, auditor] }
+    roles: [system-admin, policy-admin, auditor, access-approver]
+    matrix: { role: [system-admin, policy-admin, auditor, access-approver] }
     covers: {}
     steps:
       - The administrator calls every write operation with an empty body or the ID of an object that does not exist, so that nothing can change.
@@ -41,10 +41,10 @@ features:
     status: active
     level: smoke
     generated: true
-    roles: [system-admin, policy-admin, auditor]
-    matrix: { role: [system-admin, policy-admin, auditor] }
+    roles: [system-admin, policy-admin, auditor, access-approver]
+    matrix: { role: [system-admin, policy-admin, auditor, access-approver] }
     covers: {}
-    given: The pages are the entries of web/admin/src/nav.ts with the read operation each needs.
+    given: The pages are the entries of web/admin/src/nav.ts with the read operation each needs. A role that may not read the dashboard (Access Approver, FR-ADM-05) lands on its first page instead of the permission page when it opens the admin UI's root.
     steps:
       - The administrator opens the admin UI.
       - The administrator opens every admin page directly by its address.

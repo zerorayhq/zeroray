@@ -194,7 +194,11 @@ async function sweep(run: RunInfo, profile: Profile, secrets: Secrets, browser: 
         throw err;
       }
       for (const item of items) {
-        if (isStale(item[s.field] as string | undefined)) {
+        // An enabled run-scoped identity provider (login.provider-choice,
+        // access-requests.approver-idp-ambiguous) is offered on the login
+        // pages, so a crashed run's is removed after an hour, not a day.
+        const maxAge = s.collection === '/identity-providers' && item.enabled === true ? approverIdpStaleMs : undefined;
+        if (isStale(item[s.field] as string | undefined, Date.now(), maxAge)) {
           await api.remove(`${s.collection}/${item.id}`).catch((err) => console.warn(`tour: sweeper could not remove ${s.collection}/${item.id}: ${String(err)}`));
           removed++;
         }
