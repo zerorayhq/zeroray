@@ -123,7 +123,7 @@ jobs:
             --since-time="$UXT_FROM" --tail=-1 --max-log-requests=10 2>&1 | awk -v to="$UXT_TO" '$2 <= to'; done;
             for c in ray tour-echo target-rdp; do
             docker logs --timestamps --since "$UXT_FROM" --until "$UXT_TO" "zeroray-ray-tour-kit-$c-1" 2>&1 | sed "s/^/[kit-$c] /"; done;
-            timeout 20s docker exec zeroray-ray-tour-kit-target-rdp-1 sh -c 'tail -n 80 /var/log/xrdp.log /var/log/xrdp-sesman.log' 2>&1 | sed 's/^/[kit-xrdp] /'
+            timeout 20s docker exec zeroray-ray-tour-kit-target-rdp-1 sh -c 'grep -Ev "CR-TPDU|force_read|_incoming|main_loop|trans_write|Ultimatum|X.509|connection received" /var/log/xrdp.log | tail -n 80; tail -n 40 /var/log/xrdp-sesman.log; tail -n 40 /home/demo/.xorgxrdp.10.log /home/demo/.xsession-errors' 2>&1 | sed 's/^/[kit-xrdp] /'
         run: |
           set -a; . "$E2E_ENV_FILE"; set +a
           export UXT_CA_FILE="$ZERORAY_E2E_CA_FILE"
@@ -150,7 +150,7 @@ jobs:
             for f in "$UXT_OUTPUT_DIR"/evidence/*/component-logs.txt; do
               [ -f "$f" ] || continue
               echo "----- ${f#"$UXT_OUTPUT_DIR"/}"
-              grep -Ei 'revo|grant|decision|denied|deny|policy|level=(warn|error)|rdp|guac|remote:' "$f" | tail -n 80
+              grep -Ei 'revo|grant|decision|denied|deny|policy|siem|level=(warn|error)|"level":"(WARN|ERROR)"|rdp|guac|remote:' "$f" | grep -v 'CR-TPDU\|libxrdp_force_read\|xrdp_sec_incoming\|xrdp_rdp_incoming\|xrdp_process_main_loop\|trans_write_copy_s\|DisconnectProviderUltimatum' | tail -n 120
             done
             exit "$rc"
           fi

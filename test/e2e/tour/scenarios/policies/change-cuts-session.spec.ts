@@ -44,7 +44,12 @@ feature('policies.change-cuts-session', async ({ admin, user, apps, profile, nam
     kind: 'policy',
     document: doc({ rule: 'user', idp: await testIdp(pa.api, profile), in: [name('nobody')] }),
   });
-  cleanup('delete deny policy', () => pa.api.remove(`/policies/${nobody.id}`));
+  // Cleanups run last first: the application still references this policy,
+  // so it goes first (removing it twice is harmless).
+  cleanup('delete deny policy', async () => {
+    await sys.api.remove(`/applications/${id}`);
+    await pa.api.remove(`/policies/${nobody.id}`);
+  });
   const assignedAt = await step(3, async () => {
     await assignPolicy(pa, id, nobody.id);
     return Date.now();
