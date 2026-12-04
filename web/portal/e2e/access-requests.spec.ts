@@ -96,6 +96,8 @@ test("FR-POL-09: an out-of-range duration and an empty justification are refused
   await expect(page.getByTestId("request-duration-error")).toHaveText("Enter a duration from 15 minutes up to 4 h.");
   await expect(minutes).toHaveAttribute("aria-invalid", "true");
   await expect(minutes).toBeFocused();
+  // Focus lands on a field that already carries its error (#181 review).
+  expect(await page.evaluate(() => document.activeElement?.getAttribute("aria-invalid"))).toBe("true");
   await expect(page.getByTestId("request-justification-error")).toHaveText("Enter a justification.");
   await minutes.fill("10");
   await expect(page.getByTestId("request-duration-error")).toHaveText("Enter a duration from 15 minutes up to 4 h.");

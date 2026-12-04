@@ -54,6 +54,11 @@ Two known one-off steps after an upgrade, from the chart README:
 - The control plane reads the break-glass token file only at startup. After rotating it, restart the control
   plane.
 
+From 0.1.0-rc.2 or earlier, once: rays in Kubernetes now get the fixed host name `zeroray-ray`
+(single-node installer, `deploy/kubernetes/ray.yaml`). A ray keeps the display name it got at enrollment,
+which for a ray enrolled earlier is the name of its first pod. Rename such a ray under
+**Connectivity > Rays** (#171).
+
 ## Rollback
 
 `helm rollback zeroray <revision>` restores the previous manifests. It does not undo database migrations.
