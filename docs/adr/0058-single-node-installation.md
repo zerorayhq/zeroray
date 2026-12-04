@@ -141,6 +141,26 @@ browsers reach a single node with publicly trusted certificates before the contr
 10. **Admin roles.** The installer maps realm group `zeroray-admins` to System Administrator and a group it
    creates, `zeroray-policy-admins`, to Policy Administrator, so the roles stay with different people
    (separation of duties, section 5.9), as in the existing-cluster guide. It never maps one group to both.
+11. **Node name and readiness (issue #165).** The installer pins the K3s node name in its own drop-in
+   `config.yaml.d/40-zeroray-node-name.yaml`: `NODE_NAME`, else the node of the running K3s (with several nodes,
+   the one the control plane pods are bound to), else the host name. A host name that changes between boots
+   (cloud guest agents, Spot restarts) then no longer makes K3s register a second node while the pods stay on
+   the first. A `node-name` the operator set elsewhere wins and the drop-in is not written. The installer waits
+   for its own node to be registered and Ready rather than for all nodes, which fails at once on the empty node
+   list right after K3s starts. Other nodes that are not Ready are named, never deleted.
+12. **Keycloak root and realm name on the public host (issues #166, #167).** The admin console stays off the
+   public host and keeps its port-forward URL (`KC_HOSTNAME_ADMIN`), so Keycloak's own root redirect points
+   there; the front instead redirects exactly `/` of `keycloak.<domain>` to the realm's account console. The
+   login pages show `REALM_DISPLAY_NAME` (default `ZeroRay`) through the chart value
+   `keycloak.bundled.realmDisplayName` for a new realm and a `kcadm` update for an existing one; the test realm
+   fixture and its name `zeroray-dev` (part of the issuer URL) stay unchanged.
+13. **Removal of what installers before markers installed (issue #168).** v0.1.0-rc.1 and rc.2 recorded nothing
+   about the K3s and Helm they installed. The removal treats unrecorded K3s (`v1.31.5+k3s1`) and Helm (`v3.19.0`)
+   as theirs only when `STATE_DIR` shows an earlier installer run and the version is exactly the one they
+   pinned, and even then removes them only with `UNINSTALL_UNMARKED=1` or a typed confirmation, because the
+   operator may have installed the same version. To make the guess unnecessary from now on, the first run of
+   a marker-aware installer records K3s or Helm it finds already installed as the operator's (`found-k3s`,
+   `found-helm`), which the removal never offers to remove.
 
 ## Consequences
 

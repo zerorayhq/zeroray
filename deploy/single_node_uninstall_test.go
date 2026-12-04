@@ -63,6 +63,7 @@ case "$1" in status) exit 0 ;; *) echo "unexpected helm call: $*" >&2; exit 3 ;;
 	"k3s": `#!/bin/sh
 echo "k3s $*" >> "$STUB_LOG"
 case "$*" in
+  "--version") echo "k3s version ${STUB_K3S_VERSION:-v1.31.5+k3s1} (0000000)" ;;
   "ctr -n k8s.io images ls -q") printf '%s\n' ghcr.io/zerorayhq/zeroray/dataplane:abcd1234 docker.io/library/busybox:1 \
     docker.io/rancher/mirrored-pause:3.6 evil.example/ghcr.io/zerorayhq/zeroray/x:1 ;;
   "crictl inspecti -o json "*)
@@ -236,7 +237,7 @@ func (r uninstallRun) readOnly(t *testing.T) {
 		case "helm":
 			ok = f[1] == "status"
 		case "k3s":
-			ok = strings.Contains(line, "images ls") || strings.Contains(line, "inspecti")
+			ok = strings.Contains(line, "images ls") || strings.Contains(line, "inspecti") || line == "k3s --version"
 		case "systemctl":
 			ok = f[1] == "is-active" || f[1] == "is-enabled"
 		case "id":
@@ -279,6 +280,7 @@ func TestSingleNodeUninstallWithData_NFR_OPS_01(t *testing.T) {
 		"would delete PersistentVolume pvc-odd (Retain)",
 		"would remove system user zeroray-geoip",
 		"/etc/rancher/k3s/config.yaml.d/50-zeroray.yaml",
+		"/etc/rancher/k3s/config.yaml.d/40-zeroray-node-name.yaml", // "would remove" or "not present", by the host
 		"would delete "+r.stateDir,
 		"/usr/local/bin/k3s-uninstall.sh", // "would uninstall K3s" or "not present", by the host
 		"data deleted",
@@ -333,10 +335,11 @@ func TestSingleNodeUninstallSharedNames_NFR_OPS_01(t *testing.T) {
 	}
 	script := string(raw)
 	for literal, def := range map[string]string{
-		"config.yaml.d/50-zeroray.yaml":        "K3S_DROPIN=$K3S_DIR/config.yaml.d/50-zeroray.yaml",
-		"zeroray.override":                     "COREDNS_KEY=zeroray.override",
-		"/usr/local/sbin/zeroray-geoip-update": "GEOIP_SCRIPT=/usr/local/sbin/zeroray-geoip-update",
-		"registries.yaml":                      "K3S_REGISTRIES=$K3S_DIR/registries.yaml",
+		"config.yaml.d/50-zeroray.yaml":           "K3S_DROPIN=$K3S_DIR/config.yaml.d/50-zeroray.yaml",
+		"zeroray.override":                        "COREDNS_KEY=zeroray.override",
+		"/usr/local/sbin/zeroray-geoip-update":    "GEOIP_SCRIPT=/usr/local/sbin/zeroray-geoip-update",
+		"registries.yaml":                         "K3S_REGISTRIES=$K3S_DIR/registries.yaml",
+		"config.yaml.d/40-zeroray-node-name.yaml": "K3S_NODE_DROPIN=$K3S_DIR/config.yaml.d/40-zeroray-node-name.yaml",
 	} {
 		if n := strings.Count(script, literal); n != 1 || !strings.Contains(script, def) {
 			t.Errorf("install.sh: %q appears %d times, want once in %q", literal, n, def)
@@ -355,7 +358,7 @@ func TestSingleNodeUninstallSharedNames_NFR_OPS_01(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"UNINSTALL=1", "UNINSTALL_DATA=1", "UNINSTALL_K3S=1", "DRY_RUN=1"} {
+	for _, want := range []string{"UNINSTALL=1", "UNINSTALL_DATA=1", "UNINSTALL_K3S=1", "DRY_RUN=1", "UNINSTALL_UNMARKED=1", "40-zeroray-node-name.yaml"} {
 		if !strings.Contains(string(guide), want) {
 			t.Errorf("guide does not document %s", want)
 		}
@@ -545,4 +548,47 @@ func TestSingleNodeInstallMarksStateDir_NFR_OPS_01(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestSingleNodeUninstallUnmarkedK3s_NFR_OPS_01 (#168): K3s on a host that
+// an installer before markers (v0.1.0-rc.1, rc.2) set up has no marker. With
+// its pinned version and that installer's state it is a candidate: kept
+// unless UNINSTALL_UNMARKED=1 (or a typed confirmation) says to remove it.
+// K3s recorded as found by the first marker-aware run, or of another
+// version, is the user's and stays.
+func TestSingleNodeUninstallUnmarkedK3s_NFR_OPS_01(t *testing.T) {
+	rc2 := stateWith("join-ca-fingerprint", "realm.json.tmpl", "ray-group")
+	r := runUninstallDryRun(t, rc2, "UNINSTALL_DATA=1", "UNINSTALL_K3S=1")
+	r.expect(t, "K3s v1.31.5+k3s1 carry no marker of this installer but match an installer before markers; UNINSTALL_UNMARKED is not set",
+		"kept K3s v1.31.5+k3s1: no marker of this installer; if an installer before v0.1.0 (rc.1, rc.2) installed it, rerun with UNINSTALL_UNMARKED=1")
+	r.reject(t, "uninstall K3s", "it goes too")
+
+	r = runUninstallDryRun(t, rc2, "UNINSTALL_DATA=1", "UNINSTALL_K3S=1", "UNINSTALL_UNMARKED=1")
+	r.expect(t, "K3s v1.31.5+k3s1: installed by an installer before markers (confirmed), it goes too",
+		"/usr/local/bin/k3s-uninstall.sh") // "would uninstall K3s" or "not present", by the host
+	r.reject(t, "kept K3s")
+
+	r = runUninstallDryRun(t, rc2, "UNINSTALL_DATA=1", "UNINSTALL_K3S=1", "UNINSTALL_UNMARKED=0")
+	r.expect(t, "kept K3s v1.31.5+k3s1: no marker")
+	r.reject(t, "uninstall K3s", "carry no marker")
+
+	// Without UNINSTALL_K3S=1 K3s is not considered at all.
+	r = runUninstallDryRun(t, rc2, "UNINSTALL_DATA=1", "UNINSTALL_UNMARKED=1")
+	r.reject(t, "K3s v1.31.5+k3s1", "uninstall K3s")
+
+	for name, c := range map[string]struct {
+		state stateSetup
+		env   []string
+	}{
+		"found by the first marker-aware run": {stateWith(".zeroray-install-state", "found-k3s"), nil},
+		"another version":                     {rc2, []string{"STUB_K3S_VERSION=v1.30.9+k3s1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := runUninstallDryRun(t, c.state, append([]string{"UNINSTALL_DATA=1", "UNINSTALL_K3S=1", "UNINSTALL_UNMARKED=1"}, c.env...)...)
+			r.expect(t, "kept K3s: not installed by this script; remove it with /usr/local/bin/k3s-uninstall.sh")
+			r.reject(t, "it goes too", "uninstall K3s (")
+		})
+	}
+	runInstaller(t, rc2, "UNINSTALL=1", "DRY_RUN=1", "UNINSTALL_DATA=1", "UNINSTALL_UNMARKED=yes").
+		expect(t, "UNINSTALL_UNMARKED must be 1")
 }

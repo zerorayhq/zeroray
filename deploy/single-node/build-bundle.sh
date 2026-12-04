@@ -14,7 +14,7 @@
 #                  ACME CA, PostgreSQL, Keycloak, MinIO, Traefik; and
 #                  images.txt (archive, reference, manifest digest, config
 #                  digest), which install.sh checks after the import
-#     bin/helm     Helm (pinned, checksum verified), licences/ its licence
+#     bin/helm     Helm (pinned, checksum verified), licenses/ its licence
 #     kubernetes/  guide, values and manifests for installing into an
 #                  existing cluster by hand (deploy/kubernetes)
 #     SHA256SUMS   checksums of every file above
@@ -93,7 +93,7 @@ if [[ -n "$REGISTRY_TOKEN_FILE" ]]; then
   cut -d: -f2- "$REGISTRY_TOKEN_FILE" | crane auth login "${REGISTRY%%/*}" -u "$(cut -d: -f1 "$REGISTRY_TOKEN_FILE")" --password-stdin >/dev/null
 fi
 B=$STAGE/$NAME
-mkdir -p "$B/images" "$B/realm" "$B/bin" "$B/licences" "$STAGE/src"
+mkdir -p "$B/images" "$B/realm" "$B/bin" "$B/licenses" "$STAGE/src"
 
 log "files from $(git -C "$ROOT" rev-parse --short=12 HEAD)"
 [[ -z "$(git -C "$ROOT" status --porcelain -- deploy/single-node deploy/kubernetes deploy/helm/zeroray test/fixtures/keycloak)" ]] \
@@ -145,7 +145,7 @@ if [[ -n "$HELM_BIN" ]]; then
   # its licence file, if any, next to it as LICENSE.
   log "Helm from $HELM_BIN"
   cp "$HELM_BIN" "$B/bin/helm"
-  [[ ! -f "$(dirname "$HELM_BIN")/LICENSE" ]] || cp "$(dirname "$HELM_BIN")/LICENSE" "$B/licences/helm-LICENSE"
+  [[ ! -f "$(dirname "$HELM_BIN")/LICENSE" ]] || cp "$(dirname "$HELM_BIN")/LICENSE" "$B/licenses/helm-LICENSE"
 else
   log "Helm $HELM_VERSION"
   f=helm-$HELM_VERSION-linux-$ARCH.tar.gz
@@ -154,7 +154,7 @@ else
   ( cd "$STAGE" && sha256 -c "$f.sha256sum" >/dev/null ) || die "Helm checksum mismatch"
   tar -xzf "$STAGE/$f" -C "$STAGE" "linux-$ARCH/helm" "linux-$ARCH/LICENSE"
   mv "$STAGE/linux-$ARCH/helm" "$B/bin/helm"
-  mv "$STAGE/linux-$ARCH/LICENSE" "$B/licences/helm-LICENSE"
+  mv "$STAGE/linux-$ARCH/LICENSE" "$B/licenses/helm-LICENSE"
 fi
 chmod 755 "$B/bin/helm"
 
