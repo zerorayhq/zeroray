@@ -161,7 +161,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(zeroray_controlplane_rays{outcome=\"failure\"}) or vector(0)",
+          "expr": "sum(max by (ray_group) (zeroray_controlplane_rays{outcome=\"failure\"})) or vector(0)",
           "legendFormat": "offline"
         }
       ],
@@ -748,7 +748,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (ray_group) (zeroray_controlplane_rays{outcome=\"success\"})",
+          "expr": "max by (ray_group) (zeroray_controlplane_rays{outcome=\"success\"})",
           "legendFormat": "{{ray_group}}"
         },
         {
@@ -757,7 +757,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(zeroray_controlplane_rays{outcome=\"failure\"})",
+          "expr": "sum(max by (ray_group) (zeroray_controlplane_rays{outcome=\"failure\"}))",
           "legendFormat": "offline (all groups)"
         }
       ],

@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	dto "github.com/prometheus/client_model/go"
 
+	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
 	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
 )
 
@@ -119,7 +120,59 @@ ON CONFLICT (replica, metric, label) DO UPDATE SET value = EXCLUDED.value, updat
 			return err
 		}
 		s.o.Metrics.IssuesOpen.Set(float64(open))
+		if err := s.publishRays(ctx, now); err != nil {
+			return err
+		}
 	}
+	return nil
+}
+
+// rayOutcomes are the outcome values of zeroray_controlplane_rays:
+// success counts online rays, failure offline ones (observability.md
+// 3.4). Draining and revoked rays count as neither.
+var rayOutcomes = map[adminapi.RayState]string{
+	adminapi.RayStateOnline:  "success",
+	adminapi.RayStateOffline: "failure",
+}
+
+// publishRays sets zeroray_controlplane_rays from the component registry,
+// the same ray states the dashboard shows, with both outcomes for every
+// group that has a ray. Series of groups without rays are removed. Every
+// replica reports the same shared state, so queries take the maximum over
+// replicas.
+func (s *Service) publishRays(ctx context.Context, now time.Time) error {
+	all, err := s.loadComponents(ctx, now)
+	if err != nil {
+		return err
+	}
+	rays, err := s.rayStates(ctx, s.visible(all, now))
+	if err != nil {
+		return err
+	}
+	counts := map[[2]string]int{}
+	for _, r := range rays {
+		if r.row.group == nil {
+			continue
+		}
+		g := r.row.group.String()
+		for _, o := range rayOutcomes {
+			counts[[2]string{g, o}] += 0
+		}
+		if o, ok := rayOutcomes[r.state]; ok {
+			counts[[2]string{g, o}]++
+		}
+	}
+	s.rayMu.Lock()
+	defer s.rayMu.Unlock()
+	for k := range s.raySeries {
+		if _, ok := counts[k]; !ok {
+			s.o.Metrics.Rays.DeleteLabelValues(k[0], k[1])
+		}
+	}
+	for k, n := range counts {
+		s.o.Metrics.Rays.WithLabelValues(k[0], k[1]).Set(float64(n))
+	}
+	s.raySeries = counts
 	return nil
 }
 
