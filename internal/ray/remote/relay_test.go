@@ -92,10 +92,13 @@ func TestRelayHoldsResizeAndPointerUntilFirstFrame_FR_ACC_03(t *testing.T) {
 	}
 }
 
-// Until the first frame the ray sends guacd a `nop` every second, so
+// Until the first frame the ray sends guacd a `nop` every interval, so
 // guacd's parent notices a connection process that died (issue #154,
 // ADR-0074). After the first frame it stops.
 func TestRelayProbesGuacdUntilFirstFrame_FR_ACC_03(t *testing.T) {
+	saved := firstFrameProbeInterval
+	firstFrameProbeInterval = 50 * time.Millisecond
+	t.Cleanup(func() { firstFrameProbeInterval = saved })
 	f := newFixture(t)
 	dp, _ := startSession(t, f)
 	go func() {
@@ -121,7 +124,7 @@ func TestRelayProbesGuacdUntilFirstFrame_FR_ACC_03(t *testing.T) {
 		return n
 	}
 	before := count()
-	time.Sleep(2500 * time.Millisecond)
+	time.Sleep(500 * time.Millisecond)
 	if after := count(); after != before {
 		t.Fatalf("%d nop probes after the first frame", after-before)
 	}
@@ -144,20 +147,37 @@ func TestRelayReportsGuacdEndBeforeFirstFrame_FR_ACC_03(t *testing.T) {
 	}
 }
 
-// A session that ends after the first frame, or that guacd ends with its
-// own `error`, gets no extra error from the ray.
+// A session that ends after the first frame, that guacd ends with its own
+// `error`, or that either side ended with `disconnect` gets no extra error
+// from the ray and no crash warning in its log (ADR-0074).
 func TestRelayNoExtraErrorAfterFrameOrGuacdError_FR_ACC_03(t *testing.T) {
-	for name, first := range map[string]guac.Instruction{
-		"after first frame": guac.New("sync", "1"),
-		"guacd error":       guac.New("error", "Unable to connect", "519"),
+	for name, tc := range map[string]struct {
+		server  *guac.Instruction // guacd sends this, the stream receives it
+		browser *guac.Instruction // the browser sends this, guacd receives it
+	}{
+		"after first frame":  {server: ptr(guac.New("sync", "1"))},
+		"guacd error":        {server: ptr(guac.New("error", "Unable to connect", "519"))},
+		"guacd disconnect":   {server: ptr(guac.New("disconnect"))},
+		"browser disconnect": {browser: ptr(guac.New("disconnect"))},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
-			f.guacd.send(first)
-			dp, done := startSession(t, f)
+			var early []guac.Instruction
+			if tc.server != nil {
+				f.guacd.send(*tc.server)
+			}
+			if tc.browser != nil {
+				early = append(early, *tc.browser)
+			}
+			dp, done := startSession(t, f, early...)
 			r := guac.NewReader(dp, 0)
-			if in, err := r.Read(); err != nil || in.Opcode != first.Opcode {
-				t.Fatalf("got %v %v, want %s", in, err, first.Opcode)
+			if tc.server != nil {
+				if in, err := r.Read(); err != nil || in.Opcode != tc.server.Opcode {
+					t.Fatalf("got %v %v, want %s", in, err, tc.server.Opcode)
+				}
+			}
+			if tc.browser != nil {
+				f.guacd.waitAfterReady(t, tc.browser.Opcode)
 			}
 			f.guacd.mu.Lock()
 			c := f.guacd.conn
@@ -171,5 +191,45 @@ func TestRelayNoExtraErrorAfterFrameOrGuacdError_FR_ACC_03(t *testing.T) {
 				t.Fatalf("early end logged:\n%s", f.logs.String())
 			}
 		})
+	}
+}
+
+func ptr(in guac.Instruction) *guac.Instruction { return &in }
+
+// A credential prompt runs before the first frame: the `argv`, `blob` and
+// `end` that answer guacd's `required` reach guacd at once, while of
+// several resizes only the latest is held for the first frame (FR-ACC-06,
+// FR-ACC-03, ADR-0074).
+func TestRelayPassesPromptAnswerBeforeFirstFrame_FR_ACC_06_FR_ACC_03(t *testing.T) {
+	f := newFixture(t)
+	answer := []guac.Instruction{
+		guac.New("argv", "1", "text/plain", "password"),
+		guac.New("blob", "1", "VEVTVC1PTkxZ"), // base64 of "TEST-ONLY"
+		guac.New("end", "1"),
+	}
+	dp, _ := startSession(t, f,
+		guac.New("size", "800", "600"),
+		answer[0],
+		guac.New("size", "900", "650"),
+		answer[1],
+		answer[2],
+		guac.New("size", "1000", "700"),
+	)
+	go func() { _, _ = guac.NewReader(dp, 0).Read() }()
+	f.guacd.waitAfterReady(t, "end")
+	time.Sleep(100 * time.Millisecond)
+	var want []string
+	for _, in := range answer {
+		want = append(want, in.String())
+	}
+	if got := f.guacd.received(); strings.Join(got, "") != strings.Join(want, "") {
+		t.Fatalf("guacd received %v before its first frame, want only the prompt answer %v", got, want)
+	}
+	f.guacd.send(guac.New("sync", "1"))
+	f.guacd.waitAfterReady(t, "size")
+	time.Sleep(100 * time.Millisecond)
+	want = append(want, guac.New("size", "1000", "700").String())
+	if got := f.guacd.received(); strings.Join(got, "") != strings.Join(want, "") {
+		t.Fatalf("guacd received %v, want %v", got, want)
 	}
 }

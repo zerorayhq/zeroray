@@ -49,7 +49,7 @@ silent on input that arrives before the target connection is up.
    If guacd's connection process has died, guacd's parent fails to pass the `nop` on and closes the ray's
    connection.
 3. **A silent end before the first frame is an error.** When guacd closes the connection before its first frame
-   without an `error` instruction, the ray sends the browser `error` with status 512 (`Server error`) before the
+   without an `error` instruction and without a `disconnect` from guacd or the browser, the ray sends the browser `error` with status 512 (`Server error`) before the
    stream closes and logs `remote: guacd ended the session before the first frame ...` with the elapsed time. The
    ray also logs `remote: first frame from guacd` with the time from `ready` to the first frame.
 4. **Kernel crash reports in the end-to-end diagnostics.** `ci/scripts/k3d-diagnostics.sh` saves the kernel's
@@ -63,6 +63,9 @@ silent on input that arrives before the target connection is up.
   that used to crash guacd.
 - A browser resize during the connection phase takes effect with the first frame instead of being sent into the
   handshake window. Pointer movement before the first frame is lost, which the user cannot notice.
+- The data plane records browser input before it relays it to the ray (IF-7 section 3 step 8), so a recording
+  may contain pointer input from before the first frame that the ray dropped; this adds to the recording and
+  hides nothing.
 - If a connection process of guacd crashes for another reason before it draws, the browser gets an error within
   about a second instead of a session that never draws, and the job log of the end-to-end run shows the crash.
 - The guacd bug should be reported upstream; once a guacd release checks for a missing client and render thread,

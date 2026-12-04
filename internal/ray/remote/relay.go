@@ -12,8 +12,9 @@ import (
 )
 
 // firstFrameProbeInterval is how often the ray sends guacd a `nop` until
-// the first frame (ADR-0074 decision 2).
-const firstFrameProbeInterval = time.Second
+// the first frame (ADR-0074 decision 2). A variable so that tests can
+// shorten it.
+var firstFrameProbeInterval = time.Second
 
 // inputGate serializes everything the ray writes to guacd after `ready`
 // and holds back the browser input that guacd 1.6 cannot take before its
@@ -111,7 +112,8 @@ func (g *inputGate) probe(interval time.Duration, stop <-chan struct{}) {
 // relay copies browser instructions (already filtered by the data plane)
 // to guacd through the input gate and guacd instructions to the stream,
 // rewriting the text of `error` instructions. When guacd ends the session
-// before its first frame without an `error`, the ray reports a server error
+// before its first frame without an `error` or a `disconnect` from either
+// side, the ray reports a server error
 // to the browser, so the client shows a reason instead of waiting.
 func relay(stream net.Conn, sr *guac.Reader, gd net.Conn, gr *guac.Reader, log *slog.Logger, now func() time.Time) {
 	start := now()
@@ -122,6 +124,9 @@ func relay(stream net.Conn, sr *guac.Reader, gd net.Conn, gr *guac.Reader, log *
 	// closing is set before the relay closes guacd's connection itself, so
 	// the guacd direction can tell its own end from guacd's.
 	var closing atomic.Bool
+	// disconnected is set when either side sent `disconnect`: guacd closing
+	// the connection after that is a clean end, even before the first frame.
+	var disconnected atomic.Bool
 	done := make(chan struct{}, 2)
 	go func() {
 		defer func() { done <- struct{}{} }()
@@ -132,6 +137,9 @@ func relay(stream net.Conn, sr *guac.Reader, gd net.Conn, gr *guac.Reader, log *
 			in, err := sr.Read()
 			if err != nil {
 				return
+			}
+			if in.Opcode == "disconnect" {
+				disconnected.Store(true)
 			}
 			if err := gate.fromBrowser(in); err != nil {
 				return
@@ -148,7 +156,7 @@ func relay(stream net.Conn, sr *guac.Reader, gd net.Conn, gr *guac.Reader, log *
 			if err != nil {
 				// net.ErrClosed: the ray closed the connection itself (the
 				// browser side ended, or a revocation).
-				if !closing.Load() && !errors.Is(err, net.ErrClosed) && !sawError && !gate.isOpen() {
+				if !closing.Load() && !errors.Is(err, net.ErrClosed) && !sawError && !disconnected.Load() && !gate.isOpen() {
 					log.Warn("remote: guacd ended the session before the first frame without an error; its connection process may have crashed (see guacd's log)",
 						"after_ms", now().Sub(start).Milliseconds())
 					batch = append(batch, guac.New("error", statusNames[statusServerError], statusServerError))
@@ -157,6 +165,8 @@ func relay(stream net.Conn, sr *guac.Reader, gd net.Conn, gr *guac.Reader, log *
 				return
 			}
 			switch in.Opcode {
+			case "disconnect":
+				disconnected.Store(true)
 			case "error":
 				sawError = true
 				code := in.Arg(1)

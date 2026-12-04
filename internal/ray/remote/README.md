@@ -10,8 +10,9 @@ Until guacd's first `sync` the relay holds back browser input that guacd 1.6 can
 to the target (ADR-0074, issue #154): it keeps the latest `size` and sends it right after that `sync`, and drops
 `mouse` and `touch`. guacd's VNC plugin otherwise dies with SIGSEGV on a resize or pointer event that arrives
 during the RFB handshake. Until then the ray also sends guacd a `nop` every second, so a connection process
-of guacd that died is noticed, and a session that guacd closes before its first frame without an `error` ends
-with `error` 512 (`Server error`) and the log line `remote: guacd ended the session before the first frame`.
+of guacd that died is noticed, and a session that guacd closes before its first frame without an `error` (and
+without a `disconnect` from either side) ends with `error` 512 (`Server error`) and the log line
+`remote: guacd ended the session before the first frame`.
 `remote: first frame from guacd` logs the time from `ready` to the first frame.
 
 ## Wiring (WS5, internal/ray/agent and cmd/ray)
