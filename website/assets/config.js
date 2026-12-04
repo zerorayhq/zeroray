@@ -3,9 +3,12 @@ window.ZERORAY_SITE = {
   // Show prices on the pricing section. false shows "Ask for a quote" instead.
   showPrices: true,
 
-  // Address for pilot and sales enquiries. Leave empty until the address exists:
-  // contact buttons then point to GitHub Discussions instead.
+  // Address for enquiries. Leave empty until the mailbox works: the site then offers only the form.
   contactEmail: "",
+
+  // URL of the contact service (website/backend), printed by setup-gcp.sh, ending in /enquiry.
+  // Leave empty until it is deployed: the form then explains that it is not available yet.
+  contactEndpoint: "",
 };
 
 // Applied before first paint so hidden prices never flash.

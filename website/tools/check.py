@@ -16,6 +16,8 @@ class Page(HTMLParser):
         self.refs, self.ids = [], set()
 
     def handle_starttag(self, tag, attrs):
+        if tag == "link" and dict(attrs).get("rel") in ("canonical", "alternate"):
+            return
         for name, value in attrs:
             if name == "id" and value:
                 self.ids.add(value)
@@ -37,6 +39,7 @@ def main():
                     errors.append(f"{rel}: loads a third-party resource {ref}")
                 continue
             target, _, frag = ref.partition("#")
+            target = target.split("?")[0]
             if not target:
                 dest = path
             elif target.startswith("/"):

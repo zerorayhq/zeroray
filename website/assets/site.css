@@ -361,3 +361,34 @@ html:not([data-prices="hide"]) .price-alt { display: none; }
 .nav a.btn-primary, .nav a.btn-primary:hover { color: var(--navy); }
 .hero::after { z-index: 0; }
 .demo { z-index: 2; }
+
+/* Contact */
+.contact-grid { display: grid; grid-template-columns: 1.4fr 1fr; gap: 40px; padding: 56px 0 88px; align-items: start; }
+@media (max-width: 900px) { .contact-grid { grid-template-columns: 1fr; } }
+.contact-form { display: grid; gap: 18px; padding: 28px; border: 1px solid var(--border); border-radius: 18px; background: var(--surface); }
+@media (max-width: 600px) { .contact-form { padding: 18px; } }
+.field { display: grid; gap: 6px; min-width: 0; }
+.field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+@media (max-width: 600px) { .field-row { grid-template-columns: 1fr; } }
+.field label { font-weight: 650; font-size: 0.95rem; }
+.field input, .field select, .field textarea {
+  font: inherit; font-size: 1rem; color: var(--text); background: var(--bg); width: 100%;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px;
+}
+.field textarea { resize: vertical; min-height: 140px; }
+.field input:focus, .field select:focus, .field textarea:focus { outline: 2px solid var(--indigo); outline-offset: 1px; border-color: var(--indigo); }
+.check { display: flex; gap: 10px; align-items: flex-start; font-size: 0.95rem; }
+.check input { margin-top: 5px; width: 18px; height: 18px; flex: none; }
+.contact-form .btn { justify-self: start; min-width: 160px; }
+.btn[disabled] { opacity: 0.55; cursor: not-allowed; transform: none; }
+.hp { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
+.form-status { padding: 12px 14px; border-radius: var(--radius-sm); font-size: 0.95rem; }
+.form-status.info { background: var(--bg-alt); border: 1px solid var(--border); }
+.form-status.error { background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn-text); }
+.contact-aside { display: grid; gap: 16px; }
+.contact-aside .callout { margin: 0; }
+.contact-aside ol { padding-left: 1.2em; margin: 0; }
+.contact-aside li { margin-bottom: 6px; }
+.contact-aside p { margin: 0; }
+.h3 { font-size: 1.1rem; margin-bottom: 10px; }
+.placeholder { background: var(--warn-bg); color: var(--warn-text); padding: 0 4px; border-radius: 4px; }
