@@ -159,6 +159,11 @@ function terminalHtml(lines) { // lines are HTML
   function step(){if(i>=L.length)return;t.innerHTML+=L[i]+'\\n';i++;const pre=t;while(pre.scrollHeight>pre.clientHeight&&pre.firstChild){pre.innerHTML=pre.innerHTML.split('\\n').slice(1).join('\\n')}setTimeout(step,i<3?700:260)}step();</script>`;
 }
 
+// The data plane answers a denied request with its own page, on the application's address.
+async function denied(page) {
+  return page.getByText('Access denied', { exact: true }).isVisible().catch(() => false);
+}
+
 // ---------- Setup through the API ----------
 async function setup() {
   const apps = (await api('GET', '/applications')).body.items;
@@ -352,7 +357,7 @@ async function weather(ctx) {
     await pause(page, 2500);
     for (let i = 0; i < 20; i++) {
       await page.goto(appUrl).catch(() => {});
-      if (!page.url().includes('/.zeroray/')) break;
+      if (!(await denied(page))) break;
       await pause(page, 3000);
     }
     await caption(page, 'Sunshine: access granted ☀️');
@@ -379,7 +384,7 @@ async function weather(ctx) {
     await pause(page, 4000);
     for (let i = 0; i < 8; i++) {
       await page.reload().catch(() => {});
-      if (page.url().includes('/.zeroray/')) break;
+      if (await denied(page)) break;
       await pause(page, 2500);
     }
     await caption(page, 'Rain: the session ends within seconds', 'No waiting for a token to expire.');
