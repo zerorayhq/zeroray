@@ -55,7 +55,7 @@ API (IF-1) with API tokens, and that the provider is licensed MPL-2.0 while the 
 4. **Licences (owner decision 2026-12-04).** The provider is licensed MPL-2.0, the licence used by most
    providers in both registries, so that it can be combined with users' configurations and other tooling
    without AGPL obligations. The documents in `api/openapi/` (the published API descriptions) are licensed
-   under AGPL-3.0-only and, in addition, under Apache-2.0 (`api/openapi/LICENSE`), so that a client generated
+   under AGPL-3.0-only and, in addition, under Apache-2.0 (`api/openapi/LICENSE`, contract change #164), so that a client generated
    from `admin.yaml` carries no AGPL obligations into the provider. The rest of this repository stays
    AGPL-3.0-only.
 5. **Behaviour (FR-ADM-06).**

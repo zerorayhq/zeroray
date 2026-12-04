@@ -992,7 +992,7 @@ The owner answered every open question on 23 Nov 2026, so nothing in this sectio
 
 **Decided**
 
-- **Release v0.1.0 (#155).** Decided on 4 Dec 2026: the exit criteria of section 11; an OpenTofu provider over the Admin API in a separate repository, owned by WS1, licensed MPL-2.0, with the Admin API description in `api/openapi/` also licensed Apache-2.0 (ADR-0070); opt-in Prometheus Operator and Grafana resources in the charts (WS12); the security-and-access dashboard (WS10) is the release lead's proposal in #159, not an owner decision; the feature tour as release gate (WS13). Requirements FR-ADM-06, FR-ADM-07, FR-MON-04, FR-MON-05 and NFR-QA-02.
+- **Release v0.1.0 (#155).** Decided on 4 Dec 2026: the exit criteria of section 11; an OpenTofu provider over the Admin API in a separate repository, owned by WS1, licensed MPL-2.0, with the Admin API description in `api/openapi/` also licensed Apache-2.0 (ADR-0070); opt-in Prometheus Operator and Grafana resources in the charts (WS12); the feature tour as release gate (WS13). Requirements FR-ADM-06, FR-ADM-07, FR-MON-04, FR-MON-05 and NFR-QA-02. The security-and-access dashboard of FR-MON-05 (WS10) was proposed by the release lead in #159.
 - **Time-limited access with approval (#54).** Decided on 3 Dec 2026: built after release 1.0 as priority L requirements FR-POL-08 to FR-POL-10, FR-ADM-05 and FR-AUD-05; design, contract changes and the open follow-up questions in ADR-0069.
 - **Technology stack.** Go backends, React and TypeScript frontends, PostgreSQL, as in section 9.
 - **Repository.** Monorepo at [github.com/zerorayhq/zeroray](https://github.com/zerorayhq/zeroray). The OpenTofu provider is the one exception: it lives in `zerorayhq/terraform-provider-zeroray` (decided on 4 Dec 2026, ADR-0070).
