@@ -141,6 +141,7 @@ jobs:
           mkdir -p debug && cp /tmp/demo/raw/debug/*.png /tmp/demo/raw/debug/*.txt debug/ 2>/dev/null || true
           cp /tmp/demo/raw/failures.txt . 2>/dev/null || true
           kubectl -n weather logs deploy/weather > weather.log 2>&1 || true
+          kubectl -n zeroray-controlplane logs -l app.kubernetes.io/component=controlplane --tail=-1 --prefix 2>&1 | grep -i -E 'webhook|verdict|policy' | tail -300 > controlplane.log || true
           git init -q -b demo && git add -A
           git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "Demo videos from run ${{ github.run_id }}"
           git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" "demo:refs/heads/demo-videos/${{ github.run_id }}"
