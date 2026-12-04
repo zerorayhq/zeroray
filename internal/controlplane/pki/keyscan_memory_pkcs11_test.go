@@ -12,40 +12,68 @@ import (
 	"sync"
 )
 
-// scanMemory is scan for process memory: raw windows at 8-byte alignment.
-func (k *keyScanner) scanMemory(b []byte) []string {
-	found := k.scanStructured(b)
-	found = append(found, k.scanRaw(b, 8)...)
-	for _, d := range decodedRuns(b) {
-		for _, f := range append(k.scanStructured(d), k.scanRaw(d, 1)...) {
+// memoryScan is the result of a process memory scan.
+type memoryScan struct {
+	// found lists key material outside the token module's own state.
+	found []string
+	// inSignalFrames lists raw keys found only in the registers a signal
+	// frame saved (signalFrameRegisters); they are not failures.
+	inSignalFrames []string
+	scanned        int64
+}
+
+// scanMemory is scan for process memory. b is a copy of memory starting at
+// address base; its first lead bytes are context in front of the region
+// (for recognizing a signal frame that starts there) and are not scanned.
+// Raw windows are tested at 8-byte alignment and only where they start in
+// the first span bytes of the region; later ones belong to the next region,
+// which overlaps this one. Raw keys inside a saved signal frame go to
+// inFrames instead of found.
+func (k *keyScanner) scanMemory(b []byte, base uint64, lead, span int) (found, inFrames []string) {
+	frames := signalFrameRegisters(b, base)
+	region := b[lead:]
+	found = k.scanStructured(region)
+	raw := region[:min(len(region), span+31)]
+	found = append(found, k.scanRaw(raw, 8, func(i int, f string) bool {
+		if inFrame(frames, lead+i) {
+			inFrames = append(inFrames, f)
+			return true
+		}
+		return false
+	})...)
+	for _, d := range decodedRuns(region) {
+		for _, f := range append(k.scanStructured(d), k.scanRaw(d, 1, nil)...) {
 			found = append(found, "encoded: "+f)
 		}
 	}
-	return found
+	return found, inFrames
 }
 
-// scanDatabase dumps every row of every table in the public schema as text
 // scanProcessMemory reads every readable and writable mapping of this
 // process (heap, stacks, anonymous and data mappings of the binary and of
 // loaded modules such as the PKCS#11 library) from /proc/self/mem and scans
 // it in parallel (Linux only).
-func (k *keyScanner) scanProcessMemory() (found []string, scanned int64, err error) {
+func (k *keyScanner) scanProcessMemory() (res memoryScan, err error) {
 	maps, err := os.Open("/proc/self/maps")
 	if err != nil {
-		return nil, 0, err
+		return res, err
 	}
 	defer func() { _ = maps.Close() }()
 	mem, err := os.Open("/proc/self/mem")
 	if err != nil {
-		return nil, 0, err
+		return res, err
 	}
 	defer func() { _ = mem.Close() }()
 	type chunk struct {
-		addr, size uint64
+		addr, size uint64 // region scanned
+		lead       uint64 // context read in front of addr
 		name       string
 	}
 	const chunkSize = 4 << 20
-	const overlap = 4096
+	// Regions overlap by, and are read with context of, more than the
+	// largest signal frame, so every frame is complete in the copy of each
+	// region whose raw windows it holds.
+	const overlap = maxXStateSize + 4<<10
 	var chunks []chunk
 	sc := bufio.NewScanner(maps)
 	for sc.Scan() {
@@ -67,7 +95,7 @@ func (k *keyScanner) scanProcessMemory() (found []string, scanned int64, err err
 			continue
 		}
 		for off := start; off < end; off += chunkSize {
-			chunks = append(chunks, chunk{addr: off, size: min(chunkSize+overlap, end-off), name: name})
+			chunks = append(chunks, chunk{addr: off, size: min(chunkSize+overlap, end-off), lead: min(overlap, off-start), name: name})
 		}
 	}
 	var (
@@ -79,17 +107,20 @@ func (k *keyScanner) scanProcessMemory() (found []string, scanned int64, err err
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			buf := make([]byte, chunkSize+overlap)
+			buf := make([]byte, overlap+chunkSize+overlap)
 			for c := range next {
-				got, _ := mem.ReadAt(buf[:c.size], int64(c.addr)) // #nosec G115 -- user-space addresses fit in int64
-				if got <= 0 {
+				got, _ := mem.ReadAt(buf[:c.lead+c.size], int64(c.addr-c.lead)) // #nosec G115 -- user-space addresses fit in int64
+				if got <= int(c.lead) {
 					continue
 				}
-				f := k.scanMemory(buf[:got])
+				f, inFrames := k.scanMemory(buf[:got], c.addr-c.lead, int(c.lead), chunkSize)
 				mu.Lock()
-				scanned += int64(min(got, chunkSize))
+				res.scanned += int64(min(got-int(c.lead), chunkSize))
 				for _, s := range f {
-					found = append(found, fmt.Sprintf("%s@%#x: %s", c.name, c.addr, s))
+					res.found = append(res.found, fmt.Sprintf("%s@%#x: %s", c.name, c.addr, s))
+				}
+				for _, s := range inFrames {
+					res.inSignalFrames = append(res.inSignalFrames, fmt.Sprintf("%s@%#x: %s", c.name, c.addr, s))
 				}
 				mu.Unlock()
 			}
@@ -100,12 +131,9 @@ func (k *keyScanner) scanProcessMemory() (found []string, scanned int64, err err
 	}
 	close(next)
 	wg.Wait()
-	slices.Sort(found)
-	return slices.Compact(found), scanned, nil
+	slices.Sort(res.found)
+	res.found = slices.Compact(res.found)
+	slices.Sort(res.inSignalFrames)
+	res.inSignalFrames = slices.Compact(res.inSignalFrames)
+	return res, nil
 }
-
-// TestKeyScannerFindsSoftwareKeys is the positive control of the key
-// material scan (FR-CRT-04): software P-256 and Ed25519 keys are found in
-// PKCS#8, SEC 1, PEM and raw form, base64, base64url and hex encoded, and
-// in the environment; keys not in the set are ignored. The live-object
-// memory control is TestKeyScannerFindsLiveSoftwareKeys (pkcs11 tag, run by

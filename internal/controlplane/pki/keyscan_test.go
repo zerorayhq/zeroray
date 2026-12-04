@@ -10,9 +10,11 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/pem"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,7 +35,9 @@ import (
 //
 // Raw windows are tested at every offset of small inputs and at 8-byte
 // alignment in process memory, after a cheap filter that drops windows with
-// several zero bytes or no high bit (pointers, integers, text).
+// several zero bytes or no high bit (pointers, integers, text). In process
+// memory, raw keys inside the registers a signal frame saved are reported
+// apart (signalFrameRegisters).
 type keyScanner struct {
 	ec    []*ecdsa.PublicKey
 	ed    []ed25519.PublicKey
@@ -110,9 +114,16 @@ func plausible(w []byte) bool {
 
 // scanRaw tests 32-byte windows at offsets 0, step, 2*step, ... as raw keys
 // in both byte orders, and the 32 bytes before each known Ed25519 public
-// key as its seed.
-func (k *keyScanner) scanRaw(b []byte, step int) []string {
+// key as its seed. A matching window at offset i is not reported when
+// ignore(i, finding) is true (nil reports every match); ignore is called
+// only for matches.
+func (k *keyScanner) scanRaw(b []byte, step int, ignore func(i int, finding string) bool) []string {
 	var found []string
+	report := func(i int, f string) {
+		if ignore == nil || !ignore(i, f) {
+			found = append(found, f)
+		}
+	}
 	var rev [32]byte
 	for i := 0; i+32 <= len(b); i += step {
 		w := b[i : i+32]
@@ -120,14 +131,14 @@ func (k *keyScanner) scanRaw(b []byte, step int) []string {
 			continue
 		}
 		if m := k.matchesScalar(w); m != "" {
-			found = append(found, m+": raw at "+strconv.Itoa(i))
+			report(i, m+": raw at "+strconv.Itoa(i))
 			continue
 		}
 		for j := range 32 {
 			rev[j] = w[31-j]
 		}
 		if m := k.matchesScalar(rev[:]); m != "" {
-			found = append(found, m+": byte-reversed raw at "+strconv.Itoa(i))
+			report(i, m+": byte-reversed raw at "+strconv.Itoa(i))
 		}
 	}
 	for _, pub := range k.edRaw {
@@ -139,13 +150,89 @@ func (k *keyScanner) scanRaw(b []byte, step int) []string {
 			at := i + j
 			if m := ""; at >= 32 {
 				if m = k.matchesScalar(b[at-32 : at]); m != "" {
-					found = append(found, m+": seed||public at "+strconv.Itoa(at-32))
+					report(at-32, m+": seed||public at "+strconv.Itoa(at-32))
 				}
 			}
 			i = at + 1
 		}
 	}
 	return found
+}
+
+// Layout of a Linux x86-64 signal frame (arch/x86/include/uapi/asm/
+// sigcontext.h). When a signal interrupts a thread, the kernel saves the
+// thread's registers on the signal stack: the general purpose registers in
+// struct sigcontext and the FPU, SSE, AVX and AVX-512 registers in an XSAVE
+// area ("fpstate", 64-byte aligned) that ends in a magic word.
+const (
+	fpXStateMagic1 = 0x46505853 // _fpx_sw_bytes.magic1, at fpstate+464
+	fpXStateMagic2 = 0x46505845 // after the XSAVE area, at fpstate+xstate_size
+	fpSWBytes      = 464        // offset of struct _fpx_sw_bytes in fpstate
+	// Smallest XSAVE area: 512-byte legacy region and 64-byte header.
+	minXStateSize = 512 + 64
+	// Largest XSAVE area accepted (AVX-512 is about 2.7 KiB, AMX about 11 KiB).
+	maxXStateSize = 16 << 10
+	// struct sigcontext: fpstate pointer at offset 184; the
+	// general purpose registers start at offset 0.
+	sigcontextFPState = 184
+)
+
+// signalFrameRegisters returns the [start, end) offsets of the register save
+// areas of x86-64 signal frames in b, a copy of process memory that starts at
+// address base. A frame is recognized only when its XSAVE area is complete
+// and consistent: 64-byte aligned, magic1 with extended_size = xstate_size +
+// 4 in the software bytes and magic2 right after the area. The range starts
+// at the frame's struct sigcontext when the pointer to the XSAVE area is
+// found in front of it, else at the XSAVE area.
+//
+// Why the key scan needs this (issue #152): the control plane loads the
+// PKCS#11 module in process. A software token (SoftHSM2) computes with its
+// keys in CPU registers while it runs C_Sign or C_GenerateKeyPair on a cgo
+// thread, and glibc and OpenSSL move 32-byte values through one SIMD
+// register (an EVEX memcpy uses ymm16 to ymm31). When a signal reaches that
+// thread (for example the Go runtime's preemption signal during garbage
+// collection), the kernel saves those registers on the thread's signal
+// stack, which the Go runtime allocates in the Go heap and does not clear
+// afterwards. The saved register file of the token's own computation is
+// therefore not a copy the control plane made; with a hardware token the key
+// never reaches the host's registers at all.
+func signalFrameRegisters(b []byte, base uint64) [][2]int {
+	if runtime.GOARCH != "amd64" {
+		return nil
+	}
+	le32 := func(i int) uint32 { return binary.LittleEndian.Uint32(b[i:]) }
+	var frames [][2]int
+	first := int((64 - base%64) % 64)
+	for p := first; p+fpSWBytes+24 <= len(b); p += 64 {
+		if le32(p+fpSWBytes) != fpXStateMagic1 {
+			continue
+		}
+		ext, size := int(le32(p+fpSWBytes+4)), int(le32(p+fpSWBytes+16))
+		if size < minXStateSize || size > maxXStateSize || ext != size+4 ||
+			p+size+4 > len(b) || le32(p+size) != fpXStateMagic2 {
+			continue
+		}
+		start := p
+		for q := p - 8; q >= sigcontextFPState && q >= p-1024; q -= 8 {
+			if binary.LittleEndian.Uint64(b[q:]) == base+uint64(p) {
+				start = q - sigcontextFPState
+				break
+			}
+		}
+		frames = append(frames, [2]int{start, p + size + 4})
+	}
+	return frames
+}
+
+// inFrame reports whether the 32-byte window at offset i lies inside one of
+// frames.
+func inFrame(frames [][2]int, i int) bool {
+	for _, f := range frames {
+		if i >= f[0] && i+32 <= f[1] {
+			return true
+		}
+	}
+	return false
 }
 
 // derAt returns the DER element starting at b[i] if its header is valid.
@@ -290,15 +377,16 @@ func decodedRuns(b []byte) [][]byte {
 // raw forms at every offset.
 func (k *keyScanner) scan(b []byte) []string {
 	found := k.scanStructured(b)
-	found = append(found, k.scanRaw(b, 1)...)
+	found = append(found, k.scanRaw(b, 1, nil)...)
 	for _, d := range decodedRuns(b) {
-		for _, f := range append(k.scanStructured(d), k.scanRaw(d, 1)...) {
+		for _, f := range append(k.scanStructured(d), k.scanRaw(d, 1, nil)...) {
 			found = append(found, "encoded: "+f)
 		}
 	}
 	return found
 }
 
+// scanDatabase dumps every row of every table in the public schema as text
 // (bytea as hex, which is decoded) and scans it.
 func (k *keyScanner) scanDatabase(ctx context.Context, db *pgxpool.Pool) ([]string, error) {
 	rows, err := db.Query(ctx, `SELECT tablename FROM pg_tables WHERE schemaname = 'public'`)
@@ -348,6 +436,11 @@ func (k *keyScanner) scanDatabase(ctx context.Context, db *pgxpool.Pool) ([]stri
 
 func quoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
 
+// TestKeyScannerFindsSoftwareKeys is the positive control of the key
+// material scan (FR-CRT-04): software P-256 and Ed25519 keys are found in
+// PKCS#8, SEC 1, PEM and raw form, base64, base64url and hex encoded, and
+// in the environment; keys not in the set are ignored. The live-object
+// memory control is TestKeyScannerFindsLiveSoftwareKeys (pkcs11 tag, run by
 // make test-pkcs11 without the race detector).
 func TestKeyScannerFindsSoftwareKeys(t *testing.T) {
 	ec, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -419,5 +512,75 @@ func TestKeyScannerFindsKeyInDatabase(t *testing.T) {
 	}
 	if len(found) == 0 {
 		t.Fatal("key stored as bytea not found by the database scan")
+	}
+}
+
+// TestKeyScannerSignalFrames covers FR-CRT-04 (issue #152): a raw key inside
+// the registers of a complete x86-64 signal frame (general purpose registers
+// and XSAVE area) is told apart from the same key anywhere else, and a frame
+// with a broken end marker or a misaligned XSAVE area is not recognized.
+func TestKeyScannerSignalFrames(t *testing.T) {
+	if runtime.GOARCH != "amd64" {
+		t.Skip("signal frame layout is implemented for amd64 only")
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _ := key.Bytes()
+	k := newKeyScanner(&key.PublicKey)
+	const (
+		base = uint64(0x7a5c00000000)
+		p    = 8192 // XSAVE area
+		size = 2816 // AVX-512 XSAVE area
+		ptr  = p - 128
+	)
+	frame := func(magic2 uint32) []byte {
+		b := bytes.Repeat([]byte{0xa5, 0x5a, 0x3c, 0xc3}, 16<<10/4)
+		binary.LittleEndian.PutUint32(b[p+fpSWBytes:], fpXStateMagic1)
+		binary.LittleEndian.PutUint32(b[p+fpSWBytes+4:], size+4)
+		binary.LittleEndian.PutUint32(b[p+fpSWBytes+16:], size)
+		binary.LittleEndian.PutUint32(b[p+size:], magic2)
+		binary.LittleEndian.PutUint64(b[ptr:], base+p)
+		return b
+	}
+	scan := func(b []byte, base uint64) (found, inFrames []string) {
+		frames := signalFrameRegisters(b, base)
+		found = k.scanRaw(b, 8, func(i int, f string) bool {
+			if inFrame(frames, i) {
+				inFrames = append(inFrames, f)
+				return true
+			}
+			return false
+		})
+		return found, inFrames
+	}
+	for name, at := range map[string]int{
+		"ymm17 in the AVX-512 area":    p + 1728,
+		"xmm2 in the legacy area":      p + 192,
+		"general purpose registers":    ptr - sigcontextFPState + 8,
+		"last bytes of the XSAVE area": p + size - 32,
+	} {
+		b := frame(fpXStateMagic2)
+		copy(b[at:], d)
+		if found, inFrames := scan(b, base); len(found) != 0 || len(inFrames) != 1 {
+			t.Errorf("%s: found %v, in frames %v; want only in frames", name, found, inFrames)
+		}
+	}
+	for name, tc := range map[string]struct {
+		at     int
+		magic2 uint32
+		base   uint64
+	}{
+		"after the frame":       {at: p + size + 64, magic2: fpXStateMagic2, base: base},
+		"in front of the frame": {at: ptr - sigcontextFPState - 64, magic2: fpXStateMagic2, base: base},
+		"broken end marker":     {at: p + 1728, magic2: 0, base: base},
+		"misaligned area":       {at: p + 1728, magic2: fpXStateMagic2, base: base + 8},
+	} {
+		b := frame(tc.magic2)
+		copy(b[tc.at:], d)
+		if found, inFrames := scan(b, tc.base); len(found) != 1 || len(inFrames) != 0 {
+			t.Errorf("%s: found %v, in frames %v; want found", name, found, inFrames)
+		}
 	}
 }

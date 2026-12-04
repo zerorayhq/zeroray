@@ -144,6 +144,11 @@ func softhsmTokenDir() string {
 // dump of the control plane process memory, and the master key is a
 // sensitive, non-extractable token object. The scanner's positive control is
 // TestKeyScannerFindsSoftwareKeys and the database control below.
+//
+// The PKCS#11 module runs in this process, so the registers of the token's
+// own computation can be saved by the kernel in a signal frame on a Go
+// signal stack. Those are logged and not failures; any other copy fails
+// (signalFrameRegisters, TestKeyScannerSignalFrames, issue #152).
 func TestNoPrivateKeyOutsideToken(t *testing.T) {
 	e, ks, master := tokenEnv(t, pkcs11Config(t))
 	exercise(t, e)
@@ -186,20 +191,26 @@ func TestNoPrivateKeyOutsideToken(t *testing.T) {
 		}
 	}
 
-	memFound, scanned, err := k.scanProcessMemory()
+	mem, err := k.scanProcessMemory()
 	if err != nil {
 		if os.Getenv("CI") != "" {
 			t.Fatal(err)
 		}
 		t.Skipf("process memory not readable: %v", err)
 	}
-	if scanned < 1<<20 {
-		t.Fatalf("only %d bytes of process memory scanned", scanned)
+	if mem.scanned < 1<<20 {
+		t.Fatalf("only %d bytes of process memory scanned", mem.scanned)
 	}
-	if len(memFound) > 0 {
-		t.Errorf("private key material in process memory: %v", memFound)
+	if len(mem.found) > 0 {
+		t.Errorf("private key material in process memory: %v", mem.found)
 	}
-	t.Logf("scanned %d MiB of process memory, the database and the token files for %d keys", scanned>>20, len(pubs))
+	// The in-process software token computes with its keys in CPU
+	// registers; a signal that interrupts it leaves those registers in a
+	// signal frame (signalFrameRegisters, issue #152). Logged, not a failure.
+	if len(mem.inSignalFrames) > 0 {
+		t.Logf("token key in registers saved by a signal frame (not a copy outside the token module): %v", mem.inSignalFrames)
+	}
+	t.Logf("scanned %d MiB of process memory, the database and the token files for %d keys", mem.scanned>>20, len(pubs))
 
 	// The master key cannot be scanned for by value; it must be a
 	// sensitive, non-extractable token key.
@@ -343,7 +354,8 @@ func TestKeyScannerFindsLiveSoftwareKeys(t *testing.T) {
 		}
 		pubs = append(pubs, s.Public())
 	}
-	found, scanned, err := newKeyScanner(pubs...).scanProcessMemory()
+	mem, err := newKeyScanner(pubs...).scanProcessMemory()
+	found, scanned := mem.found, mem.scanned
 	if err != nil {
 		if os.Getenv("CI") != "" {
 			t.Fatal(err)
