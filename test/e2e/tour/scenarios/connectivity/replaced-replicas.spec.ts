@@ -5,6 +5,14 @@
 // control plane (kit/k3d-hook.sh restart) and adds and removes a data plane
 // replica (dataplane-add, dataplane-remove).
 //
+// The rollout returns once the new pods are ready, while the old pods are
+// still terminating (up to their 30 s grace period) and still report: until
+// they stop, they are listed as healthy. A replaced replica is hidden once
+// it has not reported for ReportStale (30 s) and has a successor, so the
+// feature waits for the old names to leave and checks that none of them is
+// ever shown in another state than healthy on the way out (#171: they used
+// to stay "down" until ReplicaRetention).
+//
 // The stopped replica stays listed as down until the registry drops it
 // (ReplicaRetention, 15 minutes by default); connectivity.dashboard runs
 // before this feature in a run.
@@ -32,6 +40,8 @@ feature('connectivity.replaced-replicas', async ({ admin, profile, step, cleanup
   });
 
   let now: Component[] = [];
+  // Old replicas seen in a state other than healthy while they leave.
+  const notHealthy = new Set<string>();
   await step(2, async () => {
     // The admin session survives the restart (sessions are in the database).
     // The Admin API port-forward reconnects to the new pod, so a request can
@@ -47,17 +57,21 @@ feature('connectivity.replaced-replicas', async ({ admin, profile, step, cleanup
           }
           if (res.status() !== 200) return `HTTP ${res.status()}`;
           now = server((await res.json()) as Dashboard);
+          const old = now.filter((c) => oldNames.includes(c.name ?? ''));
+          for (const c of old) if (c.state !== 'healthy') notHealthy.add(`${c.kind} ${c.name} ${c.state}`);
           const fresh = now.filter((c) => c.state === 'healthy' && c.version && !oldNames.includes(c.name ?? ''));
-          return ['controlplane', 'dataplane'].every((k) => fresh.filter((c) => c.kind === k).length >= count(k)) ? 'reported' : 'waiting';
+          if (!['controlplane', 'dataplane'].every((k) => fresh.filter((c) => c.kind === k).length >= count(k))) return 'waiting for the new replicas';
+          return old.length === 0 ? 'replaced' : `old replicas still listed: ${old.map((c) => c.name).join(' ')}`;
         },
-        { timeout: 240_000, intervals: [2_000], message: 'the new replicas report' },
+        { timeout: 240_000, intervals: [2_000], message: 'the new replicas report and the replaced ones leave' },
       )
-      .toBe('reported');
+      .toBe('replaced');
     await a.ui.goto('/');
     await expect(a.page.getByTestId('components')).toBeVisible();
   });
 
   await step('expect', async () => {
+    expect([...notHealthy], 'replaced replicas shown in another state than healthy before they left').toEqual([]);
     const listed = server(await a.api.get<Dashboard>('/dashboard'));
     expect(listed.filter((c) => oldNames.includes(c.name ?? '')).map((c) => `${c.kind} ${c.name} ${c.state}`), 'replaced replicas still listed').toEqual([]);
     const text = (await a.page.getByTestId('components').textContent()) ?? '';

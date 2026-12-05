@@ -36,7 +36,7 @@ features:
       - The tour restarts the data plane and the control plane (rolling restarts).
       - The Auditor opens the dashboard once the new pods report.
     expect:
-      - The dashboard lists none of the replaced replicas and no open issue names them; the new replicas are healthy and show their versions.
+      - The replaced replicas, listed as healthy while they still terminate, leave the dashboard once they stop reporting without ever being shown as down, and no open issue names them; the new replicas are healthy and show their versions.
       - A data plane replica that the tour adds and then stops without a replacement shows as down.
     spec: scenarios/connectivity/replaced-replicas.spec.ts
 
