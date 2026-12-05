@@ -48,7 +48,9 @@ const (
 	MaxLockSessions = 1000
 	// lockSlotWait is how long a destination waits for a free lock
 	// session before it updates its backlog and waits again.
-	lockSlotWait  = 10 * time.Second
+	lockSlotWait = 10 * time.Second
+	// lockOpenWait bounds opening a lock session once a slot is free.
+	lockOpenWait  = 10 * time.Second
 	dialTimeout   = 10 * time.Second
 	writeTimeout  = 30 * time.Second
 	maxUDPMessage = 65000
@@ -119,6 +121,14 @@ type Service struct {
 	pause func(context.Context, time.Duration)
 	// slotWait bounds one wait for a free lock session; tests shorten it.
 	slotWait time.Duration
+	// openWait bounds taking a lock session from the pool, opening it if
+	// needed, once a slot is free.
+	openWait time.Duration
+	// slots holds one token per lock session in use by a destination. A
+	// destination takes a token before it takes a session from the lock
+	// pool and gives it back with the session, so waiting for a session
+	// another destination uses is told apart from failing to open one.
+	slots chan struct{}
 }
 
 // New returns the SIEM export service.
@@ -126,7 +136,7 @@ func New(d Deps) (*Service, error) {
 	if d.Pool == nil || d.Audit == nil {
 		return nil, errors.New("siem: pool and audit sink are required")
 	}
-	s := &Service{d: d, log: d.Logger, now: d.Now, wake: make(chan struct{}, 1), pause: sleep, slotWait: lockSlotWait}
+	s := &Service{d: d, log: d.Logger, now: d.Now, wake: make(chan struct{}, 1), pause: sleep, slotWait: lockSlotWait, openWait: lockOpenWait}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
 	}
@@ -148,6 +158,7 @@ func New(d Deps) (*Service, error) {
 	if s.d.LockSessions > MaxLockSessions {
 		return nil, fmt.Errorf("siem: lock sessions %d above the maximum %d", s.d.LockSessions, MaxLockSessions)
 	}
+	s.slots = make(chan struct{}, s.d.LockSessions)
 	if s.d.Version == "" {
 		s.d.Version = "0.0.0"
 	}
@@ -306,18 +317,38 @@ func (s *Service) newLockPool() (*pgxpool.Pool, error) {
 // is in use by other destinations.
 var errNoLockSession = errors.New("all export lock sessions of this replica are in use")
 
-// lockSession takes a lock session from locks, waiting at most slotWait
-// for one to come free.
+// lockSession takes a lock session from locks. It waits at most slotWait
+// for a slot, which another destination holds while it uses or opens its
+// session; finding none is errNoLockSession. With a slot, a session is
+// free for this destination, so failing to get one from locks within
+// openWait is an error of opening the session. The pool's own statistics
+// cannot tell the two apart: a session another destination is still
+// opening counts as constructing, not acquired. The caller gives the
+// session back with releaseSession.
 func (s *Service) lockSession(ctx context.Context, locks *pgxpool.Pool) (*pgxpool.Conn, error) {
-	actx, cancel := context.WithTimeout(ctx, s.slotWait)
+	wait := time.NewTimer(s.slotWait)
+	defer wait.Stop()
+	select {
+	case s.slots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-wait.C:
+		return nil, errNoLockSession
+	}
+	actx, cancel := context.WithTimeout(ctx, s.openWait)
 	defer cancel()
 	conn, err := locks.Acquire(actx)
-	if err != nil && ctx.Err() == nil && actx.Err() != nil {
-		if st := locks.Stat(); st.AcquiredConns() >= st.MaxConns() {
-			return nil, errNoLockSession
-		}
+	if err != nil {
+		<-s.slots
+		return nil, err
 	}
-	return conn, err
+	return conn, nil
+}
+
+// releaseSession returns a lock session to its pool and frees its slot.
+func (s *Service) releaseSession(conn *pgxpool.Conn) {
+	conn.Release()
+	<-s.slots
 }
 
 // export runs the delivery loop of one destination while this replica
@@ -369,7 +400,7 @@ func (s *Service) export(ctx context.Context, d destination, locks *pgxpool.Pool
 		waiting = false
 		var got bool
 		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1, $2)`, exportLockKey, lockKey(d.ID)).Scan(&got); err != nil {
-			conn.Release()
+			s.releaseSession(conn)
 			if ctx.Err() == nil {
 				retry(fmt.Errorf("taking the export lock: %w", err))
 			}
@@ -378,7 +409,7 @@ func (s *Service) export(ctx context.Context, d destination, locks *pgxpool.Pool
 		if !got {
 			// Another replica exports this destination; give the session
 			// back at once for the destinations this replica can export.
-			conn.Release()
+			s.releaseSession(conn)
 			s.pause(ctx, 5*time.Second)
 			continue
 		}
@@ -392,16 +423,16 @@ func (s *Service) export(ctx context.Context, d destination, locks *pgxpool.Pool
 	}
 }
 
-// unlock releases the export lock and returns the session to its pool.
-// When the unlock fails, the session is closed, which releases its locks,
-// and the pool drops it.
+// unlock releases the export lock, returns the session to its pool and
+// frees its slot. When the unlock fails, the session is closed, which
+// releases its locks, and the pool drops it.
 func (s *Service) unlock(ctx context.Context, d destination, conn *pgxpool.Conn) {
 	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout)
 	defer cancel()
 	if _, err := conn.Exec(uctx, `SELECT pg_advisory_unlock($1, $2)`, exportLockKey, lockKey(d.ID)); err != nil {
 		_ = conn.Conn().Close(uctx)
 	}
-	conn.Release()
+	s.releaseSession(conn)
 }
 
 // backlogFromCursor updates the backlog gauge of a destination this
