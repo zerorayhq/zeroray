@@ -6,9 +6,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -89,14 +91,34 @@ type pebble struct {
 	tlsPort   int
 }
 
-func freePort(t *testing.T) int {
+// freePorts returns n distinct local ports that are free for TCP and UDP
+// (Pebble's DNS server listens on both). The listeners stay open until all
+// n ports are chosen, so no two of them are the same: closing each one at
+// once let a later pick return an earlier port (#204).
+func freePorts(t *testing.T, n int) []int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	var closers []func() error
+	defer func() {
+		for _, c := range closers {
+			_ = c()
+		}
+	}()
+	ports := make([]int, 0, n)
+	for len(ports) < n {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		closers = append(closers, l.Close)
+		port := l.Addr().(*net.TCPAddr).Port
+		u, err := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			continue // taken for UDP: keep the TCP listener open and pick again
+		}
+		closers = append(closers, u.Close)
+		ports = append(ports, port)
 	}
-	defer func() { _ = l.Close() }()
-	return l.Addr().(*net.TCPAddr).Port
+	return ports
 }
 
 func startPebble(t *testing.T) *pebble {
@@ -121,8 +143,9 @@ func startPebble(t *testing.T) *pebble {
 	roots := x509.NewCertPool()
 	roots.AddCert(leaf)
 
-	p := &pebble{httpPort: freePort(t), tlsPort: freePort(t)}
-	dnsPort, mgmtPort, wfePort, apiPort := freePort(t), freePort(t), freePort(t), freePort(t)
+	ports := freePorts(t, 6)
+	p := &pebble{httpPort: ports[0], tlsPort: ports[1]}
+	dnsPort, mgmtPort, wfePort, apiPort := ports[2], ports[3], ports[4], ports[5]
 	cfg := map[string]any{"pebble": map[string]any{
 		"listenAddress":                  fmt.Sprintf("127.0.0.1:%d", wfePort),
 		"managementListenAddress":        fmt.Sprintf("127.0.0.1:%d", apiPort),
@@ -315,7 +338,17 @@ func (tp *testPublisher) Present(_ context.Context, ch Challenge) error {
 	case ChallengeHTTP01:
 		tp.http01[ch.Token] = ch.KeyAuthorization
 	case ChallengeTLSALPN01:
-		tp.alpn[ch.Host] = ch.Certificate
+		// Like a data plane replica: the validation certificate comes from
+		// host and key authorization alone (ADR-0053 decision 3), so Pebble
+		// accepting it proves that the key authorization is right.
+		if !ch.ExpiresAt.After(time.Now()) {
+			return fmt.Errorf("challenge for %s expires at %s", ch.Host, ch.ExpiresAt)
+		}
+		c, err := tlsALPN01Certificate(ch.Host, ch.KeyAuthorization)
+		if err != nil {
+			return err
+		}
+		tp.alpn[ch.Host] = c
 	default:
 		return fmt.Errorf("unexpected challenge %s", ch.Type)
 	}
@@ -356,4 +389,28 @@ func (tp *testPublisher) CleanUp(_ context.Context, ch Challenge) error {
 	delete(tp.alpn, ch.Host)
 	tp.cleaned = append(tp.cleaned, ch.Type+" "+ch.Host)
 	return nil
+}
+
+// tlsALPN01Certificate builds an RFC 8737 validation certificate for host
+// from the key authorization: one dNSName and the critical
+// id-pe-acmeIdentifier extension holding the DER OCTET STRING of the
+// SHA-256 digest.
+func tlsALPN01Certificate(host, keyAuthorization string) (*tls.Certificate, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256([]byte(keyAuthorization))
+	value, err := asn1.Marshal(sum[:])
+	if err != nil {
+		return nil, err
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: host}, DNSNames: []string{host},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		ExtraExtensions: []pkix.Extension{{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 1, 31}, Critical: true, Value: value}}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+	if err != nil {
+		return nil, err
+	}
+	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
 }

@@ -31,6 +31,7 @@
       <a href="#use-case">Use case</a>
       <a href="#how">How it works</a>
       <a href="#features">Features</a>
+      <a href="#videos">Videos</a>
       <a href="#pricing">Pricing</a>
       <a href="security.html">Security</a>
       <a href="contact.html">Contact</a>
@@ -291,7 +292,43 @@
   </div>
 </section>
 
-<section id="compare" class="alt" aria-labelledby="compare-title">
+<section id="videos" class="alt" aria-labelledby="videos-title">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="kicker">See it</span>
+      <h2 id="videos-title">Two short films, recorded on a fresh installation.</h2>
+      <p>A script records both against a fresh installation of the current code. Nothing is staged except the weather.</p>
+    </div>
+    <div class="films">
+      <figure class="film">
+        <video controls playsinline preload="none" poster="assets/video-install.jpg" width="1280" height="720" aria-label="Video: install ZeroRay, publish an internal application and operate it">
+          <source src="assets/video-install.webm" type="video/webm">
+          <source src="assets/video-install.mp4" type="video/mp4">
+        </video>
+        <figcaption>
+          <h3>Install, publish, operate</h3>
+          <p>Helm install, the admin UI, a ray next to the applications, publishing an internal wiki with a policy, the portal, SSH in the browser, then sessions, audit log and recordings. About 80 seconds.</p>
+        </figcaption>
+      </figure>
+      <figure class="film">
+        <video controls playsinline preload="none" poster="assets/video-weather.jpg" width="1280" height="720" aria-label="Video: a policy that combines group, browser, time and a webhook to a weather service">
+          <source src="assets/video-weather.webm" type="video/webm">
+          <source src="assets/video-weather.mp4" type="video/mp4">
+        </video>
+        <figcaption>
+          <h3>Who gets in? Let the weather decide.</h3>
+          <p>One policy combines a group, Chrome or Firefox, a time window and a webhook to a small weather service. Safari stays out, and when rain arrives the service pushes a deny that ends the open session.</p>
+        </figcaption>
+      </figure>
+    </div>
+    <div class="sot">
+      <h3>Connect your own sources of truth</h3>
+      <p>A webhook rule asks any HTTPS service whether a user may get in: your EDR, HR system, ticket tool or anything with an API. Calls are signed with HMAC, answers are cached for as long as the service says, and the service can push a new verdict at any time. A pushed deny ends the user's live sessions within seconds. The weather is only the playful example.</p>
+    </div>
+  </div>
+</section>
+
+<section id="compare" aria-labelledby="compare-title">
   <div class="wrap">
     <div class="section-head">
       <span class="kicker">Why not build it yourself?</span>
@@ -319,7 +356,7 @@
   </div>
 </section>
 
-<section id="pricing" aria-labelledby="pricing-title">
+<section id="pricing" class="alt" aria-labelledby="pricing-title">
   <div class="wrap">
     <div class="section-head">
       <span class="kicker">Pricing</span>
@@ -385,7 +422,7 @@
   </div>
 </section>
 
-<section id="faq" class="alt" aria-labelledby="faq-title">
+<section id="faq" aria-labelledby="faq-title">
   <div class="wrap">
     <div class="section-head">
       <span class="kicker">Questions</span>

@@ -53,6 +53,16 @@ export interface Profile {
    * starts run-scoped ray containers declares kit-ray in capabilities.
    */
   kit_cmd: string;
+  /**
+   * ACME directory URL as the control plane reaches it, or none. With
+   * acme_domain it gives capability acme (certificates.acme-issue).
+   */
+  acme_directory: string;
+  /**
+   * Domain under which run-scoped host names (<run-scoped name>.<domain>)
+   * reach the data plane from the ACME server, for TLS-ALPN-01, or none.
+   */
+  acme_domain: string;
   browsers: Browser[];
   existing_apps: ExistingApp[];
   /** Product version the installation must report; empty accepts any. */
@@ -73,6 +83,8 @@ const stringFields = [
   'siem_sink',
   'webhook_stub',
   'kit_cmd',
+  'acme_directory',
+  'acme_domain',
   'expect_version',
 ] as const;
 
@@ -127,6 +139,8 @@ export function loadProfile(env: NodeJS.ProcessEnv = process.env): Profile {
     siem_sink: String(raw.siem_sink ?? 'none'),
     webhook_stub: String(raw.webhook_stub ?? 'none'),
     kit_cmd: String(raw.kit_cmd ?? 'none'),
+    acme_directory: String(raw.acme_directory ?? 'none'),
+    acme_domain: String(raw.acme_domain ?? 'none'),
     browsers: (raw.browsers as Browser[] | undefined) ?? ['chrome'],
     existing_apps: (raw.existing_apps as ExistingApp[] | undefined) ?? [],
     expect_version: raw.expect_version as string | undefined,

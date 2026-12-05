@@ -83,9 +83,11 @@ func TestDashboards_FR_MON_02_FR_MON_05(t *testing.T) {
 }
 
 // TestSecurityDashboardRows_FR_MON_05: the security-and-access dashboard
-// covers the areas of FR-MON-05 with documented metrics: sign-ins, access
-// decisions, revocations, stream rejects at data plane and ray, access
-// requests, webhooks, admin changes, rays, audit and SIEM export.
+// covers the areas of FR-MON-05 with documented metrics: sign-ins and
+// failures by reason, access decisions and denials by reason (with the
+// second-factor denials), revocations, stream rejects at data plane and
+// ray, access requests and temporary grants, webhook calls and verdicts,
+// admin changes, rays, audit and SIEM export (ADR-0077).
 func TestSecurityDashboardRows_FR_MON_05(t *testing.T) {
 	d, err := LoadDashboard("zeroray-security.json")
 	if err != nil {
@@ -99,17 +101,20 @@ func TestSecurityDashboardRows_FR_MON_05(t *testing.T) {
 	}
 	all := strings.Join(exprs, "\n")
 	for _, want := range []string{
-		`grpc_method="CompleteLogin"`,
+		"zeroray_controlplane_logins_total",
+		"zeroray_controlplane_login_failures_total",
 		"zeroray_controlplane_sessions_active",
 		"zeroray_controlplane_policy_decisions_total",
+		`zeroray_controlplane_policy_denials_total`, // second_factor_required: second-factor denials
 		"zeroray_controlplane_grants_issued_total",
 		"zeroray_controlplane_revocations_total",
 		"zeroray_dataplane_stream_rejects_total",
 		"zeroray_ray_stream_rejects_total",
-		"AccessRequestService",
-		"temporary-grants",
+		"zeroray_controlplane_access_requests_total",
+		"zeroray_controlplane_temporary_grants_total",
 		"zeroray_controlplane_webhook_calls_total",
-		`route="/api/webhook/v1/verdicts"`,
+		"zeroray_controlplane_webhook_verdicts_total",
+		`route="/api/webhook/v1/verdicts",code=~"4.."`, // refused verdict pushes
 		`method=~"POST|PUT|PATCH|DELETE"`,
 		"zeroray_controlplane_rays",
 		"zeroray_controlplane_audit_events_total",

@@ -78,8 +78,9 @@ UXT_SECRETS_FILE=/run/secrets/tour.json npm run tour -- run
    `existing_apps`, `echo-target` from an existing application marked
    `kit: echo`, `totp-user` from a TOTP account, `webauthn-user` from a
    stored security key in the secrets, `siem-sink` and `webhook-stub` from
-   their URLs, `kit-hook` from the profile's kit hook `kit_cmd`,
-   `keycloak-admin`, `break-glass` and `target-account` from the secrets). A
+   their URLs, `kit-hook` from the profile's kit hook `kit_cmd`, `acme` from
+   `acme_directory` and `acme_domain`, `keycloak-admin`, `break-glass` and
+   `target-account` from the secrets). A
    profile whose identity provider asks the accounts for a security key
    declares `webauthn-user` itself (the key is then registered on the first
    sign-in). `long-running` is only ever declared: it admits features
@@ -277,6 +278,7 @@ holds no secrets:
 | `capabilities` | What the installation offers beyond the basics, for example `app-routing` (new application hostnames reach the data plane), `recording`, `multiple-idps`, `kit-ray` (the kit hook also runs ray containers on the runner), `remote-targets` |
 | `existing_apps` | Applications the test accounts may use, with the text an HTTP application's first page shows and a remote application's recording mode; `kit: echo` marks the tour kit's echo target |
 | `siem_sink`, `webhook_stub` | URLs of the control API of read-back stubs (the tour kit services), or `none` |
+| `acme_directory`, `acme_domain` | Capability `acme`: an ACME directory URL as the control plane reaches it, and the domain under which run-scoped host names reach the data plane from that ACME server (TLS-ALPN-01), or `none` |
 | `kit_cmd` | Kit hook (capability `kit-hook`): a shell command, run from `test/e2e/tour`, that takes a subcommand such as `recording-storage stop` for changes no API offers (`kit/k3d-hook.sh`), or `none` |
 | `expect_capabilities` | Capabilities the probe must find; a missing one fails the run instead of leaving features not run |
 | `expect_run`, `allow_not_run` | Not-run guard: with `expect_run: true` an active feature that is not run fails the run, unless `allow_not_run` maps its ID to a reason |

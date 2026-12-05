@@ -3,8 +3,8 @@
 #
 #   docker compose -f compose.yaml -f compose.server-ca.yaml -f compose.k3d.yaml up -d
 #
-# The ray reaches the data plane through k3d's load balancer, which
-# publishes 443 on the Docker host, and it shares a network with a sample
+# The ray reaches the data plane through port 443, which k3d's load balancer
+# publishes on the Docker host and forwards to the server node, and it shares a network with a sample
 # web application that echoes request headers. The target sits next to the
 # ray, in the "internal network" of section 4.1, and is reachable only
 # through the ray (it publishes no port): target-web:8080.

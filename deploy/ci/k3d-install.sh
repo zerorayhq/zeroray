@@ -43,8 +43,8 @@
 #      enroll; guacd listens on the ray's loopback and the SSH, telnet,
 #      VNC and RDP targets are healthy. Enrollment itself is part of the
 #      end-to-end flow C (test/e2e), which needs a real enrollment token.
-#   5. Browsers on the host reach Keycloak through k3d's load balancer on
-#      8080 (issue #102).
+#   5. Browsers on the host reach Keycloak on port 8080, which k3d's load
+#      balancer forwards to the server node (issue #102).
 #
 # E2E_ENV_FILE=<path> writes the ZERORAY_E2E_* settings this installation
 # provides for test/e2e (Admin API URL and token, portal URL, CA bundle,
@@ -118,9 +118,17 @@ OIDC_ISSUER=http://$KEYCLOAK_HOST:$KEYCLOAK_PORT/realms/$REALM_NAME
 IDP_ID=""
 # Local port of the Keycloak port-forward for the e2e test process.
 KEYCLOAK_LOCAL_PORT=${KEYCLOAK_LOCAL_PORT:-18080}
-# Host ports published through k3d's load balancer, so that a browser on
-# the host reaches https://portal.zeroray.localhost and Keycloak at
-# http://keycloak.zeroray.localhost:8080 (*.localhost is 127.0.0.1).
+# Host ports, so that a browser on the host reaches
+# https://portal.zeroray.localhost and Keycloak at
+# http://keycloak.zeroray.localhost:8080 (*.localhost is 127.0.0.1). k3d's
+# load balancer (a TCP proxy) forwards them to the server node only (the
+# node filter). With externalTrafficPolicy Cluster, K3s replaces the client
+# address with an address of the entry node (cni0 for a local pod, flannel.1
+# for a pod on another node). Entering on every node made one client's
+# address change from connection to connection on each data plane replica,
+# which re-authorizes its grants and closes its streams (section 7.5, #197);
+# entering on one node gives each replica one address for all host clients.
+# The real client address is not available on k3d (ADR-0059 amendment).
 LB_PORTS=${LB_PORTS:-443 8080}
 # Extra arguments for "k3d cluster create" (word-split), for example --no-lb.
 K3D_EXTRA_ARGS=${K3D_EXTRA_ARGS:-}
@@ -337,7 +345,7 @@ create_cluster() {
   # Traefik is disabled as on the reference clusters (section 11.1). K3s
   # enforces NetworkPolicies with its embedded controller.
   local ports=() p
-  for p in $LB_PORTS; do ports+=(-p "$p:$p@loadbalancer"); done
+  for p in $LB_PORTS; do ports+=(-p "$p:$p@server:0"); done
   # shellcheck disable=SC2086
   "$K3D" cluster create "$CLUSTER" --image "$K3S_IMAGE" --agents "$AGENTS" \
     --k3s-arg "--disable=traefik@server:*" "${ports[@]}" --wait --timeout "$K3D_CREATE_TIMEOUT" $K3D_EXTRA_ARGS >/dev/null
@@ -363,11 +371,20 @@ create_cluster() {
 # each node's InternalIP and the flannel.1 (x.y.z.0) and cni0 (x.y.z.1)
 # addresses of its pod CIDR. They become /32 entries of the Keycloak
 # NetworkPolicy for port 8080 only (issue #102).
+#
+# k3d's load balancer container is one more source. All host connections
+# enter on the server node (LB_PORTS, #197). When Keycloak runs on that node
+# too, the NetworkPolicy sees the connection before the node port's
+# masquerade, with the load balancer's own address. Before #197, the load
+# balancer silently retried such a refused connection on the other node,
+# which is why the allow-list never needed this address.
 keycloak_lb_sources() {
-  local ips
-  ips=$("$KUBECTL" get nodes -o json | python3 -c '
-import ipaddress, json, sys
-out = []
+  local ips lb
+  # Empty without a load balancer (K3D_EXTRA_ARGS=--no-lb).
+  lb=$(docker inspect -f "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}" "k3d-$CLUSTER-serverlb" 2>/dev/null || true)
+  ips=$("$KUBECTL" get nodes -o json | LB_ADDRESSES="$lb" python3 -c '
+import ipaddress, json, os, sys
+out = [a for a in os.environ["LB_ADDRESSES"].split() if ipaddress.ip_address(a).version == 4]
 for n in json.load(sys.stdin)["items"]:
     for a in n["status"].get("addresses", []):
         if a["type"] == "InternalIP" and ipaddress.ip_address(a["address"]).version == 4:
@@ -388,8 +405,11 @@ print(json.dumps(sorted(set(out))))') || die "cannot read the node addresses"
 # host only). Inside the cluster that name is rewritten to the Keycloak
 # Service, which listens on the same port. K3s's CoreDNS imports *.override
 # files from the coredns-custom ConfigMap.
+# The run-scoped ACME host names of the tour (certificates.acme-issue) are
+# the data plane Service, so the private ACME CA's TLS-ALPN-01 validation
+# reaches the data plane replicas (ADR-0053, ADR-0076).
 configure_cluster_dns() {
-  log "cluster DNS: $KEYCLOAK_HOST is the Keycloak service"
+  log "cluster DNS: $KEYCLOAK_HOST is the Keycloak service, tour ACME host names the data plane"
   "$KUBECTL" apply -f - >/dev/null <<YAML
 apiVersion: v1
 kind: ConfigMap
@@ -399,6 +419,8 @@ metadata:
 data:
   zeroray-keycloak.override: |
     rewrite name exact $KEYCLOAK_HOST zeroray-keycloak.$IDP_NS.svc.cluster.local answer auto
+  zeroray-acme.override: |
+    rewrite name regex ^uxt-[0-9]{12}-[0-9a-f]{4}-acme[a-z0-9-]*\.zeroray\.localhost\.$ zeroray-dataplane.$DP_NS.svc.cluster.local. answer auto
 YAML
   "$KUBECTL" -n kube-system rollout restart deployment/coredns >/dev/null
   "$KUBECTL" -n kube-system rollout status deployment/coredns --timeout "$TIMEOUT" >/dev/null
@@ -1042,6 +1064,7 @@ check_lb_keycloak() {
   done
   "$KUBECTL" get svc -A -o wide --field-selector spec.type=LoadBalancer >&2 || true
   "$KUBECTL" -n kube-system get pods -o wide -l svccontroller.k3s.cattle.io/svcnamespace="$IDP_NS" >&2 || true
+  "$KUBECTL" -n "$IDP_NS" get pods -o wide >&2 || true
   "$KUBECTL" get nodes -o custom-columns=NAME:.metadata.name,IP:.status.addresses[0].address,PODCIDR:.spec.podCIDR >&2 || true
   "$KUBECTL" -n "$IDP_NS" get networkpolicy zeroray-keycloak -o yaml >&2 || true
   die "Keycloak not reachable through the load balancer on 127.0.0.1:$KEYCLOAK_PORT: $(head -c 300 <<<"$body")"

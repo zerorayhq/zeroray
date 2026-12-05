@@ -82,6 +82,9 @@ func (s *Server) reportTunnels(ctx context.Context) error {
 			Full:       true,
 			Tunnels:    append(s.Tunnels(), closed...),
 		}
+		if s.o.ConfigRevision != nil {
+			report.ConfigRevision = s.o.ConfigRevision()
+		}
 		if err := stream.Send(report); err != nil {
 			s.mu.Lock()
 			s.closed = append(closed, s.closed...)

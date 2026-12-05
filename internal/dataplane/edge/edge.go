@@ -118,6 +118,7 @@ type Edge struct {
 	sealMu     sync.Mutex
 	sealCert   *tls.Certificate // certificate the sealing key was derived from
 	ssCerts    map[string]*tls.Certificate
+	acmeCerts  acmeCerts // TLS-ALPN-01 validation certificates (ADR-0053)
 	trustReqID bool
 
 	trustedProxies   []netip.Prefix
@@ -222,6 +223,9 @@ func (e *Edge) degradedMax() time.Duration {
 
 func (e *Edge) configChanged(c *Config) {
 	e.pep.InvalidateVerifications()
+	if c.SkippedChanges > 0 {
+		e.logger.Warn("configuration changes of unknown types skipped", "revision", c.Revision, "count", c.SkippedChanges)
+	}
 	if e.appliedOnce.Load() && e.appliedRevision.Load() == c.Revision {
 		// Only the tunnel map changed (a delta that keeps the revision).
 		// The tunnel server does not use the map, and handing it the
@@ -504,6 +508,12 @@ func (e *Edge) handlePublic(ctx context.Context, raw net.Conn, cfg *tls.Config, 
 		_ = conn.Close()
 		return
 	}
+	if conn.ConnectionState().NegotiatedProtocol == ALPNACME {
+		// A TLS-ALPN-01 validation ends with the handshake; nothing is
+		// served on it (RFC 8737 section 3, ADR-0053).
+		_ = conn.Close()
+		return
+	}
 	if conn.ConnectionState().NegotiatedProtocol == ALPNTunnel {
 		if len(conn.ConnectionState().PeerCertificates) == 0 {
 			_ = conn.Close()
@@ -522,6 +532,12 @@ func (e *Edge) handlePublic(ctx context.Context, raw net.Conn, cfg *tls.Config, 
 func (e *Edge) publicTLSConfig(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 	name := strings.ToLower(hello.ServerName)
 	cfg := e.store.Load()
+	// ACME TLS-ALPN-01 comes before SNI routing, for every route kind
+	// (ADR-0053 decision 4): only a host with a pending challenge and a
+	// ClientHello that offers acme-tls/1 alone.
+	if ch := cfg.acmeChallengeFor(hello, e.clock()); ch != nil {
+		return e.acmeTLSConfig(ch)
+	}
 	if cfg != nil {
 		if r := cfg.Route(name); r != nil && r.GetKind() == edgev1.RouteKind_ROUTE_KIND_TUNNEL {
 			return e.tunnelTLSConfig(cfg), nil

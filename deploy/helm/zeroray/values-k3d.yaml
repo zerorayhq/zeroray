@@ -65,6 +65,12 @@ controlplane:
 # target gets a certificate from it (check_acme_ca).
 acmeCA:
   enabled: true
+  networkPolicy:
+    # TLS-ALPN-01 validation of data plane host names (the tour's
+    # certificates.acme-issue, ADR-0053): in one cluster the CA reaches the
+    # data plane pods on their public container port behind Service port
+    # 443.
+    validationEgressPorts: [80, 443, 10443]
 
 dataplane:
   replicas: 2
@@ -73,10 +79,11 @@ dataplane:
   service:
     # k3d's service load balancer publishes it on the node addresses.
     type: LoadBalancer
-    # k3d's own load balancer sends connections to every node, also to a
-    # node without a data plane replica, where Local would drop them. The
-    # client address does not matter in CI; production keeps the Local
-    # default.
+    # Host connections enter on k3d's server node (deploy/ci/k3d-install.sh),
+    # which need not run a data plane replica; Local would drop them there.
+    # Cluster replaces the client address with an address of the entry node,
+    # one per data plane replica (ADR-0059 amendment). Production keeps the
+    # Local default.
     externalTrafficPolicy: Cluster
 
 database:

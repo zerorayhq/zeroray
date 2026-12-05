@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
@@ -754,6 +755,15 @@ func TestExpiryJobsMultiInstance(t *testing.T) {
 	}
 	if got := countAction(evs, "access", "request_expire"); got != 1 {
 		t.Errorf("request_expire events %d, want 1", got)
+	}
+	// FR-MON-05: each end is counted once over both instances (ADR-0077).
+	if got := testutil.ToFloat64(e.h.svc.metrics.temporaryGrants.WithLabelValues("expired")) +
+		testutil.ToFloat64(other.svc.metrics.temporaryGrants.WithLabelValues("expired")); got != 1 {
+		t.Errorf("temporary_grants_total{reason=expired} over both instances %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(e.h.svc.metrics.accessRequests.WithLabelValues("expired")) +
+		testutil.ToFloat64(other.svc.metrics.accessRequests.WithLabelValues("expired")); got != 1 {
+		t.Errorf("access_requests_total{reason=expired} over both instances %v, want 1", got)
 	}
 	var reason string
 	if err := e.pg.Pool.QueryRow(ctx, `SELECT coalesce(ended_reason, '') FROM temporary_grants WHERE id = $1`, tg.ID).Scan(&reason); err != nil || reason != "expired" {

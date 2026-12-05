@@ -988,3 +988,46 @@ func TestFailoverWithoutClose_FR_CON_03(t *testing.T) {
 		t.Fatalf("failover took %s", d)
 	}
 }
+
+// TestReportConfigRevision checks that the tunnel reports name the
+// configuration revision the replica runs and that a new configuration is
+// reported at once, so the control plane's ACME challenge publisher sees
+// when every replica serves a challenge (ADR-0076, FR-CRT-01).
+func TestReportConfigRevision_FR_CRT_01(t *testing.T) {
+	edge := fakes.StartEdgeAPI(t)
+	reports := make(chan *edgev1.ReportTunnelsRequest, 100)
+	edge.Handle(edgev1.TunnelRegistryService_ReportTunnels_FullMethodName, fakes.ClientStream(func(ctx context.Context, recv func() (*edgev1.ReportTunnelsRequest, error)) (*edgev1.ReportTunnelsResponse, error) {
+		for {
+			r, err := recv()
+			if err != nil {
+				return &edgev1.ReportTunnelsResponse{}, nil
+			}
+			reports <- r
+		}
+	}))
+	var rev atomic.Uint64
+	rev.Store(41)
+	f := newFixture(t, newID(t))
+	f.s.o.EdgeAPI = edge.Conn()
+	f.s.o.ReportInterval = time.Hour
+	f.s.o.ConfigRevision = rev.Load
+	go func() { _ = f.s.Run(f.ctx) }()
+	want := func(n uint64) {
+		t.Helper()
+		deadline := time.After(wait)
+		for {
+			select {
+			case r := <-reports:
+				if r.GetConfigRevision() == n {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("no report with revision %d", n)
+			}
+		}
+	}
+	want(41)
+	rev.Store(42)
+	f.s.ApplyConfig(&edgev1.ConfigSnapshot{})
+	want(42)
+}

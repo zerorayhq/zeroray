@@ -137,6 +137,7 @@ async function capabilities(profile: Profile, secrets: Secrets): Promise<Capabil
   // kit-ray (the hook also runs ray containers) is declared by the profile;
   // without a hook it means nothing.
   if (profile.kit_cmd === 'none') out.delete('kit-ray');
+  if (profile.acme_directory !== 'none' && profile.acme_domain !== 'none') out.add('acme');
   if (secrets.keycloak_admin) out.add('keycloak-admin');
   if (secrets.break_glass) out.add('break-glass');
   if (secrets.remote_target) out.add('target-account');

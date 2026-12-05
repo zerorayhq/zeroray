@@ -18,6 +18,7 @@ import (
 
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
 	"github.com/zerorayhq/zeroray/internal/contracts"
+	platformmetrics "github.com/zerorayhq/zeroray/internal/platform/metrics"
 	"github.com/zerorayhq/zeroray/internal/platform/problem"
 )
 
@@ -219,12 +220,19 @@ type loginResult struct {
 // session is committed, ends the portal session of previousToken with logout
 // semantics; previousToken is ignored otherwise.
 func (s *Service) completeLogin(ctx context.Context, kind, code, state, binding, idpErr, idpErrDesc, previousToken string, src requestSource, contextSHA []byte) (*loginResult, error) {
+	// The outcome is counted once per call (observability.md section 3.4,
+	// ADR-0077): success once the session is committed, otherwise the
+	// reason of the failure, internal for store and context errors.
+	succeeded, failed := false, ""
+	defer func() { s.countLogin(succeeded, failed) }()
 	if !s.limiter.allow("complete/" + src.ClientIP) {
+		failed = "rate_limited"
 		return nil, problem.New(problem.KindTooManyRequests, "too many login attempts")
 	}
 	// failWith audits a failed login (the reason goes to the audit log
 	// only) and returns ret.
 	failWith := func(ret error, idpID, reason string, cause error) error {
+		failed = reason
 		if cause != nil {
 			s.log.Warn("identity: login failed", slog.String("reason", reason), slog.String("idp_id", idpID), slog.Any("error", cause))
 		}
@@ -406,7 +414,30 @@ func (s *Service) completeLogin(ctx context.Context, kind, code, state, binding,
 			s.log.Error("identity: end replaced session", slog.Any("error", err))
 		}
 	}
+	succeeded = true
 	return res, nil
+}
+
+// countLogin counts one sign-in: zeroray_controlplane_logins_total by
+// outcome and, for a failure, zeroray_controlplane_login_failures_total
+// by reason. An identity provider error code ("idp_error:<code>") counts
+// as idp_error, so the label stays within the documented set.
+func (s *Service) countLogin(succeeded bool, reason string) {
+	if s.metrics == nil {
+		return
+	}
+	if succeeded {
+		s.metrics.Logins.WithLabelValues("success").Inc()
+		return
+	}
+	if reason == "" {
+		reason = "internal"
+	}
+	if strings.HasPrefix(reason, "idp_error:") {
+		reason = "idp_error"
+	}
+	s.metrics.Logins.WithLabelValues("failure").Inc()
+	s.metrics.LoginFailures.WithLabelValues(platformmetrics.Reason(reason, platformmetrics.LoginFailureReasons)).Inc()
 }
 
 // reauthenticated reports whether the ID token's auth_time shows an

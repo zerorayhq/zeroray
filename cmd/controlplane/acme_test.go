@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zerorayhq/zeroray/internal/controlplane/pki"
 	"github.com/zerorayhq/zeroray/internal/platform/config"
 	"github.com/zerorayhq/zeroray/internal/platform/mtls/mtlstest"
 )
@@ -134,5 +135,18 @@ func TestACMEConfigKeys(t *testing.T) {
 	}
 	if err := config.Load(path, config.EnvPrefix, noEnv, defaultConfig()); err == nil {
 		t.Fatal("an unknown pki.acme key was accepted")
+	}
+}
+
+// TestDataPlaneChallengesTLSALPN01Only covers ADR-0053 decision 1
+// (FR-CRT-01): the data plane publisher offers TLS-ALPN-01 and refuses
+// HTTP-01, so createCertificate answers challenge_not_available for it.
+func TestDataPlaneChallengesTLSALPN01Only(t *testing.T) {
+	p := dataPlaneChallenges{}
+	if !p.Supports(pki.ChallengeTLSALPN01) || p.Supports(pki.ChallengeHTTP01) {
+		t.Fatal("supported challenge types")
+	}
+	if err := p.Present(t.Context(), pki.Challenge{Type: pki.ChallengeHTTP01, Host: "a.example.org"}); err == nil {
+		t.Fatal("http-01 presented")
 	}
 }

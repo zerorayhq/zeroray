@@ -54,6 +54,11 @@ type Options struct {
 	EdgeAPI grpc.ClientConnInterface
 	// Logger; nil discards.
 	Logger *slog.Logger
+	// ConfigRevision returns the configuration revision the replica runs,
+	// reported in every ReportTunnelsRequest (section 5.1). The control
+	// plane's ACME challenge publisher waits for it (ADR-0076). Nil
+	// reports 0.
+	ConfigRevision func() uint64
 
 	// Timing; zero values use the contract values.
 	KeepaliveInterval time.Duration // 15 s
