@@ -177,7 +177,7 @@ VALUES ($1, 'controlplane', $2, $2, 'ready', $3, $4)`, uuid.Must(uuid.NewV7()), 
 		e := setup(t)
 		run(e, 10*time.Minute, "e1", "e2")
 		id := e.componentID(kindDataPlane, "e1")
-		run(e, 45*time.Second, "e2")
+		run(e, 50*time.Second, "e2")
 		expect(e, "during the outage", map[string]adminapi.ComponentState{"e1": adminapi.Down})
 		e.until(detectionLimit, report(e.env, "e1", "e2"), e.notOpen(CategoryComponentDown+":"+id))
 		if got := e.componentID(kindDataPlane, "e1"); got != id {

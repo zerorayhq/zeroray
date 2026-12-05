@@ -66,7 +66,7 @@ certificate expiring, webhook failing, SIEM backlog, revision drift) and require
    | Category | Severity | Raised when | Clears when |
    | --- | --- | --- | --- |
    | `ray_offline` | warning | a known, non-revoked ray has had no tunnel on a reporting replica for 15 s (≤ 30 s + report interval) | a tunnel is up |
-   | `component_down` | critical | a data plane replica has not reported for 30 s (≤ 45 s) | it reports, or it leaves the registry as replaced (below) |
+   | `component_down` | critical | a data plane replica without a successor has not reported for 40 s (≤ 55 s; amendment #198 below) | it reports, or it leaves the registry as replaced (below) |
    | `certificate_expiry` | warning; critical within 7 days or expired | a server certificate expires within 30 days (next run) | renewed |
    | `webhook_outage` | warning | at least 3 failed and no successful calls of an endpoint in 60 s, over all replicas (≤ 15 s after the third failure) | a call succeeds, or no call failed for 5 minutes |
    | `siem_lag` | warning; critical at 100 000 events | a destination's backlog stayed above zero without decreasing for 30 s (≤ 45 s) | the backlog decreases or reaches zero |
@@ -118,6 +118,35 @@ certificate expiring, webhook failing, SIEM backlog, revision drift) and require
    the replica-count signals below have after a scale-up, so neither shows such a loss; it errs on the
    side of hiding, which the registry cannot avoid without the desired replica count from the cluster. A
    crash-looping pod keeps its name and is not affected.
+
+   A successor can report for the first time after the replica it replaces went stale (amendment #198):
+   a data plane replica reports only once a control plane replica has dialed it, and when the control
+   plane is restarted right after the data plane, as `connectivity.replaced-replicas` does on k3d, the
+   old replica's reports end with the old control plane while the new replica waits for the restarted
+   control plane to resolve and dial it. In run 47469703972 the old replica `9zc7p` last reported at
+   03:24:21 and went stale at 03:24:51; its successor `rvkbg` first reported at about 03:24:53 (the tour
+   saw `9zc7p` down at one poll after 03:24:51 and hidden, with `rvkbg` healthy, by 03:24:53).
+
+   A stale control plane or data plane replica without a successor is therefore shown down, listed
+   `offline` in `/status.json` and raises `component_down` only after it has not reported for
+   `ReportStale` plus 10 seconds (`ReplacementGrace`); until then the dashboard shows it degraded, and a
+   successor that reports in that time hides it without it ever being shown down. The grace is 10
+   seconds so that `component_down` is raised at most 55 seconds after the last report (30 s stale,
+   10 s grace, one 15 s detection run), which leaves 5 seconds of the 60 seconds of the WS10
+   acceptance criterion for the detection run itself and clock skew between control plane replicas.
+   The successor seen in #198 reported 2 seconds into the grace. Effects for operators: a replica lost without a
+   replacement shows down and `offline` after 40 seconds instead of 30, so the Zabbix item
+   `zeroray.cp.dataplane.state` and the online data plane count change 10 seconds later; the
+   `component_down` limit in the table above includes the grace.
+
+   Rays have no grace: `ray_offline` and a ray's `down` state still follow `ReportStale` alone. Rays are
+   not replaced by name the way replicas are (a ray keeps its identity across restarts), so the late
+   successor case does not arise for them, but the two kinds now count as down after different times.
+
+   A replica revoked and removed earlier in the run (suspected in #198 of taking the successors) cannot
+   cause it: as a later replica it can only serve as one more successor, which is the scale-up
+   limitation above. The underlying delay (a new data plane replica starts with no edge link, and the
+   restarted control plane first dials the address of a terminated pod) is tracked separately.
 
    Data plane replicas send their software version as a `ComponentState` event at the start of every tunnel report
    stream; the control plane records a data plane's own state under the replica name from its
