@@ -183,12 +183,13 @@
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
       "redirectUris": [
-        "https://portal.zeroray.localhost/api/portal/v1/auth/callback"
+        "https://portal.zeroray.localhost/api/portal/v1/auth/callback",
+        "https://admin.zeroray.localhost/api/admin/v1/auth/callback"
       ],
       "webOrigins": ["+"],
       "attributes": {
         "pkce.code.challenge.method": "S256",
-        "post.logout.redirect.uris": "https://portal.zeroray.localhost/*"
+        "post.logout.redirect.uris": "https://portal.zeroray.localhost/*##https://admin.zeroray.localhost/*"
       },
       "protocolMappers": [
         {
