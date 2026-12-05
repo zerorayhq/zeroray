@@ -175,7 +175,9 @@ jobs:
         run: deploy/ci/nightly/single-node.sh prepare
       - name: Install with deploy/single-node/install.sh
         id: install
-        run: deploy/ci/nightly/single-node.sh install || { deploy/ci/nightly/single-node.sh diagnostics; exit 1; }
+        run: |
+          deploy/ci/nightly/single-node.sh install || { deploy/ci/nightly/single-node.sh diagnostics; exit 1; }
+          deploy/ci/nightly/single-node.sh wait-ready || { deploy/ci/nightly/single-node.sh diagnostics; exit 1; }
       # Profile single-node: only the features of its scope, with the strict
       # gate (--require-all-pass): every one of them must pass, and one that
       # ends not run fails the step.
@@ -196,7 +198,7 @@ jobs:
           npm run tour -- run --profile single-node --level smoke --browsers chrome --require-all-pass || rc=$?
           [ -f "$UXT_OUTPUT_DIR/report.md" ] && cat "$UXT_OUTPUT_DIR/report.md" >> "$GITHUB_STEP_SUMMARY"
           if [ "$rc" != 0 ]; then
-            "$GITHUB_WORKSPACE/deploy/ci/nightly/single-node.sh" diagnostics 2>&1 | tail -n 300
+            "$GITHUB_WORKSPACE/deploy/ci/nightly/single-node.sh" diagnostics
             exit "$rc"
           fi
       - uses: actions/upload-artifact@v7

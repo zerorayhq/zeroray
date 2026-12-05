@@ -14,6 +14,10 @@
 #                             /etc/hosts entries for the front's host names
 #                             pointing at the runner's own address
 #   single-node.sh install    run the installer as root (non-interactive)
+#   single-node.sh wait-ready wait until the portal, the Admin API and the
+#                             issuer answer through the front with a
+#                             certificate that verifies against the run's CA
+#                             (each attempt's status codes are logged)
 #   single-node.sh tour-env   write the tour's secrets file (the realm user
 #                             bob as the allowed user, password from the
 #                             installation's Secret) and print the variables
@@ -99,6 +103,22 @@ install() {
     "$ROOT/deploy/single-node/install.sh" </dev/null
 }
 
+wait_ready() {
+  local ca=$WORK/tls/ca.crt deadline=$((SECONDS + 300)) codes p a k
+  while :; do
+    p=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --cacert "$ca" "https://portal.$DOMAIN/" || true)
+    a=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --cacert "$ca" "https://admin.$DOMAIN/api/admin/v1/auth/login-options" || true)
+    k=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --cacert "$ca" "https://keycloak.$DOMAIN/realms/zeroray-dev/.well-known/openid-configuration" || true)
+    codes="portal $p, admin $a, issuer $k"
+    if [[ "$p" =~ ^[234] && "$a" == 200 && "$k" == 200 ]]; then log "through the front: $codes"; return 0; fi
+    (( SECONDS < deadline )) || break
+    log "waiting for the front: $codes"
+    sleep 10
+  done
+  curl -sv -o /dev/null --max-time 10 --cacert "$ca" "https://admin.$DOMAIN/api/admin/v1/auth/login-options" 2>&1 | tail -n 25 >&2
+  die "the installation does not answer through the front after 5 minutes: $codes"
+}
+
 tour_env() {
   local secrets=$WORK/tour-secrets.json
   ( umask 077
@@ -123,6 +143,8 @@ diagnostics() {
     echo "----- logs ${sel%%:*} (${sel#*:})"
     $k -n "${sel%%:*}" logs -l "${sel#*:}" --all-containers --prefix --tail=150 2>&1
   done
+  echo "----- control plane service and endpoints"
+  $k -n zeroray-controlplane get service,endpointslices -o wide
   echo "----- front routes"
   $k -n zeroray-front get configmap front-dynamic -o jsonpath='{.data.dynamic\.yaml}' 2>&1 | head -n 120
 }
@@ -131,7 +153,8 @@ case "${1:-}" in
   build) build ;;
   prepare) prepare ;;
   install) install ;;
+  wait-ready) wait_ready ;;
   tour-env) tour_env ;;
   diagnostics) diagnostics ;;
-  *) echo "usage: $0 build|prepare|install|tour-env|diagnostics" >&2; exit 2 ;;
+  *) echo "usage: $0 build|prepare|install|wait-ready|tour-env|diagnostics" >&2; exit 2 ;;
 esac
