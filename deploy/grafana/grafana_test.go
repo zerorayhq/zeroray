@@ -114,6 +114,7 @@ func TestSecurityDashboardRows_FR_MON_05(t *testing.T) {
 		"zeroray_controlplane_temporary_grants_total",
 		"zeroray_controlplane_webhook_calls_total",
 		"zeroray_controlplane_webhook_verdicts_total",
+		`route="/api/webhook/v1/verdicts",code=~"4.."`, // refused verdict pushes
 		`method=~"POST|PUT|PATCH|DELETE"`,
 		"zeroray_controlplane_rays",
 		"zeroray_controlplane_audit_events_total",

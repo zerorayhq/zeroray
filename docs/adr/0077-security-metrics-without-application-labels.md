@@ -22,19 +22,20 @@ FR-MON-05 asks for a security-and-access dashboard that uses only metrics docume
    application IDs in metric labels.
 
 The release lead decided on #189 to keep the section 3.2 rule (cardinality and data minimisation) and to serve
-per-application decisions and sessions from the admin dashboard and the audit log, and asked for the other four
+per-application information from the admin dashboard and the audit log, and asked for the other four
 as an additive contract change.
 
 ## Decision
 
-1. **No application in metric labels.** Section 3.2 now names application IDs and names explicitly. Decisions
-   and sessions per application are served by the admin UI dashboard (IF-1 `dashboard`, recent denials) and the
-   audit log (FR-AUD-01), never by Prometheus. FR-MON-05 says so.
+1. **No application in metric labels.** Section 3.2 now names application IDs and names explicitly. Grafana
+   shows no per-application breakdown: the recent denials per application are on the admin UI dashboard (IF-1
+   `dashboard`, `recent_denials` with `application_id`; its session count is a total), and allows, denials and
+   sessions per application are in the audit log (filter by target, FR-AUD-01). FR-MON-05 says so.
 2. **New control plane counters** (section 3.4, additive; no existing metric changes):
 
    | Metric | Labels | Counted |
    | --- | --- | --- |
-   | `zeroray_controlplane_logins_total` | `outcome` (`success`, `failure`) | Once per `CompleteLogin` of the portal or the admin UI, by `internal/controlplane/identity` |
+   | `zeroray_controlplane_logins_total` | `outcome` (`success`, `failure`) | Once per `CompleteLogin` of the portal or the admin UI, by `internal/controlplane/identity`; break-glass sign-ins (ADR-0044) do not go through an identity provider and are not counted |
    | `zeroray_controlplane_login_failures_total` | `reason` | With every failure: the reason the audit event records, with `idp_error:<code>` reduced to `idp_error`, `rate_limited` for the login rate limit, and `internal` for store and context errors |
    | `zeroray_controlplane_policy_denials_total` | `reason` | With every recorded `deny` decision: the IF-2 deny reason without prefix; `pending` is an outcome, not a denial |
    | `zeroray_controlplane_access_requests_total` | `reason` (`created`, `approved`, `rejected`, `cancelled`, `expired`) | After the transaction commits, once whichever replica commits it; requests expired by a new request of the same user count as `expired` |
@@ -56,6 +57,14 @@ as an additive contract change.
 5. **Dashboard.** The security-and-access dashboard uses the new counters for sign-ins, failures by reason,
    denials by reason, access requests, temporary grants and webhook verdicts, in place of the gRPC and route
    proxies.
+
+6. **The rays gauge survives short store failures** (#189 review). A control plane replica keeps its last
+   `zeroray_controlplane_rays` values while its runs fail for less than `ReportStale` (30 s), and deletes its series
+   after that, until a run succeeds. Keeping them for ever would let `max by (ray_group)` show a stuck replica's old
+   counts; deleting them at the first failure would reset the `for: 2m` timer of `ZeroRayRaysOffline`. The
+   trade-off: when the store is unreadable on every replica for longer than 30 s, the gauge disappears, the offline
+   count shows 0 and `ZeroRayRaysOffline` resolves. Such an outage is reported by the control plane's `database`
+   readiness check (`ZeroRayControlPlaneNotReady`), and the rays reappear with the first good run.
 
 ## Consequences
 

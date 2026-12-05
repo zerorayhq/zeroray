@@ -11,10 +11,10 @@ Prometheus and Grafana" in the [administrator guide](../../docs/manuals/admin-gu
 - `zeroray-security.json`: the security-and-access dashboard: sign-ins and failed sign-ins by reason,
   active sessions, policy decisions and denials by reason (with the second-factor denials), refused
   requests at the data plane, grants and renewals, revocations by reason, stream rejects at data plane and
-  ray, access requests and temporary grants, webhook calls and verdicts, admin changes and refused Admin
-  API calls, rays, audit events and the SIEM backlog. Metric labels never carry users, sessions or
-  applications (`api/spec/observability.md` section 3.2, ADR-0077); those breakdowns, such as decisions
-  per application, are in the admin UI and the audit log.
+  ray, access requests and temporary grants, webhook calls, verdicts and refused verdict pushes, admin
+  changes and refused Admin API calls, rays, audit events and the SIEM backlog. Metric labels never carry users, sessions or
+  applications (`api/spec/observability.md` section 3.2, ADR-0077): the recent denials per application are
+  on the admin UI dashboard, and allows, denials and sessions per application are in the audit log.
 - `zeroray-alerts.yaml`: Prometheus alerting rules for readiness, certificate expiry, open dashboard
   issues, edge links and tunnels, the latency targets NFR-PERF-02 (20 ms) and NFR-PERF-03 (10 ms), error
   ratio, webhook failures, SIEM backlog and recording failures. Load it through `rule_files`, or wrap the

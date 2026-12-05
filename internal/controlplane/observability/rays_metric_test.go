@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
@@ -45,16 +46,19 @@ func (e *env) publish() error {
 }
 
 // TestRaysGauge covers zeroray_controlplane_rays (FR-MON-02, FR-MON-05,
-// #189): a replica that cannot read the store stops exporting it, a group
+// #189): a replica that cannot read the store for ReportStale stops
+// exporting it, a shorter failure keeps the last values, a group
 // that loses its last ray loses its series, and online rays cost no ray
 // lookup.
 func TestRaysGauge(t *testing.T) {
 	c := startCluster(t)
 
-	// FR-MON-02: when the ray lookup fails, the replica deletes its series
-	// instead of keeping the last counts, so max by (ray_group) over the
-	// replicas cannot hide an outage; the next good run restores them.
-	t.Run("ray lookup error deletes the series FR-MON-02", func(t *testing.T) {
+	// FR-MON-02: when the ray lookup keeps failing for ReportStale, the
+	// replica deletes its series instead of keeping the last counts, so
+	// max by (ray_group) over the replicas cannot hide an outage. Failed
+	// runs within ReportStale keep the last values, so one failure does not
+	// reset an alert's for: timer. The next good run restores the series.
+	t.Run("ray lookup error deletes the series after ReportStale FR-MON-02", func(t *testing.T) {
 		e := c.newEnv(t)
 		e.conns.put(conA, "ray-a-01", false)
 		e.report(replica, 0, tunnel{id: "t1", ray: conA, group: groupA})
@@ -66,11 +70,22 @@ func TestRaysGauge(t *testing.T) {
 		}
 		e.report(replica, 0) // the tunnel closes: the ray is offline and must be read
 		e.conns.fail(errors.New("store unavailable"))
+		stale := e.svc.th.ReportStale
+		for _, step := range []time.Duration{stale / 3, stale / 3} {
+			e.clock.Advance(step)
+			if err := e.publish(); err == nil {
+				t.Fatal("PublishOnce succeeded with a failing ray lookup")
+			}
+			if got := e.raySeries(); got[groupA+" success"] != 1 || len(got) != 2 {
+				t.Fatalf("series within ReportStale of the last good run = %v, want the last values", got)
+			}
+		}
+		e.clock.Advance(stale / 3)
 		if err := e.publish(); err == nil {
 			t.Fatal("PublishOnce succeeded with a failing ray lookup")
 		}
 		if n := testutil.CollectAndCount(e.m.Rays); n != 0 {
-			t.Fatalf("%d series exported after the failed run (%v), want none", n, e.raySeries())
+			t.Fatalf("%d series exported after failing for ReportStale (%v), want none", n, e.raySeries())
 		}
 		e.conns.fail(nil)
 		if err := e.publish(); err != nil {
@@ -82,8 +97,8 @@ func TestRaysGauge(t *testing.T) {
 	})
 
 	// FR-MON-02: a failure to read the registry itself (here a cancelled
-	// context) also deletes the series.
-	t.Run("registry error deletes the series FR-MON-02", func(t *testing.T) {
+	// context) also deletes the series once it lasts ReportStale.
+	t.Run("registry error deletes the series after ReportStale FR-MON-02", func(t *testing.T) {
 		e := c.newEnv(t)
 		e.conns.put(conA, "ray-a-01", false)
 		e.report(replica, 0, tunnel{id: "t1", ray: conA, group: groupA})
@@ -98,8 +113,15 @@ func TestRaysGauge(t *testing.T) {
 		if err := e.svc.PublishOnce(ctx); err == nil {
 			t.Fatal("PublishOnce succeeded with a cancelled context")
 		}
+		if n := testutil.CollectAndCount(e.m.Rays); n != 2 {
+			t.Errorf("%d series right after the failed run, want the last 2", n)
+		}
+		e.clock.Advance(e.svc.th.ReportStale)
+		if err := e.svc.PublishOnce(ctx); err == nil {
+			t.Fatal("PublishOnce succeeded with a cancelled context")
+		}
 		if n := testutil.CollectAndCount(e.m.Rays); n != 0 {
-			t.Errorf("%d series exported after the failed run, want none", n)
+			t.Errorf("%d series exported after failing for ReportStale, want none", n)
 		}
 	})
 

@@ -13,7 +13,7 @@
     "from": "now-6h",
     "to": "now"
   },
-  "description": "Sign-ins, access decisions and denials, revocations, access requests and temporary grants, webhooks, admin changes, rays and audit export of a ZeroRay deployment scraped by Prometheus (api/spec/observability.md). Identities and applications are in the admin UI and the audit log, never in metric labels (ADR-0077).",
+  "description": "Sign-ins, access decisions and denials, revocations, access requests and temporary grants, webhooks, admin changes, rays and audit export of a ZeroRay deployment scraped by Prometheus (api/spec/observability.md). Users and applications are never in metric labels (ADR-0077): see the admin UI dashboard and the audit log.",
   "templating": {
     "list": [
       {
@@ -342,7 +342,7 @@
       "id": 11,
       "type": "timeseries",
       "title": "Denials by reason",
-      "description": "Denied policy decisions by IF-2 deny reason. second_factor_required counts the second-factor denials (ADR-0065); policy_denied and no_policy are users without access. Denials per application are in the admin UI dashboard and the audit log, not in metrics (ADR-0077).",
+      "description": "Denied policy decisions by IF-2 deny reason. second_factor_required counts the second-factor denials (ADR-0065); policy_denied and no_policy are users without access. Metrics carry no application (ADR-0077): the recent denials per application are on the admin UI dashboard, all allows and denials per application in the audit log.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -624,7 +624,7 @@
       "id": 20,
       "type": "timeseries",
       "title": "Webhook verdicts by endpoint",
-      "description": "Verdicts of the webhook endpoints (IF-9): allow or deny answered or pushed, pending for a call answered with 202 whose verdict follows as a push. Panel Webhook calls shows failed calls.",
+      "description": "Verdicts of the webhook endpoints (IF-9): allow or deny answered or pushed, pending for a call answered with 202 whose verdict follows as a push. Refused pushes are verdicts the webhook API rejected (401 unknown endpoint or bad signature, 404 unknown decision, 422 invalid body). Panel Webhook calls shows failed calls.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -644,6 +644,15 @@
           },
           "expr": "sum by (endpoint, outcome) (rate(zeroray_controlplane_webhook_verdicts_total[$__rate_interval]))",
           "legendFormat": "{{endpoint}} {{outcome}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (code) (rate(zeroray_controlplane_http_requests_total{route=\"/api/webhook/v1/verdicts\",code=~\"4..\"}[$__rate_interval]))",
+          "legendFormat": "refused push {{code}}"
         }
       ],
       "fieldConfig": {

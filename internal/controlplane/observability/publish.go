@@ -79,15 +79,16 @@ func shared(mfs []*dto.MetricFamily) []sample {
 // PublishOnce registers this replica as a component, sets
 // zeroray_controlplane_sessions_active from Options.Sessions, stores its
 // shared samples and updates zeroray_controlplane_issues_open and
-// zeroray_controlplane_rays. When it fails, this replica stops exporting
-// zeroray_controlplane_rays until a later run succeeds (see publishRays).
+// zeroray_controlplane_rays. When runs keep failing for ReportStale,
+// this replica stops exporting zeroray_controlplane_rays until a later run
+// succeeds (see publishRays).
 func (s *Service) PublishOnce(ctx context.Context) (err error) {
+	now := s.now()
 	defer func() {
 		if err != nil {
-			s.dropRays()
+			s.raysFailed(now)
 		}
 	}()
-	now := s.now()
 	if s.o.Sessions != nil && s.o.Metrics != nil {
 		n, err := s.o.Sessions.ActiveSessions(ctx)
 		if err != nil {
@@ -155,15 +156,21 @@ const (
 	rayRevoked
 )
 
-// publishRays sets zeroray_controlplane_rays from the component registry,
-// with the ray states the dashboard shows, and both outcomes for every
-// group that has a ray. Series of groups without rays are removed. Every
-// replica reports the same shared state, so queries take the maximum over
+// publishRays sets zeroray_controlplane_rays from the component registry
+// and both outcomes for every group that has a ray. A ray counts as online
+// while it has a connected tunnel and as offline when it has none and is
+// neither draining, revoked nor deleted; unlike the dashboard (rayStates),
+// a ray revoked while its tunnel is still up counts as online until the
+// tunnel closes. Series of groups without rays are removed. Every replica
+// reports the same shared state, so queries take the maximum over
 // replicas (max by (ray_group)).
 //
-// A replica that cannot read the registry or the rays deletes all its
-// series instead of keeping its last values, so the maximum over replicas
-// shows the replicas that can (#189).
+// A replica whose runs have failed for ReportStale (it cannot read the
+// registry or the rays) deletes all its series instead of keeping its last
+// values, so the maximum over replicas shows the replicas that can (#189).
+// A shorter failure keeps the last values, so a single failed run does not
+// reset the for: timer of an alert such as ZeroRayRaysOffline
+// (ADR-0077).
 //
 // It reads a ray (RayLookup.GetRay) only when the registry cannot tell its
 // count: an offline ray, which may be revoked or deleted, or a ray whose
@@ -178,9 +185,10 @@ func (s *Service) publishRays(ctx context.Context, now time.Time) error {
 	defer s.rayMu.Unlock()
 	counts, err := s.rayCounts(ctx, now)
 	if err != nil {
-		s.dropRaysLocked()
+		s.raysFailedLocked(now)
 		return err
 	}
+	s.raysOK = now
 	for k := range s.raySeries {
 		if _, ok := counts[k]; !ok {
 			s.o.Metrics.Rays.DeleteLabelValues(k[0], k[1])
@@ -272,17 +280,22 @@ func (s *Service) lookupRay(ctx context.Context, key string) (rayVerdict, *uuid.
 	return 0, con.RayGroupId, nil
 }
 
-// dropRays deletes every zeroray_controlplane_rays series of this replica.
-func (s *Service) dropRays() {
+// raysFailed handles a failed run at now: when no run has set the rays
+// gauge within ReportStale, it deletes every zeroray_controlplane_rays
+// series of this replica; otherwise the last values stay.
+func (s *Service) raysFailed(now time.Time) {
 	if s.o.Metrics == nil {
 		return
 	}
 	s.rayMu.Lock()
 	defer s.rayMu.Unlock()
-	s.dropRaysLocked()
+	s.raysFailedLocked(now)
 }
 
-func (s *Service) dropRaysLocked() {
+func (s *Service) raysFailedLocked(now time.Time) {
+	if !s.raysOK.IsZero() && now.Sub(s.raysOK) < s.th.ReportStale {
+		return
+	}
 	for k := range s.raySeries {
 		s.o.Metrics.Rays.DeleteLabelValues(k[0], k[1])
 	}

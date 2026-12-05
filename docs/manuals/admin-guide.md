@@ -672,8 +672,9 @@ second-factor denials), requests the data planes refused (401, 403), grants issu
 by reason, stream rejects at data planes and rays, access requests (created, approved, rejected, cancelled,
 expired) and temporary grants (issued, revoked, expired), webhook calls and verdicts per endpoint, admin
 changes and refused Admin API calls, rays per group, audit events and the SIEM backlog. Metric labels never
-carry users, sessions or applications, so the dashboard shows totals; who and which application, including
-decisions and sessions per application, are in the audit log (section 14) and on the admin UI dashboard.
+carry users, sessions or applications, so the dashboard shows totals. The recent denials per application are on
+the admin UI dashboard; who did what, including allows, denials and sessions per application, is in the audit
+log (section 14, filter by target).
 Some panels stay empty until their event first happens (a webhook call, a SIEM destination, a stream
 reject); `deploy/grafana/metrics-after-event.yaml` lists them.
 

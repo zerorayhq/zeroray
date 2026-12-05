@@ -222,10 +222,12 @@ type Service struct {
 	det *detector
 
 	// rayMu guards raySeries, the zeroray_controlplane_rays series set by
-	// the last publishRays, and rayVerdicts, the deleted or revoked rays
-	// publishRays found, by ray ID.
+	// the last publishRays, raysOK, the time of the last successful
+	// publishRays, and rayVerdicts, the deleted or revoked rays publishRays
+	// found, by ray ID.
 	rayMu       sync.Mutex
 	raySeries   map[[2]string]int
+	raysOK      time.Time
 	rayVerdicts map[string]rayVerdict
 }
 

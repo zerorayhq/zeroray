@@ -120,10 +120,11 @@ zeroray_<component>_<name>_<unit>[_total]
 
 - Labels MUST NOT contain user names or IDs, session IDs, request IDs, IP addresses, client hostnames, raw
   URLs or paths, application hostnames of unknown requests, error messages, tokens or any secret.
-  Application IDs and names are never labels either: per-application breakdowns (decisions or sessions per
-  application) belong in the dashboard data API and the audit log, not in metric labels (ADR-0077).
-- A metric in section 3.4 that names its own `reason` values uses only those, for example `refused` and
-  `buffer_full` for `zeroray_dataplane_audit_events_dropped_total`.
+  Application IDs and names are never labels either (ADR-0077): the recent denials per application are on the
+  admin UI dashboard (IF-1 `dashboard`), and allows, denials and sessions per application are in the audit log
+  (filter by target).
+- A metric in section 3.4 that names its own `reason` values uses only those, plus `other` for a value outside
+  them, for example `refused` and `buffer_full` for `zeroray_dataplane_audit_events_dropped_total`.
 - No global labels are added by the binaries; Prometheus adds `instance` and `job`.
 
 ### 3.3 Histograms
