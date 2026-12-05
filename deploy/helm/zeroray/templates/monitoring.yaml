@@ -2,9 +2,11 @@
 Resources for the Prometheus Operator and Grafana (FR-MON-04), each with its
 own switch under monitoring and off by default. The dashboards and rules
 are byte-identical copies of deploy/grafana (files/grafana, checked by
-deploy/deploy_test.go). ServiceMonitor and PodMonitor scrape the
+deploy/monitoring_test.go). ServiceMonitor and PodMonitor scrape the
 observability listener that metrics.enabled opens, over TLS, trusting the
-listener certificate's issuer from the component's listener Secret.
+listener certificate's issuer from the component's listener Secret, under
+the key monitoring.tlsCA.<component>Key, else monitoring.tlsCA.key, else
+tls.crt (self-signed) or ca.crt (an existing Secret).
 */ -}}
 {{- $mon := .Values.monitoring }}
 {{- $components := list }}
@@ -13,7 +15,7 @@ listener certificate's issuer from the component's listener Secret.
 {{- $sharedNS := ternary (include "zeroray.cpNamespace" .) (include "zeroray.dpNamespace" .) (eq (include "zeroray.hasCP" .) "true") }}
 {{- range $c := $components }}
 {{- $svc := printf "zeroray-%s-metrics" $c.name }}
-{{- $caKey := $mon.tlsCA.key | default (ternary "ca.crt" "tls.crt" (ne $c.own "")) }}
+{{- $caKey := index $mon.tlsCA (printf "%sKey" $c.name) | default $mon.tlsCA.key | default (ternary "ca.crt" "tls.crt" (ne $c.own "")) }}
 {{- $tls := dict "serverName" (printf "%s.%s.svc" $svc $c.namespace) "ca" (dict "secret" (dict "name" $c.secret "key" $caKey)) }}
 {{- if $mon.serviceMonitor.enabled }}
 ---

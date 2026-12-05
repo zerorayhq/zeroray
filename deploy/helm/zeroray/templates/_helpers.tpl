@@ -103,11 +103,12 @@ Deployment selector, so a test pod can carry it without being adopted.
 {{/*
 The headless service that resolves to every data plane replica; the control
 plane discovers the replicas through it and keeps one edge link per replica
-(section 5.13).
+(section 5.13). The FQDN ends with a dot so that the resolver, which runs
+every 5 seconds, does not try the pod's search domains first (ndots:5).
 */}}
 {{- define "zeroray.dataplane.edgeServiceName" -}}zeroray-dataplane-edge{{- end }}
 {{- define "zeroray.dataplane.edgeServiceFQDN" -}}
-{{ include "zeroray.dataplane.edgeServiceName" . }}.{{ include "zeroray.dpNamespace" . }}.svc.cluster.local
+{{ include "zeroray.dataplane.edgeServiceName" . }}.{{ include "zeroray.dpNamespace" . }}.svc.cluster.local.
 {{- end }}
 
 {{/*

@@ -150,6 +150,22 @@ func TestServiceAndPodMonitor_FR_MON_04(t *testing.T) {
 	if str(ep, "tlsConfig", "ca", "secret", "key") != "issuer.crt" {
 		t.Errorf("monitoring.tlsCA.key: CA = %v", get(ep, "tlsConfig", "ca"))
 	}
+	// A per-component key overrides the shared one for that component only
+	// (Secrets from different issuers, #189).
+	objs := renderK3d(t, append(own, "--set", "monitoring.tlsCA.key=issuer.crt", "--set", "monitoring.tlsCA.dataplaneKey=tls.crt")...)
+	if k := str(list(find(t, objs, "ServiceMonitor", dpNS, "zeroray-dataplane"), "spec", "endpoints")[0], "tlsConfig", "ca", "secret", "key"); k != "tls.crt" {
+		t.Errorf("monitoring.tlsCA.dataplaneKey: data plane CA key = %q, want tls.crt", k)
+	}
+	if k := str(list(find(t, objs, "ServiceMonitor", cpNS, "zeroray-controlplane"), "spec", "endpoints")[0], "tlsConfig", "ca", "secret", "key"); k != "issuer.crt" {
+		t.Errorf("monitoring.tlsCA.dataplaneKey: control plane CA key = %q, want issuer.crt", k)
+	}
+	objs = renderK3d(t, append(own, "--set", "monitoring.tlsCA.controlplaneKey=chain.pem")...)
+	if k := str(list(find(t, objs, "ServiceMonitor", cpNS, "zeroray-controlplane"), "spec", "endpoints")[0], "tlsConfig", "ca", "secret", "key"); k != "chain.pem" {
+		t.Errorf("monitoring.tlsCA.controlplaneKey: control plane CA key = %q, want chain.pem", k)
+	}
+	if k := str(list(find(t, objs, "ServiceMonitor", dpNS, "zeroray-dataplane"), "spec", "endpoints")[0], "tlsConfig", "ca", "secret", "key"); k != "ca.crt" {
+		t.Errorf("monitoring.tlsCA.controlplaneKey: data plane CA key = %q, want ca.crt", k)
+	}
 }
 
 // TestPrometheusRuleAndDashboards_FR_MON_04: the PrometheusRule carries the

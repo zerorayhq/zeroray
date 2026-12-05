@@ -518,10 +518,17 @@ monitoring:
   # The monitors trust the issuer of the listener certificate from the
   # listener Secret of each component (metrics.tls). key is the Secret key
   # with the CA certificate; empty means tls.crt with metrics.tls.selfSigned
-  # (the certificate is its own issuer) and ca.crt with an existing Secret
-  # (as cert-manager writes it).
+  # (the certificate is its own issuer) and ca.crt with an existing Secret.
+  # cert-manager writes ca.crt only for certificates from a CA issuer (or
+  # when the issuer returns the CA); for other issuers, such as ACME, the
+  # Secret has no ca.crt and key must name a key that holds the issuer, for
+  # example tls.crt when it carries the chain. controlplaneKey and
+  # dataplaneKey override key for one component, when the two listener
+  # Secrets come from different issuers.
   tlsCA:
     key: ""
+    controlplaneKey: ""
+    dataplaneKey: ""
   # A PrometheusRule with the alert rules of deploy/grafana/zeroray-alerts.yaml.
   prometheusRule:
     enabled: false
