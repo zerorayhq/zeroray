@@ -63,10 +63,11 @@ component certificates that come close to expiry ([monitoring.md](monitoring.md)
 
 ## Status
 
-- **ACME is not available yet.** `POST /certificates` with source `acme` or `upload` answers 422
-  `source_not_available`. Issuing and renewing the public wildcard certificate with Let's Encrypt over DNS-01
-  (FR-CRT-02), and HTTP-01 and TLS-ALPN-01 for other ACME servers, follow with WS11 (#129). Until then, obtain
-  the certificate outside ZeroRay (for example with your existing ACME client) and put it in the Secret.
+- **ACME** (source `acme`) validates with DNS-01 through the configured DNS provider, or with TLS-ALPN-01,
+  which every data plane replica answers on port 443 (ADR-0053, ADR-0076). For TLS-ALPN-01 the ACME server
+  must reach the data plane under each host name, and every connected data plane replica must advertise the
+  capability; otherwise the order fails with the replicas named in *Last error* and is retried with back-off.
+  HTTP-01 is not offered.
 - Boulder as the private ACME CA for internal applications, installed by the charts, is not on `main` yet.
   Until it is, use your own private CA as described above.
 - After WS11 implements ADR-0049 (data plane replica revocation, WS0 !211), revoking a compromised replica

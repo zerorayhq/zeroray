@@ -33,7 +33,11 @@ type Config struct {
 	rays        map[string]*edgev1.Ray         // by ray ID
 	revokedCert map[string]bool                // revoked component certificate serials
 	trustPool   *x509.CertPool
-	grantKeys   []grant.Key // IF-5 verification keys
+	grantKeys   []grant.Key               // IF-5 verification keys
+	acme        map[string]*acmeChallenge // TLS-ALPN-01 challenge by host (ADR-0053)
+	// SkippedChanges counts delta changes of unknown types that were
+	// skipped (ADR-0053 decision 6).
+	SkippedChanges int
 }
 
 type serverCert struct {
@@ -173,6 +177,7 @@ func (s *ConfigStore) Apply(resp *edgev1.WatchConfigResponse, first bool) error 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var snap *edgev1.ConfigSnapshot
+	skipped := 0
 	switch u := resp.GetUpdate().(type) {
 	case *edgev1.WatchConfigResponse_Snapshot:
 		snap = proto.Clone(u.Snapshot).(*edgev1.ConfigSnapshot)
@@ -182,9 +187,7 @@ func (s *ConfigStore) Apply(resp *edgev1.WatchConfigResponse, first bool) error 
 			return errors.New("edge: configuration delta without a snapshot")
 		}
 		snap = proto.Clone(prev.Snapshot).(*edgev1.ConfigSnapshot)
-		if err := applyDelta(snap, u.Delta); err != nil {
-			return err
-		}
+		skipped = applyDelta(snap, u.Delta)
 	default:
 		return errors.New("edge: empty configuration message")
 	}
@@ -192,6 +195,7 @@ func (s *ConfigStore) Apply(resp *edgev1.WatchConfigResponse, first bool) error 
 	if err != nil {
 		return err
 	}
+	cfg.SkippedChanges = skipped
 	s.cur.Store(cfg)
 	for _, fn := range s.listeners {
 		fn(cfg)
@@ -199,8 +203,13 @@ func (s *ConfigStore) Apply(resp *edgev1.WatchConfigResponse, first bool) error 
 	return nil
 }
 
-func applyDelta(snap *edgev1.ConfigSnapshot, d *edgev1.ConfigDelta) error {
-	for i, ch := range d.GetChanges() {
+// applyDelta applies the changes of d to snap and returns how many it
+// skipped: a change whose type this build does not know (a newer control
+// plane) is skipped and the rest applied (ADR-0053 decision 6). Snapshots
+// already ignore unknown fields the same way.
+func applyDelta(snap *edgev1.ConfigSnapshot, d *edgev1.ConfigDelta) int {
+	skipped := 0
+	for _, ch := range d.GetChanges() {
 		switch c := ch.GetChange().(type) {
 		case *edgev1.ConfigChange_UpsertApplication:
 			snap.Applications = upsert(snap.Applications, c.UpsertApplication, (*edgev1.Application).GetApplicationId)
@@ -230,12 +239,19 @@ func applyDelta(snap *edgev1.ConfigSnapshot, d *edgev1.ConfigDelta) error {
 			snap.GrantKeys = c.ReplaceGrantKeys
 		case *edgev1.ConfigChange_ReplaceTunnelMap:
 			snap.TunnelMap = c.ReplaceTunnelMap
+		case *edgev1.ConfigChange_UpsertAcmeChallenge:
+			snap.AcmeChallenges = upsert(snap.AcmeChallenges, c.UpsertAcmeChallenge, acmeKey)
+		case *edgev1.ConfigChange_DeleteAcmeChallenge:
+			snap.AcmeChallenges = remove(snap.AcmeChallenges, c.DeleteAcmeChallenge.GetHost()+"/"+c.DeleteAcmeChallenge.GetToken(), acmeKey)
 		default:
-			return fmt.Errorf("edge: configuration change %d is empty or unknown", i)
+			skipped++
 		}
 	}
-	return nil
+	return skipped
 }
+
+// acmeKey is the key of an ACME challenge: host and token.
+func acmeKey(c *edgev1.AcmeChallenge) string { return c.GetHost() + "/" + c.GetToken() }
 
 func upsert[T any](list []T, v T, key func(T) string) []T {
 	k := key(v)
@@ -302,6 +318,9 @@ func buildConfig(revision uint64, snap *edgev1.ConfigSnapshot) (*Config, error) 
 		c.grantKeys = append(c.grantKeys, grant.Key{KID: k.GetKeyId(), Public: ed25519.PublicKey(k.GetPublicKey()),
 			NotBefore: k.GetNotBefore().AsTime(), NotAfter: k.GetNotAfter().AsTime()})
 	}
+	var skippedACME []error
+	c.acme, skippedACME = buildAcmeChallenges(snap.GetAcmeChallenges())
+	c.Skipped = append(c.Skipped, skippedACME...)
 	tb := snap.GetTrustBundle()
 	for _, s := range tb.GetRevokedCertificateSerials() {
 		c.revokedCert[strings.ToLower(s)] = true

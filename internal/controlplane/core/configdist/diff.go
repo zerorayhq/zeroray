@@ -3,6 +3,7 @@ package configdist
 import (
 	"context"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -59,6 +60,15 @@ func Diff(from, to *state) []*edgev1.ConfigChange {
 		},
 		func(x *edgev1.IdentityProvider) *edgev1.ConfigChange {
 			return &edgev1.ConfigChange{Change: &edgev1.ConfigChange_UpsertIdentityProvider{UpsertIdentityProvider: x}}
+		})
+	keyed(&out, a.GetAcmeChallenges(), b.GetAcmeChallenges(), acmeChallengeKey,
+		func(k string) *edgev1.ConfigChange {
+			host, token, _ := strings.Cut(k, "/")
+			return &edgev1.ConfigChange{Change: &edgev1.ConfigChange_DeleteAcmeChallenge{
+				DeleteAcmeChallenge: &edgev1.AcmeChallengeKey{Host: host, Token: token}}}
+		},
+		func(x *edgev1.AcmeChallenge) *edgev1.ConfigChange {
+			return &edgev1.ConfigChange{Change: &edgev1.ConfigChange_UpsertAcmeChallenge{UpsertAcmeChallenge: x}}
 		})
 	if !proto.Equal(a.GetSettings(), b.GetSettings()) {
 		out = append(out, &edgev1.ConfigChange{Change: &edgev1.ConfigChange_ReplaceSettings{ReplaceSettings: b.GetSettings()}})

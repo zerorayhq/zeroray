@@ -323,6 +323,12 @@ func TestACMEValidation(t *testing.T) {
 	if _, err := createACMECert(t, e, []string{"*.example.com"}, &acmeBody{DirectoryUrl: dir, Challenge: challenge(ChallengeTLSALPN01)}); problemCode(err) != "wildcard_needs_dns01" {
 		t.Errorf("wildcard with tls-alpn-01: %v", err)
 	}
+	// The data plane publisher answers TLS-ALPN-01 only (ADR-0053 decision
+	// 1): HTTP-01 stays refused (FR-CRT-01).
+	e.s.challenges = alpnOnlyPublisher{&testPublisher{}}
+	if _, err := createACMECert(t, e, []string{"a.example.com"}, &acmeBody{DirectoryUrl: dir, Challenge: challenge(ChallengeHTTP01)}); problemCode(err) != "challenge_not_available" {
+		t.Errorf("http-01 with a TLS-ALPN-01 publisher: %v", err)
+	}
 	if len(*kicked) != 0 {
 		t.Fatal("invalid settings started an order")
 	}
@@ -411,3 +417,9 @@ func TestACMEAndUploadAsRuntimeRole(t *testing.T) {
 		}
 	}
 }
+
+// alpnOnlyPublisher is a publisher that serves TLS-ALPN-01 only, like the
+// control plane's data plane publisher (ADR-0053).
+type alpnOnlyPublisher struct{ *testPublisher }
+
+func (alpnOnlyPublisher) Supports(t string) bool { return t == ChallengeTLSALPN01 }

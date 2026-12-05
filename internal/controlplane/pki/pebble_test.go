@@ -6,9 +6,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -315,7 +317,17 @@ func (tp *testPublisher) Present(_ context.Context, ch Challenge) error {
 	case ChallengeHTTP01:
 		tp.http01[ch.Token] = ch.KeyAuthorization
 	case ChallengeTLSALPN01:
-		tp.alpn[ch.Host] = ch.Certificate
+		// Like a data plane replica: the validation certificate comes from
+		// host and key authorization alone (ADR-0053 decision 3), so Pebble
+		// accepting it proves that the key authorization is right.
+		if !ch.ExpiresAt.After(time.Now()) {
+			return fmt.Errorf("challenge for %s expires at %s", ch.Host, ch.ExpiresAt)
+		}
+		c, err := tlsALPN01Certificate(ch.Host, ch.KeyAuthorization)
+		if err != nil {
+			return err
+		}
+		tp.alpn[ch.Host] = c
 	default:
 		return fmt.Errorf("unexpected challenge %s", ch.Type)
 	}
@@ -356,4 +368,28 @@ func (tp *testPublisher) CleanUp(_ context.Context, ch Challenge) error {
 	delete(tp.alpn, ch.Host)
 	tp.cleaned = append(tp.cleaned, ch.Type+" "+ch.Host)
 	return nil
+}
+
+// tlsALPN01Certificate builds an RFC 8737 validation certificate for host
+// from the key authorization: one dNSName and the critical
+// id-pe-acmeIdentifier extension holding the DER OCTET STRING of the
+// SHA-256 digest.
+func tlsALPN01Certificate(host, keyAuthorization string) (*tls.Certificate, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256([]byte(keyAuthorization))
+	value, err := asn1.Marshal(sum[:])
+	if err != nil {
+		return nil, err
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: host}, DNSNames: []string{host},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		ExtraExtensions: []pkix.Extension{{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 1, 31}, Critical: true, Value: value}}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+	if err != nil {
+		return nil, err
+	}
+	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
 }

@@ -5,7 +5,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
@@ -59,29 +58,44 @@ type DNSProvider interface {
 
 // Challenge is an HTTP-01 or TLS-ALPN-01 challenge response that the data
 // planes must serve for Host while an order is validated (section 5.11).
+// It carries no private key: for TLS-ALPN-01 every data plane replica
+// builds the RFC 8737 validation certificate and its throwaway key from
+// Host and KeyAuthorization itself (ADR-0053 decision 3).
 type Challenge struct {
 	// Type is ChallengeHTTP01 or ChallengeTLSALPN01.
 	Type string
-	// Host is the DNS name being validated.
+	// Host is the DNS name being validated, lower case, never a wildcard.
 	Host string
 	// Token is the challenge token. For HTTP-01 the response is served at
 	// /.well-known/acme-challenge/<Token>.
 	Token string
-	// KeyAuthorization is the HTTP-01 response body.
+	// KeyAuthorization is "<token>.<account key thumbprint>" (RFC 8555
+	// section 8.1): the HTTP-01 response body, and for TLS-ALPN-01 the
+	// value whose SHA-256 digest the validation certificate carries.
 	KeyAuthorization string
-	// Certificate is the TLS-ALPN-01 certificate, served for Host on
-	// connections that negotiate the ALPN protocol "acme-tls/1".
-	Certificate *tls.Certificate
+	// ExpiresAt is the expiry of the authorization; the data planes stop
+	// answering the challenge after it even if CleanUp never arrives.
+	ExpiresAt time.Time
 }
 
 // ChallengePublisher delivers HTTP-01 and TLS-ALPN-01 responses to every
 // data plane replica and removes them again. Without one, only DNS-01 is
-// available (ADR-0045).
+// available (ADR-0045). The control plane's publisher (ADR-0053, ADR-0076)
+// supports TLS-ALPN-01 only; see ChallengeTypes.
 type ChallengePublisher interface {
 	// Present returns once every data plane replica serves ch.
 	Present(ctx context.Context, ch Challenge) error
 	// CleanUp stops serving ch.
 	CleanUp(ctx context.Context, ch Challenge) error
+}
+
+// ChallengeTypes is implemented by a ChallengePublisher that serves only
+// some challenge types; createCertificate refuses the others with 422
+// challenge_not_available.
+type ChallengeTypes interface {
+	// Supports reports whether challenge type t (ChallengeHTTP01 or
+	// ChallengeTLSALPN01) is served.
+	Supports(t string) bool
 }
 
 // acmeSettings is the acme column of certificates and the IF-1
@@ -122,8 +136,8 @@ func (s *Service) validateACME(a *acmeSettings, hosts []string) error {
 		if a.DNSProvider != "" {
 			return invalid("field_not_applicable", "acme.dns_provider applies to challenge dns-01 only.")
 		}
-		if s.challenges == nil {
-			return invalid("challenge_not_available", "Challenge "+a.Challenge+" is not available on this installation; use dns-01.")
+		if !s.challengeAvailable(a.Challenge) {
+			return invalid("challenge_not_available", "Challenge "+a.Challenge+" is not available on this installation; use "+s.availableChallenges()+".")
 		}
 		for _, h := range hosts {
 			if strings.HasPrefix(h, "*.") {
@@ -515,7 +529,13 @@ func (s *Service) authorize(ctx context.Context, cl *acme.Client, a acmeSettings
 	if chal == nil {
 		return fmt.Errorf("acme: the CA offers no %s challenge for %s", a.Challenge, host)
 	}
-	cleanup, err := s.present(ctx, cl, a, authz.Identifier.Value, host, chal)
+	expires := authz.Expires
+	if expires.IsZero() {
+		// The CA names no expiry: the challenge is needed at most for the
+		// rest of this order.
+		expires = s.now().Add(acmeOrderTimeout)
+	}
+	cleanup, err := s.present(ctx, cl, a, strings.ToLower(authz.Identifier.Value), host, chal, expires)
 	if err != nil {
 		return err
 	}
@@ -531,7 +551,7 @@ func (s *Service) authorize(ctx context.Context, cl *acme.Client, a acmeSettings
 
 // present publishes the response to chal and returns the function that
 // removes it again.
-func (s *Service) present(ctx context.Context, cl *acme.Client, a acmeSettings, domain, host string, chal *acme.Challenge) (func(), error) {
+func (s *Service) present(ctx context.Context, cl *acme.Client, a acmeSettings, domain, host string, chal *acme.Challenge, expires time.Time) (func(), error) {
 	cleanupCtx := func() (context.Context, context.CancelFunc) {
 		return context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	}
@@ -565,23 +585,16 @@ func (s *Service) present(ctx context.Context, cl *acme.Client, a acmeSettings, 
 			}
 		}, nil
 	case ChallengeHTTP01, ChallengeTLSALPN01:
-		if s.challenges == nil {
+		if !s.challengeAvailable(a.Challenge) {
 			return nil, fmt.Errorf("acme: challenge %s is not available on this installation", a.Challenge)
 		}
-		ch := Challenge{Type: a.Challenge, Host: domain, Token: chal.Token}
-		if a.Challenge == ChallengeHTTP01 {
-			ka, err := cl.HTTP01ChallengeResponse(chal.Token)
-			if err != nil {
-				return nil, err
-			}
-			ch.KeyAuthorization = ka
-		} else {
-			cert, err := cl.TLSALPN01ChallengeCert(chal.Token, domain)
-			if err != nil {
-				return nil, err
-			}
-			ch.Certificate = &cert
+		// HTTP01ChallengeResponse is the key authorization, which is also
+		// the input of the TLS-ALPN-01 digest (RFC 8737 section 3).
+		ka, err := cl.HTTP01ChallengeResponse(chal.Token)
+		if err != nil {
+			return nil, err
 		}
+		ch := Challenge{Type: a.Challenge, Host: domain, Token: chal.Token, KeyAuthorization: ka, ExpiresAt: expires}
 		if err := s.challenges.Present(ctx, ch); err != nil {
 			return nil, fmt.Errorf("%s response for %s: %w", a.Challenge, host, err)
 		}
@@ -594,6 +607,27 @@ func (s *Service) present(ctx context.Context, cl *acme.Client, a acmeSettings, 
 		}, nil
 	}
 	return nil, fmt.Errorf("acme: unknown challenge %q", a.Challenge)
+}
+
+// challengeAvailable reports whether the data planes can answer challenge
+// type t (HTTP-01 or TLS-ALPN-01) through the configured publisher.
+func (s *Service) challengeAvailable(t string) bool {
+	if s.challenges == nil {
+		return false
+	}
+	if ct, ok := s.challenges.(ChallengeTypes); ok {
+		return ct.Supports(t)
+	}
+	return true
+}
+
+// availableChallenges names the challenge types to suggest when one is not
+// available.
+func (s *Service) availableChallenges() string {
+	if s.challengeAvailable(ChallengeTLSALPN01) {
+		return "dns-01 or tls-alpn-01"
+	}
+	return "dns-01"
 }
 
 // coversHosts checks that leaf is valid for every host name, wildcards
