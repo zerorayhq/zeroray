@@ -175,7 +175,8 @@ argument-free stop command); it reads
 
 Third-party images are pinned by tag and digest (`images.<name>.digest` in the chart, `@sha256:` in the
 `deploy/` Dockerfiles). SBOMs, signatures and the licence notice of the release images come from
-`deploy/supply-chain/` (ADR-0048, see its README).
+`deploy/supply-chain/` (ADR-0048, see its README), and so does their vulnerability scan, which refuses a release
+with a critical vulnerability that has a fix (ADR-0078).
 
 ## Status in M1
 

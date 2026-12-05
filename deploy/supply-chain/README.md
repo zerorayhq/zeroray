@@ -1,7 +1,8 @@
 # Supply chain tooling
 
-SBOMs, signatures and the third-party licence notice of the release images (specification section 8.4,
-ADR-0048). The CI job of the default branch runs these after the images are pushed; they also run by hand.
+SBOMs, signatures, the third-party licence notice and the vulnerability scan of the release images
+(specification section 8.4, ADR-0048, ADR-0078). The release workflow runs these after the images are pushed;
+they also run by hand.
 
 ```sh
 docker login ghcr.io
@@ -9,11 +10,12 @@ deploy/supply-chain/sbom.sh out/sbom ghcr.io/zerorayhq/zeroray/ray:v0.3.0 ...
 COSIGN_PRIVATE_KEY=... COSIGN_PASSWORD=... deploy/supply-chain/sign.sh out/sbom
 python3 deploy/supply-chain/notices.py out/sbom          # out/sbom/THIRD_PARTY_NOTICES.md
 deploy/supply-chain/verify.sh ghcr.io/zerorayhq/zeroray/ray:v0.3.0
+deploy/supply-chain/vuln-scan.sh out/scan ghcr.io/zerorayhq/zeroray/ray:v0.3.0 ...   # out/scan/report.md
 ```
 
 | File | Purpose |
 | --- | --- |
-| `tools.sh` | Pinned Syft, cosign and crane, installed with `go install` into `bin/supply-chain` |
+| `tools.sh` | Pinned Syft, cosign, crane and Trivy, installed with `go install` into `bin/supply-chain` |
 | `sbom.sh` | SPDX 2.3 JSON SBOM per image and platform, and `images.txt`; turns on Syft's Go module licence search (module cache, then the Go module proxy) |
 | `sign.sh` | cosign signature of every image (recursive) and signed SBOM attestation per platform |
 | `signing-config.json` | No certificate authority, transparency log or timestamp authority: nothing goes to public Sigstore services |
@@ -22,6 +24,9 @@ deploy/supply-chain/verify.sh ghcr.io/zerorayhq/zeroray/ray:v0.3.0
 | `image-licences.sh` | Licence texts for `/licenses` of an image, run in the build stage of `cmd/*/Dockerfile`: ZeroRay's `LICENSE`, the Go standard library's, and the licence files of every module in the binary's build information; fails on a module without one |
 | `licence-overrides.json` | Reviewed licences for components whose SBOM entry has none, keyed by package URL (with or without version), each with a reason |
 | `extra-components.json` | Components a scan cannot see or cannot license, per image: built from source inside the guacd base image (`ray`; update with `GUACD_IMAGE`), and the Go binaries of the step-ca base image (`acme-ca`; update with the `FROM` of `deploy/acme-ca/Dockerfile`) |
+| `vuln-scan.sh` | Trivy scan of every image for every platform in the registry (JSON, SARIF and table per platform image), then `vuln_gate.py`; exits 1 when the policy refuses the images (ADR-0078) |
+| `vuln_gate.py` | Scan policy: a CRITICAL vulnerability with a fix and no valid exception fails; HIGH with a fix, unfixed findings and end-of-life operating systems are reported; writes `report.md` and `summary.txt` |
+| `vuln-exceptions.json` | Reviewed exceptions of the scan: vulnerability ID, optional image names and package, a reason and an expiry date at most 180 days ahead; an expired entry stops applying |
 | `cosign.pub` | Public key; added by the maintainer who creates the key pair (not yet present) |
 
 Secrets: `COSIGN_PRIVATE_KEY` and `COSIGN_PASSWORD`, stored as GitHub Actions secrets of the release
@@ -34,5 +39,14 @@ Go module licences: Syft lists the modules of every Go binary from its build inf
 binaries of the ACME CA image. If a module still has no licence, or only unclassified `LicenseRef-*` terms, `notices.py` writes the notice, lists the module under
 "Components without a detected licence", and exits 1; re-run the release job (a transient proxy error) or add a reviewed
 entry to `licence-overrides.json`. For an offline run set `SYFT_GOLANG_SEARCH_REMOTE_LICENSES=false` and expect the gaps.
+
+Vulnerability scan (ADR-0078): `vuln-scan.sh` downloads Trivy's vulnerability database once per run (from
+`mirror.gcr.io`, falling back to `ghcr.io`) into `TRIVY_CACHE_DIR` (default `bin/trivy-cache`) and judges every
+image against it. It ignores any `trivy.yaml` or `.trivyignore` in the working directory: the only exceptions are
+the entries of `vuln-exceptions.json`, each added and renewed through a reviewed pull request. To accept a finding,
+add an entry with the narrowest scope (`images`, `package`), a reason that says why ZeroRay is not affected and
+what removes the entry, and an expiry; prefer fixing the image (a newer base, or `apt-get upgrade` in the build as
+in `deploy/acme-ca/Dockerfile`). `SCAN_INSECURE_REGISTRY=1` scans a plain HTTP registry such as the nightly job's
+local one.
 
 Tests: `python3 -m unittest discover -s deploy/supply-chain -p 'test_*.py'` (also run by `go test ./deploy/`).

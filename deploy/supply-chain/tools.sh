@@ -15,6 +15,10 @@ COSIGN_MODULE=github.com/sigstore/cosign/v3/cmd/cosign
 COSIGN_VERSION=v3.1.6
 CRANE_MODULE=github.com/google/go-containerregistry/cmd/crane
 CRANE_VERSION=v0.22.1
+# Vulnerability scanner of the release images (ADR-0078); its database is
+# downloaded at scan time (vuln-scan.sh).
+TRIVY_MODULE=github.com/aquasecurity/trivy/cmd/trivy
+TRIVY_VERSION=v0.76.2
 
 # Default platforms of the release images (Makefile PLATFORMS).
 PLATFORMS=${PLATFORMS:-linux/amd64,linux/arm64}
@@ -42,6 +46,7 @@ ensure_tools() {
       syft) ensure_tool syft "$SYFT_MODULE" "$SYFT_VERSION" ;;
       cosign) ensure_tool cosign "$COSIGN_MODULE" "$COSIGN_VERSION" ;;
       crane) ensure_tool crane "$CRANE_MODULE" "$CRANE_VERSION" ;;
+      trivy) ensure_tool trivy "$TRIVY_MODULE" "$TRIVY_VERSION" ;;
       *) sc_die "unknown tool $t" ;;
     esac
   done
