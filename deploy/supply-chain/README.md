@@ -16,7 +16,7 @@ deploy/supply-chain/vuln-scan.sh out/scan ghcr.io/zerorayhq/zeroray/ray:0.3.0 ..
 
 | File | Purpose |
 | --- | --- |
-| `tools.sh` | Pinned Syft, cosign, crane and Trivy: a binary on `PATH` that reports exactly the pinned version is used (linked into `bin/supply-chain`), otherwise the pinned version is installed with `go install` into `bin/supply-chain` |
+| `tools.sh` | Pinned Syft, cosign, crane and Trivy, installed with `go install` into `bin/supply-chain`; a cosign or crane on `PATH` that reports exactly the pinned version is used instead (linked into `bin/supply-chain`, its version checked again on every run); Syft and Trivy never come from `PATH` |
 | `sbom.sh` | SPDX 2.3 JSON SBOM per image and platform, and `images.txt` (index and platform digest, SBOM file and its sha256); turns on Syft's Go module licence search (module cache, then the Go module proxy) |
 | `sign.sh` | Keyless cosign signature of every image (recursive) and of other artifacts by digest (the Helm chart), and a blob signature with a Sigstore bundle (`<file>.sigstore.json`) for every SBOM and `images.txt`, so only hashes go to Rekor; `--blob <file>...` signs only the given files that way (the release's `SHA256SUMS`); needs the GitHub Actions OIDC token (ADR-0079) |
 | `sign_plan.py` | What is signed: the image index digests the vulnerability scan recorded (`refs`), the check that the SBOM digests are the scanned ones (`compare`), the chart digest from `helm push` (`chart-ref`), and the verification policy (`policy`) |

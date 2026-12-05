@@ -449,6 +449,14 @@ class ScriptsTest(unittest.TestCase):
                                   "--certificate-oidc-issuer", sign_plan.OIDC_ISSUER,
                                   "--bundle", sums + ".sigstore.json", sums]])
 
+    def test_verify_sums_with_no_asset_present_fails(self):
+        d = self.release_dir()
+        for n in ("zeroray-ray-linux-amd64", "supply-chain.tar.gz", "zeroray-0.1.0.tgz"):
+            os.remove(os.path.join(d, n))
+        res = self.run_script("verify.sh", "--sums", os.path.join(d, "SHA256SUMS"))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("none of its 3 assets is in", res.stderr)
+
     def test_verify_sums_with_sboms_and_images(self):
         d = self.release_dir()
         res = self.run_script("verify.sh", "--sums", os.path.join(d, "SHA256SUMS"), "--sboms", self.verified_sboms(),
@@ -519,21 +527,28 @@ class ScriptsTest(unittest.TestCase):
         pd = "sha256:" + hashlib.sha256(f"linux/{arch}".encode()).hexdigest()
         config = "sha256:" + hashlib.sha256(f"config {pd}".encode()).hexdigest()
         rows = ["# archive reference manifest-digest config-digest"]
-        entries = [(n, f"{PREFIX}/{n}:0.1.0", pd, config) for n in self.ZERORAY]
+        # The config blob's content hashes to the config digest; the crane
+        # stub reports the same digest for the platform manifest.
+        entries = [(n, f"{PREFIX}/{n}:0.1.0", pd, config, f"config {pd}") for n in self.ZERORAY]
         if third_party:
-            entries.append(("postgresql", "docker.io/library/postgres:16", digest("pg"), digest("pg config")))
-        for name, ref, mdigest, cfg in entries:
+            entries.append(("postgresql", "docker.io/library/postgres:16", digest("pg"), digest("pg config"),
+                            "pg config"))
+        for name, ref, mdigest, cfg, content in entries:
             rows.append(f"{name} {ref} {mdigest} {cfg}")
-            work = os.path.join(self.tmp.name, "tar-" + name)
-            os.makedirs(work, exist_ok=True)
-            with open(os.path.join(work, "manifest.json"), "w") as fh:
-                fh.write('[{"Config": "sha256:%s", "RepoTags": [], "Layers": []}]' % cfg.split(":")[1])
-            subprocess.run(["tar", "-cf", os.path.join(b, "images", name + ".tar"), "-C", work, "manifest.json"],
-                           check=True)
+            self.image_tar(os.path.join(b, "images", name + ".tar"), cfg, content)
         with open(os.path.join(b, "images", "images.txt"), "w") as fh:
             fh.write("\n".join(rows) + "\n")
         self.write_bundle_sums(b)
         return sboms, b
+
+    def image_tar(self, path, cfg, content):
+        """A docker-style image archive (crane pull) whose manifest.json names the config blob cfg."""
+        work = tempfile.mkdtemp(dir=self.tmp.name)
+        with open(os.path.join(work, "manifest.json"), "w") as fh:
+            fh.write('[{"Config": "%s", "RepoTags": [], "Layers": []}]' % cfg)
+        with open(os.path.join(work, cfg), "w") as fh:
+            fh.write(content)
+        subprocess.run(["tar", "-cf", path, "-C", work, "manifest.json", cfg], check=True)
 
     @staticmethod
     def write_bundle_sums(b):
@@ -610,15 +625,37 @@ class ScriptsTest(unittest.TestCase):
 
     def test_verify_bundle_refuses_archive_with_other_config(self):
         sboms, b = self.bundle()
-        work = os.path.join(self.tmp.name, "tar-swap")
-        os.makedirs(work, exist_ok=True)
-        with open(os.path.join(work, "manifest.json"), "w") as fh:
-            fh.write('[{"Config": "sha256:%s"}]' % ("e" * 64))
-        subprocess.run(["tar", "-cf", os.path.join(b, "images", "acme-ca.tar"), "-C", work, "manifest.json"], check=True)
+        other = "other config"
+        self.image_tar(os.path.join(b, "images", "acme-ca.tar"), digest(other), other)
         self.write_bundle_sums(b)
         res = self.run_script("verify.sh", "--sboms", sboms, "--bundle", b, *self.refs())
         self.assertNotEqual(res.returncode, 0)
-        self.assertIn("images/acme-ca.tar carries config sha256:" + "e" * 64, res.stderr)
+        self.assertIn(f"images/acme-ca.tar carries a config with {digest(other)}, not", res.stderr)
+
+    def test_verify_bundle_hashes_the_config_blob_not_its_name_FR_CRT_03(self):
+        # Review of #229: an archive whose config file keeps the expected
+        # name but holds other content must fail.
+        sboms, b = self.bundle()
+        pd = "sha256:" + hashlib.sha256(b"linux/amd64").hexdigest()
+        cfg = digest(f"config {pd}")
+        self.image_tar(os.path.join(b, "images", "ray.tar"), cfg, "forged config with the expected name")
+        self.write_bundle_sums(b)
+        res = self.run_script("verify.sh", "--sboms", sboms, "--bundle", b, *self.refs())
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(f"images/ray.tar carries a config with {digest('forged config with the expected name')}, "
+                      f"not {cfg}", res.stderr)
+
+    def test_verify_bundle_refuses_missing_config_blob(self):
+        sboms, b = self.bundle()
+        pd = "sha256:" + hashlib.sha256(b"linux/amd64").hexdigest()
+        work = tempfile.mkdtemp(dir=self.tmp.name)
+        with open(os.path.join(work, "manifest.json"), "w") as fh:
+            fh.write('[{"Config": "%s"}]' % digest(f"config {pd}"))
+        subprocess.run(["tar", "-cf", os.path.join(b, "images", "ray.tar"), "-C", work, "manifest.json"], check=True)
+        self.write_bundle_sums(b)
+        res = self.run_script("verify.sh", "--sboms", sboms, "--bundle", b, *self.refs())
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("images/ray.tar has no config file", res.stderr)
 
     def test_verify_bundle_missing_zeroray_image_fails(self):
         sboms, b = self.bundle()
@@ -705,6 +742,38 @@ class ToolsTest(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertEqual(self.calls_made(), [["go", "install", f"github.com/sigstore/cosign/v3/cmd/cosign@{cosign}",
                                                   f"GOBIN={self.tools}"]], other)
+
+    def test_linked_tool_is_rechecked_on_every_run(self):
+        # Review of #229: a PATH binary replaced after it was linked must not
+        # be trusted on the marker file alone.
+        cosign = self.pins["COSIGN_VERSION"]
+        self.put("cosign", VERSIONED, f"GitVersion:    {cosign}")
+        self.put("go", GO)
+        res = self.ensure("cosign")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(os.path.islink(os.path.join(self.tools, "cosign")))
+        res = self.ensure("cosign")  # unchanged: still used, no go install
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls_made(), [])
+        self.put("cosign", VERSIONED, "GitVersion:    v9.9.9")  # replaced on PATH
+        res = self.ensure("cosign")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("is no longer cosign", res.stderr)
+        self.assertEqual(self.calls_made(), [["go", "install", f"github.com/sigstore/cosign/v3/cmd/cosign@{cosign}",
+                                              f"GOBIN={self.tools}"]])
+        # The link was removed before go install, so the PATH binary was not overwritten.
+        self.assertFalse(os.path.islink(os.path.join(self.tools, "cosign")))
+        with open(os.path.join(self.path, "cosign")) as f:
+            self.assertIn("v9.9.9", f.read())
+
+    def test_syft_and_trivy_never_come_from_path(self):
+        self.put("go", GO)
+        for tool in ("syft", "trivy"):
+            self.put(tool, VERSIONED, self.pins[f"{tool.upper()}_VERSION"])
+            res = self.ensure(tool)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertNotIn("using", res.stderr)
+        self.assertEqual([c[:2] for c in self.calls_made()], [["go", "install"], ["go", "install"]])
 
     def test_without_go_and_without_pinned_tool_fails_clearly(self):
         self.put("cosign", VERSIONED, "GitVersion:    v0.0.1")

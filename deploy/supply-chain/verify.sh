@@ -12,7 +12,8 @@
 # next to it): the Sigstore bundle of the file is checked (cosign verify-blob),
 # every line must be "<sha256>  <asset name>", and every listed asset that is
 # present in the same directory must have that sha256. Assets that were not
-# downloaded are skipped and counted. Only cosign is needed for this check;
+# downloaded are skipped and counted; at least one listed asset must be
+# present. Only cosign is needed for this check;
 # crane is installed only when an <image-ref> is given.
 #
 # With --bundle <dir> (an unpacked single-node bundle, zeroray-<version>-linux-
@@ -115,6 +116,8 @@ if [[ -n "$sums" ]]; then
     checked=$((checked + 1))
   done 3< "$sums"
   [[ $total -ge 1 ]] || sc_die "$sums lists no file"
+  [[ $checked -ge 1 ]] \
+    || sc_die "the signature of $sums is valid, but none of its $total assets is in $sums_dir: put the downloaded assets next to it"
   sc_log "verified $sums_name ($total assets); $checked present in $sums_dir match, $((total - checked)) not downloaded"
 fi
 
@@ -180,11 +183,16 @@ if [[ -n "$bundle" ]]; then
     want=$(crane manifest "$repo@$manifest" | python3 -c 'import json, sys; print(json.load(sys.stdin)["config"]["digest"])') \
       || sc_die "cannot read the manifest of $repo@$manifest"
     [[ "$want" == "$config" ]] || sc_die "bundle: $file records config $config, but $repo@$manifest has config $want"
-    packed=$(tar -xOf "$bundle/images/$file.tar" manifest.json | python3 -c '
-import json, re, sys
-m = re.search(r"([0-9a-f]{64})", json.load(sys.stdin)[0]["Config"])
-print("sha256:" + m.group(1) if m else "")') || sc_die "cannot read $bundle/images/$file.tar"
-    [[ "$packed" == "$config" ]] || sc_die "bundle: images/$file.tar carries config ${packed:-none}, not $config"
+    # The archive's manifest.json names its config file; its content must
+    # hash to the recorded config digest (the file name alone proves nothing).
+    cfgpath=$(tar -xOf "$bundle/images/$file.tar" manifest.json | python3 -c '
+import json, sys
+print(json.load(sys.stdin)[0]["Config"])') || sc_die "cannot read manifest.json of $bundle/images/$file.tar"
+    [[ -n "$cfgpath" ]] || sc_die "bundle: images/$file.tar names no config file"
+    packed=$(tar -xOf "$bundle/images/$file.tar" "$cfgpath" | sha256sum | cut -d' ' -f1) \
+      || sc_die "bundle: images/$file.tar has no config file $cfgpath"
+    [[ "sha256:$packed" == "$config" ]] \
+      || sc_die "bundle: images/$file.tar carries a config with sha256:$packed, not $config"
     seen[$file]=1
     sc_log "bundle: $file is $repo@$manifest of the verified index $index"
   done 3< "$bundle/images/images.txt"

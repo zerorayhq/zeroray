@@ -157,6 +157,14 @@ It runs the cosign and crane versions pinned in `deploy/supply-chain/tools.sh` (
   tar xzf go-containerregistry_Linux_x86_64.tar.gz crane && sudo install -m 0755 crane /usr/local/bin/crane
   ```
 
+  A checksum file downloaded from the same release page shows only that the download is intact, not that it
+  is genuine: whoever could replace a binary there could replace its checksum too. These binaries become the
+  tools that decide whether ZeroRay's signatures are valid, so for authenticity verify them as their projects
+  document: cosign's release artifacts are themselves signed with Sigstore (see the installation and
+  verification instructions in Sigstore's cosign documentation, docs.sigstore.dev), and go-containerregistry
+  publishes SLSA provenance with its releases. If you cannot do that, use the `go install` path below, where
+  the Go checksum database (`sum.golang.org`) authenticates the source modules.
+
 - Otherwise it builds them once with `go install` into `bin/supply-chain`, which needs Go and network access to
   `proxy.golang.org` and `sum.golang.org`. The first run takes about five minutes. An older Go, such as
   Ubuntu 24.04's `golang-go` 1.22, works only because it downloads the newer Go toolchain that cosign requires.

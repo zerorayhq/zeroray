@@ -65,8 +65,9 @@ def section(prefix, version, images, status, signed, identity, scan_summary):
                  "(signed: every image, the chart, and each SBOM and `images.txt` with a `.sigstore.json` bundle)")
     lines.append("- Vulnerability scan of every image and platform (ADR-0078): `image-scan-report.md`, with the "
                  f"JSON, SARIF and table reports in `image-scan.tar.gz` ({scan_summary})")
-    lines.append("- `SHA256SUMS`: the sha256 of every other release asset (binaries, bundles, chart package, "
-                 "`supply-chain.tar.gz`, scan files), signed with a Sigstore bundle (`SHA256SUMS.sigstore.json`)")
+    lines.append("- `SHA256SUMS`: the sha256 of every release asset except its own Sigstore bundle (binaries, "
+                 "bundles, chart package, `supply-chain.tar.gz`, scan files), signed with a Sigstore bundle "
+                 "(`SHA256SUMS.sigstore.json`)")
     lines += [
         "",
         "### Signatures",

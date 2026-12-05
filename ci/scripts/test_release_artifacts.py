@@ -52,7 +52,7 @@ class ReleaseArtifactsTest(unittest.TestCase):
     def test_signed_sha256sums_and_check_command_FR_CRT_03(self):
         # Issue #226: one signed SHA256SUMS over every release asset.
         text = self.section()
-        self.assertIn("- `SHA256SUMS`: the sha256 of every other release asset", text)
+        self.assertIn("- `SHA256SUMS`: the sha256 of every release asset except its own Sigstore bundle", text)
         self.assertIn("cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \\\n"
                       f"  --certificate-identity '{IDENTITY}' \\\n"
                       "  --certificate-oidc-issuer https://token.actions.githubusercontent.com\n"
