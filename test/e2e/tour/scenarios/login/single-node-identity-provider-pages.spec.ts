@@ -93,7 +93,8 @@ feature('login.single-node-identity-provider-pages', async ({ anonymous, profile
     expect(title, 'login page title').not.toMatch(/development|fixture/i);
     const header = loginPage.locator('#kc-header-wrapper, #kc-header');
     if ((await header.count()) > 0) {
-      const text = (await header.first().innerText()).trim();
+      // The text as served: the theme shows the header in capitals (CSS).
+      const text = ((await header.first().textContent()) ?? '').replace(/\s+/g, ' ').trim();
       expect(text, 'login page header').toContain(displayName);
       expect(text, 'login page header').not.toMatch(/development|fixture/i);
     }
