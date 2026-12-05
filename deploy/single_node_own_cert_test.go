@@ -99,6 +99,16 @@ func TestSingleNodeOwnCertificateChecks_NFR_OPS_01(t *testing.T) {
 	wild, wildKey := ca.leaf(t, dir, "wild", 30*24*time.Hour, "*.zeroray.test")
 	narrow, narrowKey := ca.leaf(t, dir, "narrow", 30*24*time.Hour, "portal.zeroray.test", "admin.zeroray.test", "keycloak.zeroray.test")
 	short, shortKey := ca.leaf(t, dir, "short", time.Hour, "*.zeroray.test")
+	// Public roots as the control plane image has them: one directory
+	// with the test root (trusted), one without it.
+	publicWith, publicWithout := filepath.Join(dir, "public-with"), filepath.Join(dir, "public-without")
+	for _, d := range []string{publicWith, publicWithout} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, filepath.Join(publicWith, "Test_root.crt"), ca.pem)
+	write(t, filepath.Join(publicWithout, "Other_root.crt"), other.pem)
 	// A root file that also holds the CA's private key.
 	caWithKey := filepath.Join(dir, "ca-with-key.pem")
 	write(t, caWithKey, append(append([]byte{}, ca.pem...), ca.keyPEM...))
@@ -115,10 +125,15 @@ func TestSingleNodeOwnCertificateChecks_NFR_OPS_01(t *testing.T) {
 		// Without TLS_CA_FILE the control plane gets no extra root: a
 		// privately signed certificate would break every login (review of
 		// #212), so it is refused before anything changes.
-		{"private root, no TLS_CA_FILE", wild, wildKey, "", "", "not publicly trusted", nil},
-		// A root the system store trusts (openssl reads SSL_CERT_FILE as
-		// its default store) needs no TLS_CA_FILE.
-		{"root in the system store, no TLS_CA_FILE", wild, wildKey, "", "", "TLS: own certificate", []string{"SSL_CERT_FILE=" + caFile}},
+		{"private root, no TLS_CA_FILE", wild, wildKey, "", "", "not publicly trusted", []string{"PUBLIC_ROOTS_DIR=" + publicWithout}},
+		// A company root in the host's store (update-ca-certificates; openssl
+		// reads SSL_CERT_FILE as its default store) is not enough: the
+		// control plane image trusts only the public roots (re-review of #212).
+		{"company root in the host store only", wild, wildKey, "", "", "not publicly trusted",
+			[]string{"SSL_CERT_FILE=" + caFile, "PUBLIC_ROOTS_DIR=" + publicWithout}},
+		// A certificate that chains to a public root needs no TLS_CA_FILE.
+		{"public root, no TLS_CA_FILE", wild, wildKey, "", "", "TLS: own certificate", []string{"PUBLIC_ROOTS_DIR=" + publicWith}},
+		{"no public roots on the host", wild, wildKey, "", "", "no public root certificates", []string{"PUBLIC_ROOTS_DIR=" + filepath.Join(dir, "missing")}},
 		{"root file with a private key", wild, wildKey, caWithKey, "", "contains a private key", nil},
 		{"encrypted key", wild, encKey, caFile, "", "encrypted with a passphrase", nil},
 		{"names without the application", narrow, narrowKey, caFile, "wiki=http://10.0.0.2:80", "does not cover wiki.zeroray.test", nil},
@@ -129,6 +144,7 @@ func TestSingleNodeOwnCertificateChecks_NFR_OPS_01(t *testing.T) {
 		{"certificate only", wild, "", "", "", "set TLS_CERT_FILE and TLS_KEY_FILE together", nil},
 		{"root only", "", "", caFile, "", "set TLS_CERT_FILE and TLS_KEY_FILE together", nil},
 		{"not a certificate", wildKey, wildKey, "", "", "is not a PEM certificate", nil},
+		{"TLS_CA_DROP not a switch", wild, wildKey, caFile, "", "TLS_CA_DROP must be 1, 0 or empty", []string{"TLS_CA_DROP=yes"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := append([]string{"TLS_CERT_FILE=" + tc.cert, "TLS_KEY_FILE=" + tc.key, "TLS_CA_FILE=" + tc.ca, "APPS=" + tc.apps}, tc.env...)
@@ -307,7 +323,8 @@ func TestControlPlaneExtraRootCAs_FR_IDN_01(t *testing.T) {
 // node's address, with the run's root when TLS_CA_FILE is set, and names
 // what does not answer (review of #212).
 func TestSingleNodeVerifyFront_FR_IDN_01(t *testing.T) {
-	const fake = `curl() {
+	const fake = `kubectl() { echo "${NODE_IP-10.0.0.9}"; }
+curl() {
   echo "curl $*" >> "$STUB_LOG"
   case "$*" in
     *admin.zeroray.test*) echo "${ADMIN_CODE:-200}" ;;
@@ -328,12 +345,63 @@ verify_front && echo verified`
 			t.Errorf("no check with %q\n%s", want, r.calls)
 		}
 	}
-	r, _ = runSourced(t, "", fake, "ADMIN_CODE=502", "VERIFY_FRONT_SECONDS=0")
+	roots := t.TempDir()
+	write(t, filepath.Join(roots, "Public.crt"), newTestCA(t, "Public root").pem)
+	r, _ = runSourced(t, "", fake, "ADMIN_CODE=502", "VERIFY_FRONT_SECONDS=0", "PUBLIC_ROOTS_DIR="+roots)
 	if strings.Contains(r.out, "verified") || !strings.Contains(r.out, "https://admin.zeroray.test/api/admin/v1/auth/login-options (HTTP 502)") ||
 		!strings.Contains(r.out, "Let's Encrypt") {
 		t.Errorf("admin 502 on the Let's Encrypt path:\n%s", r.out)
 	}
-	if strings.Contains(r.calls, "--cacert") {
-		t.Errorf("--cacert without TLS_CA_FILE\n%s", r.calls)
+	// Without TLS_CA_FILE: the public roots, not the host's store.
+	if !strings.Contains(r.calls, "public-roots.crt --resolve") {
+		t.Errorf("without TLS_CA_FILE the check does not use the public roots\n%s", r.calls)
+	}
+	// The portal accepts 2xx and 3xx only.
+	r, _ = runSourced(t, "", strings.Replace(fake, "echo 302", "echo 404", 1), "VERIFY_FRONT_SECONDS=0", "TLS_CA_FILE=/x/ca.crt")
+	if !strings.Contains(r.out, "https://portal.zeroray.test/ (HTTP 404)") {
+		t.Errorf("portal 404 accepted:\n%s", r.out)
+	}
+	r, _ = runSourced(t, "", fake, "NODE_IP=", "TLS_CA_FILE=/x/ca.crt")
+	if !strings.Contains(r.out, "reports no InternalIP") || strings.Contains(r.out, "verified") {
+		t.Errorf("empty node address:\n%s", r.out)
+	}
+}
+
+// TestSingleNodeKeepsExtraRoots_FR_IDN_01: a rerun without TLS_CA_FILE
+// does not silently drop the root an earlier run gave the control plane
+// (re-review of #212); TLS_CA_DROP=1, TLS_CA_FILE or RESET=1 lets it run.
+func TestSingleNodeKeepsExtraRoots_FR_IDN_01(t *testing.T) {
+	const snippet = `HELM=helm_fake
+helm_fake() { echo "helm $*" >> "$STUB_LOG"; echo "${VALUES:-{\}}"; }
+check_extra_roots && echo allowed`
+	had := `{"controlplane":{"extraRootCAs":{"pem":"-----BEGIN CERTIFICATE-----"}}}`
+	for _, tc := range []struct {
+		name  string
+		env   []string
+		allow bool
+	}{
+		{"root in the release, none given", []string{"VALUES=" + had}, false},
+		{"root given again", []string{"VALUES=" + had, "TLS_CA_FILE=/x/ca.crt"}, true},
+		{"drop confirmed", []string{"VALUES=" + had, "TLS_CA_DROP=1"}, true},
+		{"reset", []string{"VALUES=" + had, "RESET=1"}, true},
+		{"no root in the release", []string{`VALUES={"controlplane":{}}`}, true},
+		{"no release yet", []string{"VALUES=null"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := runSourced(t, "", snippet, tc.env...)
+			if got := strings.Contains(r.out, "allowed"); got != tc.allow {
+				t.Errorf("allowed = %v, want %v\n%s", got, tc.allow, r.out)
+			}
+			if !tc.allow && !strings.Contains(r.out, "give TLS_CA_FILE again") {
+				t.Errorf("refusal does not say what to do\n%s", r.out)
+			}
+		})
+	}
+	script, err := os.ReadFile(filepath.Join(repoRoot(t), "deploy/single-node/install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(script), "install_helm\ncheck_extra_roots\n") {
+		t.Error("check_extra_roots does not run right after install_helm, before anything changes in the cluster")
 	}
 }

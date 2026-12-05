@@ -150,8 +150,8 @@ The script takes 5 to 15 minutes. It logs each step and does, in order:
 7. Starts one ray in the cluster and waits until it is online.
 8. Publishes the applications given in `APPS`, each with a policy for the realm group `engineering`.
 9. Turns the break-glass token off again and deletes it (also when a step fails).
-10. Checks the portal, the Admin API and Keycloak through the front with trusted certificates (waiting up to 5
-    minutes) and names the host that does not answer.
+10. Checks the portal, the Admin API and Keycloak through the front, trusting what the control plane trusts
+    (`TLS_CA_FILE`, else the public roots), waiting up to 5 minutes, and names the host that does not answer.
 
 Rerunning the script is safe: finished steps are skipped. Settings are environment variables:
 
@@ -163,6 +163,7 @@ Rerunning the script is safe: finished steps are skipped. Settings are environme
 | `MAXMIND_ACCOUNT_FILE` | empty | File with `<account id>:<license key>` of a free MaxMind account, for `GEOIP=maxmind` |
 | `TLS_CERT_FILE`, `TLS_KEY_FILE` | empty | Your own certificate (PEM, with its chain) and its key, served by the front instead of Let's Encrypt; see [Without Let's Encrypt](#without-lets-encrypt) |
 | `TLS_CA_FILE` | empty | Root certificate (PEM) your certificate chains to when it is not publicly trusted (company or private CA); the control plane trusts it for `https://keycloak.<domain>` |
+| `TLS_CA_DROP` | empty | `1` lets a run without `TLS_CA_FILE` drop the root an earlier run gave the control plane |
 | `ADMIN_ALLOW` | empty | Comma-separated CIDRs allowed to reach `admin.<domain>`, for example `203.0.113.7/32`. Empty means anyone can reach the admin login page (login still needs Keycloak and a second factor). **Recommended** when ports 80 and 443 reach the server without source NAT; behind a NAT router or a tunnel every client has the same address (see Limitations), so the list cannot separate them. |
 | `APPS` | empty | Applications to publish, see step 5 |
 | `RAY_GROUP` | `local` | Ray group of the ray in the cluster and of `APPS` |
@@ -197,10 +198,13 @@ sudo DOMAIN=zeroray.corp.example TLS_CERT_FILE=/root/tls/wildcard.crt TLS_KEY_FI
   and stops before changing anything otherwise.
 - `TLS_CA_FILE` is required when the certificate is not publicly trusted: the control plane reaches Keycloak at
   `https://keycloak.<domain>` through the front and must trust the root. Without it the installer refuses a
-  certificate that does not verify against the server's CA store. Give the root certificate only; a file with
+  certificate that does not chain to a public root (Mozilla's list in `/usr/share/ca-certificates/mozilla`, the
+  roots the control plane image trusts); a company root in the server's own store does not count. Give the root certificate only; a file with
   a private key is refused, and an encrypted `TLS_KEY_FILE` too (the front needs it without a passphrase).
   Browsers and ray hosts must trust the root as well (your company's devices usually do already). Keep
-  `TLS_CA_FILE` on every rerun, also when you renew the certificate.
+  `TLS_CA_FILE` on every rerun, also when you renew the certificate: a rerun without it stops while the
+  installation still trusts the earlier root, unless you set `TLS_CA_DROP=1` to drop it (for example after
+  switching to a publicly trusted certificate).
 - No Let's Encrypt, so ports 80 and 443 need not be reachable from the internet, only from the users. The names
   still have to resolve to the server (internal DNS, or `/etc/hosts` on a test machine).
 - Renewal is yours: rerun the installer with the new files before the certificate expires. A rerun without

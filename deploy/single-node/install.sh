@@ -55,7 +55,11 @@
 #                        be reachable from the internet.
 #   TLS_CA_FILE          root (PEM) the certificate chains to, when it is not
 #                        publicly trusted: the control plane trusts it for
-#                        the identity provider at https://keycloak.<DOMAIN>
+#                        the identity provider at https://keycloak.<DOMAIN>.
+#                        Without it the certificate must chain to a public
+#                        root (Mozilla's list, as in the control plane image)
+#   TLS_CA_DROP=1        allow a run without TLS_CA_FILE to drop the root an
+#                        earlier run gave the control plane
 #   ADMIN_ALLOW          comma-separated CIDRs that may reach admin.<DOMAIN>
 #                        (recommended); empty leaves the admin login page
 #                        reachable from anywhere
@@ -126,6 +130,14 @@ ADMIN_ALLOW=${ADMIN_ALLOW:-}
 TLS_CERT_FILE=${TLS_CERT_FILE:-}
 TLS_KEY_FILE=${TLS_KEY_FILE:-}
 TLS_CA_FILE=${TLS_CA_FILE:-}
+# 1: run without TLS_CA_FILE although the release has a root from an
+# earlier TLS_CA_FILE (controlplane.extraRootCAs.pem), and so drop it.
+TLS_CA_DROP=${TLS_CA_DROP:-}
+# The public roots the control plane image trusts (Debian's ca-certificates,
+# Mozilla's list; Ubuntu ships the same files). A certificate without
+# TLS_CA_FILE is checked against these, never against the host's store,
+# which may hold a company root the control plane does not know.
+PUBLIC_ROOTS_DIR=${PUBLIC_ROOTS_DIR:-/usr/share/ca-certificates/mozilla}
 SECOND_FACTOR=${SECOND_FACTOR:-webauthn}
 GEOIP=${GEOIP:-dbip}
 MAXMIND_ACCOUNT_FILE=${MAXMIND_ACCOUNT_FILE:-}
@@ -186,7 +198,7 @@ UNINSTALL_K3S=${UNINSTALL_K3S:-}
 UNINSTALL_UNMARKED=${UNINSTALL_UNMARKED:-}
 DRY_RUN=${DRY_RUN:-}
 # Switches take "", 0 or 1 only; 0 is off, as if unset.
-for flag in UNINSTALL UNINSTALL_K3S DRY_RUN; do
+for flag in UNINSTALL UNINSTALL_K3S DRY_RUN TLS_CA_DROP; do
   case "${!flag}" in
     ""|1) ;;
     0) printf -v "$flag" '%s' "" ;;
@@ -368,6 +380,19 @@ front_hosts() {
   done
 }
 
+# public_roots <file>: writes the public roots of PUBLIC_ROOTS_DIR into one
+# bundle, the trust of the control plane image without extra roots.
+public_roots() {
+  local f n=0
+  : > "$1"
+  for f in "$PUBLIC_ROOTS_DIR"/*.crt; do
+    [[ -s "$f" ]] || continue
+    cat "$f" >> "$1"; echo >> "$1"
+    n=$((n + 1))
+  done
+  (( n > 0 )) || die "no public root certificates in $PUBLIC_ROOTS_DIR (apt-get install ca-certificates), or set TLS_CA_FILE"
+}
+
 # Checks an own certificate (TLS_CERT_FILE, TLS_KEY_FILE, TLS_CA_FILE)
 # before anything changes: readable PEM, key and certificate belong
 # together, valid for at least a day, covers every front host name, and
@@ -402,10 +427,16 @@ check_tls_files() {
       || die "the certificate in TLS_CERT_FILE does not chain to TLS_CA_FILE"
   else
     # Without TLS_CA_FILE the chart gives the control plane no extra root,
-    # so the certificate must verify against the public CAs; a privately
-    # signed one would break every login (the issuer is behind the front).
-    openssl verify -untrusted "$TLS_CERT_FILE" "$TLS_CERT_FILE" >/dev/null 2>&1 \
-      || die "the certificate in TLS_CERT_FILE is not publicly trusted (it does not verify against the system CA store): set TLS_CA_FILE to its root"
+    # so the certificate must chain to a public root the control plane
+    # image trusts; a privately signed one would break every login (the
+    # issuer is behind the front). Not the host's store: it may hold a
+    # company root (update-ca-certificates) the image does not.
+    local roots rc=0
+    roots=$(mktemp)
+    ( public_roots "$roots" ) || { rm -f "$roots"; exit 1; }
+    openssl verify -CAfile "$roots" -untrusted "$TLS_CERT_FILE" "$TLS_CERT_FILE" >/dev/null 2>&1 || rc=$?
+    rm -f "$roots"
+    (( rc == 0 )) || die "the certificate in TLS_CERT_FILE is not publicly trusted (it does not chain to a public root in $PUBLIC_ROOTS_DIR, which the control plane trusts): set TLS_CA_FILE to its root"
   fi
   log "TLS: own certificate from $TLS_CERT_FILE${TLS_CA_FILE:+ (root $TLS_CA_FILE)} instead of Let's Encrypt"
 }
@@ -717,6 +748,18 @@ install_helm() {
   tar -xzf "$STATE_DIR/$f" -C "$STATE_DIR" "linux-$arch/helm"
   place_helm "$STATE_DIR/linux-$arch/helm"
   rm -rf "${STATE_DIR:?}/linux-$arch" "${STATE_DIR:?}/$f"
+}
+
+# A run without TLS_CA_FILE would drop the root an earlier run gave the
+# control plane (controlplane.extraRootCAs.pem) and break every login if
+# the front's certificate still needs it: refuse unless TLS_CA_DROP=1.
+check_extra_roots() {
+  # RESET=1 deletes the release with its values first.
+  [[ -z "$TLS_CA_FILE" && -z "$TLS_CA_DROP" && -z "$RESET" ]] || return 0
+  local had
+  had=$("$HELM" get values "$RELEASE" --namespace "$RELEASE_NS" -o json 2>/dev/null \
+    | python3 -c 'import json,sys; d=json.load(sys.stdin) or {}; print("yes" if ((d.get("controlplane") or {}).get("extraRootCAs") or {}).get("pem") else "")' 2>/dev/null) || had=""
+  [[ -z "$had" ]] || die "the installation trusts a root from an earlier TLS_CA_FILE; give TLS_CA_FILE again (also when renewing the certificate), or set TLS_CA_DROP=1 to drop it"
 }
 
 # Removes an earlier installation so that a new DOMAIN or issuer starts
@@ -1823,23 +1866,31 @@ publish_apps() {
 # Final self-check through the front, as a browser reaches it (the node's
 # own address, the host names of DOMAIN): the portal, the Admin API and the
 # issuer must answer with a certificate that verifies (TLS_CA_FILE, else
-# the system CA store). It waits, because the control plane has just
+# the public roots of the control plane image). It waits, because the control plane has just
 # restarted (break-glass off) and Let's Encrypt may still be issuing the
 # certificates of portal and admin; after 5 minutes it names the host.
 verify_front() {
   local node_ip deadline=$((SECONDS + ${VERIFY_FRONT_SECONDS:-300})) entry url want host code failing
   node_ip=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}' | awk '{print $1}')
-  local checks=("https://portal.$DOMAIN/ 2-4" "https://$ADMIN_HOST/api/admin/v1/auth/login-options 200"
+  [[ -n "$node_ip" ]] || die "front check: the K3s node reports no InternalIP address (kubectl get nodes -o wide)"
+  # The trust the control plane has: TLS_CA_FILE, else the public roots
+  # (not the host's store).
+  local cacert=$TLS_CA_FILE
+  if [[ -z "$cacert" ]]; then
+    cacert=$STATE_DIR/public-roots.crt
+    public_roots "$cacert"
+  fi
+  local checks=("https://portal.$DOMAIN/ 2-3" "https://$ADMIN_HOST/api/admin/v1/auth/login-options 200"
     "$OIDC_ISSUER/.well-known/openid-configuration 200")
   while :; do
     failing=""
     for entry in "${checks[@]}"; do
       url=${entry% *}; want=${entry##* }
       host=${url#https://}; host=${host%%/*}
-      code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 ${TLS_CA_FILE:+--cacert "$TLS_CA_FILE"} \
+      code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --cacert "$cacert" \
         --resolve "$host:443:$node_ip" "$url" 2>/dev/null) || true
       code=${code:-000}
-      if [[ "$want" == 2-4 ]]; then [[ "$code" =~ ^[234][0-9][0-9]$ ]] || failing+="${failing:+, }$url (HTTP $code)"
+      if [[ "$want" == 2-3 ]]; then [[ "$code" =~ ^[23][0-9][0-9]$ ]] || failing+="${failing:+, }$url (HTTP $code)"
       else [[ "$code" == "$want" ]] || failing+="${failing:+, }$url (HTTP $code)"; fi
     done
     if [[ -z "$failing" ]]; then
@@ -1930,7 +1981,7 @@ protected_path() {
 # STATE_DIR.
 installer_state_entry() {
   local f
-  case "$1" in "$STATE_SENTINEL"|front-root-ca.crt|*.tmp|resp.*|helm-v*-linux-*.tar.gz*|linux-amd64|linux-arm64) return 0 ;; esac
+  case "$1" in "$STATE_SENTINEL"|front-root-ca.crt|public-roots.crt|*.tmp|resp.*|helm-v*-linux-*.tar.gz*|linux-amd64|linux-arm64) return 0 ;; esac
   for f in "${LEGACY_STATE_FILES[@]}"; do [[ "$1" != "$f" ]] || return 0; done
   return 1
 }
@@ -2445,6 +2496,7 @@ fi
 preflight
 install_k3s
 install_helm
+check_extra_roots
 install_geoip
 registry_access
 pull_images

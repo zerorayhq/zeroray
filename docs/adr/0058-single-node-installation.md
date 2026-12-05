@@ -215,12 +215,16 @@ in the same position.
    bundle file stays trusted). The value is process wide, not limited to the identity provider; a dedicated
    CA setting of the identity provider in the Admin API would be a contract change and is not needed for this.
 3. The DNS check stays: the names must resolve to `PUBLIC_IP` on the host, through DNS or `/etc/hosts`.
-4. Without `TLS_CA_FILE` the certificate must verify against the host's CA store; otherwise the installer
-   stops before changing anything (a rerun without the root would drop it from the control plane and break
-   every login). `TLS_CA_FILE` and `controlplane.extraRootCAs.pem` must not hold a private key, and only the
+4. Without `TLS_CA_FILE` the certificate must chain to a public root as the control plane image has them
+   (Mozilla's list, `/usr/share/ca-certificates/mozilla` on Ubuntu as in Debian's `ca-certificates`), never to
+   the host's own store, which may hold a company root the image does not know; otherwise the installer stops
+   before changing anything. A run without `TLS_CA_FILE` also stops while the release still has a root from an
+   earlier run (`helm get values`), because dropping it would break every login, unless `TLS_CA_DROP=1` (or
+   `RESET=1`). `TLS_CA_FILE` and `controlplane.extraRootCAs.pem` must not hold a private key, and only the
    certificate blocks reach the chart. An encrypted `TLS_KEY_FILE` is refused with that reason.
-5. Before it prints "done", every installation (own certificate or Let's Encrypt) checks the portal, the Admin
-   API and the issuer through the front at the node's address with trusted certificates, waiting up to five
+5. Before it prints "done", every installation (own certificate or Let's Encrypt) checks the portal (2xx or
+   3xx), the Admin API and the issuer through the front at the node's address, trusting `TLS_CA_FILE` or else
+   the same public roots, waiting up to five
    minutes (the control plane has just restarted, and Let's Encrypt may still be issuing), and names the host
    that does not answer.
 
