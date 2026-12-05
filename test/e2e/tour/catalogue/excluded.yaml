@@ -18,3 +18,5 @@ excluded:
     reason: Connection direction between DMZ and management network is a network property; covered by the threat model and the k3d network policies.
   - id: NFR-HA-03
     reason: Database failover is disruptive; the fault drills (test/e2e/drill_test.go) cover it.
+  - id: FR-CON-04
+    reason: A ray takes targets only from its signed configuration and administrators can only add targets, so a stream for another target needs the data plane's identity (a crafted IF-3 stream), which a browser cannot send; the WS5 component tests (internal/ray/agent) cover it, and flow A checks that no application is served through another group's ray. Owner decision 2026-12-05.

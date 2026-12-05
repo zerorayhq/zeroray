@@ -139,6 +139,13 @@ certificate expiring, webhook failing, SIEM backlog, revision drift) and require
    `zeroray.cp.dataplane.state` and the online data plane count change 10 seconds later; the
    `component_down` limit in the table above includes the grace.
 
+   Run 47496513672 showed the cause of the late successor: during a rolling restart the new data plane
+   pods became ready while every edge link was up, so the control plane found them only at its next
+   periodic resolution of the edge Service name, which ran every 30 seconds; the new pods logged "no
+   edge link to the control plane" for that long, and the replicas they replaced were shown down. The
+   control plane now resolves every 5 seconds (`edgelink.ResolveInterval`), so a new replica gets its
+   first link, and reports, within seconds of becoming ready.
+
    Rays have no grace: `ray_offline` and a ray's `down` state still follow `ReportStale` alone. Rays are
    not replaced by name the way replicas are (a ray keeps its identity across restarts), so the late
    successor case does not arise for them, but the two kinds now count as down after different times.

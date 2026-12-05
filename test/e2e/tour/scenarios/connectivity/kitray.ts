@@ -1,0 +1,103 @@
+// Run-scoped rays of the tour kit (capabilities kit-hook and kit-ray): a ray group, an
+// enrollment token and a ray container that the profile's kit hook starts
+// with that token (kit/k3d-hook.sh ray-start), next to the container's own
+// sample web target target-web:8080 (traefik/whoami, which names its
+// container in every answer). The token reaches the hook through the
+// environment only and is masked in the tour's output.
+import { expect } from '@playwright/test';
+import type { AdminApi } from '../../framework/api';
+import { kitHook } from '../../framework/kit';
+import type { Profile } from '../../framework/profile';
+import { addMask } from '../../framework/secrets';
+
+export interface Ray {
+  id: string;
+  name: string;
+  hostname?: string;
+  state: string;
+  ray_group_id: string;
+  version?: string;
+  last_seen_at?: string | null;
+  enrolled_at?: string;
+  certificate?: { serial: string; not_after: string; renew_after?: string };
+  tunnels?: { dataplane_replica: string; connected_since: string }[];
+  revoked_at?: string | null;
+}
+
+export interface EnrollmentToken {
+  id: string;
+  state: string;
+  use_count: number;
+}
+
+/** The sample web target next to every kit ray. */
+export const kitTarget = { host: 'target-web', port: 8080 };
+
+export async function createGroup(api: AdminApi, name: string, cleanup: (label: string, fn: () => Promise<void>) => void): Promise<string> {
+  const group = await api.create<{ id: string }>('/ray-groups', { name });
+  cleanup('delete ray group', () => api.remove(`/ray-groups/${group.id}`));
+  return group.id;
+}
+
+/** Issues a one-time ray enrollment token for group; returns its ID and value. */
+export async function issueToken(api: AdminApi, group: string, description: string): Promise<{ id: string; token: string }> {
+  const t = await api.create<{ id: string; token: string }>('/enrollment-tokens', { kind: 'ray', ray_group_id: group, description });
+  addMask(t.token);
+  return { id: t.id, token: t.token };
+}
+
+/** Starts the kit ray container name with token; registers its removal. */
+export async function startContainer(
+  profile: Profile,
+  name: string,
+  token: string,
+  cleanup: (label: string, fn: () => Promise<void>) => void,
+): Promise<void> {
+  cleanup(`remove ray container ${name}`, async () => void (await kitHook(profile, ['ray-stop', name])));
+  await kitHook(profile, ['ray-start', name], { env: { UXT_KIT_ENROLLMENT_TOKEN: token } });
+}
+
+/** Rays of group. */
+export function raysOf(api: AdminApi, group: string): Promise<Ray[]> {
+  return api.list<Ray>('/rays', { ray_group_id: group });
+}
+
+/** Waits until group has n online rays with a tunnel and returns them. */
+export async function waitOnline(api: AdminApi, group: string, n = 1, timeout = 90_000): Promise<Ray[]> {
+  let online: Ray[] = [];
+  await expect
+    .poll(
+      async () => {
+        online = (await raysOf(api, group)).filter((r) => r.state === 'online' && (r.tunnels?.length ?? 0) > 0);
+        return online.length;
+      },
+      { timeout, intervals: [1_000], message: `online rays with a tunnel in the run-scoped group` },
+    )
+    .toBeGreaterThanOrEqual(n);
+  return online;
+}
+
+/** Registers revoking and deleting every ray of group (before the group itself goes). */
+export function cleanupRays(api: AdminApi, group: string, cleanup: (label: string, fn: () => Promise<void>) => void): void {
+  cleanup('revoke and delete the rays of the group', async () => {
+    for (const r of await raysOf(api, group)) {
+      if (r.state !== 'revoked') await api.raw('POST', `/rays/${r.id}:revoke`, { body: { reason: 'Feature tour cleanup.' } });
+      await api.remove(`/rays/${r.id}`);
+    }
+  });
+}
+
+/** An HTTP application on the kit ray's sample target in group; returns its ID and host name. */
+export async function webApp(api: AdminApi, group: string, name: string, cleanup: (label: string, fn: () => Promise<void>) => void): Promise<{ id: string; hostname: string }> {
+  const app = await api.create<{ id: string; hostname: string }>('/applications', {
+    name,
+    slug: name,
+    protocol: 'http',
+    ray_group_id: group,
+    enabled: true,
+    target: kitTarget,
+    http: { identity_headers: false },
+  });
+  cleanup('delete application', () => api.remove(`/applications/${app.id}`));
+  return { id: app.id, hostname: app.hostname ?? (await api.get<{ hostname: string }>(`/applications/${app.id}`)).hostname };
+}

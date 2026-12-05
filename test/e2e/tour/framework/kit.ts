@@ -4,16 +4,19 @@
 // target's helpers. The kit is a test fixture (test/e2e/cmd/tourkit).
 import { execFile } from 'node:child_process';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { request, type APIRequestContext } from '@playwright/test';
-import { tourRoot } from './paths';
+import { stateDir, tourRoot } from './paths';
 import type { ExistingApp, Profile } from './profile';
 
 /**
- * Runs the profile's kit hook (kit_cmd, capability kit-ray) with a
+ * Runs the profile's kit hook (kit_cmd, capability kit-hook) with a
  * subcommand and its arguments, from the tour's directory, and returns its
  * standard output. env adds variables for this call only, for values that
  * must not appear in a command line. A failure carries the end of standard
- * error, which the hooks keep free of secrets.
+ * error, which the hooks keep free of secrets. The hook gets the tour's
+ * state directory as UXT_STATE_DIR.
  */
 export function kitHook(profile: Pick<Profile, 'kit_cmd'>, args: string[], opts: { env?: Record<string, string>; timeoutMs?: number } = {}): Promise<string> {
   if (!profile.kit_cmd || profile.kit_cmd === 'none') return Promise.reject(new Error('the profile has no kit hook (kit_cmd)'));
@@ -21,13 +24,43 @@ export function kitHook(profile: Pick<Profile, 'kit_cmd'>, args: string[], opts:
     execFile(
       'sh',
       ['-c', `${profile.kit_cmd} "$@"`, 'kit-hook', ...args],
-      { cwd: tourRoot, env: { ...process.env, ...opts.env }, timeout: opts.timeoutMs ?? 360_000, maxBuffer: 1 << 20 },
+      { cwd: tourRoot, env: { ...process.env, UXT_STATE_DIR: stateDir, ...opts.env }, timeout: opts.timeoutMs ?? 360_000, maxBuffer: 1 << 20 },
       (err, stdout, stderr) => {
         if (err) reject(new Error(`kit hook ${args[0] ?? ''} failed: ${err.message.split('\n')[0]}; ${String(stderr).trim().slice(-400)}`));
         else resolve(String(stdout));
       },
     );
   });
+}
+
+/**
+ * How long the registry lists a stopped data plane replica without a
+ * successor as down: ReplicaRetention (15 minutes by default, ADR-0030),
+ * plus a minute for the report interval.
+ */
+export const replicaRetentionMs = 16 * 60 * 1000;
+
+/**
+ * Data plane replicas that the kit hook removed (dataplane-remove, run-end)
+ * less than replicaRetentionMs ago, by name, with the time of removal. The
+ * hook records them in the state directory (removed-replicas); without a
+ * kit hook or a record the map is empty.
+ */
+export function recentlyRemovedReplicas(now = Date.now()): Map<string, Date> {
+  const out = new Map<string, Date>();
+  let text = '';
+  try {
+    text = readFileSync(join(stateDir, 'removed-replicas'), 'utf8');
+  } catch {
+    return out;
+  }
+  for (const line of text.split('\n')) {
+    const m = /^(\d+) (\S+)$/.exec(line.trim());
+    if (!m) continue;
+    const at = Number(m[1]) * 1000;
+    if (now - at < replicaRetentionMs) out.set(m[2]!, new Date(at));
+  }
+  return out;
 }
 
 /** How the control plane reaches the kit's services (GET /info). */

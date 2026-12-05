@@ -255,3 +255,56 @@ func TestDialerResolutionFailureWarnsOnce(t *testing.T) {
 	r.fail(nil)
 	waitFor(t, "the recovery", func() bool { return strings.Contains(logs.String(), "edge link target resolution recovered") })
 }
+
+// TestDialerFindsAddedPodWithinResolveInterval covers FR-ADM-04 and #198:
+// during a rolling restart the new data plane pod becomes ready while the
+// old one still runs and every link is up, so only the periodic resolution
+// finds it. With the default ResolveInterval the new pod is dialed within
+// a few seconds, before the replica it replaces counts as stale.
+func TestDialerFindsAddedPodWithinResolveInterval(t *testing.T) {
+	if edgelink.ResolveInterval > 10*time.Second {
+		t.Fatalf("ResolveInterval %s: a new data plane replica could wait that long for its first link (#198)", edgelink.ResolveInterval)
+	}
+	ca := mtlstest.NewCA(t, "internal CA")
+	probe, err := net.Listen("tcp", "127.0.0.2:0")
+	if err != nil {
+		t.Skipf("no 127.0.0.2: %v", err)
+	}
+	port := probe.Addr().(*net.TCPAddr).Port
+	_ = probe.Close()
+	startPod(t, ca, "127.0.0.2", port, "dataplane-old")
+	added := startPod(t, ca, "127.0.0.3", port, "dataplane-new")
+
+	r := &switchResolver{}
+	r.set("127.0.0.2")
+	cp := ca.Issue(t, mtlstest.Options{URIs: []*url.URL{mtls.ID{Role: mtls.RoleControlPlane, Name: "cp-0"}.URL()}, Client: true, Server: true})
+	cfg, err := mtls.MutualClientConfig(func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &cp, nil }, ca.Pool, mtls.AllowRoles(mtls.RoleDataPlane))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lis := edgelink.NewListener()
+	go func() {
+		for {
+			c, err := lis.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _, _ = c.Read(make([]byte, 1)); _ = c.Close() }()
+		}
+	}()
+	// ResolveInterval left at its default.
+	d := &edgelink.Dialer{Targets: []string{"dataplane-edge.zeroray.svc.cluster.local:" + strconv.Itoa(port)},
+		TLS: cfg, Listener: lis, Resolver: r}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = d.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done; _ = lis.Close() })
+	waitFor(t, "the link to the old pod", func() bool { return len(d.Up()) == 1 })
+
+	r.set("127.0.0.2", "127.0.0.3")
+	start := time.Now()
+	waitFor(t, "a link to the added pod", func() bool { return len(d.Up()) == 2 && added.accepted.Load() > 0 })
+	if took := time.Since(start); took > edgelink.ResolveInterval+2*time.Second {
+		t.Fatalf("the added pod was dialed after %s, want within ResolveInterval %s", took, edgelink.ResolveInterval)
+	}
+}
