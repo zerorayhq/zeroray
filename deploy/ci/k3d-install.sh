@@ -43,8 +43,8 @@
 #      enroll; guacd listens on the ray's loopback and the SSH, telnet,
 #      VNC and RDP targets are healthy. Enrollment itself is part of the
 #      end-to-end flow C (test/e2e), which needs a real enrollment token.
-#   5. Browsers on the host reach Keycloak through k3d's load balancer on
-#      8080 (issue #102).
+#   5. Browsers on the host reach Keycloak on port 8080, which k3d
+#      publishes on its server node (issue #102).
 #
 # E2E_ENV_FILE=<path> writes the ZERORAY_E2E_* settings this installation
 # provides for test/e2e (Admin API URL and token, portal URL, CA bundle,
@@ -118,9 +118,15 @@ OIDC_ISSUER=http://$KEYCLOAK_HOST:$KEYCLOAK_PORT/realms/$REALM_NAME
 IDP_ID=""
 # Local port of the Keycloak port-forward for the e2e test process.
 KEYCLOAK_LOCAL_PORT=${KEYCLOAK_LOCAL_PORT:-18080}
-# Host ports published through k3d's load balancer, so that a browser on
-# the host reaches https://portal.zeroray.localhost and Keycloak at
-# http://keycloak.zeroray.localhost:8080 (*.localhost is 127.0.0.1).
+# Host ports published on the server node, so that a browser on the host
+# reaches https://portal.zeroray.localhost and Keycloak at
+# http://keycloak.zeroray.localhost:8080 (*.localhost is 127.0.0.1). They are
+# not published through k3d's load balancer: it spreads connections over all
+# nodes, and K3s ServiceLB replaces the client address with its pod address
+# on the node a connection enters, so the data plane would see one client
+# change its address from connection to connection, which re-authorizes its
+# grants and closes its streams (section 7.5, #197). Entering on one node
+# gives every client of the host one stable address.
 LB_PORTS=${LB_PORTS:-443 8080}
 # Extra arguments for "k3d cluster create" (word-split), for example --no-lb.
 K3D_EXTRA_ARGS=${K3D_EXTRA_ARGS:-}
@@ -337,7 +343,7 @@ create_cluster() {
   # Traefik is disabled as on the reference clusters (section 11.1). K3s
   # enforces NetworkPolicies with its embedded controller.
   local ports=() p
-  for p in $LB_PORTS; do ports+=(-p "$p:$p@loadbalancer"); done
+  for p in $LB_PORTS; do ports+=(-p "$p:$p@server:0"); done
   # shellcheck disable=SC2086
   "$K3D" cluster create "$CLUSTER" --image "$K3S_IMAGE" --agents "$AGENTS" \
     --k3s-arg "--disable=traefik@server:*" "${ports[@]}" --wait --timeout "$K3D_CREATE_TIMEOUT" $K3D_EXTRA_ARGS >/dev/null

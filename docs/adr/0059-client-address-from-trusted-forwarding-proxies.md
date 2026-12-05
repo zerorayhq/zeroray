@@ -54,3 +54,23 @@ Options considered:
 - Requests from a trusted proxy with an SNI that differs from `Host` (HTTP/2 connection coalescing across
   hosts through the front) are refused; the front opens one backend connection per routed host, so this
   does not occur in the supported setup.
+
+## Amendment (2026-12-05, #197: the client address on k3d)
+
+The k3d gate environment published 443 through k3d's load balancer, which spreads connections over all
+nodes. K3s ServiceLB replaces the client address with the address of its pod on the node a connection
+enters (in both traffic policies), so the data plane saw one browser change its address from connection to
+connection. Each change re-authorized the session's grant and closed its streams (section 7.5), which made
+concurrent requests fail and ran the session into its decision limit; it also made `ip_range` and country
+conditions meaningless there.
+
+- No k3d topology preserves the real client address: k3d's load balancer is a TCP proxy without a PROXY
+  header, and ServiceLB rewrites the source. PROXY protocol (#55) would need a header from a proxy the data
+  plane trusts, and trusting node or pod ranges lets anything there choose its address (README of the chart).
+- `deploy/ci/k3d-install.sh` therefore publishes the host ports on the server node instead of the load
+  balancer. All host clients enter on one node and the data plane sees one stable address for them. The k3d
+  profile keeps `externalTrafficPolicy: Cluster`, because the server node need not run a data plane replica.
+- Production keeps the chart default `Local`, and the single-node profile uses this ADR's
+  `X-Forwarded-For` path; both are unchanged.
+- The grant model is unchanged: a changed client context still forces re-authorization, and the data plane
+  now also honours `GetSessionResponse.context_changed` by dropping the session's other cached grants.
