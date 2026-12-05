@@ -75,9 +75,9 @@ dataplane:
     type: LoadBalancer
     # Host connections enter on k3d's server node (deploy/ci/k3d-install.sh),
     # which need not run a data plane replica; Local would drop them there.
-    # K3s ServiceLB replaces the client address with its pod address on the
-    # entry node either way, so all host clients share one stable address
-    # in CI. Production keeps the Local default.
+    # Cluster replaces the client address with an address of the entry node,
+    # one per data plane replica (ADR-0059 amendment). Production keeps the
+    # Local default.
     externalTrafficPolicy: Cluster
 
 database:
