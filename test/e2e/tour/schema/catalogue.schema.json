@@ -47,7 +47,8 @@
         "break-glass",
         "target-account",
         "long-running",
-        "prometheus-operator"
+        "prometheus-operator",
+        "single-node-front"
       ]
     },
     "browser": { "enum": ["chrome", "firefox", "edge", "webkit"] },

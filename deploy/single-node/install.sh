@@ -46,6 +46,20 @@
 #                        a MaxMind DB (.mmdb) country file of your own. A
 #                        systemd timer refreshes dbip and maxmind monthly.
 #   MAXMIND_ACCOUNT_FILE file with "<account id>:<license key>" (GEOIP=maxmind)
+#   TLS_CERT_FILE        own certificate (PEM, with its chain) that the
+#   TLS_KEY_FILE         front serves instead of Let's Encrypt, and its key;
+#                        it must cover portal, admin, keycloak and every web
+#                        application of APPS under DOMAIN (a wildcard
+#                        *.<DOMAIN> does). For hosts without a public address
+#                        or with a company CA; ports 80 and 443 then need not
+#                        be reachable from the internet.
+#   TLS_CA_FILE          root (PEM) the certificate chains to, when it is not
+#                        publicly trusted: the control plane trusts it for
+#                        the identity provider at https://keycloak.<DOMAIN>.
+#                        Without it the certificate must chain to a public
+#                        root (Mozilla's list, as in the control plane image)
+#   TLS_CA_DROP=1        allow a run without TLS_CA_FILE to drop the root an
+#                        earlier run gave the control plane
 #   ADMIN_ALLOW          comma-separated CIDRs that may reach admin.<DOMAIN>
 #                        (recommended); empty leaves the admin login page
 #                        reachable from anywhere
@@ -111,6 +125,19 @@ PUBLIC_IP=${PUBLIC_IP:-}
 TAG=${TAG:-}
 APPS=${APPS:-}
 ADMIN_ALLOW=${ADMIN_ALLOW:-}
+# Own certificate instead of Let's Encrypt (ADR-0058, amendment of
+# 2026-12-05); empty: Let's Encrypt over HTTP-01.
+TLS_CERT_FILE=${TLS_CERT_FILE:-}
+TLS_KEY_FILE=${TLS_KEY_FILE:-}
+TLS_CA_FILE=${TLS_CA_FILE:-}
+# 1: run without TLS_CA_FILE although the release has a root from an
+# earlier TLS_CA_FILE (controlplane.extraRootCAs.pem), and so drop it.
+TLS_CA_DROP=${TLS_CA_DROP:-}
+# The public roots the control plane image trusts (Debian's ca-certificates,
+# Mozilla's list; Ubuntu ships the same files). A certificate without
+# TLS_CA_FILE is checked against these, never against the host's store,
+# which may hold a company root the control plane does not know.
+PUBLIC_ROOTS_DIR=${PUBLIC_ROOTS_DIR:-/usr/share/ca-certificates/mozilla}
 SECOND_FACTOR=${SECOND_FACTOR:-webauthn}
 GEOIP=${GEOIP:-dbip}
 MAXMIND_ACCOUNT_FILE=${MAXMIND_ACCOUNT_FILE:-}
@@ -171,7 +198,7 @@ UNINSTALL_K3S=${UNINSTALL_K3S:-}
 UNINSTALL_UNMARKED=${UNINSTALL_UNMARKED:-}
 DRY_RUN=${DRY_RUN:-}
 # Switches take "", 0 or 1 only; 0 is off, as if unset.
-for flag in UNINSTALL UNINSTALL_K3S DRY_RUN; do
+for flag in UNINSTALL UNINSTALL_K3S DRY_RUN TLS_CA_DROP; do
   case "${!flag}" in
     ""|1) ;;
     0) printf -v "$flag" '%s' "" ;;
@@ -324,6 +351,7 @@ preflight() {
     [[ "$(getent ahostsv4 "$n.$DOMAIN" | awk 'NR==1 {print $1}')" == "$PUBLIC_IP" ]] \
       || die "$n.$DOMAIN does not resolve to $PUBLIC_IP; add the record (or a wildcard *.$DOMAIN)"
   done
+  check_tls_files
   if [[ -z "$TAG" ]]; then
     command -v git >/dev/null || die "git not found: install it or set TAG"
     TAG=$(git -C "$ROOT" rev-parse --short=8 HEAD 2>/dev/null) || die "set TAG (no git checkout to derive it from)"
@@ -340,6 +368,79 @@ preflight() {
   # Read the break-glass token fresh in every run.
   rm -f "$STATE_DIR/admin-auth.header"
   log "domain $DOMAIN ($PUBLIC_IP), image tag $TAG"
+}
+
+# Host names the front terminates TLS for: portal, admin, Keycloak and the
+# web applications of APPS (tunnel.<DOMAIN> is passed through).
+front_hosts() {
+  local a
+  printf '%s\n' "portal.$DOMAIN" "admin.$DOMAIN" "keycloak.$DOMAIN"
+  for a in $APPS; do
+    case "${a#*=}" in http://*|https://*|https+noverify://*) printf '%s\n' "${a%%=*}.$DOMAIN" ;; esac
+  done
+}
+
+# public_roots <file>: writes the public roots of PUBLIC_ROOTS_DIR into one
+# bundle, the trust of the control plane image without extra roots.
+public_roots() {
+  local f n=0
+  : > "$1"
+  for f in "$PUBLIC_ROOTS_DIR"/*.crt; do
+    [[ -s "$f" ]] || continue
+    cat "$f" >> "$1"; echo >> "$1"
+    n=$((n + 1))
+  done
+  (( n > 0 )) || die "no public root certificates in $PUBLIC_ROOTS_DIR (apt-get install ca-certificates), or set TLS_CA_FILE"
+}
+
+# Checks an own certificate (TLS_CERT_FILE, TLS_KEY_FILE, TLS_CA_FILE)
+# before anything changes: readable PEM, key and certificate belong
+# together, valid for at least a day, covers every front host name, and
+# chains to TLS_CA_FILE when that is set.
+check_tls_files() {
+  [[ -n "$TLS_CERT_FILE$TLS_KEY_FILE$TLS_CA_FILE" ]] || return 0
+  [[ -n "$TLS_CERT_FILE" && -n "$TLS_KEY_FILE" ]] \
+    || die "set TLS_CERT_FILE and TLS_KEY_FILE together (TLS_CA_FILE only with both)"
+  command -v openssl >/dev/null || die "openssl not found (apt-get install openssl); it checks TLS_CERT_FILE"
+  local f h
+  for f in "$TLS_CERT_FILE" "$TLS_KEY_FILE" ${TLS_CA_FILE:+"$TLS_CA_FILE"}; do
+    [[ -s "$f" && -r "$f" ]] || die "$f is empty or not readable"
+  done
+  openssl x509 -in "$TLS_CERT_FILE" -noout 2>/dev/null || die "TLS_CERT_FILE $TLS_CERT_FILE is not a PEM certificate"
+  # The front reads the key without a passphrase.
+  if grep -q -- '-----BEGIN ENCRYPTED PRIVATE KEY-----\|^Proc-Type: 4,ENCRYPTED' "$TLS_KEY_FILE"; then
+    die "TLS_KEY_FILE is encrypted with a passphrase; the front needs it unencrypted (openssl pkey -in <file> -out <new file>)"
+  fi
+  [[ "$(openssl x509 -in "$TLS_CERT_FILE" -noout -pubkey 2>/dev/null)" == "$(openssl pkey -in "$TLS_KEY_FILE" -pubout 2>/dev/null)" ]] \
+    || die "TLS_KEY_FILE does not belong to the certificate in TLS_CERT_FILE"
+  openssl x509 -in "$TLS_CERT_FILE" -noout -checkend 86400 >/dev/null || die "the certificate in TLS_CERT_FILE expires within a day"
+  while read -r h; do
+    openssl x509 -in "$TLS_CERT_FILE" -noout -checkhost "$h" 2>/dev/null | grep -q ' does match' \
+      || die "the certificate in TLS_CERT_FILE does not cover $h (a wildcard *.$DOMAIN does)"
+  done < <(front_hosts)
+  if [[ -n "$TLS_CA_FILE" ]]; then
+    # Only certificates reach the chart (a ConfigMap): never a key.
+    ! grep -q -- 'PRIVATE KEY-----' "$TLS_CA_FILE" \
+      || die "TLS_CA_FILE $TLS_CA_FILE contains a private key; give only the root certificate"
+    openssl x509 -in "$TLS_CA_FILE" -noout 2>/dev/null || die "TLS_CA_FILE $TLS_CA_FILE is not a PEM certificate"
+    openssl verify -no-CApath -no-CAstore -CAfile "$TLS_CA_FILE" -untrusted "$TLS_CERT_FILE" "$TLS_CERT_FILE" >/dev/null 2>&1 \
+      || die "the certificate in TLS_CERT_FILE does not chain to TLS_CA_FILE"
+  else
+    # Without TLS_CA_FILE the chart gives the control plane no extra root,
+    # so the certificate must chain to a public root the control plane
+    # image trusts; a privately signed one would break every login (the
+    # issuer is behind the front). Not the host's store: it may hold a
+    # company root (update-ca-certificates) the image does not. -CAfile
+    # alone still loads the default CApath and store, hence -no-CApath
+    # -no-CAstore (OpenSSL 3, Ubuntu 22.04 and later).
+    local roots rc=0
+    roots=$(mktemp)
+    ( public_roots "$roots" ) || { rm -f "$roots"; exit 1; }
+    openssl verify -no-CApath -no-CAstore -CAfile "$roots" -untrusted "$TLS_CERT_FILE" "$TLS_CERT_FILE" >/dev/null 2>&1 || rc=$?
+    rm -f "$roots"
+    (( rc == 0 )) || die "the certificate in TLS_CERT_FILE is not publicly trusted (it does not chain to a public root in $PUBLIC_ROOTS_DIR, which the control plane trusts): set TLS_CA_FILE to its root"
+  fi
+  log "TLS: own certificate from $TLS_CERT_FILE${TLS_CA_FILE:+ (root $TLS_CA_FILE)} instead of Let's Encrypt"
 }
 
 # --- K3s, registry access, Helm -----------------------------------------
@@ -651,6 +752,18 @@ install_helm() {
   rm -rf "${STATE_DIR:?}/linux-$arch" "${STATE_DIR:?}/$f"
 }
 
+# A run without TLS_CA_FILE would drop the root an earlier run gave the
+# control plane (controlplane.extraRootCAs.pem) and break every login if
+# the front's certificate still needs it: refuse unless TLS_CA_DROP=1.
+check_extra_roots() {
+  # RESET=1 deletes the release with its values first.
+  [[ -z "$TLS_CA_FILE" && -z "$TLS_CA_DROP" && -z "$RESET" ]] || return 0
+  local had
+  had=$("$HELM" get values "$RELEASE" --namespace "$RELEASE_NS" -o json 2>/dev/null \
+    | python3 -c 'import json,sys; d=json.load(sys.stdin) or {}; print("yes" if ((d.get("controlplane") or {}).get("extraRootCAs") or {}).get("pem") else "")' 2>/dev/null) || had=""
+  [[ -z "$had" ]] || die "the installation trusts a root from an earlier TLS_CA_FILE; give TLS_CA_FILE again (also when renewing the certificate), or set TLS_CA_DROP=1 to drop it"
+}
+
 # Removes an earlier installation so that a new DOMAIN or issuer starts
 # clean (realm import and identity provider registration happen once).
 reset_install() {
@@ -891,6 +1004,14 @@ print(json.dumps(sorted(out, key=lambda c: (ipaddress.ip_network(c).version, ipa
   GEOIP_ARGS=()
   geoip_args
   args+=("${GEOIP_ARGS[@]}")
+  # A private CA's root: the control plane reaches the issuer
+  # https://keycloak.<domain> through the front, which serves the own
+  # certificate (TLS_CA_FILE).
+  if [[ -n "$TLS_CA_FILE" ]]; then
+    # Only the CERTIFICATE blocks of the file (check_tls_files refused keys).
+    awk '/-----BEGIN CERTIFICATE-----/{p=1} p{print} /-----END CERTIFICATE-----/{p=0}' "$TLS_CA_FILE" > "$STATE_DIR/front-root-ca.crt"
+    args+=(--set-file "controlplane.extraRootCAs.pem=$STATE_DIR/front-root-ca.crt")
+  fi
   [[ -z "$EXTRA_VALUES" ]] || args+=(-f "$EXTRA_VALUES")
   log "helm upgrade --install (break-glass token $([[ "$BREAK_GLASS" == true ]] && echo on || echo off))"
   "$HELM" upgrade --install "$RELEASE" "$CHART" --namespace "$RELEASE_NS" --create-namespace "${args[@]}" --timeout "$TIMEOUT" >/dev/null
@@ -1264,7 +1385,17 @@ SH
 # component certificates (ConfigMap front-backend-ca); the data plane takes
 # the client address from the front's X-Forwarded-For (ADR-0059).
 install_front() {
-  log "front: Traefik with Let's Encrypt on ports 80 and 443"
+  # Routers take the own certificate (the default certificate of the TLS
+  # store) or one from Let's Encrypt over HTTP-01.
+  local tls_router='{certResolver: le}' acme_args
+  acme_args=$'            - --certificatesresolvers.le.acme.storage=/data/acme.json\n            - --certificatesresolvers.le.acme.httpchallenge.entrypoint=web'
+  if [[ -n "$TLS_CERT_FILE" ]]; then
+    tls_router='{}'
+    acme_args=""
+    log "front: Traefik with the own certificate on ports 80 and 443"
+  else
+    log "front: Traefik with Let's Encrypt on ports 80 and 443"
+  fi
   ( umask 077
     kubectl -n "$DP_NS" get secret zeroray-dataplane-tls -o jsonpath='{.data.tls\.crt}' | base64 -d > "$STATE_DIR/dataplane-ca.crt"
     kubectl -n "$CP_NS" get secret zeroray-controlplane-api-tls -o jsonpath='{.data.tls\.crt}' | base64 -d > "$STATE_DIR/controlplane-ca.crt" )
@@ -1293,7 +1424,7 @@ install_front() {
     echo "      rule: \"Host(\`keycloak.$DOMAIN\`) && !PathPrefix(\`/admin\`)\""
     echo "      entryPoints: [websecure]"
     echo "      service: keycloak"
-    echo "      tls: {certResolver: le}"
+    echo "      tls: $tls_router"
     # Keycloak sends its root to the admin console on its admin URL (the
     # port-forward, http://localhost:8080/admin/; issue #166): the root goes
     # to the realm's account page on the public host instead.
@@ -1303,13 +1434,13 @@ install_front() {
     echo "      entryPoints: [websecure]"
     echo "      service: keycloak"
     echo "      middlewares: [keycloak-root]"
-    echo "      tls: {certResolver: le}"
+    echo "      tls: $tls_router"
     echo "    admin:"
     echo "      rule: \"Host(\`$ADMIN_HOST\`)\""
     echo "      entryPoints: [websecure]"
     echo "      service: admin"
     [[ -z "$ADMIN_ALLOW" ]] || echo "      middlewares: [admin-allow]"
-    echo "      tls: {certResolver: le}"
+    echo "      tls: $tls_router"
     for h in "${hosts[@]}"; do
       r=${h%%.*}
       echo "    dp-$r:"
@@ -1317,7 +1448,7 @@ install_front() {
       echo "      entryPoints: [websecure]"
       echo "      service: dp-$r"
       echo "      middlewares: [no-front-headers]"
-      echo "      tls: {certResolver: le}"
+      echo "      tls: $tls_router"
     done
     # Traefik adds X-Forwarded-Server (its pod name) and friends, which the
     # data plane would pass on; some targets refuse an unknown host there.
@@ -1362,6 +1493,14 @@ install_front() {
       echo "      serverName: \"$h\""
       echo "      rootCAs: [/backend-ca/dataplane.crt]"
     done
+    if [[ -n "$TLS_CERT_FILE" ]]; then
+      echo "tls:"
+      echo "  certificates:"
+      echo "    - {certFile: /tls/tls.crt, keyFile: /tls/tls.key}"
+      echo "  stores:"
+      echo "    default:"
+      echo "      defaultCertificate: {certFile: /tls/tls.crt, keyFile: /tls/tls.key}"
+    fi
   } > "$dyn"
   kubectl create namespace "$FRONT_NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   # The front binds the node's ports 80 and 443 with hostPort, which the
@@ -1370,12 +1509,18 @@ install_front() {
   kubectl label namespace "$FRONT_NS" pod-security.kubernetes.io/enforce=privileged \
     pod-security.kubernetes.io/warn=restricted pod-security.kubernetes.io/audit=restricted --overwrite >/dev/null
   kubectl -n "$FRONT_NS" create configmap front-dynamic --from-file=dynamic.yaml="$dyn" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  if [[ -n "$TLS_CERT_FILE" ]]; then
+    kubectl -n "$FRONT_NS" create secret tls front-tls --cert="$TLS_CERT_FILE" --key="$TLS_KEY_FILE" \
+      --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  else
+    kubectl -n "$FRONT_NS" delete secret front-tls --ignore-not-found >/dev/null
+  fi
   kubectl -n "$FRONT_NS" create configmap front-backend-ca --from-file=dataplane.crt="$STATE_DIR/dataplane-ca.crt" \
     --from-file=controlplane.crt="$STATE_DIR/controlplane-ca.crt" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   # Traefik's file watcher misses ConfigMap updates (the kubelet swaps a
   # symlink): a checksum annotation rolls the pod when the routes change.
   local dyn_sum
-  dyn_sum=$(cat "$dyn" "$STATE_DIR/dataplane-ca.crt" "$STATE_DIR/controlplane-ca.crt" | sha256sum | cut -d' ' -f1)
+  dyn_sum=$(cat "$dyn" "$STATE_DIR/dataplane-ca.crt" "$STATE_DIR/controlplane-ca.crt" ${TLS_CERT_FILE:+"$TLS_CERT_FILE"} | sha256sum | cut -d' ' -f1)
   # Nothing else may own the node's ports 80 and 443.
   local taken
   taken=$(kubectl get services -A -o json | python3 -c '
@@ -1456,8 +1601,7 @@ spec:
             - --entrypoints.web.http.redirections.entrypoint.to=:443
             - --entrypoints.web.http.redirections.entrypoint.scheme=https
             - --entrypoints.websecure.address=:8443
-            - --certificatesresolvers.le.acme.storage=/data/acme.json
-            - --certificatesresolvers.le.acme.httpchallenge.entrypoint=web
+$acme_args
             - --providers.file.filename=/config/dynamic.yaml
             - --providers.file.watch=true
             - --ping=true
@@ -1490,6 +1634,9 @@ spec:
             - name: backend-ca
               mountPath: /backend-ca
               readOnly: true
+            - name: tls
+              mountPath: /tls
+              readOnly: true
       volumes:
         - name: acme
           persistentVolumeClaim:
@@ -1500,6 +1647,11 @@ spec:
         - name: backend-ca
           configMap:
             name: front-backend-ca
+        # The own certificate (TLS_CERT_FILE); absent with Let's Encrypt.
+        - name: tls
+          secret:
+            secretName: front-tls
+            optional: true
 ---
 apiVersion: v1
 kind: Service
@@ -1531,16 +1683,17 @@ YAML
   kubectl -n kube-system rollout restart deployment/coredns >/dev/null
   kubectl -n kube-system rollout status deployment/coredns --timeout "$TIMEOUT" >/dev/null
   kubectl -n "$FRONT_NS" rollout status deployment/front --timeout "$TIMEOUT" >/dev/null
-  log "front: waiting for the Let's Encrypt certificate of keycloak.$DOMAIN"
+  log "front: waiting for the $([[ -n "$TLS_CERT_FILE" ]] && echo own || echo "Let's Encrypt") certificate of keycloak.$DOMAIN"
   local node_ip
   node_ip=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}' | awk '{print $1}')
   local deadline=$((SECONDS + 300))
   while (( SECONDS < deadline )); do
     # Through the node's own address: a host behind NAT may not reach its
     # public address (no hairpin); the certificate must be trusted either way.
-    if curl -sS -o /dev/null --max-time 10 --resolve "keycloak.$DOMAIN:443:$node_ip" "$OIDC_ISSUER" 2>/dev/null; then return 0; fi
+    if curl -sS -o /dev/null --max-time 10 ${TLS_CA_FILE:+--cacert "$TLS_CA_FILE"} --resolve "keycloak.$DOMAIN:443:$node_ip" "$OIDC_ISSUER" 2>/dev/null; then return 0; fi
     sleep 5
   done
+  [[ -z "$TLS_CERT_FILE" ]] || die "no trusted certificate on $KEYCLOAK_URL after 5 minutes: check TLS_CERT_FILE${TLS_CA_FILE:+ against TLS_CA_FILE} and kubectl -n $FRONT_NS logs deploy/front"
   die "no trusted certificate on $KEYCLOAK_URL after 5 minutes: are ports 80 and 443 of $PUBLIC_IP forwarded to this host? See kubectl -n $FRONT_NS logs deploy/front"
 }
 
@@ -1712,6 +1865,53 @@ publish_apps() {
   stop_admin_api
 }
 
+# Final self-check through the front, as a browser reaches it (the node's
+# own address, the host names of DOMAIN): the portal, the Admin API and the
+# issuer must answer with a certificate that verifies (TLS_CA_FILE, else
+# the public roots of the control plane image). It waits, because the control plane has just
+# restarted (break-glass off) and Let's Encrypt may still be issuing the
+# certificates of portal and admin; after 5 minutes it names the host.
+verify_front() {
+  local node_ip deadline=$((SECONDS + ${VERIFY_FRONT_SECONDS:-300})) entry url want host code failing
+  node_ip=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}' | awk '{print $1}')
+  [[ -n "$node_ip" ]] || die "front check: the K3s node reports no InternalIP address (kubectl get nodes -o wide)"
+  # The trust the control plane has: TLS_CA_FILE, else the public roots
+  # (not the host's store).
+  local cacert=$TLS_CA_FILE
+  if [[ -z "$cacert" ]]; then
+    cacert=$STATE_DIR/public-roots.crt
+    public_roots "$cacert"
+  fi
+  # --cacert does not clear curl's built-in CApath (/etc/ssl/certs on
+  # Ubuntu): point it at an empty directory so only $cacert counts.
+  local capath=$STATE_DIR/empty-capath
+  rm -rf "$capath" && mkdir -p "$capath"
+  local checks=("https://portal.$DOMAIN/ 2-3" "https://$ADMIN_HOST/api/admin/v1/auth/login-options 200"
+    "$OIDC_ISSUER/.well-known/openid-configuration 200")
+  while :; do
+    failing=""
+    for entry in "${checks[@]}"; do
+      url=${entry% *}; want=${entry##* }
+      host=${url#https://}; host=${host%%/*}
+      code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --cacert "$cacert" --capath "$capath" \
+        --resolve "$host:443:$node_ip" "$url" 2>/dev/null) || true
+      code=${code:-000}
+      if [[ "$want" == 2-3 ]]; then [[ "$code" =~ ^[23][0-9][0-9]$ ]] || failing+="${failing:+, }$url (HTTP $code)"
+      else [[ "$code" == "$want" ]] || failing+="${failing:+, }$url (HTTP $code)"; fi
+    done
+    if [[ -z "$failing" ]]; then
+      log "front: portal, Admin API and identity provider answer with trusted certificates"
+      return 0
+    fi
+    (( SECONDS < deadline )) || break
+    sleep 5
+  done
+  local hint="kubectl -n $FRONT_NS logs deploy/front"
+  if [[ -n "$TLS_CERT_FILE" ]]; then hint="check TLS_CERT_FILE${TLS_CA_FILE:+ and TLS_CA_FILE}; $hint"
+  else hint="are ports 80 and 443 of $PUBLIC_IP reachable for Let's Encrypt? $hint"; fi
+  die "not answering through the front after $(( ${VERIFY_FRONT_SECONDS:-300} / 60 )) minutes: $failing (HTTP 000: no connection or an untrusted certificate; $hint)"
+}
+
 summary() {
   log "done. Portal: https://portal.$DOMAIN/  Admin UI: https://$ADMIN_HOST/ (realm group zeroray-admins, for example alice; zeroray-policy-admins for policy editors)"
   log "users alice, bob, carol: passwords in Secret $CP_NS/zeroray-generated (alice-password, bob-password, carol-password); a second factor (TOTP or security key) is set up at the first login"
@@ -1787,7 +1987,7 @@ protected_path() {
 # STATE_DIR.
 installer_state_entry() {
   local f
-  case "$1" in "$STATE_SENTINEL"|*.tmp|resp.*|helm-v*-linux-*.tar.gz*|linux-amd64|linux-arm64) return 0 ;; esac
+  case "$1" in "$STATE_SENTINEL"|front-root-ca.crt|public-roots.crt|empty-capath|*.tmp|resp.*|helm-v*-linux-*.tar.gz*|linux-amd64|linux-arm64) return 0 ;; esac
   for f in "${LEGACY_STATE_FILES[@]}"; do [[ "$1" != "$f" ]] || return 0; done
   return 1
 }
@@ -2081,7 +2281,7 @@ uninstall_cluster() {
     # (helm.sh/resource-policy: keep), and so does this step.
     if kubectl get namespace "$FRONT_NS" >/dev/null 2>&1; then
       act "delete the front (namespace $FRONT_NS; its certificate volume stays)" \
-        kubectl -n "$FRONT_NS" delete deployment/front service/front configmap/front-dynamic configmap/front-backend-ca \
+        kubectl -n "$FRONT_NS" delete deployment/front service/front configmap/front-dynamic configmap/front-backend-ca secret/front-tls \
         --ignore-not-found --wait >/dev/null
     fi
     if kubectl get namespace "$CONN_NS" >/dev/null 2>&1; then
@@ -2302,6 +2502,7 @@ fi
 preflight
 install_k3s
 install_helm
+check_extra_roots
 install_geoip
 registry_access
 pull_images
@@ -2317,4 +2518,5 @@ wait_dataplane
 install_ray
 publish_apps
 disable_break_glass
+verify_front
 summary

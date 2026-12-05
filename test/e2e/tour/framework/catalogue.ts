@@ -30,7 +30,8 @@ export type Capability =
   | 'break-glass'
   | 'target-account'
   | 'long-running'
-  | 'prometheus-operator';
+  | 'prometheus-operator'
+  | 'single-node-front';
 
 export type Browser = 'chrome' | 'firefox' | 'edge' | 'webkit';
 

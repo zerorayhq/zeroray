@@ -93,7 +93,8 @@
           "break-glass",
           "target-account",
           "long-running",
-          "prometheus-operator"
+          "prometheus-operator",
+          "single-node-front"
         ]
       }
     },
@@ -120,7 +121,8 @@
           "break-glass",
           "target-account",
           "long-running",
-          "prometheus-operator"
+          "prometheus-operator",
+          "single-node-front"
         ]
       },
       "description": "Capabilities the installation must offer. The start-up probe fails when one of them is missing (a capability regression), instead of the dependent features ending not run."

@@ -44,6 +44,20 @@
 {{- fail "controlplane.upstreamTrust.privateCA: set configMap or secret, not both" }}
 {{- end }}
 {{- $hasPrivCA := or $privCA.configMap $privCA.secret }}
+{{- /* Extra system roots (identity provider behind a private CA, ADR-0058
+     amendment): inline PEM in the config ConfigMap, or a ConfigMap of the
+     operator's. */}}
+{{- $roots := $cp.extraRootCAs | default dict }}
+{{- if and $roots.pem $roots.configMap }}
+{{- fail "controlplane.extraRootCAs: set pem or configMap, not both" }}
+{{- end }}
+{{- if and $roots.pem (not (contains "-----BEGIN CERTIFICATE-----" $roots.pem)) }}
+{{- fail "controlplane.extraRootCAs.pem holds no PEM certificate" }}
+{{- end }}
+{{- if and $roots.pem (contains "PRIVATE KEY" $roots.pem) }}
+{{- fail "controlplane.extraRootCAs.pem contains a private key; give only certificates" }}
+{{- end }}
+{{- $hasRoots := or $roots.pem $roots.configMap }}
 {{- if $hasPrivCA }}
 {{- $_ := set $cfg "upstream_trust" (dict "private_ca_file" "/etc/zeroray/upstream-trust/private-ca.crt") }}
 {{- end }}
@@ -122,6 +136,10 @@ data:
     log.level = ERROR
     slots.removable = false
   {{- end }}
+  {{- with $roots.pem }}
+  extra-roots.crt: |
+    {{- . | trim | nindent 4 }}
+  {{- end }}
 {{- if $cp.pkcs11.enabled }}
 ---
 # The SoftHSM2 token directory. It holds the wrapped key material of the
@@ -187,7 +205,7 @@ spec:
       labels:
         {{- include "zeroray.labels" $labels | nindent 8 }}
       annotations:
-        checksum/config: {{ toYaml $cfg | sha256sum | trunc 16 }}
+        checksum/config: {{ print (toYaml $cfg) ($roots.pem | default "") | sha256sum | trunc 16 }}
     spec:
       {{- include "zeroray.imagePullSecrets" . | nindent 6 }}
       automountServiceAccountToken: false
@@ -339,6 +357,12 @@ spec:
             - name: ZERORAY_RECORDINGS_OBJECT_STORAGE_SECRET_ACCESS_KEY_FILE
               value: /etc/zeroray/secrets/recordings-secret-access-key
             {{- end }}
+            {{- if $hasRoots }}
+            # Go adds the files of these directories to the system roots;
+            # the image's bundle file stays trusted.
+            - name: SSL_CERT_DIR
+              value: /etc/zeroray/extra-roots
+            {{- end }}
             {{- with $cp.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -403,6 +427,11 @@ spec:
               mountPath: /etc/zeroray/upstream-trust
               readOnly: true
             {{- end }}
+            {{- if $hasRoots }}
+            - name: extra-roots
+              mountPath: /etc/zeroray/extra-roots
+              readOnly: true
+            {{- end }}
             {{- if and (or $gcd.project $gcd.managedZone) $gcd.credentialsSecret }}
             - name: dns-credentials
               mountPath: /var/run/secrets/zeroray/dns
@@ -462,6 +491,21 @@ spec:
             items:
               - key: {{ $privCA.key | default "ca.crt" }}
                 path: private-ca.crt
+        {{- end }}
+        {{- if $roots.pem }}
+        - name: extra-roots
+          configMap:
+            name: {{ include "zeroray.cp.name" . }}
+            items:
+              - key: extra-roots.crt
+                path: extra-roots.crt
+        {{- else if $roots.configMap }}
+        - name: extra-roots
+          configMap:
+            name: {{ $roots.configMap }}
+            items:
+              - key: {{ $roots.key | default "ca.crt" }}
+                path: extra-roots.crt
         {{- end }}
         {{- if $hasSecrets }}
         - name: secrets
