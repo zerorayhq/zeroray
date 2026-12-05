@@ -208,6 +208,15 @@ port-forwards of Prometheus to `localhost:19090` and Grafana to
 `--require-all-pass`, so a feature of the profile's scope that does not
 pass fails it; the artifact is `feature-tour-nightly`.
 
+The same workflow's job `single-node` runs the real single-node installer
+(`deploy/single-node/install.sh`) on the runner, with `*.zeroray.test` in
+`/etc/hosts` and a private CA made for the run
+(`deploy/ci/nightly/single-node.sh`), and then the tour with profile
+`single-node` (capability `single-node-front`) at level `smoke` with
+`--require-all-pass`. The k3d profile hands it
+`login.single-node-identity-provider-pages`; the artifact is
+`feature-tour-nightly-single-node`.
+
 The install also deploys the **tour kit** ([kit/README.md](kit/README.md)):
 an echo target behind a kit ray, the SSH, Telnet, VNC and RDP targets as
 existing applications, a webhook stub and a TLS syslog sink in namespace
@@ -277,7 +286,7 @@ holds no secrets:
 | `portal_url`, `admin_url`, `idp_issuer`, `idp_name` | Where the installation and its identity provider are |
 | `mutable` | Whether level full may create and delete run-scoped data |
 | `tls_insecure`, `ca_file`, `resolve` | Self-signed installs, a private CA bundle, host overrides for Chromium |
-| `capabilities` | What the installation offers beyond the basics, for example `app-routing` (new application hostnames reach the data plane), `recording`, `multiple-idps`, `kit-ray`, `remote-targets` |
+| `capabilities` | What the installation offers beyond the basics, for example `app-routing` (new application hostnames reach the data plane), `recording`, `multiple-idps`, `kit-ray`, `remote-targets`, `single-node-front` (an installation by the single-node installer, with its front and realm) |
 | `existing_apps` | Applications the test accounts may use, with the text an HTTP application's first page shows and a remote application's recording mode; `kit: echo` marks the tour kit's echo target |
 | `siem_sink`, `webhook_stub` | URLs of the control API of read-back stubs (the tour kit services), or `none` |
 | `acme_directory`, `acme_domain` | Capability `acme`: an ACME directory URL as the control plane reaches it, and the domain under which run-scoped host names reach the data plane from that ACME server (TLS-ALPN-01), or `none` |

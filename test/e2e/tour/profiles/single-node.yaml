@@ -1,0 +1,33 @@
+# The single-node installation of the nightly workflow
+# (.github/workflows/nightly.yml, ADR-0061 amendment of 2026-12-05): the real
+# installer deploy/single-node/install.sh on the GitHub runner itself, with
+# its front (Traefik on the node's ports 80 and 443), the bundled Keycloak
+# and the realm the installer configures (deploy/ci/nightly/single-node.sh).
+# The host names *.zeroray.test resolve to the runner's own address through
+# /etc/hosts; the front serves a wildcard certificate of a private CA made
+# for the run (the installer's TLS_CERT_FILE, TLS_KEY_FILE, TLS_CA_FILE), so
+# no public DNS and no Let's Encrypt are involved. The workflow passes that
+# CA with UXT_CA_FILE and the secrets file with UXT_SECRETS_FILE: the realm
+# user bob as the allowed user (password from the installation's Secret).
+#
+# The profile answers only for the features of its scope, which the k3d
+# profile hands over with runs_elsewhere: what only an installation by the
+# single-node installer shows (capability single-node-front). The nightly
+# job runs it with the strict gate (--require-all-pass), so a feature of the
+# scope that does not pass fails the job. Nothing is created or changed, so
+# the profile is not mutable and runs at level smoke.
+name: single-node
+kind: single-node
+portal_url: https://portal.zeroray.test
+admin_url: https://admin.zeroray.test
+idp_issuer: https://keycloak.zeroray.test/realms/zeroray-dev
+idp_name: Keycloak
+mutable: false
+tls_insecure: false
+capabilities: [single-node-front]
+browsers: [chrome]
+scope:
+  - login.single-node-identity-provider-pages
+expect_capabilities:
+  - single-node-front
+expect_run: true
