@@ -23,10 +23,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: nightly-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   prometheus-operator:
     name: Feature tour with the Prometheus Operator (FR-MON-04)
@@ -36,6 +32,11 @@ jobs:
       github.event_name != 'pull_request' ||
       (contains(github.event.pull_request.labels.*.name, 'nightly-e2e') &&
       (github.event.action != 'labeled' || github.event.label.name == 'nightly-e2e'))
+    # On the job, not the workflow: a run whose job is skipped (another
+    # label added to the pull request) must not cancel a running one.
+    concurrency:
+      group: nightly-prometheus-operator-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
