@@ -48,6 +48,13 @@ webhook_stub: http://localhost:18091
 # Kit hook (capability kit-ray): changes no API offers, on the cluster of
 # the install only (kit/k3d-hook.sh).
 kit_cmd: kit/k3d-hook.sh
+# Capability acme: the install's private ACME CA (step-ca, ADR-0056) as the
+# control plane reaches it. The cluster DNS sends run-scoped names
+# uxt-<run id>-acme*.zeroray.localhost to the data plane Service
+# (configure_cluster_dns of k3d-install.sh), so the CA's TLS-ALPN-01
+# validation reaches the data plane replicas (ADR-0053, ADR-0076).
+acme_directory: https://zeroray-acme-ca.zeroray-controlplane.svc/acme/acme/directory
+acme_domain: zeroray.localhost
 browsers: [chrome]
 existing_apps:
   - { name: Tour kit echo, protocol: http, expect: ZeroRay tour kit echo, kit: echo }
@@ -74,5 +81,6 @@ expect_capabilities:
   - break-glass
   - long-running
   - kit-ray
+  - acme
 expect_run: true
 allow_not_run: {}
