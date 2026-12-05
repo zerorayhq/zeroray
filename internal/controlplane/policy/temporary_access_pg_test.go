@@ -703,6 +703,136 @@ func TestRevokeRacesAuthorize(t *testing.T) {
 	}
 }
 
+// TestApproveRacesCreate runs an approval and two creations for the same
+// user and application at the same time (FR-POL-09, FR-ADM-05, FR-AUD-05,
+// #142). Both paths take the user and application lock before any row
+// lock; with the opposite order on one side, the creation that expires a
+// stale pending request and the approval that locks it would deadlock.
+//
+// Even rounds race against a stale request: still stored as pending but
+// past its decision deadline, so the approval is refused, one creation
+// records the expiry once and stores the new request, and the other is
+// refused because that one is pending. Odd rounds race against a pending
+// request: the approval issues the grant and both creations are refused
+// (pending before the commit, active grant after it).
+func TestApproveRacesCreate(t *testing.T) {
+	pgMu.Lock()
+	defer pgMu.Unlock()
+	e := newTAEnv(t)
+	ctx := context.Background()
+	var stale []string
+	for round := 0; round < 10; round++ {
+		expired := round%2 == 0
+		id := e.mustCreate(t, taAliceTok, time.Hour)
+		if expired {
+			e.h.clock.Add(DefaultPendingTimeout)
+			stale = append(stale, id)
+		}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var approved AccessRequestRecord
+		var approveErr error
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			approved, approveErr = e.h.svc.approve(carolCtx, id, nil, nil, nil)
+		}()
+		type created struct {
+			r   *edgev1.CreateAccessRequestResponse
+			err error
+		}
+		results := make(chan created, 2)
+		for _, tok := range []string{taAliceTok, taAliceT2} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				r, err := e.ar.CreateAccessRequest(ctx, &edgev1.CreateAccessRequestRequest{
+					SessionToken: tok, Context: reqCtx(), ApplicationId: e.appID,
+					RequestedDuration: durationpb.New(time.Hour), Justification: "Incident 4711",
+				})
+				results <- created{r, err}
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(results)
+		var stored, refusedPending, refusedActive int
+		for res := range results {
+			switch {
+			case res.err != nil:
+				t.Fatalf("round %d: CreateAccessRequest: %v", round, res.err)
+			case res.r.GetAccessRequest() != nil:
+				stored++
+			case refusalOf(res.r) == edgev1.AccessRequestRefusal_ACCESS_REQUEST_REFUSAL_REQUEST_PENDING:
+				refusedPending++
+			case refusalOf(res.r) == edgev1.AccessRequestRefusal_ACCESS_REQUEST_REFUSAL_ACCESS_ACTIVE:
+				refusedActive++
+			default:
+				t.Fatalf("round %d: unexpected refusal %v", round, refusalOf(res.r))
+			}
+		}
+		var status string
+		var pending, active int
+		if err := e.pg.Pool.QueryRow(ctx, `SELECT status FROM access_requests WHERE id = $1`, id).Scan(&status); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.pg.Pool.QueryRow(ctx, `SELECT count(*) FROM access_requests WHERE user_id = $1 AND application_id = $2
+			AND status = 'pending'`, taAlice, e.appID).Scan(&pending); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.pg.Pool.QueryRow(ctx, `SELECT count(*) FROM temporary_grants WHERE user_id = $1 AND application_id = $2
+			AND ended_at IS NULL`, taAlice, e.appID).Scan(&active); err != nil {
+			t.Fatal(err)
+		}
+		if expired {
+			if code := opCode(approveErr); code != "request_not_pending" {
+				t.Fatalf("round %d: approve of a stale request: %q, want request_not_pending", round, code)
+			}
+			if stored != 1 || refusedPending != 1 {
+				t.Fatalf("round %d: %d stored, %d refused as pending, %d as active; want 1, 1, 0", round, stored, refusedPending, refusedActive)
+			}
+			if status != RequestExpired || pending != 1 || active != 0 {
+				t.Fatalf("round %d: stale request %s, %d pending, %d active grants; want expired, 1, 0", round, status, pending, active)
+			}
+			// The new request goes stale too, so the next round starts
+			// without an effective pending request.
+			e.h.clock.Add(DefaultPendingTimeout)
+			continue
+		}
+		if approveErr != nil || approved.TemporaryGrant == nil {
+			t.Fatalf("round %d: approve: %v", round, approveErr)
+		}
+		if stored != 0 || refusedPending+refusedActive != 2 {
+			t.Fatalf("round %d: %d stored, %d refused as pending, %d as active; want 0 stored", round, stored, refusedPending, refusedActive)
+		}
+		if status != RequestApproved || pending != 0 || active != 1 {
+			t.Fatalf("round %d: request %s, %d pending, %d active grants; want approved, 0, 1", round, status, pending, active)
+		}
+		if _, err := e.h.svc.revoke(carolCtx, approved.TemporaryGrant.ID, nil, fmt.Sprintf("round %d", round)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Each stale request is expired exactly once, with one event.
+	perRequest := map[string]int{}
+	for _, ev := range e.outbox(t) {
+		if ev["class"] != "access" || ev["action"] != "request_expire" {
+			continue
+		}
+		if d, ok := ev["details"].(map[string]any); ok {
+			if rid, ok := d["access_request_id"].(string); ok {
+				perRequest[rid]++
+			}
+		}
+	}
+	for _, id := range stale {
+		if perRequest[id] != 1 {
+			t.Errorf("request_expire events for stale request %s: %d, want 1", id, perRequest[id])
+		}
+	}
+}
+
 // TestExpiryJobsMultiInstance runs the expiry jobs of two control plane
 // instances concurrently: each grant and request ends once, with one event
 // (ADR-0069 decision 7, FR-POL-10, FR-AUD-05).

@@ -434,6 +434,11 @@ type dpClient struct {
 	healthpb.HealthClient
 	test testpb.TestServiceClient
 	cc   *grpc.ClientConn
+	// link is the data plane end of the edge link. Closing cc does not
+	// close it while the client channel has not dialed yet: cc.Connect
+	// only starts the dial, and a channel closed before its dialer runs
+	// never takes the connection, which then stays open on both sides.
+	link net.Conn
 }
 
 func (c dpClient) down() bool {
@@ -483,7 +488,7 @@ func newDrainHarness(t *testing.T, poll, grace time.Duration) *drainHarness {
 			}
 			cc.Connect()
 			t.Cleanup(func() { _ = cc.Close() })
-			x.clients <- dpClient{healthpb.NewHealthClient(cc), testpb.NewTestServiceClient(cc), cc}
+			x.clients <- dpClient{healthpb.NewHealthClient(cc), testpb.NewTestServiceClient(cc), cc, tc}
 		}
 	}()
 	cp := ca.Issue(t, mtlstest.Options{URIs: []*url.URL{mtls.ID{Role: mtls.RoleControlPlane, Name: "cp-0"}.URL()}, Client: true, Server: true})
@@ -626,7 +631,11 @@ func TestDialerRevokedPeerLosesDrainingLink(t *testing.T) {
 		// The dialer has switched: the first link drains (its stream).
 		eventually(t, "the first link to drain", func() bool { return x.d.DrainingCount() == 1 })
 		x.action.Store(int32(edgelink.LinkClose))
-		_ = second.cc.Close() // the established link drops; the redial is refused
+		// The established link drops; the redial is refused. The
+		// connection itself is closed: closing only the client channel
+		// left it open when the channel had not dialed yet, and the
+		// control plane then kept the link and never redialed (#142).
+		_ = second.link.Close()
 		start := time.Now()
 		eventually(t, "the draining link to close", first.down)
 		if time.Since(start) > 10*time.Second {

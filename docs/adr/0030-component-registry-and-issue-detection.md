@@ -119,6 +119,20 @@ certificate expiring, webhook failing, SIEM backlog, revision drift) and require
    side of hiding, which the registry cannot avoid without the desired replica count from the cluster. A
    crash-looping pod keeps its name and is not affected.
 
+   The cohort rule relies on Kubernetes pod names and a common start (amendment #142). A young replica
+   that dies within `ReplacementWindow` (about 5 minutes) of a fresh install can therefore be hidden by
+   a peer first seen after it, which then counts as its successor, when
+   - the peers have non-Kubernetes names whose generations differ (`edge-fra-1` and `edge-ams-1`); names
+     without `-` all have the empty generation, so such peers form a cohort only by `CohortWindow`;
+   - the peer belongs to another Deployment of the same kind (`zeroray-dataplane-eu-…` and
+     `zeroray-dataplane-us-…`), whose ReplicaSet is another generation; or
+   - the peers were first seen more than `CohortWindow` apart (replicas started one after another by
+     hand, a slow image pull on one node).
+
+   A replica that dies later than `ReplacementWindow` after such a peer was first seen is not affected
+   and shows down as usual. Like the scale-up case this errs on the side of hiding; `TestReplacedMatching`
+   pins these cases, together with dash-free peers started together, whose loss still shows.
+
    A successor can report for the first time after the replica it replaces went stale (amendment #198):
    a data plane replica reports only once a control plane replica has dialed it, and when the control
    plane is restarted right after the data plane, as `connectivity.replaced-replicas` does on k3d, the
