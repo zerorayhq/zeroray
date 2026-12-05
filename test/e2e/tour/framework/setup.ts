@@ -137,11 +137,15 @@ async function capabilities(profile: Profile, secrets: Secrets): Promise<Capabil
   if (accounts.some((a) => a?.webauthn)) out.add('webauthn-user');
   if (profile.siem_sink !== 'none') out.add('siem-sink');
   if (profile.webhook_stub !== 'none') out.add('webhook-stub');
-  if (profile.kit_cmd !== 'none') out.add('kit-ray');
+  if (profile.kit_cmd !== 'none') out.add('kit-hook');
+  // kit-ray (the hook also runs ray containers) is declared by the profile;
+  // without a hook it means nothing.
+  if (profile.kit_cmd === 'none') out.delete('kit-ray');
   if (profile.acme_directory !== 'none' && profile.acme_domain !== 'none') out.add('acme');
   if (profile.prometheus_url !== 'none' && profile.grafana_url !== 'none') out.add('prometheus-operator');
   if (secrets.keycloak_admin) out.add('keycloak-admin');
   if (secrets.break_glass) out.add('break-glass');
+  if (secrets.remote_target) out.add('target-account');
   const ctx = await request.newContext({ ignoreHTTPSErrors: profile.tls_insecure || Boolean(profile.ca_file) });
   try {
     const res = await ctx.get(profile.portal_url + '/api/portal/v1/login-options', { failOnStatusCode: false });
@@ -185,6 +189,7 @@ async function sweep(run: RunInfo, profile: Profile, secrets: Secrets, browser: 
   let removed = 0;
   try {
     await clearStaleApproverIdp(sysadmin);
+    removed += await sweepRays(sysadmin);
     // Applications first: they hold policy assignments and ray groups.
     for (const s of sweepable) {
       const api = s.role === 'policy-admin' ? policyAdmin?.api : sysadmin;
@@ -213,6 +218,34 @@ async function sweep(run: RunInfo, profile: Profile, secrets: Secrets, browser: 
   }
   if (secrets.keycloak_admin) removed += await sweepKeycloak(profile);
   if (removed > 0) console.log(`tour: sweeper removed ${removed} stale run-scoped objects`);
+}
+
+/**
+ * Revokes and deletes the rays of crashed runs (kit rays, connectivity
+ * features), which a crash leaves offline in their run-scoped groups and
+ * which keep those groups from being deleted. Rays that this installation
+ * does not list (HTTP 501) are skipped.
+ */
+async function sweepRays(sysadmin: AdminApi): Promise<number> {
+  let rays: (Item & { state?: string })[];
+  try {
+    rays = await sysadmin.list('/rays');
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 501) return 0;
+    throw err;
+  }
+  let removed = 0;
+  for (const r of rays) {
+    if (!isSweepable('/rays', r, r.name as string | undefined)) continue;
+    try {
+      if (r.state !== 'revoked') await sysadmin.raw('POST', `/rays/${r.id}:revoke`, { body: { reason: 'Feature tour sweeper: ray of a crashed run.' } });
+      await sysadmin.remove(`/rays/${r.id}`);
+      removed++;
+    } catch (err) {
+      console.warn(`tour: sweeper could not remove /rays/${r.id}: ${String(err)}`);
+    }
+  }
+  return removed;
 }
 
 /**

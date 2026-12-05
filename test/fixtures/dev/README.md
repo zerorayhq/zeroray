@@ -76,11 +76,13 @@ same way as `deploy/single-node/install.sh` with its default `SECOND_FACTOR=weba
   realm.
 
 Automated logins cannot use a security key, so they need TOTP: give their users the role `zeroray-totp`
-(`DEV_TOTP_USERS`). The realm file `test/fixtures/keycloak/realm-zeroray-dev.json.tmpl` itself stays
-TOTP-only (`CONFIGURE_TOTP` as a default required action, and a setup subflow that records `amr` `otp` for
+(`DEV_TOTP_USERS`). The realm file `test/fixtures/keycloak/realm-zeroray-dev.json.tmpl` itself keeps TOTP
+as the default (`CONFIGURE_TOTP` as a default required action, and a setup subflow that records `amr` `otp` for
 the login that enrolls), because the k3d end-to-end harness, the browser end-to-end suite, the control plane's
-Keycloak integration test and the single-node bundle import it and enroll TOTP; `make dev` and
-`deploy/single-node/install.sh` add the security key on top.
+Keycloak integration test and the single-node bundle import it and enroll TOTP. It also accepts a security key
+as the alternative second step, and users with the realm role `zeroray-security-key` set up a key instead of
+TOTP (`amr` `hwk`; the feature tour's `user-allowed` on k3d). `make dev` and `deploy/single-node/install.sh`
+turn the order round: a security key by default, TOTP for the role `zeroray-totp`.
 
 ## Setup on Ubuntu 24.04
 

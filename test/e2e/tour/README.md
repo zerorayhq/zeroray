@@ -80,9 +80,9 @@ UXT_SECRETS_FILE=/run/secrets/tour.json npm run tour -- run
    `existing_apps`, `echo-target` from an existing application marked
    `kit: echo`, `totp-user` from a TOTP account, `webauthn-user` from a
    stored security key in the secrets, `siem-sink` and `webhook-stub` from
-   their URLs, `kit-ray` from the profile's kit hook `kit_cmd`, `acme` from
-   `acme_directory` and `acme_domain`,
-   `keycloak-admin` and `break-glass` from the secrets). A
+   their URLs, `kit-hook` from the profile's kit hook `kit_cmd`, `acme` from
+   `acme_directory` and `acme_domain`, `keycloak-admin`, `break-glass` and
+   `target-account` from the secrets). A
    profile whose identity provider asks the accounts for a security key
    declares `webauthn-user` itself (the key is then registered on the first
    sign-in). `long-running` is only ever declared: it admits features
@@ -120,8 +120,11 @@ grants or test back doors.
 - **Security key** (default second factor): Chromium and Edge get a
   virtual authenticator (CTAP2, USB, resident key, no user verification).
   The account's credential comes from the secrets file, or is registered on
-  the first sign-in and kept in the state directory, so later runs use the
-  same key.
+  the first sign-in and kept in the state directory (`webauthn.json`), so
+  later runs use the same key. That file must match the identity provider:
+  after a reinstall (a new realm), or when you re-run locally against
+  another installation, delete `webauthn.json` (and `totp.env`) from the
+  state directory, or the sign-in offers a key the realm does not know.
 - **One-time code**: the TOTP seed from the secrets file, or the secret the
   identity provider shows on first enrolment, kept in the state directory.
 - Firefox and WebKit have no virtual authenticator: give those roles a TOTP
@@ -214,9 +217,27 @@ existing applications, a webhook stub and a TLS syslog sink in namespace
 `zeroray-tourkit`, reachable from the runner on `http://localhost:18091`,
 and a self-signed certificate (`Tour kit certificate`) for the certificate
 list. The profile's kit hook `kit/k3d-hook.sh` (`kit_cmd`, capability
-`kit-ray`) makes changes no API offers, only on the cluster named in
+`kit-hook`; the profile also declares `kit-ray`, because this hook runs
+ray containers on the runner and reads the kit ray's state there) makes
+changes no API offers, only on the cluster named in
 `ZERORAY_E2E_KUBE_CONTEXT`: `recording-storage stop|start` scales the
-bundled MinIO to zero and back for `recordings.required-mode`. Set
+bundled MinIO to zero and back for `recordings.required-mode`; `ray-start`,
+`ray-kill` and `ray-stop` run run-scoped ray containers (the enrollment
+token only in the environment) next to their own sample web target for the
+ray features, and `ray-target-host` names a ray's target so that an answer
+maps to the ray; `dataplane-add` and `dataplane-remove` add and remove a
+disposable data plane replica; `restart` restarts the data plane or the
+control plane; `kit-drive-files` lists the files on the kit ray's RDP
+session drives; `run-end` removes rays a run left behind, removes the
+data plane replicas the tour added and restores the replica count (called
+by the teardown, which also starts the recording store). A data plane
+replica removed without a replacement stays listed as down until
+ReplicaRetention (15 minutes); the hook records each removed replica in
+the state directory (`removed-replicas`), and `connectivity.dashboard`
+tolerates and logs exactly those for that long, so that a re-run or a
+`--grep` soon after passes. The secrets also hold `remote_target`, the account of the
+sample remote-access targets (capability `target-account`); the features
+that type it run without a Playwright trace. Set
 `TOUR_KIT=0` to install without the kit.
 
 The accounts come from the k3d install (`deploy/ci/k3d-install.sh`):
@@ -277,11 +298,11 @@ holds no secrets:
 | `portal_url`, `admin_url`, `idp_issuer`, `idp_name` | Where the installation and its identity provider are |
 | `mutable` | Whether level full may create and delete run-scoped data |
 | `tls_insecure`, `ca_file`, `resolve` | Self-signed installs, a private CA bundle, host overrides for Chromium |
-| `capabilities` | What the installation offers beyond the basics, for example `app-routing` (new application hostnames reach the data plane), `recording`, `multiple-idps`, `kit-ray`, `remote-targets` |
+| `capabilities` | What the installation offers beyond the basics, for example `app-routing` (new application hostnames reach the data plane), `recording`, `multiple-idps`, `kit-ray` (the kit hook also runs ray containers on the runner), `remote-targets` |
 | `existing_apps` | Applications the test accounts may use, with the text an HTTP application's first page shows and a remote application's recording mode; `kit: echo` marks the tour kit's echo target |
 | `siem_sink`, `webhook_stub` | URLs of the control API of read-back stubs (the tour kit services), or `none` |
 | `acme_directory`, `acme_domain` | Capability `acme`: an ACME directory URL as the control plane reaches it, and the domain under which run-scoped host names reach the data plane from that ACME server (TLS-ALPN-01), or `none` |
-| `kit_cmd` | Kit hook (capability `kit-ray`): a shell command, run from `test/e2e/tour`, that takes a subcommand such as `recording-storage stop` for changes no API offers (`kit/k3d-hook.sh`), or `none` |
+| `kit_cmd` | Kit hook (capability `kit-hook`): a shell command, run from `test/e2e/tour`, that takes a subcommand such as `recording-storage stop` for changes no API offers (`kit/k3d-hook.sh`), or `none` |
 | `expect_capabilities` | Capabilities the probe must find; a missing one fails the run instead of leaving features not run |
 | `expect_run`, `allow_not_run` | Not-run guard: with `expect_run: true` an active feature that is not run fails the run, unless `allow_not_run` maps its ID to a reason |
 | `scope` | The active features this profile is for; empty means the whole catalogue. A run selects only these, and the gates treat the scope as the whole catalogue (a scoped run is not narrowed) |
@@ -304,6 +325,7 @@ accounts:
   user-allowed@firefox: { username: bob-totp, password: "...", totp_seed: "..." }
 # keycloak_admin: { username: ..., password: ..., realm: master }   # enables keycloak-admin features (users and groups of the issuer's realm)
 # break_glass: { username: ..., password: ..., totp_seed: ... }      # enables break-glass features
+# remote_target: { username: ..., password: ... }                     # account on the existing remote apps' targets (target-account)
 ```
 
 A feature whose role has no account is not run. Every secret value is

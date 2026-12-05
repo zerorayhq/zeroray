@@ -19,6 +19,7 @@ export type Capability =
   | 'multiple-idps'
   | 'totp-user'
   | 'webauthn-user'
+  | 'kit-hook'
   | 'kit-ray'
   | 'echo-target'
   | 'remote-targets'
@@ -27,6 +28,7 @@ export type Capability =
   | 'acme'
   | 'keycloak-admin'
   | 'break-glass'
+  | 'target-account'
   | 'long-running'
   | 'prometheus-operator';
 
@@ -46,7 +48,7 @@ export interface Feature {
   status: 'planned' | 'active' | 'quarantined';
   level: 'smoke' | 'full';
   roles: Role[];
-  /** Roles of roles that only some paths use; their missing account does not skip the feature. */
+  /** Roles that only some paths use; their missing account does not skip the feature. */
   optional_roles?: Role[];
   needs: Capability[];
   browsers?: Browser[];
