@@ -151,6 +151,17 @@ type Thresholds struct {
 	// rollout) and never count as each other's successor
 	// (Service.replaced). Default 1 min (#171).
 	CohortWindow time.Duration
+	// ReplacementGrace: a stale control plane or data plane replica without
+	// a successor is shown down, counts as offline in /status.json and
+	// raises component_down only after it has not reported for
+	// ReportStale plus this grace; until then it is shown degraded. A
+	// successor may report for the first time only after the old replica
+	// went stale, because a data plane replica reports once a control plane
+	// replica has dialed it, which a control plane restarted together with
+	// the data plane does only after its own start (#198). Default 15 s:
+	// with ReportStale 30 s and DetectInterval 15 s, component_down is
+	// still raised within 60 s (WS10 acceptance).
+	ReplacementGrace time.Duration
 	// ResolvedRetention is how long resolved issues are kept. Default 30 days.
 	ResolvedRetention time.Duration
 }
@@ -175,6 +186,7 @@ func (t Thresholds) withDefaults() Thresholds {
 	def(&t.ReplicaRetention, 15*time.Minute)
 	def(&t.ReplacementWindow, 5*time.Minute)
 	def(&t.CohortWindow, time.Minute)
+	def(&t.ReplacementGrace, 15*time.Second)
 	def(&t.ResolvedRetention, 30*24*time.Hour)
 	if t.WebhookMinFailures <= 0 {
 		t.WebhookMinFailures = 3

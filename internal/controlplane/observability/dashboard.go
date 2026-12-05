@@ -118,9 +118,13 @@ func (s *Service) snapshot(ctx context.Context) (*snapshot, error) {
 }
 
 // apiState maps a component to the Admin API component state.
+// A stale replica is degraded until it counts as down (see down).
 func (s *Service) apiState(c componentRow, now time.Time) adminapi.ComponentState {
-	if !s.fresh(c, now) {
+	if s.down(c, now) {
 		return adminapi.Down
+	}
+	if !s.fresh(c, now) {
+		return adminapi.Degraded
 	}
 	if c.kind == kindRay && c.tunnelsConnected == 0 {
 		return adminapi.Degraded // draining only
@@ -257,7 +261,7 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 			continue
 		}
 		state := "online"
-		if !s.fresh(c, sn.now) {
+		if s.down(c, sn.now) {
 			state = "offline"
 		}
 		st.Dataplanes = append(st.Dataplanes, statusEntry{ID: c.id.String(), Name: c.name, State: state, LastSeen: c.lastSeen.UTC(), Version: c.version})

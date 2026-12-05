@@ -223,6 +223,21 @@ func (s *Service) fresh(c componentRow, now time.Time) bool {
 	return !c.lastSeen.Before(now.Add(-s.th.ReportStale))
 }
 
+// down reports whether a visible component counts as down: a stale ray,
+// or a control plane or data plane replica that has not reported for
+// ReportStale plus ReplacementGrace. A replaced replica is not visible
+// (see replaced), so within the grace a stale replica whose successor
+// reports late is never shown down (#198).
+func (s *Service) down(c componentRow, now time.Time) bool {
+	if s.fresh(c, now) {
+		return false
+	}
+	if c.kind != kindControlPlane && c.kind != kindDataPlane {
+		return true
+	}
+	return c.lastSeen.Before(now.Add(-s.th.ReportStale - s.th.ReplacementGrace))
+}
+
 // replaced returns the control plane and data plane replicas that stopped
 // reporting and have a successor (Thresholds.ReplacementWindow and
 // CohortWindow, ADR-0030, #171). Each kind is matched as a whole, one to
