@@ -149,7 +149,7 @@ jobs:
       (contains(github.event.pull_request.labels.*.name, 'nightly-e2e') &&
       (github.event.action != 'labeled' || github.event.label.name == 'nightly-e2e'))
     concurrency:
-      group: nightly-single-node-${{ github.ref }}
+      group: nightly-single-node-${{ github.workflow }}-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
