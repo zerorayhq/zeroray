@@ -51,6 +51,9 @@ RAY_GUACD := $(wildcard deploy/ray/Dockerfile)
 # deploy/acme-ca with that directory as the context and published next to the
 # three component images as acme-ca.
 ACME_CA         := $(wildcard deploy/acme-ca/Dockerfile)
+# The images images-multiarch builds and the release publishes; the release's
+# vulnerability scan reads them with "make print-images" (ADR-0078).
+RELEASE_IMAGES  := $(BINARIES) $(if $(ACME_CA),acme-ca)
 OCI_DIR         := $(BIN)/oci
 
 # Web builds that the Go binaries embed (web/<app>/dist/app, ADR-0011,
@@ -192,6 +195,10 @@ ifneq ($(ACME_CA),)
 	docker buildx build -f deploy/acme-ca/Dockerfile --platform $(PLATFORMS) $(BUILDX_FLAGS) \
 		-t $(IMAGE_PREFIX)/acme-ca:$(VERSION) deploy/acme-ca
 endif
+
+.PHONY: print-images
+print-images: ## Print the names of the images the release publishes (images-multiarch)
+	@echo $(RELEASE_IMAGES)
 
 .PHONY: trace
 trace: ## Show which tests name which requirement IDs (NFR-QA-01)

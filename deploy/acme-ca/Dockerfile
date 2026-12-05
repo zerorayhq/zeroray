@@ -6,8 +6,13 @@
 FROM docker.io/smallstep/step-ca:0.30.2-hsm@sha256:22e4c0d73b10a031fed40a31d0736c2f4538995da2c083556565dd282a9d2c92
 USER root
 # The base image is pinned by digest; the softhsm2 package version follows
-# Debian trixie's updates at build time (the SBOM records it).
+# Debian trixie's updates at build time (the SBOM records it). The upstream
+# image is Debian 13.4 and is not rebuilt for Debian's security updates, so
+# the build applies them (apt-get upgrade): without it the release
+# vulnerability scan finds critical fixed vulnerabilities in OpenSSL, GnuTLS,
+# Unbound, Brotli, GLib and Perl (ADR-0078).
 RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends softhsm2 \
  && rm -rf /var/lib/apt/lists/* \
  && test -e /usr/lib/softhsm/libsofthsm2.so

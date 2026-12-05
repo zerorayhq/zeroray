@@ -926,6 +926,7 @@ Delivery runs in four phases, each closed by a gate that is a set of automated c
 3. The OpenTofu provider manages ZeroRay through the Admin API, its acceptance tests pass against the release candidate on k3d, and a compatible provider release is published (FR-ADM-06, FR-ADM-07).
 4. Prometheus metrics, alert rules and the Grafana dashboards work out of the box with the Helm charts (FR-MON-04, FR-MON-05).
 5. CI and the k3d end-to-end workflow are green on `main` for the release commit; no test is skipped or quarantined because it is flaky.
+6. The release images pass the vulnerability scan (owner decision of 5 Dec 2026, ADR-0078): no image the release publishes, for linux/amd64 or linux/arm64, has a known vulnerability of severity CRITICAL with a fix available that a reviewed, unexpired exception does not cover; the scan report is attached to the release.
 
 **Integration rules**
 

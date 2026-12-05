@@ -1,6 +1,7 @@
 # Release on a tag v<SemVer> (ci/README.md "Releases"): multi-arch images and
-# the Helm chart on ghcr.io, SBOMs, third-party notices and signatures, and a
-# GitHub release with the notes from docs/releases/<tag>.md.
+# the Helm chart on ghcr.io, a vulnerability scan of the images, SBOMs,
+# third-party notices and signatures, and a GitHub release with the notes from
+# docs/releases/<tag>.md.
 name: Release
 
 on:
@@ -142,6 +143,32 @@ jobs:
           make web-build
           make images-multiarch SKIP_WEB_BUILD=1 PLATFORMS=linux/amd64,linux/arm64 \
             VERSION="$RELEASE_VERSION" IMAGE_PREFIX="$IMAGE_PREFIX" BUILDX_FLAGS=--push
+      # Vulnerability scan of every pushed image for linux/amd64 and
+      # linux/arm64 (ADR-0078): a CRITICAL vulnerability with a fix and no
+      # reviewed exception in deploy/supply-chain/vuln-exceptions.json stops
+      # the run here, before the chart, the bundles, the signatures and the
+      # GitHub release. The images are then in the registry under the release
+      # tag but announced nowhere; the nightly-gate job has already scanned
+      # images built from the same commit, so this step fails only on what
+      # the vulnerability database learned in between.
+      - name: Image vulnerability scan (ADR-0078)
+        run: |
+          rc=0
+          ci/scripts/image-scan.sh bin/image-scan "$IMAGE_PREFIX" "$RELEASE_VERSION" || rc=$?
+          [ -f bin/image-scan/report.md ] && head -c 900000 bin/image-scan/report.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "$rc" = 0 ]; then
+            mkdir -p bin/dist
+            cp bin/image-scan/report.md bin/dist/image-scan-report.md
+            tar -czf bin/dist/image-scan.tar.gz -C bin image-scan
+          fi
+          exit "$rc"
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: image-scan-release
+          path: bin/image-scan/
+          if-no-files-found: ignore
+          retention-days: 30
       - name: Helm chart
         run: |
           mkdir -p bin/chart
@@ -193,6 +220,7 @@ jobs:
             done
             echo "- Helm chart \`oci://$IMAGE_PREFIX/charts/zeroray\` version $RELEASE_VERSION"
             echo "- SBOMs (SPDX) and third-party notices: \`supply-chain.tar.gz\` ($(cat supply-chain/status.txt))"
+            echo "- Vulnerability scan of every image and platform (ADR-0078): \`image-scan-report.md\`, with the JSON, SARIF and table reports in \`image-scan.tar.gz\` ($(cat bin/image-scan/summary.txt))"
           } > release-notes.md
           flags=""
           [ "$RELEASE_PRERELEASE" = true ] && flags="--prerelease"
