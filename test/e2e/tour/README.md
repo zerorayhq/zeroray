@@ -163,6 +163,13 @@ exceptions that the report's `Gate:` line names:
   pull request CI does not enable it. When the profile cannot be loaded,
   the reporter says that the not-run guard is off.
 
+A profile with a `scope` answers for those features only: the run selects
+them, and both gates apply to them as to a whole catalogue. A profile that
+hands features to such a profile with `runs_elsewhere` leaves them out of
+its own gates (the report prints a hint). This is how features that need an
+installation the end-to-end job does not build are gated by another job
+(ADR-0061, amendment of 2026-12-05).
+
 Traces, videos and `results.json` of failures can contain short-lived
 session material (session cookies, CSRF tokens, the run's object names) of
 the installation under test. On the k3d cluster of CI that material belongs
@@ -184,6 +191,19 @@ The profile sets `expect_run: true`, so an active feature that is not run
 fails the step. A manual run of the workflow with the input
 `tour_require_all_pass` sets `UXT_REQUIRE_ALL_PASS=1` for the strict release
 gate.
+
+Features that need more than this installation run in the **nightly
+workflow** (`.github/workflows/nightly.yml`, every night on `main`, on
+demand, and on pull requests labelled `nightly-e2e`). The k3d profile hands
+them over with `runs_elsewhere`; today that is
+`monitoring.prometheus-operator`, run by profile `k3d-monitoring`: the same
+install plus kube-prometheus-stack (`deploy/ci/nightly/`: the Prometheus
+Operator, Prometheus, Grafana with its dashboard sidecar and anonymous
+viewing), the chart with `metrics.enabled` and every monitoring switch, and
+port-forwards of Prometheus to `localhost:19090` and Grafana to
+`localhost:13000`. That job runs the tour at level `full` with
+`--require-all-pass`, so a feature of the profile's scope that does not
+pass fails it; the artifact is `feature-tour-nightly`.
 
 The install also deploys the **tour kit** ([kit/README.md](kit/README.md)):
 an echo target behind a kit ray, the SSH, Telnet, VNC and RDP targets as
@@ -261,6 +281,9 @@ holds no secrets:
 | `kit_cmd` | Kit hook (capability `kit-ray`): a shell command, run from `test/e2e/tour`, that takes a subcommand such as `recording-storage stop` for changes no API offers (`kit/k3d-hook.sh`), or `none` |
 | `expect_capabilities` | Capabilities the probe must find; a missing one fails the run instead of leaving features not run |
 | `expect_run`, `allow_not_run` | Not-run guard: with `expect_run: true` an active feature that is not run fails the run, unless `allow_not_run` maps its ID to a reason |
+| `scope` | The active features this profile is for; empty means the whole catalogue. A run selects only these, and the gates treat the scope as the whole catalogue (a scoped run is not narrowed) |
+| `runs_elsewhere` | Active features another profile runs instead, mapped to that profile's name; the gates of this profile leave them out. The named profile must list them in its `scope` and have `expect_run` (checked by the tour-coverage guard) |
+| `prometheus_url`, `grafana_url` | Capability `prometheus-operator`: the Prometheus run by the Prometheus Operator that scrapes the installation, and a Grafana with its dashboard sidecar that allows anonymous viewing, as the tour reaches them, or `none`; the probe requires both to answer |
 | `browsers` | Default browser projects |
 | `expect_version` | Version the installation must report, empty for any |
 

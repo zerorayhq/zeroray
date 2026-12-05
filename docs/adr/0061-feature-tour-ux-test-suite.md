@@ -61,3 +61,40 @@ with agents fixing what it finds. New features must arrive with their scenario.
   installation); a triage job that turns `failures.json` into issues for the owning agents; the tour as a
   release gate in the release pipeline; the shipped UI languages are checked as seven (ADR-0057), not eight
   as the brief assumed.
+
+## Amendment 2026-12-05: features that need another installation (nightly jobs)
+
+- **Workstream:** WS10 (observability-engineer) for the first use, with WS13 for the framework
+- **Issues:** #158, #159; owner decision of 2026-12-05 (#155)
+
+**Context.** Two catalogue features cannot run in the end-to-end workflow's k3d installation, and the owner
+decided that each gets a nightly CI job with an installation that can run it. The first one is
+`monitoring.prometheus-operator` (FR-MON-04, FR-MON-05): it needs the Prometheus Operator and Grafana in the
+cluster and the chart with its monitoring switches on, which would add cost and risk to every end-to-end run.
+The profile `k3d` has `expect_run: true`, and the strict gate counts every feature, so an active feature that
+cannot run there would fail both; `allow_not_run` would excuse it from the not-run guard but still fail the
+strict gate, and running the other job's tour with `--only` turns the gates off.
+
+**Decision.**
+
+1. A profile may have a **`scope`**: the active features it is for. `tour run` with that profile selects only
+   them, and the reporter adds catalogue rows only for them. A scoped run is not a narrowed run: the
+   not-run guard and the strict gate (`--require-all-pass`) apply to the scope as to a whole catalogue.
+2. A profile may hand features to another profile with **`runs_elsewhere`** (feature ID to profile name).
+   Its not-run guard and strict gate leave those features out and print a hint. The tour-coverage guard
+   requires that the named profile exists in `profiles/`, lists the feature in its `scope` and has
+   `expect_run`, so a handed-over feature is always gated by some profile's run.
+3. The capability **`prometheus-operator`** follows from the profile fields `prometheus_url` and
+   `grafana_url` (the Prometheus that scrapes the installation, and a Grafana with its dashboard sidecar that
+   allows anonymous viewing); the start-up probe requires both to answer when they are set.
+4. The workflow **`Nightly on k3d`** (`.github/workflows/nightly.yml`) runs every night on `main`, on demand,
+   from other workflows and on pull requests labelled `nightly-e2e`: `deploy/ci/k3d-install.sh` with
+   kube-prometheus-stack installed before the chart (`PRE_INSTALL_HOOK`, `deploy/ci/nightly/`, pinned
+   version and SHA-256) and the chart values of `deploy/ci/nightly/zeroray-monitoring.yaml`
+   (`EXTRA_VALUES`), then the tour with profile `k3d-monitoring` at level `full` with the strict gate.
+   `k3d` hands `monitoring.prometheus-operator` to `k3d-monitoring`.
+
+**Consequences.** A release shows "every feature passes" (NFR-QA-02) with two strict runs: the end-to-end
+workflow with profile `k3d` and the nightly workflow with each scoped profile. The release workflow calls
+both once the tour passes completely (#158). The next feature that needs another installation adds its own
+scoped profile and job, or joins an existing scope when the installation fits.
