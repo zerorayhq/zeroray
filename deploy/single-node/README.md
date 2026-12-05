@@ -159,6 +159,8 @@ Rerunning the script is safe: finished steps are skipped. Settings are environme
 | `SECOND_FACTOR` | `webauthn` | Second factor a user sets up at the first login and is asked for first: `webauthn` (security key such as a YubiKey) or `totp` (authenticator app, QR code). The other stays available as an alternative and is the one set up by users with the alternative role (see Step 3). |
 | `GEOIP` | `dbip` | Country database for country rules in policies: `dbip` (DB-IP IP to Country Lite, CC BY 4.0, no account), `maxmind` (MaxMind GeoLite2-Country, needs `MAXMIND_ACCOUNT_FILE`), `off`, or the absolute path of your own MaxMind DB (`.mmdb`) country file. See [Country rules](#country-rules). |
 | `MAXMIND_ACCOUNT_FILE` | empty | File with `<account id>:<license key>` of a free MaxMind account, for `GEOIP=maxmind` |
+| `TLS_CERT_FILE`, `TLS_KEY_FILE` | empty | Your own certificate (PEM, with its chain) and its key, served by the front instead of Let's Encrypt; see [Without Let's Encrypt](#without-lets-encrypt) |
+| `TLS_CA_FILE` | empty | Root certificate (PEM) your certificate chains to when it is not publicly trusted (company or private CA); the control plane trusts it for `https://keycloak.<domain>` |
 | `ADMIN_ALLOW` | empty | Comma-separated CIDRs allowed to reach `admin.<domain>`, for example `203.0.113.7/32`. Empty means anyone can reach the admin login page (login still needs Keycloak and a second factor). **Recommended** when ports 80 and 443 reach the server without source NAT; behind a NAT router or a tunnel every client has the same address (see Limitations), so the list cannot separate them. |
 | `APPS` | empty | Applications to publish, see step 5 |
 | `RAY_GROUP` | `local` | Ray group of the ray in the cluster and of `APPS` |
@@ -177,6 +179,30 @@ At the end the script prints the URLs.
 bundle. It then pulls the images of `TAG` (default: the checkout's commit) from the registry with a deploy
 token (`REGISTRY_TOKEN_FILE`, a file with `<user>:<token>` with `read_registry`), or imports archives from
 `IMAGES_DIR`.
+
+## Without Let's Encrypt
+
+On a host without a public address, or in a network with its own CA, give the installer a certificate instead:
+
+```sh
+sudo DOMAIN=zeroray.corp.example TLS_CERT_FILE=/root/tls/wildcard.crt TLS_KEY_FILE=/root/tls/wildcard.key \
+  TLS_CA_FILE=/root/tls/corp-root.crt ./install.sh
+```
+
+- The certificate must cover `portal`, `admin` and `keycloak` under `DOMAIN` and every web application of
+  `APPS`; a wildcard `*.<domain>` does. The installer checks the names, that the key belongs to the
+  certificate, that it is valid for at least another day and, with `TLS_CA_FILE`, that it chains to that root,
+  and stops before changing anything otherwise.
+- `TLS_CA_FILE` is needed when the certificate is not publicly trusted: the control plane reaches Keycloak at
+  `https://keycloak.<domain>` through the front and must trust the root. Browsers and ray hosts must trust it
+  as well (your company's devices usually do already).
+- No Let's Encrypt, so ports 80 and 443 need not be reachable from the internet, only from the users. The names
+  still have to resolve to the server (internal DNS, or `/etc/hosts` on a test machine).
+- Renewal is yours: rerun the installer with the new files before the certificate expires. A rerun without
+  `TLS_CERT_FILE` returns to Let's Encrypt.
+
+The nightly CI job installs this way on a GitHub runner with names in `/etc/hosts` and a CA made for the run
+(`deploy/ci/nightly/single-node.sh`, ADR-0058 amendment of 2026-12-05).
 
 ## Step 3: first login to the portal
 

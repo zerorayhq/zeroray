@@ -187,3 +187,35 @@ browsers reach a single node with publicly trusted certificates before the contr
 - Every run restarts the control plane twice (break-glass on and off).
 - New web applications need a rerun of the installer for their front route.
 - WS13 may link the guide from `docs/operations/`; WS12 keeps the script and the profile.
+
+## Amendment 2026-12-05: own certificate instead of Let's Encrypt
+
+- **Workstream:** WS12 (platform-engineer)
+- **Issues:** #158 (tour feature `login.single-node-identity-provider-pages`), #166, #167
+
+**Context.** The installer required a public DNS name and Let's Encrypt over HTTP-01 (decision on the front).
+The owner decided that tour features the k3d job cannot run get nightly CI jobs (ADR-0061 amendment of
+2026-12-05); the single-node feature needs the real installer, and a GitHub runner has neither a public name
+nor inbound ports 80 and 443. Hosts in a company network, with an internal DNS name and the company's CA, are
+in the same position.
+
+**Decision.**
+
+1. `TLS_CERT_FILE` and `TLS_KEY_FILE` give the front an own certificate (PEM with its chain, and its key) that
+   it serves as the default certificate of its TLS store for every terminated host; no Let's Encrypt resolver
+   is configured then. Before anything changes, the installer checks with `openssl` that the files are PEM,
+   that key and certificate belong together, that the certificate is valid for at least one more day and that
+   it covers `portal`, `admin`, `keycloak` and every web application of `APPS` under `DOMAIN` (a wildcard
+   does). The certificate goes into the Secret `zeroray-front/front-tls`; a run without the settings removes
+   that Secret and returns to Let's Encrypt.
+2. `TLS_CA_FILE` names the root the certificate chains to when it is not publicly trusted. The installer checks
+   the chain and passes the root to the chart as `controlplane.extraRootCAs.pem`: the control plane reaches the
+   issuer `https://keycloak.<domain>` through the front, so it must trust that root. The chart mounts it at
+   `/etc/zeroray/extra-roots` and sets `SSL_CERT_DIR` there, which Go adds to the image's system bundle (the
+   bundle file stays trusted). The value is process wide, not limited to the identity provider; a dedicated
+   CA setting of the identity provider in the Admin API would be a contract change and is not needed for this.
+3. The DNS check stays: the names must resolve to `PUBLIC_IP` on the host, through DNS or `/etc/hosts`.
+
+**Consequences.** The nightly workflow installs on the runner with `*.zeroray.test` in `/etc/hosts` and a CA
+made for the run (`deploy/ci/nightly/single-node.sh`). Browsers must trust the operator's root themselves; the
+guide says so. Certificate renewal is the operator's: a rerun with the new files rolls the front.

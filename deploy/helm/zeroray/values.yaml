@@ -160,6 +160,18 @@ controlplane:
       configMap: ""
       secret: ""
       key: ca.crt
+  # Root certificates the control plane trusts in addition to the system
+  # roots, for every outgoing TLS connection that uses the system roots:
+  # above all an identity provider whose issuer certificate comes from a
+  # private CA (the single-node installer's TLS_CA_FILE, ADR-0058
+  # amendment). Inline PEM ("pem"), or a ConfigMap in the control plane
+  # namespace ("configMap" with the PEM under "key"), not both. Mounted
+  # read-only at /etc/zeroray/extra-roots and added through SSL_CERT_DIR;
+  # the system bundle of the image stays trusted.
+  extraRootCAs:
+    pem: ""
+    configMap: ""
+    key: ca.crt
   resources:
     requests:
       cpu: 100m
