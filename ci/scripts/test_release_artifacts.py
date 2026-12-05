@@ -49,6 +49,15 @@ class ReleaseArtifactsTest(unittest.TestCase):
         self.assertIn("blob/v0.1.0/docs/operations/install.md#verify-the-release-signatures", text)
         self.assertIn("passed: 0 critical", text)
 
+    def test_signed_sha256sums_and_check_command_FR_CRT_03(self):
+        # Issue #226: one signed SHA256SUMS over every release asset.
+        text = self.section()
+        self.assertIn("- `SHA256SUMS`: the sha256 of every release asset except its own Sigstore bundle", text)
+        self.assertIn("cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \\\n"
+                      f"  --certificate-identity '{IDENTITY}' \\\n"
+                      "  --certificate-oidc-issuer https://token.actions.githubusercontent.com\n"
+                      "sha256sum -c --ignore-missing SHA256SUMS\n", text)
+
     def test_not_signed_is_refused(self):
         for status in ("unsigned", "skipped", "missing", ""):
             with self.assertRaisesRegex(release_artifacts.ArtifactsError, "not 'signed'"):

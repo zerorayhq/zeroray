@@ -112,9 +112,30 @@ Two questions are open: how to sign (keyless or key pair, or both), and what an 
   release notes (decision 5).
 - After a failed run the images stay in the registry under the release tag (as with a failed scan, ADR-0078);
   release a new tag or re-run, and do not install digests that the release notes do not list.
-- The static binaries, the single-node bundles and `SHA256SUMS` remain unsigned release assets (the bundle
-  download is checked against `SHA256SUMS` only). Signing them with `cosign sign-blob` and verifying in
-  `deploy/single-node/get.sh` is a follow-up; it needs cosign on the installing host, which the installer does
-  not have today.
+- The static binaries and the single-node bundles are not signed one by one; since the amendment below, the
+  signed `SHA256SUMS` covers them. Verifying that signature in `deploy/single-node/get.sh` is a follow-up; it
+  needs cosign on the installing host, which the installer does not have today, so `get.sh` still checks the
+  bundle's `.sha256` file only.
 - The documentation uses the pinned cosign v3.1.6, which stores signatures as Sigstore bundles; operators
   should verify with cosign v3 as well, since older releases may not find signatures in that format.
+
+## Amendment of 2026-12-05: signed SHA256SUMS of every release asset (issue #226)
+
+- **Workstream:** WS12 (platform-engineer)
+- **Issues:** #226, #227
+
+The `SHA256SUMS` of v0.1.0-rc.3 listed only the four static binaries: it was written before the bundles,
+`supply-chain.tar.gz` and the chart package existed. From the next release:
+
+1. `SHA256SUMS` is written by the last step that adds a release asset, over exactly the files the release
+   uploads (the static binaries, the single-node bundles and their `.sha256` files, the chart package,
+   `supply-chain.tar.gz`, `image-scan.tar.gz`, `image-scan-report.md`). `deploy/supply-chain/release_sums.py`
+   holds that list; a missing or an unexpected file fails the run, and the upload is checked against
+   `SHA256SUMS` right before `gh release create`.
+2. `SHA256SUMS` is signed like `images.txt`: a keyless blob signature (`sign.sh --blob`, `cosign sign-blob
+   --bundle`) under the same release identity, published as `SHA256SUMS.sigstore.json`, and verified in the job
+   against the run's own identity (`verify.sh --sums`) before the release is created. Only its hash goes to
+   Rekor.
+3. Operators verify the bundle with the policy of decision 5 (`cosign verify-blob` or `verify.sh --sums`) and
+   then the downloads with `sha256sum -c --ignore-missing SHA256SUMS`
+   ([install.md](../operations/install.md#check-downloaded-release-assets)).

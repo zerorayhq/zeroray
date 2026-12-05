@@ -117,9 +117,11 @@ cd zeroray-<version>-linux-amd64
 ```
 
 The installer checks every file against `SHA256SUMS` before it changes anything, and every imported image
-against the digest recorded when the bundle was built. These checks find a damaged file; that the
-bundle is genuine rests on where it came from (the project's GitHub releases, an authenticated copy). Signed bundles are
-a planned follow-up.
+against the digest recorded when the bundle was built. These checks find a damaged file. To check that a bundle
+from a GitHub release is genuine, check the release's signed `SHA256SUMS` (it lists the bundle archive) and
+the bundle's ZeroRay images against the signed image digests, as described in
+[install.md](../../docs/operations/install.md#check-downloaded-release-assets) (releases up to v0.1.0-rc.3 have
+no signed `SHA256SUMS`). The installer itself does not check signatures.
 
 To build a bundle yourself, run on a machine with access to the registry and with `crane` installed:
 `deploy/single-node/build-bundle.sh <image tag> [amd64|arm64]` from a checkout of the matching commit. It packs
@@ -266,6 +268,26 @@ create or change policies, and a Policy Administrator edits policies but cannot 
 Policies are edited by members of the realm group `zeroray-policy-admins`, which the installer creates
 empty: add the policy editors to it in Keycloak (Users, the user, Groups, Join group). Giving one group both
 roles undoes the separation.
+
+**Trying policies as `alice`.** The bundled test user `alice` is only a System Administrator, so she cannot create
+or change policies. To evaluate the policy editor with the same user, add her to
+`zeroray-policy-admins` (she then holds both roles, which is acceptable for a test realm but not for real
+administrators), then log out of the admin UI and in again:
+
+```sh
+sudo kubectl -n zeroray-idp exec deploy/zeroray-keycloak -- /bin/sh -ec '
+  c=$(mktemp); trap "rm -f $c" EXIT
+  k() { /opt/keycloak/bin/kcadm.sh "$@" --config "$c"; }
+  k config credentials --server http://localhost:8080 --realm master \
+    --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" >/dev/null
+  u=$(k get users -r zeroray-dev -q username=alice -q exact=true --fields id --format csv --noquotes)
+  g=$(k get groups -r zeroray-dev -q search=zeroray-policy-admins --fields id,name --format csv --noquotes |
+    grep ",zeroray-policy-admins$" | cut -d, -f1)
+  k update "users/$u/groups/$g" -r zeroray-dev -s realm=zeroray-dev -s userId="$u" -s groupId="$g" -n'
+```
+
+For anything beyond a first look, create a separate policy editor instead (see "Users and Keycloak
+administration").
 
 The break-glass token (a System Administrator credential without MFA) does not exist after the installation.
 The script creates a fresh one at the start of each run, uses it, and removes it at the end, also when the run

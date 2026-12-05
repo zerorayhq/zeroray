@@ -6,7 +6,8 @@
 
 Lists every released image (make print-images) with the index digest that was
 scanned and signed, the Helm chart with its digest, the SBOMs, the scan
-result, and how to verify the keyless signatures (ADR-0079). <dir> is the
+result, the signed SHA256SUMS of every asset, and how to verify the keyless
+signatures (ADR-0079). <dir> is the
 output of ci/scripts/supply-chain.sh: status.txt, refs.txt, signed.txt and
 identity.txt.
 
@@ -64,6 +65,9 @@ def section(prefix, version, images, status, signed, identity, scan_summary):
                  "(signed: every image, the chart, and each SBOM and `images.txt` with a `.sigstore.json` bundle)")
     lines.append("- Vulnerability scan of every image and platform (ADR-0078): `image-scan-report.md`, with the "
                  f"JSON, SARIF and table reports in `image-scan.tar.gz` ({scan_summary})")
+    lines.append("- `SHA256SUMS`: the sha256 of every release asset except its own Sigstore bundle (binaries, "
+                 "bundles, chart package, `supply-chain.tar.gz`, scan files), signed with a Sigstore bundle "
+                 "(`SHA256SUMS.sigstore.json`)")
     lines += [
         "",
         "### Signatures",
@@ -84,7 +88,15 @@ def section(prefix, version, images, status, signed, identity, scan_summary):
         "",
         "The same flags verify the chart (`cosign verify "
         f"{chart_repo}@{by_repo[chart_repo]} ...`) and, with `cosign verify-blob --bundle <file>.sigstore.json "
-        "<file>`, an SBOM or `images.txt` from `supply-chain.tar.gz`.",
+        "<file>`, an SBOM or `images.txt` from `supply-chain.tar.gz`. Check downloaded assets against the "
+        "signed checksums:",
+        "",
+        "```sh",
+        "cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \\",
+        f"  --certificate-identity '{identity}' \\",
+        f"  --certificate-oidc-issuer {OIDC_ISSUER}",
+        "sha256sum -c --ignore-missing SHA256SUMS",
+        "```",
     ]
     return "\n".join(lines) + "\n"
 
