@@ -10,14 +10,27 @@
 #   single-node.sh build      build the web applications and the images of
 #                             this checkout and save them to $WORK/images
 #                             (the installer's IMAGES_DIR)
-#   single-node.sh prepare    private CA, wildcard certificate *.$DOMAIN, and
+#   single-node.sh prepare    private CA, wildcard certificate *.$DOMAIN, a
+#                             second runner address $ADMIN_CLIENT_IP, and
 #                             /etc/hosts entries for the front's host names
 #                             pointing at the runner's own address
+#                             (admin.$DOMAIN at $ADMIN_CLIENT_IP)
 #   single-node.sh install    run the installer as root (non-interactive)
+#                             with ADMIN_ALLOW=$ADMIN_CLIENT_IP/32
 #   single-node.sh wait-ready wait until the portal, the Admin API and the
 #                             issuer answer through the front with a
 #                             certificate that verifies against the run's CA
-#                             (each attempt's status codes are logged)
+#                             (each attempt's status codes are logged), and
+#                             check that the admin host refuses the runner's
+#                             primary address (HTTP 403)
+#
+# ADMIN_ALLOW as on every real installation (issue #225): the list admits
+# only $ADMIN_CLIENT_IP, an address of the runner on a dummy interface
+# (TEST-NET-1, never routed), which is the source of every connection to
+# admin.$DOMAIN on the runner, so the tour's browser reaches the Admin UI.
+# The installer's own front check connects to the node's InternalIP (the
+# primary address), which the list does not cover: the front answers it
+# with 403, the path the installer has to accept.
 #   single-node.sh tour-env   write the tour's secrets file (the realm user
 #                             bob as the allowed user, password from the
 #                             installation's Secret) and print the variables
@@ -36,6 +49,8 @@ DOMAIN=${DOMAIN:-zeroray.test}
 TAG=${TAG:-$(git -C "$ROOT" rev-parse --short=8 HEAD)}
 REGISTRY=${REGISTRY:-ghcr.io/zerorayhq/zeroray}
 TIMEOUT=${TIMEOUT:-15m}
+ADMIN_CLIENT_IP=${ADMIN_CLIENT_IP:-192.0.2.10}
+ADMIN_CLIENT_LINK=zradmin0
 
 log() { printf '%s single-node: %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
 die() { log "FAIL: $*"; exit 1; }
@@ -86,10 +101,23 @@ prepare() {
   fi
   ip=$(host_ip)
   [[ -n "$ip" ]] || die "no primary IPv4 address on this runner"
+  [[ "$ip" != "$ADMIN_CLIENT_IP" ]] || die "ADMIN_CLIENT_IP $ADMIN_CLIENT_IP is the runner's primary address"
+  # A destination address of the host is also the source the kernel picks
+  # for it, so connections to $ADMIN_CLIENT_IP come from it; the front's
+  # hostPort (portmap DNAT of every local address) keeps that source.
+  if ! ip link show "$ADMIN_CLIENT_LINK" >/dev/null 2>&1; then
+    sudo ip link add "$ADMIN_CLIENT_LINK" type dummy
+  fi
+  sudo ip link set "$ADMIN_CLIENT_LINK" up
+  ip -4 addr show dev "$ADMIN_CLIENT_LINK" | grep -q " $ADMIN_CLIENT_IP/" ||
+    sudo ip addr add "$ADMIN_CLIENT_IP/32" dev "$ADMIN_CLIENT_LINK"
+  local to
   for h in portal admin keycloak tunnel; do
-    grep -q " $h\.$DOMAIN\$" /etc/hosts || echo "$ip $h.$DOMAIN" | sudo tee -a /etc/hosts >/dev/null
+    to=$ip
+    [[ "$h" != admin ]] || to=$ADMIN_CLIENT_IP
+    grep -q " $h\.$DOMAIN\$" /etc/hosts || echo "$to $h.$DOMAIN" | sudo tee -a /etc/hosts >/dev/null
   done
-  log "host names *.$DOMAIN -> $ip ($(grep -c "\.$DOMAIN\$" /etc/hosts) entries in /etc/hosts)"
+  log "host names *.$DOMAIN -> $ip, admin.$DOMAIN -> $ADMIN_CLIENT_IP ($(grep -c "\.$DOMAIN\$" /etc/hosts) entries in /etc/hosts)"
 }
 
 install() {
@@ -99,18 +127,23 @@ install() {
   # GEOIP=off: no download from a third party in CI. The installer reads no
   # terminal; every setting comes from the environment.
   sudo env DOMAIN="$DOMAIN" TAG="$TAG" REGISTRY="$REGISTRY" IMAGES_DIR="$WORK/images" GEOIP=off \
+    ADMIN_ALLOW="$ADMIN_CLIENT_IP/32" \
     TLS_CERT_FILE="$d/tls.crt" TLS_KEY_FILE="$d/tls.key" TLS_CA_FILE="$d/ca.crt" TIMEOUT="$TIMEOUT" \
     "$ROOT/deploy/single-node/install.sh" </dev/null
 }
 
 wait_ready() {
-  local ca=$WORK/tls/ca.crt deadline=$((SECONDS + 300)) codes p a k
+  local ca=$WORK/tls/ca.crt deadline=$((SECONDS + 300)) codes p a k n ip
+  ip=$(host_ip)
   while :; do
     p=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --cacert "$ca" "https://portal.$DOMAIN/" || true)
     a=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --cacert "$ca" "https://admin.$DOMAIN/api/admin/v1/auth/login-options" || true)
     k=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --cacert "$ca" "https://keycloak.$DOMAIN/realms/zeroray-dev/.well-known/openid-configuration" || true)
-    codes="portal $p, admin $a, issuer $k"
-    if [[ "$p" =~ ^[234] && "$a" == 200 && "$k" == 200 ]]; then log "through the front: $codes"; return 0; fi
+    # From the primary address, which ADMIN_ALLOW does not cover: refused.
+    n=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --cacert "$ca" --resolve "admin.$DOMAIN:443:$ip" \
+      "https://admin.$DOMAIN/api/admin/v1/auth/login-options" || true)
+    codes="portal $p, admin $a, admin from $ip $n, issuer $k"
+    if [[ "$p" =~ ^[234] && "$a" == 200 && "$n" == 403 && "$k" == 200 ]]; then log "through the front: $codes"; return 0; fi
     (( SECONDS < deadline )) || break
     log "waiting for the front: $codes"
     sleep 10
