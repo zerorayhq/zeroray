@@ -19,7 +19,7 @@ set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 KPS_VERSION=${KPS_VERSION:-79.1.0}
-KPS_SHA256=${KPS_SHA256:-unset}
+KPS_SHA256=${KPS_SHA256:-9f2f6cfb01abf86bcb260b69c0c646aee4c61409d748289060a79f5a583e9b77}
 KPS_REPO=${KPS_REPO:-https://prometheus-community.github.io/helm-charts}
 KPS_DIR=${KPS_DIR:-/tmp/e2e/kube-prometheus-stack}
 KPS_NS=monitoring
