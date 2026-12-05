@@ -30,7 +30,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: e2e-${{ github.ref }}
+  # github.workflow keeps a run called by the Release workflow (whose
+  # github.ref may be main) apart from the pushes to main.
+  group: e2e-${{ github.workflow }}-${{ github.ref }}
   # On main a push queues behind the running pipeline instead of
   # cancelling it, so strict V1 runs complete under frequent merges.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

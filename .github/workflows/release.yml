@@ -72,8 +72,13 @@ jobs:
           ci/scripts/release_meta.py "$TAG" >/dev/null
           [ "$GITHUB_REF_NAME" = main ] || { echo "Start a manual release from main."; exit 1; }
           if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
-            # Re-run of a release whose tag exists: build the tagged commit.
+            # Re-run of a release whose tag exists: build the tagged commit,
+            # but only if it is the commit the release gate just tested.
             git fetch origin "refs/tags/$TAG:refs/tags/$TAG"
+            if [ "$(git rev-parse "$TAG^{commit}")" != "$GITHUB_SHA" ]; then
+              echo "::error::tag $TAG points to $(git rev-parse "$TAG^{commit}"), not to the head of main ($GITHUB_SHA) that the release gate tested; push the tag again to re-run its release" >&2
+              exit 1
+            fi
             git checkout --detach "$TAG"
             echo "REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           else

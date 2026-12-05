@@ -35,7 +35,8 @@ jobs:
     # On the job, not the workflow: a run whose job is skipped (another
     # label added to the pull request) must not cancel a running one.
     concurrency:
-      group: nightly-prometheus-operator-${{ github.ref }}
+      # github.workflow: a run called by the Release workflow gets its own group.
+      group: nightly-prometheus-operator-${{ github.workflow }}-${{ github.ref }}
       # On main a scheduled or manual run queues behind a running one
       # instead of cancelling it, as in the end-to-end workflow.
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
