@@ -142,23 +142,6 @@ features:
       - Requests sent more than 5 seconds after the kill all succeed, and only ray B's target answers them.
     spec: scenarios/connectivity/ray-failover.spec.ts
 
-  - id: connectivity.target-restriction
-    title: A ray opens connections only to targets of its group's applications
-    requirements: [FR-CON-04]
-    status: planned
-    level: full
-    roles: [system-admin]
-    needs: [kit-hook, kit-ray]
-    covers: {}
-    steps:
-      - The tour asks its ray, through a crafted stream, for a target that no application of its group uses.
-    expect:
-      - The ray refuses the stream.
-    note: >-
-      Not testable black-box: the ray takes targets only from its signed configuration, and an administrator can only
-      add targets to it, so a stream for another target needs the data plane's identity (a crafted IF-3 stream).
-      Covered by the WS5 component tests; flow A checks that no application is served through another group's ray.
-
   - id: connectivity.data-plane-revocation
     title: A System Administrator revokes and removes a data plane replica
     requirements: [FR-ADM-03]
