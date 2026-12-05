@@ -103,15 +103,27 @@ class Recorder {
     const id = `${String(this.n).padStart(2, '0')}-${name}`;
     const dir = join(OUT, this.video, `tmp-${id}`);
     const b = await browserType.launch();
-    // Headless Chromium says "HeadlessChrome", which browser rules treat as an unknown browser.
-    // Its Client Hints name the brand "HeadlessChrome" too, and they win over the User-Agent.
-    let ua = {};
+    // Headless Chromium says "HeadlessChrome" in its User-Agent and in its Client Hints brands,
+    // and browser rules treat that as an unknown browser. Client Hints win over the User-Agent,
+    // so both are overridden through the DevTools protocol (an extra header would be merged
+    // with the real one).
+    const ctx = await b.newContext({ viewport: SIZE, recordVideo: { dir, size: SIZE }, ignoreHTTPSErrors: true, storageState: state, ...opts });
     if (browserType.name() === 'chromium') {
-      const userAgent = (await (await b.newPage()).evaluate(() => navigator.userAgent)).replace('HeadlessChrome/', 'Chrome/');
-      const major = (userAgent.match(/Chrome\/(\d+)/) || [])[1] || '140';
-      ua = { userAgent, extraHTTPHeaders: { 'sec-ch-ua': `"Google Chrome";v="${major}", "Chromium";v="${major}", "Not_A Brand";v="24"` } };
+      const probe = await b.newPage();
+      const userAgent = (await probe.evaluate(() => navigator.userAgent)).replace('HeadlessChrome/', 'Chrome/');
+      await probe.close();
+      const full = (userAgent.match(/Chrome\/([\d.]+)/) || [])[1] || '140.0.0.0';
+      const major = full.split('.')[0];
+      const brands = [{ brand: 'Google Chrome', version: major }, { brand: 'Chromium', version: major }, { brand: 'Not_A Brand', version: '24' }];
+      const override = {
+        userAgent,
+        userAgentMetadata: { brands, fullVersionList: brands.map((x) => ({ ...x, version: x.brand === 'Not_A Brand' ? '24.0.0.0' : full })), fullVersion: full, platform: 'Linux', platformVersion: '', architecture: 'x86', model: '', mobile: false },
+      };
+      const apply = async (pg) => { const cdp = await ctx.newCDPSession(pg); await cdp.send('Emulation.setUserAgentOverride', override); };
+      ctx.on('page', (pg) => { apply(pg).catch(() => {}); });
+      const orig = ctx.newPage.bind(ctx);
+      ctx.newPage = async () => { const pg = await orig(); await apply(pg); return pg; };
     }
-    const ctx = await b.newContext({ viewport: SIZE, recordVideo: { dir, size: SIZE }, ignoreHTTPSErrors: true, storageState: state, ...ua, ...opts });
     const page = await ctx.newPage();
     log(`${this.video}/${id}`);
     try {
@@ -157,6 +169,11 @@ function terminalHtml(lines) { // lines are HTML
   <div class="bar"><i></i><i></i><i></i></div><pre id="t"></pre>
   <script>const L=${JSON.stringify(lines)};let i=0;const t=document.getElementById('t');
   function step(){if(i>=L.length)return;t.innerHTML+=L[i]+'\\n';i++;const pre=t;while(pre.scrollHeight>pre.clientHeight&&pre.firstChild){pre.innerHTML=pre.innerHTML.split('\\n').slice(1).join('\\n')}setTimeout(step,i<3?700:260)}step();</script>`;
+}
+
+// The data plane answers a denied request with its own page, on the application's address.
+async function denied(page) {
+  return page.getByText('Access denied', { exact: true }).isVisible().catch(() => false);
 }
 
 // ---------- Setup through the API ----------
@@ -352,14 +369,17 @@ async function weather(ctx) {
     await pause(page, 2500);
     for (let i = 0; i < 20; i++) {
       await page.goto(appUrl).catch(() => {});
-      if (!page.url().includes('/.zeroray/')) break;
+      if (!(await denied(page))) break;
       await pause(page, 3000);
     }
     await caption(page, 'Sunshine: access granted ☀️');
     await pause(page, 4000);
   });
 
-  const webkitState = await signIn('webkit', 'portal', env('ZERORAY_E2E_ALLOWED_USER', 'bob'), env('ZERORAY_E2E_ALLOWED_PASSWORD')).catch((e) => { log(e.message); return undefined; });
+  // WebKit sign-in is occasionally flaky in CI: retry once, then reuse Bob's Chromium cookies.
+  const webkitSignIn = () => signIn('webkit', 'portal', env('ZERORAY_E2E_ALLOWED_USER', 'bob'), env('ZERORAY_E2E_ALLOWED_PASSWORD'));
+  const webkitState = await webkitSignIn().catch((e) => { log(`webkit sign-in: ${e.message}`); return webkitSignIn(); })
+    .catch((e) => { log(`webkit sign-in again: ${e.message}; using the Chromium session`); return bobState; });
   if (webkitState) {
     await r.scene('safari', webkit, webkitState, async (page) => {
       await page.goto(appUrl).catch(() => {});
@@ -379,7 +399,7 @@ async function weather(ctx) {
     await pause(page, 4000);
     for (let i = 0; i < 8; i++) {
       await page.reload().catch(() => {});
-      if (page.url().includes('/.zeroray/')) break;
+      if (await denied(page)) break;
       await pause(page, 2500);
     }
     await caption(page, 'Rain: the session ends within seconds', 'No waiting for a token to expire.');
