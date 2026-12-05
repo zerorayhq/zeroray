@@ -158,9 +158,12 @@ type Thresholds struct {
 	// successor may report for the first time only after the old replica
 	// went stale, because a data plane replica reports once a control plane
 	// replica has dialed it, which a control plane restarted together with
-	// the data plane does only after its own start (#198). Default 15 s:
+	// the data plane does only after its own start (#198). Default 10 s:
 	// with ReportStale 30 s and DetectInterval 15 s, component_down is
-	// still raised within 60 s (WS10 acceptance).
+	// raised at most 55 s after the last report, which leaves 5 s of the
+	// WS10 60 s limit for the detection run itself and clock skew between
+	// control plane replicas. The successor seen in #198 reported 2 s into
+	// the grace.
 	ReplacementGrace time.Duration
 	// ResolvedRetention is how long resolved issues are kept. Default 30 days.
 	ResolvedRetention time.Duration
@@ -186,7 +189,7 @@ func (t Thresholds) withDefaults() Thresholds {
 	def(&t.ReplicaRetention, 15*time.Minute)
 	def(&t.ReplacementWindow, 5*time.Minute)
 	def(&t.CohortWindow, time.Minute)
-	def(&t.ReplacementGrace, 15*time.Second)
+	def(&t.ReplacementGrace, 10*time.Second)
 	def(&t.ResolvedRetention, 30*24*time.Hour)
 	if t.WebhookMinFailures <= 0 {
 		t.WebhookMinFailures = 3

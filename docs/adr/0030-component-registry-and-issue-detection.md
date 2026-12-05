@@ -66,7 +66,7 @@ certificate expiring, webhook failing, SIEM backlog, revision drift) and require
    | Category | Severity | Raised when | Clears when |
    | --- | --- | --- | --- |
    | `ray_offline` | warning | a known, non-revoked ray has had no tunnel on a reporting replica for 15 s (≤ 30 s + report interval) | a tunnel is up |
-   | `component_down` | critical | a data plane replica without a successor has not reported for 45 s (≤ 60 s; amendment #198 below) | it reports, or it leaves the registry as replaced (below) |
+   | `component_down` | critical | a data plane replica without a successor has not reported for 40 s (≤ 55 s; amendment #198 below) | it reports, or it leaves the registry as replaced (below) |
    | `certificate_expiry` | warning; critical within 7 days or expired | a server certificate expires within 30 days (next run) | renewed |
    | `webhook_outage` | warning | at least 3 failed and no successful calls of an endpoint in 60 s, over all replicas (≤ 15 s after the third failure) | a call succeeds, or no call failed for 5 minutes |
    | `siem_lag` | warning; critical at 100 000 events | a destination's backlog stayed above zero without decreasing for 30 s (≤ 45 s) | the backlog decreases or reaches zero |
@@ -129,12 +129,14 @@ certificate expiring, webhook failing, SIEM backlog, revision drift) and require
 
    A stale control plane or data plane replica without a successor is therefore shown down, listed
    `offline` in `/status.json` and raises `component_down` only after it has not reported for
-   `ReportStale` plus 15 seconds (`ReplacementGrace`); until then the dashboard shows it degraded, and a
-   successor that reports in that time hides it without it ever being shown down. The grace is at most
-   15 seconds so that `component_down` is still raised within 60 seconds (30 s stale, 15 s grace, one
-   15 s detection run), the WS10 acceptance criterion. Effects for operators: a replica lost without a
-   replacement shows down and `offline` after 45 seconds instead of 30, so the Zabbix item
-   `zeroray.cp.dataplane.state` and the online data plane count change 15 seconds later; the
+   `ReportStale` plus 10 seconds (`ReplacementGrace`); until then the dashboard shows it degraded, and a
+   successor that reports in that time hides it without it ever being shown down. The grace is 10
+   seconds so that `component_down` is raised at most 55 seconds after the last report (30 s stale,
+   10 s grace, one 15 s detection run), which leaves 5 seconds of the 60 seconds of the WS10
+   acceptance criterion for the detection run itself and clock skew between control plane replicas.
+   The successor seen in #198 reported 2 seconds into the grace. Effects for operators: a replica lost without a
+   replacement shows down and `offline` after 40 seconds instead of 30, so the Zabbix item
+   `zeroray.cp.dataplane.state` and the online data plane count change 10 seconds later; the
    `component_down` limit in the table above includes the grace.
 
    Rays have no grace: `ray_offline` and a ray's `down` state still follow `ReportStale` alone. Rays are
