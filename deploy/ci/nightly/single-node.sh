@@ -23,6 +23,12 @@
 #                             (each attempt's status codes are logged), and
 #                             check that the admin host refuses the runner's
 #                             primary address (HTTP 403)
+#   single-node.sh tour-env   write the tour's secrets file (the realm user
+#                             bob as the allowed user, password from the
+#                             installation's Secret) and print the variables
+#                             the tour step exports (UXT_SECRETS_FILE,
+#                             UXT_CA_FILE)
+#   single-node.sh diagnostics  pods, events and logs after a failure
 #
 # ADMIN_ALLOW as on every real installation (issue #225): the list admits
 # only $ADMIN_CLIENT_IP, an address of the runner on a dummy interface
@@ -33,12 +39,6 @@
 # The installer's own front check connects to the node's InternalIP (the
 # primary address), which the list does not cover: the front answers it
 # with 403, the path the installer has to accept.
-#   single-node.sh tour-env   write the tour's secrets file (the realm user
-#                             bob as the allowed user, password from the
-#                             installation's Secret) and print the variables
-#                             the tour step exports (UXT_SECRETS_FILE,
-#                             UXT_CA_FILE)
-#   single-node.sh diagnostics  pods, events and logs after a failure
 #
 # Nothing secret is printed: the CA key, the certificate key and the
 # secrets file stay in $WORK (mode 0700), and $WORK is never uploaded.
