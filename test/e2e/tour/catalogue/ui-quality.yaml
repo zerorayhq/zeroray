@@ -63,12 +63,14 @@ features:
   - id: ui-quality.admin-field-errors
     title: Admin forms show the server's field errors with their text
     requirements: [FR-ADM-01]
-    status: planned
-    note: Needs a validation rule that only the Admin API checks and that a tour can trigger without side effects; the admin UI checks every schema constraint before sending. Covered by the admin UI Playwright suite against the fake Admin API (web/admin/e2e/crud.spec.ts, #142).
+    status: active
     level: full
     roles: [system-admin]
+    needs: [existing-http-app]
     covers: {}
+    given: A validation rule that only the Admin API checks and that causes no side effects, the reserved application slugs portal and tunnel (portal.<base-domain> and tunnel.<base-domain> are the portal's and the tunnel endpoint's host names, section 5.14). Errors for a member that no field shows are covered by the admin UI suite against the fake Admin API (web/admin/e2e/crud.spec.ts, #142).
     steps:
       - System Administrator saves a form that the Admin API refuses with 422 and field errors.
     expect:
-      - Each error is shown at the field its pointer names, with the detail text of the problem; errors for no visible field are listed above the form with their pointer.
+      - Each error is shown at the field its pointer names, with the detail text of the problem, and nothing is created.
+    spec: scenarios/ui-quality/admin-field-errors.spec.ts

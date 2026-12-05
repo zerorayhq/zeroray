@@ -82,6 +82,7 @@
           "multiple-idps",
           "totp-user",
           "webauthn-user",
+          "kit-hook",
           "kit-ray",
           "echo-target",
           "remote-targets",
@@ -90,8 +91,10 @@
           "acme",
           "keycloak-admin",
           "break-glass",
+          "target-account",
           "long-running",
-          "prometheus-operator"
+          "prometheus-operator",
+          "single-node-front"
         ]
       }
     },
@@ -107,6 +110,7 @@
           "multiple-idps",
           "totp-user",
           "webauthn-user",
+          "kit-hook",
           "kit-ray",
           "echo-target",
           "remote-targets",
@@ -115,8 +119,10 @@
           "acme",
           "keycloak-admin",
           "break-glass",
+          "target-account",
           "long-running",
-          "prometheus-operator"
+          "prometheus-operator",
+          "single-node-front"
         ]
       },
       "description": "Capabilities the installation must offer. The start-up probe fails when one of them is missing (a capability regression), instead of the dependent features ending not run."
@@ -147,7 +153,7 @@
     },
     "kit_cmd": {
       "type": "string",
-      "description": "none, or the kit hook: a shell command, run from test/e2e/tour, that takes a subcommand and its arguments (recording-storage stop|start, ...; kit/k3d-hook.sh) for changes to the installation that no API offers. Its presence gives capability kit-ray."
+      "description": "none, or the kit hook: a shell command, run from test/e2e/tour, that takes a subcommand and its arguments (recording-storage stop|start, ...; kit/k3d-hook.sh) for changes to the installation that no API offers. Its presence gives capability kit-hook. Capability kit-ray (the hook also starts and kills run-scoped ray containers and reads the kit ray on the runner) is declared in capabilities."
     },
     "browsers": {
       "type": "array",

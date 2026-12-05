@@ -1,4 +1,15 @@
+// connectivity.dashboard (FR-ADM-04): the dashboard and the open issues.
+//
+// Every kind of server component has a healthy replica and none is down,
+// except a data plane replica that the kit hook removed without a
+// replacement (connectivity.replaced-replicas, connectivity.data-plane-
+// revocation) less than ReplicaRetention ago: the registry lists such a
+// replica as down for that long by design. The hook records those replicas
+// in the state directory (removed-replicas); exactly those are tolerated,
+// and logged, so that a re-run or a --grep within 15 minutes passes without
+// depending on the order of the spec files.
 import { expect, feature } from '../../framework';
+import { recentlyRemovedReplicas } from '../../framework/kit';
 
 type Dashboard = {
   components: { kind: string; name?: string; state: string; version?: string }[];
@@ -38,12 +49,23 @@ feature('connectivity.dashboard', async ({ admin, step }) => {
         `healthy ${kind} replicas (all: ${of.map((c) => `${c.name ?? '?'} ${c.state}`).join(', ') || 'none'})`,
       ).toBeGreaterThan(0);
     }
-    expect(server(d).filter((c) => c.state === 'down').map((c) => `${c.kind} ${c.name ?? ''}`), 'server components down').toEqual([]);
+    const removed = recentlyRemovedReplicas();
+    const down = server(d).filter((c) => c.state === 'down');
+    for (const c of down.filter((x) => x.kind === 'dataplane' && removed.has(x.name ?? ''))) {
+      console.log(`tour: tolerated down data plane replica ${c.name}, removed by the kit hook at ${removed.get(c.name ?? '')!.toISOString()}`);
+    }
+    expect(
+      down.filter((c) => !(c.kind === 'dataplane' && removed.has(c.name ?? ''))).map((c) => `${c.kind} ${c.name ?? ''}`),
+      'server components down (other than data plane replicas the kit hook removed within ReplicaRetention)',
+    ).toEqual([]);
     // A data plane replica sends its version within seconds of connecting;
     // poll briefly so a replica that just started does not fail the check.
     await expect
       .poll(
-        async () => server(await a.api.get<Dashboard>('/dashboard')).filter((c) => !c.version).map((c) => `${c.kind} ${c.name ?? ''}`),
+        async () =>
+          server(await a.api.get<Dashboard>('/dashboard'))
+            .filter((c) => !c.version && !(c.state === 'down' && removed.has(c.name ?? '')))
+            .map((c) => `${c.kind} ${c.name ?? ''}`),
         { message: 'control plane and data plane replicas without a version', timeout: 30_000 },
       )
       .toEqual([]);

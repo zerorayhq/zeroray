@@ -42,11 +42,16 @@ idp_issuer: http://keycloak.zeroray.localhost:8080/realms/zeroray-dev
 idp_name: Keycloak (k3d)
 mutable: true
 tls_insecure: true
-capabilities: [app-routing, remote-targets, long-running, webauthn-user]
+capabilities: [app-routing, remote-targets, long-running, webauthn-user, kit-ray]
 siem_sink: http://localhost:18091
 webhook_stub: http://localhost:18091
-# Kit hook (capability kit-ray): changes no API offers, on the cluster of
-# the install only (kit/k3d-hook.sh).
+# Kit hook (capability kit-hook): changes no API offers, on the cluster of
+# the install only (kit/k3d-hook.sh): a disposable
+# data plane replica, rolling restarts, the recording store, the kit ray's
+# session drives. It also runs run-scoped ray containers on the runner and
+# reads the kit ray's state there, so the profile declares kit-ray above.
+# The secrets also hold remote_target, the account of the
+# sample remote-access targets (capability target-account).
 kit_cmd: kit/k3d-hook.sh
 # Capability acme: the install's private ACME CA (step-ca, ADR-0056) as the
 # control plane reaches it. The cluster DNS sends run-scoped names
@@ -79,7 +84,9 @@ expect_capabilities:
   - webhook-stub
   - keycloak-admin
   - break-glass
+  - target-account
   - long-running
+  - kit-hook
   - kit-ray
   - acme
 expect_run: true
@@ -88,7 +95,10 @@ allow_not_run: {}
 # another profile's job instead (ADR-0061, amendment of 2026-12-05): the
 # gates of this profile leave them out, the strict run of the named profile
 # gates them. k3d-monitoring is the nightly workflow's installation with the
-# Prometheus Operator and Grafana (.github/workflows/nightly.yml).
+# Prometheus Operator and Grafana, single-node the nightly workflow's
+# install by deploy/single-node/install.sh on the runner
+# (.github/workflows/nightly.yml).
 runs_elsewhere:
   monitoring.prometheus-operator: k3d-monitoring
   monitoring.security-metrics: k3d-monitoring
+  login.single-node-identity-provider-pages: single-node

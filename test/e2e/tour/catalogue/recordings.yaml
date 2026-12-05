@@ -74,7 +74,7 @@ features:
     status: active
     level: full
     roles: [system-admin, policy-admin, user-allowed]
-    needs: [kit-ray, existing-remote-app]
+    needs: [kit-hook, existing-remote-app]
     covers: {}
     given: The profile's kit hook can stop and start the recording store; an existing SSH application without recording gives the target and its policy.
     steps:

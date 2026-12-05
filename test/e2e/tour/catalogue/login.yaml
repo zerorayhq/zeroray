@@ -281,10 +281,11 @@ features:
     title: The bundled identity provider of a single-node install shows the product name and no internal redirect
     requirements: [FR-IDN-01]
     owner: { ws: 12, agent: platform-engineer }
-    status: planned
-    note: Single-node installer only (deploy/single-node/install.sh, issues 166 and 167); the k3d installation keeps the test realm's fixture name and has no front. Activate when a tour profile targets a single-node install; deploy/single_node_install_test.go covers the generated configuration.
+    status: active
+    note: Single-node installer only (deploy/single-node/install.sh, issues 166 and 167); the k3d installation keeps the test realm's fixture name and has no front. Runs in the nightly workflow with profile single-node (the installer on the runner, deploy/ci/nightly/single-node.sh); the k3d profile hands it over with runs_elsewhere. deploy/single_node_install_test.go covers the generated configuration.
     level: smoke
     roles: [user-allowed]
+    needs: [single-node-front]
     covers: {}
     steps:
       - The allowed user opens https://keycloak.<domain>/ in the browser.
@@ -292,3 +293,4 @@ features:
     expect:
       - The identity provider root ends on the realm's account console under https://keycloak.<domain>/, never on localhost or /admin.
       - The login page title is the configured display name (default ZeroRay) and does not mention development or fixture data.
+    spec: scenarios/login/single-node-identity-provider-pages.spec.ts

@@ -160,6 +160,22 @@ controlplane:
       configMap: ""
       secret: ""
       key: ca.crt
+  # Root certificates the control plane trusts in addition to the system
+  # roots, for every outgoing TLS connection that uses the system roots:
+  # above all an identity provider whose issuer certificate comes from a
+  # private CA (the single-node installer's TLS_CA_FILE, ADR-0058
+  # amendment). Inline PEM ("pem"), or a ConfigMap in the control plane
+  # namespace ("configMap" with the PEM under "key"), not both. Mounted
+  # read-only at /etc/zeroray/extra-roots and added through SSL_CERT_DIR;
+  # the system bundle of the image stays trusted. A change of "pem" rolls
+  # the control plane; a change inside your own ConfigMap does not (Go
+  # reads the roots once at start): restart the control plane after it
+  # (kubectl -n <namespace> rollout restart deployment/zeroray-controlplane).
+  # A value with a private key is refused.
+  extraRootCAs:
+    pem: ""
+    configMap: ""
+    key: ca.crt
   resources:
     requests:
       cpu: 100m
@@ -649,9 +665,10 @@ keycloak:
     # with the realm role zeroray-totp; "totp" is the other way round (role
     # zeroray-security-key). Either way a login that used no second factor
     # sets one up before it completes, and password grants are refused.
-    # "realm" keeps the realm file's own flow (the test realm: password and
-    # TOTP only), which the k3d end-to-end profile uses because its harness
-    # enrolls TOTP. Policy MFA rules must list hwk and otp.
+    # "realm" keeps the realm file's own flow (the test realm: password,
+    # then TOTP by default or a security key for users with the realm role
+    # zeroray-security-key), which the k3d end-to-end profile uses because
+    # its harness enrolls TOTP. Policy MFA rules must list hwk and otp.
     secondFactor: webauthn
     # Browser-facing base URL, for example https://keycloak.example.test.
     # It becomes the token issuer. Empty means the in-cluster URL, which

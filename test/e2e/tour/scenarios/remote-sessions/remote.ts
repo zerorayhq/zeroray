@@ -93,3 +93,74 @@ export async function closeSession(page: Page): Promise<void> {
   if ((await close.count()) > 0) await close.click();
   await expect(page.locator('[data-testid="remote-ended"], [data-testid="app-list"], [data-testid="launcher-empty"]').first()).toBeVisible({ timeout: 30_000 });
 }
+
+/**
+ * Launches an application whose credentials are asked at launch (mode
+ * prompt) and answers the portal's credential dialog with account, until
+ * the dialog stays closed. The values reach the page through an exposed
+ * function, never a recorded fill; the calling spec turns the trace off.
+ * syncsAfterEntry() counts the Guacamole sync instructions after the first
+ * entry, so a caller can wait for the session to draw.
+ */
+export async function launchPrompted(
+  page: Page,
+  portalURL: string,
+  appId: string,
+  account: { username: string; password: string },
+): Promise<{ prompts: number; syncsAfterEntry: () => number }> {
+  await page.exposeFunction('__uxtTargetSecret', (field: string) => (field === 'password' ? account.password : account.username));
+  const dialog = page.getByTestId('remote-credentials');
+  let syncs = 0;
+  let entered = false;
+  // What the channel brought, without instruction arguments other than
+  // status names and prompt parameter names, for the failure message.
+  let seen = { status: 'none', required: [] as string[], opcodes: new Set<string>(), closed: false };
+  // Listen from the moment a channel opens: guacd's first instructions come
+  // within milliseconds.
+  page.on('websocket', (socket) => {
+    if (!socket.url().includes('/remote/v1/connect') || !socket.url().includes(appId)) return;
+    const mine = { status: 'none', required: [] as string[], opcodes: new Set<string>(), closed: false };
+    seen = mine;
+    socket.on('framereceived', ({ payload }) => {
+      const text = typeof payload === 'string' ? payload : payload.toString('utf8');
+      for (const m of text.matchAll(/(?:^|;)\d+\.([a-z-]*)[,;]/g)) mine.opcodes.add(m[1] || '(internal)');
+      for (const m of text.matchAll(/14\.zeroray-status,\d+\.([a-z-]+);/g)) mine.status = m[1]!;
+      for (const m of text.matchAll(/8\.required((?:,\d+\.[a-z-]{1,30})*);/g)) mine.required.push(m[1]!.replace(/,\d+\./g, ' ').trim());
+      if (entered && text.includes('4.sync,')) syncs++;
+    });
+    socket.on('close', () => (mine.closed = true));
+  });
+  // Until the data plane knows a new application, the launch can fail.
+  try {
+    await expect(async () => {
+      await page.goto(`${portalURL}/launch/${encodeURIComponent(appId)}`, { waitUntil: 'commit', timeout: 30_000 });
+      await acceptNotices(page);
+      await expect(dialog).toBeVisible({ timeout: 30_000 });
+    }).toPass({ timeout: 150_000, intervals: [2_000] });
+  } catch (err) {
+    throw new Error(
+      `no credential dialog; last channel: zeroray-status ${seen.status}, required [${seen.required.join(' | ')}], ` +
+        `server opcodes [${[...seen.opcodes].join(' ')}], closed ${seen.closed}`,
+      { cause: err },
+    );
+  }
+  // A target may ask for the user name and the password one after the other.
+  let prompts = 0;
+  while (prompts < 3 && (await dialog.isVisible())) {
+    prompts++;
+    for (const field of ['username', 'password']) {
+      const input = page.getByTestId(`remote-credential-${field}`);
+      if ((await input.count()) === 0) continue;
+      await input.evaluate(async (el, f) => {
+        const value = await (window as unknown as { __uxtTargetSecret(f: string): Promise<string> }).__uxtTargetSecret(f);
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+        setter.call(el, value);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }, field);
+    }
+    entered = true;
+    await page.getByTestId('remote-credentials-submit').click();
+    await page.waitForTimeout(2_000);
+  }
+  return { prompts, syncsAfterEntry: () => syncs };
+}

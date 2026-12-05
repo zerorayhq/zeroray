@@ -35,6 +35,8 @@ export interface Secrets {
   accounts: Partial<Record<string, Account>>;
   keycloak_admin?: { username: string; password: string; realm?: string };
   break_glass?: { username: string; password: string; totp_seed: string };
+  /** Account on the existing remote applications' targets (capability target-account). */
+  remote_target?: { username: string; password: string };
 }
 
 let cached: Secrets | undefined;
@@ -85,6 +87,7 @@ export function secretValues(s: Secrets): string[] {
   }
   if (s.keycloak_admin) out.push(s.keycloak_admin.password);
   if (s.break_glass) out.push(s.break_glass.password, s.break_glass.totp_seed);
+  if (s.remote_target) out.push(s.remote_target.password);
   out.push(...enrolledSecrets());
   return out.filter((v) => v && v.length >= 4);
 }

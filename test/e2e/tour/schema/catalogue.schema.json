@@ -36,6 +36,7 @@
         "multiple-idps",
         "totp-user",
         "webauthn-user",
+        "kit-hook",
         "kit-ray",
         "echo-target",
         "remote-targets",
@@ -44,8 +45,10 @@
         "acme",
         "keycloak-admin",
         "break-glass",
+        "target-account",
         "long-running",
-        "prometheus-operator"
+        "prometheus-operator",
+        "single-node-front"
       ]
     },
     "browser": { "enum": ["chrome", "firefox", "edge", "webkit"] },
@@ -67,7 +70,7 @@
         "status": { "enum": ["planned", "active", "quarantined"] },
         "level": { "enum": ["smoke", "full"], "description": "smoke changes nothing on the installation; full creates and deletes run-scoped data." },
         "roles": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/role" } },
-        "optional_roles": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/role" }, "description": "Roles of roles that only some paths of the feature use. A missing account for one of them does not keep the feature from running; the path that needs it ends the feature not run." },
+        "optional_roles": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/role" }, "description": "Roles that only some paths of the feature use. A missing account for one of them does not keep the feature from running; the path that needs it ends the feature not run." },
         "needs": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/capability" } },
         "browsers": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/browser" }, "description": "Only these browser projects run the feature; default all." },
         "generated": { "type": "boolean", "description": "The cases come from the product (operations.ts, nav.ts); covers does not count as functional coverage." },
