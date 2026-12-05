@@ -26,7 +26,7 @@ up: a ray that loses it is enrolled again with a new token ([rays.md](rays.md)).
 the chart: a `pg_dump` of the bundled or CloudNativePG database, the token volume, the private ACME CA's volume
 when `acmeCA` is installed, the generated Secret and the data plane join token Secret. They write two
 directories that must be stored apart, and refuse when both are on the same filesystem. The usage is in the
-header of each script. The end-to-end job on k3d runs them as a drill on every change (back up, delete the
+header of each script. The end-to-end job on k3d runs them as a drill on every run of the end-to-end workflow (back up, delete the
 installation, restore, then the live tests). The manual steps below explain what the scripts do, and are what
 you use for an external database or your own volume snapshots.
 

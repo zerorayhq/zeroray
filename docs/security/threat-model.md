@@ -59,7 +59,7 @@ this review.
 | T | Lost update by concurrent administrators | `ETag`/`If-Match` on every mutable resource: `internal/controlplane/core/adminapi` `TestOptimisticConcurrency` | |
 | R | Administrator denies a change | Every change is audited in the same transaction: `TestAuditInSameTransaction`, `TestAuditReachesAuditStore` | |
 | I | Target credentials or IdP secrets read back | Write-only fields, envelope encryption under the PKCS#11 master key: `TestStoredCredentialsSealed`, `internal/platform/envelope` `TestMasterKeyRotation` | |
-| D | Expensive list queries | Cursor pagination with a limit (contract) | low: no load test yet (NFR-PERF-01 harness is a WS13 phase 2 item) |
+| D | Expensive list queries | Cursor pagination with a limit (contract) | low: the NFR-PERF-01 load test (`test/e2e/cmd/loadtest`) exists but no CI job runs it |
 | E | Policy Administrator changes targets, Auditor writes | Declarative role matrix: `internal/controlplane/core/rbac` `TestMatrixMatchesSection59`, `TestMiddlewareEnforcesMatrix`; admin login with role mappings: `TestAdminOIDCLogin`, `TestAdminRoleMappings` | F5 (fixed) |
 
 ### IF-2 Edge API (data plane to control plane over the control-plane-dialed edge link; DMZ to management)

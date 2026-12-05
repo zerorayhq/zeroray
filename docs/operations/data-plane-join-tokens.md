@@ -69,7 +69,7 @@ Deleting the token next stops the attacker from joining again under a new name. 
 once the compromised pod is gone, keeps the new token out of the attacker's reach. Pods rescheduled between
 steps 2 and 3 cannot join until step 3 is done.
 
-1. **Revoke the replica.** Find its ID in `GET /api/admin/v1/dataplanes` (or *Connectivity* in the admin UI),
+1. **Revoke the replica.** Find its ID in `GET /api/admin/v1/dataplanes` (the admin UI Dashboard lists replicas by name only),
    then revoke it (System Administrator, ADR-0049):
 
    ```

@@ -36,7 +36,8 @@ What happens:
   serving established sessions from their cached grants and the degraded grace (section 6.5, up to 5
   minutes), and new logins fail closed. Plan the upgrade so that the control plane is back within that time.
   The fault injection drill `TestDrill_ControlPlaneUnreachable` (`test/e2e/drill_test.go`) checks this
-  behaviour on an installation with fault hooks; the end-to-end job on k3d skips it today.
+  behaviour when run with `ZERORAY_E2E_DRILLS=1` and the fault hooks; the end-to-end job on k3d has the
+  hooks but does not set that variable, so it skips the drill today.
 - **Data plane.** The Deployment rolls with `maxUnavailable: 0`, so a new replica is ready before an old
   one stops. A rescheduled replica joins again with the data plane join token under its new pod name, so the
   token in `dataplane.edge.joinTokenSecret` must still be valid ([data-plane-join-tokens.md](data-plane-join-tokens.md)).

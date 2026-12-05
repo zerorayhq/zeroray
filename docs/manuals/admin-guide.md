@@ -179,7 +179,7 @@ IDs (GUIDs) for Entra ID.
 login. The single-node installer makes a security key (WebAuthn) the default second factor with TOTP as the
 alternative, and configures its realm to send `pwd` plus `hwk` for a security-key login; stock Keycloak sends no
 `hwk` unless the WebAuthn step is given that reference value. The chart's bundled realm has the same setup
-(`keycloak.bundled.secondFactor`, default `webauthn`; the k3d profile keeps the test realm's TOTP flow). A new MFA rule in
+(`keycloak.bundled.secondFactor`, default `webauthn`; the k3d profile keeps the test realm's own flow, TOTP by default). A new MFA rule in
 the admin UI accepts both `otp` and `hwk`, so either second factor passes; remove a value only if you want to
 require one specific kind. Check the values your provider actually sends in a session's *Authentication
 methods*.
