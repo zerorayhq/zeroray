@@ -337,6 +337,70 @@ import_images() {
   "$K3D" image import -c "$cluster" --mode "$K3D_IMPORT_MODE" "${images[@]}" >/dev/null
 }
 
+# diag_source_addresses (VALIDATION ONLY, #197): which client address a pod
+# sees for host connections through k3d's load balancer and through a port
+# published on the server node, with externalTrafficPolicy Cluster and Local.
+diag_source_addresses() {
+  log "diag: source addresses seen by a pod for host connections"
+  "$KUBECTL" create namespace diag >/dev/null 2>&1 || true
+  "$KUBECTL" apply -n diag -f - >/dev/null <<'YAML'
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: who}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: who}}
+  template:
+    metadata: {labels: {app: who}}
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector: {matchLabels: {app: who}}
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: who
+          image: traefik/whoami:v1.12.0
+          args: ["--port", "8000"]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: who-cluster}
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Cluster
+  selector: {app: who}
+  ports:
+    - {name: lb, port: 18500, targetPort: 8000}
+    - {name: node, port: 18502, targetPort: 8000}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: who-local}
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector: {app: who}
+  ports:
+    - {name: lb, port: 18501, targetPort: 8000}
+    - {name: node, port: 18503, targetPort: 8000}
+YAML
+  "$KUBECTL" -n diag rollout status deploy/who --timeout 180s >/dev/null 2>&1 || log "diag: whoami not ready"
+  sleep 20
+  "$KUBECTL" -n diag get pods -o wide 2>&1 | sed 's/^/diag: /' || true
+  "$KUBECTL" -n kube-system get pods -o wide 2>&1 | grep svclb | sed 's/^/diag: /' || true
+  local port label i out
+  for port in 18500:lb-cluster 18501:lb-local 18502:server0-cluster 18503:server0-local; do
+    label=${port#*:}; port=${port%%:*}
+    out=""
+    for i in $(seq 16); do
+      out+="$(curl -s --max-time 3 "http://127.0.0.1:$port/" 2>/dev/null | sed -n 's/^RemoteAddr: \(.*\):[0-9]*$/\1/p' | head -1 || true)"$'\n'
+    done
+    log "diag: $label: $(sort <<<"$out" | uniq -c | tr '\n' ';')"
+  done
+  "$KUBECTL" delete namespace diag --wait=false >/dev/null 2>&1 || true
+}
+
 create_cluster() {
   "$K3D" cluster delete "$CLUSTER" >/dev/null 2>&1 || true
   log "creating k3d cluster $CLUSTER (1 server, agents: $AGENTS, $K3S_IMAGE)"
@@ -344,6 +408,7 @@ create_cluster() {
   # enforces NetworkPolicies with its embedded controller.
   local ports=() p
   for p in $LB_PORTS; do ports+=(-p "$p:$p@server:0"); done
+  ports+=(-p 18500:18500@loadbalancer -p 18501:18501@loadbalancer -p 18502:18502@server:0 -p 18503:18503@server:0)
   # shellcheck disable=SC2086
   "$K3D" cluster create "$CLUSTER" --image "$K3S_IMAGE" --agents "$AGENTS" \
     --k3s-arg "--disable=traefik@server:*" "${ports[@]}" --wait --timeout "$K3D_CREATE_TIMEOUT" $K3D_EXTRA_ARGS >/dev/null
@@ -1479,6 +1544,7 @@ main() {
   build_images
   if [[ "$K3D_DATABASE" == "cloudnativepg" ]]; then fetch_cnpg_manifest; fi
   create_cluster
+  diag_source_addresses || true
   if [[ "$K3D_DATABASE" == "cloudnativepg" ]]; then install_cnpg_operator; fi
   install_chart
   if [[ "$ENABLE_EDGE" == "1" ]]; then enable_edge; fi
