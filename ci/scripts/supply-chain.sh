@@ -1,54 +1,61 @@
 #!/usr/bin/env bash
-# Supply-chain step of the main and release pipelines (ADR-0048 decision 8):
-# SBOMs, the third-party notice, signatures and their verification for the
-# images just pushed to this project's registry: the three components and,
-# when deploy/acme-ca is on the commit, the chart's ACME CA (ADR-0056).
+# Supply-chain step of the release workflow (ADR-0048 decision 8, ADR-0079):
+# SBOMs, the third-party notice, keyless signatures and their verification
+# for the images and the Helm chart the release has just pushed.
 #
-#   ci/scripts/supply-chain.sh <out-dir> <image-tag>
+#   ci/scripts/supply-chain.sh <out-dir> <scanned-images.txt> <chart-ref>
 #
-# Writes the SBOMs, images.txt and THIRD_PARTY_NOTICES.md (WS12's scripts in
-# deploy/supply-chain) to <out-dir>, and <out-dir>/status.txt with one word:
+# <scanned-images.txt> is the images.txt that the vulnerability scan wrote
+# (ci/scripts/image-scan.sh, ADR-0078). The step signs exactly the image index
+# digests recorded there, one per image that "make print-images" names, never
+# a tag resolved again: an image missing from the scan, an extra one, or SBOM
+# digests that differ from the scanned ones fail the step before anything is
+# signed (deploy/supply-chain/sign_plan.py). <chart-ref> is the chart as
+# pushed, <repo>@sha256:... (sign_plan.py chart-ref).
 #
-#   skipped   deploy/supply-chain is not on this commit; nothing was done
-#   unsigned  SBOMs and notice written; COSIGN_PRIVATE_KEY or COSIGN_PASSWORD
-#             is not set and deploy/supply-chain/cosign.pub is not committed
-#             (until a maintainer creates the key pair)
-#   signed    images signed, SBOMs attested, and both verified with
-#             deploy/supply-chain/cosign.pub
+# Writes to <out-dir> the SBOMs, images.txt and THIRD_PARTY_NOTICES.md (WS12's
+# scripts in deploy/supply-chain), a Sigstore bundle <file>.sigstore.json for
+# every SBOM and for images.txt (sign.sh signs them as blobs, so only their
+# hashes go to the transparency log), and:
 #
-# The skipped and unsigned cases exit 0 with the reason in the log and in
-# <out-dir>/status.txt. Once cosign.pub is committed, signing is expected:
-# a missing key or password fails (both are protected variables, so an
-# unprotected ref fails too). A signing key without a committed public key
-# also fails, because nobody could verify what it signs.
+#   refs.txt      the image references signed, <repo>@<index digest>
+#   signed.txt    every reference signed: the images, then the chart
+#   identity.txt  the certificate identity the signatures were made with
+#   status.txt    "signed" once every signature and SBOM bundle is verified
+#
+# Signing is keyless (ADR-0079): cosign uses the job's GitHub Actions OpenID
+# Connect token, so the job needs "permissions: id-token: write"; the
+# signatures are verified against this run's own workflow identity
+# (GITHUB_SERVER_URL/GITHUB_WORKFLOW_REF). There is no unsigned outcome: any
+# failure exits non-zero and fails the release.
 set -euo pipefail
 
-[[ $# -eq 2 ]] || { echo "usage: $0 <out-dir> <image-tag>" >&2; exit 2; }
+[[ $# -eq 3 ]] || { echo "usage: $0 <out-dir> <scanned-images.txt> <chart-ref>" >&2; exit 2; }
 out=$1
-tag=$2
+scanned=$2
+chart=$3
 sc=deploy/supply-chain
-images=(controlplane dataplane ray)
-if [[ -f deploy/acme-ca/Dockerfile ]]; then images+=(acme-ca); fi
 
-finish() {
-  echo "$1" > "$out/status.txt"
-  shift
-  echo "supply chain: $*"
-  exit 0
-}
+fail() { echo "supply chain: FAIL: $*" >&2; exit 1; }
+
+[[ -f "$sc/sbom.sh" ]] || fail "$sc/sbom.sh is not on this commit"
+[[ -s "$scanned" ]] || fail "$scanned (the vulnerability scan's images.txt) is missing or empty"
+[[ "$chart" =~ ^[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]] || fail "chart reference '$chart' is not <repo>@sha256:<digest>"
+: "${CI_REGISTRY:?}" "${CI_REGISTRY_IMAGE:?}" "${CI_REGISTRY_USER:?}" "${CI_REGISTRY_PASSWORD:?}"
+[[ -n "${GITHUB_WORKFLOW_REF:-}" ]] || fail "GITHUB_WORKFLOW_REF is not set: keyless signing runs in GitHub Actions only"
+identity="${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_WORKFLOW_REF"
+if [[ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" || -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]]; then
+  fail "no GitHub Actions OpenID Connect token: the release job needs 'permissions: id-token: write' (ADR-0079)"
+fi
+
+read -r -a images <<<"$(make --no-print-directory -s print-images)"
+[[ ${#images[@]} -gt 0 ]] || fail "make print-images printed no image"
 
 mkdir -p "$out"
-if [[ ! -f "$sc/sbom.sh" ]]; then
-  finish skipped "skipped: $sc/sbom.sh is not on this commit, so no SBOM, notice or signature was made"
-fi
-[[ -n "$tag" ]] || { echo "supply chain: FAIL: empty image tag" >&2; exit 1; }
-: "${CI_REGISTRY:?}" "${CI_REGISTRY_IMAGE:?}" "${CI_REGISTRY_USER:?}" "${CI_REGISTRY_PASSWORD:?}"
-
-refs=()
-for image in "${images[@]}"; do
-  refs+=("$CI_REGISTRY_IMAGE/$image:$tag")
-done
-printf '%s\n' "${refs[@]}" > "$out/refs.txt"
+rm -f "$out/status.txt"
+python3 "$sc/sign_plan.py" refs --scanned "$scanned" --prefix "$CI_REGISTRY_IMAGE" \
+  --images "${images[*]}" > "$out/refs.txt" || fail "the scanned images are not the release images; see above"
+mapfile -t refs < "$out/refs.txt"
 
 # Registry credentials for crane, Syft and cosign, in a Docker configuration
 # outside the artifacts, removed at exit. No Docker daemon is needed.
@@ -60,22 +67,13 @@ printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$CI_REGISTRY" "$auth" > "$DOCKER_CONF
 unset auth
 
 bash "$sc/sbom.sh" "$out" "${refs[@]}"
+python3 "$sc/sign_plan.py" compare --scanned "$scanned" --sbom "$out/images.txt" \
+  --platforms "${PLATFORMS:-linux/amd64,linux/arm64}" || fail "nothing was signed; see above"
 python3 "$sc/notices.py" "$out"
 
-if [[ -z "${COSIGN_PRIVATE_KEY:-}" || -z "${COSIGN_PASSWORD+x}" ]]; then
-  if [[ -f "$sc/cosign.pub" ]]; then
-    echo "supply chain: FAIL: $sc/cosign.pub is committed, so the images must be signed, but" \
-      "COSIGN_PRIVATE_KEY or COSIGN_PASSWORD is not set (protected variables: is this ref protected?)" >&2
-    exit 1
-  fi
-  finish unsigned "SBOMs and THIRD_PARTY_NOTICES.md written; images NOT signed because" \
-    "COSIGN_PRIVATE_KEY or COSIGN_PASSWORD is not set (protected CI variables, ADR-0048 decision 3)"
-fi
-if [[ ! -f "$sc/cosign.pub" ]]; then
-  echo "supply chain: FAIL: COSIGN_PRIVATE_KEY is set but $sc/cosign.pub is not committed;" \
-    "commit the public key of the pair before signing (ADR-0048 decision 3)" >&2
-  exit 1
-fi
-bash "$sc/sign.sh" "$out"
-bash "$sc/verify.sh" "${refs[@]}"
-finish signed "signed and verified ${refs[*]}"
+echo "$identity" > "$out/identity.txt"
+bash "$sc/sign.sh" "$out" "$chart"
+COSIGN_CERTIFICATE_IDENTITY=$identity bash "$sc/verify.sh" --sboms "$out" "${refs[@]}" -- "$chart"
+printf '%s\n' "${refs[@]}" "$chart" > "$out/signed.txt"
+echo signed > "$out/status.txt"
+echo "supply chain: signed (keyless, $identity) and verified ${refs[*]} $chart"

@@ -1,50 +1,78 @@
 #!/usr/bin/env bash
-# Signs the images listed by sbom.sh and attaches each platform's SBOM as a
-# signed SPDX attestation (specification section 8.4, ADR-0048).
+# Keyless signatures of the release images, their SBOMs and the Helm chart
+# (specification section 8.4, ADR-0048, ADR-0079).
 #
-#   deploy/supply-chain/sign.sh <sbom-dir>
+#   deploy/supply-chain/sign.sh <sbom-dir> [<artifact-ref>...]
 #
-# Key pair signing with cosign; nothing is sent to a public transparency log
-# or certificate authority (signing-config.json lists none), because the
-# images and their names are private.
+# Signs every image index listed in <sbom-dir>/images.txt (sbom.sh) and,
+# recursively, every platform image in it; signs every <artifact-ref>, an OCI
+# artifact such as the Helm chart given by digest (<repo>@sha256:...); and
+# signs every SBOM file and images.txt itself as blobs, writing a Sigstore
+# bundle next to each (<file>.sigstore.json). images.txt binds each SBOM file
+# to its platform image digest. A blob signature puts only the file's hash in
+# the transparency log, so SBOMs of any size can be signed (an attestation
+# would upload the whole SBOM to Rekor, whose request size is limited).
 #
-#   COSIGN_PRIVATE_KEY  the encrypted private key: a path to the key file or
-#                       the PEM text itself (a GitHub Actions secret), never
-#                       in the repository
-#   COSIGN_PASSWORD     its password (a GitHub Actions secret)
-#   COSIGN_FLAGS        extra cosign flags (word-split), for example
-#                       --allow-http-registry for a local test registry
+# Keyless signing with Sigstore's public instance: cosign takes the workflow's
+# OpenID Connect token (GitHub Actions, permission id-token: write), Fulcio
+# issues a short-lived certificate for the workflow identity, and every
+# signature is recorded in the public Rekor transparency log. There is no key
+# and no secret. Outside GitHub Actions, SIGSTORE_ID_TOKEN may carry a token.
+#
+#   COSIGN_FLAGS   extra cosign flags for the image signatures (word-split),
+#                  for example --allow-http-registry for a local test registry
 set -euo pipefail
 # shellcheck source-path=SCRIPTDIR source=tools.sh
 source "$(dirname "${BASH_SOURCE[0]}")/tools.sh"
 
-[[ $# -eq 1 ]] || { echo "usage: $0 <sbom-dir>" >&2; exit 2; }
-dir=$1
+[[ $# -ge 1 ]] || { echo "usage: $0 <sbom-dir> [<artifact-ref>...]" >&2; exit 2; }
+dir=$1; shift
 [[ -s "$dir/images.txt" ]] || sc_die "$dir/images.txt missing: run sbom.sh first"
-[[ -n "${COSIGN_PRIVATE_KEY:-}" ]] || sc_die "COSIGN_PRIVATE_KEY is not set"
-[[ -n "${COSIGN_PASSWORD+x}" ]] || sc_die "COSIGN_PASSWORD is not set"
+for ref in "$@"; do
+  [[ "$ref" =~ @sha256:[0-9a-f]{64}$ ]] || sc_die "$ref: sign artifacts by digest (<repo>@sha256:...), not by tag"
+done
+if [[ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" || -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]] \
+  && [[ -z "${SIGSTORE_ID_TOKEN:-}" ]]; then
+  sc_die "no OpenID Connect token for keyless signing: the GitHub Actions job needs" \
+    "'permissions: id-token: write' (or set SIGSTORE_ID_TOKEN)"
+fi
 ensure_tools cosign
 COSIGN_FLAGS=${COSIGN_FLAGS:-}
 
-if [[ -f "$COSIGN_PRIVATE_KEY" ]]; then
-  key=$COSIGN_PRIVATE_KEY
-else
-  key=env://COSIGN_PRIVATE_KEY
-fi
-config="$SUPPLY_CHAIN_DIR/signing-config.json"
+# sign_blob <file> <what>: keyless blob signature, bundle in <file>.sigstore.json.
+sign_blob() {
+  sc_log "sign $2: $(basename "$1") ($(wc -c < "$1") bytes)"
+  # No COSIGN_FLAGS: they are registry flags, and a blob needs no registry.
+  cosign sign-blob --yes --bundle "$1.sigstore.json" "$1" >/dev/null \
+    || sc_die "cannot sign $1 (cosign's error above)"
+}
+
+# Before anything is signed: every SBOM must still be the one sbom.sh hashed
+# into images.txt, which is signed below and binds each SBOM's content to its
+# image digest.
+while read -r index platform pdigest file hash; do
+  [[ -f "$dir/$file" ]] || sc_die "SBOM $dir/$file of ${index%@*}@$pdigest ($platform) is missing"
+  [[ "$hash" == "sha256:$(sha256sum "$dir/$file" | cut -d' ' -f1)" ]] \
+    || sc_die "SBOM $dir/$file does not match its hash in images.txt (${hash:-none}); re-run sbom.sh"
+done < "$dir/images.txt"
 
 declare -A signed=()
-while read -r index platform pdigest file; do
+# images.txt is read on descriptor 3, so no cosign call can consume it.
+while read -r index platform pdigest file _ <&3; do
   repo=${index%@*}
   if [[ -z "${signed[$index]:-}" ]]; then
     sc_log "sign $index (index and every platform image)"
     # shellcheck disable=SC2086 # COSIGN_FLAGS is word-split on purpose
-    cosign sign $COSIGN_FLAGS --yes --recursive --key "$key" --signing-config "$config" "$index" >/dev/null
+    cosign sign $COSIGN_FLAGS --yes --recursive "$index" >/dev/null \
+      || sc_die "cannot sign $index (cosign's error above)"
     signed[$index]=1
   fi
-  sc_log "attest SBOM $file -> $repo@$pdigest ($platform)"
+  sign_blob "$dir/$file" "SBOM of $repo@$pdigest ($platform)"
+done 3< "$dir/images.txt"
+sign_blob "$dir/images.txt" "the list of images and their SBOMs"
+for ref in "$@"; do
+  sc_log "sign $ref"
   # shellcheck disable=SC2086 # COSIGN_FLAGS is word-split on purpose
-  cosign attest $COSIGN_FLAGS --yes --key "$key" --signing-config "$config" \
-    --type spdxjson --predicate "$dir/$file" "$repo@$pdigest" >/dev/null
-done < "$dir/images.txt"
-sc_log "signed ${#signed[@]} images"
+  cosign sign $COSIGN_FLAGS --yes "$ref" >/dev/null || sc_die "cannot sign $ref (cosign's error above)"
+done
+sc_log "signed ${#signed[@]} images, their SBOMs and $# other artifacts"

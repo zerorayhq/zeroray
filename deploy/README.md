@@ -176,7 +176,9 @@ argument-free stop command); it reads
 Third-party images are pinned by tag and digest (`images.<name>.digest` in the chart, `@sha256:` in the
 `deploy/` Dockerfiles). SBOMs, signatures and the licence notice of the release images come from
 `deploy/supply-chain/` (ADR-0048, see its README), and so does their vulnerability scan, which refuses a release
-with a critical vulnerability that has a fix (ADR-0078).
+with a critical vulnerability that has a fix (ADR-0078). The release signs the scanned image digests and the chart
+keylessly with Sigstore cosign (ADR-0079); operators verify them as described in
+[docs/operations/install.md](../docs/operations/install.md#verify-the-release-signatures).
 
 ## Status in M1
 

@@ -6,8 +6,10 @@
 # For every image reference (registry:tag or registry@digest) the script
 # resolves the digest of the image index, writes one SPDX 2.3 JSON SBOM per
 # platform in PLATFORMS to <out-dir>/<name>_<os>-<arch>.spdx.json, and records
-# "<ref>@<index digest> <platform> <platform digest> <sbom file>" lines in
-# <out-dir>/images.txt for sign.sh and notices.py. Registry credentials come
+# "<ref>@<index digest> <platform> <platform digest> <sbom file> sha256:<sbom hash>"
+# lines in <out-dir>/images.txt for sign.sh, verify.sh and notices.py. The
+# hash binds each SBOM's content, not only its file name, to the image digest
+# once sign.sh has signed images.txt (ADR-0079). Registry credentials come
 # from the Docker configuration (docker login).
 #
 # Syft reads the module list of every Go binary in an image but, by default,
@@ -47,7 +49,7 @@ for ref in "$@"; do
     sc_log "SBOM $repo@$pd ($p)"
     syft scan -q "registry:$repo@$pd" --platform "$p" -o "spdx-json=$out/$file" \
       || sc_die "Syft could not scan $repo@$pd ($p); see its output above"
-    echo "$repo@$index $p $pd $file" >> "$out/images.txt"
+    echo "$repo@$index $p $pd $file sha256:$(sha256sum "$out/$file" | cut -d' ' -f1)" >> "$out/images.txt"
   done
 done
 [[ -s "$out/images.txt" ]] || sc_die "no SBOM written"

@@ -1,0 +1,141 @@
+# Signing dry run (ADR-0079): the release's real keyless signing path, run
+# from a pull request before it is trusted with a release. It pushes a tiny
+# scratch image (linux/amd64, linux/arm64) and a scratch Helm chart to
+# ghcr.io/zerorayhq/zeroray/signing-dry-run*, writes the image's SBOMs with
+# the real sbom.sh, pads one SBOM to more than 8 MiB (larger than any release
+# SBOM so far and than Rekor's request limit), then runs the real sign.sh
+# (GitHub Actions OIDC, Fulcio, Rekor, signatures stored on ghcr.io) and the
+# real verify.sh against this run's own identity. It also checks that the
+# release policy refuses the dry run's identity (the workflow is not
+# release.yml).
+#
+# Runs only on pull requests from branches of this repository that carry the
+# label "signing-dry-run" (adding the label starts it; later pushes re-run it).
+# Pull requests from forks never get the OIDC token or a writable package
+# token, so the job is skipped for them. The signatures name the identity
+# .../signing-dry-run.yml@refs/pull/<n>/merge, which the release verification
+# policy does not accept.
+name: Signing dry run
+
+on:
+  pull_request:
+    types: [labeled, synchronize, reopened]
+
+permissions: {}
+
+concurrency:
+  group: signing-dry-run-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  dry-run:
+    name: Keyless signing dry run (ADR-0079)
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      ((github.event.action == 'labeled' && github.event.label.name == 'signing-dry-run') ||
+       (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'signing-dry-run')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    env:
+      DRY_IMAGE: ghcr.io/zerorayhq/zeroray/signing-dry-run
+      DRY_CHARTS: ghcr.io/zerorayhq/zeroray/signing-dry-run-charts
+      OUT: bin/dry-run
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@v5
+        with:
+          version: v3.19.0
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Scratch image (linux/amd64, linux/arm64)
+        run: |
+          mkdir -p "$OUT/ctx"
+          echo "ZeroRay signing dry run, run $GITHUB_RUN_ID" > "$OUT/ctx/dry-run.txt"
+          printf 'FROM scratch\nCOPY dry-run.txt /dry-run.txt\n' > "$OUT/ctx/Dockerfile"
+          # Buildx defaults, as in "make images-multiarch": the index carries a
+          # provenance attestation manifest per platform, which --recursive
+          # signing must cope with.
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            -t "$DRY_IMAGE:$GITHUB_RUN_ID" "$OUT/ctx"
+          index_json=$(docker buildx imagetools inspect --raw "$DRY_IMAGE:$GITHUB_RUN_ID")
+          echo "$index_json"
+          grep -q '"vnd.docker.reference.type": *"attestation-manifest"' <<<"$index_json" \
+            || { echo "::error::the index has no attestation manifest; the dry run must match the release images"; exit 1; }
+      - name: Scratch chart, digest from helm push
+        run: |
+          set -o pipefail
+          helm create "$OUT/signing-dry-run" >/dev/null
+          helm package "$OUT/signing-dry-run" --version "0.0.0-run.$GITHUB_RUN_ID" -d "$OUT"
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login -u "${{ github.actor }}" --password-stdin ghcr.io
+          helm push "$OUT/signing-dry-run-0.0.0-run.$GITHUB_RUN_ID.tgz" "oci://$DRY_CHARTS" 2>&1 | tee "$OUT/push.log"
+          python3 deploy/supply-chain/sign_plan.py chart-ref --repo "$DRY_CHARTS/signing-dry-run" \
+            < "$OUT/push.log" > "$OUT/chart-ref.txt"
+          cat "$OUT/chart-ref.txt"
+      - name: SBOMs, one padded beyond Rekor's request limit
+        run: |
+          deploy/supply-chain/sbom.sh "$OUT/sbom" "$DRY_IMAGE:$GITHUB_RUN_ID"
+          python3 - "$OUT/sbom/signing-dry-run_linux-amd64.spdx.json" <<'PY'
+          import json, sys
+          path = sys.argv[1]
+          with open(path, encoding="utf-8") as fh:
+              doc = json.load(fh)
+          packages = doc.setdefault("packages", [])
+          n = 0
+          while True:
+              for _ in range(2000):
+                  packages.append({"SPDXID": f"SPDXRef-Package-dry-run-{n}", "name": f"dry-run-padding-{n}",
+                                   "versionInfo": "0.0.0", "downloadLocation": "NOASSERTION",
+                                   "licenseConcluded": "NOASSERTION", "licenseDeclared": "NOASSERTION",
+                                   "copyrightText": "NOASSERTION", "description": "padding " * 25})
+                  n += 1
+              data = json.dumps(doc, indent=1)
+              if len(data) > 8 * 1024 * 1024:
+                  break
+          with open(path, "w", encoding="utf-8") as fh:
+              fh.write(data)
+          print(f"{path}: {len(data)} bytes with {n} padding packages")
+          PY
+          # The padded SBOM replaces the one sbom.sh hashed: record its new hash
+          # in images.txt, as sbom.sh would have.
+          f=signing-dry-run_linux-amd64.spdx.json
+          h=sha256:$(sha256sum "$OUT/sbom/$f" | cut -d' ' -f1)
+          awk -v f="$f" -v h="$h" '$4 == f { $5 = h } { print }' "$OUT/sbom/images.txt" > "$OUT/images.tmp"
+          mv "$OUT/images.tmp" "$OUT/sbom/images.txt"
+          cat "$OUT/sbom/images.txt"
+      - name: Sign (real sign.sh) and verify (real verify.sh)
+        run: |
+          chart=$(cat "$OUT/chart-ref.txt")
+          deploy/supply-chain/sign.sh "$OUT/sbom" "$chart"
+          COSIGN_CERTIFICATE_IDENTITY="$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" \
+            deploy/supply-chain/verify.sh --sboms "$OUT/sbom" "$DRY_IMAGE:$GITHUB_RUN_ID" -- "$chart"
+          # The release policy must refuse a signature made by this workflow.
+          if deploy/supply-chain/verify.sh "$DRY_IMAGE:$GITHUB_RUN_ID" 2>"$OUT/policy.log"; then
+            echo "::error::the release verification policy accepted the dry run's identity"; exit 1
+          fi
+          # It must fail on the identity (cosign's or sigstore-go's message), not on anything else.
+          cat "$OUT/policy.log"
+          grep -E -q "none of the expected identities matched|no matching CertificateIdentity" "$OUT/policy.log" \
+            || { echo "::error::the release policy refused the dry run for another reason than its identity"; exit 1; }
+          echo "release policy refused the dry-run identity, as expected"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: signing-dry-run
+          path: |
+            bin/dry-run/sbom/*.sigstore.json
+            bin/dry-run/sbom/images.txt
+            bin/dry-run/*.txt
+            bin/dry-run/*.log
+          if-no-files-found: ignore
+          retention-days: 14

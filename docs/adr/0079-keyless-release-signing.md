@@ -1,0 +1,120 @@
+# ADR-0079: Keyless signing of the release images and chart
+
+- **Status:** proposed (owner review on the pull request)
+- **Date:** 2026-12-05
+- **Workstream:** WS12 (scripts in `deploy/supply-chain/`), with WS0 (release workflow and `ci/scripts/`)
+- **Issue:** #162 (release v0.1.0); threat model finding F2 (`docs/security/threat-model.md`)
+- **Supersedes:** ADR-0048 decisions 2 and 3 (key pair signing without public services, key handling)
+
+## Context
+
+Section 8.4 requires signed images, and the WS12 acceptance criteria say "images are signed and carry an SBOM".
+ADR-0048 chose cosign with a project key pair and no public Sigstore service, because at the time the images
+and their names were private. The key pair was never created: `deploy/supply-chain/cosign.pub` is not on
+`main`, the `COSIGN_PRIVATE_KEY` and `COSIGN_PASSWORD` secrets do not exist, and `ci/scripts/supply-chain.sh`
+therefore published v0.1.0-rc.1 and rc.2 with the status "unsigned". This is the only open high finding of the
+threat model (F2).
+
+Since ADR-0048 the project is public (its "Update for the public release"): the repository, the release workflow
+and the images on `ghcr.io/zerorayhq/zeroray` are visible to everyone, so the reason to avoid public
+transparency logs is gone. The release workflow already has `permissions: id-token: write`.
+
+Two questions are open: how to sign (keyless or key pair, or both), and what an operator verifies against.
+
+## Decision
+
+1. **Keyless signing only.** The release job signs with cosign (pinned in `deploy/supply-chain/tools.sh`,
+   v3.1.6) against Sigstore's public instance: cosign exchanges the job's GitHub Actions OpenID Connect token
+   for a short-lived Fulcio certificate whose identity is the workflow file at the ref that started the run,
+   `https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@refs/tags/v<version>` (or
+   `@refs/heads/main` for a manual run from the Actions tab, which the job allows only on `main`). No private
+   key or secret exists anywhere. `deploy/supply-chain/sign.sh`:
+   - signs every image index and, recursively, every platform image (`cosign sign --yes --recursive`),
+   - signs the Helm chart OCI artifact by the digest `helm push` reported (`sign_plan.py chart-ref`),
+   - signs every SPDX SBOM file, and `images.txt`, which binds each SBOM's content (its sha256, recorded by
+     `sbom.sh`) to its index and platform image digest, as blobs (`cosign sign-blob --yes --bundle <file>.sigstore.json <file>`). The SBOMs and their
+     bundles ship in the release asset `supply-chain.tar.gz`.
+
+   SBOMs are signed as blobs and not attached as attestations (`cosign attest --type spdxjson`, the first
+   version of this decision) because an attestation sends the whole SBOM inside its DSSE envelope to Rekor.
+   The acme-ca SBOMs of v0.1.0-rc.2 are 5.6 MB (about 7.5 MB in base64), above the 4 MiB default request
+   limit of Rekor v2, which cosign v3.1.6 selects from the public signing configuration; a real release would
+   have failed at that step after its images were public. A blob signature puts only the file's hash in the
+   log, so the SBOM size does not matter. Attaching the SBOMs to the images as OCI referrers, with a signature
+   on each referrer's digest, is possible later without changing this policy.
+
+   The key-based path of ADR-0048 is removed rather than kept beside it: no key was ever created, so nothing
+   needs migrating; two paths would give operators two verification policies and the release a second way to
+   be "signed" with weaker guarantees (no transparency log, no timestamp, a long-lived key whose leak is
+   undetectable); and a dormant path that only runs when secrets appear is untested code in the release.
+   `deploy/supply-chain/signing-config.json`, which disabled every Sigstore service, is deleted.
+2. **Exactly the scanned digests.** The vulnerability scan (ADR-0078) records the index digest of every
+   released image in `bin/image-scan/images.txt`. `ci/scripts/supply-chain.sh` takes the digests to sign from
+   that file (`deploy/supply-chain/sign_plan.py refs`), one per image of `make print-images`, and passes them by
+   digest to `sbom.sh`; no tag is resolved again. It fails before signing when an image is missing from the
+   scan, an image that is not a release image was scanned, one image was scanned under two index digests, or
+   the SBOM step's index or platform digests differ from the scanned ones (`sign_plan.py compare`).
+3. **Signing is mandatory.** There is no "unsigned" outcome. A missing OIDC token, a malformed chart reference,
+   any cosign failure or a failed verification exits non-zero and fails the release before the GitHub release
+   is created. `status.txt` says `signed` only after `verify.sh` has checked every signature and SBOM bundle
+   against the run's own identity (`GITHUB_SERVER_URL/GITHUB_WORKFLOW_REF`). The release notes' "Artifacts"
+   section (`ci/scripts/release_artifacts.py`) lists each image's signed index digest and the chart digest, and
+   refuses to render unless the status is `signed` and every released image and the chart were signed.
+4. **Public transparency log.** Every signature is recorded in the public Rekor log. The entry discloses the
+   repository, the workflow path, the ref, the commit and the image digest or file hash, never file contents. All of these are
+   already public, so this is accepted. In exchange, a signature made outside the release workflow is
+   detectable in the log, and every signature carries a trusted time.
+5. **Verification policy for operators.** An artifact is genuine when `cosign verify` accepts a signature
+   whose certificate was issued by Sigstore's Fulcio to the issuer `https://token.actions.githubusercontent.com`
+   for the identity matched by
+
+   ```text
+   ^https://github\.com/zerorayhq/zeroray/\.github/workflows/release\.yml@refs/(tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?|heads/main)$
+   ```
+
+   and that has a Rekor entry (cosign checks it by default; `--insecure-ignore-tlog` is never part of the
+   policy). The expression is pinned to this repository and to `release.yml`; workflows such as `ci.yml`,
+   other branches and pull requests do not match. The release notes print the exact identity of each release,
+   which is the stricter check for that release. The policy lives in `deploy/supply-chain/sign_plan.py`, is
+   applied by `verify.sh` (images, chart, and with `--sboms` the SBOM bundles via `cosign verify-blob`), and a
+   test keeps the commands in `docs/operations/install.md` and `deploy/supply-chain/README.md` identical to it.
+
+   A signature alone does not make a digest part of a release: a release run that fails after signing (for
+   example while creating the GitHub release) leaves signed digests that no release announces, and a re-run
+   rebuilds and signs new digests. Operators therefore install only the digests listed in the release notes
+   and verify them, preferably with that release's exact identity.
+6. **Dry run before release.** The workflow `.github/workflows/signing-dry-run.yml` runs the real `sbom.sh`,
+   `sign.sh` and `verify.sh` from a pull request labeled `signing-dry-run` (branches of this repository only):
+   it pushes a scratch two-platform image and a scratch chart to `ghcr.io/zerorayhq/zeroray/signing-dry-run*`,
+   pads one SBOM beyond 8 MiB, signs, verifies against its own identity, and checks that the release policy
+   refuses that identity. Only that job has `packages: write` and `id-token: write`. This adds no new power:
+   anyone who can push a branch can already add a workflow with those permissions, and pull requests from forks
+   get neither. Its signatures name `signing-dry-run.yml@refs/pull/<n>/merge`, which the release policy rejects.
+7. **Requirements.** The supply chain row of section 8.4 already says "signed images"; no requirement text
+   changes. NFR-OPS-02 (no vendor services at run time) is unaffected: signing happens in CI, and verification
+   is an operator step outside the running system. By default cosign fetches Sigstore's trusted root over the
+   network (TUF); an air-gapped site passes a copy of it with `--trusted-root`, and the Rekor inclusion proof
+   travels with the signature in the registry.
+
+## Consequences
+
+- F2's signing part is fixed by this decision once the first release is signed; until a signed release exists
+  it stays "pending first signed release". The distroless deviation of F2 is unchanged.
+- The trust root is GitHub's OIDC issuer and Sigstore's public-good instance. A tag push starts `release.yml`
+  as it is on the tagged commit, so anyone who can create a `v*` tag can run a modified release workflow and
+  produce a signature with a valid release identity; protecting the `release` environment does not prevent
+  that, because the modified workflow can drop the environment. The boundary is a repository tag ruleset that
+  restricts creating, updating and deleting `v*` tags to the release maintainers. **Release prerequisite (a
+  maintainer setting outside the repository):** that ruleset must exist before the first signed release; manual
+  runs are additionally limited by the protection of `main`.
+- A Sigstore outage stops a release. A re-run rebuilds and re-pushes the images, so it scans and signs new
+  digests; the digests of the failed run may stay signed in the registry and in Rekor but are not in any
+  release notes (decision 5).
+- After a failed run the images stay in the registry under the release tag (as with a failed scan, ADR-0078);
+  release a new tag or re-run, and do not install digests that the release notes do not list.
+- The static binaries, the single-node bundles and `SHA256SUMS` remain unsigned release assets (the bundle
+  download is checked against `SHA256SUMS` only). Signing them with `cosign sign-blob` and verifying in
+  `deploy/single-node/get.sh` is a follow-up; it needs cosign on the installing host, which the installer does
+  not have today.
+- The documentation uses the pinned cosign v3.1.6, which stores signatures as Sigstore bundles; operators
+  should verify with cosign v3 as well, since older releases may not find signatures in that format.
