@@ -40,7 +40,7 @@ feature('recordings.find-and-replay', async ({ user, admin, apps, profile, step,
   await step('expect', async () => {
     const stored = await auditor.api.get<Recording>(`/recordings/${rec!.id}`);
     // integrity.verified is null until a check ran in the same request
-    // (internal/controlplane/audit/recordings/index.go; issue #158), so the
+    // (internal/controlplane/audit/recordings/index.go; issue #218), so the
     // check is the export: it verifies every chunk hash against the audit
     // chain and answers 409 when one does not match (FR-REC-03).
     expect(stored.integrity.verified, 'integrity of the recording').not.toBe(false);

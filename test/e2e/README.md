@@ -118,7 +118,8 @@ and everybody else may request for at most an hour, and one nobody may open with
   `decisions_blocked_reason` (control plane before #150); any other failure fails the test. The approver then approves the user's request for 30 of the 60 minutes, a new request is refused
   with `access_active`, the user reaches the target with `temporary_access_until` on the launcher, and revoking
   the grant must refuse the user within 10 seconds. With `ZERORAY_E2E_ACCESS_EXPIRY=1` a 15-minute grant also
-  expires.
+  expires. CI does not set it: the tour feature `access-requests.expiry` covers the expiry live in every
+  end-to-end run on k3d (FR-POL-10).
 
 Every step is checked in the audit log. Each test keeps within 4 minutes (25 with the expiry), because CI runs
 `go test` with the default 10-minute timeout. The simulated system skips both.
