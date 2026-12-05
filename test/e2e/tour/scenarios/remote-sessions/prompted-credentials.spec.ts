@@ -3,6 +3,12 @@
 // portal's credential dialog (Guacamole "required"); the session draws once
 // the account is entered, and the application stores nothing.
 //
+// The feature uses the kit's VNC target: guacd (1.6.0) asks for a missing
+// VNC password with "required", while for SSH it asks in the terminal
+// ("Login as:") and never sends "required", so an SSH target shows no
+// dialog. The VNC target's password is the remote_target password; the
+// dialog asks only for the fields guacd names.
+//
 // The target account is the secrets file's remote_target (capability
 // target-account). This feature runs without a Playwright trace, and the
 // password reaches the page through an exposed function rather than a
@@ -22,8 +28,8 @@ feature('remote-sessions.prompted-credentials', async ({ admin, user, apps, prof
   if (!account) throw new Error('the secrets file has no remote_target');
   const sys = await admin('system-admin');
   const pa = await admin('policy-admin');
-  const existing = apps('ssh').find((a) => (a.recording ?? 'off') === 'off');
-  if (!existing) throw new Error('the profile names no existing SSH application without recording');
+  const existing = apps('vnc').find((a) => (a.recording ?? 'off') === 'off');
+  if (!existing) throw new Error('the profile names no existing VNC application without recording');
   const template = await application(sys.api, existing.name);
   if (!template.policy_id) throw new Error(`existing application ${template.name} has no policy`);
 
@@ -31,7 +37,7 @@ feature('remote-sessions.prompted-credentials', async ({ admin, user, apps, prof
     const created = await sys.api.create<{ id: string }>('/applications', {
       name: name('prompted'),
       slug: name('prompted'),
-      protocol: 'ssh',
+      protocol: 'vnc',
       ray_group_id: template.ray_group_id,
       enabled: true,
       target: { host: template.target.host, port: template.target.port },

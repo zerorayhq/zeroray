@@ -43,9 +43,9 @@ features:
     roles: [system-admin, policy-admin, user-allowed]
     needs: [existing-remote-app, target-account]
     covers: {}
-    given: The secrets file's remote_target is the account of the existing SSH application's target (the kit's sample target). The feature runs without a trace so that the typed password cannot reach the evidence.
+    given: The secrets file's remote_target password is the password of the existing VNC application's target (the kit's sample target). VNC is used because guacd asks for a missing VNC password through the channel, while for SSH it asks in the terminal. The feature runs without a trace so that the typed password cannot reach the evidence.
     steps:
-      - System Administrator publishes the kit's SSH target with credentials prompted from the user, and Policy Administrator assigns it the existing application's policy.
+      - System Administrator publishes the kit's VNC target with credentials prompted from the user, and Policy Administrator assigns it the existing application's policy.
       - The allowed user launches it and enters the target account.
     expect:
       - The credential dialog is shown, the session draws after the entry, and the credentials are not stored.
