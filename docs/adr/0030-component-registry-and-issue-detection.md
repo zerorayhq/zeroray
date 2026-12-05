@@ -66,7 +66,7 @@ certificate expiring, webhook failing, SIEM backlog, revision drift) and require
    | Category | Severity | Raised when | Clears when |
    | --- | --- | --- | --- |
    | `ray_offline` | warning | a known, non-revoked ray has had no tunnel on a reporting replica for 15 s (≤ 30 s + report interval) | a tunnel is up |
-   | `component_down` | critical | a data plane replica has not reported for 30 s (≤ 45 s) | it reports, or it leaves the registry as replaced (below) |
+   | `component_down` | critical | a data plane replica without a successor has not reported for 60 s (≤ 75 s; amendment #198 below) | it reports, or it leaves the registry as replaced (below) |
    | `certificate_expiry` | warning; critical within 7 days or expired | a server certificate expires within 30 days (next run) | renewed |
    | `webhook_outage` | warning | at least 3 failed and no successful calls of an endpoint in 60 s, over all replicas (≤ 15 s after the third failure) | a call succeeds, or no call failed for 5 minutes |
    | `siem_lag` | warning; critical at 100 000 events | a destination's backlog stayed above zero without decreasing for 30 s (≤ 45 s) | the backlog decreases or reaches zero |
@@ -118,6 +118,20 @@ certificate expiring, webhook failing, SIEM backlog, revision drift) and require
    the replica-count signals below have after a scale-up, so neither shows such a loss; it errs on the
    side of hiding, which the registry cannot avoid without the desired replica count from the cluster. A
    crash-looping pod keeps its name and is not affected.
+
+   A successor can report for the first time after the replica it replaces went stale (amendment #198):
+   a data plane replica reports only once a control plane replica has dialed it, and when the control
+   plane is restarted right after the data plane, as `connectivity.replaced-replicas` does on k3d, the
+   old replica's reports end with the old control plane while the new replica waits for the restarted
+   control plane to resolve and dial it. A stale control plane or data plane replica without a successor
+   is therefore shown down, listed `offline` in `/status.json` and raises `component_down` only after it
+   has not reported for `ReportStale` plus 30 seconds (`ReplacementGrace`); until then the dashboard
+   shows it degraded, and a successor that reports in that time hides it without it ever being shown
+   down. A replica lost without a replacement shows down after 60 seconds instead of 30, and
+   `component_down` is raised within 75 seconds instead of 45 (the table above includes the grace). A
+   replica revoked and removed earlier in the run
+   (suspected in #198 of taking the successors) cannot cause it: as a later replica it can only serve
+   as one more successor, which is the scale-up limitation above.
 
    Data plane replicas send their software version as a `ComponentState` event at the start of every tunnel report
    stream; the control plane records a data plane's own state under the replica name from its
