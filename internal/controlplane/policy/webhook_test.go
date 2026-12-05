@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/oapi-codegen/nullable"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/zerorayhq/zeroray/api"
@@ -527,13 +528,13 @@ func TestVerdictPushAuthentication(t *testing.T) {
 			return r
 		}
 		mtls := ptr(adminapi.WebhookEndpointUpdateInboundAuth("mutual_tls"))
-		identity := ptr("spiffe://edr.example.org/push")
+		identity := nullable.NewNullableWithValue("spiffe://edr.example.org/push")
 		// The client CA bundle is required with mutual_tls and must hold a
 		// certificate (ADR-0041).
 		if _, ok := update(adminapi.WebhookEndpointUpdate{InboundAuth: mtls, InboundClientIdentity: identity}).(adminapi.UpdateWebhookEndpoint422ApplicationProblemPlusJSONResponse); !ok {
 			t.Fatal("mutual_tls without a client CA accepted")
 		}
-		if _, ok := update(adminapi.WebhookEndpointUpdate{InboundAuth: mtls, InboundClientIdentity: identity, InboundClientCaPem: ptr("nope")}).(adminapi.UpdateWebhookEndpoint422ApplicationProblemPlusJSONResponse); !ok {
+		if _, ok := update(adminapi.WebhookEndpointUpdate{InboundAuth: mtls, InboundClientIdentity: identity, InboundClientCaPem: nullable.NewNullableWithValue("nope")}).(adminapi.UpdateWebhookEndpoint422ApplicationProblemPlusJSONResponse); !ok {
 			t.Fatal("client CA without a certificate accepted")
 		}
 		if pool, err := h.svc.WebhookClientCAs(context.Background()); err != nil || pool != nil {
@@ -542,7 +543,7 @@ func TestVerdictPushAuthentication(t *testing.T) {
 
 		ca, caPEM := testCA(t, "Push CA")
 		other, _ := testCA(t, "Other CA")
-		r := update(adminapi.WebhookEndpointUpdate{InboundAuth: mtls, InboundClientIdentity: identity, InboundClientCaPem: ptr(caPEM)})
+		r := update(adminapi.WebhookEndpointUpdate{InboundAuth: mtls, InboundClientIdentity: identity, InboundClientCaPem: nullable.NewNullableWithValue(caPEM)})
 		ok, isOK := r.(adminapi.UpdateWebhookEndpoint200JSONResponse)
 		if !isOK {
 			t.Fatalf("switch to mutual_tls: %s", problemDetail(r))
@@ -573,6 +574,25 @@ func TestVerdictPushAuthentication(t *testing.T) {
 			if code, body := h.push(t, h.endpoint, byUser, withCert(tc.cert)); code != tc.want {
 				t.Errorf("%s: %d %s, want %d", name, code, body, tc.want)
 			}
+		}
+
+		// Merge patch null semantics (issue #190, FR-ADM-06): the client
+		// identity and CA cannot be cleared while mutual_tls needs them, and
+		// null clears them together with the switch back to hmac.
+		var clear adminapi.WebhookEndpointUpdate
+		clear.InboundClientIdentity.SetNull()
+		if _, ok := update(clear).(adminapi.UpdateWebhookEndpoint422ApplicationProblemPlusJSONResponse); !ok {
+			t.Fatal("clearing the client identity under mutual_tls accepted")
+		}
+		clear.InboundAuth = ptr(adminapi.WebhookEndpointUpdateInboundAuth("hmac"))
+		clear.InboundClientCaPem.SetNull()
+		clear.CaBundlePem.SetNull()
+		r = update(clear)
+		if ok, isOK = r.(adminapi.UpdateWebhookEndpoint200JSONResponse); !isOK {
+			t.Fatalf("clear with null: %s", problemDetail(r))
+		}
+		if b := ok.Body; b.InboundClientIdentity != nil || b.InboundClientCaPem != nil || b.CaBundlePem != nil {
+			t.Fatalf("null did not clear: %+v", b)
 		}
 	})
 }

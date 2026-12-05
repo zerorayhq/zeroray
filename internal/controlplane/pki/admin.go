@@ -9,6 +9,7 @@ import (
 	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
 	"github.com/zerorayhq/zeroray/internal/contracts"
 	"github.com/zerorayhq/zeroray/internal/platform/logging"
+	"github.com/zerorayhq/zeroray/internal/platform/mergepatch"
 	"github.com/zerorayhq/zeroray/internal/platform/problem"
 )
 
@@ -288,12 +289,9 @@ func (h *AdminHandlers) UpdateCertificate(ctx context.Context, req adminapi.Upda
 			if b.Acme.Challenge != nil {
 				a.Challenge = string(*b.Acme.Challenge)
 			}
-			if b.Acme.DnsProvider != nil {
-				a.DNSProvider = *b.Acme.DnsProvider
-			}
-			if b.Acme.AccountEmail != nil {
-				a.AccountEmail = string(*b.Acme.AccountEmail)
-			}
+			// null clears an optional setting (RFC 7396, issue #190).
+			mergepatch.Value(&a.DNSProvider, b.Acme.DnsProvider)
+			mergepatch.Value(&a.AccountEmail, b.Acme.AccountEmail)
 		}
 		if err := h.s.validateACME(&a, hosts); err != nil {
 			return nil, err

@@ -12,6 +12,13 @@ info:
 
     - **Transport.** Served by the control plane on port 443 in the management network only. JSON bodies;
       `PATCH` bodies are JSON merge patches (`application/merge-patch+json`, RFC 7396).
+    - **Merge patch semantics** (ADR-0075). An absent member keeps its value and nested objects merge member by
+      member; arrays and the policy `document` are replaced as a whole. `null` clears an optional member that has
+      no default; these members are typed as nullable in the `*Update` schemas and say so in their descriptions.
+      `null` for a required member, for a member with a server default or for an object that the resource always
+      has (for example `ApplicationUpdate.http`) fails with 422 `validation_failed` and a pointer to the member.
+      Write responses carry the resource exactly as a following read returns it, timestamps included
+      (microsecond precision).
     - **Pagination.** Collections take `cursor` and `limit` and return `items` plus `next_cursor`
       (null on the last page). Cursors are opaque.
     - **Errors.** Every error is an RFC 9457 problem details object (`application/problem+json`) with an
@@ -654,10 +661,12 @@ paths:
             schema:
               $ref: '#/components/schemas/ApplicationUpdate'
             example:
+              description: null
               target:
                 port: 8443
               http:
                 tls_verify: false
+                tls_server_name: null
       responses:
         '200':
           description: The updated application.
@@ -5773,7 +5782,16 @@ components:
           minLength: 1
           description: External group ID at the provider.
         group_display_name:
-          type: string
+          type:
+          - string
+          - 'null'
+          x-go-type: nullable.Nullable[string]
+          x-go-type-import:
+            path: github.com/oapi-codegen/nullable
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
+          description: Absent keeps the name; `null` or an empty string clears it, and it is filled again from the
+            group's name when the group is known.
         role:
           type: string
           enum:
@@ -6289,7 +6307,15 @@ components:
           minLength: 1
           maxLength: 100
         description:
-          type: string
+          type:
+          - string
+          - 'null'
+          x-go-type: nullable.Nullable[string]
+          x-go-type-import:
+            path: github.com/oapi-codegen/nullable
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
+          description: Absent keeps the value; `null` clears it.
           maxLength: 500
         slug:
           type: string
@@ -6332,10 +6358,28 @@ components:
               description: Verify the upstream certificate for protocol https (FR-ACC-07). Disabling it writes an
                 audit entry.
             ca_bundle_pem:
-              type: string
-              description: Per-application trust bundle that replaces the settings upstream bundle for this application; the private ACME root is always included (FR-CRT-03). Absent means the settings upstream bundle.
+              type:
+              - string
+              - 'null'
+              x-go-type: nullable.Nullable[string]
+              x-go-type-import:
+                path: github.com/oapi-codegen/nullable
+              x-go-type-skip-optional-pointer: true
+              x-omitempty: true
+              description: Per-application trust bundle that replaces the settings upstream bundle for this application;
+                the private ACME root is always included (FR-CRT-03). Absent means the settings upstream bundle. `null`
+                clears it, so the settings upstream bundle applies again.
             tls_server_name:
-              type: string
+              type:
+              - string
+              - 'null'
+              x-go-type: nullable.Nullable[string]
+              x-go-type-import:
+                path: github.com/oapi-codegen/nullable
+              x-go-type-skip-optional-pointer: true
+              x-omitempty: true
+              description: Name sent as SNI and verified in the upstream certificate instead of the target host. `null`
+                clears it, so the target host is used again.
               format: hostname
             request_timeout_seconds:
               type: integer
@@ -6371,7 +6415,15 @@ components:
                   - stored
                   description: FR-ACC-06.
                 username:
-                  type: string
+                  type:
+                  - string
+                  - 'null'
+                  x-go-type: nullable.Nullable[string]
+                  x-go-type-import:
+                    path: github.com/oapi-codegen/nullable
+                  x-go-type-skip-optional-pointer: true
+                  x-omitempty: true
+                  description: Absent keeps the value; `null` clears it.
                 password:
                   type: string
                   writeOnly: true
@@ -6415,7 +6467,15 @@ components:
                   - tls
                   - rdp
                 domain:
-                  type: string
+                  type:
+                  - string
+                  - 'null'
+                  x-go-type: nullable.Nullable[string]
+                  x-go-type-import:
+                    path: github.com/oapi-codegen/nullable
+                  x-go-type-skip-optional-pointer: true
+                  x-omitempty: true
+                  description: Absent keeps the value; `null` clears it.
                 ignore_certificate:
                   type: boolean
             recording:
@@ -6433,10 +6493,15 @@ components:
                   type:
                   - integer
                   - 'null'
+                  x-go-type: nullable.Nullable[int]
+                  x-go-type-import:
+                    path: github.com/oapi-codegen/nullable
+                  x-go-type-skip-optional-pointer: true
+                  x-omitempty: true
                   minimum: 1
                   maximum: 3650
                   description: Retention for this application's recordings; null uses the settings default (90 days,
-                    FR-REC-03).
+                    FR-REC-03). Absent keeps the value; `null` clears it.
       additionalProperties: false
       minProperties: 1
       description: JSON merge patch (RFC 7396) for an Application. Omitted properties keep their value; write-only
@@ -6748,10 +6813,26 @@ components:
               - http-01
               - tls-alpn-01
             dns_provider:
-              type: string
-              description: DNS-01 provider name, for example `google-cloud-dns` (section 5.14).
+              type:
+              - string
+              - 'null'
+              x-go-type: nullable.Nullable[string]
+              x-go-type-import:
+                path: github.com/oapi-codegen/nullable
+              x-go-type-skip-optional-pointer: true
+              x-omitempty: true
+              description: DNS-01 provider name, for example `google-cloud-dns` (section 5.14). `null` clears it, as
+                needed when the challenge changes from dns-01 to http-01 or tls-alpn-01.
             account_email:
-              type: string
+              type:
+              - string
+              - 'null'
+              x-go-type: nullable.Nullable[string]
+              x-go-type-import:
+                path: github.com/oapi-codegen/nullable
+              x-go-type-skip-optional-pointer: true
+              x-omitempty: true
+              description: Absent keeps the value; `null` clears it, so the ACME account has no contact address.
               format: email
         certificate_pem:
           type: string
@@ -7058,7 +7139,15 @@ components:
           minLength: 1
           maxLength: 100
         description:
-          type: string
+          type:
+          - string
+          - 'null'
+          x-go-type: nullable.Nullable[string]
+          x-go-type-import:
+            path: github.com/oapi-codegen/nullable
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
+          description: Absent keeps the value; `null` clears it.
           maxLength: 500
       additionalProperties: false
       minProperties: 1
@@ -7087,7 +7176,15 @@ components:
           type: string
           maxLength: 100
         description:
-          type: string
+          type:
+          - string
+          - 'null'
+          x-go-type: nullable.Nullable[string]
+          x-go-type-import:
+            path: github.com/oapi-codegen/nullable
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
+          description: Absent keeps the value; `null` clears it.
           maxLength: 500
       additionalProperties: false
       minProperties: 1
@@ -7741,6 +7838,18 @@ components:
       - updated_at
       - etag
       description: IdentityProvider as returned by the API.
+    IdentityProviderAdminClientUpdate:
+      type: object
+      description: The admin client of an identity provider as set by an update (`IdentityProviderUpdate.admin_client`,
+        ADR-0075).
+      properties:
+        client_id:
+          type: string
+          minLength: 1
+        client_secret:
+          type: string
+          writeOnly: true
+          minLength: 1
     IdentityProviderCreate:
       type: object
       properties:
@@ -7905,7 +8014,14 @@ components:
               type: string
               description: Claim that carries group IDs (FR-IDN-03).
         person_id_claim:
-          type: string
+          type:
+          - string
+          - 'null'
+          x-go-type: nullable.Nullable[string]
+          x-go-type-import:
+            path: github.com/oapi-codegen/nullable
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
           minLength: 1
           maxLength: 100
           description: Claim whose value identifies the same person in the ID tokens of the portal client and
@@ -7917,10 +8033,13 @@ components:
             while neither client uses a pairwise subject mapper; with pairwise subjects set a claim both
             clients emit, for example a user attribute mapper for the Keycloak user ID. A login whose ID
             token lacks the claim still succeeds; that user can neither request nor decide access requests
-            until a login or claim refresh carries it.
+            until a login or claim refresh carries it. `null` clears it, so a keycloak provider uses the default `sub`
+            again.
         entra:
           type: object
-          description: Entra ID settings; required when type is entra, rejected otherwise.
+          description: Entra ID settings; required when type is entra, rejected otherwise. It cannot be cleared, because
+            the type cannot change; `null` fails with 422 (for an entra provider it is required, and another provider
+            never has it).
           properties:
             tenant_id:
               type: string
@@ -7929,23 +8048,38 @@ components:
               type: boolean
               description: Resolve groups through Microsoft Graph `transitiveMemberOf` on overage.
         email_domains:
-          type: array
+          type:
+          - array
+          - 'null'
+          x-go-type: nullable.Nullable[[]string]
+          x-go-type-import:
+            path: github.com/oapi-codegen/nullable
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
           items:
             type: string
             format: hostname
-          description: Email domains routed to this provider by home realm discovery (FR-IDN-02).
+          description: Email domains routed to this provider by home realm discovery (FR-IDN-02). `null` clears the
+            list, like an empty list.
         admin_client:
-          type: object
+          type:
+          - object
+          - 'null'
+          x-go-type: nullable.Nullable[IdentityProviderAdminClientUpdate]
+          x-go-type-import:
+            path: github.com/oapi-codegen/nullable
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
           description: Separate OIDC client for admin login through this provider (section 5.2). Omit to disallow
-            admin login.
+            admin login. `null` removes the admin client and its stored secret, so admin login through this provider is
+            no longer possible; admin role mappings and the approver identity provider setting that name the provider
+            stay and match no login until an admin client is set again. Removing the admin client or changing its
+            `client_id` ends the active admin sessions established through it at once (audited as terminations).
           properties:
             client_id:
-              type: string
-              minLength: 1
+              $ref: '#/components/schemas/IdentityProviderAdminClientUpdate/properties/client_id'
             client_secret:
-              type: string
-              writeOnly: true
-              minLength: 1
+              $ref: '#/components/schemas/IdentityProviderAdminClientUpdate/properties/client_secret'
         enabled:
           type: boolean
       additionalProperties: false
@@ -8196,7 +8330,15 @@ components:
           minLength: 1
           maxLength: 100
         description:
-          type: string
+          type:
+          - string
+          - 'null'
+          x-go-type: nullable.Nullable[string]
+          x-go-type-import:
+            path: github.com/oapi-codegen/nullable
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
+          description: Absent keeps the value; `null` clears it.
           maxLength: 1000
         enabled:
           type: boolean
@@ -8776,8 +8918,16 @@ components:
           type: object
           properties:
             ca_bundle_pem:
-              type: string
+              type:
+              - string
+              - 'null'
+              x-go-type: nullable.Nullable[string]
+              x-go-type-import:
+                path: github.com/oapi-codegen/nullable
+              x-go-type-skip-optional-pointer: true
+              x-omitempty: true
               description: Default trust bundle for HTTPS targets; the private ACME root is always included (FR-CRT-03).
+                `null` or an empty string clears it.
         break_glass:
           type: object
           properties:
@@ -8985,15 +9135,29 @@ components:
           - kv
           description: ArcSight CEF or structured key-value (FR-AUD-04).
         tls:
-          type: object
-          description: Trust settings for tcp_tls.
+          type:
+          - object
+          - 'null'
+          x-go-type: nullable.Nullable[SiemDestinationTlsUpdate]
+          x-go-type-import:
+            path: github.com/oapi-codegen/nullable
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
+          description: Trust settings for tcp_tls. `null` clears both settings, like an empty object.
           properties:
             ca_bundle_pem:
-              type: string
+              $ref: '#/components/schemas/SiemDestinationTlsUpdate/properties/ca_bundle_pem'
             server_name:
-              type: string
+              $ref: '#/components/schemas/SiemDestinationTlsUpdate/properties/server_name'
         classes:
-          type: array
+          type:
+          - array
+          - 'null'
+          x-go-type: nullable.Nullable[[]string]
+          x-go-type-import:
+            path: github.com/oapi-codegen/nullable
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
           items:
             type: string
             enum:
@@ -9001,11 +9165,36 @@ components:
             - auth
             - admin
             - system
-          description: Event classes to export; empty or absent means all.
+          description: Event classes to export; empty or absent means all. `null` clears the list, so all classes are
+            exported.
       additionalProperties: false
       minProperties: 1
       description: JSON merge patch (RFC 7396) for a SiemDestination. Omitted properties keep their value; write-only
         secrets are replaced only when present.
+    SiemDestinationTlsUpdate:
+      type: object
+      description: The trust settings of a SIEM destination as set by an update (`SiemDestinationUpdate.tls`, ADR-0075).
+      properties:
+        ca_bundle_pem:
+          type:
+          - string
+          - 'null'
+          x-go-type: nullable.Nullable[string]
+          x-go-type-import:
+            path: github.com/oapi-codegen/nullable
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
+          description: Absent keeps the value; `null` or an empty string clears it, so the system trust store applies.
+        server_name:
+          type:
+          - string
+          - 'null'
+          x-go-type: nullable.Nullable[string]
+          x-go-type-import:
+            path: github.com/oapi-codegen/nullable
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
+          description: Absent keeps the value; `null` or an empty string clears it, so `host` is verified.
     SshHostKeyUpdate:
       type: object
       description: A host key set by an administrator (`ApplicationUpdate.remote.ssh_host_key`, ADR-0050).
@@ -9312,8 +9501,15 @@ components:
           writeOnly: true
           description: Shared secret for HMAC-SHA256 signatures in both directions. Stored encrypted, never returned.
         ca_bundle_pem:
-          type: string
-          description: Trust bundle for the outbound TLS connection.
+          type:
+          - string
+          - 'null'
+          x-go-type: nullable.Nullable[string]
+          x-go-type-import:
+            path: github.com/oapi-codegen/nullable
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
+          description: Trust bundle for the outbound TLS connection. `null` or an empty string clears it.
         timeout_ms:
           type: integer
           minimum: 100
@@ -9330,12 +9526,28 @@ components:
           - mutual_tls
           description: How pushed verdicts for this endpoint authenticate.
         inbound_client_identity:
-          type: string
-          description: Expected client certificate subject alternative name (URI or DNS) when inbound_auth is mutual_tls.
+          type:
+          - string
+          - 'null'
+          x-go-type: nullable.Nullable[string]
+          x-go-type-import:
+            path: github.com/oapi-codegen/nullable
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
+          description: Expected client certificate subject alternative name (URI or DNS) when inbound_auth is
+            mutual_tls. `null` or an empty string clears it; rejected with 422 while `inbound_auth` is `mutual_tls`.
         inbound_client_ca_pem:
-          type: string
+          type:
+          - string
+          - 'null'
+          x-go-type: nullable.Nullable[string]
+          x-go-type-import:
+            path: github.com/oapi-codegen/nullable
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
           description: PEM bundle of the CA certificates that issue the external system's client certificates; required
             when inbound_auth is mutual_tls (ADR-0041), which the control plane checks when the endpoint is saved.
+            `null` or an empty string clears it; rejected with 422 while `inbound_auth` is `mutual_tls`.
       additionalProperties: false
       minProperties: 1
       description: JSON merge patch (RFC 7396) for a WebhookEndpoint. Omitted properties keep their value; write-only

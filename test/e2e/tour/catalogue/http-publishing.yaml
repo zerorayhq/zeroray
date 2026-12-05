@@ -123,6 +123,23 @@ features:
       - The change is audited for that application with verification on before and off after.
     spec: scenarios/http-publishing/tls-verification-off-audited.spec.ts
 
+  - id: http-publishing.clear-optional-field
+    title: Emptying an optional application field clears it
+    requirements: [FR-ADM-01, FR-ACC-07]
+    status: active
+    level: full
+    roles: [system-admin]
+    needs: [existing-http-app]
+    covers:
+      operations: [updateApplication]
+    steps:
+      - System Administrator creates a run-scoped HTTPS application.
+      - System Administrator sets an upstream TLS server name and saves.
+      - System Administrator empties the TLS server name and saves.
+    expect:
+      - The application no longer has a TLS server name (the merge patch sent null, which clears the field).
+    spec: scenarios/http-publishing/clear-optional-field.spec.ts
+
   - id: http-publishing.identity-headers
     title: The target receives the user's identity headers
     requirements: [FR-ACC-02]

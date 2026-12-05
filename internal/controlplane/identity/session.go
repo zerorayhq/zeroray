@@ -425,7 +425,7 @@ func (s *Service) cleanupLogins(ctx context.Context) error {
 func (s *Service) terminateUserSessions(ctx context.Context, userID, reason string) error {
 	return s.inTx(ctx, func(tx *txn) error {
 		rows, err := tx.Query(ctx, `SELECT `+sessionColumns+` FROM sessions s JOIN users u ON u.id = s.user_id
-			WHERE s.user_id = $1 AND s.ended_at IS NULL FOR UPDATE OF s`, userID)
+			WHERE s.user_id = $1 AND s.ended_at IS NULL ORDER BY s.id FOR UPDATE OF s`, userID)
 		if err != nil {
 			return err
 		}
