@@ -371,11 +371,20 @@ create_cluster() {
 # each node's InternalIP and the flannel.1 (x.y.z.0) and cni0 (x.y.z.1)
 # addresses of its pod CIDR. They become /32 entries of the Keycloak
 # NetworkPolicy for port 8080 only (issue #102).
+#
+# k3d's load balancer container is one more source. All host connections
+# enter on the server node (LB_PORTS, #197). When Keycloak runs on that node
+# too, the NetworkPolicy sees the connection before the node port's
+# masquerade, with the load balancer's own address. Before #197, the load
+# balancer silently retried such a refused connection on the other node,
+# which is why the allow-list never needed this address.
 keycloak_lb_sources() {
-  local ips
-  ips=$("$KUBECTL" get nodes -o json | python3 -c '
-import ipaddress, json, sys
-out = []
+  local ips lb
+  # Empty without a load balancer (K3D_EXTRA_ARGS=--no-lb).
+  lb=$(docker inspect -f "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}" "k3d-$CLUSTER-serverlb" 2>/dev/null || true)
+  ips=$("$KUBECTL" get nodes -o json | LB_ADDRESSES="$lb" python3 -c '
+import ipaddress, json, os, sys
+out = [a for a in os.environ["LB_ADDRESSES"].split() if ipaddress.ip_address(a).version == 4]
 for n in json.load(sys.stdin)["items"]:
     for a in n["status"].get("addresses", []):
         if a["type"] == "InternalIP" and ipaddress.ip_address(a["address"]).version == 4:
@@ -1050,6 +1059,7 @@ check_lb_keycloak() {
   done
   "$KUBECTL" get svc -A -o wide --field-selector spec.type=LoadBalancer >&2 || true
   "$KUBECTL" -n kube-system get pods -o wide -l svccontroller.k3s.cattle.io/svcnamespace="$IDP_NS" >&2 || true
+  "$KUBECTL" -n "$IDP_NS" get pods -o wide >&2 || true
   "$KUBECTL" get nodes -o custom-columns=NAME:.metadata.name,IP:.status.addresses[0].address,PODCIDR:.spec.podCIDR >&2 || true
   "$KUBECTL" -n "$IDP_NS" get networkpolicy zeroray-keycloak -o yaml >&2 || true
   die "Keycloak not reachable through the load balancer on 127.0.0.1:$KEYCLOAK_PORT: $(head -c 300 <<<"$body")"

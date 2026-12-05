@@ -91,3 +91,4 @@ node; run 47484273213):
 - **The grant model is unchanged.** A changed client context still forces re-authorization. The data
   plane now also honours `GetSessionResponse.context_changed` by dropping the session's other cached
   grants.
+- **Keycloak allow-list on k3d.** Keycloak's NetworkPolicy (issue #102) also admits k3d's load balancer address. When Keycloak runs on the server node, the policy sees a host connection before the node port's masquerade, with the load balancer's address. Before this change, k3d's load balancer retried a refused connection on the other node, which hid this case (run 47488302533).
