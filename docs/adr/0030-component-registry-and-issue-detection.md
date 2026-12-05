@@ -139,24 +139,12 @@ certificate expiring, webhook failing, SIEM backlog, revision drift) and require
    `zeroray.cp.dataplane.state` and the online data plane count change 10 seconds later; the
    `component_down` limit in the table above includes the grace.
 
-   A data plane replica reports only over an edge link that a running control plane replica dialed.
-   While no control plane replica runs (the single replica of a small install restarting, or all of
-   them) no data plane replica can report, and after the restart a successor reports only once the
-   new control plane replica has started, resolved and dialed it: run 47496513672 (k3d, one control
-   plane replica) showed a replaced replica down with the 10 s grace for that reason. So the silence
-   of a data plane replica that still counted as up when the last control plane replica to stop
-   reporting stopped counts from its own last report or from the earliest first report of the control
-   plane replicas that report now, whichever is later (`watchedSince`). A replica that was already
-   down then keeps counting from its own last report, so a control plane restart neither resolves nor
-   reopens its `component_down`. In steady state, and while some control plane replica keeps
-   reporting through a rollout of several replicas, this changes nothing. After a control plane
-   restart a data plane replica lost meanwhile is shown down, listed `offline` and raises
-   `component_down` at most 55 seconds after the new control plane replica's first report: the 60 s
-   WS10 limit then counts from the control plane's return, the earliest any replica could observe the
-   loss. The extra time is bounded because only replicas that were still up when the control plane
-   stopped are affected. If no stopped control plane replica is in the registry any more (an outage
-   longer than `ReplicaRetention`), the rule does not apply. Control plane replicas and rays are not
-   affected.
+   Run 47496513672 showed the cause of the late successor: during a rolling restart the new data plane
+   pods became ready while every edge link was up, so the control plane found them only at its next
+   periodic resolution of the edge Service name, which ran every 30 seconds; the new pods logged "no
+   edge link to the control plane" for that long, and the replicas they replaced were shown down. The
+   control plane now resolves every 5 seconds (`edgelink.ResolveInterval`), so a new replica gets its
+   first link, and reports, within seconds of becoming ready.
 
    Rays have no grace: `ray_offline` and a ray's `down` state still follow `ReportStale` alone. Rays are
    not replaced by name the way replicas are (a ray keeps its identity across restarts), so the late

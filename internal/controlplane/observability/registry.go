@@ -186,10 +186,6 @@ type componentRow struct {
 	group                   *uuid.UUID
 	firstSeen, lastSeen     time.Time
 	offlineSince, behindSin *time.Time
-	// For data plane replicas: since when the running control plane
-	// replicas have been able to receive its reports (see watchedSince);
-	// zero when unknown.
-	watchedSince time.Time
 	// For rays: open tunnels on replicas that reported recently.
 	tunnelsConnected, tunnelsDraining int
 }
@@ -210,65 +206,12 @@ ORDER BY c.kind, c.name, c.id`, now.Add(-s.th.ReportStale))
 	if err != nil {
 		return nil, err
 	}
-	all, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (componentRow, error) {
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (componentRow, error) {
 		var c componentRow
 		err := r.Scan(&c.id, &c.kind, &c.key, &c.name, &c.version, &c.status, &c.revision, &c.group,
 			&c.firstSeen, &c.lastSeen, &c.offlineSince, &c.behindSin, &c.tunnelsConnected, &c.tunnelsDraining)
 		return c, err
 	})
-	if err != nil {
-		return nil, err
-	}
-	s.setWatchedSince(all, now)
-	return all, nil
-}
-
-// setWatchedSince sets watchedSince on the data plane rows whose silence
-// may be due to a control plane restart (see watchedSince).
-func (s *Service) setWatchedSince(all []componentRow, now time.Time) {
-	since, stopped := s.watchedSince(all, now)
-	if since.IsZero() || stopped.IsZero() {
-		return
-	}
-	for i := range all {
-		c := &all[i]
-		// A replica that was already down when the last control plane
-		// replica stopped reporting keeps counting from its own last report,
-		// so a restart neither resolves nor reopens its component_down.
-		if c.kind == kindDataPlane && !c.lastSeen.Add(s.th.ReportStale+s.th.ReplacementGrace).Before(stopped) {
-			c.watchedSince = since
-		}
-	}
-}
-
-// watchedSince returns since, the earliest first report of the control
-// plane replicas that report now, and stopped, the last report of the
-// control plane replica that stopped reporting most recently (zero when
-// none is in the registry). A data plane replica reports only over an edge
-// link that a running control plane replica dialed, so while no control
-// plane replica runs (a single replica restarting, or all of them) no data
-// plane replica can report, and a successor reports only after the new
-// control plane replica has started and dialed it (#198). Before since, a
-// data plane replica's silence says nothing about it. Only a replica that
-// still counted as up when the control plane replica stopped (stopped) is
-// affected, which bounds the extra time: such a replica is down at most
-// ReportStale plus ReplacementGrace after since.
-func (s *Service) watchedSince(all []componentRow, now time.Time) (since, stopped time.Time) {
-	for _, c := range all {
-		if c.kind != kindControlPlane {
-			continue
-		}
-		if !s.fresh(c, now) {
-			if c.lastSeen.After(stopped) {
-				stopped = c.lastSeen
-			}
-			continue
-		}
-		if since.IsZero() || c.firstSeen.Before(since) {
-			since = c.firstSeen
-		}
-	}
-	return since, stopped
 }
 
 // fresh reports whether a replica reported recently. Rays are fresh
@@ -284,10 +227,7 @@ func (s *Service) fresh(c componentRow, now time.Time) bool {
 // or a control plane or data plane replica that has not reported for
 // ReportStale plus ReplacementGrace. A replaced replica is not visible
 // (see replaced), so within the grace a stale replica whose successor
-// reports late is never shown down (#198). For a data plane replica the
-// silence counts only from when the running control plane replicas could
-// receive its reports (watchedSince): after a control plane restart its
-// successor cannot report before the new control plane replica dials it.
+// reports late is never shown down (#198).
 func (s *Service) down(c componentRow, now time.Time) bool {
 	if s.fresh(c, now) {
 		return false
@@ -295,11 +235,7 @@ func (s *Service) down(c componentRow, now time.Time) bool {
 	if c.kind != kindControlPlane && c.kind != kindDataPlane {
 		return true
 	}
-	silentSince := c.lastSeen
-	if c.watchedSince.After(silentSince) {
-		silentSince = c.watchedSince
-	}
-	return silentSince.Before(now.Add(-s.th.ReportStale - s.th.ReplacementGrace))
+	return c.lastSeen.Before(now.Add(-s.th.ReportStale - s.th.ReplacementGrace))
 }
 
 // replaced returns the control plane and data plane replicas that stopped
