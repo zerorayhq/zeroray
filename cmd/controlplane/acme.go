@@ -8,6 +8,10 @@ import (
 	"net/http"
 	"time"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
+	"github.com/zerorayhq/zeroray/internal/controlplane/core/configdist"
 	"github.com/zerorayhq/zeroray/internal/controlplane/pki"
 )
 
@@ -61,4 +65,47 @@ func dnsProviders(ctx context.Context, c ACMEConfig) (map[string]pki.DNSProvider
 		out[name] = dp
 	}
 	return out, nil
+}
+
+// dataPlaneChallenges is WS11's pki.ChallengePublisher over WS1's
+// challenge distribution (ADR-0053 decision 7, ADR-0076): TLS-ALPN-01
+// challenges travel in the IF-2 configuration to every data plane replica,
+// which answers them on port 443. HTTP-01 is not offered (ADR-0053
+// decision 1).
+type dataPlaneChallenges struct{ a *configdist.AcmeChallenges }
+
+var (
+	_ pki.ChallengePublisher = dataPlaneChallenges{}
+	_ pki.ChallengeTypes     = dataPlaneChallenges{}
+	_ pki.ChallengeReadiness = dataPlaneChallenges{}
+)
+
+// NotReady reports a connected data plane replica without the capability,
+// so createCertificate refuses tls-alpn-01 at once (IF-1, ADR-0053
+// decision 5).
+func (p dataPlaneChallenges) NotReady(ctx context.Context, t string) (string, error) {
+	if t != pki.ChallengeTLSALPN01 {
+		return "", nil
+	}
+	return p.a.NotReady(ctx)
+}
+
+// Supports reports TLS-ALPN-01 only.
+func (dataPlaneChallenges) Supports(t string) bool { return t == pki.ChallengeTLSALPN01 }
+
+// Present publishes the challenge and returns once every connected data
+// plane replica serves it.
+func (p dataPlaneChallenges) Present(ctx context.Context, ch pki.Challenge) error {
+	if ch.Type != pki.ChallengeTLSALPN01 {
+		return fmt.Errorf("acme: the data planes do not answer %s challenges", ch.Type)
+	}
+	return p.a.Publish(ctx, &edgev1.AcmeChallenge{
+		Host: ch.Host, Token: ch.Token, Type: edgev1.AcmeChallengeType_ACME_CHALLENGE_TYPE_TLS_ALPN_01,
+		KeyAuthorization: ch.KeyAuthorization, ExpiresAt: timestamppb.New(ch.ExpiresAt),
+	})
+}
+
+// CleanUp withdraws the challenge.
+func (p dataPlaneChallenges) CleanUp(ctx context.Context, ch pki.Challenge) error {
+	return p.a.Withdraw(ctx, ch.Host, ch.Token)
 }

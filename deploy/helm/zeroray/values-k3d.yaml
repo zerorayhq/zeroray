@@ -65,6 +65,12 @@ controlplane:
 # target gets a certificate from it (check_acme_ca).
 acmeCA:
   enabled: true
+  networkPolicy:
+    # TLS-ALPN-01 validation of data plane host names (the tour's
+    # certificates.acme-issue, ADR-0053): in one cluster the CA reaches the
+    # data plane pods on their public container port behind Service port
+    # 443.
+    validationEgressPorts: [80, 443, 10443]
 
 dataplane:
   replicas: 2

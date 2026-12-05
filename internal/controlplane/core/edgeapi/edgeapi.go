@@ -265,6 +265,7 @@ func (s *TunnelRegistryService) ReportTunnels(stream edgev1.TunnelRegistryServic
 		}
 		if err := store.PutTunnelReport(ctx, s.Store.Pool, store.TunnelReport{
 			ReplicaID: replica, PeerAddress: edgelink.PeerAddress(ctx), Report: raw, ControlPlaneReplica: s.Replica,
+			ConfigRevision: req.GetConfigRevision(),
 		}); err != nil {
 			return unavailable("edgeapi: tunnel report not stored")
 		}

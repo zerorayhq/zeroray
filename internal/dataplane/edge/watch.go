@@ -45,7 +45,10 @@ func (e *Edge) watchConfig(ctx context.Context) {
 		sctx, cancel := context.WithCancel(ctx)
 		var moved atomic.Bool
 		sctx = MovableStream(sctx, func() { moved.Store(true); cancel() })
-		stream, err := client.WatchConfig(sctx, &edgev1.WatchConfigRequest{CurrentRevision: e.store.Revision()})
+		stream, err := client.WatchConfig(sctx, &edgev1.WatchConfigRequest{
+			CurrentRevision: e.store.Revision(),
+			Capabilities:    []string{CapabilityAcmeChallenges},
+		})
 		if err == nil {
 			first := true
 			for {

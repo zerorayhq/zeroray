@@ -238,7 +238,11 @@ func run(ctx context.Context, args []string, lookupEnv func(string) (string, boo
 	}
 	// The WS5 tunnel server reports tunnels and relays ray events over
 	// the edge link pool (IF-2) and serves rays on the tunnel host.
-	tunnels := tunnelserver.New(tunnelserver.Options{ReplicaID: replica, Version: version, EdgeAPI: links, Logger: a.Logger})
+	// The tunnel reports carry the revision the edge runs (ADR-0076); the
+	// edge is built below, before anything runs.
+	var e *edge.Edge
+	tunnels := tunnelserver.New(tunnelserver.Options{ReplicaID: replica, Version: version, EdgeAPI: links, Logger: a.Logger,
+		ConfigRevision: func() uint64 { return e.Store().Revision() }})
 	opts := edge.Options{
 		Logger:     a.Logger,
 		Conn:       links,
@@ -270,7 +274,7 @@ func run(ctx context.Context, args []string, lookupEnv func(string) (string, boo
 	// The portal build of WS8 (ADR-0011, ADR-0022). A binary built without
 	// it answers 503 on the portal host, as ADR-0011 specifies.
 	opts.Portal = portal.Handler()
-	e := edge.New(opts)
+	e = edge.New(opts)
 
 	var linkListener *edge.LinkListener
 	var peerListener *edge.PeerListener

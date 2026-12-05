@@ -405,8 +405,11 @@ print(json.dumps(sorted(set(out))))') || die "cannot read the node addresses"
 # host only). Inside the cluster that name is rewritten to the Keycloak
 # Service, which listens on the same port. K3s's CoreDNS imports *.override
 # files from the coredns-custom ConfigMap.
+# The run-scoped ACME host names of the tour (certificates.acme-issue) are
+# the data plane Service, so the private ACME CA's TLS-ALPN-01 validation
+# reaches the data plane replicas (ADR-0053, ADR-0076).
 configure_cluster_dns() {
-  log "cluster DNS: $KEYCLOAK_HOST is the Keycloak service"
+  log "cluster DNS: $KEYCLOAK_HOST is the Keycloak service, tour ACME host names the data plane"
   "$KUBECTL" apply -f - >/dev/null <<YAML
 apiVersion: v1
 kind: ConfigMap
@@ -416,6 +419,8 @@ metadata:
 data:
   zeroray-keycloak.override: |
     rewrite name exact $KEYCLOAK_HOST zeroray-keycloak.$IDP_NS.svc.cluster.local answer auto
+  zeroray-acme.override: |
+    rewrite name regex ^uxt-[0-9]{12}-[0-9a-f]{4}-acme[a-z0-9-]*\.zeroray\.localhost\.$ zeroray-dataplane.$DP_NS.svc.cluster.local. answer auto
 YAML
   "$KUBECTL" -n kube-system rollout restart deployment/coredns >/dev/null
   "$KUBECTL" -n kube-system rollout status deployment/coredns --timeout "$TIMEOUT" >/dev/null
