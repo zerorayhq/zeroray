@@ -130,3 +130,10 @@ image now has `/licenses`:
   release notice.
 
 The texts in `deploy/ray/licenses/` are updated together with `GUACD_IMAGE` and `extra-components.json`.
+
+## Update for keyless signing
+
+ADR-0079 supersedes decisions 2 and 3: the key pair was never created, and the release workflow now signs the
+images, their SBOM attestations and the Helm chart keylessly with the GitHub Actions OIDC identity and the
+public Sigstore services (Fulcio, Rekor). `signing-config.json`, `cosign.pub` and the `COSIGN_PRIVATE_KEY` and
+`COSIGN_PASSWORD` secrets are no longer used; `verify.sh` checks the workflow identity instead of a key.

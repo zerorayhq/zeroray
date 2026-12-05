@@ -39,6 +39,35 @@ the `restricted` Pod Security Standard.
   PostgreSQL 16 with two roles, a runtime role and a migration role, given as a Secret with `url` and
   `migrations-url` (`database.external.existingSecret`).
 
+## Verify the release signatures
+
+Every release image (index and each platform image), the SPDX SBOM of each platform image and the Helm chart
+are signed keylessly with Sigstore cosign by the release workflow (ADR-0079); the signatures are recorded in
+the public Rekor transparency log. The "Artifacts" section of each GitHub release lists the image index
+digests and the chart digest, and the exact signing identity of that release. Verify by digest, with cosign
+v3 (the release uses v3.1.6, pinned in `deploy/supply-chain/tools.sh`):
+
+```sh
+cosign verify ghcr.io/zerorayhq/zeroray/controlplane@sha256:<index digest> \
+  --certificate-identity-regexp '^https://github\.com/zerorayhq/zeroray/\.github/workflows/release\.yml@refs/(tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?|heads/main)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+- Repeat for `dataplane`, `ray`, `acme-ca` and the chart (`ghcr.io/zerorayhq/zeroray/charts/zeroray@sha256:<chart
+  digest>`).
+- The stricter check for one release replaces the expression with that release's identity, for example
+  `--certificate-identity 'https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@refs/tags/v0.1.0'`
+  (a release started by hand from the Actions tab is signed as `...release.yml@refs/heads/main`; the release
+  notes print which).
+- The SBOM of a platform image: `cosign verify-attestation --type spdxjson` with the same two flags on
+  `<image>@<platform digest>` (`crane digest --platform linux/amd64 <image>@<index digest>`).
+- `deploy/supply-chain/verify.sh <image>:<tag>...` runs all of these checks for every platform.
+- Install what you verified: pull by the verified digest, or mirror the verified digests into your own
+  registry. A tag can be moved after verification; a digest cannot.
+- Without network access to Sigstore, pass a copy of Sigstore's trusted root with `--trusted-root`.
+
+Releases before the first signed one (v0.1.0-rc.1 and rc.2) carry no signature.
+
 ## Step 1: install the chart
 
 Start from a values file of your own. [`values-k3d.yaml`](../../deploy/helm/zeroray/values-k3d.yaml) is

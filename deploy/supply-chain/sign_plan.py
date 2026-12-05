@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""What the release signs, and the policy it is verified against (ADR-0079).
+
+    sign_plan.py refs --scanned <scan images.txt> --prefix <image prefix> --images "<name> ..."
+    sign_plan.py compare --scanned <scan images.txt> --sbom <sbom images.txt> --platforms <p1,p2>
+    sign_plan.py chart-ref --repo <chart repository>  < helm push output
+    sign_plan.py policy --field identity-regexp|oidc-issuer
+
+refs     prints "<prefix>/<name>@<index digest>" for every released image, in
+         the order of --images (make print-images), taken from the images.txt
+         that the vulnerability scan wrote (vuln-scan.sh). It fails when an
+         image is missing, an unexpected image was scanned, one image was
+         scanned under two index digests, or a line is malformed. The release
+         signs these digests, never a tag resolved again later.
+compare  fails unless the SBOM step (sbom.sh) covered exactly the scanned
+         image indexes and, for every platform in --platforms, exactly the
+         scanned platform digests. A tag that moved between the scan and the
+         SBOMs, or an SBOM of an image that was not scanned, stops the release
+         before anything is signed.
+chart-ref prints "<repo>@<digest>" from the "Digest: sha256:..." line of
+         "helm push", so the chart is signed by the digest it was pushed as.
+policy   prints one field of the verification policy (the certificate
+         identity's regular expression or the OIDC issuer), for verify.sh;
+         the documentation test checks the documented command against it.
+
+Python standard library only.
+"""
+
+import argparse
+import re
+import sys
+
+# Keyless signing identity of release.yml (ADR-0079): the certificate's
+# subject alternative name is the workflow file at the ref that started it,
+# a release tag v<SemVer> or, for a manual run from the Actions tab, main.
+OIDC_ISSUER = "https://token.actions.githubusercontent.com"
+IDENTITY_REGEXP = (
+    r"^https://github\.com/zerorayhq/zeroray/\.github/workflows/release\.yml"
+    r"@refs/(tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?|heads/main)$"
+)
+
+DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+class PlanError(Exception):
+    """The digests to sign do not match what was scanned."""
+
+
+def parse_images(text, source):
+    """Parses images.txt lines "<repo>@<index> <platform> <platform digest> <file>".
+
+    Returns a list of (repo, index, platform, platform_digest) tuples.
+    """
+    out = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        fields = line.split()
+        if len(fields) != 4 or "@" not in fields[0]:
+            raise PlanError(f"{source}:{n}: malformed line {line!r}")
+        repo, index = fields[0].rsplit("@", 1)
+        platform, pdigest = fields[1], fields[2]
+        if not repo or not DIGEST.match(index) or not DIGEST.match(pdigest) or platform.count("/") < 1:
+            raise PlanError(f"{source}:{n}: malformed line {line!r}")
+        out.append((repo, index, platform, pdigest))
+    if not out:
+        raise PlanError(f"{source}: no image listed")
+    return out
+
+
+def index_refs(scanned, prefix, images):
+    """Returns "<prefix>/<name>@<index>" for each name of images, from the scan."""
+    prefix = prefix.rstrip("/")
+    by_repo = {}
+    for repo, index, _, _ in scanned:
+        by_repo.setdefault(repo, set()).add(index)
+    expected = [f"{prefix}/{name}" for name in images]
+    if not expected:
+        raise PlanError("no release image named (make print-images printed nothing)")
+    missing = [r for r in expected if r not in by_repo]
+    extra = sorted(r for r in by_repo if r not in expected)
+    if missing:
+        raise PlanError("not scanned, so not signed: " + ", ".join(missing))
+    if extra:
+        raise PlanError("scanned but not a release image (make print-images): " + ", ".join(extra))
+    refs = []
+    for repo in expected:
+        digests = by_repo[repo]
+        if len(digests) != 1:
+            raise PlanError(f"{repo} was scanned under {len(digests)} index digests: {', '.join(sorted(digests))}")
+        refs.append(f"{repo}@{next(iter(digests))}")
+    return refs
+
+
+def compare(scanned, sbom, platforms):
+    """Raises PlanError unless the SBOM list covers exactly the scanned images."""
+    wanted = set(platforms)
+    scanned_idx = {(r, i) for r, i, _, _ in scanned}
+    sbom_idx = {(r, i) for r, i, _, _ in sbom}
+    problems = []
+    for r, i in sorted(sbom_idx - scanned_idx):
+        problems.append(f"SBOM of {r}@{i}, which was not scanned")
+    for r, i in sorted(scanned_idx - sbom_idx):
+        problems.append(f"no SBOM of the scanned {r}@{i}")
+    scanned_plat = {t for t in scanned if t[2] in wanted}
+    sbom_plat = set(sbom)
+    for r, i, p, d in sorted(sbom_plat - scanned_plat):
+        problems.append(f"SBOM of {r}@{d} ({p}, index {i}), which is not a scanned platform image")
+    for r, i, p, d in sorted(scanned_plat - sbom_plat):
+        problems.append(f"no SBOM of the scanned {r}@{d} ({p}, index {i})")
+    if problems:
+        raise PlanError("the digests to sign differ from the scanned ones:\n  " + "\n  ".join(problems))
+
+
+def chart_ref(helm_output, repo):
+    """Returns "<repo>@<digest>" from the output of helm push."""
+    digests = set(re.findall(r"^Digest:\s*(sha256:[0-9a-f]{64})\s*$", helm_output, re.MULTILINE))
+    if len(digests) != 1:
+        raise PlanError(f"helm push output has {len(digests)} chart digests, expected exactly one")
+    if not repo or "@" in repo:
+        raise PlanError(f"bad chart repository {repo!r}")
+    return f"{repo}@{digests.pop()}"
+
+
+def read(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("refs")
+    r.add_argument("--scanned", required=True)
+    r.add_argument("--prefix", required=True)
+    r.add_argument("--images", required=True)
+    c = sub.add_parser("compare")
+    c.add_argument("--scanned", required=True)
+    c.add_argument("--sbom", required=True)
+    c.add_argument("--platforms", required=True)
+    h = sub.add_parser("chart-ref")
+    h.add_argument("--repo", required=True)
+    pol = sub.add_parser("policy")
+    pol.add_argument("--field", required=True, choices=["identity-regexp", "oidc-issuer"])
+    args = ap.parse_args(argv)
+    try:
+        if args.cmd == "refs":
+            scanned = parse_images(read(args.scanned), args.scanned)
+            print("\n".join(index_refs(scanned, args.prefix, args.images.split())))
+        elif args.cmd == "compare":
+            compare(parse_images(read(args.scanned), args.scanned),
+                    parse_images(read(args.sbom), args.sbom),
+                    [p for p in args.platforms.split(",") if p])
+        elif args.cmd == "chart-ref":
+            print(chart_ref(sys.stdin.read(), args.repo))
+        else:
+            print(IDENTITY_REGEXP if args.field == "identity-regexp" else OIDC_ISSUER)
+    except (PlanError, OSError) as err:
+        print(f"sign plan: FAIL: {err}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
