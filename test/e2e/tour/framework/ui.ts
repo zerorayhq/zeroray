@@ -3,6 +3,21 @@
 // web/portal/e2e), so a markup change breaks those suites first.
 import { expect, type Locator, type Page } from '@playwright/test';
 
+/**
+ * Opens url. Chromium aborts a navigation with net::ERR_NETWORK_CHANGED when
+ * a network interface of the runner appears or goes, which happens when the
+ * kit hook starts or removes ray containers (a Docker bridge interface); the
+ * navigation is then repeated once.
+ */
+export async function navigate(page: Page, url: string): Promise<void> {
+  try {
+    await page.goto(url, { waitUntil: 'commit' });
+  } catch (e) {
+    if (!String(e).includes('net::ERR_NETWORK_CHANGED')) throw e;
+    await page.goto(url, { waitUntil: 'commit' });
+  }
+}
+
 export class AdminUi {
   constructor(
     readonly page: Page,
@@ -10,7 +25,7 @@ export class AdminUi {
   ) {}
 
   async goto(path: string): Promise<void> {
-    await this.page.goto(this.base + path, { waitUntil: 'commit' });
+    await navigate(this.page, this.base + path);
     await this.ready();
   }
 
@@ -121,7 +136,7 @@ export class PortalUi {
   ) {}
 
   async launcher(): Promise<void> {
-    await this.page.goto(this.base + '/', { waitUntil: 'commit' });
+    await navigate(this.page, this.base + '/');
     await expect(this.page.locator('[data-testid="app-list"], [data-testid="launcher-empty"]').first()).toBeVisible({ timeout: 30_000 });
   }
 
