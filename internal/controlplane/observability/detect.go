@@ -155,7 +155,7 @@ func (s *Service) detectComponents(ctx context.Context, now time.Time, comps []c
 	for _, c := range comps {
 		switch c.kind {
 		case kindDataPlane:
-			if !s.fresh(c, now) {
+			if s.down(c, now) {
 				id := c.id
 				out.down = append(out.down, issue{
 					dedup: CategoryComponentDown + ":" + c.id.String(), category: CategoryComponentDown,

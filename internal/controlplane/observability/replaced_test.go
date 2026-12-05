@@ -147,7 +147,7 @@ VALUES ($1, 'controlplane', $2, $2, 'ready', $3, $4)`, uuid.Must(uuid.NewV7()), 
 	t.Run("one replacement for two losses", func(t *testing.T) {
 		e := setup(t)
 		run(e, 10*time.Minute, "c1", "c2", "c3")
-		run(e, time.Minute, "c3", "c4")
+		run(e, 90*time.Second, "c3", "c4")
 		d := dashboard(e)
 		oneDown := (d["c1"] == adminapi.Down) != (d["c2"] == adminapi.Down)
 		oneHidden := (d["c1"] == "") != (d["c2"] == "")
@@ -169,7 +169,7 @@ VALUES ($1, 'controlplane', $2, $2, 'ready', $3, $4)`, uuid.Must(uuid.NewV7()), 
 		e := setup(t)
 		run(e, 10*time.Minute, "d1", "d2", "d3")
 		run(e, 40*time.Second, "d2", "d3")
-		run(e, time.Minute, "d3")
+		run(e, 90*time.Second, "d3")
 		expect(e, "after two staggered losses", map[string]adminapi.ComponentState{"d1": adminapi.Down, "d2": adminapi.Down, "d3": adminapi.Healthy})
 	})
 
@@ -177,7 +177,7 @@ VALUES ($1, 'controlplane', $2, $2, 'ready', $3, $4)`, uuid.Must(uuid.NewV7()), 
 		e := setup(t)
 		run(e, 10*time.Minute, "e1", "e2")
 		id := e.componentID(kindDataPlane, "e1")
-		run(e, 45*time.Second, "e2")
+		run(e, 70*time.Second, "e2")
 		expect(e, "during the outage", map[string]adminapi.ComponentState{"e1": adminapi.Down})
 		e.until(detectionLimit, report(e.env, "e1", "e2"), e.notOpen(CategoryComponentDown+":"+id))
 		if got := e.componentID(kindDataPlane, "e1"); got != id {
@@ -204,7 +204,7 @@ VALUES ($1, 'controlplane', $2, $2, 'ready', $3, $4)`, uuid.Must(uuid.NewV7()), 
 	t.Run("replicas started together", func(t *testing.T) {
 		e := setup(t)
 		run(e, 3*time.Minute, "h1", "h2")
-		run(e, time.Minute, "h2")
+		run(e, 90*time.Second, "h2")
 		expect(e, "after losing one", map[string]adminapi.ComponentState{"h1": adminapi.Down, "h2": adminapi.Healthy})
 	})
 
@@ -265,7 +265,7 @@ VALUES ($1, 'controlplane', $2, $2, 'ready', $3, $4)`, uuid.Must(uuid.NewV7()), 
 	t.Run("scale-down shows down until retention", func(t *testing.T) {
 		e := setup(t)
 		run(e, 10*time.Minute, "i1", "i2", "i3")
-		run(e, time.Minute, "i1", "i2")
+		run(e, 90*time.Second, "i1", "i2")
 		expect(e, "after the scale-down", map[string]adminapi.ComponentState{"i3": adminapi.Down})
 		run(e, retention, "i1", "i2")
 		if registered(e, kindDataPlane, "i3") {
