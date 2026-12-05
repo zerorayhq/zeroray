@@ -14,9 +14,9 @@
 #                             second runner address $ADMIN_CLIENT_IP, and
 #                             /etc/hosts entries for the front's host names
 #                             pointing at the runner's own address
-#                             (admin.$DOMAIN at $ADMIN_CLIENT_IP)
 #   single-node.sh install    run the installer as root (non-interactive)
-#                             with ADMIN_ALLOW=$ADMIN_CLIENT_IP/32
+#                             with ADMIN_ALLOW=$ADMIN_CLIENT_IP/32, then
+#                             point admin.$DOMAIN at $ADMIN_CLIENT_IP
 #   single-node.sh wait-ready wait until the portal, the Admin API and the
 #                             issuer answer through the front with a
 #                             certificate that verifies against the run's CA
@@ -27,7 +27,9 @@
 # ADMIN_ALLOW as on every real installation (issue #225): the list admits
 # only $ADMIN_CLIENT_IP, an address of the runner on a dummy interface
 # (TEST-NET-1, never routed), which is the source of every connection to
-# admin.$DOMAIN on the runner, so the tour's browser reaches the Admin UI.
+# admin.$DOMAIN on the runner once install has pointed the name there, so
+# the tour's browser reaches the Admin UI. The installer itself needs every
+# host name at one address (its DNS check), so the name moves only after it.
 # The installer's own front check connects to the node's InternalIP (the
 # primary address), which the list does not cover: the front answers it
 # with 403, the path the installer has to accept.
@@ -111,13 +113,10 @@ prepare() {
   sudo ip link set "$ADMIN_CLIENT_LINK" up
   ip -4 addr show dev "$ADMIN_CLIENT_LINK" | grep -q " $ADMIN_CLIENT_IP/" ||
     sudo ip addr add "$ADMIN_CLIENT_IP/32" dev "$ADMIN_CLIENT_LINK"
-  local to
   for h in portal admin keycloak tunnel; do
-    to=$ip
-    [[ "$h" != admin ]] || to=$ADMIN_CLIENT_IP
-    grep -q " $h\.$DOMAIN\$" /etc/hosts || echo "$to $h.$DOMAIN" | sudo tee -a /etc/hosts >/dev/null
+    grep -q " $h\.$DOMAIN\$" /etc/hosts || echo "$ip $h.$DOMAIN" | sudo tee -a /etc/hosts >/dev/null
   done
-  log "host names *.$DOMAIN -> $ip, admin.$DOMAIN -> $ADMIN_CLIENT_IP ($(grep -c "\.$DOMAIN\$" /etc/hosts) entries in /etc/hosts)"
+  log "host names *.$DOMAIN -> $ip, admin client address $ADMIN_CLIENT_IP ($(grep -c "\.$DOMAIN\$" /etc/hosts) entries in /etc/hosts)"
 }
 
 install() {
@@ -130,6 +129,11 @@ install() {
     ADMIN_ALLOW="$ADMIN_CLIENT_IP/32" \
     TLS_CERT_FILE="$d/tls.crt" TLS_KEY_FILE="$d/tls.key" TLS_CA_FILE="$d/ca.crt" TIMEOUT="$TIMEOUT" \
     "$ROOT/deploy/single-node/install.sh" </dev/null
+  # From now on the runner reaches admin.$DOMAIN from the allowed address.
+  sudo sed -i "s/^[0-9.]* admin\.${DOMAIN//./\\.}\$/$ADMIN_CLIENT_IP admin.$DOMAIN/" /etc/hosts
+  [[ "$(getent ahostsv4 "admin.$DOMAIN" | awk 'NR==1 {print $1}')" == "$ADMIN_CLIENT_IP" ]] ||
+    die "admin.$DOMAIN does not resolve to $ADMIN_CLIENT_IP after the /etc/hosts change"
+  log "admin.$DOMAIN -> $ADMIN_CLIENT_IP (the address ADMIN_ALLOW admits)"
 }
 
 wait_ready() {
