@@ -74,10 +74,31 @@ func (c *clock) Advance(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
-// fakeRays is a RayLookup.
+// fakeRays is a RayLookup. err, when set, fails every lookup; calls
+// counts the lookups.
 type fakeRays struct {
-	mu   sync.Mutex
-	byID map[string]adminapi.Ray
+	mu    sync.Mutex
+	byID  map[string]adminapi.Ray
+	err   error
+	calls int
+}
+
+func (f *fakeRays) remove(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.byID, id)
+}
+
+func (f *fakeRays) fail(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = err
+}
+
+func (f *fakeRays) lookups() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
 }
 
 func (f *fakeRays) put(id, name string, revoked bool) {
@@ -95,6 +116,10 @@ func (f *fakeRays) put(id, name string, revoked bool) {
 func (f *fakeRays) GetRay(_ context.Context, id string) (adminapi.Ray, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.calls++
+	if f.err != nil {
+		return adminapi.Ray{}, f.err
+	}
 	c, ok := f.byID[id]
 	if !ok {
 		return c, contracts.ErrNotFound

@@ -2,13 +2,16 @@ package observability
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	dto "github.com/prometheus/client_model/go"
 
 	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
 	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
+	"github.com/zerorayhq/zeroray/internal/contracts"
 )
 
 // Sample names in observability_samples. Webhook counters are split by
@@ -75,8 +78,15 @@ func shared(mfs []*dto.MetricFamily) []sample {
 
 // PublishOnce registers this replica as a component, sets
 // zeroray_controlplane_sessions_active from Options.Sessions, stores its
-// shared samples and updates zeroray_controlplane_issues_open.
-func (s *Service) PublishOnce(ctx context.Context) error {
+// shared samples and updates zeroray_controlplane_issues_open and
+// zeroray_controlplane_rays. When it fails, this replica stops exporting
+// zeroray_controlplane_rays until a later run succeeds (see publishRays).
+func (s *Service) PublishOnce(ctx context.Context) (err error) {
+	defer func() {
+		if err != nil {
+			s.dropRays()
+		}
+	}()
 	now := s.now()
 	if s.o.Sessions != nil && s.o.Metrics != nil {
 		n, err := s.o.Sessions.ActiveSessions(ctx)
@@ -94,7 +104,7 @@ func (s *Service) PublishOnce(ctx context.Context) error {
 		}
 		samples = shared(mfs)
 	}
-	err := s.inTx(ctx, func(tx pgx.Tx) error {
+	err = s.inTx(ctx, func(tx pgx.Tx) error {
 		if err := upsertComponent(ctx, tx, componentReport{
 			kind: kindControlPlane, key: s.o.Replica, version: s.o.Version,
 			status: statusName(commonv1.ComponentStatus_COMPONENT_STATUS_READY), seen: now,
@@ -135,35 +145,42 @@ var rayOutcomes = map[adminapi.RayState]string{
 	adminapi.RayStateOffline: "failure",
 }
 
+// rayVerdict is what a ray lookup found that cannot change again: the ray
+// was deleted or revoked. publishRays keeps these per ray, so it does not
+// read the same ray again on every run.
+type rayVerdict int
+
+const (
+	rayDeleted rayVerdict = iota + 1
+	rayRevoked
+)
+
 // publishRays sets zeroray_controlplane_rays from the component registry,
-// the same ray states the dashboard shows, with both outcomes for every
+// with the ray states the dashboard shows, and both outcomes for every
 // group that has a ray. Series of groups without rays are removed. Every
 // replica reports the same shared state, so queries take the maximum over
-// replicas.
+// replicas (max by (ray_group)).
+//
+// A replica that cannot read the registry or the rays deletes all its
+// series instead of keeping its last values, so the maximum over replicas
+// shows the replicas that can (#189).
+//
+// It reads a ray (RayLookup.GetRay) only when the registry cannot tell its
+// count: an offline ray, which may be revoked or deleted, or a ray whose
+// group no tunnel reported. Deleted and revoked rays are left out, so a
+// group whose only rays are revoked has no series. A deleted or revoked ray is read once per
+// replica: the verdict is kept for as long as the registry lists the ray.
+// An online ray counts as online without a read; a ray revoked while its
+// tunnel is still up counts as online until the tunnel closes, which the
+// revocation causes at once (IF-5).
 func (s *Service) publishRays(ctx context.Context, now time.Time) error {
-	all, err := s.loadComponents(ctx, now)
-	if err != nil {
-		return err
-	}
-	rays, err := s.rayStates(ctx, s.visible(all, now))
-	if err != nil {
-		return err
-	}
-	counts := map[[2]string]int{}
-	for _, r := range rays {
-		if r.row.group == nil {
-			continue
-		}
-		g := r.row.group.String()
-		for _, o := range rayOutcomes {
-			counts[[2]string{g, o}] += 0
-		}
-		if o, ok := rayOutcomes[r.state]; ok {
-			counts[[2]string{g, o}]++
-		}
-	}
 	s.rayMu.Lock()
 	defer s.rayMu.Unlock()
+	counts, err := s.rayCounts(ctx, now)
+	if err != nil {
+		s.dropRaysLocked()
+		return err
+	}
 	for k := range s.raySeries {
 		if _, ok := counts[k]; !ok {
 			s.o.Metrics.Rays.DeleteLabelValues(k[0], k[1])
@@ -174,6 +191,102 @@ func (s *Service) publishRays(ctx context.Context, now time.Time) error {
 	}
 	s.raySeries = counts
 	return nil
+}
+
+// rayCounts returns the zeroray_controlplane_rays values by group and
+// outcome. Callers hold rayMu.
+func (s *Service) rayCounts(ctx context.Context, now time.Time) (map[[2]string]int, error) {
+	all, err := s.loadComponents(ctx, now)
+	if err != nil {
+		return nil, err
+	}
+	listed := map[string]bool{}
+	counts := map[[2]string]int{}
+	for _, c := range s.visible(all, now) {
+		if c.kind != kindRay {
+			continue
+		}
+		listed[c.key] = true
+		state := adminapi.RayStateOffline
+		switch {
+		case c.tunnelsConnected > 0:
+			state = adminapi.RayStateOnline
+		case c.tunnelsDraining > 0:
+			state = adminapi.RayStateDraining // counts as neither
+		}
+		group := c.group
+		if s.o.Rays != nil && (state == adminapi.RayStateOffline || group == nil) {
+			v, g, err := s.lookupRay(ctx, c.key)
+			if err != nil {
+				return nil, err
+			}
+			if v != 0 {
+				continue
+			}
+			if group == nil {
+				group = g
+			}
+		}
+		if group == nil {
+			continue
+		}
+		key := group.String()
+		for _, o := range rayOutcomes {
+			counts[[2]string{key, o}] += 0
+		}
+		if o, ok := rayOutcomes[state]; ok {
+			counts[[2]string{key, o}]++
+		}
+	}
+	for k := range s.rayVerdicts {
+		if !listed[k] {
+			delete(s.rayVerdicts, k)
+		}
+	}
+	return counts, nil
+}
+
+// lookupRay returns a kept verdict for the ray, or reads it and returns
+// its verdict (kept when there is one) and group. Callers hold rayMu.
+func (s *Service) lookupRay(ctx context.Context, key string) (rayVerdict, *uuid.UUID, error) {
+	if v, ok := s.rayVerdicts[key]; ok {
+		return v, nil, nil
+	}
+	con, err := s.o.Rays.GetRay(ctx, key)
+	var v rayVerdict
+	switch {
+	case errors.Is(err, contracts.ErrNotFound):
+		v = rayDeleted
+	case err != nil:
+		return 0, nil, err
+	case con.RevokedAt != nil || con.State != nil && *con.State == adminapi.RayStateRevoked:
+		v = rayRevoked
+	}
+	if v != 0 {
+		if s.rayVerdicts == nil {
+			s.rayVerdicts = map[string]rayVerdict{}
+		}
+		s.rayVerdicts[key] = v
+		return v, nil, nil
+	}
+	return 0, con.RayGroupId, nil
+}
+
+// dropRays deletes every zeroray_controlplane_rays series of this replica.
+func (s *Service) dropRays() {
+	if s.o.Metrics == nil {
+		return
+	}
+	s.rayMu.Lock()
+	defer s.rayMu.Unlock()
+	s.dropRaysLocked()
+}
+
+func (s *Service) dropRaysLocked() {
+	for k := range s.raySeries {
+		s.o.Metrics.Rays.DeleteLabelValues(k[0], k[1])
+	}
+	s.raySeries = nil
 }
 
 // Publish runs PublishOnce every PublishInterval until ctx ends. Every
