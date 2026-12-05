@@ -115,9 +115,16 @@ working reference.
 
 ## Status
 
-- The split topology with two charts (`zeroray-controlplane`, `zeroray-dataplane`) on two clusters,
-  CloudNativePG with three instances (WS12 !199), Boulder and the object store are not on `main` yet. The
-  single-cluster chart runs one control plane replica (its token volume is ReadWriteOnce).
-- Admin login through the identity provider and the break-glass account with password and TOTP are in WS2
-  !134. Until it merges, administration uses API tokens.
-- The demo profile (single-node K3s with one command) is a WS12 deliverable that is not on `main` yet.
+- The split topology (NFR-OPS-03, ADR-0051) is on `main`: the wrapper charts `zeroray-controlplane` (management
+  cluster) and `zeroray-dataplane` (DMZ cluster) take every value of this chart under `zeroray:`. See the chart
+  README, "Split topology", and `deploy/ci/k3d-split.sh`, which installs both on two k3d clusters.
+- Highly available PostgreSQL with CloudNativePG (`database.cloudnativepg`, NFR-HA-03), the private ACME CA
+  (`acmeCA`, step-ca with SoftHSM2, ADR-0056, see [certificates.md](certificates.md)) and the recording store
+  (`controlplane.recordings.objectStorage` for an external S3-compatible store, `objectStorage.bundled` as a
+  test dependency) are on `main`.
+- The chart still runs one control plane replica: its token volume is ReadWriteOnce, and a shared PKCS#11 token
+  service for several replicas is not on `main`.
+- Admin login through the identity provider with role mappings, and the break-glass account with password and
+  TOTP, are on `main` (admin guide sections 3, 6 and 18).
+- The demo installation on single-node K3s with one command is [`deploy/single-node`](../../deploy/single-node/README.md)
+  (ADR-0058).

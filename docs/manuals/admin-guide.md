@@ -107,7 +107,8 @@ With the single-node install, the bundled Keycloak imports the realm `zeroray-de
 `zeroray-admins` and the first administrator account `alice` in that group, and the installer maps the group
 to **System Administrator**. Its initial
 password is in the Secret `zeroray-generated` in the namespace `zeroray-controlplane` (key
-`alice-password`); the first login enrolls TOTP. See the [single-node install](../../deploy/single-node/README.md).
+`alice-password`); the first login registers a second factor (a security key by default, TOTP for users with
+the realm role `zeroray-totp`). See the [single-node install](../../deploy/single-node/README.md).
 
 Admin login through an identity provider needs two things:
 
@@ -177,7 +178,8 @@ IDs (GUIDs) for Entra ID.
 **MFA.** For MFA rules (section 10) the ID token must carry `amr`. Keycloak sends `pwd` plus `otp` for a TOTP
 login. The single-node installer makes a security key (WebAuthn) the default second factor with TOTP as the
 alternative, and configures its realm to send `pwd` plus `hwk` for a security-key login; stock Keycloak sends no
-`hwk` unless the WebAuthn step is given that reference value. The chart's bundled realm uses TOTP. A new MFA rule in
+`hwk` unless the WebAuthn step is given that reference value. The chart's bundled realm has the same setup
+(`keycloak.bundled.secondFactor`, default `webauthn`; the k3d profile keeps the test realm's own flow, TOTP by default). A new MFA rule in
 the admin UI accepts both `otp` and `hwk`, so either second factor passes; remove a value only if you want to
 require one specific kind. Check the values your provider actually sends in a session's *Authentication
 methods*.
@@ -803,7 +805,7 @@ Start with the user's **request ID** and time: search the audit log for it.
 | --- | --- |
 | A user sees no applications | Is a policy assigned to the application, and does it allow the user? Use **Dry-run** with the user's subject and groups (from *Sessions*). Check that the groups claim carries the expected values. |
 | Access denied with *No policy assigned* | Assign a policy (Policy Administrator). |
-| Access denied with *Denied by the policy* | Open the audit entry and its decision trace to see which condition failed. Common causes: missing group, no MFA in `amr` (for example the first login that enrolled TOTP), time window time zone, country without GeoIP data. |
+| Access denied with *Denied by the policy* | Open the audit entry and its decision trace to see which condition failed. Common causes: missing group, no MFA in `amr` (for example the first login that set up a second factor, in your own realm without the setup step of ADR-0072), time window time zone, country without GeoIP data. |
 | Users lose access when switching networks | Expected: sessions are bound to the client IP address and browser. |
 | Admin login: *your groups map to no administrator role* | Add a role mapping for one of the user's groups, with the group ID exactly as in the groups claim. |
 | Admin login page offers no provider | Set `controlplane.identity.adminURL` and the provider's admin client, and register the admin redirect URI at the identity provider. |

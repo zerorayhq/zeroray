@@ -3,7 +3,7 @@
 Operator procedure for the data plane join tokens of section 5.13 of the specification: issuing them,
 rotating them, and recovering when a data plane replica or a join token may be compromised. Maintained by
 WS13. Sources: specification sections 5.13 and 8 (threat "Rogue data plane joins with a stolen join token"),
-ADR-0003 decision 3, ADR-0014 decisions 4 and 5, IF-1 `EnrollmentToken` operations
+ADR-0003 decision 3, ADR-0014 decision 5, ADR-0049, IF-1 `EnrollmentToken` and `DataPlane` operations
 (`api/openapi/admin.yaml`), IF-4 join (`api/openapi/enroll.yaml`), IF-8 action `dataplane_join`.
 
 ## How join tokens work
@@ -63,37 +63,36 @@ you do not expect, or refused joins with a token you still trust, are reasons to
 
 Treat a compromised replica as a compromised token as well: the token sits in a secret that every replica in
 the DMZ mounts, so the attacker can read it, and could read any new token written there while the
-compromised pod still runs. Do the steps in this order. Removing the replica first ends its edge link
-(see step 1 for what stays exposed until it can be revoked).
+compromised pod still runs. Do the steps in this order. Revoking the replica first ends its edge link
+and makes the other replicas refuse its certificate.
 Deleting the token next stops the attacker from joining again under a new name. Writing a new token last,
 once the compromised pod is gone, keeps the new token out of the attacker's reach. Pods rescheduled between
 steps 2 and 3 cannot join until step 3 is done.
 
-1. **Revoke the replica.** This revokes its certificate and ends its edge link.
-   > **Not yet available.** IF-1 has no operation to revoke a data plane replica: `/certificates` covers
-   > server certificates only, and `/rays/{id}:revoke` covers rays. Section 8 and the
-   > `deleteEnrollmentToken` description already assume such an operation; until the contract has one
-   > (raised on #39), do this instead:
-   > - Remove the replica from the data plane targets the control plane dials. These are the configured DNS
-   >   name or address list of section 5.13. With the headless Service of a single cluster install, deleting
-   >   the pod removes it from the targets.
-   > - Delete the pod.
-   >
-   > What stays exposed: the replica's certificate stays valid until it expires, at most 7 days after its
-   > last renewal. It cannot renew, because renewal runs over the edge link that the control plane no
-   > longer dials. Until it expires, other replicas may still accept it on the peer relay (8444, ADR-0014
-   > decision 5). The chart's network policy already limits 8444 to data plane pods within one cluster,
-   > so the remaining exposure is from inside the data plane namespace, or across clusters in the split
-   > topology, where you should restrict 8444 at the network level.
+1. **Revoke the replica.** Find its ID in `GET /api/admin/v1/dataplanes` (the admin UI Dashboard lists replicas by name only),
+   then revoke it (System Administrator, ADR-0049):
+
+   ```
+   POST /api/admin/v1/dataplanes/{id}:revoke
+   {"reason": "Replica host compromised"}
+   ```
+
+   In one transaction the control plane marks the replica `revoked`, adds the serials of all its unexpired
+   certificates to the revoked serials of the trust bundle, so peer replicas refuse it on the peer relay (8444),
+   removes it from the replica list of the configuration, and audits the call (`admin.invoke`, operation
+   `revoke`). Within 10 seconds every control plane replica closes its edge links to it, so it can no longer
+   renew its certificate. A join under the same replica name is refused with `replica_revoked` until its record
+   is deleted. Then delete the pod, or remove the replica's address from the edge link targets in the split
+   topology.
 2. **Delete the join token** the replica used: `DELETE /api/admin/v1/enrollment-tokens/{id}`. New joins
    with it are refused and audited (`details.reason` `token_revoked`). Replicas that already joined with it
    are not revoked by this; handle each suspect replica as in step 1.
 3. **Issue a new token** and update the data plane secret, as in "Rotate a token", after the compromised
-   pod is gone. A revoked replica name may join again only with a token created after its revocation; its
-   old certificate serials stay revoked (ADR-0014 decision 4). A join under a revoked name with an older
-   token that is still active is refused and audited as a `dataplane_join` failure with `details.reason`
-   `replica_revoked`; after the recovery, such events mean that another older join token is still valid and
-   should be deleted too. Retries with the token deleted in step 2 are audited as `token_revoked`.
+   pod is gone. A revoked replica name cannot join again, whatever the token, until its record is deleted
+   (`DELETE /api/admin/v1/dataplanes/{id}`, ADR-0049 decision 5); its old certificate serials stay revoked until
+   they expire. Such joins are refused and audited as a `dataplane_join` failure with `details.reason`
+   `replica_revoked`; after the recovery, such events mean that something still tries to join under the revoked
+   name. Retries with the token deleted in step 2 are audited as `token_revoked`.
 4. **Replace the server certificates and keys** the replica held. A data plane holds the private keys of
    the portal, application and tunnel endpoint certificates (section 8), so treat every one of them as
    leaked:
@@ -101,8 +100,7 @@ steps 2 and 3 cannot join until step 3 is done.
    - `upload` and `kubernetes_secret` certificates, and the chart's own TLS secret
      (`dataplane.tls.existingSecret` or `dataplane.tls.selfSigned`): `:renew` does not apply (409). Create a
      new key and certificate outside ZeroRay, then replace the uploaded certificate or the secret.
-   - `acme` certificates: ACME renewal through the Admin API is not available yet (M2); replace them as
-     for uploaded ones.
+   - `acme` certificates: `POST /api/admin/v1/certificates/{id}:renew` orders a new certificate with a new key.
 
    Revoke the old certificates at their issuer where it supports revocation.
 5. **Terminate the active sessions.** A compromised data plane can read and alter the traffic of active
@@ -119,9 +117,9 @@ steps 2 and 3 cannot join until step 3 is done.
 
 - Token issuing, listing, rotation and deletion are in IF-1 as of #66, and the control plane implements
   reusable data plane tokens, the `revoked` state and the use count as of WS11 #69.
-- Replica revocation has no IF-1 operation yet (see step 1). The control plane already refuses a revoked
-  name with an older token that is still active (`replica_revoked`, ADR-0014 decision 4). The PKI service
-  has a function to revoke a data plane replica, but nothing outside its tests calls it yet, so in practice
-  an operator cannot revoke a replica until IF-1 has the operation.
-- The live end-to-end check of the stolen join token threat runs once the k3d CI job runs the e2e suite (#50);
-  until then WS11 tests the store behavior in `internal/controlplane/pki`.
+- Replica revocation (`POST /dataplanes/{id}:revoke`, `DELETE /dataplanes/{id}`, ADR-0049) is on `main`:
+  `internal/controlplane/pki` `TestDataPlanesAdminArea`, `TestDataPlaneJoin` (`replica_revoked`,
+  `token_revoked`); `cmd/controlplane` `TestAdminRevokeClosesEdgeLinkAtOnce`, `TestRevocationRevisionClosesLinkWithin10s`;
+  `internal/dataplane/edge` `TestPeerRelayRevokedSerials`. The feature tour revokes and deletes a disposable
+  replica on k3d (`connectivity.data-plane-revocation`).
+- No audit event records which data plane replica served a request (step 6, threat model finding F9).
