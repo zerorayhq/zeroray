@@ -11,11 +11,12 @@
 // Every option can also be given as a UXT_* variable (UXT_PROFILE,
 // UXT_LEVEL, UXT_ONLY, UXT_AREA, UXT_BROWSERS, UXT_EVIDENCE,
 // UXT_SECRETS_FILE, UXT_OUTPUT_DIR, UXT_REQUIRE_ALL_PASS=1); options win.
+// A profile with scope: (or UXT_SCOPE) runs only the features it lists.
 // --require-all-pass is the release gate of NFR-QA-02: the run fails unless
 // every feature passes (framework/reporter.ts, gateProblems).
 import { spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 
@@ -70,6 +71,19 @@ function catalogue() {
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// The profile's scope (feature IDs; UXT_SCOPE wins, comma-separated), the
+// same lookup as framework/profile.ts: a name under profiles/ or a path.
+function profileScope() {
+  if (env.UXT_SCOPE) return env.UXT_SCOPE.split(',').map((s) => s.trim()).filter(Boolean);
+  const name = env.UXT_PROFILE;
+  if (!name) return [];
+  const path = name.endsWith('.yaml') || name.includes('/') ? (isAbsolute(name) ? name : resolve(name)) : join(root, 'profiles', `${name}.yaml`);
+  if (!existsSync(path)) return [];
+  return parse(readFileSync(path, 'utf8'))?.scope ?? [];
+}
+
+const grepIds = (ids) => `(^| )(${ids.map(escape).join('|')})(\\[| )`;
+
 function playwright(args) {
   const res = spawnSync('npx', ['playwright', 'test', ...args], { cwd: root, env, stdio: 'inherit' });
   process.exit(res.status ?? 1);
@@ -80,11 +94,19 @@ switch (cmd) {
     if (env.UXT_LEVEL && !['smoke', 'full'].includes(env.UXT_LEVEL)) usage(2);
     if (env.UXT_EVIDENCE && !['failures', 'full'].includes(env.UXT_EVIDENCE)) usage(2);
     const args = [];
+    // A scoped profile (scope:) runs only its features. --only names
+    // features explicitly and wins; --area narrows the scope to one area.
+    // Both make a narrowed run (framework/reporter.ts).
+    const scope = profileScope();
     if (env.UXT_ONLY) {
-      const ids = env.UXT_ONLY.split(',').map((s) => s.trim()).filter(Boolean);
-      args.push('--grep', `(^| )(${ids.map(escape).join('|')})(\\[| )`);
+      args.push('--grep', grepIds(env.UXT_ONLY.split(',').map((s) => s.trim()).filter(Boolean)));
     } else if (env.UXT_AREA) {
-      args.push('--grep', `(^| )${escape(env.UXT_AREA)}\\.`);
+      const inArea = scope.filter((id) => id.startsWith(`${env.UXT_AREA}.`));
+      if (scope.length === 0) args.push('--grep', `(^| )${escape(env.UXT_AREA)}\\.`);
+      else if (inArea.length > 0) args.push('--grep', grepIds(inArea));
+      else args.push('--grep', '(?!)', '--pass-with-no-tests');
+    } else if (scope.length > 0) {
+      args.push('--grep', grepIds(scope));
     }
     playwright(args);
     break;

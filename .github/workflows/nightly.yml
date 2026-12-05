@@ -1,0 +1,131 @@
+# Nightly on k3d: the feature tour features whose installation the
+# end-to-end workflow does not build (owner decision of 2026-12-05, ADR-0061
+# amendment, NFR-QA-02). Today one job: the k3d installation with the
+# Prometheus Operator and Grafana (kube-prometheus-stack) and the chart's
+# monitoring switches on, and the tour with profile k3d-monitoring, whose
+# scope is the features the k3d profile hands over (runs_elsewhere). The tour
+# runs with the strict gate, so a feature of the scope that does not pass
+# fails the job (FR-MON-04, FR-MON-05).
+#
+# Runs every night on main, on demand, from other workflows (release), and
+# on pull requests labeled "nightly-e2e".
+name: Nightly on k3d
+
+on:
+  schedule:
+    # Off-peak: 02:17 UTC.
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+  workflow_call:
+  pull_request:
+    types: [labeled, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prometheus-operator:
+    name: Feature tour with the Prometheus Operator (FR-MON-04)
+    # On pull requests: only with the label, and not again for every other
+    # label added to the pull request.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (contains(github.event.pull_request.labels.*.name, 'nightly-e2e') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'nightly-e2e'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      KEEP_CLUSTER: "1"
+      E2E_ENV_FILE: /tmp/e2e/e2e.env
+      # The backup and restore drill runs in the end-to-end workflow.
+      BACKUP_DRILL: "0"
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell
+          df -h /
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: azure/setup-helm@v5
+      - name: Install k3d
+        run: curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/v5.8.3/install.sh | TAG=v5.8.3 bash
+      # Pinned version and SHA-256 (deploy/ci/nightly/monitoring.sh); fails
+      # before the long install when the download does not verify.
+      - name: Fetch and verify kube-prometheus-stack
+        run: deploy/ci/nightly/monitoring.sh fetch
+      - name: Helm install on k3d with the Prometheus Operator and Grafana
+        id: install
+        run: |
+          mkdir -p /tmp/e2e
+          export EXTRA_VALUES="$GITHUB_WORKSPACE/deploy/ci/nightly/zeroray-monitoring.yaml"
+          export PRE_INSTALL_HOOK="$GITHUB_WORKSPACE/deploy/ci/nightly/monitoring.sh install"
+          deploy/ci/k3d-install.sh || { ci/scripts/k3d-diagnostics.sh install; exit 1; }
+      - name: Port-forward Prometheus and Grafana
+        run: deploy/ci/nightly/monitoring.sh port-forward
+      # Profile k3d-monitoring: only the features of its scope, at level
+      # full, with the strict gate (--require-all-pass): every one of them
+      # must pass, and one that ends not run fails the step.
+      - name: Feature tour (profile k3d-monitoring, strict)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          UXT_OUTPUT_DIR: ${{ github.workspace }}/bin/e2e/tour
+          UXT_STATE_DIR: /tmp/e2e/tour-state
+          UXT_SUITE_COMMIT: ${{ github.sha }}
+          UXT_LOGS_CMD: >-
+            for sel in zeroray-controlplane:zeroray zeroray-dataplane:zeroray monitoring:prometheus monitoring:grafana; do
+            timeout 30s kubectl -n "${sel%%:*}" logs -l "app.kubernetes.io/name=${sel#*:}" --all-containers --prefix --timestamps
+            --since-time="$UXT_FROM" --tail=-1 --max-log-requests=10 2>&1 | awk -v to="$UXT_TO" '$2 <= to'; done;
+            timeout 20s kubectl -n monitoring logs -l app.kubernetes.io/name=kube-prometheus-stack-prometheus-operator --since-time="$UXT_FROM" --tail=200 2>&1 | sed 's/^/[operator] /'
+        run: |
+          set -a; . "$E2E_ENV_FILE"; set +a
+          export UXT_CA_FILE="$ZERORAY_E2E_CA_FILE"
+          unset ZERORAY_E2E_ADMIN_TOKEN ZERORAY_E2E_POLICY_ADMIN_TOKEN ZERORAY_E2E_REMOTE_PASSWORD ZERORAY_E2E_ALLOWED_PASSWORD ZERORAY_E2E_DENIED_PASSWORD ZERORAY_E2E_APPROVER_PASSWORD
+          for h in portal.zeroray.localhost keycloak.zeroray.localhost; do
+            grep -q " $h\$" /etc/hosts || echo "127.0.0.1 $h" | sudo tee -a /etc/hosts
+          done
+          mkdir -p "$UXT_OUTPUT_DIR" "$UXT_STATE_DIR"
+          chmod 700 "$UXT_STATE_DIR"
+          cd test/e2e/tour
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx playwright install --with-deps chromium
+          rc=0
+          npm run tour -- run --profile k3d-monitoring --level full --browsers chrome --require-all-pass || rc=$?
+          [ -f "$UXT_OUTPUT_DIR/report.md" ] && cat "$UXT_OUTPUT_DIR/report.md" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$rc" != 0 ]; then
+            cd "$GITHUB_WORKSPACE"
+            ci/scripts/k3d-diagnostics.sh tour
+            {
+              echo "----- monitoring resources"
+              kubectl get servicemonitors,podmonitors,prometheusrules -A -o wide
+              kubectl -n monitoring get pods -o wide
+              echo "----- Prometheus targets"
+              curl -fsS --max-time 10 'http://127.0.0.1:19090/api/v1/targets?state=active' \
+                | jq -r '.data.activeTargets[] | "\(.scrapePool) \(.labels.pod // .labels.instance) \(.health) \(.lastError)"'
+            } 2>&1 | tail -n 100
+            exit "$rc"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: feature-tour-nightly
+          path: |
+            bin/e2e/tour/report.html
+            bin/e2e/tour/report.md
+            bin/e2e/tour/failures.json
+            bin/e2e/tour/results.json
+            bin/e2e/tour/junit.xml
+            bin/e2e/tour/run.json
+            bin/e2e/tour/evidence/
+            bin/e2e/diagnostics/
+          if-no-files-found: warn
+          retention-days: 14

@@ -84,3 +84,10 @@ expect_capabilities:
   - acme
 expect_run: true
 allow_not_run: {}
+# Features whose installation needs more than this job builds run in
+# another profile's job instead (ADR-0061, amendment of 2026-12-05): the
+# gates of this profile leave them out, the strict run of the named profile
+# gates them. k3d-monitoring is the nightly workflow's installation with the
+# Prometheus Operator and Grafana (.github/workflows/nightly.yml).
+runs_elsewhere:
+  monitoring.prometheus-operator: k3d-monitoring

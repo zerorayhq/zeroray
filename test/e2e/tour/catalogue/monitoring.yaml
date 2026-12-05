@@ -2,12 +2,17 @@ area: monitoring
 title: Monitoring with Prometheus and Grafana
 owner: { ws: 10, agent: observability-engineer }
 features:
+  # Runs in the nightly workflow only (.github/workflows/nightly.yml): the
+  # k3d profile hands it to profile k3d-monitoring (runs_elsewhere), whose
+  # installation adds the Prometheus Operator and Grafana (ADR-0061,
+  # amendment of 2026-12-05).
   - id: monitoring.prometheus-operator
     title: Prometheus scrapes every component and Grafana shows both dashboards without manual steps
     requirements: [FR-MON-04, FR-MON-05]
-    status: planned
-    level: full
-    roles: [system-admin, user-allowed, user-denied]
+    status: active
+    level: smoke
+    roles: [user-allowed, user-denied]
+    needs: [prometheus-operator, existing-http-app]
     covers: {}
     given: The Prometheus Operator and Grafana with its dashboard sidecar run in the cluster, and the chart is installed with metrics.enabled and the monitoring switches on.
     steps:
@@ -17,7 +22,9 @@ features:
     expect:
       - Every control plane and data plane target is up and the zeroray rule groups are loaded.
       - Both dashboards are provisioned, and the policy decision panels show one allow and one deny.
-    note: The k3d profile installs no Prometheus Operator or Grafana. Until it does, the live Go test TestMetricsExported_FR_MON_02_FR_MON_05 (test/e2e/metrics_test.go) scrapes every component on k3d after one allowed and one denied access and checks every metric the dashboards and rules use, and deploy/monitoring_test.go checks the rendered resources.
+    spec: scenarios/monitoring/prometheus-operator.spec.ts
+    note: Needs an installation with the Prometheus Operator and Grafana (capability prometheus-operator), which the nightly workflow builds (profile k3d-monitoring). The end-to-end workflow also runs the live Go test TestMetricsExported_FR_MON_02_FR_MON_05 (test/e2e/metrics_test.go) on every run, and deploy/monitoring_test.go checks the rendered resources.
+
   - id: monitoring.security-metrics
     title: The security dashboard shows sign-in failures and denials by reason, access requests, grants and webhook verdicts
     requirements: [FR-MON-05]

@@ -14,6 +14,12 @@
 #                                       of the single bundled PostgreSQL, with the primary-kill
 #                                       drill (NFR-HA-03; FAILOVER_WINDOW, default 30 s)
 #   TOUR_KIT=0 deploy/ci/k3d-install.sh  leave out the feature tour kit (see setup_tour_kit)
+#   EXTRA_VALUES="a.yaml b.yaml" deploy/ci/k3d-install.sh  further values files after values-k3d.yaml
+#                                       (word-split; the nightly workflow adds
+#                                       deploy/ci/nightly/zeroray-monitoring.yaml)
+#   PRE_INSTALL_HOOK="<command>" deploy/ci/k3d-install.sh  run a shell command once the cluster exists,
+#                                       before the chart is installed (the nightly workflow installs
+#                                       the Prometheus Operator with deploy/ci/nightly/monitoring.sh)
 #   TARGETS_REGISTRY=<repo> deploy/ci/k3d-install.sh  pull the sample target images from
 #                                       <repo>/target-<name>:<content tag of deploy/targets> and build and
 #                                       push them only when missing (default when CI_REGISTRY_IMAGE is set:
@@ -148,6 +154,11 @@ case "$K3D_DATABASE" in bundled|cloudnativepg) ;; *) echo "K3D_DATABASE must be 
 # Further images to import into the cluster before the install (word-split),
 # for example K3s system images on hosts without registry access.
 EXTRA_IMAGES=${EXTRA_IMAGES:-}
+# Further values files for the chart after values-k3d.yaml (word-split) and
+# a shell command run after the cluster is created and before the chart is
+# installed, for example operators whose CRDs the values need.
+EXTRA_VALUES=${EXTRA_VALUES:-}
+PRE_INSTALL_HOOK=${PRE_INSTALL_HOOK:-}
 
 log() { printf '%s k3d-install: %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
 die() { log "FAIL: $*"; exit 1; }
@@ -1472,6 +1483,11 @@ main() {
     # controlplane.networkPolicy.externalEgressPorts).
     HELM_ARGS+=(--set-json 'controlplane.networkPolicy.externalEgressPorts=[443,6514]')
   fi
+  local extra
+  for extra in $EXTRA_VALUES; do
+    [[ -f "$extra" ]] || die "EXTRA_VALUES: $extra does not exist"
+    HELM_ARGS+=(-f "$extra")
+  done
   if [[ "$K3D_DATABASE" == "cloudnativepg" ]]; then
     HELM_ARGS+=(--set database.bundled.enabled=false --set database.cloudnativepg.enabled=true
       --set "database.cloudnativepg.instances=$CNPG_INSTANCES" --set database.cloudnativepg.storage.size=1Gi)
@@ -1486,6 +1502,10 @@ main() {
   if [[ "$K3D_DATABASE" == "cloudnativepg" ]]; then fetch_cnpg_manifest; fi
   create_cluster
   if [[ "$K3D_DATABASE" == "cloudnativepg" ]]; then install_cnpg_operator; fi
+  if [[ -n "$PRE_INSTALL_HOOK" ]]; then
+    log "pre-install hook: $PRE_INSTALL_HOOK"
+    "$BASH" -c "$PRE_INSTALL_HOOK" || die "the pre-install hook failed"
+  fi
   install_chart
   if [[ "$ENABLE_EDGE" == "1" ]]; then enable_edge; fi
   register_idp

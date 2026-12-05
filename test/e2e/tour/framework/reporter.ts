@@ -113,17 +113,16 @@ interface GateRow {
  *   lost capability or account cannot silently turn a passing feature into
  *   "not run". Runs filtered with --only or --area and level-related skips
  *   are exempt.
+ *
+ * Both leave out the features the profile's `runs_elsewhere` hands to
+ * another profile (the run of that profile, whose `scope` lists them, gates
+ * them), with a hint. A profile's `scope` is not a narrowing: the reporter
+ * only adds rows for the features in it, and both gates apply to them.
  */
 export function gateProblems(rows: GateRow[], filtered: boolean, env: NodeJS.ProcessEnv = process.env): Gate {
   const problems: string[] = [];
   const hints: string[] = [];
   const label = (r: GateRow) => `${r.feature.id}${r.variant ? `[${r.variant}]` : ''} (${r.browser})`;
-  if (env.UXT_REQUIRE_ALL_PASS === '1') {
-    // A release run covers the whole catalogue: a run narrowed with --only
-    // or --area cannot prove that every feature passes.
-    if (filtered) problems.push('the strict release gate needs the whole catalogue, but the run was narrowed with --only or --area (UXT_ONLY, UXT_AREA)');
-    for (const r of rows) if (r.outcome !== 'pass') problems.push(`${label(r)}: ${r.outcome}${r.note ? ` (${r.note})` : ''}; the release gate needs every feature to pass`);
-  }
   let profile: ReturnType<typeof loadProfile> | undefined;
   try {
     profile = loadProfile(env);
@@ -133,9 +132,23 @@ export function gateProblems(rows: GateRow[], filtered: boolean, env: NodeJS.Pro
     console.warn(`tour: the not-run guard is off: the profile could not be loaded (${err instanceof Error ? err.message : String(err)})`);
     profile = undefined;
   }
+  const elsewhere = profile?.runs_elsewhere ?? {};
+  for (const r of rows) {
+    const other = elsewhere[r.feature.id];
+    if (other && r.outcome !== 'pass') hints.push(`${label(r)}: ${r.outcome}; profile ${profile?.name} hands it to profile ${other} (runs_elsewhere), whose run gates it`);
+  }
+  if (env.UXT_REQUIRE_ALL_PASS === '1') {
+    // A release run covers the whole catalogue: a run narrowed with --only
+    // or --area cannot prove that every feature passes.
+    if (filtered) problems.push('the strict release gate needs the whole catalogue, but the run was narrowed with --only or --area (UXT_ONLY, UXT_AREA)');
+    for (const r of rows) {
+      if (r.outcome === 'pass' || elsewhere[r.feature.id]) continue;
+      problems.push(`${label(r)}: ${r.outcome}${r.note ? ` (${r.note})` : ''}; the release gate needs every feature to pass`);
+    }
+  }
   if (profile?.expect_run && !filtered) {
     for (const r of rows) {
-      if (r.feature.status !== 'active') continue;
+      if (r.feature.status !== 'active' || elsewhere[r.feature.id]) continue;
       const allowed = profile.allow_not_run[r.feature.id];
       if (r.outcome === 'pass' && allowed) hints.push(`${label(r)} passed although allow_not_run of profile ${profile.name} lists it; remove it there`);
       if (r.outcome !== 'not run' || allowed || r.note.startsWith('level full')) continue;
@@ -154,6 +167,8 @@ export default class TourReporter implements Reporter {
   private gate: Gate = { problems: [], hints: [] };
   private secrets: Secrets | undefined;
   private filtered = false;
+  /** The profile's scope (feature IDs), or undefined for the whole catalogue. */
+  private scope: Set<string> | undefined;
 
   onBegin(): void {
     try {
@@ -162,6 +177,12 @@ export default class TourReporter implements Reporter {
       this.secrets = undefined;
     }
     this.filtered = Boolean(process.env.UXT_ONLY || process.env.UXT_AREA);
+    try {
+      const scope = loadProfile().scope;
+      this.scope = scope.length > 0 ? new Set(scope) : undefined;
+    } catch {
+      this.scope = undefined;
+    }
     mkdirSync(join(outputDir, 'evidence'), { recursive: true });
   }
 
@@ -251,7 +272,8 @@ export default class TourReporter implements Reporter {
     const seen = new Set(this.rows.map((r) => r.feature.id));
     if (!this.filtered) {
       for (const f of catalogue().values()) {
-        if (seen.has(f.id)) continue;
+        // A scoped profile (scope:) answers for its features only.
+        if (seen.has(f.id) || (this.scope && !this.scope.has(f.id))) continue;
         if (f.status === 'planned') this.rows.push({ feature: f, variant: '', browser: '-', outcome: 'not implemented', note: f.note ?? '', durationMs: 0, evidence: [] });
         else this.rows.push({ feature: f, variant: '', browser: '-', outcome: 'not run', note: `no test ran (spec ${f.spec ?? 'missing'})`, durationMs: 0, evidence: [] });
       }
