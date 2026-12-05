@@ -22,31 +22,46 @@ interface Target {
   labels: Record<string, string>;
 }
 
-feature('monitoring.prometheus-operator', async ({ user, anonymous, apps, profile, step }) => {
+/** The ZeroRay dashboard's components (Admin API getDashboard, IF-1): the replicas the control plane knows. */
+interface ZeroRayDashboard {
+  components: { kind: string; name?: string; state: string }[];
+}
+
+interface RuleGroup {
+  name: string;
+  rules: { name: string; health: string; lastError?: string }[];
+}
+
+feature('monitoring.prometheus-operator', async ({ admin, user, anonymous, apps, profile, step }) => {
   const prometheus = profile.prometheus_url;
   const grafana = profile.grafana_url;
   const app = firstHttpApp(apps('http', 'https'));
   const operator = await anonymous();
   const req = operator.request;
 
+  const auditor = await admin('auditor');
   await step(1, async () => {
     await operator.goto(`${prometheus}/targets`, { waitUntil: 'domcontentloaded' });
     // Discovery, the first scrape and a rule reload take up to a few scrape
-    // intervals after the install.
+    // intervals after the install. Each component has as many targets as
+    // the ZeroRay dashboard lists healthy replicas of it, and all are up.
     await expect
       .poll(
         async () => {
           const body = await getJson<{ data: { activeTargets: Target[] } }>(req, `${prometheus}/api/v1/targets?state=active`);
+          const replicas = (await auditor.api.get<ZeroRayDashboard>('/dashboard')).components.filter((c) => c.state === 'healthy');
           return components.map((c) => {
             const mine = body.data.activeTargets.filter((t) => t.scrapePool.includes(`/${c}/`));
             const down = mine.filter((t) => t.health !== 'up');
-            if (mine.length === 0) return `${c}: no target`;
-            return down.length > 0 ? `${c}: ${down.map((t) => `${t.labels.pod ?? t.labels.instance} ${t.health} ${t.lastError}`).join('; ')}` : `${c}: up`;
+            const want = replicas.filter((r) => `zeroray-${r.kind}` === c).length;
+            if (down.length > 0) return `${c}: ${down.map((t) => `${t.labels.pod ?? t.labels.instance} ${t.health} ${t.lastError}`).join('; ')}`;
+            if (want === 0 || mine.length !== want) return `${c}: ${mine.length} targets up for ${want} healthy replicas`;
+            return `${c}: every replica up`;
           });
         },
         { timeout: 4 * 60_000, intervals: [5_000] },
       )
-      .toEqual(components.map((c) => `${c}: up`));
+      .toEqual(components.map((c) => `${c}: every replica up`));
     await operator.reload({ waitUntil: 'domcontentloaded' });
     await expect(operator.getByText(/zeroray-controlplane/).first()).toBeVisible({ timeout: 30_000 });
   });
@@ -83,11 +98,21 @@ feature('monitoring.prometheus-operator', async ({ user, anonymous, apps, profil
     // Rule groups of the PrometheusRule.
     const groups = shippedRuleGroups();
     await expect
-      .poll(async () => (await getJson<{ data: { groups: { name: string }[] } }>(req, `${prometheus}/api/v1/rules`)).data.groups.map((g) => g.name), {
+      .poll(async () => (await getJson<{ data: { groups: RuleGroup[] } }>(req, `${prometheus}/api/v1/rules`)).data.groups.map((g) => g.name), {
         timeout: 2 * 60_000,
         intervals: [5_000],
       })
       .toEqual(expect.arrayContaining(groups));
+    // Every rule of those groups has been evaluated without an error.
+    await expect
+      .poll(
+        async () =>
+          (await getJson<{ data: { groups: RuleGroup[] } }>(req, `${prometheus}/api/v1/rules`)).data.groups
+            .filter((g) => groups.includes(g.name))
+            .flatMap((g) => g.rules.filter((r) => r.health !== 'ok' || r.lastError).map((r) => `${g.name}/${r.name}: ${r.health} ${r.lastError ?? ''}`.trim())),
+        { message: 'rules not evaluated or failing', timeout: 2 * 60_000, intervals: [5_000] },
+      )
+      .toEqual([]);
 
     // Both dashboards, as provisioned, are the shipped ones.
     expect(provisioned.map((d) => d.title)).toEqual(shippedDashboards().map((d) => d.title));

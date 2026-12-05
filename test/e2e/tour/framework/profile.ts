@@ -47,7 +47,8 @@ export interface Profile {
   /**
    * Feature IDs this profile is for; empty means the whole catalogue. A run
    * selects only these (bin/tour.mjs), and for the gates the scope is the
-   * whole catalogue of the run (framework/reporter.ts).
+   * whole catalogue of the run (framework/reporter.ts). Set only in the
+   * profile file: there is no UXT_SCOPE.
    */
   scope: string[];
   /** Active features another profile runs instead (feature ID -> profile name); the gates leave them out. */
@@ -83,7 +84,9 @@ export interface Profile {
   expect_version?: string;
 }
 
-const listFields = ['capabilities', 'expect_capabilities', 'browsers', 'resolve', 'scope'] as const;
+// scope has no UXT_SCOPE override: it decides what the gates count as the
+// whole catalogue, so only a profile file may set it (review of #209).
+const listFields = ['capabilities', 'expect_capabilities', 'browsers', 'resolve'] as const;
 const boolFields = ['mutable', 'tls_insecure', 'expect_run'] as const;
 const stringFields = [
   'name',

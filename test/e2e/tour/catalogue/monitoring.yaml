@@ -11,7 +11,7 @@ features:
     requirements: [FR-MON-04, FR-MON-05]
     status: active
     level: smoke
-    roles: [user-allowed, user-denied]
+    roles: [auditor, user-allowed, user-denied]
     needs: [prometheus-operator, existing-http-app]
     covers: {}
     given: The Prometheus Operator and Grafana with its dashboard sidecar run in the cluster, and the chart is installed with metrics.enabled and the monitoring switches on.
@@ -20,10 +20,10 @@ features:
       - The allowed user opens an application; the denied user is refused.
       - The operator opens the ZeroRay overview and the ZeroRay security and access dashboards in Grafana.
     expect:
-      - Every control plane and data plane target is up and the zeroray rule groups are loaded.
+      - Every control plane and data plane replica the dashboard lists is one target, every target is up, and the zeroray rule groups are loaded and evaluate without errors.
       - Both dashboards are provisioned, and the policy decision panels show one allow and one deny.
     spec: scenarios/monitoring/prometheus-operator.spec.ts
-    note: Needs an installation with the Prometheus Operator and Grafana (capability prometheus-operator), which the nightly workflow builds (profile k3d-monitoring). The end-to-end workflow also runs the live Go test TestMetricsExported_FR_MON_02_FR_MON_05 (test/e2e/metrics_test.go) on every run, and deploy/monitoring_test.go checks the rendered resources.
+    note: Needs the Prometheus Operator and Grafana (capability prometheus-operator), which the nightly workflow installs (profile k3d-monitoring); it scrapes through the ServiceMonitors. The PodMonitor variant is checked only as rendered resources by deploy/monitoring_test.go. The end-to-end workflow runs TestMetricsExported_FR_MON_02_FR_MON_05 (test/e2e/metrics_test.go) on every run.
 
   # Runs in the nightly workflow with monitoring.prometheus-operator (profile
   # k3d-monitoring, runs_elsewhere of the k3d profile).
@@ -42,7 +42,7 @@ features:
       - The user requests time-limited access; an approver approves it and an administrator revokes the temporary grant.
       - The operator opens the ZeroRay security and access dashboard in Grafana.
     expect:
-      - Failed sign-ins by reason show idp_error; sign-ins show one success.
+      - Failed sign-ins by reason show idp_error; sign-ins show one failure and one success.
       - Denials by reason show second_factor_required and policy_denied.
       - Access requests show created and approved; temporary grants show issued and revoked.
       - No panel shows a user, a session or an application (ADR-0077).

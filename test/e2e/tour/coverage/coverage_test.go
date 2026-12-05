@@ -258,3 +258,28 @@ func TestScopedProfileAndRunsElsewhere(t *testing.T) {
 		t.Fatalf("scope with a planned feature: %s", got)
 	}
 }
+
+// Review of #209, B1: a scope on the whole-catalogue gate profile leaves
+// the other active features without a gate (NFR-QA-02).
+func TestScopeOnTheGateProfileLeavesFeaturesUngated(t *testing.T) {
+	root := fixture(t)
+	edit(t, filepath.Join(root, profilesDir, "k3d.yaml"), "expect_run: true\n", "expect_run: true\nscope: [monitoring.prometheus-operator]\n")
+	wantProblem(t, root, "active feature audit.chain-verifies is gated by no profile")
+}
+
+// Review of #209, B2: a scoped profile that hands its features to itself,
+// or a chain A -> B -> A, gates nothing.
+func TestRunsElsewhereLoopsFail(t *testing.T) {
+	root := fixture(t)
+	edit(t, filepath.Join(root, profilesDir, "k3d-monitoring.yaml"), "expect_run: true\n",
+		"expect_run: true\nruns_elsewhere:\n  monitoring.prometheus-operator: k3d-monitoring\n")
+	wantProblem(t, root, "k3d-monitoring.yaml: a profile with a scope cannot hand features on")
+	wantProblem(t, root, "hands monitoring.prometheus-operator to profile k3d-monitoring, which hands it on again")
+	wantProblem(t, root, "active feature monitoring.prometheus-operator is gated by no profile")
+
+	root = fixture(t)
+	edit(t, filepath.Join(root, profilesDir, "k3d-monitoring.yaml"), "expect_run: true\n",
+		"expect_run: true\nruns_elsewhere:\n  monitoring.prometheus-operator: k3d\n")
+	wantProblem(t, root, "profiles/k3d.yaml: runs_elsewhere hands monitoring.prometheus-operator to profile k3d-monitoring, which hands it on again (to k3d)")
+	wantProblem(t, root, "active feature monitoring.prometheus-operator is gated by no profile")
+}

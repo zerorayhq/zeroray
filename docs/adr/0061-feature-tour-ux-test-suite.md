@@ -82,8 +82,12 @@ strict gate, and running the other job's tour with `--only` turns the gates off.
    not-run guard and the strict gate (`--require-all-pass`) apply to the scope as to a whole catalogue.
 2. A profile may hand features to another profile with **`runs_elsewhere`** (feature ID to profile name).
    Its not-run guard and strict gate leave those features out and print a hint. The tour-coverage guard
-   requires that the named profile exists in `profiles/`, lists the feature in its `scope` and has
-   `expect_run`, so a handed-over feature is always gated by some profile's run.
+   requires that the named profile exists in `profiles/`, lists the feature in its `scope`, has
+   `expect_run` and does not hand it on again. A profile with a `scope` cannot use `runs_elsewhere` (the
+   reporter ignores it there). Once any profile has `expect_run`, every active feature must be gated by at
+   least one profile with `expect_run` that has no scope or lists it, and does not hand it on, so scoped
+   profiles can only add to the whole-catalogue profile. `scope`, `runs_elsewhere` and `allow_not_run` have
+   no `UXT_*` override: only a profile file decides what the gates count.
 3. The capability **`prometheus-operator`** follows from the profile fields `prometheus_url` and
    `grafana_url` (the Prometheus that scrapes the installation, and a Grafana with its dashboard sidecar that
    allows anonymous viewing); the start-up probe requires both to answer when they are set.

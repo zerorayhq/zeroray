@@ -222,11 +222,11 @@
         "type": "string",
         "pattern": "^[a-z0-9-]+\\.[a-z0-9-]+$"
       },
-      "description": "Active features this profile is for, by feature ID; empty or absent means the whole catalogue. A run with the profile selects only these features, and the scope counts as the whole catalogue for the not-run guard and the strict release gate (a scoped run is not a narrowed run). For installations that only some CI jobs build, such as k3d with the Prometheus Operator in the nightly workflow."
+      "description": "Active features this profile is for, by feature ID; empty or absent means the whole catalogue. A run with the profile selects only these features, and the scope counts as the whole catalogue for the not-run guard and the strict release gate (a scoped run is not a narrowed run). For installations that only some CI jobs build, such as k3d with the Prometheus Operator in the nightly workflow. Every active feature must still be gated by some profile with expect_run, so the whole-catalogue profile has no scope. Only the profile file sets it (no UXT_SCOPE)."
     },
     "runs_elsewhere": {
       "type": "object",
-      "description": "Active features that another profile runs instead of this one, by feature ID, each with the name of that profile (profiles/<name>.yaml), whose scope must list the feature. The not-run guard and the strict release gate of this profile leave them out; the strict gate of the named profile's run covers them.",
+      "description": "Active features that another profile runs instead of this one, by feature ID, each with the name of that profile (profiles/<name>.yaml), whose scope must list the feature and which must not hand it on again; a profile with a scope cannot use runs_elsewhere. The not-run guard and the strict release gate of this profile leave them out; the strict gate of the named profile's run covers them.",
       "additionalProperties": {
         "type": "string",
         "pattern": "^[a-z0-9][a-z0-9-]*$"

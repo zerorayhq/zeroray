@@ -5,6 +5,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { loadProfile } from '../framework/profile';
 import { gateProblems } from '../framework/reporter';
 
 const dir = mkdtempSync(join(tmpdir(), 'uxt-gate-'));
@@ -124,4 +125,43 @@ test('a scoped run is not a narrowed run: its feature must pass under the strict
   assert.equal(strict.problems.length, 1, strict.problems.join('\n'));
   const guard = gateProblems([row('a.nightly', 'not run', 'missing prometheus-operator')], false, { UXT_PROFILE: scoped });
   assert.match(guard.problems.join('\n'), /^a\.nightly \(chrome\): not run/);
+});
+
+// Review of #209, B3: UXT_SCOPE must not shrink what the strict gate
+// counts. The scope comes from the profile file only.
+test('UXT_SCOPE does not override the scope, so it cannot narrow a strict run unnoticed', () => {
+  assert.deepEqual(loadProfile({ UXT_PROFILE: profile, UXT_SCOPE: 'a.passes' }).scope, []);
+  assert.deepEqual(loadProfile({ UXT_PROFILE: scoped, UXT_SCOPE: 'a.passes' }).scope, ['a.nightly']);
+  // The whole-catalogue profile still fails a strict run on every row that
+  // did not pass, whatever UXT_SCOPE says.
+  const g = gateProblems([row('a.passes', 'pass'), row('a.lost', 'not run', 'missing echo-target')], false, {
+    UXT_PROFILE: profile,
+    UXT_SCOPE: 'a.passes',
+    UXT_REQUIRE_ALL_PASS: '1',
+  });
+  assert.deepEqual(g.problems.map((p) => p.split(' ')[0]), ['a.lost']);
+});
+
+// Review of #209, B2 at run time: a scoped profile that hands its own
+// feature on still fails it.
+test('runs_elsewhere is ignored in a scoped profile', () => {
+  const self = join(dir, 'self.yaml');
+  writeFileSync(
+    self,
+    [
+      'name: self',
+      'kind: k3d',
+      'portal_url: https://portal.example.test',
+      'admin_url: https://admin.example.test',
+      'idp_issuer: https://idp.example.test/realms/x',
+      'expect_run: true',
+      'scope: [a.nightly]',
+      'runs_elsewhere:',
+      '  a.nightly: self',
+      '',
+    ].join('\n'),
+  );
+  const g = gateProblems([row('a.nightly', 'fail')], false, { UXT_PROFILE: self, UXT_REQUIRE_ALL_PASS: '1' });
+  assert.equal(g.problems.length, 1, g.problems.join('\n'));
+  assert.match(g.problems[0]!, /^a\.nightly \(chrome\): fail/);
 });

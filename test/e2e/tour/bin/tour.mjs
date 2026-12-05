@@ -11,7 +11,7 @@
 // Every option can also be given as a UXT_* variable (UXT_PROFILE,
 // UXT_LEVEL, UXT_ONLY, UXT_AREA, UXT_BROWSERS, UXT_EVIDENCE,
 // UXT_SECRETS_FILE, UXT_OUTPUT_DIR, UXT_REQUIRE_ALL_PASS=1); options win.
-// A profile with scope: (or UXT_SCOPE) runs only the features it lists.
+// A profile with scope: runs only the features it lists (no UXT_SCOPE).
 // --require-all-pass is the release gate of NFR-QA-02: the run fails unless
 // every feature passes (framework/reporter.ts, gateProblems).
 import { spawnSync } from 'node:child_process';
@@ -71,10 +71,10 @@ function catalogue() {
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// The profile's scope (feature IDs; UXT_SCOPE wins, comma-separated), the
-// same lookup as framework/profile.ts: a name under profiles/ or a path.
+// The profile's scope (feature IDs), the same lookup as framework/profile.ts:
+// a name under profiles/ or a path. There is no UXT_SCOPE: the scope is what
+// the gates count as the whole catalogue, so only a profile file sets it.
 function profileScope() {
-  if (env.UXT_SCOPE) return env.UXT_SCOPE.split(',').map((s) => s.trim()).filter(Boolean);
   const name = env.UXT_PROFILE;
   if (!name) return [];
   const path = name.endsWith('.yaml') || name.includes('/') ? (isAbsolute(name) ? name : resolve(name)) : join(root, 'profiles', `${name}.yaml`);

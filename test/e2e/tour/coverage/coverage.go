@@ -234,7 +234,44 @@ func checkProfiles(root string, features []Feature) ([]string, error) {
 	for _, name := range order {
 		problems = append(problems, profiles[name].check(profiles[name].file, features, profiles)...)
 	}
+	problems = append(problems, ungated(features, profiles)...)
 	return problems, nil
+}
+
+// ungated returns a problem for every active feature that no gate profile
+// gates: once the repository has a profile with expect_run (a release gate
+// profile, NFR-QA-02), each active feature needs at least one profile with
+// expect_run that has no scope or lists it in its scope, and that does not
+// hand it on with runs_elsewhere. Scoped profiles can only add to the
+// whole-catalogue profile; a scope on that profile, or a chain of
+// runs_elsewhere that ends nowhere, would leave features without a gate.
+func ungated(features []Feature, profiles map[string]gateProfile) []string {
+	haveGate := false
+	gated := map[string]bool{}
+	for _, p := range profiles {
+		if !p.ExpectRun {
+			continue
+		}
+		haveGate = true
+		for _, ft := range features {
+			if ft.Status != "active" || p.RunsElsewhere[ft.ID] != "" {
+				continue
+			}
+			if len(p.Scope) == 0 || slices.Contains(p.Scope, ft.ID) {
+				gated[ft.ID] = true
+			}
+		}
+	}
+	if !haveGate {
+		return nil
+	}
+	var problems []string
+	for _, ft := range features {
+		if ft.Status == "active" && !gated[ft.ID] {
+			problems = append(problems, fmt.Sprintf("active feature %s is gated by no profile: no profile with expect_run has it in its scope (or has no scope) without handing it on with runs_elsewhere", ft.ID))
+		}
+	}
+	return problems
 }
 
 // gateProfile is the part of a profile the not-run guard needs.
@@ -268,6 +305,9 @@ func (p gateProfile) check(file string, features []Feature, profiles map[string]
 			problems = append(problems, fmt.Sprintf("%s: scope names %s, which is not an active feature", file, id))
 		}
 	}
+	if len(p.Scope) > 0 && len(p.RunsElsewhere) > 0 {
+		problems = append(problems, fmt.Sprintf("%s: a profile with a scope cannot hand features on with runs_elsewhere; leave them out of its scope", file))
+	}
 	for _, id := range sortedKeys(p.RunsElsewhere) {
 		other := p.RunsElsewhere[id]
 		o, ok := profiles[other]
@@ -280,6 +320,8 @@ func (p gateProfile) check(file string, features []Feature, profiles map[string]
 			problems = append(problems, fmt.Sprintf("%s: runs_elsewhere hands %s to profile %s, whose scope does not list it", file, id, other))
 		case !o.ExpectRun:
 			problems = append(problems, fmt.Sprintf("%s: runs_elsewhere hands %s to profile %s, which has no expect_run, so nothing would fail when it does not run", file, id, other))
+		case o.RunsElsewhere[id] != "":
+			problems = append(problems, fmt.Sprintf("%s: runs_elsewhere hands %s to profile %s, which hands it on again (to %s), so no run gates it", file, id, other, o.RunsElsewhere[id]))
 		}
 	}
 	if !p.ExpectRun {

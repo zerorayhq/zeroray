@@ -18,7 +18,7 @@ import { allPanels, byLabel, panelSeries, prometheusSource, provisionedDashboard
 
 /** Counters of observability.md section 3.4, the label each breaks down by, and the values this feature causes. */
 const counters: { metric: string; label: string; values: string[] }[] = [
-  { metric: 'zeroray_controlplane_logins_total', label: 'outcome', values: ['success'] },
+  { metric: 'zeroray_controlplane_logins_total', label: 'outcome', values: ['failure', 'success'] },
   { metric: 'zeroray_controlplane_login_failures_total', label: 'reason', values: ['idp_error'] },
   { metric: 'zeroray_controlplane_policy_denials_total', label: 'reason', values: ['policy_denied', 'second_factor_required'] },
   { metric: 'zeroray_controlplane_access_requests_total', label: 'reason', values: ['approved', 'created'] },

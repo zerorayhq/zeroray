@@ -132,7 +132,10 @@ export function gateProblems(rows: GateRow[], filtered: boolean, env: NodeJS.Pro
     console.warn(`tour: the not-run guard is off: the profile could not be loaded (${err instanceof Error ? err.message : String(err)})`);
     profile = undefined;
   }
-  const elsewhere = profile?.runs_elsewhere ?? {};
+  // A scoped profile cannot hand features on (the tour-coverage guard
+  // refuses it); ignore runs_elsewhere there, so a profile outside the
+  // repository cannot excuse its own features either.
+  const elsewhere = profile && profile.scope.length === 0 ? profile.runs_elsewhere : {};
   for (const r of rows) {
     const other = elsewhere[r.feature.id];
     if (other && r.outcome !== 'pass') hints.push(`${label(r)}: ${r.outcome}; profile ${profile?.name} hands it to profile ${other} (runs_elsewhere), whose run gates it`);

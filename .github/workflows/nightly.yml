@@ -36,7 +36,9 @@ jobs:
     # label added to the pull request) must not cancel a running one.
     concurrency:
       group: nightly-prometheus-operator-${{ github.ref }}
-      cancel-in-progress: true
+      # On main a scheduled or manual run queues behind a running one
+      # instead of cancelling it, as in the end-to-end workflow.
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:

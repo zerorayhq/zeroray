@@ -56,7 +56,9 @@ removes run-scoped data older than 24 hours without running features.
 
 Every profile field can also be set with `UXT_<FIELD>` (upper case; lists
 comma-separated, `UXT_EXISTING_APPS` as JSON), so a pipeline can run the
-tour without a profile file:
+tour without a profile file. The exceptions are `scope`, `runs_elsewhere` and
+`allow_not_run`, which decide what the gates count; only a profile file sets
+them:
 
 ```sh
 UXT_PORTAL_URL=https://portal.example.test UXT_ADMIN_URL=https://admin.example.test \
