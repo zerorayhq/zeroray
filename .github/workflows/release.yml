@@ -25,11 +25,44 @@ env:
   IMAGE_PREFIX: ghcr.io/zerorayhq/zeroray
 
 jobs:
+  # The checks the release job repeats, before the release gate spends two
+  # hours on a run that would be refused anyway: a valid tag, a manual run
+  # from main, an existing tag on the commit the gate will test, release
+  # notes, and the commit on main.
+  preflight:
+    name: Release preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check tag, branch, notes and main
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          ci/scripts/release_meta.py "$TAG" >/dev/null
+          . <(ci/scripts/release_meta.py "$TAG")
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            [ "$GITHUB_REF_NAME" = main ] || { echo "::error::Start a manual release from main."; exit 1; }
+            if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+              git fetch --quiet origin "refs/tags/$TAG:refs/tags/$TAG"
+              [ "$(git rev-parse "$TAG^{commit}")" = "$GITHUB_SHA" ] || {
+                echo "::error::tag $TAG points to $(git rev-parse "$TAG^{commit}"), not to the head of main ($GITHUB_SHA); push the tag again to re-run its release"; exit 1; }
+            fi
+          fi
+          [ -f "$RELEASE_NOTES" ] || { echo "::error::The tag has no release notes: add $RELEASE_NOTES and tag again."; exit 1; }
+          git fetch --quiet origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD || { echo "::error::$TAG is not on main"; exit 1; }
+
   # Release gate (NFR-QA-02, issue #158): the feature tour on k3d with every
   # non-passing feature failing the run, and the nightly workflow's scoped
   # profiles for the features the k3d install cannot provide.
   tour-gate:
     name: Feature tour release gate (NFR-QA-02)
+    needs: preflight
     uses: ./.github/workflows/e2e.yml
     with:
       tour_require_all_pass: true
@@ -37,6 +70,7 @@ jobs:
       contents: read
   nightly-gate:
     name: Nightly tour profiles (NFR-QA-02)
+    needs: preflight
     uses: ./.github/workflows/nightly.yml
     permissions:
       contents: read
