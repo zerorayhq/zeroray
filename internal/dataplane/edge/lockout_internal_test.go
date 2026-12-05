@@ -252,7 +252,7 @@ func TestPEPSessionLockoutHook(t *testing.T) {
 	}
 	exhausted := 0
 	for i := range rateLimitBurst + 10 {
-		// A new user agent every time drops the cached grant, so each
+		// A new user agent every time is a new client context, so each
 		// request needs a decision (section 7.5).
 		rc := &edgev1.RequestContext{ClientIp: "198.51.100.7", UserAgent: fmt.Sprintf("agent-%d", i)}
 		if _, err := f.authorize("alice-token", rc); status.Code(err) == codes.ResourceExhausted {

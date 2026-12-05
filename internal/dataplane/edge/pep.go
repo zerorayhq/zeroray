@@ -71,15 +71,31 @@ type PEP struct {
 	// revocations. Entries re-verify after a change.
 	verifyGen atomic.Uint64
 
-	mu      sync.Mutex
-	entries map[entryKey]*grantEntry
+	mu sync.Mutex
+	// entries holds the grant entries of each session and application,
+	// one per client context (ADR-0077).
+	entries map[appKey]map[string]*grantEntry
 	revs    revocationList
 }
 
-type entryKey struct {
+// appKey names a session's use of one application.
+type appKey struct {
 	session [32]byte
 	app     string
 }
+
+// entryKey names a grant entry: a session's use of one application from
+// one client context, the context hash of api/spec/access-grant.md
+// section 2.1 that the entry's grant is bound to (ADR-0077).
+type entryKey struct {
+	appKey
+	ctx string
+}
+
+// maxContextsPerApp bounds the client contexts a session keeps grants
+// for per application on one replica (ADR-0077). A new context beyond it
+// drops the least recently used one with its streams.
+const maxContextsPerApp = 4
 
 // ErrUnauthenticated means the session is unknown, ended or expired.
 var ErrUnauthenticated = errors.New("edge: session not valid")
@@ -113,6 +129,12 @@ type grantEntry struct {
 	transport *http.Transport
 
 	inflight chan struct{} // capacity 1: one authorization at a time
+
+	// used is the clock time (Unix nanoseconds) the entry was created or
+	// last asked for; it picks the entry to drop when a session has too
+	// many client contexts for an application, without taking e.mu
+	// under p.mu.
+	used atomic.Int64
 
 	mu       sync.Mutex
 	ready    bool
@@ -175,22 +197,54 @@ func contextHash(rc *edgev1.RequestContext) string {
 // GetSession and Authorize when no cached grant is usable. It returns a
 // Denial on a deny decision, ErrUnauthenticated for an invalid session, and
 // a gRPC status error when the control plane cannot decide.
+//
+// Grants are cached per client context (ADR-0077): a request from a client
+// IP or user agent the session holds no grant for is re-authorized at once
+// (section 7.5) under its own entry, and the grants and streams of the
+// session's other contexts are left alone, so that concurrent connections
+// of one client that arrive with different source addresses do not tear
+// down each other's streams.
 func (p *PEP) Authorize(ctx context.Context, token string, app *edgev1.Application, rc *edgev1.RequestContext) (*Grant, *edgev1.Denial, error) {
-	key := entryKey{session: SessionKey(token), app: app.GetApplicationId()}
 	ch := contextHash(rc)
+	key := entryKey{appKey: appKey{session: SessionKey(token), app: app.GetApplicationId()}, ctx: ch}
 	now := p.clock()
 
 	p.mu.Lock()
 	if p.entries == nil {
-		p.entries = map[entryKey]*grantEntry{}
+		p.entries = map[appKey]map[string]*grantEntry{}
 	}
-	e := p.entries[key]
+	ctxs := p.entries[key.appKey]
+	if ctxs == nil {
+		ctxs = map[string]*grantEntry{}
+		p.entries[key.appKey] = ctxs
+	}
+	e := ctxs[ch]
+	var evict *grantEntry
+	others := len(ctxs)
 	if e == nil {
 		e = &grantEntry{p: p, key: key, token: token, app: app, inflight: make(chan struct{}, 1), streams: map[*trackedConn]struct{}{}}
 		e.transport = p.newTransport(e)
-		p.entries[key] = e
+		if len(ctxs) >= maxContextsPerApp {
+			for _, o := range ctxs {
+				if evict == nil || o.used.Load() < evict.used.Load() {
+					evict = o
+				}
+			}
+		}
+		ctxs[ch] = e
+	} else {
+		others--
 	}
+	e.used.Store(now.UnixNano())
 	p.mu.Unlock()
+	if evict != nil {
+		// Too many client contexts: drop the least recently used one.
+		evict.mu.Lock()
+		if !evict.closed {
+			p.dropLocked(evict)
+		}
+		evict.mu.Unlock()
+	}
 
 	// Only one authorization per entry runs at a time, but e.mu is never
 	// held across calls to the control plane: revocation and renewal take
@@ -220,12 +274,11 @@ func (p *PEP) Authorize(ctx context.Context, token string, app *edgev1.Applicati
 		e.mu.Unlock()
 		return &Grant{e: e}, nil, nil
 	}
-	if e.ready && e.ctxHash != ch {
-		// Client IP or user agent changed: drop the grant and its streams
-		// and re-authorize (section 7.5, section 8.4).
-		p.Logger.InfoContext(ctx, "client context changed; re-authorizing", "session_id", e.session.GetSessionId(), "application_id", app.GetApplicationId())
-		e.closeStreamsLocked()
-		e.ready = false
+	if !e.ready && others > 0 {
+		// The session holds grants for this application from other
+		// client contexts only: re-authorize for this one (section 7.5,
+		// section 8.4) and keep the others (ADR-0077).
+		p.Logger.InfoContext(ctx, "client context changed; re-authorizing", "application_id", app.GetApplicationId(), "contexts", others+1)
 	}
 	e.mu.Unlock()
 
@@ -237,10 +290,7 @@ func (p *PEP) Authorize(ctx context.Context, token string, app *edgev1.Applicati
 	)
 	ok, _, lockStart := p.decisions.take(string(key.session[:]), now, p.Lockout != nil)
 	if lockStart && p.Lockout != nil {
-		e.mu.Lock()
-		s := e.session
-		e.mu.Unlock()
-		p.Lockout(ctx, rc, s)
+		p.Lockout(ctx, rc, p.sessionOf(e))
 	}
 	if ok {
 		g, gs, denial, err = p.decide(ctx, token, app, rc)
@@ -534,10 +584,49 @@ func (p *PEP) dropLocked(e *grantEntry) {
 	e.closed = true
 	e.transport.CloseIdleConnections()
 	p.mu.Lock()
-	if p.entries[e.key] == e {
-		delete(p.entries, e.key)
+	if ctxs := p.entries[e.key.appKey]; ctxs[e.key.ctx] == e {
+		delete(ctxs, e.key.ctx)
+		if len(ctxs) == 0 {
+			delete(p.entries, e.key.appKey)
+		}
 	}
 	p.mu.Unlock()
+}
+
+// allEntries returns every grant entry. p.mu must not be held.
+func (p *PEP) allEntries() []*grantEntry {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var all []*grantEntry
+	for _, ctxs := range p.entries {
+		for _, e := range ctxs {
+			all = append(all, e)
+		}
+	}
+	return all
+}
+
+// sessionOf returns the session of e's grant or, while e has none yet,
+// of another client context's grant for the same session and
+// application; nil when there is none. No lock may be held.
+func (p *PEP) sessionOf(e *grantEntry) *edgev1.Session {
+	p.mu.Lock()
+	cands := []*grantEntry{e}
+	for _, o := range p.entries[e.key.appKey] {
+		if o != e {
+			cands = append(cands, o)
+		}
+	}
+	p.mu.Unlock()
+	for _, c := range cands {
+		c.mu.Lock()
+		s := c.session
+		c.mu.Unlock()
+		if s != nil {
+			return s
+		}
+	}
+	return nil
 }
 
 func (e *grantEntry) closeStreamsLocked() {
@@ -659,14 +748,8 @@ func (p *PEP) DropSession(token string) {
 // closeMatching closes and removes every entry for which match is true.
 // match runs with the entry locked.
 func (p *PEP) closeMatching(match func(*grantEntry) bool) int {
-	p.mu.Lock()
-	all := make([]*grantEntry, 0, len(p.entries))
-	for _, e := range p.entries {
-		all = append(all, e)
-	}
-	p.mu.Unlock()
 	n := 0
-	for _, e := range all {
+	for _, e := range p.allEntries() {
 		e.mu.Lock()
 		if !e.closed && match(e) {
 			p.dropLocked(e)
@@ -727,13 +810,7 @@ func (p *PEP) ApplyRevocations(revs []*edgev1.Revocation) {
 }
 
 func (p *PEP) closeStreamsOfRay(id string) {
-	p.mu.Lock()
-	all := make([]*grantEntry, 0, len(p.entries))
-	for _, e := range p.entries {
-		all = append(all, e)
-	}
-	p.mu.Unlock()
-	for _, e := range all {
+	for _, e := range p.allEntries() {
 		e.smu.Lock()
 		for c := range e.streams {
 			if c.ray == id {
@@ -763,13 +840,9 @@ func (p *PEP) RenewLoop(ctx context.Context) {
 func (p *PEP) renewDue(ctx context.Context) {
 	now := p.clock()
 	p.mu.Lock()
-	all := make([]*grantEntry, 0, len(p.entries))
-	for _, e := range p.entries {
-		all = append(all, e)
-	}
 	p.revs.prune(now)
 	p.mu.Unlock()
-	for _, e := range all {
+	for _, e := range p.allEntries() {
 		e.mu.Lock()
 		if e.closed || !e.ready || e.renewing {
 			e.mu.Unlock()

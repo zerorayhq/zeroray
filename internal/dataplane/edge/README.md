@@ -10,7 +10,7 @@ proxy into tunnel streams.
 | `edge.go` | `Edge`, public listener, routing by `Host`, certificate selection |
 | `linklistener.go`, `links.go`, `identity.go` | Edge link listener (8443), join, replica identity and renewal, gRPC over accepted links |
 | `watch.go`, `config.go` | `WatchConfig` and `WatchRevocations` loops, materialized configuration |
-| `pep.go` | Access grants per session and application, renewal, revocation, degraded mode |
+| `pep.go` | Access grants per session, application and client context (ADR-0077), renewal, revocation, degraded mode |
 | `portal.go`, `session.go`, `seal.go` | Portal API, cookies, CSRF, handoff tickets (ADR-0022) |
 | `accessrequests.go` | Time-limited access requests (ADR-0069): the four IF-6 operations relayed to the Edge API `AccessRequestService` |
 | `handoff.go` | Handoff binding cookie on application hosts, sealed login state (ADR-0043) |
