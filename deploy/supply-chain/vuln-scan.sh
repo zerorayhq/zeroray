@@ -5,10 +5,11 @@
 #
 #   deploy/supply-chain/vuln-scan.sh <out-dir> <image-ref>...
 #
-# For every image reference (registry:tag or registry@digest) and every
-# platform in PLATFORMS (default linux/amd64,linux/arm64) the script scans the
-# platform image in the registry with the pinned Trivy (tools.sh) and writes
-# to <out-dir>:
+# For every image reference (registry:tag or registry@digest), which must be
+# a multi-platform index containing every platform of PLATFORMS (default
+# linux/amd64,linux/arm64), the script scans every platform image of the index
+# (index_platforms.py; buildx attestation entries are skipped) in the registry
+# with the pinned Trivy (tools.sh) and writes to <out-dir>:
 #
 #   <name>_<os>-<arch>.trivy.json   Trivy's JSON report
 #   <name>_<os>-<arch>.sarif        the same findings as SARIF
@@ -18,9 +19,10 @@
 #
 # and then applies the policy (vuln_gate.py with vuln-exceptions.json): it
 # exits 1 when an image has a CRITICAL vulnerability with a fix available
-# that no valid exception covers, and 0 otherwise; HIGH and unfixed findings
-# are reported, not enforced. A platform missing from an image, a scan error
-# or a malformed exceptions file fails as well.
+# or an operating system past its end of life that no valid exception
+# covers, and 0 otherwise; HIGH and unfixed findings are reported, not
+# enforced. A reference that is not an index, a missing platform, a scan
+# error, an empty report or a malformed exceptions file fails as well.
 #
 # Registry credentials come from the Docker configuration (docker login).
 #
@@ -64,10 +66,14 @@ for ref in "$@"; do
   repo=$(image_repo "$ref")
   index=$(crane "${crane_flags[@]}" digest "$ref") || sc_die "cannot resolve $ref"
   name=$(image_name "$ref")
-  IFS=, read -r -a plats <<<"$PLATFORMS"
+  # Every platform image of the pushed index is scanned, not only the
+  # expected ones; the reference must be an index, and every platform of
+  # PLATFORMS must be in it (WS12 acceptance criteria: amd64 and arm64).
+  manifest=$(crane "${crane_flags[@]}" manifest "$repo@$index") || sc_die "cannot read the manifest of $ref"
+  plats_text=$(python3 "$SUPPLY_CHAIN_DIR/index_platforms.py" "$ref" "$PLATFORMS" <<<"$manifest") \
+    || sc_die "$ref: the image index does not have the platforms the release publishes; see above"
+  mapfile -t plats <<<"$plats_text"
   for p in "${plats[@]}"; do
-    # Every release image is published for every platform (WS12 acceptance
-    # criteria), so a missing platform fails instead of being skipped.
     pd=$(crane "${crane_flags[@]}" digest --platform "$p" "$repo@$index") || sc_die "$ref has no $p image"
     base="${name}_${p//\//-}"
     sc_log "scanning $repo@$pd ($p)"

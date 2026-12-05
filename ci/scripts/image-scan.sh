@@ -5,9 +5,8 @@
 #
 #   ci/scripts/image-scan.sh <out-dir> <image-prefix> <image-tag>
 #
-# The images are the three components and, when deploy/acme-ca is on the
-# commit, the chart's ACME CA (ADR-0056): the same list as the release's
-# supply-chain step and its release notes. Writes the per-image reports,
+# The images are those "make print-images" names: the three components and,
+# when deploy/acme-ca is on the commit, the chart's ACME CA (ADR-0056). Writes the per-image reports,
 # report.md and summary.txt to <out-dir> and exits non-zero when the policy
 # refuses the images (a critical vulnerability with a fix and no valid
 # exception) or the scan cannot run. Registry credentials come from the
@@ -20,8 +19,10 @@ out=$1
 prefix=$2
 tag=$3
 [[ -n "$prefix" && -n "$tag" ]] || { echo "image scan: FAIL: empty image prefix or tag" >&2; exit 2; }
-images=(controlplane dataplane ray)
-if [[ -f deploy/acme-ca/Dockerfile ]]; then images+=(acme-ca); fi
+# The image list comes from the Makefile, the same list images-multiarch
+# builds, so a new release image cannot be left out of the scan.
+read -r -a images <<<"$(make --no-print-directory -s print-images)"
+[[ ${#images[@]} -gt 0 ]] || { echo "image scan: FAIL: make print-images printed no image" >&2; exit 1; }
 
 refs=()
 for image in "${images[@]}"; do

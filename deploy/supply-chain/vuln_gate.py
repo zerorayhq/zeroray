@@ -17,12 +17,18 @@ Policy:
   it.
 - HIGH vulnerabilities with a fix are reported and annotated as warnings;
   vulnerabilities without a fix, of any severity, are reported only.
-- An operating system past its end of life (Trivy "EOSL") is reported as a
-  warning: its vulnerabilities are no longer tracked, so a clean result there
-  means little.
-- Exceptions (vuln-exceptions.json) need a reason and an expiry date at most
-  EXCEPTION_MAX_DAYS ahead; an expired exception no longer applies and is
-  reported, as is one that matches nothing.
+- An operating system past its end of life (Trivy "EOSL") fails the scan
+  unless an end-of-life exception names the image: the scanner still checks
+  the distribution's frozen security data, but misses every vulnerability
+  published after the end of life, so a clean result there means little.
+- A report without results, or with a detected operating system but no
+  result for its packages, is refused (the image was not really scanned).
+- Exceptions (vuln-exceptions.json) are of two kinds. A vulnerability
+  exception names the vulnerability ID, the images and the package; an
+  end-of-life exception has "eosl": true and the images. Both need a reason
+  and an expiry date, at most EXCEPTION_MAX_DAYS (vulnerability) or
+  EOSL_EXCEPTION_MAX_DAYS (end of life) ahead; an expired exception no longer
+  applies and is reported, as is one that matches nothing.
 
 Writes <out>/report.md (Markdown, for the release asset and the job summary)
 and <out>/summary.txt (one line, for the release notes). Exit codes: 0 pass,
@@ -38,15 +44,58 @@ import re
 import sys
 
 EXCEPTION_MAX_DAYS = 180
+# An end-of-life base gets shorter exceptions: it stays an open finding (F13)
+# that needs a plan, not a standing acceptance.
+EOSL_EXCEPTION_MAX_DAYS = 90
 # High findings printed to the log (all are in report.md).
 MAX_HIGH_LINES = 20
-EXCEPTION_KEYS = {"id", "images", "package", "reason", "expires"}
+VULN_EXCEPTION_KEYS = {"id", "images", "package", "reason", "expires"}
+EOSL_EXCEPTION_KEYS = {"eosl", "images", "reason", "expires"}
 ID_PATTERN = re.compile(r"^[A-Z][A-Z0-9]*-[0-9A-Za-z][0-9A-Za-z-]*$")
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN")
 
 
 class InputError(Exception):
     pass
+
+
+def exception_label(e):
+    if e.get("eosl"):
+        return f"end-of-life base of {', '.join(e['images'])}"
+    return f"{e['id']} ({', '.join(e['images'])}, {e['package']})"
+
+
+def check_exception(e, where, today):
+    """Returns (errors, expires date or None) for one exception entry."""
+    errors = []
+    eosl = e.get("eosl") is True
+    allowed = EOSL_EXCEPTION_KEYS if eosl else VULN_EXCEPTION_KEYS
+    unknown = set(e) - allowed
+    if unknown:
+        errors.append(f"{where}: unknown keys {sorted(unknown)}"
+                      + (" (an end-of-life exception has eosl, images, reason and expires)" if eosl else ""))
+    if "eosl" in e and not eosl:
+        errors.append(f"{where}: eosl must be true")
+    if not eosl:
+        vid = e.get("id")
+        if not isinstance(vid, str) or not ID_PATTERN.match(vid):
+            errors.append(f"{where}: id must be a vulnerability ID such as CVE-2026-12345")
+        if not isinstance(e.get("package"), str) or not e.get("package"):
+            errors.append(f"{where}: package must name the affected package")
+    images = e.get("images")
+    if not isinstance(images, list) or not images or not all(isinstance(x, str) and x for x in images):
+        errors.append(f"{where}: images must be a non-empty list of image names")
+    reason = e.get("reason")
+    if not isinstance(reason, str) or len(reason.strip()) < 20:
+        errors.append(f"{where}: reason must explain why the finding is accepted (at least 20 characters)")
+    try:
+        expires = datetime.date.fromisoformat(e.get("expires", ""))
+    except (TypeError, ValueError):
+        return errors + [f"{where}: expires must be a date YYYY-MM-DD"], None
+    limit = EOSL_EXCEPTION_MAX_DAYS if eosl else EXCEPTION_MAX_DAYS
+    if expires > today + datetime.timedelta(days=limit):
+        errors.append(f"{where}: expires {expires} is more than {limit} days ahead")
+    return errors, expires
 
 
 def load_exceptions(path, today):
@@ -64,29 +113,10 @@ def load_exceptions(path, today):
         if not isinstance(e, dict):
             errors.append(f"{where}: not an object")
             continue
-        unknown = set(e) - EXCEPTION_KEYS
-        if unknown:
-            errors.append(f"{where}: unknown keys {sorted(unknown)}")
-        vid = e.get("id")
-        if not isinstance(vid, str) or not ID_PATTERN.match(vid):
-            errors.append(f"{where}: id must be a vulnerability ID such as CVE-2026-12345")
-        images = e.get("images", [])
-        if not isinstance(images, list) or not all(isinstance(x, str) and x for x in images):
-            errors.append(f"{where}: images must be a list of image names (empty or absent: every image)")
-        if "package" in e and (not isinstance(e["package"], str) or not e["package"]):
-            errors.append(f"{where}: package must be a package name")
-        reason = e.get("reason")
-        if not isinstance(reason, str) or len(reason.strip()) < 20:
-            errors.append(f"{where}: reason must explain why the finding is accepted (at least 20 characters)")
-        try:
-            expires = datetime.date.fromisoformat(e.get("expires", ""))
-        except (TypeError, ValueError):
-            errors.append(f"{where}: expires must be a date YYYY-MM-DD")
-            continue
-        if expires > today + datetime.timedelta(days=EXCEPTION_MAX_DAYS):
-            errors.append(f"{where}: expires {expires} is more than {EXCEPTION_MAX_DAYS} days ahead")
-            continue
-        (expired if expires < today else valid).append(e)
+        errs, expires = check_exception(e, where, today)
+        errors += errs
+        if not errs:
+            (expired if expires < today else valid).append(e)
     if errors:
         raise InputError("\n".join(errors))
     return valid, expired
@@ -122,18 +152,30 @@ def has_fix(v):
 
 
 def findings(report_path):
-    """Returns (os description, eosl flag, list of finding dicts)."""
+    """Returns (os description, eosl flag, list of finding dicts).
+
+    Refuses a report that has no results at all, or that detected an
+    operating system but has no result for its packages: such a report
+    means the scan did not look at the image, not that the image is clean.
+    """
     try:
         with open(report_path) as f:
             doc = json.load(f)
     except (OSError, ValueError) as e:
         raise InputError(f"{report_path}: {e}") from e
-    if not isinstance(doc, dict) or ("Results" not in doc and "ArtifactName" not in doc):
+    if not isinstance(doc, dict) or "ArtifactName" not in doc:
         raise InputError(f"{report_path}: not a Trivy JSON report")
+    results = doc.get("Results")
+    if not isinstance(results, list) or not results:
+        raise InputError(f"{report_path}: the report has no results; the image was not scanned")
     os_info = (doc.get("Metadata") or {}).get("OS") or {}
+    if os_info and not any(isinstance(r, dict) and r.get("Class") == "os-pkgs" for r in results):
+        raise InputError(f"{report_path}: the scanner detected an operating system but reported no result "
+                         "for its packages")
     os_desc = " ".join(x for x in (os_info.get("Family"), os_info.get("Name")) if x) or "-"
     out = []
-    for result in doc.get("Results") or []:
+    for result in results:
+        os_pkgs = result.get("Class") == "os-pkgs"
         for v in result.get("Vulnerabilities") or []:
             sev = (v.get("Severity") or "UNKNOWN").upper()
             out.append({
@@ -143,32 +185,34 @@ def findings(report_path):
                 "fixed": v.get("FixedVersion", ""),
                 "severity": sev if sev in SEVERITIES else "UNKNOWN",
                 "fix": has_fix(v),
-                "target": result.get("Target", ""),
+                # The OS target names the per-platform image digest; report
+                # rows merge platforms, so it is shown as "OS packages".
+                "target": "OS packages" if os_pkgs else result.get("Target", ""),
                 "title": (v.get("Title") or "").replace("|", "/").replace("\n", " ")[:120],
             })
     return os_desc, bool(os_info.get("EOSL")), out
 
 
 def matches(exc, image, f):
-    if exc["id"] != f["id"]:
-        return False
-    if exc.get("images") and image not in exc["images"]:
-        return False
-    if exc.get("package") and exc["package"] != f["package"]:
-        return False
-    return True
+    return (not exc.get("eosl") and exc["id"] == f["id"] and image in exc["images"]
+            and exc["package"] == f["package"])
 
 
 def evaluate(images, valid, expired):
-    """Returns the evaluation as a dict (rows per platform image, grouped findings, warnings)."""
-    rows, grouped, warnings = [], {}, []
+    """Returns the evaluation as a dict (rows per platform image, grouped findings, end-of-life bases,
+    warnings)."""
+    rows, grouped, warnings, eosl_rows = [], {}, [], []
     used = set()
     for ref, platform, digest, report in images:
         name = image_name(ref)
         os_desc, eosl, found = findings(report)
+        eosl_exc = None
         if eosl:
-            warnings.append(f"{name} ({platform}): the operating system {os_desc} is past its end of life; "
-                            "its vulnerabilities are no longer tracked")
+            eosl_exc = next((i for i, e in enumerate(valid) if e.get("eosl") and name in e["images"]), None)
+            if eosl_exc is not None:
+                used.add(eosl_exc)
+            eosl_rows.append({"image": name, "platform": platform, "os": os_desc,
+                              "exception": valid[eosl_exc] if eosl_exc is not None else None})
         counts = {"blocking": 0, "excepted": 0}
         for sev in SEVERITIES:
             counts[sev, True] = counts[sev, False] = 0
@@ -189,37 +233,45 @@ def evaluate(images, valid, expired):
             if cls in ("blocking", "excepted"):
                 counts[cls] += 1
             if cls:
-                key = (cls, name, f["id"], f["package"], f["installed"], f["target"].split(" (")[0])
-                g = grouped.setdefault(key, dict(f, image=name, cls=cls, platforms=[]))
-                if platform not in g["platforms"]:
-                    g["platforms"].append(platform)
+                # One finding per image, vulnerability and package, whatever
+                # the platform or the binary it was found in.
+                key = (cls, name, f["id"], f["package"])
+                g = grouped.setdefault(key, dict(f, image=name, cls=cls, platforms=[], installed=[], fixed=[],
+                                                 targets=[]))
+                for field, value in (("platforms", platform), ("installed", f["installed"]),
+                                     ("fixed", f["fixed"]), ("targets", f["target"])):
+                    if value and value not in g[field]:
+                        g[field].append(value)
         rows.append({"image": name, "platform": platform, "digest": digest, "os": os_desc,
-                     "eosl": eosl, "counts": counts})
+                     "eosl": eosl, "eosl_excepted": eosl_exc is not None, "counts": counts})
     for e in expired:
-        warnings.append(f"exception {e['id']} expired on {e['expires']} and no longer applies")
+        warnings.append(f"exception {exception_label(e)} expired on {e['expires']} and no longer applies")
     for i, e in enumerate(valid):
         if i not in used:
-            warnings.append(f"exception {e['id']} (expires {e['expires']}) matches no finding; remove it")
-    return {"rows": rows, "findings": list(grouped.values()), "warnings": warnings}
+            warnings.append(f"exception {exception_label(e)} (expires {e['expires']}) matches no finding; remove it")
+    return {"rows": rows, "findings": list(grouped.values()), "eosl": eosl_rows, "warnings": warnings}
 
 
 def summary_line(ev, scanner, db_updated):
     def n(cls):
         return sum(1 for f in ev["findings"] if f["cls"] == cls)
 
-    status = "FAIL" if n("blocking") else "PASS"
+    eosl_open = sorted({r["image"] for r in ev["eosl"] if r["exception"] is None})
+    status = "FAIL" if n("blocking") or eosl_open else "PASS"
+    eosl = f", end-of-life base without an exception: {', '.join(eosl_open)}" if eosl_open else ""
     return (f"{status}: {n('blocking')} critical with a fix, {n('high')} high with a fix, "
-            f"{n('nofix')} critical or high without a fix, {n('excepted')} excepted "
+            f"{n('nofix')} critical or high without a fix, {n('excepted')} excepted{eosl} "
             f"({len(ev['rows'])} platform images; {scanner}, database {db_updated})")
 
 
 def finding_table(fs):
-    lines = ["| Image | Platforms | Severity | ID | Package | Installed | Fixed in | Target | Title |",
+    lines = ["| Image | Platforms | Severity | ID | Package | Installed | Fixed in | Found in | Title |",
              "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for f in sorted(fs, key=lambda f: (f["image"], SEVERITIES.index(f["severity"]), f["id"], f["package"])):
-        plats = ", ".join(sorted(p.split("/")[-1] for p in f["platforms"]))
+        plats = ", ".join(sorted(p.split("/", 1)[-1] for p in f["platforms"]))
         lines.append(f"| {f['image']} | {plats} | {f['severity']} | {f['id']} | {f['package']} | "
-                     f"{f['installed']} | {f['fixed'] or '-'} | {f['target'].split(' (')[0]} | {f['title']} |")
+                     f"{', '.join(f['installed'])} | {', '.join(f['fixed']) or '-'} | {', '.join(f['targets'])} | "
+                     f"{f['title']} |")
     return lines
 
 
@@ -229,19 +281,31 @@ def report_md(ev, scanner, db_updated):
         by.setdefault(f["cls"], []).append(f)
     out = ["# Image vulnerability scan", "",
            f"Result: **{summary_line(ev, scanner, db_updated)}**", "",
-           "Policy (ADR-0078): a CRITICAL vulnerability with a fix available fails the release unless "
-           "`deploy/supply-chain/vuln-exceptions.json` has a valid exception for it; HIGH vulnerabilities "
+           "Policy (ADR-0078): a CRITICAL vulnerability with a fix available, or an operating system past its "
+           "end of life, fails the release unless `deploy/supply-chain/vuln-exceptions.json` has a valid "
+           "exception for it; HIGH vulnerabilities "
            "with a fix and all vulnerabilities without a fix are reported. The counts per platform image include "
            "findings covered by an exception.", "",
            "| Image | Platform | Digest | OS | Critical (fix / no fix) | High (fix / no fix) | Medium | Low | Unknown | Excepted |",
            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for r in ev["rows"]:
         c = r["counts"]
-        os_desc = r["os"] + (" (end of life)" if r["eosl"] else "")
+        os_desc = r["os"] + ((" (end of life, excepted)" if r["eosl_excepted"] else " (end of life)")
+                             if r["eosl"] else "")
         out.append(f"| {r['image']} | {r['platform']} | `{r['digest']}` | {os_desc} | "
                    f"{c['CRITICAL', True]} / {c['CRITICAL', False]} | {c['HIGH', True]} / {c['HIGH', False]} | "
                    f"{c['MEDIUM', True] + c['MEDIUM', False]} | {c['LOW', True] + c['LOW', False]} | "
                    f"{c['UNKNOWN', True] + c['UNKNOWN', False]} | {c['excepted']} |")
+    if ev["eosl"]:
+        out += ["", "## End-of-life operating systems", "",
+                "The scanner still checks these against the distribution's last security data, but misses "
+                "every vulnerability published after the end of life. Each needs an expiring exception "
+                "(`\"eosl\": true`) or the scan fails.", ""]
+        for r in ev["eosl"]:
+            e = r["exception"]
+            state = (f"excepted until {e['expires']}: {e['reason']}" if e
+                     else "**blocking: no valid end-of-life exception**")
+            out.append(f"- {r['image']} ({r['platform']}), {r['os']}: {state}")
     sections = (("blocking", "Blocking: critical with a fix"), ("excepted", "Covered by an exception"),
                 ("high", "High with a fix (reported)"), ("nofix", "Critical or high without a fix (reported)"))
     for cls, title in sections:
@@ -285,12 +349,21 @@ def main(argv=None):
             highs += 1
             if highs > MAX_HIGH_LINES:
                 continue
-        msg = (f"{f_['image']}: {f_['severity']} {f_['id']} in {f_['package']} {f_['installed']}, "
-               f"fixed in {f_['fixed']}")
+        msg = (f"{f_['image']}: {f_['severity']} {f_['id']} in {f_['package']} {', '.join(f_['installed'])}, "
+               f"fixed in {', '.join(f_['fixed'])}")
         print(f"::{level}::{msg}" if annotate else f"{level}: {msg}")
     if highs > MAX_HIGH_LINES:
         msg = f"{highs - MAX_HIGH_LINES} more high vulnerabilities with a fix; see report.md"
         print(f"::warning::{msg}" if annotate else f"warning: {msg}")
+    for r in ev["eosl"]:
+        e = r["exception"]
+        if e:
+            level, msg = "warning", (f"{r['image']} ({r['platform']}): {r['os']} is past its end of life "
+                                     f"(exception until {e['expires']})")
+        else:
+            level, msg = "error", (f"{r['image']} ({r['platform']}): {r['os']} is past its end of life and no "
+                                   "valid end-of-life exception covers it")
+        print(f"::{level}::{msg}" if annotate else f"{level}: {msg}")
     for w in ev["warnings"]:
         print(f"::warning::{w}" if annotate else f"warning: {w}")
     print(line)

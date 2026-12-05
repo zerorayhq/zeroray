@@ -7,11 +7,13 @@ the workflow.
 """
 
 import os
+import re
 import subprocess
 import tempfile
 import unittest
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "image-scan.sh")
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 STUB = """#!/usr/bin/env bash
 echo "$*" >> "$CALLS"
@@ -28,6 +30,11 @@ class ImageScanTest(unittest.TestCase):
         os.makedirs(sc)
         with open(os.path.join(sc, "vuln-scan.sh"), "w") as f:
             f.write(STUB)
+        self.makefile("controlplane dataplane ray")
+
+    def makefile(self, images):
+        with open(os.path.join(self.root, "Makefile"), "w") as f:
+            f.write(f"print-images:\n\t@echo {images}\n")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -50,12 +57,28 @@ class ImageScanTest(unittest.TestCase):
                                               "ghcr.io/o/p/ray:0.1.0"]])
         self.assertTrue(os.path.isdir(os.path.join(self.root, "out")))
 
-    def test_scans_the_acme_ca_when_it_is_built_supply_chain(self):
-        os.makedirs(os.path.join(self.root, "deploy", "acme-ca"))
-        with open(os.path.join(self.root, "deploy", "acme-ca", "Dockerfile"), "w") as f:
-            f.write("FROM scratch\n")
+    def test_scans_the_images_the_makefile_names_supply_chain(self):
+        self.makefile("controlplane dataplane ray acme-ca")
         self.assertEqual(self.run_step("out", "localhost:5000/zeroray", "nightly").returncode, 0)
         self.assertEqual(self.calls_made()[0][-1], "localhost:5000/zeroray/acme-ca:nightly")
+
+    def test_empty_image_list_fails_supply_chain(self):
+        self.makefile("")
+        self.assertEqual(self.run_step("out", "ghcr.io/o/p", "0.1.0").returncode, 1)
+        self.assertEqual(self.calls_made(), [])
+
+    def test_print_images_matches_what_images_multiarch_pushes_supply_chain(self):
+        """make print-images (the scan's list) names exactly the images images-multiarch tags with the
+        image prefix (the release's push), so the two cannot drift apart."""
+        listed = subprocess.run(["make", "--no-print-directory", "-s", "print-images"], cwd=REPO, check=True,
+                                capture_output=True, text=True).stdout.split()
+        dry = subprocess.run(["make", "--no-print-directory", "-n", "images-multiarch", "SKIP_WEB_BUILD=1",
+                              "IMAGE_PREFIX=prefix.test/z", "VERSION=v9.9.9"], cwd=REPO, check=True,
+                             capture_output=True, text=True).stdout
+        pushed = re.findall(r"-t prefix\.test/z/([a-z0-9-]+):v9\.9\.9", dry)
+        self.assertTrue(pushed)
+        self.assertEqual(sorted(listed), sorted(set(pushed)))
+        self.assertIn("ray", listed)
 
     def test_policy_failure_fails_the_step_supply_chain(self):
         res = self.run_step("out", "ghcr.io/o/p", "0.1.0", STUB_RC="1")

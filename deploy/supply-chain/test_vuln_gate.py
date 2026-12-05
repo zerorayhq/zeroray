@@ -149,26 +149,29 @@ class VulnGateTest(unittest.TestCase):
     def test_exception_for_another_image_or_package_does_not_apply_supply_chain(self):
         for scope in ({"images": ["acme-ca"]}, {"package": "libother"}):
             with self.subTest(scope=scope):
-                self.write_exceptions([dict({"id": "CVE-2026-1", "reason": "not reachable in that image at all",
+                self.write_exceptions([dict({"id": "CVE-2026-1", "images": ["ray"], "package": "libssl3t64",
+                                             "reason": "not reachable in that image at all",
                                              "expires": "2027-01-31"}, **scope)])
                 rc = self.run_gate(self.both(report([vuln("CVE-2026-1", "libssl3t64", "CRITICAL", "3.5.6")])))
                 self.assertEqual(rc, 1)
                 self.assertIn("matches no finding", self.report_md())
 
     def test_expired_exception_no_longer_applies_supply_chain(self):
-        self.write_exceptions([{"id": "CVE-2026-1", "reason": "accepted until the upstream fix",
-                                "expires": "2026-12-04"}])
+        self.write_exceptions([{"id": "CVE-2026-1", "images": ["ray"], "package": "libssl3t64",
+                                "reason": "accepted until the upstream fix", "expires": "2026-12-04"}])
         rc = self.run_gate(self.both(report([vuln("CVE-2026-1", "libssl3t64", "CRITICAL", "3.5.6")])))
         self.assertEqual(rc, 1)
-        self.assertIn("exception CVE-2026-1 expired on 2026-12-04", self.report_md())
+        self.assertIn("exception CVE-2026-1 (ray, libssl3t64) expired on 2026-12-04", self.report_md())
 
     def test_exception_valid_on_its_expiry_day_supply_chain(self):
-        self.write_exceptions([{"id": "CVE-2026-1", "reason": "accepted until the upstream fix",
-                                "expires": "2026-12-05"}])
+        self.write_exceptions([{"id": "CVE-2026-1", "images": ["ray"], "package": "l",
+                                "reason": "accepted until the upstream fix", "expires": "2026-12-05"}])
         self.assertEqual(self.run_gate(self.both(report([vuln("CVE-2026-1", "l", "CRITICAL", "2")]))), 0)
 
     def test_malformed_exceptions_are_refused_supply_chain(self):
-        good = {"id": "CVE-2026-1", "reason": "a reason that is long enough", "expires": "2027-01-31"}
+        good = {"id": "CVE-2026-1", "images": ["ray"], "package": "libssl3t64",
+                "reason": "a reason that is long enough", "expires": "2027-01-31"}
+        eosl = {"eosl": True, "images": ["ray"], "reason": "a reason that is long enough", "expires": "2027-02-01"}
         cases = {
             "missing reason": {k: v for k, v in good.items() if k != "reason"},
             "short reason": dict(good, reason="wontfix"),
@@ -178,6 +181,15 @@ class VulnGateTest(unittest.TestCase):
             "unknown key": dict(good, severity="LOW"),
             "bad id": dict(good, id="libssl"),
             "images not a list": dict(good, images="ray"),
+            "missing images": {k: v for k, v in good.items() if k != "images"},
+            "empty images": dict(good, images=[]),
+            "missing package": {k: v for k, v in good.items() if k != "package"},
+            "empty package": dict(good, package=""),
+            "eosl with id": dict(eosl, id="CVE-2026-1"),
+            "eosl with package": dict(eosl, package="musl"),
+            "eosl without images": {k: v for k, v in eosl.items() if k != "images"},
+            "eosl false": dict(eosl, eosl=False),
+            "eosl beyond 90 days": dict(eosl, expires="2027-03-06"),
         }
         for name, entry in cases.items():
             with self.subTest(name):
@@ -186,12 +198,62 @@ class VulnGateTest(unittest.TestCase):
                 self.assertEqual(rc, 2, name)
                 self.assertIn("FAIL", self.stderr)
 
-    def test_end_of_life_os_is_a_warning_supply_chain(self):
+    def test_end_of_life_os_without_exception_fails_supply_chain(self):
         rc = self.run_gate(self.both(report([], os_family="alpine", os_name="3.18.12", eosl=True)))
-        self.assertEqual(rc, 0)
+        self.assertEqual(rc, 1)
+        self.assertIn("end-of-life base without an exception: ray", self.summary())
         md = self.report_md()
         self.assertIn("alpine 3.18.12 (end of life)", md)
-        self.assertIn("ray (linux/arm64): the operating system alpine 3.18.12 is past its end of life", md)
+        self.assertIn("- ray (linux/arm64), alpine 3.18.12: **blocking: no valid end-of-life exception**", md)
+        self.assertIn("error: ray (linux/amd64): alpine 3.18.12 is past its end of life", self.stdout)
+
+    def test_end_of_life_exception_applies_to_its_images_supply_chain(self):
+        self.write_exceptions([{"eosl": True, "images": ["ray"], "reason": "threat model finding F13, plan agreed",
+                                "expires": "2027-03-05"}])
+        rep_ = report([], os_family="alpine", os_name="3.18.12", eosl=True)
+        self.assertEqual(self.run_gate(self.both(rep_)), 0, self.stdout + self.stderr)
+        md = self.report_md()
+        self.assertIn("alpine 3.18.12 (end of life, excepted)", md)
+        self.assertIn("excepted until 2027-03-05: threat model finding F13", md)
+        # The same exception does not cover another image.
+        self.assertEqual(self.run_gate({("acme-ca", "linux/amd64"): rep_, ("acme-ca", "linux/arm64"): rep_}), 1)
+
+    def test_expired_end_of_life_exception_fails_supply_chain(self):
+        self.write_exceptions([{"eosl": True, "images": ["ray"], "reason": "threat model finding F13, plan agreed",
+                                "expires": "2026-12-04"}])
+        rc = self.run_gate(self.both(report([], os_family="alpine", os_name="3.18.12", eosl=True)))
+        self.assertEqual(rc, 1)
+        self.assertIn("exception end-of-life base of ray expired on 2026-12-04", self.report_md())
+
+    def test_report_without_results_is_refused_supply_chain(self):
+        cases = {
+            "no results": {"ArtifactName": "x", "Metadata": {}},
+            "empty results": {"ArtifactName": "x", "Metadata": {}, "Results": []},
+            "os without os-pkgs result": {"ArtifactName": "x", "Metadata": {"OS": {"Family": "debian", "Name": "13"}},
+                                          "Results": [{"Target": "usr/bin/app", "Class": "lang-pkgs"}]},
+        }
+        for name, doc in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.run_gate(self.both(doc)), 2, name)
+                self.assertIn("ray_linux-", self.stderr)
+
+    def test_findings_merge_across_platforms_and_binaries_supply_chain(self):
+        """One finding per image, vulnerability and package: the OS target carries the per-platform digest and a
+        Go module can sit in two binaries, but neither multiplies the count."""
+        def rep_(digest):
+            return {"ArtifactName": "x", "Metadata": {"OS": {"Family": "debian", "Name": "13.4"}}, "Results": [
+                {"Target": f"reg.test/z/acme-ca@sha256:{digest * 64} (debian 13.4)", "Class": "os-pkgs",
+                 "Vulnerabilities": [vuln("CVE-2026-1", "libssl3t64", "CRITICAL", "3.5.6")]},
+                {"Target": "usr/local/bin/step", "Class": "lang-pkgs",
+                 "Vulnerabilities": [vuln("CVE-2026-9", "github.com/jackc/pgx/v5", "CRITICAL", "5.9.0")]},
+                {"Target": "usr/local/bin/step-ca", "Class": "lang-pkgs",
+                 "Vulnerabilities": [vuln("CVE-2026-9", "github.com/jackc/pgx/v5", "CRITICAL", "5.9.0")]}]}
+        rc = self.run_gate({("acme-ca", "linux/amd64"): rep_("c"), ("acme-ca", "linux/arm64"): rep_("d")})
+        self.assertEqual(rc, 1)
+        self.assertTrue(self.summary().startswith("FAIL: 2 critical with a fix"), self.summary())
+        md = self.report_md()
+        self.assertIn("| acme-ca | amd64, arm64 | CRITICAL | CVE-2026-1 | libssl3t64 | 1.0 | 3.5.6 | OS packages |", md)
+        self.assertIn("| CVE-2026-9 | github.com/jackc/pgx/v5 | 1.0 | 5.9.0 | usr/local/bin/step, usr/local/bin/step-ca |", md)
 
     def test_counts_per_platform_image_supply_chain(self):
         rc = self.run_gate({
@@ -214,6 +276,7 @@ class VulnGateTest(unittest.TestCase):
         self.assertIn("ray_linux-arm64.trivy.json", err.getvalue())
         self.assertFalse(os.path.exists(os.path.join(self.out, "summary.txt")))
         self.assertEqual(self.run_gate({("ray", "linux/amd64"): ["not", "a", "report"]}), 2)
+        self.assertEqual(self.run_gate({("ray", "linux/amd64"): {"Results": []}}), 2)
 
     def test_empty_images_list_is_refused_supply_chain(self):
         path = os.path.join(self.dir, "images.txt")

@@ -45,8 +45,9 @@ with the label `full-e2e`; plain pull request CI stays as it is.
    signatures and the GitHub release, `ci/scripts/image-scan.sh` scans every released image (`controlplane`,
    `dataplane`, `ray` with guacd, `acme-ca`) for linux/amd64 and linux/arm64 with the pinned Trivy
    (`deploy/supply-chain/vuln-scan.sh`). A CRITICAL vulnerability with a fix available and no valid entry in
-   `deploy/supply-chain/vuln-exceptions.json` fails the run; HIGH vulnerabilities with a fix, unfixed ones and
-   end-of-life operating systems are reported. The report goes to the job summary, to the release as
+   `deploy/supply-chain/vuln-exceptions.json` fails the run, and so does an operating system past its end of
+   life without an expiring end-of-life exception; HIGH vulnerabilities with a fix and unfixed ones are
+   reported. The image list is `make print-images`, and every platform of each pushed index is scanned. The report goes to the job summary, to the release as
    `image-scan-report.md` and `image-scan.tar.gz` (JSON, SARIF and table per image and platform), and as one
    line to the release notes' "Artifacts" section. The nightly workflow, which the release gate runs, scans
    images built from the same commit first, so a known finding stops the release before anything is pushed.
