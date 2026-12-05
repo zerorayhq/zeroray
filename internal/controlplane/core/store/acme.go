@@ -20,9 +20,12 @@ type AcmeChallenge struct {
 }
 
 // PutAcmeChallenge creates or replaces the challenge keyed by host and
-// token, and removes challenges that expired before now.
+// token. It removes challenges that expired before now and the other
+// challenges of the same host, so a leftover of an order that never
+// cleaned up (a crashed replica) cannot win over the new one.
 func PutAcmeChallenge(ctx context.Context, q Querier, c AcmeChallenge, now time.Time) error {
-	if _, err := q.Exec(ctx, `DELETE FROM acme_challenges WHERE expires_at <= $1`, now); err != nil {
+	if _, err := q.Exec(ctx, `DELETE FROM acme_challenges WHERE expires_at <= $1 OR (host = $2 AND token <> $3)`,
+		now, c.Host, c.Token); err != nil {
 		return mapErr(err)
 	}
 	_, err := q.Exec(ctx, `INSERT INTO acme_challenges (host, token, type, key_authorization, expires_at)
@@ -135,4 +138,35 @@ func ConnectedConfigStreams(ctx context.Context, q Querier, freshness time.Durat
 		out = append(out, ConfigStream{DataPlaneReplica: x.dp, Capabilities: slices.Clone(x.caps)})
 	}
 	return out, nil
+}
+
+// ReportedRevisions returns the configuration revision of the latest
+// tunnel report of each named data plane replica; a replica without a
+// report is missing.
+func ReportedRevisions(ctx context.Context, q Querier, replicas []string) (map[string]uint64, error) {
+	rows, err := q.Query(ctx, `SELECT replica_id, config_revision FROM dataplane_tunnel_reports WHERE replica_id = ANY($1::text[])`, replicas)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+	out := make(map[string]uint64, len(replicas))
+	for rows.Next() {
+		var (
+			id  string
+			rev int64
+		)
+		if err := rows.Scan(&id, &rev); err != nil {
+			return nil, mapErr(err)
+		}
+		out[id] = nonNegative(rev)
+	}
+	return out, mapErr(rows.Err())
+}
+
+// LockRevisions takes the transaction lock that serializes revisions
+// (BumpRevision takes it too), so checks made after it see every change
+// that committed with an earlier revision.
+func LockRevisions(ctx context.Context, tx Querier) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, revisionLockKey)
+	return mapErr(err)
 }

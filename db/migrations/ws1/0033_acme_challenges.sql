@@ -17,6 +17,11 @@
 --   report intervals belongs to a replica that stopped and does not count as
 --   connected. The challenge publisher reads it to apply the capability gate
 --   and to know whose acknowledgement to wait for.
+--
+-- dataplane_tunnel_reports.config_revision: the configuration revision the
+--   replica named in its latest tunnel report (ReportTunnelsRequest
+--   .config_revision), the acknowledgement the publisher waits for. Existing
+--   rows start at 0 and are rewritten by the next report.
 CREATE TABLE acme_challenges (
     host              text        NOT NULL CHECK (char_length(host) BETWEEN 1 AND 253 AND host = lower(host) AND position('*' IN host) = 0),
     token             text        NOT NULL CHECK (char_length(token) BETWEEN 1 AND 256),
@@ -36,6 +41,9 @@ CREATE TABLE config_streams (
     PRIMARY KEY (dataplane_replica, controlplane_replica)
 );
 CREATE INDEX config_streams_controlplane_idx ON config_streams (controlplane_replica);
+
+-- The runtime role already has UPDATE on dataplane_tunnel_reports (0005).
+ALTER TABLE dataplane_tunnel_reports ADD COLUMN config_revision bigint NOT NULL DEFAULT 0 CHECK (config_revision >= 0);
 
 COMMENT ON TABLE acme_challenges IS 'WS1: pending ACME TLS-ALPN-01 challenges distributed to the data planes (ADR-0053).';
 COMMENT ON TABLE config_streams IS 'WS1: WatchConfig streams held by control plane replicas, with data plane capabilities (ADR-0076).';

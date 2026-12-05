@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"google.golang.org/protobuf/proto"
 
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
 	"github.com/zerorayhq/zeroray/internal/controlplane/core/store"
@@ -79,6 +78,11 @@ func (a *AcmeChallenges) Publish(ctx context.Context, c *edgev1.AcmeChallenge) e
 	host := strings.ToLower(c.GetHost())
 	var rev uint64
 	err := a.Store.Tx(ctx, func(tx pgx.Tx) error {
+		// Under the revision lock, so two publishes cannot both pass the
+		// limit and the gate reads what earlier revisions committed.
+		if err := store.LockRevisions(ctx, tx); err != nil {
+			return err
+		}
 		streams, err := store.ConnectedConfigStreams(ctx, tx, a.freshness())
 		if err != nil {
 			return err
@@ -86,15 +90,8 @@ func (a *AcmeChallenges) Publish(ctx context.Context, c *edgev1.AcmeChallenge) e
 		if len(streams) == 0 {
 			return fmt.Errorf("%w: no data plane replica is connected", ErrChallengesUnavailable)
 		}
-		var old []string
-		for _, s := range streams {
-			if !slices.Contains(s.Capabilities, CapabilityAcmeChallenges) {
-				old = append(old, s.DataPlaneReplica)
-			}
-		}
-		if len(old) > 0 {
-			return fmt.Errorf("%w: data plane replicas %s do not answer them (capability %s)", ErrChallengesUnavailable,
-				strings.Join(old, ", "), CapabilityAcmeChallenges)
+		if old := withoutCapability(streams); len(old) > 0 {
+			return fmt.Errorf("%w: %s", ErrChallengesUnavailable, missingCapability(old))
 		}
 		now := a.now()
 		active, err := store.ActiveAcmeChallenges(ctx, tx, now)
@@ -129,6 +126,36 @@ func (a *AcmeChallenges) Publish(ctx context.Context, c *edgev1.AcmeChallenge) e
 		return err
 	}
 	return nil
+}
+
+// NotReady returns why a challenge cannot be published now because a
+// connected data plane replica does not advertise
+// CapabilityAcmeChallenges, or "" (pki.ChallengeReadiness, the create-time
+// check of IF-1 createCertificate). No connected replica is not a reason:
+// the order retries until one connects.
+func (a *AcmeChallenges) NotReady(ctx context.Context) (string, error) {
+	streams, err := store.ConnectedConfigStreams(ctx, a.Store.Pool, a.freshness())
+	if err != nil {
+		return "", err
+	}
+	if old := withoutCapability(streams); len(old) > 0 {
+		return missingCapability(old), nil
+	}
+	return "", nil
+}
+
+func withoutCapability(streams []store.ConfigStream) []string {
+	var old []string
+	for _, s := range streams {
+		if !slices.Contains(s.Capabilities, CapabilityAcmeChallenges) {
+			old = append(old, s.DataPlaneReplica)
+		}
+	}
+	return old
+}
+
+func missingCapability(replicas []string) string {
+	return fmt.Sprintf("data plane replicas %s do not answer them (capability %s)", strings.Join(replicas, ", "), CapabilityAcmeChallenges)
 }
 
 // Withdraw removes the challenge keyed by host and token and publishes a
@@ -194,16 +221,13 @@ func (a *AcmeChallenges) lagging(ctx context.Context, rev uint64) ([]string, err
 	if err != nil {
 		return nil, err
 	}
-	reports, _, err := store.TunnelReports(ctx, a.Store.Pool)
+	names := make([]string, 0, len(streams))
+	for _, s := range streams {
+		names = append(names, s.DataPlaneReplica)
+	}
+	reported, err := store.ReportedRevisions(ctx, a.Store.Pool, names)
 	if err != nil {
 		return nil, err
-	}
-	reported := make(map[string]uint64, len(reports))
-	for _, r := range reports {
-		var rep edgev1.ReportTunnelsRequest
-		if proto.Unmarshal(r.Report, &rep) == nil {
-			reported[r.ReplicaID] = rep.GetConfigRevision()
-		}
 	}
 	var out []string
 	for _, s := range streams {

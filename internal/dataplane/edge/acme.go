@@ -88,30 +88,66 @@ func (c *Config) acmeChallengeFor(hello *tls.ClientHelloInfo, now time.Time) *ac
 	return ch
 }
 
-// acmeCerts keeps the validation certificates built for challenges, at
-// most maxAcmeCerts; it is emptied when full.
+// acmeCerts keeps the validation certificates built for challenges: one
+// per host (a new key authorization replaces the host's entry), at most
+// maxAcmeCerts, evicting the least recently used host.
 type acmeCerts struct {
-	mu sync.Mutex
-	m  map[string]*tls.Certificate
+	mu   sync.Mutex
+	m    map[string]*acmeCert // by host
+	tick uint64
+}
+
+type acmeCert struct {
+	keyAuthorization string
+	cert             *tls.Certificate
+	used             uint64
 }
 
 // get returns the validation certificate of ch, building it on first use.
+// The key is generated outside the lock, so handshakes for other hosts do
+// not wait for it.
 func (a *acmeCerts) get(ch *acmeChallenge, now time.Time) (*tls.Certificate, error) {
-	key := ch.host + "\x00" + ch.keyAuthorization
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if c := a.m[key]; c != nil {
+	if c := a.lookup(ch); c != nil {
 		return c, nil
 	}
 	c, err := tlsALPN01Certificate(ch.host, ch.keyAuthorization, now, ch.expiresAt)
 	if err != nil {
 		return nil, err
 	}
-	if a.m == nil || len(a.m) >= maxAcmeCerts {
-		a.m = map[string]*tls.Certificate{}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if e := a.m[ch.host]; e != nil && e.keyAuthorization == ch.keyAuthorization {
+		// A concurrent handshake built one first; serve the same one.
+		a.tick++
+		e.used = a.tick
+		return e.cert, nil
 	}
-	a.m[key] = c
+	if a.m == nil {
+		a.m = map[string]*acmeCert{}
+	}
+	if _, ok := a.m[ch.host]; !ok && len(a.m) >= maxAcmeCerts {
+		var oldest string
+		for h, e := range a.m {
+			if oldest == "" || e.used < a.m[oldest].used {
+				oldest = h
+			}
+		}
+		delete(a.m, oldest)
+	}
+	a.tick++
+	a.m[ch.host] = &acmeCert{keyAuthorization: ch.keyAuthorization, cert: c, used: a.tick}
 	return c, nil
+}
+
+func (a *acmeCerts) lookup(ch *acmeChallenge) *tls.Certificate {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if e := a.m[ch.host]; e != nil && e.keyAuthorization == ch.keyAuthorization {
+		a.tick++
+		e.used = a.tick
+		return e.cert
+	}
+	return nil
 }
 
 // tlsALPN01Certificate builds the RFC 8737 validation certificate for host
@@ -165,5 +201,7 @@ func (e *Edge) acmeTLSConfig(ch *acmeChallenge) (*tls.Config, error) {
 		MinVersion:   tls.VersionTLS12,
 		NextProtos:   []string{ALPNACME},
 		Certificates: []tls.Certificate{*cert},
+		// Nothing is served on the connection; no session to resume.
+		SessionTicketsDisabled: true,
 	}, nil
 }

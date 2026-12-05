@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -89,6 +90,16 @@ type ChallengePublisher interface {
 	CleanUp(ctx context.Context, ch Challenge) error
 }
 
+// ChallengeReadiness is implemented by a ChallengePublisher that can tell
+// at create time that the data planes cannot answer a challenge type now,
+// so createCertificate refuses it with 422 challenge_not_available
+// instead of accepting an order that fails (IF-1, ADR-0053 decision 5).
+type ChallengeReadiness interface {
+	// NotReady returns why challenge type t cannot be answered now, or ""
+	// when it can; err reports a failure to find out.
+	NotReady(ctx context.Context, t string) (string, error)
+}
+
 // ChallengeTypes is implemented by a ChallengePublisher that serves only
 // some challenge types; createCertificate refuses the others with 422
 // challenge_not_available.
@@ -109,7 +120,7 @@ type acmeSettings struct {
 
 // validateACME checks ACME settings for hosts against what this control
 // plane can do. It returns a validation problem with a stable code.
-func (s *Service) validateACME(a *acmeSettings, hosts []string) error {
+func (s *Service) validateACME(ctx context.Context, a *acmeSettings, hosts []string) error {
 	invalid := func(code, detail string) error {
 		return &problem.Error{Kind: problem.KindInvalidArgument, Type: "validation-failed", Code: code, Detail: detail}
 	}
@@ -139,6 +150,15 @@ func (s *Service) validateACME(a *acmeSettings, hosts []string) error {
 		if !s.challengeAvailable(a.Challenge) {
 			return invalid("challenge_not_available", "Challenge "+a.Challenge+" is not available on this installation; use "+s.availableChallenges()+".")
 		}
+		if r, ok := s.challenges.(ChallengeReadiness); ok {
+			reason, err := r.NotReady(ctx, a.Challenge)
+			if err != nil {
+				return err
+			}
+			if reason != "" {
+				return invalid("challenge_not_available", "Challenge "+a.Challenge+" is not available now: "+reason+".")
+			}
+		}
 		for _, h := range hosts {
 			if strings.HasPrefix(h, "*.") {
 				return invalid("wildcard_needs_dns01", "Wildcard host names can only be validated with dns-01.")
@@ -159,7 +179,7 @@ func (s *Service) createACME(ctx context.Context, name string, hosts []string, a
 	if err := validateHostnames(hosts); err != nil {
 		return serverCert{}, err
 	}
-	if err := s.validateACME(&a, hosts); err != nil {
+	if err := s.validateACME(ctx, &a, hosts); err != nil {
 		return serverCert{}, err
 	}
 	raw, err := json.Marshal(a)
@@ -464,7 +484,7 @@ func (s *Service) orderACME(ctx context.Context, a acmeSettings, hosts []string)
 		return nil, nil, fmt.Errorf("new acme order: %w", err)
 	}
 	for _, u := range order.AuthzURLs {
-		if err := s.authorize(ctx, cl, a, u); err != nil {
+		if err := s.authorize(ctx, cl, a, u, hosts); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -507,7 +527,7 @@ func (s *Service) orderACME(ctx context.Context, a acmeSettings, hosts []string)
 
 // authorize completes one authorization with the configured challenge
 // type and removes the published response afterwards.
-func (s *Service) authorize(ctx context.Context, cl *acme.Client, a acmeSettings, authzURL string) error {
+func (s *Service) authorize(ctx context.Context, cl *acme.Client, a acmeSettings, authzURL string, hosts []string) error {
 	authz, err := cl.GetAuthorization(ctx, authzURL)
 	if err != nil {
 		return fmt.Errorf("acme authorization: %w", err)
@@ -522,9 +542,9 @@ func (s *Service) authorize(ctx context.Context, cl *acme.Client, a acmeSettings
 			break
 		}
 	}
-	host := authz.Identifier.Value
-	if authz.Wildcard {
-		host = "*." + host
+	domain, host, err := authorizationHost(authz, hosts)
+	if err != nil {
+		return err
 	}
 	if chal == nil {
 		return fmt.Errorf("acme: the CA offers no %s challenge for %s", a.Challenge, host)
@@ -535,7 +555,7 @@ func (s *Service) authorize(ctx context.Context, cl *acme.Client, a acmeSettings
 		// rest of this order.
 		expires = s.now().Add(acmeOrderTimeout)
 	}
-	cleanup, err := s.present(ctx, cl, a, strings.ToLower(authz.Identifier.Value), host, chal, expires)
+	cleanup, err := s.present(ctx, cl, a, domain, host, chal, expires)
 	if err != nil {
 		return err
 	}
@@ -547,6 +567,26 @@ func (s *Service) authorize(ctx context.Context, cl *acme.Client, a acmeSettings
 		return fmt.Errorf("acme validation of %s: %w", host, err)
 	}
 	return nil
+}
+
+// authorizationHost checks the identifier of an authorization the CA
+// returned before anything is published for it: it must be a DNS
+// identifier that names one of the certificate's host names (a wildcard
+// authorization the "*." name). It returns the lower-case DNS name being
+// validated and the host name as the certificate lists it. A CA that
+// returns other identifiers can thus never make the data planes answer
+// for a name the administrator did not configure (IF-2 AcmeChallenge.host).
+func authorizationHost(authz *acme.Authorization, hosts []string) (domain, host string, err error) {
+	domain = strings.ToLower(strings.TrimSuffix(authz.Identifier.Value, "."))
+	host = domain
+	if authz.Wildcard {
+		host = "*." + domain
+	}
+	if authz.Identifier.Type != "dns" || domain == "" || strings.Contains(domain, "*") || !slices.Contains(hosts, host) {
+		return "", "", fmt.Errorf("acme: the CA returned an authorization for %s identifier %q, which is not a host name of the certificate",
+			authz.Identifier.Type, authz.Identifier.Value)
+	}
+	return domain, host, nil
 }
 
 // present publishes the response to chal and returns the function that

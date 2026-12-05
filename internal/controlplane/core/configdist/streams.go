@@ -37,48 +37,42 @@ type Streams struct {
 	Interval time.Duration
 
 	mu   sync.Mutex
-	held map[string]*heldStream
+	held map[string][]*heldStream // open streams per data plane replica, oldest first
 	kick chan struct{}
 	once sync.Once
 }
 
 type heldStream struct {
-	n    int
 	caps []string
 }
 
 func (s *Streams) init() {
 	s.once.Do(func() {
-		s.held = map[string]*heldStream{}
+		s.held = map[string][]*heldStream{}
 		s.kick = make(chan struct{}, 1)
 	})
 }
 
 // open records a stream of the data plane replica dp with its advertised
 // capabilities and returns the function that records its end. With several
-// streams of one replica (a stream moving to a newer link), the latest
-// stream's capabilities count.
+// streams of one replica (a stream moving to a newer link), the
+// capabilities of the newest stream that is still open count.
 func (s *Streams) open(dp string, caps []string) func() {
 	s.init()
-	caps = slices.Clone(caps[:min(len(caps), maxCapabilities)])
+	h := &heldStream{caps: slices.Clone(caps[:min(len(caps), maxCapabilities)])}
 	s.mu.Lock()
-	h := s.held[dp]
-	if h == nil {
-		h = &heldStream{}
-		s.held[dp] = h
-	}
-	h.n++
-	h.caps = caps
+	s.held[dp] = append(s.held[dp], h)
 	s.mu.Unlock()
 	s.wake()
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			s.mu.Lock()
-			if h := s.held[dp]; h != nil {
-				if h.n--; h.n <= 0 {
-					delete(s.held, dp)
-				}
+			rest := slices.DeleteFunc(s.held[dp], func(x *heldStream) bool { return x == h })
+			if len(rest) == 0 {
+				delete(s.held, dp)
+			} else {
+				s.held[dp] = rest
 			}
 			s.mu.Unlock()
 			s.wake()
@@ -97,8 +91,8 @@ func (s *Streams) snapshot() map[string][]string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make(map[string][]string, len(s.held))
-	for dp, h := range s.held {
-		out[dp] = slices.Clone(h.caps)
+	for dp, hs := range s.held {
+		out[dp] = slices.Clone(hs[len(hs)-1].caps)
 	}
 	return out
 }

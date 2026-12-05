@@ -14,6 +14,8 @@ import (
 	"github.com/google/uuid"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
+	"golang.org/x/crypto/acme"
+
 	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
 )
 
@@ -329,6 +331,13 @@ func TestACMEValidation(t *testing.T) {
 	if _, err := createACMECert(t, e, []string{"a.example.com"}, &acmeBody{DirectoryUrl: dir, Challenge: challenge(ChallengeHTTP01)}); problemCode(err) != "challenge_not_available" {
 		t.Errorf("http-01 with a TLS-ALPN-01 publisher: %v", err)
 	}
+	// A connected data plane without the capability: refused at create
+	// time, as IF-1 createCertificate promises (ADR-0053 decision 5).
+	e.s.challenges = notReadyPublisher{alpnOnlyPublisher{&testPublisher{}}, "data plane replicas dp-old do not answer them"}
+	_, err := createACMECert(t, e, []string{"a.example.com"}, &acmeBody{DirectoryUrl: dir, Challenge: challenge(ChallengeTLSALPN01)})
+	if problemCode(err) != "challenge_not_available" || !strings.Contains(err.Error(), "dp-old") {
+		t.Errorf("tls-alpn-01 while a data plane lacks the capability: %v", err)
+	}
 	if len(*kicked) != 0 {
 		t.Fatal("invalid settings started an order")
 	}
@@ -423,3 +432,42 @@ func TestACMEAndUploadAsRuntimeRole(t *testing.T) {
 type alpnOnlyPublisher struct{ *testPublisher }
 
 func (alpnOnlyPublisher) Supports(t string) bool { return t == ChallengeTLSALPN01 }
+
+// notReadyPublisher reports that the data planes cannot answer now.
+type notReadyPublisher struct {
+	alpnOnlyPublisher
+	reason string
+}
+
+func (p notReadyPublisher) NotReady(context.Context, string) (string, error) { return p.reason, nil }
+
+// TestACMEAuthorizationIdentifiers covers IF-2 AcmeChallenge.host
+// (FR-CRT-01, NFR-SEC-01): only DNS identifiers that name one of the
+// certificate's host names are published; anything else the CA returns is
+// refused before the data planes answer for it.
+func TestACMEAuthorizationIdentifiers(t *testing.T) {
+	hosts := []string{"app.example.org", "*.example.org"}
+	for _, tc := range []struct {
+		name         string
+		authz        acme.Authorization
+		domain, host string
+	}{
+		{"host", acme.Authorization{Identifier: acme.AuthzID{Type: "dns", Value: "App.Example.org"}}, "app.example.org", "app.example.org"},
+		{"wildcard", acme.Authorization{Identifier: acme.AuthzID{Type: "dns", Value: "example.org"}, Wildcard: true}, "example.org", "*.example.org"},
+		{"other host", acme.Authorization{Identifier: acme.AuthzID{Type: "dns", Value: "evil.example.net"}}, "", ""},
+		{"base without wildcard flag", acme.Authorization{Identifier: acme.AuthzID{Type: "dns", Value: "example.org"}}, "", ""},
+		{"ip identifier", acme.Authorization{Identifier: acme.AuthzID{Type: "ip", Value: "app.example.org"}}, "", ""},
+		{"empty", acme.Authorization{Identifier: acme.AuthzID{Type: "dns"}}, "", ""},
+	} {
+		domain, host, err := authorizationHost(&tc.authz, hosts)
+		if tc.domain == "" {
+			if err == nil {
+				t.Errorf("%s: accepted as %s", tc.name, host)
+			}
+			continue
+		}
+		if err != nil || domain != tc.domain || host != tc.host {
+			t.Errorf("%s: %q %q %v", tc.name, domain, host, err)
+		}
+	}
+}

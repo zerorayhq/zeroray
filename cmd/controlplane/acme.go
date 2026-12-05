@@ -77,7 +77,18 @@ type dataPlaneChallenges struct{ a *configdist.AcmeChallenges }
 var (
 	_ pki.ChallengePublisher = dataPlaneChallenges{}
 	_ pki.ChallengeTypes     = dataPlaneChallenges{}
+	_ pki.ChallengeReadiness = dataPlaneChallenges{}
 )
+
+// NotReady reports a connected data plane replica without the capability,
+// so createCertificate refuses tls-alpn-01 at once (IF-1, ADR-0053
+// decision 5).
+func (p dataPlaneChallenges) NotReady(ctx context.Context, t string) (string, error) {
+	if t != pki.ChallengeTLSALPN01 {
+		return "", nil
+	}
+	return p.a.NotReady(ctx)
+}
 
 // Supports reports TLS-ALPN-01 only.
 func (dataPlaneChallenges) Supports(t string) bool { return t == pki.ChallengeTLSALPN01 }

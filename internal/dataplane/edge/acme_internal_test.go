@@ -33,6 +33,11 @@ func TestACMEChallengeBounds(t *testing.T) {
 
 	var certs acmeCerts
 	now := time.Now()
+	hot := &acmeChallenge{host: "hot.example.test", token: "t", keyAuthorization: "t.k", expiresAt: now.Add(time.Hour)}
+	hotCert, err := certs.get(hot, now)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := range maxAcmeCerts + 3 {
 		ch := &acmeChallenge{host: fmt.Sprintf("h%d.example.test", i), token: "t", keyAuthorization: "t.k", expiresAt: now.Add(time.Hour)}
 		c1, err := certs.get(ch, now)
@@ -45,5 +50,19 @@ func TestACMEChallengeBounds(t *testing.T) {
 		if len(certs.m) > maxAcmeCerts {
 			t.Fatalf("%d validation certificates kept", len(certs.m))
 		}
+		// The host in use stays; the least recently used ones go.
+		if c, _ := certs.get(hot, now); c != hotCert {
+			t.Fatal("recently used validation certificate evicted")
+		}
+	}
+	if certs.m["h0.example.test"] != nil {
+		t.Fatal("least recently used validation certificate kept")
+	}
+	// A new key authorization for a host replaces its entry.
+	n := len(certs.m)
+	newer := *hot
+	newer.keyAuthorization = "t2.k"
+	if c, _ := certs.get(&newer, now); c == hotCert || len(certs.m) != n {
+		t.Fatalf("new key authorization: same certificate or %d entries", len(certs.m))
 	}
 }

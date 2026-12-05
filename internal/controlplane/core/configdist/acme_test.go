@@ -89,9 +89,11 @@ func (e *acmeEnv) connect(t *testing.T, name string, report bool, caps ...string
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &replica{name: name, challenges: make(chan []*edgev1.AcmeChallenge, 64), changes: make(chan *edgev1.ConfigChange, 256)}
+	r := &replica{name: name, challenges: make(chan []*edgev1.AcmeChallenge, 1), changes: make(chan *edgev1.ConfigChange, 256)}
 	go func() {
 		var held []*edgev1.AcmeChallenge
+		var reportedRev uint64
+		var reportedOnce bool
 		for {
 			resp, err := stream.Recv()
 			if err != nil {
@@ -101,7 +103,10 @@ func (e *acmeEnv) connect(t *testing.T, name string, report bool, caps ...string
 				held = s.GetAcmeChallenges()
 			}
 			for _, c := range resp.GetDelta().GetChanges() {
-				r.changes <- c
+				select {
+				case r.changes <- c:
+				default: // nobody reads them in this test
+				}
 				switch x := c.GetChange().(type) {
 				case *edgev1.ConfigChange_UpsertAcmeChallenge:
 					held = append(held, x.UpsertAcmeChallenge)
@@ -111,10 +116,20 @@ func (e *acmeEnv) connect(t *testing.T, name string, report bool, caps ...string
 					})
 				}
 			}
+			// Keep only the latest state, so a slow reader never blocks the
+			// stream.
+			select {
+			case <-r.challenges:
+			default:
+			}
 			r.challenges <- slices.Clone(held)
-			if report {
+			// Like the data plane, report on a new revision only: a tunnel
+			// map delta keeps the revision, and reporting on it would loop
+			// (issue #64).
+			if report && (!reportedOnce || resp.GetRevision() != reportedRev) {
+				reportedRev, reportedOnce = resp.GetRevision(), true
 				raw, _ := proto.Marshal(&edgev1.ReportTunnelsRequest{Full: true, ConfigRevision: resp.GetRevision()})
-				_ = store.PutTunnelReport(context.Background(), e.pool, store.TunnelReport{ReplicaID: name, PeerAddress: "10.0.0.1:8444", Report: raw, ControlPlaneReplica: "cp-0"})
+				_ = store.PutTunnelReport(context.Background(), e.pool, store.TunnelReport{ReplicaID: name, PeerAddress: "10.0.0.1:8444", Report: raw, ControlPlaneReplica: "cp-0", ConfigRevision: resp.GetRevision()})
 			}
 		}
 	}()
@@ -266,4 +281,91 @@ func waitChallenges(t *testing.T, r *replica, ok func([]*edgev1.AcmeChallenge) b
 			t.Fatalf("%s holds challenges %v", r.name, last)
 		}
 	}
+}
+
+// TestAcmeChallengeLimitsAndExpiry covers the bounds of ADR-0076
+// decision 3 (FR-CRT-01): a publish beyond MaxAcmeChallenges pending
+// challenges is refused, an expired challenge is never distributed, and a
+// publish replaces the other challenges of its host.
+func TestAcmeChallengeLimitsAndExpiry(t *testing.T) {
+	e := setupACME(t)
+	r := e.connect(t, "dp-a", true, configdist.CapabilityAcmeChallenges)
+	ctx := context.Background()
+	now := time.Now()
+	if _, err := e.pool.Exec(ctx, `INSERT INTO acme_challenges (host, token, type, key_authorization, expires_at)
+		SELECT 'h' || i || '.example.org', 't', 2, 't.k', $1 FROM generate_series(1, $2::int) AS i`,
+		now.Add(time.Hour), configdist.MaxAcmeChallenges); err != nil {
+		t.Fatal(err)
+	}
+	err := e.pub.Publish(ctx, challengeFor("new.example.org", "tok"))
+	if err == nil || !strings.Contains(err.Error(), "pending already") {
+		t.Fatalf("publish beyond the limit: %v", err)
+	}
+	if _, err := e.pool.Exec(ctx, `DELETE FROM acme_challenges`); err != nil {
+		t.Fatal(err)
+	}
+	// An expired row (a crash left it) is never distributed.
+	if _, err := e.pool.Exec(ctx, `INSERT INTO acme_challenges (host, token, type, key_authorization, expires_at)
+		VALUES ('old.example.org', 'x', 2, 'x.k', $1)`, now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.pub.Publish(ctx, challengeFor("app.example.org", "tok1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.pub.Publish(ctx, challengeFor("app.example.org", "tok2")); err != nil {
+		t.Fatal(err)
+	}
+	waitChallenges(t, r, func(cs []*edgev1.AcmeChallenge) bool {
+		return len(cs) == 1 && cs[0].GetHost() == "app.example.org" && cs[0].GetToken() == "tok2"
+	})
+}
+
+// TestConfigStreamCapabilitiesFollowOpenStreams covers ADR-0076
+// decision 1: with two streams of one data plane replica, closing the
+// newer one leaves the capabilities of the one still open, and closing
+// both removes the replica.
+func TestConfigStreamCapabilitiesFollowOpenStreams(t *testing.T) {
+	e := setupACME(t)
+	caps := func() ([]string, bool) {
+		got, err := store.ConnectedConfigStreams(context.Background(), e.pool, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range got {
+			if s.DataPlaneReplica == "dp-a" {
+				return s.Capabilities, true
+			}
+		}
+		return nil, false
+	}
+	open := func(c ...string) context.CancelFunc {
+		ctx, cancel := context.WithCancel(metadata.AppendToOutgoingContext(context.Background(), "replica", "dp-a"))
+		stream, err := e.client.WatchConfig(ctx, &edgev1.WatchConfigRequest{Capabilities: c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stream.Recv(); err != nil {
+			t.Fatal(err)
+		}
+		return cancel
+	}
+	until := func(what string, ok func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for !ok() {
+			if time.Now().After(deadline) {
+				c, _ := caps()
+				t.Fatalf("%s: capabilities stay at %v", what, c)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	closeOld := open(configdist.CapabilityAcmeChallenges)
+	until("old stream", func() bool { c, _ := caps(); return slices.Equal(c, []string{configdist.CapabilityAcmeChallenges}) })
+	closeNew := open("other/1")
+	until("new stream", func() bool { c, _ := caps(); return slices.Equal(c, []string{"other/1"}) })
+	closeNew()
+	until("new stream closed", func() bool { c, _ := caps(); return slices.Equal(c, []string{configdist.CapabilityAcmeChallenges}) })
+	closeOld()
+	until("both closed", func() bool { _, ok := caps(); return !ok })
 }
