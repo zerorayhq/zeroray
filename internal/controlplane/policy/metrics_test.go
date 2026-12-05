@@ -99,6 +99,17 @@ func TestMetricsCount(t *testing.T) {
 	if n := testutil.ToFloat64(m.decisions.WithLabelValues("deny")); n != 1 {
 		t.Errorf("denied decisions %v, want 1", n)
 	}
+	// FR-MON-05: the denial is counted by its IF-2 deny reason, and the
+	// webhook's allow verdict by endpoint (ADR-0077).
+	if n := testutil.ToFloat64(m.denials.WithLabelValues("policy_denied")); n != 1 {
+		t.Errorf("policy_denied denials %v, want 1", n)
+	}
+	if n := testutil.ToFloat64(m.denials.WithLabelValues("pending")); n != 0 {
+		t.Errorf("pending counted as a denial: %v", n)
+	}
+	if n := testutil.ToFloat64(m.webhookVerdicts.WithLabelValues(h.endpoint, "allow")); n != 1 {
+		t.Errorf("allow verdicts %v, want 1", n)
+	}
 	if err := h.svc.Revoker().RevokeSession(context.Background(), whSession, "session_terminated"); err != nil {
 		t.Fatal(err)
 	}

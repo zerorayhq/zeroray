@@ -479,6 +479,10 @@ func (s *Service) approve(ctx context.Context, id string, ifMatch *string, durat
 		out = r
 		return nil
 	})
+	if err == nil {
+		s.metrics.accessRequest(requestApproved, 1)
+		s.metrics.temporaryGrant(grantIssued)
+	}
 	return out, err
 }
 
@@ -541,6 +545,9 @@ func (s *Service) reject(ctx context.Context, id string, ifMatch *string, commen
 		out = r
 		return nil
 	})
+	if err == nil {
+		s.metrics.accessRequest(requestRejected, 1)
+	}
 	return out, err
 }
 
@@ -606,6 +613,7 @@ func (s *Service) revoke(ctx context.Context, id string, ifMatch *string, reason
 		return nil
 	})
 	if err == nil {
+		s.metrics.temporaryGrant(grantRevoked)
 		s.revocations.wake()
 	}
 	return out, err
@@ -694,6 +702,9 @@ func (s *Service) expireGrant(ctx context.Context, id string) (bool, error) {
 		done = true
 		return nil
 	})
+	if err == nil && done {
+		s.metrics.temporaryGrant(grantExpired)
+	}
 	return done, err
 }
 
@@ -712,7 +723,7 @@ func (s *Service) ExpireAccessRequests(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		n := 0
+		n, expired := 0, 0
 		err = s.temp.tx(ctx, func(tx pgx.Tx) error {
 			now := s.now()
 			rows, err := tx.Query(ctx, `SELECT id::text FROM access_requests WHERE status = 'pending' AND decision_deadline <= $1
@@ -733,14 +744,22 @@ func (s *Service) ExpireAccessRequests(ctx context.Context) error {
 			if err := rows.Err(); err != nil {
 				return err
 			}
+			expired = 0
 			for _, id := range ids {
-				if err := expireRequest(ctx, tx, id, now, targets); err != nil {
+				done, err := expireRequest(ctx, tx, id, now, targets)
+				if err != nil {
 					return err
+				}
+				if done {
+					expired++
 				}
 			}
 			n = len(ids)
 			return nil
 		})
+		if err == nil {
+			s.metrics.accessRequest(requestExpired, expired)
+		}
 		if err != nil || n < 100 {
 			return err
 		}
@@ -777,27 +796,28 @@ func (s *Service) pendingTargets(ctx context.Context, now time.Time) (map[string
 }
 
 // expireRequest records one locked pending request past its deadline as
-// expired, with decided_at at the deadline. targets holds the event target
-// per application; a missing one falls back to the snapshot name.
-func expireRequest(ctx context.Context, tx pgx.Tx, id string, now time.Time, targets map[string]adminaudit.Target) error {
+// expired, with decided_at at the deadline, and reports whether it did.
+// targets holds the event target per application; a missing one falls
+// back to the snapshot name.
+func expireRequest(ctx context.Context, tx pgx.Tx, id string, now time.Time, targets map[string]adminaudit.Target) (bool, error) {
 	r, err := getRequest(ctx, tx, id, true)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if r.Effective(now) != RequestExpired || r.Status != RequestPending {
-		return nil
+		return false, nil
 	}
 	deadline := r.DecisionDeadline
 	r.Status, r.DecidedAt = RequestExpired, &deadline
 	if err := decideRequest(ctx, tx, r); err != nil {
-		return err
+		return false, err
 	}
 	target, ok := targets[r.ApplicationID]
 	if !ok {
 		target = adminaudit.Target{Type: "application", ID: r.ApplicationID, Name: truncate(r.ApplicationName, 256)}
 	}
 	ev := systemEvent(now, "request_expire", target, map[string]any{"access_request_id": r.ID, "user_id": r.UserID})
-	return appendEvent(ctx, tx, ev.ID, ev)
+	return true, appendEvent(ctx, tx, ev.ID, ev)
 }
 
 func nonEmpty(s *string) *string {

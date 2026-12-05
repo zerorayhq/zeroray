@@ -665,14 +665,18 @@ its configuration and add it as a static target; the rays also appear in the con
 **Overview dashboard:** health, open issues, certificate expiry, rays online, traffic and latency, tunnels and
 remote sessions, webhooks, SIEM backlog and recordings.
 
-**Security and access dashboard:** sign-ins and failed sign-ins (by gRPC code of the sign-in call), active
-sessions, policy decisions (allow, deny, pending), requests the data planes refused (401, 403), grants issued
-and renewed, revocations by reason, stream rejects at data planes and rays, access requests, approvals,
-rejections and revoked temporary grants, webhook calls and pushed verdicts, admin changes and refused Admin
-API calls, rays per group, audit events and the SIEM backlog. Metric labels never carry users, sessions or
-applications, so the dashboard shows totals; who and which application are in the audit log (section 14) and
-on the admin UI dashboard. Some panels stay empty until their event first happens (a webhook call, a SIEM
-destination, a stream reject); `deploy/grafana/metrics-after-event.yaml` lists them.
+**Security and access dashboard:** sign-ins and failed sign-ins, with the failures by reason (for example
+`idp_error` for an error answer of the identity provider, `expired` for a login that took too long), active
+sessions, policy decisions (allow, deny, pending), denials by reason (`second_factor_required` counts the
+second-factor denials), requests the data planes refused (401, 403), grants issued and renewed, revocations
+by reason, stream rejects at data planes and rays, access requests (created, approved, rejected, cancelled,
+expired) and temporary grants (issued, revoked, expired), webhook calls and verdicts per endpoint, admin
+changes and refused Admin API calls, rays per group, audit events and the SIEM backlog. Metric labels never
+carry users, sessions or applications, so the dashboard shows totals. The recent denials per application are on
+the admin UI dashboard; who did what, including allows, denials and sessions per application, is in the audit
+log (section 14, filter by target).
+Some panels stay empty until their event first happens (a webhook call, a SIEM destination, a stream
+reject); `deploy/grafana/metrics-after-event.yaml` lists them.
 
 For the alert rules, Zabbix and what to alert on first, see [monitoring.md](../operations/monitoring.md).
 

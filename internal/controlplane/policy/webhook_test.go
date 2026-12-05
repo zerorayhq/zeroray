@@ -25,6 +25,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/oapi-codegen/nullable"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/zerorayhq/zeroray/api"
@@ -310,6 +311,13 @@ func TestWebhookAcceptedThenCallback(t *testing.T) {
 	}
 	if n := len(h.ext.calls()); n != 1 {
 		t.Errorf("%d calls, want 1", n)
+	}
+	// FR-MON-05: the 202 counts as a pending verdict and the push as an
+	// allow verdict of the endpoint (ADR-0077).
+	for outcome, want := range map[string]float64{"pending": 1, "allow": 1, "deny": 0} {
+		if got := testutil.ToFloat64(h.svc.webhooks.metrics.webhookVerdicts.WithLabelValues(h.endpoint, outcome)); got != want {
+			t.Errorf("%s verdicts %v, want %v", outcome, got, want)
+		}
 	}
 }
 

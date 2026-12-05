@@ -25,10 +25,10 @@ func loadSpec(t *testing.T) Spec {
 }
 
 // TestSpecParsed guards the parser: the tables of section 3.4 list 3 common
-// metrics, 18 control plane, 12 data plane and 8 ray metrics.
+// metrics, 24 control plane, 12 data plane and 8 ray metrics.
 func TestSpecParsed(t *testing.T) {
 	spec := loadSpec(t)
-	want := map[string]int{ComponentControlPlane: 3 + 18, ComponentDataPlane: 3 + 12, ComponentRay: 3 + 8}
+	want := map[string]int{ComponentControlPlane: 3 + 24, ComponentDataPlane: 3 + 12, ComponentRay: 3 + 8}
 	for c, n := range want {
 		if got := len(spec[c]); got != n {
 			t.Errorf("%s: parsed %d metrics, want %d: %v", c, got, n, spec[c])
@@ -227,6 +227,69 @@ func TestPreinitializedSeries(t *testing.T) {
 	// An alert on any increase needs the zero series (#110 note 2726).
 	if n := testutil.CollectAndCount(d.AuditDropped); n != 2 {
 		t.Errorf("audit_events_dropped_total series = %d, want 2 (refused, buffer_full)", n)
+	}
+}
+
+// TestNamedReasons_FR_MON_05: the reason values that section 3.4 names
+// for the sign-in, denial, access request and temporary grant counters
+// are exactly the sets the code uses, and each set is pre-initialized, so
+// the security dashboard sees the first event (FR-MON-05, ADR-0077).
+func TestNamedReasons_FR_MON_05(t *testing.T) {
+	raw, err := os.ReadFile(SpecPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	meaning := map[string]string{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		cells := strings.Split(line, "|")
+		if len(cells) < 6 {
+			continue
+		}
+		if m := regexp.MustCompile("^\\s*`(zeroray_[a-z_]+)`\\s*$").FindStringSubmatch(cells[1]); m != nil {
+			meaning[m[1]] = strings.Join(cells[4:len(cells)-1], "|")
+		}
+	}
+	m := NewControlPlane(prometheus.NewRegistry())
+	for _, c := range []struct {
+		metric string
+		set    []string
+		vec    *prometheus.CounterVec
+	}{
+		{"zeroray_controlplane_login_failures_total", LoginFailureReasons, m.LoginFailures},
+		{"zeroray_controlplane_policy_denials_total", DenyReasons, m.PolicyDenials},
+		{"zeroray_controlplane_access_requests_total", AccessRequestReasons, m.AccessRequests},
+		{"zeroray_controlplane_temporary_grants_total", TemporaryGrantReasons, m.TemporaryGrants},
+	} {
+		text, ok := meaning[c.metric]
+		if !ok {
+			t.Errorf("%s: no row in section 3.4", c.metric)
+			continue
+		}
+		// The named values are the backticked snake_case words of the
+		// meaning; "deny" and "pending" name outcomes, not reasons.
+		var named []string
+		for _, v := range regexp.MustCompile("`([a-z_]+)`").FindAllStringSubmatch(text, -1) {
+			if v[1] != "deny" {
+				named = append(named, v[1])
+			}
+		}
+		if strings.Join(named, ",") != strings.Join(c.set, ",") {
+			t.Errorf("%s: section 3.4 names %v, code uses %v", c.metric, named, c.set)
+		}
+		if n := testutil.CollectAndCount(c.vec); n != len(c.set) {
+			t.Errorf("%s: %d series before the first event, want %d", c.metric, n, len(c.set))
+		}
+		for _, v := range c.set {
+			if err := checkLabelValue("reason", v); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	if n := testutil.CollectAndCount(m.Logins); n != 2 {
+		t.Errorf("logins_total series = %d, want 2 (success, failure)", n)
+	}
+	if got := Reason("idp_error:access_denied", LoginFailureReasons); got != OtherValue {
+		t.Errorf("Reason outside the set = %q, want %q", got, OtherValue)
 	}
 }
 

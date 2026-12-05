@@ -57,6 +57,15 @@ operator:
 3. Import `deploy/grafana/zeroray-overview.json` and `deploy/grafana/zeroray-security.json` into Grafana 10
    or later and select the Prometheus data source.
 
+`zeroray_controlplane_rays` is the shared ray state that every control plane replica exports, so the
+dashboards and `ZeroRayRaysOffline` take `max by (ray_group)` over the replicas. A replica that cannot read
+its database keeps its last ray counts for up to 30 seconds (`ReportStale`), so one failed run does not reset
+the alert's `for: 2m` timer, and then stops exporting the gauge until it can read again, so its old counts
+cannot hide an outage. When the database is unreadable on every replica for longer than that, the gauge
+disappears: the ray panels show no rays offline and `ZeroRayRaysOffline` resolves. That outage itself raises
+`ZeroRayControlPlaneNotReady` (readiness check `database`), and the gauge returns with the first good run
+(ADR-0077).
+
 ## Zabbix
 
 Import `deploy/zabbix/zeroray_templates.yaml` (Zabbix 7.0 LTS) and link one template per host: control
