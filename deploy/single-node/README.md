@@ -150,8 +150,11 @@ The script takes 5 to 15 minutes. It logs each step and does, in order:
 7. Starts one ray in the cluster and waits until it is online.
 8. Publishes the applications given in `APPS`, each with a policy for the realm group `engineering`.
 9. Turns the break-glass token off again and deletes it (also when a step fails).
-10. Checks the portal, the Admin API and Keycloak through the front, trusting what the control plane trusts
-    (`TLS_CA_FILE`, else the public roots), waiting up to 5 minutes, and names the host that does not answer.
+10. Checks the portal, the Admin API and Keycloak through the front at the node's own address, trusting what
+    the control plane trusts (`TLS_CA_FILE`, else the public roots), waiting up to 5 minutes, and names the host
+    that does not answer with its HTTP status. With `ADMIN_ALLOW` the front refuses `admin.<domain>` to the
+    node's own address unless the list covers it; that 403 still proves the front answers with a trusted
+    certificate, so the check accepts it.
 
 Rerunning the script is safe: finished steps are skipped. Settings are environment variables:
 
@@ -534,6 +537,8 @@ removed: delete it yourself.
 | `K3s has several nodes ...`, or after a restart pods `Pending`/`Unknown` and ports 80 and 443 silent | The host name changed and K3s registered a second node: see [Host name changes](#host-name-changes). |
 | A pod shows `ErrImageNeverPull` | An image of the bundle is missing in K3s: rerun the installer of the bundle, which imports it again. |
 | `cannot pull ...` (checkout without bundle) | `TAG` must exist in the registry; the token needs `read_registry`. |
+| `not answering through the front after 5 minutes: ... (HTTP 000) ...` | No connection, or a certificate that does not verify. With Let's Encrypt, ports 80 and 443 must reach the server from the internet; with `TLS_CERT_FILE`, check it and `TLS_CA_FILE`. `sudo kubectl -n zeroray-front logs deploy/front` shows the errors. |
+| `not answering through the front after 5 minutes: ... (HTTP 5xx or 4xx)` | The front answers with a trusted certificate but the service behind it does not: the pod logs of that host (control plane for portal and admin, Keycloak in `zeroray-idp`) and `sudo kubectl -n zeroray-front logs deploy/front`. |
 | `no trusted certificate on https://keycloak...` | Ports 80 and 443 must reach the server from the internet. `sudo kubectl -n zeroray-front logs deploy/front` shows the Let's Encrypt errors. Let's Encrypt limits failed attempts; fix the cause before retrying. |
 | Portal login loops or shows an error | `sudo kubectl -n zeroray-controlplane logs deploy/zeroray-controlplane` |
 | Ray not `online` | `sudo kubectl -n zeroray-ray logs deploy/ray` |

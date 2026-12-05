@@ -363,9 +363,14 @@ verify_front && echo verified`
 	roots := t.TempDir()
 	write(t, filepath.Join(roots, "Public.crt"), newTestCA(t, "Public root").pem)
 	r, _ = runSourced(t, "", fake, "ADMIN_CODE=502", "VERIFY_FRONT_SECONDS=0", "PUBLIC_ROOTS_DIR="+roots)
-	if strings.Contains(r.out, "verified") || !strings.Contains(r.out, "https://admin.zeroray.test/api/admin/v1/auth/login-options (HTTP 502)") ||
-		!strings.Contains(r.out, "Let's Encrypt") {
+	if strings.Contains(r.out, "verified") || !strings.Contains(r.out, "https://admin.zeroray.test/api/admin/v1/auth/login-options (HTTP 502)") {
 		t.Errorf("admin 502 on the Let's Encrypt path:\n%s", r.out)
+	}
+	// A status other than 000 came through a verified handshake: no
+	// certificate or Let's Encrypt hint for it (issue #225).
+	if strings.Contains(r.out, "HTTP 000") || strings.Contains(r.out, "Let's Encrypt") ||
+		!strings.Contains(r.out, "kubectl -n zeroray-front logs deploy/front") {
+		t.Errorf("admin 502 got the hint for HTTP 000:\n%s", r.out)
 	}
 	// Without TLS_CA_FILE: the public roots, not the host's store.
 	if !strings.Contains(r.calls, "public-roots.crt --capath ") {
@@ -379,6 +384,72 @@ verify_front && echo verified`
 	r, _ = runSourced(t, "", fake, "NODE_IP=", "TLS_CA_FILE=/x/ca.crt")
 	if !strings.Contains(r.out, "reports no InternalIP") || strings.Contains(r.out, "verified") {
 		t.Errorf("empty node address:\n%s", r.out)
+	}
+}
+
+// TestSingleNodeVerifyFrontAdminAllow_FR_IDN_01: with ADMIN_ALLOW the front
+// refuses the admin host to the node's own address, which the check uses;
+// that 403 came through a handshake verified against the expected root, so
+// the check passes (issue #225). HTTP 000 (no connection or an untrusted
+// certificate) still fails, with the Let's Encrypt hint only then, and
+// without ADMIN_ALLOW a 403 from the admin host still fails.
+func TestSingleNodeVerifyFrontAdminAllow_FR_IDN_01(t *testing.T) {
+	const fake = `kubectl() { echo 10.0.0.9; }
+curl() {
+  echo "curl $*" >> "$STUB_LOG"
+  case "$*" in
+    *admin.zeroray.test*) echo "${ADMIN_CODE:-403}"; [ "${ADMIN_CODE:-403}" != 000 ] || return 60 ;;
+    *portal.zeroray.test*) echo 302 ;;
+    *) echo 200 ;;
+  esac
+}
+DOMAIN=zeroray.test ADMIN_HOST=admin.$DOMAIN OIDC_ISSUER=https://keycloak.$DOMAIN/realms/$REALM PUBLIC_IP=203.0.113.9
+verify_front && echo verified`
+	roots := t.TempDir()
+	write(t, filepath.Join(roots, "Public.crt"), newTestCA(t, "Public root").pem)
+	pub := "PUBLIC_ROOTS_DIR=" + roots
+
+	r, _ := runSourced(t, "", fake, "ADMIN_ALLOW=198.51.100.0/24", "VERIFY_FRONT_SECONDS=0", pub)
+	if !strings.Contains(r.out, "verified") {
+		t.Fatalf("ADMIN_ALLOW and admin 403 through a verified handshake: not verified\n%s", r.out)
+	}
+	if !strings.Contains(r.out, "refuses the node's own address 10.0.0.9 (HTTP 403), as ADMIN_ALLOW asks") {
+		t.Errorf("the refused admin host is not reported\n%s", r.out)
+	}
+	// The trust store stays isolated (#212): only the expected roots.
+	if !strings.Contains(r.calls, "public-roots.crt --capath ") || !strings.Contains(r.calls, "/empty-capath --resolve admin.zeroray.test:443:10.0.0.9 ") {
+		t.Errorf("the admin check does not use only the expected roots\n%s", r.calls)
+	}
+
+	r, _ = runSourced(t, "", fake, "ADMIN_ALLOW=198.51.100.0/24", "ADMIN_CODE=200", "VERIFY_FRONT_SECONDS=0", pub)
+	if !strings.Contains(r.out, "verified") || strings.Contains(r.out, "refuses") {
+		t.Errorf("ADMIN_ALLOW covering the node and admin 200:\n%s", r.out)
+	}
+
+	r, _ = runSourced(t, "", fake, "ADMIN_ALLOW=198.51.100.0/24", "ADMIN_CODE=000", "VERIFY_FRONT_SECONDS=0", pub)
+	if strings.Contains(r.out, "verified") ||
+		!strings.Contains(r.out, "https://admin.zeroray.test/api/admin/v1/auth/login-options (HTTP 000)") ||
+		!strings.Contains(r.out, "HTTP 000: no connection or an untrusted certificate; are ports 80 and 443 of 203.0.113.9 reachable for Let's Encrypt?") {
+		t.Errorf("ADMIN_ALLOW and admin 000:\n%s", r.out)
+	}
+
+	r, _ = runSourced(t, "", fake, "ADMIN_ALLOW=198.51.100.0/24", "ADMIN_CODE=000", "VERIFY_FRONT_SECONDS=0",
+		"TLS_CERT_FILE=/x/tls.crt", "TLS_CA_FILE=/x/ca.crt")
+	if strings.Contains(r.out, "verified") || strings.Contains(r.out, "Let's Encrypt") ||
+		!strings.Contains(r.out, "HTTP 000: no connection or an untrusted certificate; check TLS_CERT_FILE and TLS_CA_FILE") {
+		t.Errorf("own certificate and admin 000:\n%s", r.out)
+	}
+
+	for _, code := range []string{"502", "401"} {
+		r, _ = runSourced(t, "", fake, "ADMIN_ALLOW=198.51.100.0/24", "ADMIN_CODE="+code, "VERIFY_FRONT_SECONDS=0", pub)
+		if strings.Contains(r.out, "verified") || !strings.Contains(r.out, "login-options (HTTP "+code+")") || strings.Contains(r.out, "Let's Encrypt") {
+			t.Errorf("ADMIN_ALLOW and admin %s:\n%s", code, r.out)
+		}
+	}
+
+	r, _ = runSourced(t, "", fake, "VERIFY_FRONT_SECONDS=0", pub)
+	if strings.Contains(r.out, "verified") || !strings.Contains(r.out, "login-options (HTTP 403)") || strings.Contains(r.out, "Let's Encrypt") {
+		t.Errorf("no ADMIN_ALLOW and admin 403 accepted:\n%s", r.out)
 	}
 }
 

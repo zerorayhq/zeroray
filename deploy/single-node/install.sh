@@ -1871,6 +1871,11 @@ publish_apps() {
 # the public roots of the control plane image). It waits, because the control plane has just
 # restarted (break-glass off) and Let's Encrypt may still be issuing the
 # certificates of portal and admin; after 5 minutes it names the host.
+# With ADMIN_ALLOW the front refuses the admin host to the node's own
+# address unless the list covers it: a 403 there still proves the front
+# answers with a certificate that verifies (curl reports a status only
+# after the handshake verified against $cacert; an untrusted certificate
+# or no connection is HTTP 000), so it counts as answering (issue #225).
 verify_front() {
   local node_ip deadline=$((SECONDS + ${VERIFY_FRONT_SECONDS:-300})) entry url want host code failing
   node_ip=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}' | awk '{print $1}')
@@ -1886,30 +1891,45 @@ verify_front() {
   # Ubuntu): point it at an empty directory so only $cacert counts.
   local capath=$STATE_DIR/empty-capath
   rm -rf "$capath" && mkdir -p "$capath"
-  local checks=("https://portal.$DOMAIN/ 2-3" "https://$ADMIN_HOST/api/admin/v1/auth/login-options 200"
+  local admin_want=200
+  [[ -z "$ADMIN_ALLOW" ]] || admin_want=200,403
+  local checks=("https://portal.$DOMAIN/ 2-3" "https://$ADMIN_HOST/api/admin/v1/auth/login-options $admin_want"
     "$OIDC_ISSUER/.well-known/openid-configuration 200")
+  local unreachable refused
   while :; do
-    failing=""
+    failing="" unreachable="" refused=""
     for entry in "${checks[@]}"; do
       url=${entry% *}; want=${entry##* }
       host=${url#https://}; host=${host%%/*}
       code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --cacert "$cacert" --capath "$capath" \
         --resolve "$host:443:$node_ip" "$url" 2>/dev/null) || true
       code=${code:-000}
-      if [[ "$want" == 2-3 ]]; then [[ "$code" =~ ^[23][0-9][0-9]$ ]] || failing+="${failing:+, }$url (HTTP $code)"
-      else [[ "$code" == "$want" ]] || failing+="${failing:+, }$url (HTTP $code)"; fi
+      [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
+      if [[ "$want" == 2-3 ]]; then [[ "$code" =~ ^[23][0-9][0-9]$ ]] && continue
+      elif [[ ",$want," == *",$code,"* ]]; then
+        [[ "$host" != "$ADMIN_HOST" || "$code" != 403 ]] || refused=1
+        continue
+      fi
+      failing+="${failing:+, }$url (HTTP $code)"
+      [[ "$code" != 000 ]] || unreachable=1
     done
     if [[ -z "$failing" ]]; then
       log "front: portal, Admin API and identity provider answer with trusted certificates"
+      [[ -z "$refused" ]] || log "front: $ADMIN_HOST refuses the node's own address $node_ip (HTTP 403), as ADMIN_ALLOW asks"
       return 0
     fi
     (( SECONDS < deadline )) || break
     sleep 5
   done
+  # The certificate and Let's Encrypt hints only for HTTP 000; any other
+  # status came through a verified handshake from the front or behind it.
   local hint="kubectl -n $FRONT_NS logs deploy/front"
-  if [[ -n "$TLS_CERT_FILE" ]]; then hint="check TLS_CERT_FILE${TLS_CA_FILE:+ and TLS_CA_FILE}; $hint"
-  else hint="are ports 80 and 443 of $PUBLIC_IP reachable for Let's Encrypt? $hint"; fi
-  die "not answering through the front after $(( ${VERIFY_FRONT_SECONDS:-300} / 60 )) minutes: $failing (HTTP 000: no connection or an untrusted certificate; $hint)"
+  if [[ -n "$unreachable" ]]; then
+    if [[ -n "$TLS_CERT_FILE" ]]; then hint="check TLS_CERT_FILE${TLS_CA_FILE:+ and TLS_CA_FILE}; $hint"
+    else hint="are ports 80 and 443 of $PUBLIC_IP reachable for Let's Encrypt? $hint"; fi
+    hint="HTTP 000: no connection or an untrusted certificate; $hint"
+  fi
+  die "not answering through the front after $(( ${VERIFY_FRONT_SECONDS:-300} / 60 )) minutes: $failing ($hint)"
 }
 
 summary() {
