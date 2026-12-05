@@ -14,6 +14,7 @@ import hashlib
 import io
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -165,6 +166,26 @@ class PolicyTest(unittest.TestCase):
             self.assertIn(f"--certificate-identity-regexp '{sign_plan.IDENTITY_REGEXP}'", text, rel)
             self.assertIn(f"--certificate-oidc-issuer {sign_plan.OIDC_ISSUER}", text, rel)
 
+    def test_documented_requirements_and_checks_match_tools(self):
+        # Issues #226 and #227: the operator documentation names the pinned
+        # tool versions, the Sigstore host, the signed SHA256SUMS check and
+        # the bundle check.
+        with open(os.path.join(HERE, "tools.sh")) as f:
+            pins = dict(l.strip().split("=", 1) for l in f if re.match(r"^[A-Z_]+_VERSION=", l))
+        for rel in ("docs/operations/install.md", "deploy/supply-chain/README.md"):
+            with open(os.path.join(REPO, rel), encoding="utf-8") as f:
+                text = " ".join(f.read().split())
+            for want in (f"cosign {pins['COSIGN_VERSION']}", f"crane {pins['CRANE_VERSION']}",
+                         "tuf-repo-cdn.sigstore.dev", "verify.sh --sums", "sha256sum -c --ignore-missing SHA256SUMS",
+                         "cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS", "five minutes"):
+                self.assertIn(want, text, rel)
+        with open(os.path.join(REPO, "docs/operations/install.md"), encoding="utf-8") as f:
+            text = f.read()
+        for want in (f"download/{pins['COSIGN_VERSION']}/cosign-linux-amd64",
+                     f"download/{pins['CRANE_VERSION']}/go-containerregistry_Linux_x86_64.tar.gz",
+                     "--sboms supply-chain --bundle zeroray-<version>-linux-amd64"):
+            self.assertIn(want, text)
+
     def test_no_key_based_signing_left(self):
         for name in ("sign.sh", "verify.sh"):
             with open(os.path.join(HERE, name), encoding="utf-8") as f:
@@ -187,6 +208,8 @@ if [[ "$1" == digest && "${2:-}" == --platform ]]; then
   echo "sha256:$(printf '%s' "$3" | sha256sum | cut -d' ' -f1)"
 elif [[ "$1" == digest ]]; then
   echo "sha256:$(printf '%s' "index" | sha256sum | cut -d' ' -f1)"
+elif [[ "$1" == manifest ]]; then
+  printf '{"config": {"digest": "sha256:%s"}}\n' "$(printf 'config %s' "${2#*@}" | sha256sum | cut -d' ' -f1)"
 fi
 """
 
@@ -373,6 +396,329 @@ class ScriptsTest(unittest.TestCase):
                                   COSIGN_FAIL=verb)
             self.assertNotEqual(res.returncode, 0, verb)
             self.assertIn(msg, res.stderr, verb)
+
+    # Issue #226: SHA256SUMS over every release asset, signed as a blob.
+
+    def test_sign_blob_mode_signs_only_the_given_files_FR_CRT_03(self):
+        f = os.path.join(self.tmp.name, "SHA256SUMS")
+        with open(f, "w") as fh:
+            fh.write("a" * 64 + "  zeroray-ray-linux-amd64\n")
+        res = self.run_script("sign.sh", "--blob", f)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls_made(), [["cosign", "sign-blob", "--yes", "--bundle", f + ".sigstore.json", f]])
+
+    def test_sign_blob_mode_needs_oidc_and_an_existing_file(self):
+        f = os.path.join(self.tmp.name, "SHA256SUMS")
+        res = self.run_script("sign.sh", "--blob", f)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("no such file", res.stderr)
+        with open(f, "w") as fh:
+            fh.write("x\n")
+        res = self.run_script("sign.sh", "--blob", f, ACTIONS_ID_TOKEN_REQUEST_TOKEN=None)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("id-token: write", res.stderr)
+        res = self.run_script("sign.sh", "--blob")
+        self.assertEqual(res.returncode, 2)
+        self.assertEqual(self.calls_made(), [])
+
+    def release_dir(self, names=("zeroray-ray-linux-amd64", "supply-chain.tar.gz", "zeroray-0.1.0.tgz")):
+        d = os.path.join(self.tmp.name, "release")
+        os.makedirs(d, exist_ok=True)
+        lines = []
+        for n in names:
+            content = f"asset {n}\n"
+            with open(os.path.join(d, n), "w") as fh:
+                fh.write(content)
+            lines.append(f"{hashlib.sha256(content.encode()).hexdigest()}  {n}")
+        with open(os.path.join(d, "SHA256SUMS"), "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+        with open(os.path.join(d, "SHA256SUMS.sigstore.json"), "w") as fh:
+            fh.write("{}\n")
+        return d
+
+    def test_verify_sums_checks_bundle_and_present_assets_FR_CRT_03(self):
+        d = self.release_dir()
+        os.remove(os.path.join(d, "zeroray-0.1.0.tgz"))  # not downloaded: skipped
+        sums = os.path.join(d, "SHA256SUMS")
+        res = self.run_script("verify.sh", "--sums", sums)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("SHA256SUMS (3 assets); 2 present", res.stderr)
+        calls = self.calls_made()
+        # Only cosign: no image was given, so crane is not needed.
+        self.assertEqual(calls, [["cosign", "verify-blob", "--certificate-identity-regexp", sign_plan.IDENTITY_REGEXP,
+                                  "--certificate-oidc-issuer", sign_plan.OIDC_ISSUER,
+                                  "--bundle", sums + ".sigstore.json", sums]])
+
+    def test_verify_sums_with_sboms_and_images(self):
+        d = self.release_dir()
+        res = self.run_script("verify.sh", "--sums", os.path.join(d, "SHA256SUMS"), "--sboms", self.verified_sboms(),
+                              f"{PREFIX}/ray:0.1.0", "--", self.chart)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual([c[1] for c in self.calls_made() if c[0] == "cosign"],
+                         ["verify-blob"] * 4 + ["verify"] * 4)
+
+    def test_verify_sums_refuses_changed_asset(self):
+        d = self.release_dir()
+        with open(os.path.join(d, "supply-chain.tar.gz"), "a") as fh:
+            fh.write("tampered\n")
+        res = self.run_script("verify.sh", "--sums", os.path.join(d, "SHA256SUMS"))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("supply-chain.tar.gz: its content does not match the sha256 in the signed SHA256SUMS",
+                      res.stderr)
+
+    def test_verify_sums_refuses_bad_signature_or_missing_bundle(self):
+        d = self.release_dir()
+        sums = os.path.join(d, "SHA256SUMS")
+        res = self.run_script("verify.sh", "--sums", sums, COSIGN_FAIL="verify-blob")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("no valid signature", res.stderr)
+        os.remove(sums + ".sigstore.json")
+        res = self.run_script("verify.sh", "--sums", sums)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("is missing", res.stderr)
+
+    def test_verify_sums_refuses_malformed_lines(self):
+        d = self.release_dir()
+        sums = os.path.join(d, "SHA256SUMS")
+        h = "a" * 64
+        for text, msg in ((f"{h}  ../etc/passwd\n", "malformed line"), (f"{h} x\n", "malformed line"),
+                          (f"{h}  .\n", "malformed line"), (f"{h}  x\n{h}  x\n", "lists x twice"),
+                          ("", "lists no file")):
+            with open(sums, "w") as fh:
+                fh.write(text)
+            res = self.run_script("verify.sh", "--sums", sums)
+            self.assertNotEqual(res.returncode, 0, text)
+            self.assertIn(msg, res.stderr, text)
+
+    # Issue #227: the images of an offline single-node bundle against the
+    # verified index digests.
+
+    ZERORAY = ("controlplane", "dataplane", "ray", "acme-ca")
+
+    def bundle(self, arch="amd64", third_party=True):
+        """Signed SBOM dir for all ZeroRay images and an unpacked bundle as build-bundle.sh writes it."""
+        idx = "sha256:" + hashlib.sha256(b"index").hexdigest()
+        sboms = os.path.join(self.tmp.name, "sboms")
+        os.makedirs(sboms, exist_ok=True)
+        lines = []
+        for n in self.ZERORAY:
+            for p in PLATFORMS:
+                f = f"{n}_{p.replace('/', '-')}.spdx.json"
+                pd = "sha256:" + hashlib.sha256(p.encode()).hexdigest()
+                content = "{\"sbom\": \"%s\"}\n" % f
+                lines.append(f"{PREFIX}/{n}@{idx} {p} {pd} {f} {digest(content)}")
+                for name, body in ((f, content), (f + ".sigstore.json", "{}\n")):
+                    with open(os.path.join(sboms, name), "w") as fh:
+                        fh.write(body)
+        with open(os.path.join(sboms, "images.txt"), "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+        with open(os.path.join(sboms, "images.txt.sigstore.json"), "w") as fh:
+            fh.write("{}\n")
+        b = os.path.join(self.tmp.name, f"zeroray-0.1.0-linux-{arch}")
+        os.makedirs(os.path.join(b, "images"), exist_ok=True)
+        pd = "sha256:" + hashlib.sha256(f"linux/{arch}".encode()).hexdigest()
+        config = "sha256:" + hashlib.sha256(f"config {pd}".encode()).hexdigest()
+        rows = ["# archive reference manifest-digest config-digest"]
+        entries = [(n, f"{PREFIX}/{n}:0.1.0", pd, config) for n in self.ZERORAY]
+        if third_party:
+            entries.append(("postgresql", "docker.io/library/postgres:16", digest("pg"), digest("pg config")))
+        for name, ref, mdigest, cfg in entries:
+            rows.append(f"{name} {ref} {mdigest} {cfg}")
+            work = os.path.join(self.tmp.name, "tar-" + name)
+            os.makedirs(work, exist_ok=True)
+            with open(os.path.join(work, "manifest.json"), "w") as fh:
+                fh.write('[{"Config": "sha256:%s", "RepoTags": [], "Layers": []}]' % cfg.split(":")[1])
+            subprocess.run(["tar", "-cf", os.path.join(b, "images", name + ".tar"), "-C", work, "manifest.json"],
+                           check=True)
+        with open(os.path.join(b, "images", "images.txt"), "w") as fh:
+            fh.write("\n".join(rows) + "\n")
+        self.write_bundle_sums(b)
+        return sboms, b
+
+    @staticmethod
+    def write_bundle_sums(b):
+        out = []
+        for root, _, files in os.walk(b):
+            for f in files:
+                rel = os.path.relpath(os.path.join(root, f), b)
+                if rel == "SHA256SUMS":
+                    continue
+                with open(os.path.join(b, rel), "rb") as fh:
+                    out.append(f"{hashlib.sha256(fh.read()).hexdigest()}  {rel}")
+        with open(os.path.join(b, "SHA256SUMS"), "w") as fh:
+            fh.write("\n".join(sorted(out, key=lambda l: l.split('  ')[1])) + "\n")
+
+    def refs(self):
+        return [f"{PREFIX}/{n}@sha256:{hashlib.sha256(b'index').hexdigest()}" for n in self.ZERORAY]
+
+    def test_verify_bundle_images_match_verified_index_digests_FR_CRT_03(self):
+        for arch in ("amd64", "arm64"):
+            sboms, b = self.bundle(arch)
+            res = self.run_script("verify.sh", "--sboms", sboms, "--bundle", b, *self.refs())
+            self.assertEqual(res.returncode, 0, res.stderr)
+            for n in self.ZERORAY:
+                self.assertIn(f"bundle: {n} is {PREFIX}/{n}@sha256:", res.stderr)
+            self.assertIn("postgresql (docker.io/library/postgres:16", res.stderr)
+            self.assertIn("is a third-party image pinned by the chart, not signed by ZeroRay", res.stderr)
+            self.assertIn("verified the ZeroRay images in", res.stderr)
+            pd = "sha256:" + hashlib.sha256(f"linux/{arch}".encode()).hexdigest()
+            self.assertIn(["crane", "manifest", f"{PREFIX}/ray@{pd}"], self.calls_made())
+
+    def test_verify_bundle_needs_sboms_and_image_refs(self):
+        sboms, b = self.bundle()
+        for args in (["--bundle", b, *self.refs()], ["--sboms", sboms, "--bundle", b]):
+            res = self.run_script("verify.sh", *args)
+            self.assertNotEqual(res.returncode, 0, args)
+            self.assertIn("--bundle needs --sboms", res.stderr)
+        res = self.run_script("verify.sh", "--sboms", sboms, "--bundle", b, *self.refs()[:3])
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("no index digest of " + PREFIX + "/acme-ca was verified", res.stderr)
+
+    def test_verify_bundle_refuses_unsigned_platform_image(self):
+        sboms, b = self.bundle()
+        path = os.path.join(b, "images", "images.txt")
+        with open(path) as fh:
+            text = fh.read()
+        other = digest("other ray")
+        with open(path, "w") as fh:
+            fh.write("\n".join(" ".join([l.split()[0], l.split()[1], other, l.split()[3]]) if l.startswith("ray ") else l
+                               for l in text.splitlines()) + "\n")
+        self.write_bundle_sums(b)
+        res = self.run_script("verify.sh", "--sboms", sboms, "--bundle", b, *self.refs())
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(f"bundle: ray ({other}) is not a platform image of the verified", res.stderr)
+
+    def test_verify_bundle_refuses_wrong_config_or_archive(self):
+        sboms, b = self.bundle()
+        path = os.path.join(b, "images", "images.txt")
+        with open(path) as fh:
+            text = fh.read()
+        with open(path, "w") as fh:
+            fh.write("\n".join(" ".join(l.split()[:3] + [digest("forged")]) if l.startswith("dataplane ") else l
+                               for l in text.splitlines()) + "\n")
+        self.write_bundle_sums(b)
+        res = self.run_script("verify.sh", "--sboms", sboms, "--bundle", b, *self.refs())
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(f"bundle: dataplane records config {digest('forged')}", res.stderr)
+        # An archive replaced after the bundle was built fails its SHA256SUMS.
+        sboms, b = self.bundle()
+        with open(os.path.join(b, "images", "ray.tar"), "ab") as fh:
+            fh.write(b"\0" * 512)
+        res = self.run_script("verify.sh", "--sboms", sboms, "--bundle", b, *self.refs())
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("files do not match the bundle's SHA256SUMS", res.stderr)
+
+    def test_verify_bundle_refuses_archive_with_other_config(self):
+        sboms, b = self.bundle()
+        work = os.path.join(self.tmp.name, "tar-swap")
+        os.makedirs(work, exist_ok=True)
+        with open(os.path.join(work, "manifest.json"), "w") as fh:
+            fh.write('[{"Config": "sha256:%s"}]' % ("e" * 64))
+        subprocess.run(["tar", "-cf", os.path.join(b, "images", "acme-ca.tar"), "-C", work, "manifest.json"], check=True)
+        self.write_bundle_sums(b)
+        res = self.run_script("verify.sh", "--sboms", sboms, "--bundle", b, *self.refs())
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("images/acme-ca.tar carries config sha256:" + "e" * 64, res.stderr)
+
+    def test_verify_bundle_missing_zeroray_image_fails(self):
+        sboms, b = self.bundle()
+        path = os.path.join(b, "images", "images.txt")
+        with open(path) as fh:
+            text = fh.read()
+        with open(path, "w") as fh:
+            fh.write("".join(l for l in text.splitlines(True) if not l.startswith("controlplane ")))
+        self.write_bundle_sums(b)
+        res = self.run_script("verify.sh", "--sboms", sboms, "--bundle", b, *self.refs())
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("bundle: no controlplane image", res.stderr)
+
+
+VERSIONED = """#!/usr/bin/env bash
+if [[ "$1" == version ]]; then printf '%s\\n' "$VERSION_OUT"; exit 0; fi
+echo "$(basename "$0") $*" >> "$CALLS"
+"""
+
+GO = """#!/usr/bin/env bash
+echo "go $* GOBIN=$GOBIN" >> "$CALLS"
+"""
+
+
+class ToolsTest(unittest.TestCase):
+    """tools.sh uses the pinned cosign/crane from PATH without Go (issue #227)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = self.tmp.name
+        self.path = os.path.join(root, "path")
+        os.makedirs(self.path)
+        self.tools = os.path.join(root, "tools")
+        self.calls = os.path.join(root, "calls.txt")
+        with open(os.path.join(HERE, "tools.sh")) as f:
+            self.pins = dict(l.strip().split("=", 1) for l in f if re.match(r"^[A-Z_]+_VERSION=", l))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def put(self, name, body, version_out=""):
+        path = os.path.join(self.path, name)
+        with open(path, "w") as f:
+            f.write(body.replace("$VERSION_OUT", version_out))
+        os.chmod(path, 0o755)
+
+    def ensure(self, *tools):
+        env = {"PATH": self.path + ":/usr/bin:/bin", "HOME": self.tmp.name, "TOOLS_DIR": self.tools,
+               "CALLS": self.calls}
+        script = f'source "{HERE}/tools.sh"; ensure_tools {" ".join(tools)}; for t in {" ".join(tools)}; do ' \
+                 'command -v "$t"; readlink -f "$(command -v "$t")"; done'
+        return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+
+    def calls_made(self):
+        if not os.path.exists(self.calls):
+            return []
+        with open(self.calls) as f:
+            return [l.split() for l in f]
+
+    def test_pinned_tools_on_path_are_used_without_go(self):
+        cosign = self.pins["COSIGN_VERSION"]
+        crane = self.pins["CRANE_VERSION"].lstrip("v")  # release builds print no "v"
+        self.put("cosign", VERSIONED, f"  ______\nGitVersion:    {cosign}\nGitCommit:     abc")
+        self.put("crane", VERSIONED, crane)
+        self.put("go", GO)
+        res = self.ensure("cosign", "crane")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = res.stdout.split()
+        self.assertEqual(out, [os.path.join(self.tools, "cosign"), os.path.join(self.path, "cosign"),
+                               os.path.join(self.tools, "crane"), os.path.join(self.path, "crane")])
+        self.assertIn(f"using cosign {cosign} from", res.stderr)
+        self.assertEqual(self.calls_made(), [])  # no go install
+
+    def test_other_version_on_path_is_ignored_and_pinned_one_installed(self):
+        cosign = self.pins["COSIGN_VERSION"]
+        major, minor, patch = cosign.lstrip("v").split(".")
+        for other in (f"v{major}.{minor}.{int(patch) + 1}", f"{cosign}0", f"{cosign}-rc.1", "v2.4.1"):
+            if os.path.exists(self.calls):
+                os.remove(self.calls)
+            shutil.rmtree(self.tools, ignore_errors=True)
+            self.put("cosign", VERSIONED, f"GitVersion:    {other}")
+            self.put("go", GO)
+            res = self.ensure("cosign")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(self.calls_made(), [["go", "install", f"github.com/sigstore/cosign/v3/cmd/cosign@{cosign}",
+                                                  f"GOBIN={self.tools}"]], other)
+
+    def test_without_go_and_without_pinned_tool_fails_clearly(self):
+        self.put("cosign", VERSIONED, "GitVersion:    v0.0.1")
+        # PATH has the shell tools tools.sh uses, but no go.
+        for tool in ("dirname", "mkdir", "date", "cat", "grep", "ln"):
+            os.symlink(shutil.which(tool), os.path.join(self.path, tool))
+        env = {"PATH": self.path, "HOME": self.tmp.name, "TOOLS_DIR": self.tools, "CALLS": self.calls}
+        bash = shutil.which("bash")
+        res = subprocess.run([bash, "-c", f'source "{HERE}/tools.sh"; ensure_tools cosign'], env=env,
+                             capture_output=True, text=True)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("Go is not installed", res.stderr)
+        self.assertIn(f"released cosign {self.pins['COSIGN_VERSION']} binary on PATH", res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

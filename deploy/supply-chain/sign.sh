@@ -3,6 +3,11 @@
 # (specification section 8.4, ADR-0048, ADR-0079).
 #
 #   deploy/supply-chain/sign.sh <sbom-dir> [<artifact-ref>...]
+#   deploy/supply-chain/sign.sh --blob <file>...
+#
+# With --blob, signs only the given files as blobs, each with a Sigstore
+# bundle <file>.sigstore.json, under the same identity: the release signs its
+# SHA256SUMS this way, the checksums of every release asset (verify.sh --sums).
 #
 # Signs every image index listed in <sbom-dir>/images.txt (sbom.sh) and,
 # recursively, every platform image in it; signs every <artifact-ref>, an OCI
@@ -25,12 +30,23 @@ set -euo pipefail
 # shellcheck source-path=SCRIPTDIR source=tools.sh
 source "$(dirname "${BASH_SOURCE[0]}")/tools.sh"
 
-[[ $# -ge 1 ]] || { echo "usage: $0 <sbom-dir> [<artifact-ref>...]" >&2; exit 2; }
-dir=$1; shift
-[[ -s "$dir/images.txt" ]] || sc_die "$dir/images.txt missing: run sbom.sh first"
-for ref in "$@"; do
-  [[ "$ref" =~ @sha256:[0-9a-f]{64}$ ]] || sc_die "$ref: sign artifacts by digest (<repo>@sha256:...), not by tag"
-done
+usage() { echo "usage: $0 <sbom-dir> [<artifact-ref>...] | $0 --blob <file>..." >&2; exit 2; }
+[[ $# -ge 1 ]] || usage
+blobs_only=
+if [[ "$1" == --blob ]]; then
+  shift
+  [[ $# -ge 1 ]] || usage
+  blobs_only=1
+  for f in "$@"; do
+    [[ -f "$f" && -s "$f" ]] || sc_die "$f: no such file, or empty"
+  done
+else
+  dir=$1; shift
+  [[ -s "$dir/images.txt" ]] || sc_die "$dir/images.txt missing: run sbom.sh first"
+  for ref in "$@"; do
+    [[ "$ref" =~ @sha256:[0-9a-f]{64}$ ]] || sc_die "$ref: sign artifacts by digest (<repo>@sha256:...), not by tag"
+  done
+fi
 if [[ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" || -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]] \
   && [[ -z "${SIGSTORE_ID_TOKEN:-}" ]]; then
   sc_die "no OpenID Connect token for keyless signing: the GitHub Actions job needs" \
@@ -46,6 +62,12 @@ sign_blob() {
   cosign sign-blob --yes --bundle "$1.sigstore.json" "$1" >/dev/null \
     || sc_die "cannot sign $1 (cosign's error above)"
 }
+
+if [[ -n "$blobs_only" ]]; then
+  for f in "$@"; do sign_blob "$f" "blob"; done
+  sc_log "signed $# blobs"
+  exit 0
+fi
 
 # Before anything is signed: every SBOM must still be the one sbom.sh hashed
 # into images.txt, which is signed below and binds each SBOM's content to its

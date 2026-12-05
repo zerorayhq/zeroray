@@ -2,6 +2,12 @@
 # Pinned supply-chain tools (ADR-0048), installed with "go install" so the Go
 # checksum database verifies every module. Sourced by the other scripts.
 #
+# A tool already on PATH (outside TOOLS_DIR) whose "<tool> version" reports
+# exactly the pinned version is used instead, without Go: for example the
+# released cosign and crane binaries an operator downloaded and checked
+# (docs/operations/install.md). Any other version on PATH is ignored and the
+# pinned one is installed with "go install".
+#
 #   TOOLS_DIR   where the binaries go (default: <repo>/bin/supply-chain)
 set -euo pipefail
 
@@ -29,14 +35,45 @@ sc_die() { sc_log "FAIL: $*"; exit 1; }
 # ensure_tool <name> <module> <version>: installs the pinned version once;
 # a marker file records which version the binary is.
 ensure_tool() {
-  local name=$1 module=$2 version=$3
+  local name=$1 module=$2 version=$3 found
   if [[ -x "$TOOLS_DIR/$name" && "$(cat "$TOOLS_DIR/.$name.version" 2>/dev/null)" == "$version" ]]; then
     return
   fi
-  sc_log "installing $name $version"
   mkdir -p "$TOOLS_DIR"
+  if found=$(tool_on_path "$name" "$version"); then
+    # Linked into TOOLS_DIR, which comes first on PATH, so no other version
+    # of the tool can shadow it.
+    sc_log "using $name $version from $found"
+    ln -sf "$found" "$TOOLS_DIR/$name"
+    echo "$version" > "$TOOLS_DIR/.$name.version"
+    return
+  fi
+  command -v go >/dev/null \
+    || sc_die "$name $version is not on PATH and Go is not installed to build it: install Go, or put the" \
+      "released $name $version binary on PATH"
+  sc_log "installing $name $version with go install (the first run takes a few minutes)"
   GOBIN="$TOOLS_DIR" go install "$module@$version" >&2
   echo "$version" > "$TOOLS_DIR/.$name.version"
+}
+
+# tool_on_path <name> <version>: prints the absolute path of the first <name>
+# on PATH outside TOOLS_DIR when "<name> version" reports <version> (with or
+# without the leading "v", as release builds print it); fails otherwise.
+tool_on_path() {
+  local name=$1 want=${2#v} dir bin out tools
+  tools=$(cd "$TOOLS_DIR" 2>/dev/null && pwd -P || echo "$TOOLS_DIR")
+  local IFS=:
+  for dir in $PATH; do
+    [[ -n "$dir" && -x "$dir/$name" && ! -d "$dir/$name" ]] || continue
+    [[ "$(cd "$dir" 2>/dev/null && pwd -P)" != "$tools" ]] || continue
+    bin=$(cd "$dir" && pwd -P)/$name
+    out=$("$bin" version 2>&1 </dev/null) || continue
+    if grep -Eq "(^|[^0-9.])v?${want//./\\.}([^0-9A-Za-z.+-]|$)" <<<"$out"; then
+      echo "$bin"
+      return 0
+    fi
+  done
+  return 1
 }
 
 ensure_tools() {

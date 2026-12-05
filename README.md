@@ -88,6 +88,8 @@ The script downloads the latest release bundle, verifies it, and installs K3s, Z
 with a test realm, MinIO for session recordings and one ray, with Let's Encrypt certificates. When it finishes,
 open `https://portal.zeroray.example.com/`. Read the [single-node guide](deploy/single-node/README.md) first
 for all options (publishing your own apps, restricting the admin UI, choosing the second factor).
+The test user `alice` is a System Administrator only; to try the policy editor, add her to the realm group
+`zeroray-policy-admins` as the guide shows in [Step 4](deploy/single-node/README.md#step-4-admin-ui).
 
 This setup is for demos and evaluations. For production, follow the
 [installation guide](docs/operations/install.md) (separate management and DMZ clusters, external PostgreSQL,

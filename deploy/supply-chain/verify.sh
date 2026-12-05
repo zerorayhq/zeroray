@@ -2,11 +2,29 @@
 # Verifies the keyless signatures of the release images, their SBOMs and other
 # release artifacts such as the Helm chart (ADR-0048, ADR-0079).
 #
-#   deploy/supply-chain/verify.sh [--sboms <dir>] <image-ref>... [-- <artifact-ref>...]
+#   deploy/supply-chain/verify.sh [--sboms <dir>] [--sums <SHA256SUMS>] [<image-ref>...] [-- <artifact-ref>...]
 #
 # Every <image-ref> must be a multi-platform index: the signature of the index
 # and of every platform image in PLATFORMS is checked. An <artifact-ref> after
 # "--" (the chart) is checked for its signature.
+#
+# With --sums <file> (the release asset SHA256SUMS, with SHA256SUMS.sigstore.json
+# next to it): the Sigstore bundle of the file is checked (cosign verify-blob),
+# every line must be "<sha256>  <asset name>", and every listed asset that is
+# present in the same directory must have that sha256. Assets that were not
+# downloaded are skipped and counted. Only cosign is needed for this check;
+# crane is installed only when an <image-ref> is given.
+#
+# With --bundle <dir> (an unpacked single-node bundle, zeroray-<version>-linux-
+# <arch>/; needs --sboms and the <image-ref> of every ZeroRay image): the
+# bundle's files must match its SHA256SUMS, and every ZeroRay image archive in
+# it (controlplane, dataplane, ray, acme-ca) must be the platform image of an
+# index digest verified in this run: its manifest digest in images/images.txt
+# must be listed under that index in the signed images.txt, the platform
+# manifest in the registry must name the config digest recorded for it, and the
+# archive must carry that config (the digest the installer checks after the
+# import). The third-party images in the bundle are pinned by digest in the
+# chart and are not signed by ZeroRay; they are listed, not verified.
 #
 # With --sboms <dir> (sign.sh's directory, or supply-chain.tar.gz unpacked):
 # the Sigstore bundle of images.txt is checked (cosign verify-blob), every SBOM
@@ -29,12 +47,22 @@ set -euo pipefail
 # shellcheck source-path=SCRIPTDIR source=tools.sh
 source "$(dirname "${BASH_SOURCE[0]}")/tools.sh"
 
-usage() { echo "usage: $0 [--sboms <dir>] <image-ref>... [-- <artifact-ref>...]" >&2; exit 2; }
+usage() {
+  echo "usage: $0 [--sboms <dir>] [--sums <SHA256SUMS>] [--bundle <dir>] [<image-ref>...] [-- <artifact-ref>...]" >&2
+  exit 2
+}
 sboms=
-if [[ "${1:-}" == --sboms ]]; then
+sums=
+bundle=
+while [[ "${1:-}" == --sboms || "${1:-}" == --sums || "${1:-}" == --bundle ]]; do
   [[ $# -ge 2 ]] || usage
-  sboms=$2; shift 2
-fi
+  case "$1" in
+    --sboms) sboms=$2 ;;
+    --sums) sums=$2 ;;
+    *) bundle=$2 ;;
+  esac
+  shift 2
+done
 images=()
 artifacts=()
 seen_sep=
@@ -42,7 +70,13 @@ for a in "$@"; do
   if [[ "$a" == -- && -z "$seen_sep" ]]; then seen_sep=1; continue; fi
   if [[ -n "$seen_sep" ]]; then artifacts+=("$a"); else images+=("$a"); fi
 done
-[[ ${#images[@]} -ge 1 || ${#artifacts[@]} -ge 1 ]] || usage
+[[ ${#images[@]} -ge 1 || ${#artifacts[@]} -ge 1 || -n "$sums" || -n "$bundle" ]] || usage
+if [[ -n "$bundle" ]]; then
+  [[ -n "$sboms" && ${#images[@]} -ge 1 ]] \
+    || sc_die "--bundle needs --sboms and the index digest of every ZeroRay image (controlplane, dataplane, ray, acme-ca)"
+  [[ -s "$bundle/images/images.txt" && -s "$bundle/SHA256SUMS" ]] \
+    || sc_die "$bundle is not an unpacked single-node bundle (images/images.txt or SHA256SUMS missing)"
+fi
 IDENTITY_REGEXP=$(python3 "$SUPPLY_CHAIN_DIR/sign_plan.py" policy --field identity-regexp)
 OIDC_ISSUER=$(python3 "$SUPPLY_CHAIN_DIR/sign_plan.py" policy --field oidc-issuer)
 if [[ -n "${COSIGN_CERTIFICATE_IDENTITY:-}" ]]; then
@@ -51,7 +85,7 @@ else
   identity=(--certificate-identity-regexp "$IDENTITY_REGEXP")
 fi
 policy=("${identity[@]}" --certificate-oidc-issuer "$OIDC_ISSUER")
-ensure_tools cosign crane
+if [[ ${#images[@]} -ge 1 ]]; then ensure_tools cosign crane; else ensure_tools cosign; fi
 COSIGN_FLAGS=${COSIGN_FLAGS:-}
 
 # verify_blob <file>: its Sigstore bundle <file>.sigstore.json under the policy.
@@ -60,6 +94,29 @@ verify_blob() {
   cosign verify-blob "${policy[@]}" --bundle "$1.sigstore.json" "$1" >/dev/null \
     || sc_die "$1: no valid signature (cosign's error above)"
 }
+
+if [[ -n "$sums" ]]; then
+  verify_blob "$sums"
+  sums_dir=$(dirname "$sums") sums_name=$(basename "$sums")
+  declare -A listed=()
+  total=0 checked=0
+  while IFS= read -r l <&3 || [[ -n "$l" ]]; do
+    # sha256sum's format: hash, two spaces (or space and "*"), the file name.
+    [[ "$l" =~ ^([0-9a-f]{64})\ [\ *]([^/[:space:]]+)$ ]] \
+      || sc_die "$sums: malformed line '$l' (expected '<sha256>  <asset name>')"
+    hash=${BASH_REMATCH[1]} name=${BASH_REMATCH[2]}
+    [[ "$name" != . && "$name" != .. ]] || sc_die "$sums: malformed line '$l'"
+    [[ -z "${listed[$name]:-}" ]] || sc_die "$sums lists $name twice"
+    listed[$name]=1
+    total=$((total + 1))
+    [[ -f "$sums_dir/$name" ]] || continue
+    [[ "$(sha256sum "$sums_dir/$name" | cut -d' ' -f1)" == "$hash" ]] \
+      || sc_die "$sums_dir/$name: its content does not match the sha256 in the signed $sums_name"
+    checked=$((checked + 1))
+  done 3< "$sums"
+  [[ $total -ge 1 ]] || sc_die "$sums lists no file"
+  sc_log "verified $sums_name ($total assets); $checked present in $sums_dir match, $((total - checked)) not downloaded"
+fi
 
 if [[ -n "$sboms" ]]; then
   verify_blob "$sboms/images.txt"
@@ -73,6 +130,7 @@ if [[ -n "$sboms" ]]; then
   sc_log "verified images.txt and $(grep -c . "$sboms/images.txt") SBOMs in $sboms"
 fi
 
+declare -A verified=()
 for ref in "${images[@]}"; do
   repo=$(image_repo "$ref")
   index=$(crane digest "$ref") || sc_die "cannot resolve $ref"
@@ -93,6 +151,7 @@ for ref in "${images[@]}"; do
         "$sboms/images.txt" || sc_die "$repo@$pd ($p): no signed SBOM in $sboms/images.txt"
     fi
   done
+  verified[$repo]=$index
   sc_log "verified $repo@$index"
 done
 for ref in "${artifacts[@]}"; do
@@ -101,3 +160,36 @@ for ref in "${artifacts[@]}"; do
     || sc_die "$ref: no valid signature (cosign's error above)"
   sc_log "verified $ref"
 done
+
+if [[ -n "$bundle" ]]; then
+  ( cd "$bundle" && sha256sum -c --quiet --strict SHA256SUMS ) \
+    || sc_die "$bundle: files do not match the bundle's SHA256SUMS (unpack a fresh copy)"
+  declare -A seen=()
+  while read -r file ref manifest config <&3; do
+    [[ -n "$file" && "$file" != \#* ]] || continue
+    case "$file" in
+      controlplane | dataplane | ray | acme-ca) ;;
+      *) sc_log "bundle: $file ($ref, $manifest) is a third-party image pinned by the chart, not signed by ZeroRay"; continue ;;
+    esac
+    repo=$(image_repo "$ref")
+    index=${verified[$repo]:-}
+    [[ -n "$index" ]] || sc_die "bundle: $file is $ref, but no index digest of $repo was verified in this run"
+    awk -v want="$repo@$index" -v pd="$manifest" 'NF == 5 && $1 == want && $3 == pd { found = 1 } END { exit !found }' \
+      "$sboms/images.txt" \
+      || sc_die "bundle: $file ($manifest) is not a platform image of the verified $repo@$index (signed images.txt)"
+    want=$(crane manifest "$repo@$manifest" | python3 -c 'import json, sys; print(json.load(sys.stdin)["config"]["digest"])') \
+      || sc_die "cannot read the manifest of $repo@$manifest"
+    [[ "$want" == "$config" ]] || sc_die "bundle: $file records config $config, but $repo@$manifest has config $want"
+    packed=$(tar -xOf "$bundle/images/$file.tar" manifest.json | python3 -c '
+import json, re, sys
+m = re.search(r"([0-9a-f]{64})", json.load(sys.stdin)[0]["Config"])
+print("sha256:" + m.group(1) if m else "")') || sc_die "cannot read $bundle/images/$file.tar"
+    [[ "$packed" == "$config" ]] || sc_die "bundle: images/$file.tar carries config ${packed:-none}, not $config"
+    seen[$file]=1
+    sc_log "bundle: $file is $repo@$manifest of the verified index $index"
+  done 3< "$bundle/images/images.txt"
+  for c in controlplane dataplane ray acme-ca; do
+    [[ -n "${seen[$c]:-}" ]] || sc_die "bundle: no $c image in $bundle/images/images.txt"
+  done
+  sc_log "verified the ZeroRay images in $bundle against the verified index digests"
+fi

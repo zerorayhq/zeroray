@@ -1,7 +1,8 @@
 # Release on a tag v<SemVer> (ci/README.md "Releases"): multi-arch images and
 # the Helm chart on ghcr.io, a vulnerability scan of the images, SBOMs,
-# third-party notices, keyless signatures (ADR-0079), and a GitHub release with
-# the notes from docs/releases/<tag>.md.
+# third-party notices, keyless signatures (ADR-0079), a signed SHA256SUMS of
+# every release asset, and a GitHub release with the notes from
+# docs/releases/<tag>.md.
 name: Release
 
 on:
@@ -198,7 +199,6 @@ jobs:
                 -o "bin/dist/zeroray-$b-linux-$arch" "./cmd/$b"
             done
           done
-          (cd bin/dist && sha256sum zeroray-* > SHA256SUMS)
       - name: Single-node installation bundles
         run: |
           GOBIN="$PWD/bin" go install github.com/google/go-containerregistry/cmd/crane@v0.20.3
@@ -222,6 +222,20 @@ jobs:
         run: |
           ci/scripts/supply-chain.sh supply-chain bin/image-scan/images.txt "$(cat bin/chart/chart-ref.txt)"
           tar -czf bin/dist/supply-chain.tar.gz supply-chain
+      # Last step that adds a release asset (issue #226): every file the
+      # release uploads goes to bin/release, SHA256SUMS lists exactly those
+      # files (a missing or stray file fails here), and SHA256SUMS is signed
+      # keylessly as a blob with a Sigstore bundle, like images.txt, and
+      # verified against this run's own identity (ADR-0079).
+      - name: Release checksums (SHA256SUMS, signed)
+        run: |
+          mkdir -p bin/release
+          mv bin/dist/* "bin/chart/zeroray-$RELEASE_VERSION.tgz" bin/release/
+          python3 deploy/supply-chain/release_sums.py write --dir bin/release --version "$RELEASE_VERSION"
+          deploy/supply-chain/sign.sh --blob bin/release/SHA256SUMS
+          COSIGN_CERTIFICATE_IDENTITY="$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" \
+            deploy/supply-chain/verify.sh --sums bin/release/SHA256SUMS
+          (cd bin/release && sha256sum -c --strict SHA256SUMS)
       - name: GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -229,6 +243,9 @@ jobs:
           # The Artifacts section lists the signed digests and the verification
           # command, and refuses to write anything unless the supply-chain
           # step reported "signed".
+          # The upload is exactly bin/release: the assets SHA256SUMS lists,
+          # SHA256SUMS and its Sigstore bundle.
+          python3 deploy/supply-chain/release_sums.py check --dir bin/release --version "$RELEASE_VERSION"
           python3 ci/scripts/release_artifacts.py --prefix "$IMAGE_PREFIX" --version "$RELEASE_VERSION" \
             --images "$(make --no-print-directory -s print-images)" --supply-chain supply-chain \
             --scan-summary bin/image-scan/summary.txt > artifacts.md
@@ -236,4 +253,4 @@ jobs:
           flags=""
           [ "$RELEASE_PRERELEASE" = true ] && flags="--prerelease"
           gh release create "$RELEASE_TAG" --title "ZeroRay $RELEASE_VERSION" --notes-file release-notes.md $flags \
-            bin/dist/* bin/chart/*.tgz
+            bin/release/*

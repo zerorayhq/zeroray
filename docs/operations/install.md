@@ -64,7 +64,7 @@ cosign verify ghcr.io/zerorayhq/zeroray/controlplane@sha256:<index digest> \
   maps each SBOM file and its sha256 to its image's index and platform digest; check the file's hash against it
   (`sha256sum <file>`), since a bundle alone does not say which image an SBOM describes.
 - `deploy/supply-chain/verify.sh --sboms <unpacked supply-chain dir> <image>@<index digest>...` runs all of
-  these checks for every platform.
+  these checks for every platform (requirements below).
 - Install what you verified: pull by the verified digest, or mirror the verified digests into your own
   registry. A tag can be moved after verification; a digest cannot. Image tags are the version without a
   leading `v` (`0.1.0`).
@@ -75,6 +75,94 @@ cosign verify ghcr.io/zerorayhq/zeroray/controlplane@sha256:<index digest> \
 - Without network access to Sigstore, pass a copy of Sigstore's trusted root with `--trusted-root`.
 
 Releases before the first signed one (v0.1.0-rc.1 and rc.2) carry no signature.
+
+### Check downloaded release assets
+
+The release asset `SHA256SUMS` lists the sha256 of every other asset of the release: the static binaries, the
+single-node bundles and their `.sha256` files, the chart package `zeroray-<version>.tgz`, `supply-chain.tar.gz`,
+`image-scan.tar.gz` and `image-scan-report.md`. It is signed keylessly like the SBOMs, with the Sigstore bundle
+`SHA256SUMS.sigstore.json`. Download both next to the assets you need, check the signature, then the files:
+
+```sh
+cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
+  --certificate-identity 'https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@refs/tags/v<version>' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+sha256sum -c --ignore-missing SHA256SUMS      # one "OK" line per downloaded asset
+```
+
+`sha256sum -c` alone shows that a download is intact; only the signature check shows that the list comes from
+the release workflow. `deploy/supply-chain/verify.sh --sums <dir>/SHA256SUMS` does both: it checks the bundle
+against the release policy above and every listed asset that is present in the same directory, and skips (and
+counts) the ones you did not download. Releases up to v0.1.0-rc.3 have an unsigned `SHA256SUMS` that covers the
+four static binaries only.
+
+### Check the images of a single-node bundle
+
+The offline bundle `zeroray-<version>-linux-<arch>.tar.gz` carries the images as archives. Its
+`images/images.txt` records, per archive, the image reference, the platform manifest digest and the config
+digest; the installer checks the config digest after the import, so it prints config digests, not the index
+digests of the release notes. To tie the bundle's ZeroRay images to the verified index digests, unpack the
+bundle and `supply-chain.tar.gz`, and run from a checkout of the release tag:
+
+```sh
+tar xzf supply-chain.tar.gz                   # ./supply-chain
+tar xzf zeroray-<version>-linux-amd64.tar.gz  # ./zeroray-<version>-linux-amd64
+deploy/supply-chain/verify.sh --sboms supply-chain --bundle zeroray-<version>-linux-amd64 \
+  ghcr.io/zerorayhq/zeroray/controlplane@sha256:<index digest> \
+  ghcr.io/zerorayhq/zeroray/dataplane@sha256:<index digest> \
+  ghcr.io/zerorayhq/zeroray/ray@sha256:<index digest> \
+  ghcr.io/zerorayhq/zeroray/acme-ca@sha256:<index digest>
+```
+
+Besides the signatures of the four indexes, every platform image and every SBOM, it checks the bundle's files
+against its `SHA256SUMS`, that each ZeroRay archive's manifest digest is the platform image listed under the
+verified index in the signed `images.txt`, that this manifest in the registry names the recorded config digest,
+and that the archive carries that config. The third-party images in the bundle (PostgreSQL, Keycloak, MinIO,
+Traefik) are not signed by ZeroRay; the bundle build checked them against the digests pinned in the chart and
+the installer, and `verify.sh` lists them without verifying them. Without the checkout, compare by hand: each
+manifest digest in the bundle's `images/images.txt` (third column) must appear in the signed
+`supply-chain/images.txt` (after `verify.sh --sboms` or `cosign verify-blob` has checked its bundle) on a line
+that starts with the image's repository and the index digest from the release notes. This prints the matching
+line for each image; compare its first field with the release notes:
+
+```sh
+awk '$1 ~ /^(controlplane|dataplane|ray|acme-ca)$/ { print $3 }' zeroray-<version>-linux-amd64/images/images.txt |
+  while read -r d; do grep " $d " supply-chain/images.txt || echo "$d NOT LISTED"; done
+```
+
+This hand check covers the manifest digests only; the archives' config digests are then checked by the
+installer against `images/images.txt`; that file is in the bundle archive, whose sha256 the signed release
+`SHA256SUMS` lists.
+
+### Requirements of verify.sh
+
+`deploy/supply-chain/verify.sh` runs from a checkout of the release tag (`git clone --branch v<version>
+https://github.com/zerorayhq/zeroray.git`) and needs bash, git, python3, `sha256sum` and `tar`, and network
+access to Sigstore's public instance (cosign fetches its trusted root from `tuf-repo-cdn.sigstore.dev`; a
+proxy that blocks that host makes every check fail) and to `ghcr.io` for the image signatures and manifests (not for `--sums` alone).
+It runs the cosign and crane versions pinned in `deploy/supply-chain/tools.sh` (cosign v3.1.6, crane v0.22.1):
+
+- If a `cosign` or `crane` on `PATH` reports exactly the pinned version, the script uses it, and Go is not
+  needed. Download the released binaries and check them before you put them on `PATH`, for example on linux
+  amd64:
+
+  ```sh
+  curl -fsSLO https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64
+  curl -fsSLO https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign_checksums.txt
+  sha256sum -c --ignore-missing cosign_checksums.txt
+  sudo install -m 0755 cosign-linux-amd64 /usr/local/bin/cosign
+  curl -fsSLO https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz
+  curl -fsSLO https://github.com/google/go-containerregistry/releases/download/v0.22.1/checksums.txt
+  sha256sum -c --ignore-missing checksums.txt
+  tar xzf go-containerregistry_Linux_x86_64.tar.gz crane && sudo install -m 0755 crane /usr/local/bin/crane
+  ```
+
+- Otherwise it builds them once with `go install` into `bin/supply-chain`, which needs Go and network access to
+  `proxy.golang.org` and `sum.golang.org`. The first run takes about five minutes. An older Go, such as
+  Ubuntu 24.04's `golang-go` 1.22, works only because it downloads the newer Go toolchain that cosign requires.
+  A `cosign` or `crane` of another version on `PATH` is ignored.
+
+`--sums` needs only cosign; crane is needed only when image references are given.
 
 ## Step 1: install the chart
 
