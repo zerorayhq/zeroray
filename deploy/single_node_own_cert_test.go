@@ -109,6 +109,17 @@ func TestSingleNodeOwnCertificateChecks_NFR_OPS_01(t *testing.T) {
 	}
 	write(t, filepath.Join(publicWith, "Test_root.crt"), ca.pem)
 	write(t, filepath.Join(publicWithout, "Other_root.crt"), other.pem)
+	// The host's default certificate directory (update-ca-certificates
+	// links a company root into /etc/ssl/certs by hash): openssl reads it
+	// as SSL_CERT_DIR even with -CAfile unless told not to.
+	hostDir := filepath.Join(dir, "host-certs")
+	if err := os.MkdirAll(hostDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(hostDir, "company.pem"), ca.pem)
+	if out, err := exec.Command("openssl", "rehash", hostDir).CombinedOutput(); err != nil {
+		t.Fatalf("rehash: %v %s", err, out)
+	}
 	// A root file that also holds the CA's private key.
 	caWithKey := filepath.Join(dir, "ca-with-key.pem")
 	write(t, caWithKey, append(append([]byte{}, ca.pem...), ca.keyPEM...))
@@ -131,6 +142,10 @@ func TestSingleNodeOwnCertificateChecks_NFR_OPS_01(t *testing.T) {
 		// control plane image trusts only the public roots (re-review of #212).
 		{"company root in the host store only", wild, wildKey, "", "", "not publicly trusted",
 			[]string{"SSL_CERT_FILE=" + caFile, "PUBLIC_ROOTS_DIR=" + publicWithout}},
+		{"company root in the host directory only", wild, wildKey, "", "", "not publicly trusted",
+			[]string{"SSL_CERT_DIR=" + hostDir, "PUBLIC_ROOTS_DIR=" + publicWithout}},
+		{"other root, chain in the host directory", wild, wildKey, otherFile, "", "does not chain to TLS_CA_FILE",
+			[]string{"SSL_CERT_DIR=" + hostDir}},
 		// A certificate that chains to a public root needs no TLS_CA_FILE.
 		{"public root, no TLS_CA_FILE", wild, wildKey, "", "", "TLS: own certificate", []string{"PUBLIC_ROOTS_DIR=" + publicWith}},
 		{"no public roots on the host", wild, wildKey, "", "", "no public root certificates", []string{"PUBLIC_ROOTS_DIR=" + filepath.Join(dir, "missing")}},
@@ -338,7 +353,7 @@ verify_front && echo verified`
 	if !strings.Contains(r.out, "verified") {
 		t.Fatalf("all answering: not verified\n%s", r.out)
 	}
-	for _, want := range []string{"--cacert /x/ca.crt --resolve portal.zeroray.test:443:",
+	for _, want := range []string{"--cacert /x/ca.crt --capath /", "/empty-capath --resolve portal.zeroray.test:443:",
 		"https://admin.zeroray.test/api/admin/v1/auth/login-options",
 		"https://keycloak.zeroray.test/realms/zeroray-dev/.well-known/openid-configuration"} {
 		if !strings.Contains(r.calls, want) {
@@ -353,7 +368,7 @@ verify_front && echo verified`
 		t.Errorf("admin 502 on the Let's Encrypt path:\n%s", r.out)
 	}
 	// Without TLS_CA_FILE: the public roots, not the host's store.
-	if !strings.Contains(r.calls, "public-roots.crt --resolve") {
+	if !strings.Contains(r.calls, "public-roots.crt --capath ") {
 		t.Errorf("without TLS_CA_FILE the check does not use the public roots\n%s", r.calls)
 	}
 	// The portal accepts 2xx and 3xx only.

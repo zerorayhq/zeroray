@@ -423,18 +423,20 @@ check_tls_files() {
     ! grep -q -- 'PRIVATE KEY-----' "$TLS_CA_FILE" \
       || die "TLS_CA_FILE $TLS_CA_FILE contains a private key; give only the root certificate"
     openssl x509 -in "$TLS_CA_FILE" -noout 2>/dev/null || die "TLS_CA_FILE $TLS_CA_FILE is not a PEM certificate"
-    openssl verify -CAfile "$TLS_CA_FILE" -untrusted "$TLS_CERT_FILE" "$TLS_CERT_FILE" >/dev/null 2>&1 \
+    openssl verify -no-CApath -no-CAstore -CAfile "$TLS_CA_FILE" -untrusted "$TLS_CERT_FILE" "$TLS_CERT_FILE" >/dev/null 2>&1 \
       || die "the certificate in TLS_CERT_FILE does not chain to TLS_CA_FILE"
   else
     # Without TLS_CA_FILE the chart gives the control plane no extra root,
     # so the certificate must chain to a public root the control plane
     # image trusts; a privately signed one would break every login (the
     # issuer is behind the front). Not the host's store: it may hold a
-    # company root (update-ca-certificates) the image does not.
+    # company root (update-ca-certificates) the image does not. -CAfile
+    # alone still loads the default CApath and store, hence -no-CApath
+    # -no-CAstore (OpenSSL 3, Ubuntu 22.04 and later).
     local roots rc=0
     roots=$(mktemp)
     ( public_roots "$roots" ) || { rm -f "$roots"; exit 1; }
-    openssl verify -CAfile "$roots" -untrusted "$TLS_CERT_FILE" "$TLS_CERT_FILE" >/dev/null 2>&1 || rc=$?
+    openssl verify -no-CApath -no-CAstore -CAfile "$roots" -untrusted "$TLS_CERT_FILE" "$TLS_CERT_FILE" >/dev/null 2>&1 || rc=$?
     rm -f "$roots"
     (( rc == 0 )) || die "the certificate in TLS_CERT_FILE is not publicly trusted (it does not chain to a public root in $PUBLIC_ROOTS_DIR, which the control plane trusts): set TLS_CA_FILE to its root"
   fi
@@ -1880,6 +1882,10 @@ verify_front() {
     cacert=$STATE_DIR/public-roots.crt
     public_roots "$cacert"
   fi
+  # --cacert does not clear curl's built-in CApath (/etc/ssl/certs on
+  # Ubuntu): point it at an empty directory so only $cacert counts.
+  local capath=$STATE_DIR/empty-capath
+  rm -rf "$capath" && mkdir -p "$capath"
   local checks=("https://portal.$DOMAIN/ 2-3" "https://$ADMIN_HOST/api/admin/v1/auth/login-options 200"
     "$OIDC_ISSUER/.well-known/openid-configuration 200")
   while :; do
@@ -1887,7 +1893,7 @@ verify_front() {
     for entry in "${checks[@]}"; do
       url=${entry% *}; want=${entry##* }
       host=${url#https://}; host=${host%%/*}
-      code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --cacert "$cacert" \
+      code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --cacert "$cacert" --capath "$capath" \
         --resolve "$host:443:$node_ip" "$url" 2>/dev/null) || true
       code=${code:-000}
       if [[ "$want" == 2-3 ]]; then [[ "$code" =~ ^[23][0-9][0-9]$ ]] || failing+="${failing:+, }$url (HTTP $code)"
@@ -1981,7 +1987,7 @@ protected_path() {
 # STATE_DIR.
 installer_state_entry() {
   local f
-  case "$1" in "$STATE_SENTINEL"|front-root-ca.crt|public-roots.crt|*.tmp|resp.*|helm-v*-linux-*.tar.gz*|linux-amd64|linux-arm64) return 0 ;; esac
+  case "$1" in "$STATE_SENTINEL"|front-root-ca.crt|public-roots.crt|empty-capath|*.tmp|resp.*|helm-v*-linux-*.tar.gz*|linux-amd64|linux-arm64) return 0 ;; esac
   for f in "${LEGACY_STATE_FILES[@]}"; do [[ "$1" != "$f" ]] || return 0; done
   return 1
 }
