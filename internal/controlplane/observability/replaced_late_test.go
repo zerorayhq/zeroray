@@ -43,9 +43,13 @@ func lateStates(s *Service, base time.Time, rows []lateRow, now time.Duration) m
 // ADR-0030): the data plane and then the control plane are restarted, as
 // connectivity.replaced-replicas does. The old replica 9zc7p's reports end
 // when the old control plane goes away, and its successor rvkbg reports
-// for the first time only once the restarted control plane has dialed it,
-// 40 seconds later, after 9zc7p went stale. 9zc7p is never shown down: it
-// is degraded until rvkbg reports and then hidden.
+// for the first time only once the restarted control plane has dialed it.
+// Run 47469703972: 9zc7p last reported at 03:24:21 (the old control plane's
+// edge link went down then) and was stale at 03:24:51; the tour saw it down
+// at a poll after that, and its next polls (every 2 s) found it hidden, with
+// rvkbg healthy, by 03:24:53. So rvkbg first reported at about 03:24:53,
+// 32 seconds after 9zc7p's last report. With the grace, 9zc7p is never
+// shown down: it is degraded until rvkbg reports and then hidden.
 //
 // A replica revoked and removed earlier in the run (connectivity.data-plane-
 // revocation) never makes an old replica visible or down: as a later
@@ -62,9 +66,9 @@ func TestReplacedReplicaSuccessorReportsLate(t *testing.T) {
 	)
 	rows := []lateRow{
 		{old1, -30 * time.Minute, 25 * time.Second},
-		{old2, -30 * time.Minute, 33 * time.Second},        // the old control plane goes away at +33 s
-		{new1, 7 * time.Second, time.Hour},                 // linked by the old control plane in time
-		{new2, 33*time.Second + 40*time.Second, time.Hour}, // first report through the new control plane
+		{old2, -30 * time.Minute, 33 * time.Second}, // the old control plane goes away at +33 s
+		{new1, 7 * time.Second, time.Hour},          // linked by the old control plane in time
+		{new2, 65 * time.Second, time.Hour},         // first report through the new control plane, 03:24:53
 	}
 	withRevoked := append([]lateRow{{revoked, -2 * time.Minute, -110 * time.Second}}, rows...)
 
@@ -82,7 +86,7 @@ func TestReplacedReplicaSuccessorReportsLate(t *testing.T) {
 			}
 		}
 	}
-	if st := lateStates(s, base, rows, 70*time.Second)[old2]; st != adminapi.Degraded {
+	if st := lateStates(s, base, rows, 64*time.Second)[old2]; st != adminapi.Degraded {
 		t.Errorf("before its successor reports, %s is %q, want degraded", old2, st)
 	}
 	if st := lateStates(s, base, rows, 2*time.Minute)[old2]; st != "" {

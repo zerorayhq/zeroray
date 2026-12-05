@@ -26,7 +26,7 @@ const (
 
 // detectionLimit is the acceptance criterion of WS10: each issue type is
 // raised within 60 seconds of its fault and clears after recovery.
-const detectionLimit = 90 * time.Second
+const detectionLimit = 60 * time.Second
 
 // TestObservability runs every scenario against one PostgreSQL container.
 // It covers the dashboard data and open issues of FR-ADM-04, the
