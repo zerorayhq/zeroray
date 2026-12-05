@@ -120,6 +120,34 @@ func TestLostReplicaShownDownAfterGrace(t *testing.T) {
 	}
 }
 
+// cpRow is a control plane or data plane replica of a restart timeline:
+// first seen and last reported at offsets from base.
+type cpRow struct {
+	kind, key   string
+	first, last time.Duration
+}
+
+// cpStates returns the dashboard state of every row at now, "" for a
+// hidden one, with watchedSince set as loadComponents sets it.
+func cpStates(s *Service, base time.Time, rows []cpRow, now time.Duration) map[string]adminapi.ComponentState {
+	var crs []componentRow
+	out := map[string]adminapi.ComponentState{}
+	for _, r := range rows {
+		out[r.key] = ""
+		if r.first > now {
+			continue
+		}
+		crs = append(crs, componentRow{id: uuid.New(), kind: r.kind, key: r.key, name: r.key, status: "ready",
+			firstSeen: base.Add(r.first), lastSeen: base.Add(min(r.last, now))})
+	}
+	at := base.Add(now)
+	s.setWatchedSince(crs, at)
+	for _, c := range s.visible(crs, at) {
+		out[c.key] = s.apiState(c, at)
+	}
+	return out
+}
+
 // TestSilenceCountsFromControlPlaneStart covers FR-ADM-04 and #198: k3d
 // runs one control plane replica, so while it restarts no data plane
 // replica can report, and the successor of a replaced data plane replica
@@ -128,8 +156,8 @@ func TestLostReplicaShownDownAfterGrace(t *testing.T) {
 // successor reported more than ReportStale plus ReplacementGrace after the
 // old replica's last report. The silence now counts from the new control
 // plane replica's first report, so the old replica is never shown down; a
-// data plane replica lost while the control plane runs is still down after
-// ReportStale plus ReplacementGrace.
+// data plane replica lost while the control plane restarts is down
+// ReportStale plus ReplacementGrace after that first report.
 func TestSilenceCountsFromControlPlaneStart(t *testing.T) {
 	s := &Service{th: Thresholds{}.withDefaults()}
 	base := time.Date(2026, 12, 5, 8, 30, 0, 0, time.UTC)
@@ -143,39 +171,18 @@ func TestSilenceCountsFromControlPlaneStart(t *testing.T) {
 	// plane replica's reports; the new one first reports at +20 s and dials
 	// the successor, which first reports at +55 s (35 s after the control
 	// plane start, 55 s after the old replica's last report).
-	type row struct {
-		kind, key   string
-		first, last time.Duration
-	}
-	rows := []row{
+	rows := []cpRow{
 		{kindControlPlane, cpA, -time.Hour, 0},
 		{kindControlPlane, cpB, 20 * time.Second, time.Hour},
 		{kindDataPlane, old, -time.Hour, 0},
 		{kindDataPlane, succ, 55 * time.Second, time.Hour},
 	}
-	states := func(now time.Duration) map[string]adminapi.ComponentState {
-		var crs []componentRow
-		for _, r := range rows {
-			if r.first > now {
-				continue
-			}
-			crs = append(crs, componentRow{id: uuid.New(), kind: r.kind, key: r.key, name: r.key, status: "ready",
-				firstSeen: base.Add(r.first), lastSeen: base.Add(min(r.last, now))})
-		}
-		at := base.Add(now)
-		s.setWatchedSince(crs, at)
-		out := map[string]adminapi.ComponentState{old: ""}
-		for _, c := range s.visible(crs, at) {
-			out[c.key] = s.apiState(c, at)
-		}
-		return out
-	}
 	for now := time.Duration(0); now <= 2*time.Minute; now += time.Second {
-		if st := states(now)[old]; st == adminapi.Down {
+		if st := cpStates(s, base, rows, now)[old]; st == adminapi.Down {
 			t.Fatalf("+%s: replaced replica %s shown down", now, old)
 		}
 	}
-	if st := states(2 * time.Minute)[old]; st != "" {
+	if st := cpStates(s, base, rows, 2*time.Minute)[old]; st != "" {
 		t.Errorf("after its successor reported, %s is %q, want hidden", old, st)
 	}
 
@@ -183,10 +190,63 @@ func TestSilenceCountsFromControlPlaneStart(t *testing.T) {
 	// plane replica has run for ReportStale plus ReplacementGrace.
 	rows = rows[:3]
 	limit := 20*time.Second + s.th.ReportStale + s.th.ReplacementGrace
-	if st := states(limit)[old]; st != adminapi.Degraded {
+	if st := cpStates(s, base, rows, limit)[old]; st != adminapi.Degraded {
 		t.Errorf("+%s: lost replica is %q, want degraded", limit, st)
 	}
-	if st := states(limit + time.Second)[old]; st != adminapi.Down {
+	if st := cpStates(s, base, rows, limit+time.Second)[old]; st != adminapi.Down {
+		t.Errorf("+%s: lost replica is %q, want down", limit+time.Second, st)
+	}
+}
+
+// TestDownReplicaStaysDownThroughControlPlaneRestart covers FR-ADM-04 and
+// the WS10 issue lifecycle: a data plane replica that was already down
+// when the control plane replica stopped stays down while the control
+// plane restarts (a surge rollout and a gap), so its component_down is
+// neither resolved nor opened again.
+func TestDownReplicaStaysDownThroughControlPlaneRestart(t *testing.T) {
+	s := &Service{th: Thresholds{}.withDefaults()}
+	base := time.Date(2026, 12, 5, 8, 30, 0, 0, time.UTC)
+	const dead = "zeroray-dataplane-776bbb78bd-dead1"
+	for _, tc := range []struct {
+		name   string
+		bFirst time.Duration // new control plane replica's first report; A stops at +1h
+	}{
+		{"surge", time.Hour - 20*time.Second},
+		{"gap", time.Hour + 20*time.Second},
+	} {
+		rows := []cpRow{
+			{kindControlPlane, "zeroray-controlplane-6c9f8d7b5-aaaaa", -2 * time.Hour, time.Hour},
+			{kindControlPlane, "zeroray-controlplane-7d8e9f6a4-bbbbb", tc.bFirst, 3 * time.Hour},
+			{kindDataPlane, dead, -2 * time.Hour, 0},
+		}
+		for now := time.Hour - time.Minute; now <= time.Hour+3*time.Minute; now += time.Second {
+			if st := cpStates(s, base, rows, now)[dead]; st != adminapi.Down {
+				t.Fatalf("%s +%s: dead replica is %q, want down", tc.name, now, st)
+			}
+		}
+	}
+}
+
+// TestSilenceUnchangedWhileAControlPlaneReplicaRuns covers FR-ADM-04 and
+// the WS10 60 s limit: with two control plane replicas restarted one at a
+// time some replica keeps receiving reports, so a data plane replica lost
+// meanwhile is down ReportStale plus ReplacementGrace after its own last
+// report.
+func TestSilenceUnchangedWhileAControlPlaneReplicaRuns(t *testing.T) {
+	s := &Service{th: Thresholds{}.withDefaults()}
+	base := time.Date(2026, 12, 5, 8, 30, 0, 0, time.UTC)
+	const lost = "zeroray-dataplane-776bbb78bd-lost1"
+	rows := []cpRow{
+		{kindControlPlane, "zeroray-controlplane-6c9f8d7b5-aaaaa", -time.Hour, 0},
+		{kindControlPlane, "zeroray-controlplane-6c9f8d7b5-ccccc", -time.Hour, time.Hour},
+		{kindControlPlane, "zeroray-controlplane-7d8e9f6a4-bbbbb", 20 * time.Second, time.Hour},
+		{kindDataPlane, lost, -time.Hour, 0},
+	}
+	limit := s.th.ReportStale + s.th.ReplacementGrace
+	if st := cpStates(s, base, rows, limit)[lost]; st != adminapi.Degraded {
+		t.Errorf("+%s: lost replica is %q, want degraded", limit, st)
+	}
+	if st := cpStates(s, base, rows, limit+time.Second)[lost]; st != adminapi.Down {
 		t.Errorf("+%s: lost replica is %q, want down", limit+time.Second, st)
 	}
 }

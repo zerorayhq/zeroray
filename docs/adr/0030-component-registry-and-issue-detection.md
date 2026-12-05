@@ -143,13 +143,20 @@ certificate expiring, webhook failing, SIEM backlog, revision drift) and require
    While no control plane replica runs (the single replica of a small install restarting, or all of
    them) no data plane replica can report, and after the restart a successor reports only once the
    new control plane replica has started, resolved and dialed it: run 47496513672 (k3d, one control
-   plane replica) showed a replaced replica down with the 10 s grace for that reason. So a data plane
-   replica's silence counts from its last report or from the earliest first report of the control
-   plane replicas that report now, whichever is later (`watchedSince`). In steady state this changes
-   nothing; after a control plane restart a data plane replica lost meanwhile is shown down, listed
-   `offline` and raises `component_down` at most 55 seconds after the new control plane replica's
-   first report rather than after its own last report, which is the earliest any control plane
-   replica could have observed it. Control plane replicas and rays are not affected.
+   plane replica) showed a replaced replica down with the 10 s grace for that reason. So the silence
+   of a data plane replica that still counted as up when the last control plane replica to stop
+   reporting stopped counts from its own last report or from the earliest first report of the control
+   plane replicas that report now, whichever is later (`watchedSince`). A replica that was already
+   down then keeps counting from its own last report, so a control plane restart neither resolves nor
+   reopens its `component_down`. In steady state, and while some control plane replica keeps
+   reporting through a rollout of several replicas, this changes nothing. After a control plane
+   restart a data plane replica lost meanwhile is shown down, listed `offline` and raises
+   `component_down` at most 55 seconds after the new control plane replica's first report: the 60 s
+   WS10 limit then counts from the control plane's return, the earliest any replica could observe the
+   loss. The extra time is bounded because only replicas that were still up when the control plane
+   stopped are affected. If no stopped control plane replica is in the registry any more (an outage
+   longer than `ReplicaRetention`), the rule does not apply. Control plane replicas and rays are not
+   affected.
 
    Rays have no grace: `ray_offline` and a ray's `down` state still follow `ReportStale` alone. Rays are
    not replaced by name the way replicas are (a ray keeps its identity across restarts), so the late
