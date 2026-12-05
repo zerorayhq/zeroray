@@ -31,8 +31,8 @@ Two questions are open: how to sign (keyless or key pair, or both), and what an 
    key or secret exists anywhere. `deploy/supply-chain/sign.sh`:
    - signs every image index and, recursively, every platform image (`cosign sign --yes --recursive`),
    - signs the Helm chart OCI artifact by the digest `helm push` reported (`sign_plan.py chart-ref`),
-   - signs every SPDX SBOM file, and `images.txt`, which binds each SBOM file to its index and platform image
-     digest, as blobs (`cosign sign-blob --yes --bundle <file>.sigstore.json <file>`). The SBOMs and their
+   - signs every SPDX SBOM file, and `images.txt`, which binds each SBOM's content (its sha256, recorded by
+     `sbom.sh`) to its index and platform image digest, as blobs (`cosign sign-blob --yes --bundle <file>.sigstore.json <file>`). The SBOMs and their
      bundles ship in the release asset `supply-chain.tar.gz`.
 
    SBOMs are signed as blobs and not attached as attestations (`cosign attest --type spdxjson`, the first

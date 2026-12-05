@@ -41,7 +41,9 @@ if [[ "$self" == sbom.sh ]]; then
     for p in linux/amd64 linux/arm64; do
       d=sha256:$(printf '%s' "$name $p" | sha256sum | cut -d' ' -f1)
       if [[ "${SBOM_SHIFT:-}" == "$name" && $p == linux/amd64 ]]; then d=sha256:$(printf 'f%.0s' {1..64}); fi
-      echo "$ref $p $d ${name}_${p//\//-}.spdx.json" >> "$out/images.txt"
+      f=${name}_${p//\//-}.spdx.json
+      echo "{}" > "$out/$f"
+      echo "$ref $p $d $f sha256:$(sha256sum "$out/$f" | cut -d' ' -f1)" >> "$out/images.txt"
     done
   done
 fi

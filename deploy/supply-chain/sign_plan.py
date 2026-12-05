@@ -47,7 +47,7 @@ class PlanError(Exception):
 
 
 def parse_images(text, source):
-    """Parses images.txt lines "<repo>@<index> <platform> <platform digest> <file>".
+    """Parses images.txt lines "<repo>@<index> <platform> <platform digest> <file> [sha256:<file hash>]".
 
     Returns a list of (repo, index, platform, platform_digest) tuples.
     """
@@ -56,7 +56,7 @@ def parse_images(text, source):
         if not line.strip():
             continue
         fields = line.split()
-        if len(fields) != 4 or "@" not in fields[0]:
+        if len(fields) not in (4, 5) or "@" not in fields[0] or (len(fields) == 5 and not DIGEST.match(fields[4])):
             raise PlanError(f"{source}:{n}: malformed line {line!r}")
         repo, index = fields[0].rsplit("@", 1)
         platform, pdigest = fields[1], fields[2]

@@ -9,10 +9,11 @@
 # "--" (the chart) is checked for its signature.
 #
 # With --sboms <dir> (sign.sh's directory, or supply-chain.tar.gz unpacked):
-# the Sigstore bundles of images.txt and of every SBOM file it lists are
-# checked (cosign verify-blob), and every platform image of each <image-ref>
-# must be listed in images.txt under that index digest, so each SBOM is bound
-# to the image digest it describes.
+# the Sigstore bundle of images.txt is checked (cosign verify-blob), every SBOM
+# file it lists must have the sha256 recorded there and a valid bundle of its
+# own, and every platform image of each <image-ref> must be listed in
+# images.txt under that index digest, so each SBOM's content is bound to the
+# image digest it describes.
 #
 # The policy: a certificate from Sigstore's public Fulcio for the issuer
 # https://token.actions.githubusercontent.com whose identity is ZeroRay's
@@ -62,8 +63,11 @@ verify_blob() {
 
 if [[ -n "$sboms" ]]; then
   verify_blob "$sboms/images.txt"
-  while read -r _ _ _ file <&3; do
+  while read -r _ _ _ file hash <&3; do
     [[ -n "$file" ]] || continue
+    [[ -f "$sboms/$file" ]] || sc_die "$sboms/$file or its bundle $sboms/$file.sigstore.json is missing"
+    [[ "$hash" == "sha256:$(sha256sum "$sboms/$file" | cut -d' ' -f1)" ]] \
+      || sc_die "$sboms/$file: its content does not match the sha256 in the signed images.txt (${hash:-none})"
     verify_blob "$sboms/$file"
   done 3< "$sboms/images.txt"
   sc_log "verified images.txt and $(grep -c . "$sboms/images.txt") SBOMs in $sboms"
@@ -85,8 +89,8 @@ for ref in "${images[@]}"; do
     cosign verify $COSIGN_FLAGS "${policy[@]}" "$repo@$pd" >/dev/null \
       || sc_die "$repo@$pd ($p): no valid signature (cosign's error above)"
     if [[ -n "$sboms" ]]; then
-      grep -q -F -x -e "$repo@$index $p $pd $(image_name "$ref")_${p//\//-}.spdx.json" "$sboms/images.txt" \
-        || sc_die "$repo@$pd ($p): no signed SBOM in $sboms/images.txt"
+      awk -v want="$repo@$index $p $pd" 'NF == 5 && ($1 " " $2 " " $3) == want { found = 1 } END { exit !found }' \
+        "$sboms/images.txt" || sc_die "$repo@$pd ($p): no signed SBOM in $sboms/images.txt"
     fi
   done
   sc_log "verified $repo@$index"

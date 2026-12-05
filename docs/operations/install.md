@@ -61,7 +61,8 @@ cosign verify ghcr.io/zerorayhq/zeroray/controlplane@sha256:<index digest> \
   notes print which).
 - The SBOMs are in the release asset `supply-chain.tar.gz`, each with a Sigstore bundle. Verify one with
   `cosign verify-blob --bundle <file>.sigstore.json <file>` and the same two flags. `images.txt` (also signed)
-  maps each SBOM file to its image's index and platform digest.
+  maps each SBOM file and its sha256 to its image's index and platform digest; check the file's hash against it
+  (`sha256sum <file>`), since a bundle alone does not say which image an SBOM describes.
 - `deploy/supply-chain/verify.sh --sboms <unpacked supply-chain dir> <image>@<index digest>...` runs all of
   these checks for every platform.
 - Install what you verified: pull by the verified digest, or mirror the verified digests into your own

@@ -63,8 +63,15 @@ jobs:
           mkdir -p "$OUT/ctx"
           echo "ZeroRay signing dry run, run $GITHUB_RUN_ID" > "$OUT/ctx/dry-run.txt"
           printf 'FROM scratch\nCOPY dry-run.txt /dry-run.txt\n' > "$OUT/ctx/Dockerfile"
-          docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --sbom=false --push \
+          # Buildx defaults, as in "make images-multiarch": the index carries a
+          # provenance attestation manifest per platform, which --recursive
+          # signing must cope with.
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
             -t "$DRY_IMAGE:$GITHUB_RUN_ID" "$OUT/ctx"
+          index_json=$(docker buildx imagetools inspect --raw "$DRY_IMAGE:$GITHUB_RUN_ID")
+          echo "$index_json"
+          grep -q '"vnd.docker.reference.type": *"attestation-manifest"' <<<"$index_json" \
+            || { echo "::error::the index has no attestation manifest; the dry run must match the release images"; exit 1; }
       - name: Scratch chart, digest from helm push
         run: |
           set -o pipefail
@@ -99,6 +106,13 @@ jobs:
               fh.write(data)
           print(f"{path}: {len(data)} bytes with {n} padding packages")
           PY
+          # The padded SBOM replaces the one sbom.sh hashed: record its new hash
+          # in images.txt, as sbom.sh would have.
+          f=signing-dry-run_linux-amd64.spdx.json
+          h=sha256:$(sha256sum "$OUT/sbom/$f" | cut -d' ' -f1)
+          awk -v f="$f" -v h="$h" '$4 == f { $5 = h } { print }' "$OUT/sbom/images.txt" > "$OUT/images.tmp"
+          mv "$OUT/images.tmp" "$OUT/sbom/images.txt"
+          cat "$OUT/sbom/images.txt"
       - name: Sign (real sign.sh) and verify (real verify.sh)
         run: |
           chart=$(cat "$OUT/chart-ref.txt")
@@ -109,7 +123,10 @@ jobs:
           if deploy/supply-chain/verify.sh "$DRY_IMAGE:$GITHUB_RUN_ID" 2>"$OUT/policy.log"; then
             echo "::error::the release verification policy accepted the dry run's identity"; exit 1
           fi
-          grep -q "no valid signature" "$OUT/policy.log" || { cat "$OUT/policy.log"; exit 1; }
+          # It must fail on the identity (cosign's or sigstore-go's message), not on anything else.
+          cat "$OUT/policy.log"
+          grep -E -q "none of the expected identities matched|no matching CertificateIdentity" "$OUT/policy.log" \
+            || { echo "::error::the release policy refused the dry run for another reason than its identity"; exit 1; }
           echo "release policy refused the dry-run identity, as expected"
       - uses: actions/upload-artifact@v7
         if: always()

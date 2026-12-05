@@ -16,10 +16,10 @@ deploy/supply-chain/vuln-scan.sh out/scan ghcr.io/zerorayhq/zeroray/ray:0.3.0 ..
 | File | Purpose |
 | --- | --- |
 | `tools.sh` | Pinned Syft, cosign, crane and Trivy, installed with `go install` into `bin/supply-chain` |
-| `sbom.sh` | SPDX 2.3 JSON SBOM per image and platform, and `images.txt`; turns on Syft's Go module licence search (module cache, then the Go module proxy) |
+| `sbom.sh` | SPDX 2.3 JSON SBOM per image and platform, and `images.txt` (index and platform digest, SBOM file and its sha256); turns on Syft's Go module licence search (module cache, then the Go module proxy) |
 | `sign.sh` | Keyless cosign signature of every image (recursive) and of other artifacts by digest (the Helm chart), and a blob signature with a Sigstore bundle (`<file>.sigstore.json`) for every SBOM and `images.txt`, so only hashes go to Rekor; needs the GitHub Actions OIDC token (ADR-0079) |
 | `sign_plan.py` | What is signed: the image index digests the vulnerability scan recorded (`refs`), the check that the SBOM digests are the scanned ones (`compare`), the chart digest from `helm push` (`chart-ref`), and the verification policy (`policy`) |
-| `verify.sh` | Checks the signatures of images (every platform) and other artifacts, and with `--sboms <dir>` the SBOM and `images.txt` bundles and that every platform image has a signed SBOM, against the release workflow identity |
+| `verify.sh` | Checks the signatures of images (every platform) and other artifacts, and with `--sboms <dir>` the SBOM and `images.txt` bundles, each SBOM's sha256 against the signed `images.txt`, and that every platform image has a signed SBOM, against the release workflow identity |
 | `notices.py` | `THIRD_PARTY_NOTICES.md` from the SBOMs, with the copyleft components and their source locations; fails on a Go module without a licence and warns on any other component without one (ADR-0066) |
 | `image-licences.sh` | Licence texts for `/licenses` of an image, run in the build stage of `cmd/*/Dockerfile`: ZeroRay's `LICENSE`, the Go standard library's, and the licence files of every module in the binary's build information; fails on a module without one |
 | `licence-overrides.json` | Reviewed licences for components whose SBOM entry has none, keyed by package URL (with or without version), each with a reason |

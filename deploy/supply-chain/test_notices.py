@@ -51,6 +51,16 @@ class NoticesTest(unittest.TestCase):
         self.assertNotIn("| registry.test/x/ray |", text, "the image itself is not a component")
         self.assertIn("ADR-0048", text)
 
+    def test_reads_images_txt_with_sbom_hashes_supply_chain(self):
+        # sbom.sh adds each SBOM's sha256 as a fifth field (ADR-0079).
+        before = notices.render(notices.load(self.dir))
+        path = os.path.join(self.dir, "images.txt")
+        with open(path, encoding="utf-8") as fh:
+            lines = [l.rstrip("\n") + " sha256:" + "d" * 64 for l in fh]
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+        self.assertEqual(notices.render(notices.load(self.dir)), before)
+
     def test_copyleft_components_have_source_locations(self):
         text = notices.render(notices.load(self.dir))
         section = text.split("## Copyleft components and their source", 1)[1]

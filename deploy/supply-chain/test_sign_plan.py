@@ -70,6 +70,12 @@ class RefsTest(unittest.TestCase):
         with self.assertRaisesRegex(sign_plan.PlanError, "print-images"):
             sign_plan.index_refs(scanned, PREFIX, [])
 
+    def test_hash_field_is_accepted_and_checked(self):
+        ok = line("ray", "linux/amd64") + " " + digest("sbom")
+        self.assertEqual(len(sign_plan.parse_images(ok, "sbom")), 1)
+        with self.assertRaises(sign_plan.PlanError):
+            sign_plan.parse_images(line("ray", "linux/amd64") + " md5:abc", "sbom")
+
     def test_malformed_lines_fail(self):
         for text in ("", "x\n", f"{PREFIX}/ray:1.0 linux/amd64 {digest('a')} f\n",
                      f"{PREFIX}/ray@sha256:short linux/amd64 {digest('a')} f\n",
@@ -203,11 +209,14 @@ class ScriptsTest(unittest.TestCase):
         self.calls = os.path.join(root, "calls.txt")
         self.sbom = os.path.join(root, "sbom")
         os.makedirs(self.sbom)
-        with open(os.path.join(self.sbom, "images.txt"), "w") as f:
-            f.write(images_txt(["ray", "dataplane"]))
+        lines = []
         for l in images_txt(["ray", "dataplane"]).splitlines():
+            content = "{\"name\": \"%s\"}\n" % l.split()[3]
             with open(os.path.join(self.sbom, l.split()[3]), "w") as f:
-                f.write("{}\n")
+                f.write(content)
+            lines.append(f"{l} {digest(content)}")
+        with open(os.path.join(self.sbom, "images.txt"), "w") as f:
+            f.write("\n".join(lines) + "\n")
         self.chart = f"{PREFIX}/charts/zeroray@{digest('chart')}"
 
     def tearDown(self):
@@ -265,6 +274,14 @@ class ScriptsTest(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0, verb)
             self.assertIn("cannot sign", res.stderr, verb)
 
+    def test_sign_refuses_sbom_changed_after_hashing(self):
+        with open(os.path.join(self.sbom, "ray_linux-arm64.json"), "a") as f:
+            f.write(" ")
+        res = self.run_script("sign.sh", self.sbom)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("does not match its hash", res.stderr)
+        self.assertNotIn("sign-blob", [c[1] for c in self.calls_made()])
+
     def test_sign_missing_sbom_file_fails(self):
         os.remove(os.path.join(self.sbom, "ray_linux-arm64.json"))
         res = self.run_script("sign.sh", self.sbom)
@@ -280,10 +297,12 @@ class ScriptsTest(unittest.TestCase):
         for p in platforms:
             f = f"ray_{p.replace('/', '-')}.spdx.json"
             pd = "sha256:" + hashlib.sha256(p.encode()).hexdigest()
-            lines.append(f"{PREFIX}/ray@{idx} {p} {pd} {f}")
-            for name in (f, f + ".sigstore.json"):
-                with open(os.path.join(d, name), "w") as fh:
-                    fh.write("{}\n")
+            content = "{\"platform\": \"%s\"}\n" % p
+            lines.append(f"{PREFIX}/ray@{idx} {p} {pd} {f} {digest(content)}")
+            with open(os.path.join(d, f), "w") as fh:
+                fh.write(content)
+            with open(os.path.join(d, f + ".sigstore.json"), "w") as fh:
+                fh.write("{}\n")
         with open(os.path.join(d, "images.txt"), "w") as fh:
             fh.write("\n".join(lines) + "\n")
         with open(os.path.join(d, "images.txt.sigstore.json"), "w") as fh:
@@ -303,6 +322,30 @@ class ScriptsTest(unittest.TestCase):
         self.assertEqual(cos[0][6:], ["--bundle", os.path.join(d, "images.txt.sigstore.json"),
                                       os.path.join(d, "images.txt")])
         self.assertEqual(cos[-1][-1], self.chart)
+
+    def test_verify_swapped_sboms_fail_although_each_has_a_bundle_supply_chain(self):
+        # Swapping two SBOM files together with their bundles keeps every
+        # blob signature valid; the hash in the signed images.txt catches it.
+        d = self.verified_sboms()
+        a, b = (os.path.join(d, f"ray_linux-{arch}.spdx.json") for arch in ("amd64", "arm64"))
+        for ext in ("", ".sigstore.json"):
+            os.rename(a + ext, a + ext + ".tmp")
+            os.rename(b + ext, a + ext)
+            os.rename(a + ext + ".tmp", b + ext)
+        res = self.run_script("verify.sh", "--sboms", d, f"{PREFIX}/ray:0.1.0")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("does not match the sha256 in the signed images.txt", res.stderr)
+
+    def test_verify_sbom_line_without_hash_fails(self):
+        d = self.verified_sboms()
+        path = os.path.join(d, "images.txt")
+        with open(path) as fh:
+            lines = [" ".join(l.split()[:4]) for l in fh if l.strip()]
+        with open(path, "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+        res = self.run_script("verify.sh", "--sboms", d, f"{PREFIX}/ray:0.1.0")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("(none)", res.stderr)
 
     def test_verify_platform_without_signed_sbom_fails(self):
         d = self.verified_sboms(platforms=("linux/amd64",))

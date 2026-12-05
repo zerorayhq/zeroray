@@ -47,9 +47,18 @@ sign_blob() {
     || sc_die "cannot sign $1 (cosign's error above)"
 }
 
+# Before anything is signed: every SBOM must still be the one sbom.sh hashed
+# into images.txt, which is signed below and binds each SBOM's content to its
+# image digest.
+while read -r index platform pdigest file hash; do
+  [[ -f "$dir/$file" ]] || sc_die "SBOM $dir/$file of ${index%@*}@$pdigest ($platform) is missing"
+  [[ "$hash" == "sha256:$(sha256sum "$dir/$file" | cut -d' ' -f1)" ]] \
+    || sc_die "SBOM $dir/$file does not match its hash in images.txt (${hash:-none}); re-run sbom.sh"
+done < "$dir/images.txt"
+
 declare -A signed=()
 # images.txt is read on descriptor 3, so no cosign call can consume it.
-while read -r index platform pdigest file <&3; do
+while read -r index platform pdigest file _ <&3; do
   repo=${index%@*}
   if [[ -z "${signed[$index]:-}" ]]; then
     sc_log "sign $index (index and every platform image)"
@@ -58,7 +67,6 @@ while read -r index platform pdigest file <&3; do
       || sc_die "cannot sign $index (cosign's error above)"
     signed[$index]=1
   fi
-  [[ -f "$dir/$file" ]] || sc_die "SBOM $dir/$file of $repo@$pdigest ($platform) is missing"
   sign_blob "$dir/$file" "SBOM of $repo@$pdigest ($platform)"
 done 3< "$dir/images.txt"
 sign_blob "$dir/images.txt" "the list of images and their SBOMs"

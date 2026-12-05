@@ -207,9 +207,10 @@ def load(sbom_dir):
     with open(os.path.join(sbom_dir, "images.txt"), encoding="utf-8") as fh:
         for line in fh:
             fields = line.split()
-            if len(fields) != 4:
+            # Four fields, or five with the SBOM's hash (sbom.sh, ADR-0079).
+            if len(fields) not in (4, 5):
                 continue
-            index, _platform, _digest, sbom = fields
+            index, _platform, _digest, sbom = fields[:4]
             with open(os.path.join(sbom_dir, sbom), encoding="utf-8") as sf:
                 doc = json.load(sf)
             described = set(doc.get("documentDescribes", []))
