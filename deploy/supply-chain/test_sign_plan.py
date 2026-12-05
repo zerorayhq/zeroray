@@ -3,8 +3,9 @@ release images and chart (ADR-0079; specification section 8.4 "signed
 images", WS12 acceptance criterion "images are signed and carry an SBOM").
 
 cosign and crane are replaced by stubs in TOOLS_DIR that record their
-arguments, so the tests check what is signed, attested and verified, with
-which policy, and that nothing uses a key.
+arguments, so the tests check what is signed and verified, with which policy,
+that SBOMs are signed as blobs (no SBOM content goes to Rekor), and that
+nothing uses a key.
 
     python3 -m unittest discover -s deploy/supply-chain -p 'test_*.py'
 """
@@ -162,7 +163,8 @@ class PolicyTest(unittest.TestCase):
         for name in ("sign.sh", "verify.sh"):
             with open(os.path.join(HERE, name), encoding="utf-8") as f:
                 text = f.read()
-            for word in ("--key", "COSIGN_PRIVATE_KEY", "insecure-ignore-tlog", "signing-config"):
+            for word in ("--key", "COSIGN_PRIVATE_KEY", "insecure-ignore-tlog", "signing-config",
+                         "cosign attest", "verify-attestation"):
                 self.assertNotIn(word, text, f"{name}: {word}")
         self.assertFalse(os.path.exists(os.path.join(HERE, "signing-config.json")))
 
@@ -203,6 +205,9 @@ class ScriptsTest(unittest.TestCase):
         os.makedirs(self.sbom)
         with open(os.path.join(self.sbom, "images.txt"), "w") as f:
             f.write(images_txt(["ray", "dataplane"]))
+        for l in images_txt(["ray", "dataplane"]).splitlines():
+            with open(os.path.join(self.sbom, l.split()[3]), "w") as f:
+                f.write("{}\n")
         self.chart = f"{PREFIX}/charts/zeroray@{digest('chart')}"
 
     def tearDown(self):
@@ -221,24 +226,26 @@ class ScriptsTest(unittest.TestCase):
         with open(self.calls) as f:
             return [l.split() for l in f]
 
-    def test_sign_is_keyless_recursive_and_attests_each_platform_FR_CON_01(self):
+    def test_sign_is_keyless_recursive_and_signs_sboms_as_blobs_FR_CON_01(self):
         res = self.run_script("sign.sh", self.sbom, self.chart)
         self.assertEqual(res.returncode, 0, res.stderr)
         calls = self.calls_made()
         signs = [c for c in calls if c[1] == "sign"]
-        attests = [c for c in calls if c[1] == "attest"]
+        blobs = [c for c in calls if c[1] == "sign-blob"]
         ray = f"{PREFIX}/ray@{digest('index ray')}"
         dataplane = f"{PREFIX}/dataplane@{digest('index dataplane')}"
         self.assertEqual(signs, [["cosign", "sign", "--yes", "--recursive", ray],
                                  ["cosign", "sign", "--yes", "--recursive", dataplane],
                                  ["cosign", "sign", "--yes", self.chart]])
-        self.assertEqual(len(attests), 4)
-        for c in attests:
-            self.assertEqual(c[2:7], ["--yes", "--type", "spdxjson", "--predicate", c[6]])
-            self.assertTrue(c[6].startswith(self.sbom + "/"))
-            self.assertRegex(c[7], r"@sha256:[0-9a-f]{64}$")
+        # One blob signature per SBOM file, then images.txt; no attestation, so
+        # no SBOM content is uploaded to the transparency log.
+        files = [l.split()[3] for l in images_txt(["ray", "dataplane"]).splitlines()] + ["images.txt"]
+        self.assertEqual(blobs, [["cosign", "sign-blob", "--yes", "--bundle",
+                                  os.path.join(self.sbom, f) + ".sigstore.json", os.path.join(self.sbom, f)]
+                                 for f in files])
         for c in calls:
             self.assertNotIn("--key", c)
+            self.assertNotIn("attest", c)
 
     def test_sign_without_oidc_token_fails_before_cosign(self):
         res = self.run_script("sign.sh", self.sbom, ACTIONS_ID_TOKEN_REQUEST_TOKEN=None)
@@ -253,21 +260,62 @@ class ScriptsTest(unittest.TestCase):
         self.assertEqual(self.calls_made(), [])
 
     def test_sign_failure_fails(self):
-        res = self.run_script("sign.sh", self.sbom, COSIGN_FAIL="attest")
-        self.assertNotEqual(res.returncode, 0)
-        self.assertIn("cannot attest", res.stderr)
+        for verb in ("sign", "sign-blob"):
+            res = self.run_script("sign.sh", self.sbom, COSIGN_FAIL=verb)
+            self.assertNotEqual(res.returncode, 0, verb)
+            self.assertIn("cannot sign", res.stderr, verb)
 
-    def test_verify_uses_policy_and_checks_every_platform_supply_chain(self):
-        res = self.run_script("verify.sh", f"{PREFIX}/ray:0.1.0", "--", self.chart)
+    def test_sign_missing_sbom_file_fails(self):
+        os.remove(os.path.join(self.sbom, "ray_linux-arm64.json"))
+        res = self.run_script("sign.sh", self.sbom)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("is missing", res.stderr)
+
+    def verified_sboms(self, platforms=("linux/amd64", "linux/arm64")):
+        """An SBOM directory as sign.sh leaves it, for the crane stub's ray digests."""
+        d = os.path.join(self.tmp.name, "verified")
+        os.makedirs(d, exist_ok=True)
+        idx = "sha256:" + hashlib.sha256(b"index").hexdigest()
+        lines = []
+        for p in platforms:
+            f = f"ray_{p.replace('/', '-')}.spdx.json"
+            pd = "sha256:" + hashlib.sha256(p.encode()).hexdigest()
+            lines.append(f"{PREFIX}/ray@{idx} {p} {pd} {f}")
+            for name in (f, f + ".sigstore.json"):
+                with open(os.path.join(d, name), "w") as fh:
+                    fh.write("{}\n")
+        with open(os.path.join(d, "images.txt"), "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+        with open(os.path.join(d, "images.txt.sigstore.json"), "w") as fh:
+            fh.write("{}\n")
+        return d
+
+    def test_verify_uses_policy_and_checks_every_platform_and_sbom_supply_chain(self):
+        d = self.verified_sboms()
+        res = self.run_script("verify.sh", "--sboms", d, f"{PREFIX}/ray:0.1.0", "--", self.chart)
         self.assertEqual(res.returncode, 0, res.stderr)
         cos = [c for c in self.calls_made() if c[0] == "cosign"]
-        # Index, two platform images, two attestations, the chart.
-        self.assertEqual([c[1] for c in cos], ["verify", "verify", "verify-attestation", "verify",
-                                               "verify-attestation", "verify"])
+        # images.txt and two SBOMs, then the index, two platform images, the chart.
+        self.assertEqual([c[1] for c in cos], ["verify-blob"] * 3 + ["verify"] * 4)
         for c in cos:
             self.assertEqual(c[2:6], ["--certificate-identity-regexp", sign_plan.IDENTITY_REGEXP,
                                       "--certificate-oidc-issuer", sign_plan.OIDC_ISSUER])
+        self.assertEqual(cos[0][6:], ["--bundle", os.path.join(d, "images.txt.sigstore.json"),
+                                      os.path.join(d, "images.txt")])
         self.assertEqual(cos[-1][-1], self.chart)
+
+    def test_verify_platform_without_signed_sbom_fails(self):
+        d = self.verified_sboms(platforms=("linux/amd64",))
+        res = self.run_script("verify.sh", "--sboms", d, f"{PREFIX}/ray:0.1.0")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("no signed SBOM", res.stderr)
+
+    def test_verify_missing_bundle_fails(self):
+        d = self.verified_sboms()
+        os.remove(os.path.join(d, "ray_linux-arm64.spdx.json.sigstore.json"))
+        res = self.run_script("verify.sh", "--sboms", d, f"{PREFIX}/ray:0.1.0")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("is missing", res.stderr)
 
     def test_verify_with_exact_identity(self):
         ident = "https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@refs/tags/v0.1.0"
@@ -277,10 +325,11 @@ class ScriptsTest(unittest.TestCase):
             self.assertEqual(c[2:4], ["--certificate-identity", ident])
 
     def test_verify_failure_fails(self):
-        res = self.run_script("verify.sh", f"{PREFIX}/ray:0.1.0", COSIGN_FAIL="verify-attestation")
-        self.assertNotEqual(res.returncode, 0)
-        self.assertIn("no valid SBOM attestation", res.stderr)
-
+        for verb, msg in (("verify", "no valid signature"), ("verify-blob", "no valid signature")):
+            res = self.run_script("verify.sh", "--sboms", self.verified_sboms(), f"{PREFIX}/ray:0.1.0",
+                                  COSIGN_FAIL=verb)
+            self.assertNotEqual(res.returncode, 0, verb)
+            self.assertIn(msg, res.stderr, verb)
 
 if __name__ == "__main__":
     unittest.main()

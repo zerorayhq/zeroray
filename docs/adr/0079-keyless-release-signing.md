@@ -30,8 +30,18 @@ Two questions are open: how to sign (keyless or key pair, or both), and what an 
    `@refs/heads/main` for a manual run from the Actions tab, which the job allows only on `main`). No private
    key or secret exists anywhere. `deploy/supply-chain/sign.sh`:
    - signs every image index and, recursively, every platform image (`cosign sign --yes --recursive`),
-   - attaches each platform image's SPDX SBOM as a signed attestation (`cosign attest --type spdxjson`),
-   - signs the Helm chart OCI artifact by the digest `helm push` reported (`sign_plan.py chart-ref`).
+   - signs the Helm chart OCI artifact by the digest `helm push` reported (`sign_plan.py chart-ref`),
+   - signs every SPDX SBOM file, and `images.txt`, which binds each SBOM file to its index and platform image
+     digest, as blobs (`cosign sign-blob --yes --bundle <file>.sigstore.json <file>`). The SBOMs and their
+     bundles ship in the release asset `supply-chain.tar.gz`.
+
+   SBOMs are signed as blobs and not attached as attestations (`cosign attest --type spdxjson`, the first
+   version of this decision) because an attestation sends the whole SBOM inside its DSSE envelope to Rekor.
+   The acme-ca SBOMs of v0.1.0-rc.2 are 5.6 MB (about 7.5 MB in base64), above the 4 MiB default request
+   limit of Rekor v2, which cosign v3.1.6 selects from the public signing configuration; a real release would
+   have failed at that step after its images were public. A blob signature puts only the file's hash in the
+   log, so the SBOM size does not matter. Attaching the SBOMs to the images as OCI referrers, with a signature
+   on each referrer's digest, is possible later without changing this policy.
 
    The key-based path of ADR-0048 is removed rather than kept beside it: no key was ever created, so nothing
    needs migrating; two paths would give operators two verification policies and the release a second way to
@@ -46,12 +56,12 @@ Two questions are open: how to sign (keyless or key pair, or both), and what an 
    the SBOM step's index or platform digests differ from the scanned ones (`sign_plan.py compare`).
 3. **Signing is mandatory.** There is no "unsigned" outcome. A missing OIDC token, a malformed chart reference,
    any cosign failure or a failed verification exits non-zero and fails the release before the GitHub release
-   is created. `status.txt` says `signed` only after `verify.sh` has checked every signature and attestation
+   is created. `status.txt` says `signed` only after `verify.sh` has checked every signature and SBOM bundle
    against the run's own identity (`GITHUB_SERVER_URL/GITHUB_WORKFLOW_REF`). The release notes' "Artifacts"
    section (`ci/scripts/release_artifacts.py`) lists each image's signed index digest and the chart digest, and
    refuses to render unless the status is `signed` and every released image and the chart were signed.
-4. **Public transparency log.** Every signature and attestation is recorded in the public Rekor log. The entry
-   discloses the repository, the workflow path, the ref, the commit and the image digest. All of these are
+4. **Public transparency log.** Every signature is recorded in the public Rekor log. The entry discloses the
+   repository, the workflow path, the ref, the commit and the image digest or file hash, never file contents. All of these are
    already public, so this is accepted. In exchange, a signature made outside the release workflow is
    detectable in the log, and every signature carries a trusted time.
 5. **Verification policy for operators.** An artifact is genuine when `cosign verify` accepts a signature
@@ -66,9 +76,21 @@ Two questions are open: how to sign (keyless or key pair, or both), and what an 
    policy). The expression is pinned to this repository and to `release.yml`; workflows such as `ci.yml`,
    other branches and pull requests do not match. The release notes print the exact identity of each release,
    which is the stricter check for that release. The policy lives in `deploy/supply-chain/sign_plan.py`, is
-   applied by `verify.sh`, and a test keeps the commands in `docs/operations/install.md` and
-   `deploy/supply-chain/README.md` identical to it.
-6. **Requirements.** The supply chain row of section 8.4 already says "signed images"; no requirement text
+   applied by `verify.sh` (images, chart, and with `--sboms` the SBOM bundles via `cosign verify-blob`), and a
+   test keeps the commands in `docs/operations/install.md` and `deploy/supply-chain/README.md` identical to it.
+
+   A signature alone does not make a digest part of a release: a release run that fails after signing (for
+   example while creating the GitHub release) leaves signed digests that no release announces, and a re-run
+   rebuilds and signs new digests. Operators therefore install only the digests listed in the release notes
+   and verify them, preferably with that release's exact identity.
+6. **Dry run before release.** The workflow `.github/workflows/signing-dry-run.yml` runs the real `sbom.sh`,
+   `sign.sh` and `verify.sh` from a pull request labeled `signing-dry-run` (branches of this repository only):
+   it pushes a scratch two-platform image and a scratch chart to `ghcr.io/zerorayhq/zeroray/signing-dry-run*`,
+   pads one SBOM beyond 8 MiB, signs, verifies against its own identity, and checks that the release policy
+   refuses that identity. Only that job has `packages: write` and `id-token: write`. This adds no new power:
+   anyone who can push a branch can already add a workflow with those permissions, and pull requests from forks
+   get neither. Its signatures name `signing-dry-run.yml@refs/pull/<n>/merge`, which the release policy rejects.
+7. **Requirements.** The supply chain row of section 8.4 already says "signed images"; no requirement text
    changes. NFR-OPS-02 (no vendor services at run time) is unaffected: signing happens in CI, and verification
    is an operator step outside the running system. By default cosign fetches Sigstore's trusted root over the
    network (TUF); an air-gapped site passes a copy of it with `--trusted-root`, and the Rekor inclusion proof
@@ -78,11 +100,18 @@ Two questions are open: how to sign (keyless or key pair, or both), and what an 
 
 - F2's signing part is fixed by this decision once the first release is signed; until a signed release exists
   it stays "pending first signed release". The distroless deviation of F2 is unchanged.
-- The trust root is GitHub's OIDC issuer and Sigstore's public-good instance. Anyone with write access who can
-  push a `v*` tag or start the workflow on `main` can produce a valid signature; protecting tags (`v*`) and the
-  `release` environment with required reviewers limits that and is a maintainer setting outside the
-  repository.
-- A Sigstore outage stops a release; re-running the job after the outage signs the same digests again.
+- The trust root is GitHub's OIDC issuer and Sigstore's public-good instance. A tag push starts `release.yml`
+  as it is on the tagged commit, so anyone who can create a `v*` tag can run a modified release workflow and
+  produce a signature with a valid release identity; protecting the `release` environment does not prevent
+  that, because the modified workflow can drop the environment. The boundary is a repository tag ruleset that
+  restricts creating, updating and deleting `v*` tags to the release maintainers. **Release prerequisite (a
+  maintainer setting outside the repository):** that ruleset must exist before the first signed release; manual
+  runs are additionally limited by the protection of `main`.
+- A Sigstore outage stops a release. A re-run rebuilds and re-pushes the images, so it scans and signs new
+  digests; the digests of the failed run may stay signed in the registry and in Rekor but are not in any
+  release notes (decision 5).
+- After a failed run the images stay in the registry under the release tag (as with a failed scan, ADR-0078);
+  release a new tag or re-run, and do not install digests that the release notes do not list.
 - The static binaries, the single-node bundles and `SHA256SUMS` remain unsigned release assets (the bundle
   download is checked against `SHA256SUMS` only). Signing them with `cosign sign-blob` and verifying in
   `deploy/single-node/get.sh` is a follow-up; it needs cosign on the installing host, which the installer does

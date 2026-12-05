@@ -61,17 +61,20 @@ def section(prefix, version, images, status, signed, identity, scan_summary):
         lines.append(f"- `{repo}:{version}` (linux/amd64, linux/arm64), index digest `{by_repo[repo]}`")
     lines.append(f"- Helm chart `oci://{chart_repo}` version {version}, digest `{by_repo[chart_repo]}`")
     lines.append("- SBOMs (SPDX) and third-party notices: `supply-chain.tar.gz` "
-                 "(signed: every image, each platform image's SBOM attestation and the chart)")
+                 "(signed: every image, the chart, and each SBOM and `images.txt` with a `.sigstore.json` bundle)")
     lines.append("- Vulnerability scan of every image and platform (ADR-0078): `image-scan-report.md`, with the "
                  f"JSON, SARIF and table reports in `image-scan.tar.gz` ({scan_summary})")
     lines += [
         "",
         "### Signatures",
         "",
-        "Every image index and platform image above, each platform image's SPDX SBOM attestation and the Helm "
-        "chart are signed keylessly with Sigstore cosign by this release's GitHub Actions workflow (ADR-0079); "
-        "the signatures are recorded in the public Rekor transparency log. Verify an image by the digest you "
-        f"install ([how to verify]({DOCS.format(version=version)})):",
+        "Every image index and platform image above and the Helm chart are signed keylessly with Sigstore "
+        "cosign by this release's GitHub Actions workflow (ADR-0079); each SBOM in `supply-chain.tar.gz`, and "
+        "`images.txt`, which binds each SBOM to its platform image digest, carry a Sigstore bundle "
+        "(`<file>.sigstore.json`). The signatures are recorded in the public Rekor transparency log. Only the "
+        "digests listed here belong to this release: a failed release run can leave other signed digests "
+        "behind. Verify an image by the digest you install "
+        f"([how to verify]({DOCS.format(version=version)})):",
         "",
         "```sh",
         f"cosign verify {first} \\",
@@ -80,8 +83,8 @@ def section(prefix, version, images, status, signed, identity, scan_summary):
         "```",
         "",
         "The same flags verify the chart (`cosign verify "
-        f"{chart_repo}@{by_repo[chart_repo]} ...`) and, with `cosign verify-attestation --type spdxjson`, the SBOM "
-        "of a platform image.",
+        f"{chart_repo}@{by_repo[chart_repo]} ...`) and, with `cosign verify-blob --bundle <file>.sigstore.json "
+        "<file>`, an SBOM or `images.txt` from `supply-chain.tar.gz`.",
     ]
     return "\n".join(lines) + "\n"
 

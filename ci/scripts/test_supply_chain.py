@@ -158,7 +158,7 @@ class SupplyChainTest(unittest.TestCase):
         self.assertEqual(self.out("signed.txt").split(), refs + [CHART])
         self.assertEqual(self.call_args("sbom.sh"), [["out"] + refs])
         self.assertEqual(self.call_args("sign.sh"), [["out", CHART]])
-        self.assertEqual(self.call_args("verify.sh"), [refs + ["--", CHART]])
+        self.assertEqual(self.call_args("verify.sh"), [["--sboms", "out"] + refs + ["--", CHART]])
         self.assertEqual(self.call_args("identity"), [[IDENTITY]])
         self.assertEqual(self.out("identity.txt").strip(), IDENTITY)
         self.assertIn("signed (keyless", res.stdout)

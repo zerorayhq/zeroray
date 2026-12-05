@@ -14,12 +14,14 @@
 # pushed, <repo>@sha256:... (sign_plan.py chart-ref).
 #
 # Writes to <out-dir> the SBOMs, images.txt and THIRD_PARTY_NOTICES.md (WS12's
-# scripts in deploy/supply-chain), and:
+# scripts in deploy/supply-chain), a Sigstore bundle <file>.sigstore.json for
+# every SBOM and for images.txt (sign.sh signs them as blobs, so only their
+# hashes go to the transparency log), and:
 #
 #   refs.txt      the image references signed, <repo>@<index digest>
 #   signed.txt    every reference signed: the images, then the chart
 #   identity.txt  the certificate identity the signatures were made with
-#   status.txt    "signed" once every signature and attestation is verified
+#   status.txt    "signed" once every signature and SBOM bundle is verified
 #
 # Signing is keyless (ADR-0079): cosign uses the job's GitHub Actions OpenID
 # Connect token, so the job needs "permissions: id-token: write"; the
@@ -71,7 +73,7 @@ python3 "$sc/notices.py" "$out"
 
 echo "$identity" > "$out/identity.txt"
 bash "$sc/sign.sh" "$out" "$chart"
-COSIGN_CERTIFICATE_IDENTITY=$identity bash "$sc/verify.sh" "${refs[@]}" -- "$chart"
+COSIGN_CERTIFICATE_IDENTITY=$identity bash "$sc/verify.sh" --sboms "$out" "${refs[@]}" -- "$chart"
 printf '%s\n' "${refs[@]}" "$chart" > "$out/signed.txt"
 echo signed > "$out/status.txt"
 echo "supply chain: signed (keyless, $identity) and verified ${refs[*]} $chart"

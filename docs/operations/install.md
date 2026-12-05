@@ -59,11 +59,18 @@ cosign verify ghcr.io/zerorayhq/zeroray/controlplane@sha256:<index digest> \
   `--certificate-identity 'https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@refs/tags/v0.1.0'`
   (a release started by hand from the Actions tab is signed as `...release.yml@refs/heads/main`; the release
   notes print which).
-- The SBOM of a platform image: `cosign verify-attestation --type spdxjson` with the same two flags on
-  `<image>@<platform digest>` (`crane digest --platform linux/amd64 <image>@<index digest>`).
-- `deploy/supply-chain/verify.sh <image>:<tag>...` runs all of these checks for every platform.
+- The SBOMs are in the release asset `supply-chain.tar.gz`, each with a Sigstore bundle. Verify one with
+  `cosign verify-blob --bundle <file>.sigstore.json <file>` and the same two flags. `images.txt` (also signed)
+  maps each SBOM file to its image's index and platform digest.
+- `deploy/supply-chain/verify.sh --sboms <unpacked supply-chain dir> <image>@<index digest>...` runs all of
+  these checks for every platform.
 - Install what you verified: pull by the verified digest, or mirror the verified digests into your own
-  registry. A tag can be moved after verification; a digest cannot.
+  registry. A tag can be moved after verification; a digest cannot. Image tags are the version without a
+  leading `v` (`0.1.0`).
+- Only the digests in the release notes belong to the release. A release run that failed after signing can
+  leave signed images that no release lists; a valid signature alone does not make an image a release.
+- On `ghcr.io` the signatures are stored next to the images as tags named after the signed digest
+  (`sha256-<digest>`, the OCI referrers fallback); they are not images to install.
 - Without network access to Sigstore, pass a copy of Sigstore's trusted root with `--trusted-root`.
 
 Releases before the first signed one (v0.1.0-rc.1 and rc.2) carry no signature.

@@ -35,7 +35,11 @@ class ReleaseArtifactsTest(unittest.TestCase):
     def test_signed_status_line_and_verify_command_supply_chain(self):
         text = self.section()
         self.assertNotIn("unsigned", text)
-        self.assertIn("(signed: every image, each platform image's SBOM attestation and the chart)", text)
+        self.assertIn("(signed: every image, the chart, and each SBOM and `images.txt` with a `.sigstore.json` "
+                      "bundle)", text)
+        self.assertIn("cosign verify-blob --bundle <file>.sigstore.json <file>", text)
+        self.assertIn("a failed release run can leave other signed digests", text)
+        self.assertNotIn("attestation", text)
         for n, c in zip(IMAGES, "1234"):
             self.assertIn(f"- `{PREFIX}/{n}:0.1.0` (linux/amd64, linux/arm64), index digest `{d(c)}`", text)
         self.assertIn(f"- Helm chart `oci://{PREFIX}/charts/zeroray` version 0.1.0, digest `{d('c')}`", text)

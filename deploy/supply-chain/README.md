@@ -6,20 +6,20 @@ pushed; all but `sign.sh` also run by hand.
 
 ```sh
 docker login ghcr.io
-deploy/supply-chain/sbom.sh out/sbom ghcr.io/zerorayhq/zeroray/ray:v0.3.0 ...
+deploy/supply-chain/sbom.sh out/sbom ghcr.io/zerorayhq/zeroray/ray:0.3.0 ...   # image tags have no "v"
 deploy/supply-chain/sign.sh out/sbom ghcr.io/zerorayhq/zeroray/charts/zeroray@sha256:...   # GitHub Actions only (OIDC)
 python3 deploy/supply-chain/notices.py out/sbom          # out/sbom/THIRD_PARTY_NOTICES.md
-deploy/supply-chain/verify.sh ghcr.io/zerorayhq/zeroray/ray:v0.3.0
-deploy/supply-chain/vuln-scan.sh out/scan ghcr.io/zerorayhq/zeroray/ray:v0.3.0 ...   # out/scan/report.md
+deploy/supply-chain/verify.sh --sboms out/sbom ghcr.io/zerorayhq/zeroray/ray@sha256:...
+deploy/supply-chain/vuln-scan.sh out/scan ghcr.io/zerorayhq/zeroray/ray:0.3.0 ...   # out/scan/report.md
 ```
 
 | File | Purpose |
 | --- | --- |
 | `tools.sh` | Pinned Syft, cosign, crane and Trivy, installed with `go install` into `bin/supply-chain` |
 | `sbom.sh` | SPDX 2.3 JSON SBOM per image and platform, and `images.txt`; turns on Syft's Go module licence search (module cache, then the Go module proxy) |
-| `sign.sh` | Keyless cosign signature of every image (recursive), signed SBOM attestation per platform, and signatures of other artifacts by digest (the Helm chart); needs the GitHub Actions OIDC token (ADR-0079) |
+| `sign.sh` | Keyless cosign signature of every image (recursive) and of other artifacts by digest (the Helm chart), and a blob signature with a Sigstore bundle (`<file>.sigstore.json`) for every SBOM and `images.txt`, so only hashes go to Rekor; needs the GitHub Actions OIDC token (ADR-0079) |
 | `sign_plan.py` | What is signed: the image index digests the vulnerability scan recorded (`refs`), the check that the SBOM digests are the scanned ones (`compare`), the chart digest from `helm push` (`chart-ref`), and the verification policy (`policy`) |
-| `verify.sh` | Checks signatures and SBOM attestations of images (every platform) and signatures of other artifacts against the release workflow identity |
+| `verify.sh` | Checks the signatures of images (every platform) and other artifacts, and with `--sboms <dir>` the SBOM and `images.txt` bundles and that every platform image has a signed SBOM, against the release workflow identity |
 | `notices.py` | `THIRD_PARTY_NOTICES.md` from the SBOMs, with the copyleft components and their source locations; fails on a Go module without a licence and warns on any other component without one (ADR-0066) |
 | `image-licences.sh` | Licence texts for `/licenses` of an image, run in the build stage of `cmd/*/Dockerfile`: ZeroRay's `LICENSE`, the Go standard library's, and the licence files of every module in the binary's build information; fails on a module without one |
 | `licence-overrides.json` | Reviewed licences for components whose SBOM entry has none, keyed by package URL (with or without version), each with a reason |
@@ -43,7 +43,9 @@ cosign verify <image>@sha256:<digest> \
 ```
 
 `COSIGN_CERTIFICATE_IDENTITY` makes `verify.sh` check one exact identity instead; the release job sets it to its
-own. Operator instructions: [docs/operations/install.md](../../docs/operations/install.md#verify-the-release-signatures).
+own. On ghcr.io the signatures appear as tags named `sha256-<digest>` next to the images (the OCI referrers
+fallback); they are not release images. `.github/workflows/signing-dry-run.yml` runs `sbom.sh`, `sign.sh` and
+`verify.sh` for real from a pull request labeled `signing-dry-run`. Operator instructions: [docs/operations/install.md](../../docs/operations/install.md#verify-the-release-signatures).
 
 Go module licences: Syft lists the modules of every Go binary from its build information. `sbom.sh` sets
 `SYFT_GOLANG_SEARCH_LOCAL_MOD_CACHE_LICENSES` and `SYFT_GOLANG_SEARCH_REMOTE_LICENSES` to `true` and points Syft at

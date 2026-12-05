@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# Keyless signatures of the release images and the Helm chart, and the SBOM
-# of every platform image as a signed SPDX attestation (specification section
-# 8.4, ADR-0048, ADR-0079).
+# Keyless signatures of the release images, their SBOMs and the Helm chart
+# (specification section 8.4, ADR-0048, ADR-0079).
 #
 #   deploy/supply-chain/sign.sh <sbom-dir> [<artifact-ref>...]
 #
 # Signs every image index listed in <sbom-dir>/images.txt (sbom.sh) and,
-# recursively, every platform image in it, attests each platform's SBOM
-# (cosign attest --type spdxjson), and signs every <artifact-ref>, an OCI
-# artifact such as the Helm chart given by digest (<repo>@sha256:...).
+# recursively, every platform image in it; signs every <artifact-ref>, an OCI
+# artifact such as the Helm chart given by digest (<repo>@sha256:...); and
+# signs every SBOM file and images.txt itself as blobs, writing a Sigstore
+# bundle next to each (<file>.sigstore.json). images.txt binds each SBOM file
+# to its platform image digest. A blob signature puts only the file's hash in
+# the transparency log, so SBOMs of any size can be signed (an attestation
+# would upload the whole SBOM to Rekor, whose request size is limited).
 #
 # Keyless signing with Sigstore's public instance: cosign takes the workflow's
 # OpenID Connect token (GitHub Actions, permission id-token: write), Fulcio
@@ -16,8 +19,8 @@
 # signature is recorded in the public Rekor transparency log. There is no key
 # and no secret. Outside GitHub Actions, SIGSTORE_ID_TOKEN may carry a token.
 #
-#   COSIGN_FLAGS   extra cosign flags (word-split), for example
-#                  --allow-http-registry for a local test registry
+#   COSIGN_FLAGS   extra cosign flags for the image signatures (word-split),
+#                  for example --allow-http-registry for a local test registry
 set -euo pipefail
 # shellcheck source-path=SCRIPTDIR source=tools.sh
 source "$(dirname "${BASH_SOURCE[0]}")/tools.sh"
@@ -36,8 +39,17 @@ fi
 ensure_tools cosign
 COSIGN_FLAGS=${COSIGN_FLAGS:-}
 
+# sign_blob <file> <what>: keyless blob signature, bundle in <file>.sigstore.json.
+sign_blob() {
+  sc_log "sign $2: $(basename "$1") ($(wc -c < "$1") bytes)"
+  # No COSIGN_FLAGS: they are registry flags, and a blob needs no registry.
+  cosign sign-blob --yes --bundle "$1.sigstore.json" "$1" >/dev/null \
+    || sc_die "cannot sign $1 (cosign's error above)"
+}
+
 declare -A signed=()
-while read -r index platform pdigest file; do
+# images.txt is read on descriptor 3, so no cosign call can consume it.
+while read -r index platform pdigest file <&3; do
   repo=${index%@*}
   if [[ -z "${signed[$index]:-}" ]]; then
     sc_log "sign $index (index and every platform image)"
@@ -46,14 +58,13 @@ while read -r index platform pdigest file; do
       || sc_die "cannot sign $index (cosign's error above)"
     signed[$index]=1
   fi
-  sc_log "attest SBOM $file -> $repo@$pdigest ($platform)"
-  # shellcheck disable=SC2086 # COSIGN_FLAGS is word-split on purpose
-  cosign attest $COSIGN_FLAGS --yes --type spdxjson --predicate "$dir/$file" "$repo@$pdigest" >/dev/null \
-    || sc_die "cannot attest the SBOM of $repo@$pdigest (cosign's error above)"
-done < "$dir/images.txt"
+  [[ -f "$dir/$file" ]] || sc_die "SBOM $dir/$file of $repo@$pdigest ($platform) is missing"
+  sign_blob "$dir/$file" "SBOM of $repo@$pdigest ($platform)"
+done 3< "$dir/images.txt"
+sign_blob "$dir/images.txt" "the list of images and their SBOMs"
 for ref in "$@"; do
   sc_log "sign $ref"
   # shellcheck disable=SC2086 # COSIGN_FLAGS is word-split on purpose
   cosign sign $COSIGN_FLAGS --yes "$ref" >/dev/null || sc_die "cannot sign $ref (cosign's error above)"
 done
-sc_log "signed ${#signed[@]} images and $# other artifacts"
+sc_log "signed ${#signed[@]} images, their SBOMs and $# other artifacts"

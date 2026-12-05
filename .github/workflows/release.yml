@@ -101,6 +101,10 @@ jobs:
         with:
           node-version: 22
       - uses: azure/setup-helm@v5
+        with:
+          # Pinned: the chart step reads the "Digest:" line of helm push
+          # (the same Helm as deploy/single-node/build-bundle.sh).
+          version: v3.19.0
       - name: Tag the head of main (manual runs)
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -173,6 +177,8 @@ jobs:
           retention-days: 30
       - name: Helm chart
         run: |
+          # The default shell has no pipefail; a failed helm push must fail here.
+          set -o pipefail
           mkdir -p bin/chart
           helm lint deploy/helm/zeroray
           helm package deploy/helm/zeroray --version "$RELEASE_VERSION" --app-version "$RELEASE_VERSION" -d bin/chart
@@ -203,8 +209,8 @@ jobs:
           done
       # Keyless signatures (ADR-0079) of exactly the image index digests the
       # vulnerability scan recorded in bin/image-scan/images.txt and of the
-      # chart digest from helm push, SBOM attestations, and their
-      # verification against this run's workflow identity. Any failure,
+      # chart digest from helm push, blob signatures (Sigstore bundles) of the
+      # SBOMs, and their verification against this run's workflow identity. Any failure,
       # including a digest that differs from the scanned one, fails the run
       # before the GitHub release.
       - name: SBOMs, notices and signatures
