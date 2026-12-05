@@ -57,6 +57,8 @@ type degradedFixture struct {
 	// renews counts RenewGrant calls; renewDeny makes them deny.
 	renews    atomic.Int32
 	renewDeny atomic.Bool
+	// contextChanged makes GetSession report context_changed.
+	contextChanged atomic.Bool
 }
 
 func newDegradedFixture(t *testing.T) *degradedFixture {
@@ -83,6 +85,9 @@ func newDegradedFixture(t *testing.T) *degradedFixture {
 			}
 			if f.answerUnavailable.Load() {
 				return nil, status.Error(codes.Unavailable, "control plane unavailable")
+			}
+			if f.contextChanged.Load() {
+				return &edgev1.GetSessionResponse{Session: sess.GetSession(), ContextChanged: true}, nil
 			}
 			return sess, nil
 		}))

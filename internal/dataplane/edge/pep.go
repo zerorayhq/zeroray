@@ -459,6 +459,9 @@ func (p *PEP) decide(ctx context.Context, token string, app *edgev1.Application,
 		}
 		return nil, nil, nil, err
 	}
+	if gs.GetContextChanged() {
+		p.dropOtherGrants(ctx, SessionKey(token), app.GetApplicationId(), gs.GetSession())
+	}
 	resp, err := p.Access.Authorize(ctx, &edgev1.AuthorizeRequest{SessionToken: token, ApplicationId: app.GetApplicationId(), Context: rc})
 	if err != nil {
 		if status.Code(err) == codes.Unauthenticated {
@@ -468,6 +471,20 @@ func (p *PEP) decide(ctx context.Context, token string, app *edgev1.Application,
 	}
 	g, denial := decisionOf(resp.GetDecision())
 	return g, gs.GetSession(), denial, nil
+}
+
+// dropOtherGrants handles GetSessionResponse.context_changed (auth.proto,
+// section 7.5): the client IP or user agent of the session differs from the
+// context its grants were issued for, so the grants the data plane holds
+// for the session's other applications and their streams are dropped; each
+// is authorized again on its next request. The entry of app is being
+// authorized by the caller and is left to it.
+func (p *PEP) dropOtherGrants(ctx context.Context, session [32]byte, app string, s *edgev1.Session) {
+	n := p.closeMatching(func(e *grantEntry) bool { return e.key.session == session && e.key.app != app })
+	if n > 0 {
+		p.Logger.InfoContext(ctx, "client context of the session changed; dropped its cached grants",
+			"session_id", s.GetSessionId(), "grants", n)
+	}
 }
 
 func decisionOf(d *edgev1.Decision) (*edgev1.AccessGrant, *edgev1.Denial) {

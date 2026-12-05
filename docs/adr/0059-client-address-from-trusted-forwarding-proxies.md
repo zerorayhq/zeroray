@@ -54,3 +54,41 @@ Options considered:
 - Requests from a trusted proxy with an SNI that differs from `Host` (HTTP/2 connection coalescing across
   hosts through the front) are refused; the front opens one backend connection per routed host, so this
   does not occur in the supported setup.
+
+## Amendment (2026-12-05, #197: the client address on k3d)
+
+The k3d gate environment published 443 through k3d's load balancer to every node. With the k3d profile's
+`externalTrafficPolicy: Cluster`, K3s replaces the client address with an address of the node a
+connection enters. A browser's connections were spread over both nodes, so the data plane saw the
+browser's address change from connection to connection. Each change re-authorized the session's grant
+and closed its streams (section 7.5). Concurrent requests then failed and the session ran into its
+decision limit. It also made `ip_range` and country conditions meaningless there.
+
+Measured on the CI cluster (one server and one agent node; 16 host connections to a whoami pod on each
+node; run 47484273213):
+
+| Entry | Policy | Addresses seen by the pods |
+| --- | --- | --- |
+| load balancer to both nodes | Cluster | `10.42.0.0`, `10.42.0.1`, `10.42.1.0`, `10.42.1.1` (flannel.1 and cni0 of both nodes) |
+| load balancer to both nodes | Local | `172.18.0.4` only (k3d's load balancer) |
+| load balancer to the server node | Cluster | `10.42.1.0`, `10.42.1.1` (flannel.1 for the remote pod, cni0 for the local pod) |
+| load balancer to the server node | Local | `172.18.0.4` only |
+
+- **The real client address is not available on k3d.** k3d's load balancer is a TCP proxy without a
+  PROXY header. The best any setting keeps is the load balancer's own address (`Local`).
+- **PROXY protocol (#55) is no way around it.** It needs a header from a proxy the data plane trusts, and
+  trusting node or pod ranges lets anything there choose its address (README of the chart).
+- **Why the k3d profile keeps `Cluster`.** `Local` would give one address for the whole cluster, but it
+  drops connections that enter a node without a ready data plane replica. The data plane kill and
+  restart scenarios create exactly that state.
+- **The change.** `deploy/ci/k3d-install.sh` publishes the host ports with the `server:0` node filter, so
+  k3d's load balancer forwards them to the server node only. Each data plane replica now sees one address
+  for all host clients: the server node's cni0 address for a replica on that node, its flannel.1 address
+  for the other. Requests of one session that reach different replicas carry different addresses, so
+  the control plane can report `context_changed` when a session's decisions move between replicas.
+- **Other deployments are unchanged.** Production keeps the chart default `Local`, and the single-node
+  profile uses this ADR's `X-Forwarded-For` path.
+- **The grant model is unchanged.** A changed client context still forces re-authorization. The data
+  plane now also honours `GetSessionResponse.context_changed` by dropping the session's other cached
+  grants.
+- **Keycloak allow-list on k3d.** Keycloak's NetworkPolicy (issue #102) also admits k3d's load balancer address. When Keycloak runs on the server node, the policy sees a host connection before the node port's masquerade, with the load balancer's address. Before this change, k3d's load balancer retried a refused connection on the other node, which hid this case (run 47488302533).
