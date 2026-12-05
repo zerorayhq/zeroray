@@ -1,0 +1,83 @@
+# Values of the kube-prometheus-stack release "kps" in namespace monitoring
+# that the nightly workflow installs before ZeroRay (monitoring.sh install):
+# the Prometheus Operator, one Prometheus and Grafana with its dashboard
+# sidecar, nothing else. Prometheus picks up ServiceMonitors, PodMonitors and
+# PrometheusRules labelled release: kps in every namespace (the chart's
+# default selectors); the sidecar loads dashboard ConfigMaps labelled
+# grafana_dashboard: "1" from every namespace. Grafana allows anonymous
+# viewing, so the feature tour needs no Grafana credentials; this cluster is
+# disposable and reachable only through a port-forward on the runner.
+fullnameOverride: kps
+
+# Only what FR-MON-04 needs: no Alertmanager, no node or cluster exporters,
+# no rules or monitors for Kubernetes itself.
+defaultRules:
+  create: false
+alertmanager:
+  enabled: false
+nodeExporter:
+  enabled: false
+kubeStateMetrics:
+  enabled: false
+kubelet:
+  enabled: false
+kubeApiServer:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeProxy:
+  enabled: false
+kubeEtcd:
+  enabled: false
+coreDns:
+  enabled: false
+kubeDns:
+  enabled: false
+
+prometheusOperator:
+  # No validating webhook: the ZeroRay install right after this one must not
+  # wait for the webhook's certificate jobs.
+  admissionWebhooks:
+    enabled: false
+    patch:
+      enabled: false
+  tls:
+    enabled: false
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+
+prometheus:
+  serviceMonitor:
+    selfMonitor: false
+  prometheusSpec:
+    retention: 6h
+    scrapeInterval: 15s
+    evaluationInterval: 15s
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+
+grafana:
+  fullnameOverride: kps-grafana
+  defaultDashboardsEnabled: false
+  testFramework:
+    enabled: false
+  grafana.ini:
+    auth.anonymous:
+      enabled: true
+      org_role: Viewer
+    analytics:
+      check_for_updates: false
+      reporting_enabled: false
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      searchNamespace: ALL
+      folderAnnotation: grafana_folder
+      provider:
+        foldersFromFilesStructure: true
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }

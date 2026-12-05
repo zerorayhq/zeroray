@@ -1,0 +1,41 @@
+# The k3d installation of the nightly workflow (.github/workflows/nightly.yml,
+# ADR-0061 amendment of 2026-12-05): deploy/ci/k3d-install.sh as for the k3d
+# profile, plus kube-prometheus-stack (Prometheus Operator, Prometheus,
+# Grafana with its dashboard sidecar; deploy/ci/nightly/) and the chart with
+# metrics.enabled and the monitoring switches on
+# (deploy/ci/nightly/zeroray-monitoring.yaml). The workflow port-forwards
+# Prometheus to localhost:19090 and Grafana to localhost:13000; Grafana
+# allows anonymous viewing there, so the tour holds no Grafana credentials.
+#
+# The profile answers only for the features of its scope, which the k3d
+# profile hands over with runs_elsewhere; everything else runs in the
+# end-to-end workflow. The nightly job runs it at level full with the strict
+# gate (--require-all-pass), so a feature of the scope that does not pass
+# fails the job. Accounts, CA bundle and the kit's echo application come
+# from the same install as for the k3d profile (UXT_SECRETS_FILE of the e2e
+# settings).
+name: k3d-monitoring
+kind: k3d
+portal_url: https://portal.zeroray.localhost
+admin_url: https://localhost:18444
+idp_issuer: http://keycloak.zeroray.localhost:8080/realms/zeroray-dev
+idp_name: Keycloak (k3d)
+mutable: true
+tls_insecure: true
+# The allowed user's account signs in with a security key (see k3d.yaml);
+# run-scoped application host names reach the data plane (app-routing).
+capabilities: [app-routing, webauthn-user]
+prometheus_url: http://localhost:19090
+grafana_url: http://localhost:13000
+browsers: [chrome]
+existing_apps:
+  - { name: Tour kit echo, protocol: http, expect: ZeroRay tour kit echo, kit: echo }
+scope:
+  - monitoring.prometheus-operator
+  - monitoring.security-metrics
+expect_capabilities:
+  - app-routing
+  - existing-http-app
+  - webauthn-user
+  - prometheus-operator
+expect_run: true

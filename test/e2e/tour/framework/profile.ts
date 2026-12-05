@@ -44,6 +44,15 @@ export interface Profile {
   expect_run: boolean;
   /** Active features that may end not run here, with the reason. */
   allow_not_run: Record<string, string>;
+  /**
+   * Feature IDs this profile is for; empty means the whole catalogue. A run
+   * selects only these (bin/tour.mjs), and for the gates the scope is the
+   * whole catalogue of the run (framework/reporter.ts). Set only in the
+   * profile file: there is no UXT_SCOPE.
+   */
+  scope: string[];
+  /** Active features another profile runs instead (feature ID -> profile name); the gates leave them out. */
+  runs_elsewhere: Record<string, string>;
   siem_sink: string;
   webhook_stub: string;
   /**
@@ -62,12 +71,21 @@ export interface Profile {
    * reach the data plane from the ACME server, for TLS-ALPN-01, or none.
    */
   acme_domain: string;
+  /**
+   * Prometheus run by the Prometheus Operator that scrapes the installation,
+   * or none. With grafana_url it gives capability prometheus-operator.
+   */
+  prometheus_url: string;
+  /** Grafana with the dashboard sidecar (anonymous viewing), or none. */
+  grafana_url: string;
   browsers: Browser[];
   existing_apps: ExistingApp[];
   /** Product version the installation must report; empty accepts any. */
   expect_version?: string;
 }
 
+// scope has no UXT_SCOPE override: it decides what the gates count as the
+// whole catalogue, so only a profile file may set it (review of #209).
 const listFields = ['capabilities', 'expect_capabilities', 'browsers', 'resolve'] as const;
 const boolFields = ['mutable', 'tls_insecure', 'expect_run'] as const;
 const stringFields = [
@@ -84,6 +102,8 @@ const stringFields = [
   'kit_cmd',
   'acme_directory',
   'acme_domain',
+  'prometheus_url',
+  'grafana_url',
   'expect_version',
 ] as const;
 
@@ -135,11 +155,15 @@ export function loadProfile(env: NodeJS.ProcessEnv = process.env): Profile {
     expect_capabilities: (raw.expect_capabilities as Capability[] | undefined) ?? [],
     expect_run: raw.expect_run === true,
     allow_not_run: (raw.allow_not_run as Record<string, string> | undefined) ?? {},
+    scope: (raw.scope as string[] | undefined) ?? [],
+    runs_elsewhere: (raw.runs_elsewhere as Record<string, string> | undefined) ?? {},
     siem_sink: String(raw.siem_sink ?? 'none'),
     webhook_stub: String(raw.webhook_stub ?? 'none'),
     kit_cmd: String(raw.kit_cmd ?? 'none'),
     acme_directory: String(raw.acme_directory ?? 'none'),
     acme_domain: String(raw.acme_domain ?? 'none'),
+    prometheus_url: trim(raw.prometheus_url ?? 'none'),
+    grafana_url: trim(raw.grafana_url ?? 'none'),
     browsers: (raw.browsers as Browser[] | undefined) ?? ['chrome'],
     existing_apps: (raw.existing_apps as ExistingApp[] | undefined) ?? [],
     expect_version: raw.expect_version as string | undefined,
