@@ -46,7 +46,14 @@ const DefaultPort = "8443"
 // seconds and closes the link after 45 seconds without an answer).
 const (
 	HandshakeTimeout = 10 * time.Second
-	ResolveInterval  = 30 * time.Second
+	// ResolveInterval is how often the targets are resolved while every
+	// link is up. A new data plane replica (a rollout, a scale-up) is found
+	// only by such a resolution, and it cannot report or serve the edge API
+	// before a control plane replica has dialed it: with 30 s a rolling
+	// restart left new replicas without a link for up to 30 s, so the
+	// replicas they replaced were shown down (#198, run 47496513672). A
+	// lookup of the headless Service name is cheap.
+	ResolveInterval = 5 * time.Second
 	// ResolveMinInterval separates the extra resolutions a failed dial or
 	// a lost link asks for, so a replaced replica's address is dropped as
 	// soon as the name stops resolving to it (#144).
