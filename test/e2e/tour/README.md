@@ -195,8 +195,9 @@ gate.
 Features that need more than this installation run in the **nightly
 workflow** (`.github/workflows/nightly.yml`, every night on `main`, on
 demand, and on pull requests labelled `nightly-e2e`). The k3d profile hands
-them over with `runs_elsewhere`; today that is
-`monitoring.prometheus-operator`, run by profile `k3d-monitoring`: the same
+them over with `runs_elsewhere`; today those are
+`monitoring.prometheus-operator` and `monitoring.security-metrics`, run by
+profile `k3d-monitoring`: the same
 install plus kube-prometheus-stack (`deploy/ci/nightly/`: the Prometheus
 Operator, Prometheus, Grafana with its dashboard sidecar and anonymous
 viewing), the chart with `metrics.enabled` and every monitoring switch, and

@@ -22,8 +22,9 @@ idp_issuer: http://keycloak.zeroray.localhost:8080/realms/zeroray-dev
 idp_name: Keycloak (k3d)
 mutable: true
 tls_insecure: true
-# The allowed user's account signs in with a security key (see k3d.yaml).
-capabilities: [webauthn-user]
+# The allowed user's account signs in with a security key (see k3d.yaml);
+# run-scoped application host names reach the data plane (app-routing).
+capabilities: [app-routing, webauthn-user]
 prometheus_url: http://localhost:19090
 grafana_url: http://localhost:13000
 browsers: [chrome]
@@ -31,7 +32,9 @@ existing_apps:
   - { name: Tour kit echo, protocol: http, expect: ZeroRay tour kit echo, kit: echo }
 scope:
   - monitoring.prometheus-operator
+  - monitoring.security-metrics
 expect_capabilities:
+  - app-routing
   - existing-http-app
   - webauthn-user
   - prometheus-operator

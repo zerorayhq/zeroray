@@ -91,3 +91,4 @@ allow_not_run: {}
 # Prometheus Operator and Grafana (.github/workflows/nightly.yml).
 runs_elsewhere:
   monitoring.prometheus-operator: k3d-monitoring
+  monitoring.security-metrics: k3d-monitoring

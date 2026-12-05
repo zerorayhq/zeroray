@@ -25,12 +25,15 @@ features:
     spec: scenarios/monitoring/prometheus-operator.spec.ts
     note: Needs an installation with the Prometheus Operator and Grafana (capability prometheus-operator), which the nightly workflow builds (profile k3d-monitoring). The end-to-end workflow also runs the live Go test TestMetricsExported_FR_MON_02_FR_MON_05 (test/e2e/metrics_test.go) on every run, and deploy/monitoring_test.go checks the rendered resources.
 
+  # Runs in the nightly workflow with monitoring.prometheus-operator (profile
+  # k3d-monitoring, runs_elsewhere of the k3d profile).
   - id: monitoring.security-metrics
-    title: The security dashboard shows sign-in failures and denials by reason, access requests, grants and webhook verdicts
+    title: The security dashboard shows sign-ins, failures and denials by reason, access requests and temporary grants
     requirements: [FR-MON-05]
-    status: planned
+    status: active
     level: full
-    roles: [system-admin, access-approver, user-allowed, user-denied]
+    roles: [system-admin, policy-admin, access-approver, user-denied]
+    needs: [prometheus-operator, existing-http-app, app-routing]
     covers: {}
     given: Prometheus scrapes the control plane and Grafana shows the ZeroRay security and access dashboard, as in monitoring.prometheus-operator.
     steps:
@@ -43,4 +46,5 @@ features:
       - Denials by reason show second_factor_required and policy_denied.
       - Access requests show created and approved; temporary grants show issued and revoked.
       - No panel shows a user, a session or an application (ADR-0077).
-    note: Needs the Prometheus Operator and Grafana on k3d, like monitoring.prometheus-operator. Until then the counters are checked by unit tests (TestLoginRejections, TestMetricsCount, TestAccessRequestMetrics_FR_MON_05, TestWebhookAcceptedThenCallback) and their definitions and pre-initialized series by TestNamedReasons_FR_MON_05 and the live check TestMetricsExported_FR_MON_02_FR_MON_05.
+    spec: scenarios/monitoring/security-metrics.spec.ts
+    note: Webhook verdicts are not caused here; the webhook counters are checked by unit tests (TestWebhookAcceptedThenCallback) and their pre-initialized series by TestNamedReasons_FR_MON_05 and the live check TestMetricsExported_FR_MON_02_FR_MON_05.

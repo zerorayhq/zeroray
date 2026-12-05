@@ -92,7 +92,7 @@ strict gate, and running the other job's tour with `--only` turns the gates off.
    kube-prometheus-stack installed before the chart (`PRE_INSTALL_HOOK`, `deploy/ci/nightly/`, pinned
    version and SHA-256) and the chart values of `deploy/ci/nightly/zeroray-monitoring.yaml`
    (`EXTRA_VALUES`), then the tour with profile `k3d-monitoring` at level `full` with the strict gate.
-   `k3d` hands `monitoring.prometheus-operator` to `k3d-monitoring`.
+   `k3d` hands `monitoring.prometheus-operator` and `monitoring.security-metrics` to `k3d-monitoring`.
 
 **Consequences.** A release shows "every feature passes" (NFR-QA-02) with two strict runs: the end-to-end
 workflow with profile `k3d` and the nightly workflow with each scoped profile. The release workflow calls
