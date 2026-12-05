@@ -30,6 +30,8 @@ go siemSvc.Run(ctx)
   `Deps.Pool`'s configuration (hooks included) and capped at `Deps.LockSessions` (default 8; control plane
   setting `siem.lock_sessions`). A destination that is idle or retrying holds no `Deps.Pool` connection; event
   reads and bookkeeping borrow one per statement. Destinations beyond the cap wait for a free lock session.
+  A destination takes one of `Deps.LockSessions` slots before it takes a session, so waiting while other
+  destinations use or are still opening their sessions is never recorded as an error (issue #219).
   Lock session failures are logged and audited when they start and recorded as the destination's last error.
   Sizing against PostgreSQL `max_connections`: [docs/operations/siem.md](../../../../docs/operations/siem.md).
 - `system.siem_delivery` events mark the start and the end of a delivery failure;
@@ -74,5 +76,5 @@ against the contract's table, render the contract's vectors (top-level and `temp
 parse every output with an independent CEF parser and a Splunk-style key-value extractor, run a TLS syslog
 receiver through an outage (no loss, order kept), check the class filter, UDP, the destinations API, one
 exporter per destination across two replicas, that destinations retrying an unreachable receiver leave the
-shared pool free, the lock session cap, visible lock session failures, and a 5,000-event burst above 1,000
-events/s.
+shared pool free, the lock session cap, that waiting for slowly opening lock sessions is not a failure,
+visible lock session failures, and a 5,000-event burst above 1,000 events/s.

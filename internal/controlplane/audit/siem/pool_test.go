@@ -231,6 +231,65 @@ func TestLockSessionsCapped_FR_AUD_04(t *testing.T) {
 	})
 }
 
+// TestSlowLockSessionNotWaiterError_FR_AUD_04: while the lock sessions of
+// other destinations are still being opened, a destination that finds no
+// free session within the slot wait is waiting, not failing. Opening a lock
+// session here takes longer than the slot wait, so every waiter's wait ends
+// while the sessions it waits for are still connecting (issue #219).
+func TestSlowLockSessionNotWaiterError_FR_AUD_04(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short")
+	}
+	const poolSize, lockSessions, destinations = 3, 2, 6
+	var slow atomic.Bool
+	se := newSmallPoolEnv(t, poolSize, destinations, func(cfg *pgxpool.Config, d *Deps) {
+		d.LockSessions = lockSessions
+		cfg.MinConns = poolSize
+		cfg.BeforeConnect = func(ctx context.Context, _ *pgx.ConnConfig) error {
+			if slow.Load() {
+				select {
+				case <-time.After(300 * time.Millisecond):
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return nil
+		}
+	})
+	// Open every connection of the shared pool before connects slow down,
+	// so only the lock sessions are slow to open.
+	waitFor(t, 10*time.Second, "the shared pool warm", func() bool { return se.pool.Stat().TotalConns() == poolSize })
+	slow.Store(true)
+	se.svc.slotWait = 50 * time.Millisecond
+	(&env{svc: se.svc}).run(t)
+	se.appendAccess(t, 10)
+
+	waitFor(t, 20*time.Second, "the lock sessions in use and failing", func() bool {
+		return se.exportLocks(t) == lockSessions && se.failing(t) >= lockSessions
+	})
+	time.Sleep(500 * time.Millisecond) // many more slot waits end
+	rows, err := se.owner.Query(t.Context(), `SELECT destination_id::text, last_error FROM siem_cursors WHERE last_error IS NOT NULL`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	errs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (string, error) {
+		var id, msg string
+		err := r.Scan(&id, &msg)
+		return id + ": " + msg, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(errs) != lockSessions {
+		t.Fatalf("destinations with an error %q, want the %d that hold a lock session", errs, lockSessions)
+	}
+	for _, e := range errs {
+		if strings.Contains(e, "export lock session") {
+			t.Fatalf("waiting destination recorded as failing: %s", e)
+		}
+	}
+}
+
 // TestLockSessionFailureVisible_FR_AUD_04: when the lock session cannot be
 // opened, the failure is recorded in the destination's last error and
 // audited once, not retried silently. The lock pool runs the shared pool's
