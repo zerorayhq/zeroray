@@ -7,11 +7,18 @@
 # creates one account per tour role in the realm and writes them to
 # tour-secrets.json next to the e2e settings (UXT_SECRETS_FILE there); the
 # end-to-end workflow runs the tour with this profile at level full
-# (NFR-QA-02). The realm asks for password and one-time code, so there is no
-# webauthn-user here. The secrets also hold keycloak_admin, a realm user that
-# may change only users and groups (bin/keycloak-accounts.py
-# --keycloak-admin), for the features that change group membership or create
-# accounts.
+# (NFR-QA-02). The realm asks for password and then a one-time code or a
+# security key. The allowed user's account (user-allowed) has the realm role
+# zeroray-security-key instead of a TOTP seed (bin/keycloak-accounts.py
+# --security-key): its first sign-in registers a key with Chrome's virtual
+# authenticator, which the tour keeps in its state directory, so the profile
+# declares webauthn-user itself. The other accounts use one-time codes. The
+# secrets also hold keycloak_admin, a realm user that may change only users
+# and groups (bin/keycloak-accounts.py --keycloak-admin), for the features
+# that change group membership or create accounts, and break_glass, the
+# installation's break-glass account (test/e2e/cmd/tourbreakglass, set
+# through controlplane.extraEnv), which login.break-glass enables only for
+# its own run.
 #
 # long-running: the expiry of a temporary grant (access-requests.expiry)
 # waits the 15-minute minimum of a grant, which the contract fixes; the
@@ -23,7 +30,8 @@
 # (the echo target and the sample remote-access targets with stored
 # credentials, allowed for the realm group engineering), and the webhook
 # stub and syslog sink in the cluster, whose control API is port-forwarded
-# to localhost:18091.
+# to localhost:18091. It also creates a self-signed certificate ("Tour kit
+# certificate") for the certificate list.
 name: k3d
 kind: k3d
 portal_url: https://portal.zeroray.localhost
@@ -34,9 +42,12 @@ idp_issuer: http://keycloak.zeroray.localhost:8080/realms/zeroray-dev
 idp_name: Keycloak (k3d)
 mutable: true
 tls_insecure: true
-capabilities: [app-routing, remote-targets, long-running]
+capabilities: [app-routing, remote-targets, long-running, webauthn-user]
 siem_sink: http://localhost:18091
 webhook_stub: http://localhost:18091
+# Kit hook (capability kit-ray): changes no API offers, on the cluster of
+# the install only (kit/k3d-hook.sh).
+kit_cmd: kit/k3d-hook.sh
 browsers: [chrome]
 existing_apps:
   - { name: Tour kit echo, protocol: http, expect: ZeroRay tour kit echo, kit: echo }
@@ -56,11 +67,12 @@ expect_capabilities:
   - recording
   - echo-target
   - totp-user
+  - webauthn-user
   - siem-sink
   - webhook-stub
   - keycloak-admin
+  - break-glass
   - long-running
+  - kit-ray
 expect_run: true
-allow_not_run:
-  login.portal-security-key: The k3d realm asks every account for a one-time code; a security key account (webauthn-user, a realm flow with a security key next to the one-time code) is part 2b of issue 158.
-  certificates.inventory: The k3d installation issues no certificates through the control plane, so the list is empty; ACME issuance in the kit (certificates.acme-issue) is part 2 of issue 158.
+allow_not_run: {}

@@ -71,14 +71,15 @@ features:
   - id: recordings.required-mode
     title: In mode required a session that cannot be recorded does not start
     requirements: [FR-REC-01]
-    status: planned
+    status: active
     level: full
-    roles: [system-admin, user-allowed]
-    needs: [kit-ray, remote-targets]
+    roles: [system-admin, policy-admin, user-allowed]
+    needs: [kit-ray, existing-remote-app]
     covers: {}
+    given: The profile's kit hook can stop and start the recording store; an existing SSH application without recording gives the target and its policy.
     steps:
-      - System Administrator publishes the kit's SSH target with recording required, and the tour makes recording storage unavailable.
+      - System Administrator publishes a run-scoped SSH application on the existing SSH target with recording required and credentials asked at launch, Policy Administrator assigns it the existing application's policy, and the tour makes recording storage unavailable.
       - The allowed user launches it.
     expect:
-      - The session does not start and the user sees why; with storage back it starts.
-    note: Needs a way to break recording storage that only affects the tour (k3d profile).
+      - The session ends before it reaches the target and the portal says that it could not be recorded (reason recording_failed); with storage back it reaches the target.
+    spec: scenarios/recordings/required-mode.spec.ts

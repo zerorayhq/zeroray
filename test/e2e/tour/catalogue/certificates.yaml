@@ -45,4 +45,8 @@ features:
       - System Administrator renews it and deletes it.
     expect:
       - The certificate becomes active, renewal replaces it with a later expiry, and both are audited.
-    note: Needs a run-scoped host name the private ACME CA can validate on the installation.
+    note: >-
+      Blocked by the product, not by the tour: no installation answers TLS-ALPN-01 yet. ADR-0053 puts the
+      responses on the data plane (IF-2 acme_challenges), but the control plane wires no
+      pki.ChallengePublisher, so createCertificate answers 422 challenge_not_available for tls-alpn-01;
+      dns-01 needs a DNS provider that k3d does not have (issue 37, WS1, WS4 and WS11).

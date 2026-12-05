@@ -78,7 +78,8 @@ UXT_SECRETS_FILE=/run/secrets/tour.json npm run tour -- run
    `existing_apps`, `echo-target` from an existing application marked
    `kit: echo`, `totp-user` from a TOTP account, `webauthn-user` from a
    stored security key in the secrets, `siem-sink` and `webhook-stub` from
-   their URLs, `keycloak-admin` and `break-glass` from the secrets). A
+   their URLs, `kit-ray` from the profile's kit hook `kit_cmd`,
+   `keycloak-admin` and `break-glass` from the secrets). A
    profile whose identity provider asks the accounts for a security key
    declares `webauthn-user` itself (the key is then registered on the first
    sign-in). `long-running` is only ever declared: it admits features
@@ -186,14 +187,24 @@ gate.
 The install also deploys the **tour kit** ([kit/README.md](kit/README.md)):
 an echo target behind a kit ray, the SSH, Telnet, VNC and RDP targets as
 existing applications, a webhook stub and a TLS syslog sink in namespace
-`zeroray-tourkit`, reachable from the runner on `http://localhost:18091`.
-Set `TOUR_KIT=0` to install without it.
+`zeroray-tourkit`, reachable from the runner on `http://localhost:18091`,
+and a self-signed certificate (`Tour kit certificate`) for the certificate
+list. The profile's kit hook `kit/k3d-hook.sh` (`kit_cmd`, capability
+`kit-ray`) makes changes no API offers, only on the cluster named in
+`ZERORAY_E2E_KUBE_CONTEXT`: `recording-storage stop|start` scales the
+bundled MinIO to zero and back for `recordings.required-mode`. Set
+`TOUR_KIT=0` to install without the kit.
 
 The accounts come from the k3d install (`deploy/ci/k3d-install.sh`):
 `bin/keycloak-accounts.py` creates one account per tour role (`system-admin`,
 `policy-admin`, `auditor`, `access-approver`, `user-allowed`, `user-denied`,
 `user-totp`) in realm `zeroray-dev` with a random password and a TOTP
-credential generated at install time, and writes them only to
+credential generated at install time, except `user-allowed`: it gets the
+realm role `zeroray-security-key` instead of TOTP (`--security-key`), so its
+first sign-in registers a security key with Chrome's virtual authenticator
+(the realm's setup subflow for that role records amr `hwk`), which the tour
+keeps in its state directory; the profile therefore declares
+`webauthn-user`. The script writes the accounts only to
 `tour-secrets.json` (mode 0600) next to the e2e settings, which point to it
 with `UXT_SECRETS_FILE`. The same file holds `keycloak_admin`: the realm user
 `tour-keycloak-admin`, which holds only the realm-management roles
@@ -216,8 +227,14 @@ modes deny password grants, so such an installation needs another
 (`tour-system-admins`, `tour-policy-admins`, `tour-auditors`,
 `tour-access-approvers`) that the install maps to exactly that role;
 `user-allowed` and `user-totp` are in `engineering`, `user-denied` in
-`contractors`. Nothing of this is committed, and the passwords and seeds
-never reach the job log. To run the tour against a local k3d install:
+`contractors`. The install also generates the installation's break-glass
+account (`test/e2e/cmd/tourbreakglass`: a random password, its Argon2id
+hash and a TOTP seed), hands the hash and seed to the control plane through
+the Secret `zeroray-tour-break-glass` and `controlplane.extraEnv`, and
+writes the password and seed to `break_glass` in the secrets file. The
+setting `break_glass.enabled` stays off: `login.break-glass` turns it on for
+its own run and restores it. Nothing of this is committed, and the
+passwords and seeds never reach the job log. To run the tour against a local k3d install:
 
 ```sh
 E2E_ENV_FILE=/tmp/e2e/e2e.env KEEP_CLUSTER=1 deploy/ci/k3d-install.sh
@@ -239,6 +256,7 @@ holds no secrets:
 | `capabilities` | What the installation offers beyond the basics, for example `app-routing` (new application hostnames reach the data plane), `recording`, `multiple-idps`, `kit-ray`, `remote-targets` |
 | `existing_apps` | Applications the test accounts may use, with the text an HTTP application's first page shows and a remote application's recording mode; `kit: echo` marks the tour kit's echo target |
 | `siem_sink`, `webhook_stub` | URLs of the control API of read-back stubs (the tour kit services), or `none` |
+| `kit_cmd` | Kit hook (capability `kit-ray`): a shell command, run from `test/e2e/tour`, that takes a subcommand such as `recording-storage stop` for changes no API offers (`kit/k3d-hook.sh`), or `none` |
 | `expect_capabilities` | Capabilities the probe must find; a missing one fails the run instead of leaving features not run |
 | `expect_run`, `allow_not_run` | Not-run guard: with `expect_run: true` an active feature that is not run fails the run, unless `allow_not_run` maps its ID to a reason |
 | `browsers` | Default browser projects |
@@ -305,7 +323,11 @@ never count as coverage.
    language; the report prints them. A feature that the tour cannot run
    yet stays `status: planned` with a `note` saying what it needs.
    `matrix: { role: [...] }` or `data: data/<file>.yaml` turn one entry into
-   one test per value or row.
+   one test per value or row. A role that only some paths of a feature use
+   (for example the System Administrator who adds a second identity
+   provider in `login.provider-choice` only when there is one) goes under
+   `optional_roles` as well as `roles`: a missing account for it does not
+   skip the feature, and the path that needs it ends not run.
 
 2. **Write the spec** with one `step()` per catalogue step, in order, then
    `step('expect', ...)`:

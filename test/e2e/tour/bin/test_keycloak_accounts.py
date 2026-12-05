@@ -142,6 +142,26 @@ class KeycloakAccountsTest(unittest.TestCase):
         self.assertEqual(self.run_script().returncode, 0)
         self.assertNotIn("keycloak_admin", self.load())
 
+    def test_fr_idn_04_nfr_qa_02_security_key_account_gets_the_role_instead_of_totp(self):
+        res = self.run_script(ADMIN_PASSWORD, "--security-key", "user-allowed")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        secrets = self.load()
+        self.assertEqual(set(secrets["accounts"]), ROLES)
+        self.assertNotIn("totp_seed", secrets["accounts"]["user-allowed"])
+        self.assertIn("totp_seed", secrets["accounts"]["user-totp"])
+        users = {u["username"]: u for u in json.loads([c for c in FakeKeycloak.calls if c["path"].endswith("/partialImport")][1]["body"])["users"]}
+        allowed = users["tour-allowed"]
+        self.assertEqual(allowed["realmRoles"], ["zeroray-security-key"])
+        self.assertEqual([c["type"] for c in allowed["credentials"]], ["password"])
+        self.assertEqual(allowed["groups"], ["/engineering"])
+        self.assertNotIn("realmRoles", users["tour-totp"])
+        self.assertEqual(sorted(c["type"] for c in users["tour-totp"]["credentials"]), ["otp", "password"])
+        # An unknown role is refused before anything is sent.
+        FakeKeycloak.calls = []
+        res = self.run_script(ADMIN_PASSWORD, "--security-key", "nobody")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(FakeKeycloak.calls, [])
+
     def test_nfr_qa_02_prints_group_mappings_and_no_secret(self):
         res = self.run_script()
         self.assertEqual(res.returncode, 0, res.stderr)

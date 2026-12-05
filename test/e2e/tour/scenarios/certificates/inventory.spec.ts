@@ -15,7 +15,8 @@ feature('certificates.inventory', async ({ admin, step, notRun }) => {
     await a.ui.goto('/certificates');
     for (const c of certs.slice(0, 20)) await expect(a.ui.row(c.name).first()).toBeVisible();
     const soon = Date.now() + 14 * 24 * 3600 * 1000;
-    const expiring = certs.filter((c) => c.status === 'active' && c.not_after && Date.parse(c.not_after) < soon).map((c) => `${c.name} ${c.not_after}`);
+    // Active means in use: status valid or expiring (IF-1 Certificate.status).
+    const expiring = certs.filter((c) => (c.status === 'valid' || c.status === 'expiring') && c.not_after && Date.parse(c.not_after) < soon).map((c) => `${c.name} ${c.not_after}`);
     expect(expiring, 'active certificates expiring within 14 days').toEqual([]);
     expect((await a.api.get<Certificate>(`/certificates/${certs[0]!.id}`)).id).toBe(certs[0]!.id);
   });

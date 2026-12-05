@@ -133,6 +133,7 @@ async function capabilities(profile: Profile, secrets: Secrets): Promise<Capabil
   if (accounts.some((a) => a?.webauthn)) out.add('webauthn-user');
   if (profile.siem_sink !== 'none') out.add('siem-sink');
   if (profile.webhook_stub !== 'none') out.add('webhook-stub');
+  if (profile.kit_cmd !== 'none') out.add('kit-ray');
   if (secrets.keycloak_admin) out.add('keycloak-admin');
   if (secrets.break_glass) out.add('break-glass');
   const ctx = await request.newContext({ ignoreHTTPSErrors: profile.tls_insecure || Boolean(profile.ca_file) });
