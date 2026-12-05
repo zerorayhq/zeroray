@@ -139,6 +139,18 @@ certificate expiring, webhook failing, SIEM backlog, revision drift) and require
    `zeroray.cp.dataplane.state` and the online data plane count change 10 seconds later; the
    `component_down` limit in the table above includes the grace.
 
+   A data plane replica reports only over an edge link that a running control plane replica dialed.
+   While no control plane replica runs (the single replica of a small install restarting, or all of
+   them) no data plane replica can report, and after the restart a successor reports only once the
+   new control plane replica has started, resolved and dialed it: run 47496513672 (k3d, one control
+   plane replica) showed a replaced replica down with the 10 s grace for that reason. So a data plane
+   replica's silence counts from its last report or from the earliest first report of the control
+   plane replicas that report now, whichever is later (`watchedSince`). In steady state this changes
+   nothing; after a control plane restart a data plane replica lost meanwhile is shown down, listed
+   `offline` and raises `component_down` at most 55 seconds after the new control plane replica's
+   first report rather than after its own last report, which is the earliest any control plane
+   replica could have observed it. Control plane replicas and rays are not affected.
+
    Rays have no grace: `ray_offline` and a ray's `down` state still follow `ReportStale` alone. Rays are
    not replaced by name the way replicas are (a ray keeps its identity across restarts), so the late
    successor case does not arise for them, but the two kinds now count as down after different times.
