@@ -91,6 +91,7 @@ protocol version (section 6.3).
 
 - The shipped `deploy/ray/compose.yaml` has no `stop_grace_period`, so Docker cuts the 30-second drain
   short at 10 seconds (requested from WS12 on #116).
-
-- SSH host keys are not reported or pinned yet (#138, threat-model finding F12).
+- SSH host keys are pinned on first use (ADR-0050): the ray reports a target's host key at the first SSH
+  connection and refuses a different key from then on; resetting a pinned key is described in the admin guide,
+  section 9.
 - The ray image's guacd base image is Alpine 3.18 with libssl1.1, both end of life (WS12, #124).

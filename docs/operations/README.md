@@ -12,7 +12,7 @@ state which of those gaps the release still has.
 | --- | --- |
 | [install.md](install.md) | Prerequisites, the Helm chart, the two-step install with the data plane join, first configuration |
 | [upgrade.md](upgrade.md) | Upgrading and rolling back a release, database migrations |
-| [backup-and-restore.md](backup-and-restore.md) | What to back up (database, PKCS#11 token, generated Secrets), how to restore |
+| [backup-and-restore.md](backup-and-restore.md) | What to back up (database, PKCS#11 token, generated Secrets), the backup and restore scripts, how to restore |
 | [rays.md](rays.md) | Ray groups, enrollment tokens, running rays with Compose, rollout, revocation |
 | [client-address.md](client-address.md) | The client address behind a TLS-terminating reverse proxy: trusted `X-Forwarded-For` proxies, the SNI = Host rule, limits |
 | [certificates.md](certificates.md) | Server certificates for the portal, tunnel and application hosts; the internal CA; the private root for targets |

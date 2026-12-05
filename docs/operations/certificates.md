@@ -68,8 +68,13 @@ component certificates that come close to expiry ([monitoring.md](monitoring.md)
   must reach the data plane under each host name, and every connected data plane replica must advertise the
   capability; otherwise the order fails with the replicas named in *Last error* and is retried with back-off.
   HTTP-01 is not offered.
-- Boulder as the private ACME CA for internal applications, installed by the charts, is not on `main` yet.
-  Until it is, use your own private CA as described above.
-- After WS11 implements ADR-0049 (data plane replica revocation, WS0 !211), revoking a compromised replica
-  also requires renewing the server certificates whose keys it held. See
+- Renewal of `acme` certificates runs on its own before expiry, and `POST $ADMIN/certificates/{id}:renew`
+  starts one at once (tour feature `certificates.acme-issue`: issue, renew and remove through ACME).
+- The private ACME CA for internal applications is step-ca with SoftHSM2 (ADR-0056), not Boulder. It is on
+  `main` as the chart's `acmeCA` (chart README, "Private ACME CA"): target web servers get and renew their
+  certificates from it with any standard ACME client (HTTP-01, TLS-ALPN-01 or DNS-01 between that CA and the
+  target), and its root reaches the rays as upstream trust. The k3d install issues a target certificate from
+  it and verifies it against that root. Without `acmeCA`, use your own private CA as described above.
+- Revoking a compromised data plane replica (`POST $ADMIN/dataplanes/{id}:revoke`, ADR-0049) also requires
+  renewing the server certificates whose keys it held. See
   [data-plane-join-tokens.md](data-plane-join-tokens.md).

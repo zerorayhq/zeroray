@@ -87,8 +87,9 @@ setting names it. Details: [admin guide, section 22](../manuals/admin-guide.md#a
    request access, and an administrator without it cannot approve or reject. Changing the claim clears the stored
    identifiers of the provider's users until their next claim refresh or login.
 
-The bundled Keycloak of the chart (`keycloak.bundled.enabled`) is a test dependency with a seeded realm and
-TOTP enforced. Use your own Keycloak in production.
+The bundled Keycloak of the chart (`keycloak.bundled.enabled`) is a test dependency with a seeded realm and a
+second factor enforced: a security key (WebAuthn, `amr` `hwk`) by default and TOTP (`otp`) as the alternative
+(`keycloak.bundled.secondFactor`, chart README). Use your own Keycloak in production.
 
 ## Microsoft Entra ID
 
@@ -101,7 +102,8 @@ TOTP enforced. Use your own Keycloak in production.
    so put the date in your calendar.
 3. Under **Token configuration**, add the groups claim: "Security groups", emitted in the ID token as Group ID.
    Entra puts group object IDs (GUIDs) in the token, so policies refer to Entra groups by object ID.
-4. API permissions: `openid`, `profile`, `email` and `offline_access` (delegated). Grant admin consent.
+4. API permissions: `openid`, `profile`, `email` and `offline_access` (delegated), and `GroupMember.Read.All`
+   (delegated, Microsoft Graph) for group overage (below). Grant admin consent.
 5. Register the provider with `type: "entra"`, `issuer` `https://login.microsoftonline.com/<tenant id>/v2.0`, and
    `entra.tenant_id` set to the tenant ID, and `scopes` `["openid","profile","email","offline_access"]`, so that
    Entra issues the refresh token that the claim refresh every 15 minutes needs (section 5.2).
@@ -112,10 +114,20 @@ refuses to save an Entra ID provider without it, because the ID token would lack
 Keycloak only and is refused for Entra ID.
 
 **Group overage.** If a user is in more groups than fit into the token (about 200 for the ID token), Entra
-sends a reference to Microsoft Graph instead of the groups. ZeroRay detects this and logs a warning, but
-does not resolve the groups through Graph yet (see Status). Such a user then has no groups, so group rules deny
-them. Limit the claim to the groups assigned to the application ("Groups assigned to the application" in
-token configuration) to stay under the limit.
+sends a reference to Microsoft Graph instead of the groups. ZeroRay then reads the user's groups, nested ones
+included, from Microsoft Graph (`GET /v1.0/me/transitiveMemberOf`) with the access token of the same login, at
+login and at every claim refresh (section 5.2, FR-IDN-03). For this:
+
+- add the delegated Microsoft Graph permission `GroupMember.Read.All` to the app registration and grant admin
+  consent (step 4);
+- let the control plane reach `graph.microsoft.com` on TCP 443.
+
+If Microsoft Graph cannot be reached or refuses the call, the login fails (audited with its reason); a claim
+refresh keeps the previous groups and tries again at the next refresh. Resolution is on by default
+(`entra.resolve_group_overage`, *Resolve group overage* in the provider form). With it off, ZeroRay logs a
+warning and the user has no groups, so group rules deny them. Limiting the claim to the groups assigned to the
+application ("Groups assigned to the application" in token configuration) keeps most users under the limit and
+saves the Graph call.
 
 **MFA.** Entra puts `amr` values such as `pwd` and `mfa` in the ID token when Conditional Access requires MFA.
 Write MFA rules with the values your tenant sends: check a test session with `GET $ADMIN/sessions/{id}`, which
@@ -131,11 +143,11 @@ shows the session's `amr`.
 
 ## Status
 
-- Microsoft Graph group resolution on overage (`entra.resolve_group_overage`, section 5.2) is not implemented
-  yet: the control plane logs the overage and continues without groups. The Entra ID test fixture that goes
-  with it is planned for M2.
+- Microsoft Graph group resolution on overage is implemented and tested against a recorded Entra ID fixture
+  (`internal/controlplane/identity` `TestEntraGroupOverage`); no live Entra ID tenant runs in CI.
 - Admin login through the identity provider (`admin_client`) and IdP group to role mappings
-  (`/admin-role-mappings`) are in WS2 !134. Until it merges, administrators use API tokens.
+  (`/admin-role-mappings`, admin guide section 6) are on `main` (`TestAdminOIDCLogin`, `TestAdminRoleMappings`;
+  tour feature `admin-roles.role-mappings`).
 - Claims are refreshed every 15 minutes with the session's refresh token (section 5.2). A provider that issues
   no refresh token leaves the session's groups as they were at login until it ends, so group changes and
   disabled accounts take effect only at the next login. Keycloak issues refresh tokens by default. Entra ID

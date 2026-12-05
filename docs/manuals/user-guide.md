@@ -58,32 +58,46 @@ Most organisations require a second factor in addition to the password. The sign
 identity provider (for example Keycloak or Microsoft Entra ID), so the exact screens depend on it. With the
 Keycloak setup that ZeroRay ships for tests and demos, it works as follows.
 
-### First sign-in: set up an authenticator app
+### First sign-in: register a security key
+
+By default, the Keycloak setup asks for a hardware security key (WebAuthn / FIDO2, for example a YubiKey).
+
+1. Sign in with the initial password your administrator gave you. You may be asked to choose a new password.
+2. The sign-in page asks you to register a security key. Insert or tap the key when the browser asks, and give
+   it a name.
+
+From then on, every sign-in asks for your password and the security key.
+
+### Without a security key: an authenticator app
+
+If you have no security key, ask your administrator to switch you to an authenticator app (in Keycloak they give
+you the realm role `zeroray-totp`; some installations use the app by default). The first sign-in then asks for a
+code instead:
 
 1. Install an authenticator app (TOTP) on your phone, for example FreeOTP, Google Authenticator, Microsoft
    Authenticator or the password manager you already use.
-2. Sign in with the initial password your administrator gave you. You may be asked to choose a new password.
-3. The sign-in page shows a QR code. Scan it with the app. The app now shows a six-digit code that changes
-   every 30 seconds.
-4. Type the current code into the sign-in page and, if asked, a name for the device. Select **Submit**.
+2. Sign in with your password. The sign-in page shows a QR code. Scan it with the app. The app now shows a
+   six-digit code that changes every 30 seconds.
+3. Type the current code into the sign-in page and, if asked, a name for the device. Select **Submit**.
 
 From then on, every sign-in asks for your password and the current code from the app.
 
-The sign-in in which you set up the app (or register a security key) already counts as two-step verification:
+The sign-in in which you register the key or set up the app already counts as two-step verification:
 applications that require it open right away.
 
-### Optional: a security key (for example a YubiKey)
+### Optional: a second kind of factor
 
-If your organisation allows it (the single-node installation enables it), you can register a hardware
-security key (WebAuthn / FIDO2) as an alternative to the authenticator app:
+The second step accepts either a security key or a code from an authenticator app. To add the other kind as a
+backup:
 
 1. Open your identity provider's account page (in Keycloak: `https://<keycloak host>/realms/<realm>/account`,
    your administrator gives you the exact link) and sign in.
-2. Go to **Account security**, then **Signing in**, and select **Set up security key**.
-3. Insert or tap the key when the browser asks, and give it a name.
+2. Go to **Account security**, then **Signing in**, and select **Set up security key** or **Set up
+   authenticator application**.
+3. Follow the steps on the page.
 
-At the next sign-in you can choose the security key instead of the code. Some applications may require a
-security key specifically; your administrator tells you if that is the case.
+At the next sign-in you can choose either. Some applications may require one kind specifically; your
+administrator tells you if that is the case.
 
 ### Lost phone or key
 

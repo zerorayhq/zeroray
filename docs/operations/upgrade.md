@@ -35,7 +35,8 @@ What happens:
   (see [Interrupted migrations](#interrupted-migrations)). While it is away, the data planes keep
   serving established sessions from their cached grants and the degraded grace (section 6.5, up to 5
   minutes), and new logins fail closed. Plan the upgrade so that the control plane is back within that time.
-  A fault injection drill for this behaviour is in review (WS13 !230).
+  The fault injection drill `TestDrill_ControlPlaneUnreachable` (`test/e2e/drill_test.go`) checks this
+  behaviour on an installation with fault hooks; the end-to-end job on k3d skips it today.
 - **Data plane.** The Deployment rolls with `maxUnavailable: 0`, so a new replica is ready before an old
   one stops. A rescheduled replica joins again with the data plane join token under its new pod name, so the
   token in `dataplane.edge.joinTokenSecret` must still be valid ([data-plane-join-tokens.md](data-plane-join-tokens.md)).
@@ -157,7 +158,7 @@ period; the release notes name such migrations.
 ## Status
 
 - The WS12 acceptance criterion "rolling upgrade from the previous release tag passes with zero failed new
-  requests in the load test" has no CI job yet. The load harness exists (`test/e2e/cmd/loadtest`, WS13 !214)
-  but no job runs it during an upgrade.
-- Two control plane replicas (section 5.1) need the split topology and a shared PKCS#11 token service, which
-  are not on `main`. Until then every control plane upgrade is a short control plane outage.
+  requests in the load test" has no CI job yet. The load harness exists (`test/e2e/cmd/loadtest`) but no job
+  runs it during an upgrade.
+- Two control plane replicas (section 5.1) need a shared PKCS#11 token service, which is not on `main` (the
+  split topology is). Until then every control plane upgrade is a short control plane outage.
