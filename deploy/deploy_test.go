@@ -890,7 +890,7 @@ func TestControlPlaneEdgeLinkTargets_NFR_HA_01(t *testing.T) {
 	on := cfgOf(renderK3d(t, "--set", "dataplane.edge.enabled=true", "--set", "dataplane.edge.joinTokenSecret=join",
 		"--set", "dataplane.edge.joinCAFingerprint="+strings.Repeat("ab", 32)))
 	targets := list(on, "edge_link", "targets")
-	if len(targets) != 1 || targets[0] != "zeroray-dataplane-edge.zeroray-dataplane.svc.cluster.local:8443" {
+	if len(targets) != 1 || targets[0] != "zeroray-dataplane-edge.zeroray-dataplane.svc.cluster.local.:8443" {
 		t.Errorf("edge_link.targets = %v, want the headless edge service on 8443", targets)
 	}
 }

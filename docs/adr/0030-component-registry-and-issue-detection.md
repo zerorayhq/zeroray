@@ -152,8 +152,12 @@ certificate expiring, webhook failing, SIEM backlog, revision drift) and require
 
    A replica revoked and removed earlier in the run (suspected in #198 of taking the successors) cannot
    cause it: as a later replica it can only serve as one more successor, which is the scale-up
-   limitation above. The underlying delay (a new data plane replica starts with no edge link, and the
-   restarted control plane first dials the address of a terminated pod) is tracked separately.
+   limitation above. Of the underlying delay, the part where a new data plane replica starts with no edge
+   link until the next resolution is the 30-second resolution interval fixed in the previous paragraph.
+   The other part, a restarted control plane that first dials the address of a terminated pod, no longer
+   adds to it either: every resolved address is dialed on its own, so a failing dial to a stale address
+   does not hold back the link to a new one, which is found at the next resolution, at most
+   `edgelink.ResolveInterval` later. Nothing of the delay is tracked separately any more.
 
    Data plane replicas send their software version as a `ComponentState` event at the start of every tunnel report
    stream; the control plane records a data plane's own state under the replica name from its

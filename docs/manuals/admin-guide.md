@@ -650,8 +650,10 @@ Check after `helm upgrade`:
 1. In Prometheus, *Status > Targets* lists `serviceMonitor/zeroray-controlplane/zeroray-controlplane/0` and
    `serviceMonitor/zeroray-dataplane/zeroray-dataplane/0` with every replica **up**. A target that is down
    with a TLS error means the CA key is wrong (`monitoring.tlsCA.key`: `tls.crt` for self-signed listener
-   certificates, `ca.crt` for Secrets from cert-manager); a timeout means `metrics.scrapeFrom` does not admit
-   the Prometheus pods.
+   certificates, `ca.crt` for Secrets that cert-manager issued from a CA issuer; Secrets from other issuers,
+   such as ACME, carry no `ca.crt`, so name a key that holds the issuer, and use
+   `monitoring.tlsCA.controlplaneKey` or `dataplaneKey` when the two components differ); a timeout means
+   `metrics.scrapeFrom` does not admit the Prometheus pods.
 2. *Alerts* lists the `zeroray-*` rule groups.
 3. Grafana has the dashboards **ZeroRay overview** and **ZeroRay security and access**.
 

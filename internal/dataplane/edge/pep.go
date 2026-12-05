@@ -180,17 +180,7 @@ func (p *PEP) Authorize(ctx context.Context, token string, app *edgev1.Applicati
 	ch := contextHash(rc)
 	now := p.clock()
 
-	p.mu.Lock()
-	if p.entries == nil {
-		p.entries = map[entryKey]*grantEntry{}
-	}
-	e := p.entries[key]
-	if e == nil {
-		e = &grantEntry{p: p, key: key, token: token, app: app, inflight: make(chan struct{}, 1), streams: map[*trackedConn]struct{}{}}
-		e.transport = p.newTransport(e)
-		p.entries[key] = e
-	}
-	p.mu.Unlock()
+	e := p.entry(key, token, app, nil)
 
 	// Only one authorization per entry runs at a time, but e.mu is never
 	// held across calls to the control plane: revocation and renewal take
@@ -221,11 +211,22 @@ func (p *PEP) Authorize(ctx context.Context, token string, app *edgev1.Applicati
 		return &Grant{e: e}, nil, nil
 	}
 	if e.ready && e.ctxHash != ch {
-		// Client IP or user agent changed: drop the grant and its streams
-		// and re-authorize (section 7.5, section 8.4).
+		// Client IP or user agent changed: drop the entry with its grant,
+		// streams and transport, and re-authorize with a fresh entry
+		// (section 7.5, section 8.4). The entry is replaced rather than
+		// reset so that a request served under the old context, which
+		// holds a Grant for this entry, can never dial with the grant
+		// issued for the new one: its dial fails because the entry is
+		// closed. An entry is therefore bound to one context for its whole
+		// life; renewal keeps that context (checkGrant against ctxHash).
 		p.Logger.InfoContext(ctx, "client context changed; re-authorizing", "session_id", e.session.GetSessionId(), "application_id", app.GetApplicationId())
-		e.closeStreamsLocked()
-		e.ready = false
+		// The fresh entry keeps the session identity until its own
+		// decision, for the lockout audit event (section 8.3).
+		s := e.session
+		p.dropLocked(e)
+		e.mu.Unlock()
+		p.entry(key, token, app, s)
+		return p.Authorize(ctx, token, app, rc)
 	}
 	e.mu.Unlock()
 
@@ -296,6 +297,24 @@ func (p *PEP) Authorize(ctx context.Context, token string, app *edgev1.Applicati
 	e.session, e.grant, e.claims, e.ctxHash, e.lastCtx, e.lastUsed, e.ready = gs, g, claims, ch, rc, now, true
 	e.clearDegradedLocked()
 	return &Grant{e: e}, nil, nil
+}
+
+// entry returns the cached entry for key, creating one when there is none.
+// A created entry starts not ready, with session as the session identity
+// known so far (nil when none is).
+func (p *PEP) entry(key entryKey, token string, app *edgev1.Application, session *edgev1.Session) *grantEntry {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.entries == nil {
+		p.entries = map[entryKey]*grantEntry{}
+	}
+	e := p.entries[key]
+	if e == nil {
+		e = &grantEntry{p: p, key: key, token: token, app: app, session: session, inflight: make(chan struct{}, 1), streams: map[*trackedConn]struct{}{}}
+		e.transport = p.newTransport(e)
+		p.entries[key] = e
+	}
+	return e
 }
 
 // degradedRetryInterval is how long a degraded entry is served without
@@ -478,7 +497,10 @@ func (p *PEP) decide(ctx context.Context, token string, app *edgev1.Application,
 // context its grants were issued for, so the grants the data plane holds
 // for the session's other applications and their streams are dropped; each
 // is authorized again on its next request. The entry of app is being
-// authorized by the caller and is left to it.
+// authorized by the caller and is left to it: Authorize only gets here
+// with a request whose context matches that entry (a request from another
+// context replaced the entry first), so its open streams stay open while
+// its grant is replaced, because they come from the same context.
 func (p *PEP) dropOtherGrants(ctx context.Context, session [32]byte, app string, s *edgev1.Session) {
 	n := p.closeMatching(func(e *grantEntry) bool { return e.key.session == session && e.key.app != app })
 	if n > 0 {
@@ -602,7 +624,11 @@ func (e *StreamRejectedError) Error() string {
 	return fmt.Sprintf("edge: stream rejected: %s", e.Reject.GetCode())
 }
 
-// dial opens a tunnel stream with the current grant (flow A step 7).
+// dial opens a tunnel stream with the current grant (flow A step 7). The
+// current grant is always one for the entry's own client context: a
+// context change replaces the entry (Authorize), and renewal keeps the
+// context, so a request never dials with a grant of another context
+// (section 7.5).
 func (e *grantEntry) dial(ctx context.Context) (net.Conn, error) {
 	e.mu.Lock()
 	if e.closed || !e.ready {
