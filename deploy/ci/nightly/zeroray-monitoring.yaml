@@ -1,0 +1,37 @@
+# Values added to deploy/helm/zeroray/values-k3d.yaml by the nightly workflow
+# (.github/workflows/nightly.yml, EXTRA_VALUES of deploy/ci/k3d-install.sh):
+# the observability listener on the pod network with self-signed listener
+# certificates, and every monitoring resource of FR-MON-04 for the
+# kube-prometheus-stack release "kps" in namespace monitoring
+# (kube-prometheus-stack.yaml next to this file). The feature tour's
+# monitoring.prometheus-operator (profile k3d-monitoring) checks the result.
+metrics:
+  enabled: true
+  tls:
+    selfSigned: true
+  # The Prometheus pods of kube-prometheus-stack.
+  scrapeFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: prometheus
+
+monitoring:
+  # The Prometheus resource of kube-prometheus-stack selects monitors and
+  # rules by the label release: <its release name>.
+  serviceMonitor:
+    enabled: true
+    labels:
+      release: kps
+    # Shorter than the default 30s, so the tour sees its accesses sooner.
+    interval: 15s
+  prometheusRule:
+    enabled: true
+    labels:
+      release: kps
+  grafanaDashboards:
+    enabled: true
+    annotations:
+      grafana_folder: ZeroRay

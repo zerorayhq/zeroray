@@ -92,7 +92,8 @@
           "keycloak-admin",
           "break-glass",
           "target-account",
-          "long-running"
+          "long-running",
+          "prometheus-operator"
         ]
       }
     },
@@ -118,7 +119,8 @@
           "keycloak-admin",
           "break-glass",
           "target-account",
-          "long-running"
+          "long-running",
+          "prometheus-operator"
         ]
       },
       "description": "Capabilities the installation must offer. The start-up probe fails when one of them is missing (a capability regression), instead of the dependent features ending not run."
@@ -138,6 +140,14 @@
     "acme_domain": {
       "type": "string",
       "description": "none, or the domain under which run-scoped host names (<run-scoped name>.<domain>) resolve to the data plane for the ACME server, so TLS-ALPN-01 validation reaches it."
+    },
+    "prometheus_url": {
+      "type": "string",
+      "description": "none, or the URL of the Prometheus (run by the Prometheus Operator) that scrapes the installation, as the tour reaches it; its HTTP API must answer without credentials. With grafana_url it gives capability prometheus-operator."
+    },
+    "grafana_url": {
+      "type": "string",
+      "description": "none, or the URL of the Grafana whose dashboard sidecar provisions the chart's dashboard ConfigMaps, as the tour reaches it; it must allow anonymous viewing (the tour holds no Grafana credentials). With prometheus_url it gives capability prometheus-operator."
     },
     "kit_cmd": {
       "type": "string",
@@ -207,6 +217,27 @@
       "type": "boolean",
       "default": false,
       "description": "Every active feature must run here: one that ends not run (a missing capability or account, or notRun at run time) fails the run unless allow_not_run lists it. Runs with --only or --area and level-related skips are exempt. The tour-coverage guard also checks that each active feature's needs are in capabilities or expect_capabilities, or that allow_not_run lists it."
+    },
+    "scope": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9-]+\\.[a-z0-9-]+$"
+      },
+      "description": "Active features this profile is for, by feature ID; empty or absent means the whole catalogue. A run with the profile selects only these features, and the scope counts as the whole catalogue for the not-run guard and the strict release gate (a scoped run is not a narrowed run). For installations that only some CI jobs build, such as k3d with the Prometheus Operator in the nightly workflow. Every active feature must still be gated by some profile with expect_run, so the whole-catalogue profile has no scope. Only the profile file sets it (no UXT_SCOPE)."
+    },
+    "runs_elsewhere": {
+      "type": "object",
+      "description": "Active features that another profile runs instead of this one, by feature ID, each with the name of that profile (profiles/<name>.yaml), whose scope must list the feature and which must not hand it on again; a profile with a scope cannot use runs_elsewhere. The not-run guard and the strict release gate of this profile leave them out; the strict gate of the named profile's run covers them.",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]*$"
+      },
+      "propertyNames": {
+        "pattern": "^[a-z0-9-]+\\.[a-z0-9-]+$"
+      }
     },
     "allow_not_run": {
       "type": "object",

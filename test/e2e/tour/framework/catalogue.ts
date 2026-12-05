@@ -29,7 +29,8 @@ export type Capability =
   | 'keycloak-admin'
   | 'break-glass'
   | 'target-account'
-  | 'long-running';
+  | 'long-running'
+  | 'prometheus-operator';
 
 export type Browser = 'chrome' | 'firefox' | 'edge' | 'webkit';
 

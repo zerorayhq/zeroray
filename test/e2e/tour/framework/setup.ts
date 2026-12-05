@@ -115,6 +115,10 @@ async function probeEndpoints(profile: Profile): Promise<void> {
     await check('identity provider', discovery, (s) => s === 200);
     const issuer = ((await (await ctx.get(discovery)).json()) as { issuer?: string }).issuer?.replace(/\/+$/, '');
     if (issuer !== profile.idp_issuer) throw new Error(`identity provider issuer is ${issuer}, the profile says ${profile.idp_issuer}`);
+    // Capability prometheus-operator: both must answer, so a monitoring
+    // stack that is gone fails the probe instead of failing the feature.
+    if (profile.prometheus_url !== 'none') await check('Prometheus', profile.prometheus_url + '/-/ready', (s) => s === 200);
+    if (profile.grafana_url !== 'none') await check('Grafana', profile.grafana_url + '/api/health', (s) => s === 200);
   } finally {
     await ctx.dispose();
   }
@@ -138,6 +142,7 @@ async function capabilities(profile: Profile, secrets: Secrets): Promise<Capabil
   // without a hook it means nothing.
   if (profile.kit_cmd === 'none') out.delete('kit-ray');
   if (profile.acme_directory !== 'none' && profile.acme_domain !== 'none') out.add('acme');
+  if (profile.prometheus_url !== 'none' && profile.grafana_url !== 'none') out.add('prometheus-operator');
   if (secrets.keycloak_admin) out.add('keycloak-admin');
   if (secrets.break_glass) out.add('break-glass');
   if (secrets.remote_target) out.add('target-account');

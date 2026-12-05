@@ -46,7 +46,8 @@
         "keycloak-admin",
         "break-glass",
         "target-account",
-        "long-running"
+        "long-running",
+        "prometheus-operator"
       ]
     },
     "browser": { "enum": ["chrome", "firefox", "edge", "webkit"] },
