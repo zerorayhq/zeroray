@@ -1,7 +1,9 @@
 // ui-quality.admin-field-errors (FR-ADM-01): the admin UI shows a field
 // error of the Admin API at its field with the server's text. The rule used
 // is one that only the Admin API checks: the slugs "portal" and "tunnel" are
-// reserved (section 5.4), and the form's own pattern accepts them. The
+// reserved, because portal.<base-domain> and tunnel.<base-domain> are the
+// portal's and the tunnel endpoint's host names (section 5.14), and the
+// form's own pattern accepts them. The
 // application is refused, so nothing is created.
 import { expect, feature } from '../../framework';
 import { firstHttpApp, application } from '../http-publishing/apps';

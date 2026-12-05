@@ -8,8 +8,12 @@
 //   them, then they are deleted.
 // - Run-scoped groups and users of this run at the identity provider
 //   (keycloak_admin) are deleted.
-// - With a kit hook (kit_cmd), its run-end command removes this run's rays
-//   and starts the recording store if a feature left it stopped.
+// - With a kit hook (kit_cmd), its run-end command removes this run's rays,
+//   removes the data plane replicas the tour added and restores the replica
+//   count, and starts the recording store if a feature left it stopped.
+// - With a kit hook, whatever the level and UXT_SWEEP, the recording store
+//   is started (recording-storage start, idempotent), so that a run that
+//   stopped inside recordings.required-mode leaves it running.
 //
 // Each part runs on its own: a failure is logged, does not skip the other
 // part and never changes the run's result. Concurrent runs
@@ -35,6 +39,12 @@ export default async function globalTeardown(): Promise<void> {
     console.warn(`tour: run-end cleanup failed: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
     dropSessions(run.id);
+  }
+  try {
+    const profile = loadProfile();
+    if (profile.kit_cmd && profile.kit_cmd !== 'none') await kitHook(profile, ['recording-storage', 'start']);
+  } catch (err) {
+    console.warn(`tour: starting the recording store at the end of the run failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 

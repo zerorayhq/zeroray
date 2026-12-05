@@ -8,8 +8,11 @@
 // without a trace so that the request body that carries it cannot land in
 // the evidence. With the switches on, an uploaded file arrives on the
 // session's redirected drive, which the ray keeps on its state volume (kit
-// hook kit-drive-files); with them off neither control is offered and no
-// file arrives.
+// hook kit-drive-files); with them off neither control is offered. That
+// the data plane drops clipboard and file instructions a client sends
+// anyway is covered by its filter tests (internal/dataplane/remote,
+// TestBrowserFilterDropsDisabledTransfers_FR_ACC_05,
+// TestClipboardDisabledEndToEnd_FR_ACC_05).
 import { test } from '@playwright/test';
 import { expect, feature } from '../../framework';
 import { kitHook } from '../../framework/kit';
@@ -75,7 +78,6 @@ feature('remote-sessions.clipboard-and-files', async ({ admin, user, apps, profi
     } else {
       await expect(page.getByTestId('remote-clipboard-toggle')).toHaveCount(0);
       await expect(page.getByTestId('remote-upload')).toHaveCount(0);
-      expect((await kitHook(profile, ['kit-drive-files'])).split('\n'), 'files on the session drives').not.toContain(fileName);
     }
     await expect(page.getByTestId('remote-ended'), 'the session is still open').toHaveCount(0);
   });

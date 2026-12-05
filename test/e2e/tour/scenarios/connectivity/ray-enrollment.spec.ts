@@ -1,6 +1,8 @@
 // connectivity.ray-enrollment (FR-CON-01, FR-CON-02): a ray enrolls with a
 // one-time token (IF-4), comes online with a short-lived client certificate
-// that it renews by itself, and the token is spent: a second container with
+// whose renewal is scheduled (renew_after before not_after; the feature
+// checks the schedule, it does not wait for a rotation), and the token is
+// spent: a second container with
 // the same token never joins the group.
 import { expect, feature } from '../../framework';
 import { cleanupRays, createGroup, issueToken, raysOf, startContainer, waitOnline, type EnrollmentToken, type Ray } from './kitray';
@@ -32,7 +34,7 @@ feature('connectivity.ray-enrollment', async ({ admin, profile, name, step, clea
     expect(got.certificate?.serial, 'client certificate').toBeTruthy();
     const notAfter = Date.parse(got.certificate!.not_after);
     const renewAfter = Date.parse(got.certificate!.renew_after ?? '');
-    expect(renewAfter, 'the certificate has a renewal time before its expiry (automatic rotation)').toBeLessThan(notAfter);
+    expect(renewAfter, 'the certificate has a renewal time before its expiry (renewal scheduled)').toBeLessThan(notAfter);
     const token = await a.api.get<EnrollmentToken>(`/enrollment-tokens/${issued.id}`);
     expect(token.state).toBe('used');
     expect(token.use_count).toBe(1);

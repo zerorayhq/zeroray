@@ -244,10 +244,15 @@ cmd_up() {
 # second factor of the dev realm and keeps TOTP (amr "otp") as the
 # alternative (FR-IDN-04, WS0 acceptance criteria), with the approach of
 # deploy/single-node/install.sh (ADR-0058). The realm file in
-# test/fixtures/keycloak stays TOTP-only on purpose: the k3d end-to-end
-# harness, the browser end-to-end suite, the Keycloak integration test of
-# the control plane and the single-node bundle import it, and their test
-# users enroll TOTP through CONFIGURE_TOTP. In the dev realm, users with the
+# test/fixtures/keycloak keeps TOTP as the default on purpose: the k3d
+# end-to-end harness, the browser end-to-end suite, the Keycloak integration
+# test of the control plane and the single-node bundle import it, and their
+# test users enroll TOTP through CONFIGURE_TOTP. It already offers a
+# security key as the alternative second step, and its setup subflows give
+# users with the realm role zeroray-security-key a security key (the feature
+# tour's user-allowed); this function turns that order round for the dev
+# realm, reusing the same subflows and moving the setup condition to the
+# role zeroray-totp. In the dev realm, users with the
 # realm role zeroray-totp set up TOTP instead of a security key;
 # DEV_TOTP_USERS (comma-separated usernames) grants it, for example to run
 # an automated login against make dev; a rerun without a user does not

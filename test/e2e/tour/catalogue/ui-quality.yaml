@@ -68,7 +68,7 @@ features:
     roles: [system-admin]
     needs: [existing-http-app]
     covers: {}
-    given: A validation rule that only the Admin API checks and that causes no side effects, the reserved application slugs portal and tunnel (section 5.4). Errors for a member that no field shows are covered by the admin UI suite against the fake Admin API (web/admin/e2e/crud.spec.ts, #142).
+    given: A validation rule that only the Admin API checks and that causes no side effects, the reserved application slugs portal and tunnel (portal.<base-domain> and tunnel.<base-domain> are the portal's and the tunnel endpoint's host names, section 5.14). Errors for a member that no field shows are covered by the admin UI suite against the fake Admin API (web/admin/e2e/crud.spec.ts, #142).
     steps:
       - System Administrator saves a form that the Admin API refuses with 422 and field errors.
     expect:

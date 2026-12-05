@@ -17,26 +17,26 @@ features:
       - The Auditor opens Issues.
     expect:
       - The dashboard shows the components, the active sessions and the rays, with numbers that match the Admin API dashboard.
-      - At least one ray is online, the control plane and the data plane each have a healthy replica, and none of their replicas is down, also after the rolling restarts and the backup restore of the install flow (replaced replicas are not listed, #171, ADR-0030).
+      - At least one ray is online, the control plane and the data plane each have a healthy replica, and none of their replicas is down, also after the rolling restarts and the backup restore of the install flow (replaced replicas are not listed, #171, ADR-0030). A data plane replica that the kit hook removed without a replacement less than ReplicaRetention (15 minutes) ago is listed as down by design; exactly those, recorded by the hook, are tolerated and logged.
       - Every control plane and data plane replica shows its software version.
       - The issues page lists the open issues of the Admin API.
     spec: scenarios/connectivity/dashboard.spec.ts
 
   - id: connectivity.replaced-replicas
-    title: Replicas replaced by a restart leave the dashboard at once
+    title: Replicas replaced by a restart leave the dashboard without being shown as down
     requirements: [FR-ADM-04]
     owner: { ws: 10, agent: observability-engineer }
     status: active
     level: full
     roles: [auditor]
-    needs: [kit-ray]
+    needs: [kit-hook]
     covers: {}
     given: The profile's kit hook restarts components and adds and removes a data plane replica (kit/k3d-hook.sh). The rule is also covered by the Go tests TestObservability "replaced replicas" and TestReplacedMatching (#171).
     steps:
       - The tour restarts the data plane and the control plane (rolling restarts).
       - The Auditor opens the dashboard once the new pods report.
     expect:
-      - The replaced replicas, listed as healthy while they still terminate, leave the dashboard once they stop reporting without ever being shown as down, and no open issue names them; the new replicas are healthy and show their versions.
+      - The replaced replicas, listed as healthy while they still terminate, leave the dashboard once they stop reporting without ever being shown as down (another state on the way out is logged), and no open issue names them; the new replicas are healthy and show their versions.
       - A data plane replica that the tour adds and then stops without a replacement shows as down.
     spec: scenarios/connectivity/replaced-replicas.spec.ts
 
@@ -96,7 +96,7 @@ features:
     status: active
     level: full
     roles: [system-admin]
-    needs: [kit-ray]
+    needs: [kit-hook, kit-ray]
     covers:
       operations: [updateRay]
     given: The profile's kit hook starts ray containers (kit/k3d-hook.sh ray-start).
@@ -105,7 +105,7 @@ features:
       - The tour starts its own ray container with the token.
       - System Administrator renames the ray.
     expect:
-      - The ray is online within 60 seconds with a client certificate that has a renewal time before its expiry, and the token is used once; a second container with the same token adds no ray.
+      - The ray is online within 60 seconds with a client certificate whose renewal is scheduled (a renewal time before its expiry; the feature checks the schedule, not an actual rotation), and the token is used once; a second container with the same token adds no ray.
     spec: scenarios/connectivity/ray-enrollment.spec.ts
 
   - id: connectivity.ray-revocation
@@ -114,7 +114,7 @@ features:
     status: active
     level: full
     roles: [system-admin, policy-admin, user-allowed]
-    needs: [kit-ray, app-routing, existing-http-app]
+    needs: [kit-hook, kit-ray, app-routing, existing-http-app]
     covers:
       operations: [revokeRay, deleteRay]
     given: A run-scoped ray of the tour kit serves a run-scoped HTTP application (its own sample target) that has the existing HTTP application's policy; no production ray is ever revoked.
@@ -131,14 +131,15 @@ features:
     status: active
     level: full
     roles: [system-admin, policy-admin, user-allowed]
-    needs: [kit-ray, app-routing, existing-http-app]
+    needs: [kit-hook, kit-ray, app-routing, existing-http-app]
     covers: {}
-    given: Two run-scoped rays of the tour kit in one run-scoped group serve a run-scoped HTTP application, each through its own sample target.
+    given: Two run-scoped rays of the tour kit in one run-scoped group serve a run-scoped HTTP application, each through its own sample target; the kit hook names each ray's target (ray-target-host), so an answer maps to the ray that carried it.
     steps:
-      - The tour runs two rays in one run-scoped group and the allowed user streams requests through them.
-      - The tour stops one ray.
+      - The tour runs two rays in one run-scoped group and the allowed user sends requests through them in concurrent bursts (new streams are balanced, one connection's requests stay on its stream).
+      - The tour kills ray A's container, as a crash would, while the bursts go on.
     expect:
-      - Requests continue on the other ray within 5 seconds.
+      - Both rays' targets answered before the kill.
+      - Requests sent more than 5 seconds after the kill all succeed, and only ray B's target answers them.
     spec: scenarios/connectivity/ray-failover.spec.ts
 
   - id: connectivity.target-restriction
@@ -147,7 +148,7 @@ features:
     status: planned
     level: full
     roles: [system-admin]
-    needs: [kit-ray]
+    needs: [kit-hook, kit-ray]
     covers: {}
     steps:
       - The tour asks its ray, through a crafted stream, for a target that no application of its group uses.
@@ -165,7 +166,7 @@ features:
     status: active
     level: full
     roles: [system-admin]
-    needs: [kit-ray]
+    needs: [kit-hook]
     covers:
       operations: [revokeDataPlane, deleteDataPlane]
     given: The profile's kit hook adds a disposable data plane replica and removes it again (kit/k3d-hook.sh dataplane-add, dataplane-remove); revoking a real replica would interrupt users.

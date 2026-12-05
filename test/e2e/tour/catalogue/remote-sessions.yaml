@@ -57,7 +57,7 @@ features:
     status: active
     level: full
     roles: [system-admin, policy-admin, user-allowed]
-    needs: [kit-ray, existing-remote-app, target-account]
+    needs: [kit-hook, kit-ray, existing-remote-app, target-account]
     covers: {}
     matrix: { switch: [off, on] }
     given: The kit's RDP target with the secrets file's remote_target account stored in the run-scoped application (the RDP target shows its own login screen when no account is given); the kit hook lists the files on the kit ray's session drives (kit-drive-files). The feature runs without a trace.
@@ -65,5 +65,6 @@ features:
       - System Administrator publishes the kit's RDP target with clipboard and file transfer switched as in the row, and Policy Administrator assigns it the existing application's policy.
       - The allowed user opens it, sends clipboard text and uploads a file.
     expect:
-      - With the switches off neither control is offered and no file reaches the session drive; with them on both controls work, the session stays open and the uploaded file arrives on the session drive. The text on the target's clipboard is not read back, because the RDP target image has no clipboard tool.
+      - With the switches off neither control is offered (dropping instructions a client sends anyway is covered by the data plane's filter tests, TestBrowserFilterDropsDisabledTransfers_FR_ACC_05).
+      - With them on both controls work, the session stays open and the uploaded file arrives on the session drive. The target's clipboard is not read back, because the RDP target image has no clipboard tool.
     spec: scenarios/remote-sessions/clipboard-and-files.spec.ts

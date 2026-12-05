@@ -17,16 +17,26 @@
 #     zeroray-ray-<name>, next to its own sample web target target-web:8080
 #     (deploy/ci/e2e-ray.sh, no remote-access targets). <name> must be
 #     run-scoped (uxt-...).
+#   k3d-hook.sh ray-target-host <name>
+#     Prints the host name of that ray's sample web target, the name that
+#     target (traefik/whoami) puts in its answers as "Hostname:", so that an
+#     answer maps to the ray that carried it.
 #   k3d-hook.sh ray-kill <name>
 #     Kills that ray's container at once, as a crash would; its target stays.
 #   k3d-hook.sh ray-stop <name>
 #     Removes that ray, its target and its state volume.
 #   k3d-hook.sh dataplane-add
 #     Adds one data plane replica and prints the new pod's name (its replica
-#     name) once it is ready.
+#     name) once it is ready. The pod gets the label zeroray.io/tour-added,
+#     and the Deployment's replica count before the first addition is kept
+#     in the state directory (dataplane-replicas), so that run-end can
+#     restore it after a feature that timed out.
 #   k3d-hook.sh dataplane-remove <pod>
 #     Removes that replica: the Deployment shrinks by one and deletes exactly
-#     that pod (pod-deletion-cost), with no replacement.
+#     that pod (pod-deletion-cost), with no replacement. The pod's name and
+#     the time go to the state directory (removed-replicas): the registry
+#     lists it as down until ReplicaRetention (15 minutes), and
+#     connectivity.dashboard tolerates exactly those replicas for that long.
 #   k3d-hook.sh restart dataplane|controlplane
 #     Rolling restart of the component; returns once the new pods are ready.
 #   k3d-hook.sh kit-drive-files
@@ -35,7 +45,12 @@
 #     when no session had a drive yet.
 #   k3d-hook.sh run-end <run id>
 #     End of a tour run: removes the rays of that run that a feature left
-#     behind and starts the recording store if it is stopped.
+#     behind, removes the data plane replicas the tour added and restores
+#     the replica count, and starts the recording store if it is stopped.
+#     Each part runs on its own.
+#
+# The state directory is UXT_STATE_DIR (kitHook passes the tour's), by
+# default bin/tour/state of the repository.
 #
 # It prints nothing secret; the tour keeps its output for the evidence.
 set -euo pipefail
@@ -47,6 +62,13 @@ root=$(cd "$here/../../../.." && pwd)
 CP_NS=${ZERORAY_E2E_CP_NAMESPACE:-zeroray-controlplane}
 DP_NS=${ZERORAY_E2E_DP_NAMESPACE:-zeroray-dataplane}
 DP_SEL=app.kubernetes.io/component=dataplane
+ADDED_LABEL=zeroray.io/tour-added
+STATE_DIR=${UXT_STATE_DIR:-$root/bin/tour/state}
+
+state_file() {
+  mkdir -p -m 0700 "$STATE_DIR"
+  printf '%s/%s' "$STATE_DIR" "$1"
+}
 
 recording_storage() {
   case "${1:-}" in
@@ -64,6 +86,19 @@ recording_storage() {
   esac
 }
 
+# with_tail runs a command quietly; when it fails, the last lines of its
+# output go to standard error (kitHook puts the end of it in the error),
+# with the enrollment token, should it appear, replaced.
+with_tail() {
+  local out rc=0 tok=${UXT_KIT_ENROLLMENT_TOKEN:-}
+  out=$("$@" 2>&1) || rc=$?
+  if ((rc != 0)); then
+    [[ -n "$tok" ]] && out=${out//"$tok"/***}
+    printf '%s\n' "$out" | tail -n 15 >&2
+  fi
+  return "$rc"
+}
+
 run_scoped() {
   [[ "${1:-}" =~ ^uxt-[a-z0-9-]{1,80}$ ]] || hook_die "ray name must be run-scoped (uxt-<run id>-...), got ${1:-(none)}"
 }
@@ -75,9 +110,12 @@ ray() {
     start)
       [[ -n "${UXT_KIT_ENROLLMENT_TOKEN:-}" ]] || hook_die "ray-start needs UXT_KIT_ENROLLMENT_TOKEN"
       ZERORAY_E2E_ENROLLMENT_TOKEN=$UXT_KIT_ENROLLMENT_TOKEN ZERORAY_E2E_RAY_NAME=$name REMOTE_TARGETS=0 \
-        ZERORAY_E2E_RAY_COMPOSE_FILES='' "$root/deploy/ci/e2e-ray.sh" start >/dev/null 2>&1 \
+        ZERORAY_E2E_RAY_COMPOSE_FILES='' with_tail "$root/deploy/ci/e2e-ray.sh" start \
         || hook_die "could not start ray $name"
       echo "ray $name started"
+      ;;
+    target-host)
+      docker inspect -f '{{.Config.Hostname}}' "zeroray-ray-$name-target-web-1" || hook_die "no sample web target for ray $name"
       ;;
     kill)
       docker kill "zeroray-ray-$name-ray-1" >/dev/null || hook_die "could not kill ray $name"
@@ -85,33 +123,58 @@ ray() {
       ;;
     stop)
       ZERORAY_E2E_ENROLLMENT_TOKEN='' ZERORAY_E2E_RAY_NAME=$name REMOTE_TARGETS=0 ZERORAY_E2E_RAY_COMPOSE_FILES='' \
-        "$root/deploy/ci/e2e-ray.sh" stop >/dev/null 2>&1 || hook_die "could not remove ray $name"
+        with_tail "$root/deploy/ci/e2e-ray.sh" stop || hook_die "could not remove ray $name"
       echo "ray $name removed"
       ;;
   esac
 }
 
 dataplane_add() {
-  local before n pod
+  local before n pod orig
   before=$(kube -n "$DP_NS" get pods -l "$DP_SEL" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
   n=$(kube -n "$DP_NS" get deployment/zeroray-dataplane -o jsonpath='{.spec.replicas}')
+  orig=$(state_file dataplane-replicas)
+  [[ -s "$orig" ]] || printf '%s\n' "$n" >"$orig"
   kube -n "$DP_NS" scale deployment/zeroray-dataplane --replicas=$((n + 1)) >/dev/null
   kube -n "$DP_NS" rollout status deployment/zeroray-dataplane --timeout=300s >/dev/null
   pod=$(kube -n "$DP_NS" get pods -l "$DP_SEL" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | grep -vxF -f <(printf '%s\n' "$before") | head -n1) \
     || hook_die "no new data plane pod after scaling to $((n + 1))"
+  kube -n "$DP_NS" label pod "$pod" "$ADDED_LABEL=true" --overwrite >/dev/null
   echo "$pod"
 }
 
 dataplane_remove() {
-  local pod=${1:-} n
+  local pod=${1:-} n orig
   [[ "$pod" =~ ^zeroray-dataplane-[a-z0-9-]+$ ]] || hook_die "usage: dataplane-remove <data plane pod>"
+  # Recorded first: a replica that reported is listed as down from here on.
+  printf '%s %s\n' "$(date +%s)" "$pod" >>"$(state_file removed-replicas)"
   n=$(kube -n "$DP_NS" get deployment/zeroray-dataplane -o jsonpath='{.spec.replicas}')
   # The ReplicaSet removes the pod with the lowest deletion cost first.
   kube -n "$DP_NS" annotate pod "$pod" controller.kubernetes.io/pod-deletion-cost=-1000 --overwrite >/dev/null \
     || hook_die "no data plane pod $pod"
   kube -n "$DP_NS" scale deployment/zeroray-dataplane --replicas=$((n - 1)) >/dev/null
   kube -n "$DP_NS" wait --for=delete "pod/$pod" --timeout=180s >/dev/null
+  orig=$(state_file dataplane-replicas)
+  if [[ -s "$orig" && "$(cat "$orig")" == "$((n - 1))" ]]; then rm -f "$orig"; fi
   echo "data plane replica $pod removed"
+}
+
+# restore_dataplanes removes the replicas dataplane-add made and sets the
+# Deployment back to the replica count before the first addition.
+restore_dataplanes() {
+  local orig n p
+  orig=$(state_file dataplane-replicas)
+  [[ -s "$orig" ]] || return 0
+  n=$(cat "$orig")
+  [[ "$n" =~ ^[0-9]+$ ]] || hook_die "unreadable $orig"
+  for p in $(kube -n "$DP_NS" get pods -l "$DP_SEL,$ADDED_LABEL=true" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'); do
+    printf '%s %s\n' "$(date +%s)" "$p" >>"$(state_file removed-replicas)"
+    kube -n "$DP_NS" annotate pod "$p" controller.kubernetes.io/pod-deletion-cost=-1000 --overwrite >/dev/null
+  done
+  kube -n "$DP_NS" scale deployment/zeroray-dataplane --replicas="$n" >/dev/null
+  kube -n "$DP_NS" rollout status deployment/zeroray-dataplane --timeout=300s >/dev/null
+  rm -f "$orig"
+  echo "data plane replicas restored to $n"
 }
 
 restart() {
@@ -132,19 +195,21 @@ kit_drive_files() {
 }
 
 run_end() {
-  local run=${1:-} p
+  local run=${1:-} p failed=0
   [[ "$run" =~ ^[0-9]{12}-[0-9a-f]{4}$ ]] || hook_die "usage: run-end <run id>"
   for p in $(docker ps -a --format '{{.Label "com.docker.compose.project"}}' | sort -u | grep -E "^zeroray-ray-uxt-$run-" || true); do
-    ray stop "${p#zeroray-ray-}"
+    (ray stop "${p#zeroray-ray-}") || failed=1
   done
+  (restore_dataplanes) || failed=1
   if [[ "$(kube -n "$CP_NS" get statefulset/zeroray-minio -o jsonpath='{.spec.replicas}')" == "0" ]]; then
-    recording_storage start
+    (recording_storage start) || failed=1
   fi
+  ((failed == 0)) || hook_die "run-end: a part failed (see above)"
 }
 
 case "${1:-}" in
   recording-storage) shift; recording_storage "$@" ;;
-  ray-start|ray-kill|ray-stop) verb=${1#ray-}; shift; ray "$verb" "${1:-}" ;;
+  ray-start|ray-kill|ray-stop|ray-target-host) verb=${1#ray-}; shift; ray "$verb" "${1:-}" ;;
   dataplane-add) dataplane_add ;;
   dataplane-remove) shift; dataplane_remove "$@" ;;
   restart) shift; restart "$@" ;;

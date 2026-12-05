@@ -1,4 +1,4 @@
-// Run-scoped rays of the tour kit (capability kit-ray): a ray group, an
+// Run-scoped rays of the tour kit (capabilities kit-hook and kit-ray): a ray group, an
 // enrollment token and a ray container that the profile's kit hook starts
 // with that token (kit/k3d-hook.sh ray-start), next to the container's own
 // sample web target target-web:8080 (traefik/whoami, which names its

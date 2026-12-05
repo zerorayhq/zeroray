@@ -23,7 +23,7 @@ helm upgrade --install zeroray deploy/helm/zeroray \
 | --- | --- |
 | `zeroray-controlplane` | Control plane (1 replica), SoftHSM2 token volume and its init container, bundled PostgreSQL 16 and MinIO object store for recordings (test dependencies), generated Secrets |
 | `zeroray-dataplane` | Data plane (2 replicas, spread over nodes, PodDisruptionBudget), public Service (443), headless Service `zeroray-dataplane-edge` for edge link discovery (8443, 8444) |
-| `zeroray-idp` | Bundled Keycloak with the test realm, a second factor enforced (security key by default, TOTP as the alternative; k3d: TOTP only) (test dependency) |
+| `zeroray-idp` | Bundled Keycloak with the test realm, a second factor enforced (security key by default, TOTP as the alternative; k3d: the test realm's own flow, TOTP by default and a security key for users with the realm role `zeroray-security-key`) (test dependency) |
 
 Every namespace enforces the `restricted` Pod Security Standard and has a deny-all NetworkPolicy. Opened
 flows: users and rays to the data plane public port; control plane to data plane 8443; data plane
