@@ -54,9 +54,11 @@ No contract change is needed for any of it.
    identifier must be of type `dns` and name one of the certificate's host names; anything else the CA
    returns fails the order. A publisher may implement `pki.ChallengeTypes`; the control plane's publisher
    supports TLS-ALPN-01 only, so HTTP-01 stays `422 challenge_not_available` (ADR-0053 decision 1). It also
-   implements `pki.ChallengeReadiness`: `createCertificate` and `updateCertificate` with `tls-alpn-01` answer
+   implements `pki.ChallengeReadiness`: `createCertificate` with `tls-alpn-01` answers
    `422 challenge_not_available` at once while a connected data plane replica does not advertise
-   `acme-challenges/1`, as IF-1 promises. No connected replica at all is not refused; the order then fails and
+   `acme-challenges/1`, as IF-1 promises. `updateCertificate` asks the same question only when the challenge
+   type or the host names change, so a rename or an account change keeps working during a data plane rolling
+   upgrade and does not depend on the readiness query. Each request asks it at most once. No connected replica at all is not refused; the order then fails and
    is retried with back-off, like a replica that loses the capability after the certificate was created
    (the retry path of ADR-0053 decision 5). The control plane wires the publisher only when the edge link is
    configured, since data planes are reachable only through it.
@@ -84,7 +86,13 @@ No contract change is needed for any of it.
 - During a rolling upgrade of the control plane, replicas of an older version write no `config_streams` rows,
   so the data planes connected only to them are invisible to the gate and to the wait. Validation that lands
   on such a data plane may fail, and the order is retried, as for a degraded replica. Once every control plane
-  replica runs this version, the view is complete again.
+  replica runs this version, the view is complete again. In the same window, an older control plane replica
+  that receives a data plane's tunnel report does not write `config_revision`, so the stored value stays
+  stale. It can only be lower than the real one, never higher, so the wait times out and the order is retried;
+  it never publishes early.
+- Concurrent orders for the same host (for example two certificates naming it, or a renewal racing a host
+  name change) replace each other's challenge, because a host holds one challenge at a time. The order that
+  loses fails validation and is retried with back-off.
 - Specification sync through the coordinator, in addition to the items of ADR-0053: section 6.2 names
   `ReportTunnelsRequest.config_revision` as the acknowledgement of a revision. The IF-1 wording of
   `createCertificate` already matches decision 5; it could add that no connected data plane is not refused at

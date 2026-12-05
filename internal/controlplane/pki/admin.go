@@ -194,7 +194,8 @@ func (h *AdminHandlers) CreateCertificate(ctx context.Context, req adminapi.Crea
 				a.AccountEmail = string(*b.Acme.AccountEmail)
 			}
 		}
-		if err = h.s.validateACME(ctx, a, b.Hostnames); err == nil {
+		// createACME validates again and asks acmeReady once.
+		if err = h.s.validateACME(a, b.Hostnames); err == nil {
 			c, err = h.s.createACME(ctx, b.Name, b.Hostnames, *a)
 		}
 	}
@@ -293,8 +294,15 @@ func (h *AdminHandlers) UpdateCertificate(ctx context.Context, req adminapi.Upda
 			mergepatch.Value(&a.DNSProvider, b.Acme.DnsProvider)
 			mergepatch.Value(&a.AccountEmail, b.Acme.AccountEmail)
 		}
-		if err := h.s.validateACME(ctx, &a, hosts); err != nil {
+		if err := h.s.validateACME(&a, hosts); err != nil {
 			return nil, err
+		}
+		// A rename or an account change must not depend on the data planes
+		// (ADR-0076 decision 5).
+		if hostsChanged || a.Challenge != before.Challenge {
+			if err := h.s.acmeReady(ctx, a.Challenge); err != nil {
+				return nil, err
+			}
 		}
 		acmeChanged = a != before
 		if acmeRaw, err = json.Marshal(a); err != nil {

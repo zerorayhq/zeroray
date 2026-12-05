@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"strings"
@@ -333,7 +334,7 @@ func TestACMEValidation(t *testing.T) {
 	}
 	// A connected data plane without the capability: refused at create
 	// time, as IF-1 createCertificate promises (ADR-0053 decision 5).
-	e.s.challenges = notReadyPublisher{alpnOnlyPublisher{&testPublisher{}}, "data plane replicas dp-old do not answer them"}
+	e.s.challenges = notReadyPublisher{alpnOnlyPublisher: alpnOnlyPublisher{&testPublisher{}}, reason: "data plane replicas dp-old do not answer them"}
 	_, err := createACMECert(t, e, []string{"a.example.com"}, &acmeBody{DirectoryUrl: dir, Challenge: challenge(ChallengeTLSALPN01)})
 	if problemCode(err) != "challenge_not_available" || !strings.Contains(err.Error(), "dp-old") {
 		t.Errorf("tls-alpn-01 while a data plane lacks the capability: %v", err)
@@ -433,13 +434,92 @@ type alpnOnlyPublisher struct{ *testPublisher }
 
 func (alpnOnlyPublisher) Supports(t string) bool { return t == ChallengeTLSALPN01 }
 
-// notReadyPublisher reports that the data planes cannot answer now.
+// notReadyPublisher reports that the data planes cannot answer now. calls,
+// when set, counts the readiness queries; err, when set, fails them.
 type notReadyPublisher struct {
 	alpnOnlyPublisher
 	reason string
+	calls  *int
+	err    error
 }
 
-func (p notReadyPublisher) NotReady(context.Context, string) (string, error) { return p.reason, nil }
+func (p notReadyPublisher) NotReady(context.Context, string) (string, error) {
+	if p.calls != nil {
+		*p.calls++
+	}
+	return p.reason, p.err
+}
+
+// TestACMEUpdateReadiness covers IF-1 updateCertificate with source acme
+// (FR-CRT-01, ADR-0076 decision 5): the data plane readiness is asked on
+// create and when the challenge type or host names change, so a rename
+// keeps working during a data plane rolling upgrade.
+func TestACMEUpdateReadiness(t *testing.T) {
+	e, _ := acmeEnv(t, nil, func(_ *Config, d *Deps) { d.DNSProviders = map[string]DNSProvider{"mock": &mockDNS{}} })
+	dir := "https://acme.example.com/directory"
+	calls := 0
+	e.s.challenges = notReadyPublisher{alpnOnlyPublisher: alpnOnlyPublisher{&testPublisher{}}, calls: &calls}
+	alpn, err := createACMECert(t, e, []string{"a.example.com"}, &acmeBody{DirectoryUrl: dir, Challenge: challenge(ChallengeTLSALPN01)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("create asked readiness %d times, want 1", calls)
+	}
+	dns, err := createACMECert(t, e, []string{"b.example.com"}, &acmeBody{DirectoryUrl: dir, DnsProvider: ptr("mock")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("dns-01 create asked readiness: %d", calls)
+	}
+	update := func(c adminapi.Certificate, body string) (adminapi.Certificate, error) {
+		t.Helper()
+		var b adminapi.CertificateUpdate
+		if err := json.Unmarshal([]byte(body), &b); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := e.s.GetCertificate(e.ctx, c.Id.String())
+		r, err := e.s.AdminHandlers().UpdateCertificate(e.ctx, adminapi.UpdateCertificateRequestObject{Id: *c.Id,
+			Params: adminapi.UpdateCertificateParams{IfMatch: *got.Etag}, Body: &b})
+		if err != nil {
+			return adminapi.Certificate{}, err
+		}
+		ok, isOK := r.(adminapi.UpdateCertificate200JSONResponse)
+		if !isOK {
+			t.Fatalf("%s: %T", body, r)
+		}
+		return ok.Body, nil
+	}
+
+	// A data plane without the capability joins; its readiness query
+	// would also fail. A rename and an account change still pass.
+	e.s.challenges = notReadyPublisher{alpnOnlyPublisher: alpnOnlyPublisher{&testPublisher{}},
+		reason: "data plane replicas dp-old do not answer them", calls: &calls, err: errors.New("database down")}
+	if _, err := update(alpn, `{"name":"renamed"}`); err != nil {
+		t.Errorf("rename while a data plane lacks the capability: %v", err)
+	}
+	if _, err := update(alpn, `{"acme":{"account_email":"ops@example.com"}}`); err != nil {
+		t.Errorf("account change while a data plane lacks the capability: %v", err)
+	}
+	if calls != 1 {
+		t.Errorf("rename or account change asked readiness: %d", calls)
+	}
+
+	// Changing the challenge type or the host names asks again and is
+	// refused.
+	e.s.challenges = notReadyPublisher{alpnOnlyPublisher: alpnOnlyPublisher{&testPublisher{}},
+		reason: "data plane replicas dp-old do not answer them", calls: &calls}
+	if _, err := update(dns, `{"acme":{"challenge":"tls-alpn-01","dns_provider":null}}`); problemCode(err) != "challenge_not_available" || !strings.Contains(err.Error(), "dp-old") {
+		t.Errorf("challenge change to tls-alpn-01: %v", err)
+	}
+	if _, err := update(alpn, `{"hostnames":["c.example.com"]}`); problemCode(err) != "challenge_not_available" {
+		t.Errorf("host name change on tls-alpn-01: %v", err)
+	}
+	if calls != 3 {
+		t.Errorf("readiness queries %d, want 3", calls)
+	}
+}
 
 // TestACMEAuthorizationIdentifiers covers IF-2 AcmeChallenge.host
 // (FR-CRT-01, NFR-SEC-01): only DNS identifiers that name one of the

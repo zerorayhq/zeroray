@@ -119,8 +119,10 @@ type acmeSettings struct {
 }
 
 // validateACME checks ACME settings for hosts against what this control
-// plane can do. It returns a validation problem with a stable code.
-func (s *Service) validateACME(ctx context.Context, a *acmeSettings, hosts []string) error {
+// plane can do. It returns a validation problem with a stable code. It does
+// not ask whether the data planes can answer the challenge now; acmeReady
+// does that (ADR-0076 decision 5).
+func (s *Service) validateACME(a *acmeSettings, hosts []string) error {
 	invalid := func(code, detail string) error {
 		return &problem.Error{Kind: problem.KindInvalidArgument, Type: "validation-failed", Code: code, Detail: detail}
 	}
@@ -150,15 +152,6 @@ func (s *Service) validateACME(ctx context.Context, a *acmeSettings, hosts []str
 		if !s.challengeAvailable(a.Challenge) {
 			return invalid("challenge_not_available", "Challenge "+a.Challenge+" is not available on this installation; use "+s.availableChallenges()+".")
 		}
-		if r, ok := s.challenges.(ChallengeReadiness); ok {
-			reason, err := r.NotReady(ctx, a.Challenge)
-			if err != nil {
-				return err
-			}
-			if reason != "" {
-				return invalid("challenge_not_available", "Challenge "+a.Challenge+" is not available now: "+reason+".")
-			}
-		}
 		for _, h := range hosts {
 			if strings.HasPrefix(h, "*.") {
 				return invalid("wildcard_needs_dns01", "Wildcard host names can only be validated with dns-01.")
@@ -173,13 +166,39 @@ func (s *Service) validateACME(ctx context.Context, a *acmeSettings, hosts []str
 	return nil
 }
 
+// acmeReady refuses challenge types that the connected data planes cannot
+// answer now (ChallengeReadiness), with a validation problem. It is asked on
+// create and when the challenge type or host names change, never on a
+// rename or another settings change (ADR-0076 decision 5).
+func (s *Service) acmeReady(ctx context.Context, challenge string) error {
+	if challenge != ChallengeHTTP01 && challenge != ChallengeTLSALPN01 {
+		return nil
+	}
+	r, ok := s.challenges.(ChallengeReadiness)
+	if !ok {
+		return nil
+	}
+	reason, err := r.NotReady(ctx, challenge)
+	if err != nil {
+		return err
+	}
+	if reason != "" {
+		return &problem.Error{Kind: problem.KindInvalidArgument, Type: "validation-failed", Code: "challenge_not_available",
+			Detail: "Challenge " + challenge + " is not available now: " + reason + "."}
+	}
+	return nil
+}
+
 // createACME stores a new ACME certificate as pending and starts its first
 // order in the background (IF-1 createCertificate with source acme).
 func (s *Service) createACME(ctx context.Context, name string, hosts []string, a acmeSettings) (serverCert, error) {
 	if err := validateHostnames(hosts); err != nil {
 		return serverCert{}, err
 	}
-	if err := s.validateACME(ctx, &a, hosts); err != nil {
+	if err := s.validateACME(&a, hosts); err != nil {
+		return serverCert{}, err
+	}
+	if err := s.acmeReady(ctx, a.Challenge); err != nil {
 		return serverCert{}, err
 	}
 	raw, err := json.Marshal(a)
