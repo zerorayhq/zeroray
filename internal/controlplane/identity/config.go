@@ -13,6 +13,7 @@ import (
 	"github.com/zerorayhq/zeroray/internal/contracts"
 	"github.com/zerorayhq/zeroray/internal/platform/config"
 	"github.com/zerorayhq/zeroray/internal/platform/envelope"
+	platformmetrics "github.com/zerorayhq/zeroray/internal/platform/metrics"
 )
 
 // Defaults from section 5.2. The idle timeout and absolute lifetime are
@@ -170,6 +171,10 @@ type Deps struct {
 	HTTPClient *http.Client
 	// Now returns the current time; nil uses time.Now. Tests set it.
 	Now func() time.Time
+	// Metrics is the control plane metric set (internal/platform/metrics);
+	// the service counts sign-ins in it (observability.md section 3.4).
+	// Nil counts nothing.
+	Metrics *platformmetrics.ControlPlane
 }
 
 func (d Deps) validate() error {

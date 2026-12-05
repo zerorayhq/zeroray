@@ -582,15 +582,7 @@ func (p *PDP) authorize(ctx context.Context, token, appID string, rc *edgev1.Req
 		return nil, nil, status.Error(codes.Unavailable, "audit store unavailable")
 	}
 	if p.metrics != nil {
-		outcome := "allow"
-		switch rec.reason {
-		case "":
-		case policy.ReasonPending:
-			outcome = "pending"
-		default:
-			outcome = "deny"
-		}
-		p.metrics.decisions.WithLabelValues(outcome).Inc()
+		p.metrics.decision(rec.reason)
 		p.metrics.decisionDuration.Observe(time.Since(started).Seconds())
 	}
 	p.log.InfoContext(ctx, "access decision", "decision_id", rec.decisionID, "application_id", appID,

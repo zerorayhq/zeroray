@@ -120,7 +120,8 @@ zeroray_<component>_<name>_<unit>[_total]
 
 - Labels MUST NOT contain user names or IDs, session IDs, request IDs, IP addresses, client hostnames, raw
   URLs or paths, application hostnames of unknown requests, error messages, tokens or any secret.
-  Per-application breakdowns belong in the dashboard data API, not in metric labels.
+  Application IDs and names are never labels either: per-application breakdowns (decisions or sessions per
+  application) belong in the dashboard data API and the audit log, not in metric labels (ADR-0077).
 - A metric in section 3.4 that names its own `reason` values uses only those, for example `refused` and
   `buffer_full` for `zeroray_dataplane_audit_events_dropped_total`.
 - No global labels are added by the binaries; Prometheus adds `instance` and `job`.
@@ -162,7 +163,13 @@ change, additive).
 | `zeroray_controlplane_edge_links` | gauge | none | Established edge links to data plane replicas |
 | `zeroray_controlplane_policy_decisions_total` | counter | `outcome` | Policy decisions (`allow`, `deny`, `pending`) |
 | `zeroray_controlplane_policy_decision_duration_seconds` | histogram | none | Decision time without webhook waits (NFR-PERF-03) |
+| `zeroray_controlplane_policy_denials_total` | counter | `reason` | Policy decisions with outcome `deny`, by IF-2 deny reason: `policy_denied`, `no_policy`, `policy_invalid`, `application_disabled`, `context_changed`, `error`, `second_factor_required` (second-factor denials, ADR-0065). Pending decisions are not denials |
 | `zeroray_controlplane_webhook_calls_total` | counter | `endpoint`, `outcome` | Webhook calls (`success`, `failure`) |
+| `zeroray_controlplane_webhook_verdicts_total` | counter | `endpoint`, `outcome` | Verdicts of webhook endpoints (IF-9): `allow` or `deny` answered or pushed, `pending` for a call answered with 202 |
+| `zeroray_controlplane_logins_total` | counter | `outcome` | Sign-ins through an identity provider to the portal or the admin UI: a session was created (`success`) or not (`failure`) |
+| `zeroray_controlplane_login_failures_total` | counter | `reason` | Failed sign-ins by reason: `invalid_state`, `expired`, `browser_binding_mismatch`, `idp_error`, `missing_code`, `idp_unavailable`, `code_exchange_failed`, `missing_id_token`, `invalid_id_token`, `nonce_mismatch`, `reauthentication_failed`, `tenant_mismatch`, `group_resolution_failed`, `no_admin_role`, `rate_limited`, `internal` |
+| `zeroray_controlplane_access_requests_total` | counter | `reason` | Access request changes (ADR-0069): `created`, `approved`, `rejected`, `cancelled`, `expired` |
+| `zeroray_controlplane_temporary_grants_total` | counter | `reason` | Temporary grant changes (ADR-0069): `issued`, `revoked`, `expired` |
 | `zeroray_controlplane_grants_issued_total` | counter | none | Access grants signed |
 | `zeroray_controlplane_revocations_total` | counter | `reason` | Revocations pushed |
 | `zeroray_controlplane_sessions_active` | gauge | none | Active user sessions |

@@ -211,6 +211,7 @@ func (a verdictAPI) PushVerdict(ctx context.Context, req webhookapi.PushVerdictR
 	}); err != nil {
 		return nil, err
 	}
+	s.webhooks.metrics.verdict(epID, string(b.Verdict))
 	revoked := 0
 	if b.Verdict == webhookapi.Deny {
 		if revoked, err = s.revokeForDeny(ctx, epID, idp, subject); err != nil {

@@ -13,6 +13,7 @@ import (
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
 	"github.com/zerorayhq/zeroray/internal/contracts"
 	"github.com/zerorayhq/zeroray/internal/platform/envelope"
+	platformmetrics "github.com/zerorayhq/zeroray/internal/platform/metrics"
 )
 
 // Service is the identity and session service. Create it with New, start
@@ -49,6 +50,9 @@ type Service struct {
 	breakGlassTOTP     []byte
 
 	refreshing sync.WaitGroup
+
+	// metrics counts sign-ins; nil counts nothing.
+	metrics *platformmetrics.ControlPlane
 }
 
 // New creates the service. It does not touch the database; Run and the
@@ -75,6 +79,7 @@ func New(deps Deps, cfg Config) (*Service, error) {
 		nowFn:    deps.Now,
 		wake:     make(chan struct{}, 1),
 		graphURL: defaultGraphURL,
+		metrics:  deps.Metrics,
 	}
 	if s.log == nil {
 		s.log = slog.New(slog.NewJSONHandler(io.Discard, nil))

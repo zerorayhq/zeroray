@@ -287,9 +287,11 @@ func (w *webhooks) call(endpointID string, in callInput, claimedAt time.Time) {
 		}
 		finish(string(v.Verdict), reason, verdictTTL(v.Ttl, ep, w.pendingTimeout))
 		w.count(endpointID, true)
+		w.metrics.verdict(endpointID, string(v.Verdict))
 		_ = w.store.SetEndpointHealth(ctx, endpointID, w.now(), "")
 	case http.StatusAccepted:
 		// The verdict follows as a push; without one the call times out.
+		w.metrics.verdict(endpointID, "pending")
 		_ = w.store.SetEndpointHealth(ctx, endpointID, w.now(), "")
 		select {
 		case <-ctx.Done():

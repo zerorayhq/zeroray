@@ -8,11 +8,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
+	platformmetrics "github.com/zerorayhq/zeroray/internal/platform/metrics"
 )
 
 const (
@@ -453,6 +455,23 @@ func TestLoginRejections(t *testing.T) {
 		if !reasons[want] {
 			t.Errorf("no audited login failure %q (got %v)", want, reasons)
 		}
+	}
+	// FR-MON-05: every sign-in is counted by outcome and every failure by
+	// its reason; the identity provider's error code is not a label value
+	// (observability.md section 3.4, ADR-0077).
+	if got := testutil.ToFloat64(h.metrics.Logins.WithLabelValues("success")); got != 1 {
+		t.Errorf("logins_total{outcome=success} = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(h.metrics.Logins.WithLabelValues("failure")); got != 6 {
+		t.Errorf("logins_total{outcome=failure} = %v, want 6", got)
+	}
+	for reason, want := range map[string]float64{"browser_binding_mismatch": 1, "invalid_state": 2, "expired": 1, "code_exchange_failed": 1, "idp_error": 1} {
+		if got := testutil.ToFloat64(h.metrics.LoginFailures.WithLabelValues(reason)); got != want {
+			t.Errorf("login_failures_total{reason=%s} = %v, want %v", reason, got, want)
+		}
+	}
+	if n := testutil.CollectAndCount(h.metrics.LoginFailures); n != len(platformmetrics.LoginFailureReasons) {
+		t.Errorf("%d login failure series, want only the %d documented reasons", n, len(platformmetrics.LoginFailureReasons))
 	}
 	h.assertNoSecrets("logs", h.logs.String(), f.secrets())
 }

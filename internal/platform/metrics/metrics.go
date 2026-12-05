@@ -58,6 +58,36 @@ var (
 	StreamTypes      = []string{"tcp", "remote"}
 )
 
+// Reason values that observability.md section 3.4 names for the control
+// plane's sign-in, denial, access request and temporary grant counters.
+// NewControlPlane pre-initializes them, so the first event of a kind is
+// visible to rate() and increase(). Reason returns OtherValue for a value
+// outside its set.
+var (
+	// LoginFailureReasons label zeroray_controlplane_login_failures_total.
+	LoginFailureReasons = []string{"invalid_state", "expired", "browser_binding_mismatch", "idp_error", "missing_code",
+		"idp_unavailable", "code_exchange_failed", "missing_id_token", "invalid_id_token", "nonce_mismatch",
+		"reauthentication_failed", "tenant_mismatch", "group_resolution_failed", "no_admin_role", "rate_limited", "internal"}
+	// DenyReasons label zeroray_controlplane_policy_denials_total: the
+	// IF-2 DenyReason values of a deny outcome (DENY_REASON_PENDING is the
+	// pending outcome, not a denial).
+	DenyReasons = []string{"policy_denied", "no_policy", "policy_invalid", "application_disabled", "context_changed",
+		"error", "second_factor_required"}
+	// AccessRequestReasons label zeroray_controlplane_access_requests_total.
+	AccessRequestReasons = []string{"created", "approved", "rejected", "cancelled", "expired"}
+	// TemporaryGrantReasons label zeroray_controlplane_temporary_grants_total.
+	TemporaryGrantReasons = []string{"issued", "revoked", "expired"}
+)
+
+// Reason returns value when set contains it and OtherValue otherwise
+// (observability.md section 3.2).
+func Reason(value string, set []string) string {
+	if slices.Contains(set, value) {
+		return value
+	}
+	return OtherValue
+}
+
 // Type is a Prometheus metric type as written in the specification tables.
 type Type string
 
@@ -187,7 +217,13 @@ type ControlPlane struct {
 	EdgeLinks           prometheus.Gauge
 	PolicyDecisions     *prometheus.CounterVec // outcome: allow, deny, pending
 	PolicyDecisionTime  prometheus.Histogram
+	PolicyDenials       *prometheus.CounterVec // reason: DenyReasons
 	WebhookCalls        *prometheus.CounterVec // endpoint, outcome
+	WebhookVerdicts     *prometheus.CounterVec // endpoint, outcome: allow, deny, pending
+	Logins              *prometheus.CounterVec // outcome: success, failure
+	LoginFailures       *prometheus.CounterVec // reason: LoginFailureReasons
+	AccessRequests      *prometheus.CounterVec // reason: AccessRequestReasons
+	TemporaryGrants     *prometheus.CounterVec // reason: TemporaryGrantReasons
 	GrantsIssued        prometheus.Counter
 	Revocations         *prometheus.CounterVec // reason
 	SessionsActive      prometheus.Gauge
@@ -213,7 +249,13 @@ func NewControlPlane(reg prometheus.Registerer) *ControlPlane {
 	m.EdgeLinks = b.gauge("edge_links", "", "Established edge links to data plane replicas.")
 	m.PolicyDecisions = b.counterVec("policy_decisions", "", "Policy decisions by outcome.", "outcome")
 	m.PolicyDecisionTime = b.histogram("policy_decision_duration", "seconds", "Policy decision time without webhook waits.", LatencyBuckets)
+	m.PolicyDenials = b.counterVec("policy_denials", "", "Denied policy decisions by deny reason.", "reason")
 	m.WebhookCalls = b.counterVec("webhook_calls", "", "Webhook calls by endpoint and outcome.", "endpoint", "outcome")
+	m.WebhookVerdicts = b.counterVec("webhook_verdicts", "", "Webhook verdicts answered or pushed, by endpoint and verdict.", "endpoint", "outcome")
+	m.Logins = b.counterVec("logins", "", "Sign-ins through an identity provider by outcome.", "outcome")
+	m.LoginFailures = b.counterVec("login_failures", "", "Failed sign-ins by reason.", "reason")
+	m.AccessRequests = b.counterVec("access_requests", "", "Access request changes: created, approved, rejected, cancelled, expired.", "reason")
+	m.TemporaryGrants = b.counterVec("temporary_grants", "", "Temporary grant changes: issued, revoked, expired.", "reason")
 	m.GrantsIssued = b.counter("grants_issued", "", "Access grants signed.")
 	m.Revocations = b.counterVec("revocations", "", "Revocations pushed, by reason.", "reason")
 	m.SessionsActive = b.gauge("sessions_active", "", "Active user sessions.")
@@ -229,6 +271,18 @@ func NewControlPlane(reg prometheus.Registerer) *ControlPlane {
 	}
 	for _, o := range ResultOutcomes {
 		m.AuditEvents.WithLabelValues(o)
+		m.Logins.WithLabelValues(o)
+	}
+	for _, p := range []struct {
+		vec *prometheus.CounterVec
+		set []string
+	}{
+		{m.PolicyDenials, DenyReasons}, {m.LoginFailures, LoginFailureReasons},
+		{m.AccessRequests, AccessRequestReasons}, {m.TemporaryGrants, TemporaryGrantReasons},
+	} {
+		for _, r := range p.set {
+			p.vec.WithLabelValues(r)
+		}
 	}
 	m.defs = b.defs
 	return m

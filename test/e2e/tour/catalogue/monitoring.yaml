@@ -18,3 +18,22 @@ features:
       - Every control plane and data plane target is up and the zeroray rule groups are loaded.
       - Both dashboards are provisioned, and the policy decision panels show one allow and one deny.
     note: The k3d profile installs no Prometheus Operator or Grafana. Until it does, the live Go test TestMetricsExported_FR_MON_02_FR_MON_05 (test/e2e/metrics_test.go) scrapes every component on k3d after one allowed and one denied access and checks every metric the dashboards and rules use, and deploy/monitoring_test.go checks the rendered resources.
+  - id: monitoring.security-metrics
+    title: The security dashboard shows sign-in failures and denials by reason, access requests, grants and webhook verdicts
+    requirements: [FR-MON-05]
+    status: planned
+    level: full
+    roles: [system-admin, access-approver, user-allowed, user-denied]
+    covers: {}
+    given: Prometheus scrapes the control plane and Grafana shows the ZeroRay security and access dashboard, as in monitoring.prometheus-operator.
+    steps:
+      - A user's sign-in fails at the identity provider (cancelled login), then the user signs in.
+      - The denied user opens an application that requires a second factor without one, and an application the policy denies.
+      - The user requests time-limited access; an approver approves it and an administrator revokes the temporary grant.
+      - The operator opens the ZeroRay security and access dashboard in Grafana.
+    expect:
+      - Failed sign-ins by reason show idp_error; sign-ins show one success.
+      - Denials by reason show second_factor_required and policy_denied.
+      - Access requests show created and approved; temporary grants show issued and revoked.
+      - No panel shows a user, a session or an application (ADR-0077).
+    note: Needs the Prometheus Operator and Grafana on k3d, like monitoring.prometheus-operator. Until then the counters are checked by unit tests (TestLoginRejections, TestMetricsCount, TestAccessRequestMetrics_FR_MON_05, TestWebhookAcceptedThenCallback) and their definitions and pre-initialized series by TestNamedReasons_FR_MON_05 and the live check TestMetricsExported_FR_MON_02_FR_MON_05.

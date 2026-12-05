@@ -8,18 +8,19 @@ Prometheus and Grafana" in the [administrator guide](../../docs/manuals/admin-gu
 
 - `zeroray-overview.json`: a Grafana dashboard (schema 39, Grafana 10 or later) with health, traffic and
   latency, tunnels and remote sessions, and integrations (webhooks, SIEM backlog, recordings).
-- `zeroray-security.json`: the security-and-access dashboard: sign-ins and failed sign-ins, active
-  sessions, policy decisions, refused requests at the data plane, grants and renewals, revocations by
-  reason, stream rejects at data plane and ray, access requests, approvals and temporary grant
-  revocations, webhook calls and pushed verdicts, admin changes and refused Admin API calls, rays, audit
-  events and the SIEM backlog. Metric labels never carry users, sessions or applications
-  (`api/spec/observability.md` section 3.2); those breakdowns are in the admin UI and the audit log.
+- `zeroray-security.json`: the security-and-access dashboard: sign-ins and failed sign-ins by reason,
+  active sessions, policy decisions and denials by reason (with the second-factor denials), refused
+  requests at the data plane, grants and renewals, revocations by reason, stream rejects at data plane and
+  ray, access requests and temporary grants, webhook calls and verdicts, admin changes and refused Admin
+  API calls, rays, audit events and the SIEM backlog. Metric labels never carry users, sessions or
+  applications (`api/spec/observability.md` section 3.2, ADR-0077); those breakdowns, such as decisions
+  per application, are in the admin UI and the audit log.
 - `zeroray-alerts.yaml`: Prometheus alerting rules for readiness, certificate expiry, open dashboard
   issues, edge links and tunnels, the latency targets NFR-PERF-02 (20 ms) and NFR-PERF-03 (10 ms), error
   ratio, webhook failures, SIEM backlog and recording failures. Load it through `rule_files`, or wrap the
   `groups` in a `PrometheusRule` resource for the Prometheus Operator (the chart does this).
 - `metrics-after-event.yaml`: the metrics the dashboards and rules use that a scrape shows only after an
-  event (a webhook call, a configured SIEM destination, a stream reject), with that event. Panels that
+  event (a webhook call or verdict, a configured SIEM destination, a stream reject), with that event. Panels that
   use them stay empty until it happens.
 
 Import a dashboard and pick the Prometheus data source in its `datasource` variable. Scrape each

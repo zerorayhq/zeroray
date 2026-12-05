@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -28,6 +29,7 @@ import (
 	"github.com/zerorayhq/zeroray/internal/contracts"
 	"github.com/zerorayhq/zeroray/internal/platform/envelope"
 	"github.com/zerorayhq/zeroray/internal/platform/logging"
+	platformmetrics "github.com/zerorayhq/zeroray/internal/platform/metrics"
 	"github.com/zerorayhq/zeroray/internal/platform/migrate"
 	"github.com/zerorayhq/zeroray/internal/platform/pgtest"
 )
@@ -240,6 +242,7 @@ type harness struct {
 	conn     *grpc.ClientConn
 	cfg      Config
 	kp       *envelope.SoftwareProvider
+	metrics  *platformmetrics.ControlPlane
 }
 
 var portalURL = "https://portal.example.org"
@@ -275,6 +278,7 @@ func newHarness(t *testing.T, mod func(*Config)) *harness {
 		revoker:  &recordingRevoker{},
 		settings: &fakeSettings{},
 		logs:     &syncBuffer{},
+		metrics:  platformmetrics.NewControlPlane(prometheus.NewRegistry()),
 	}
 	logger, err := logging.New(h.logs, logging.Options{Level: "debug", Component: "controlplane"})
 	if err != nil {
@@ -295,7 +299,7 @@ func newHarness(t *testing.T, mod func(*Config)) *harness {
 	}
 	h.s, err = New(Deps{
 		DB: pool, Envelope: env, Audit: h.audit, Revoker: h.revoker, Settings: h.settings,
-		Applications: fakeApps{}, Logger: logger, Now: h.clock.Now,
+		Applications: fakeApps{}, Logger: logger, Now: h.clock.Now, Metrics: h.metrics,
 	}, h.cfg)
 	if err != nil {
 		t.Fatal(err)

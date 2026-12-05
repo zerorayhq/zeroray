@@ -131,6 +131,8 @@ type Service struct {
 	temp     TemporaryAccessStore
 	persons  PersonReader
 	settings contracts.SettingsReader
+
+	metrics *metrics
 }
 
 // New builds the service.
@@ -187,7 +189,7 @@ func New(cfg Config) (*Service, error) {
 		store: cfg.Store, applications: cfg.Applications, identities: cfg.Identities,
 		ruleTypes: cfg.RuleTypes, now: cfg.Now, log: cfg.Logger,
 		enrich: enricher{countries: cfg.Countries}, geo: geo,
-		temp: temp, persons: cfg.Persons, settings: cfg.Settings,
+		temp: temp, persons: cfg.Persons, settings: cfg.Settings, metrics: m,
 	}
 	s.revocations = NewRevocations(cfg.Store, cfg.SessionStore, cfg.Now, cfg.Logger)
 	s.webhooks = newWebhooks(cfg.Store, cfg.Secrets, cfg.WebhookCallbackURL, cfg.Now, cfg.Logger)

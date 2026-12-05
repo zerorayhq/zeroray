@@ -177,6 +177,7 @@ func (a *AccessRequestService) CreateAccessRequest(ctx context.Context, req *edg
 		targets = nil
 	}
 	var out AccessRequestRecord
+	staleExpired := 0
 	err = s.temp.tx(ctx, func(tx pgx.Tx) error {
 		if err := lockUserApplication(ctx, tx, userID, optID(app.Id)); err != nil {
 			return err
@@ -218,9 +219,14 @@ func (a *AccessRequestService) CreateAccessRequest(ctx context.Context, req *edg
 		if err := rows.Err(); err != nil {
 			return err
 		}
+		staleExpired = 0
 		for _, id := range stale {
-			if err := expireRequest(ctx, tx, id, now, targets); err != nil {
+			done, err := expireRequest(ctx, tx, id, now, targets)
+			if err != nil {
 				return err
+			}
+			if done {
+				staleExpired++
 			}
 		}
 		r := AccessRequestRecord{
@@ -253,6 +259,8 @@ func (a *AccessRequestService) CreateAccessRequest(ctx context.Context, req *edg
 		s.log.ErrorContext(ctx, "create access request", "err", err, "application_id", req.GetApplicationId())
 		return nil, unavailable("access request store")
 	}
+	s.metrics.accessRequest(requestExpired, staleExpired)
+	s.metrics.accessRequest(requestCreated, 1)
 	s.log.InfoContext(ctx, "access request created", "access_request_id", out.ID, "application_id", out.ApplicationID,
 		"session_id", out.SessionID)
 	return &edgev1.CreateAccessRequestResponse{Result: &edgev1.CreateAccessRequestResponse_AccessRequest{
@@ -342,6 +350,7 @@ func (a *AccessRequestService) CancelAccessRequest(ctx context.Context, req *edg
 		s.log.ErrorContext(ctx, "cancel access request", "err", err)
 		return nil, unavailable("access request store")
 	}
+	s.metrics.accessRequest(requestCancelled, 1)
 	return &edgev1.CancelAccessRequestResponse{AccessRequest: s.userRequest(ctx, out, now, nil)}, nil
 }
 

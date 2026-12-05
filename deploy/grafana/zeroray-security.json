@@ -13,7 +13,7 @@
     "from": "now-6h",
     "to": "now"
   },
-  "description": "Sign-ins, access decisions, revocations, access requests, webhooks, admin changes, rays and audit export of a ZeroRay deployment scraped by Prometheus (api/spec/observability.md). Identities and applications are in the admin UI and the audit log, never in metric labels.",
+  "description": "Sign-ins, access decisions and denials, revocations, access requests and temporary grants, webhooks, admin changes, rays and audit export of a ZeroRay deployment scraped by Prometheus (api/spec/observability.md). Identities and applications are in the admin UI and the audit log, never in metric labels (ADR-0077).",
   "templating": {
     "list": [
       {
@@ -79,7 +79,7 @@
       "id": 3,
       "type": "stat",
       "title": "Sign-ins in the last hour",
-      "description": "Completed portal sign-ins (AuthService.CompleteLogin answered OK).",
+      "description": "Sign-ins through an identity provider that created a portal or admin session.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -97,7 +97,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(zeroray_controlplane_grpc_requests_total{grpc_service=\"zeroray.edge.v1.AuthService\",grpc_method=\"CompleteLogin\",grpc_code=\"OK\"}[1h])) or vector(0)",
+          "expr": "sum(increase(zeroray_controlplane_logins_total{outcome=\"success\"}[1h])) or vector(0)",
           "legendFormat": "signed in"
         }
       ],
@@ -111,7 +111,7 @@
       "id": 4,
       "type": "stat",
       "title": "Failed sign-ins in the last hour",
-      "description": "CompleteLogin answered with an error: a failed, expired or replayed login, an identity provider error, a forced re-authentication without a new login, or rate limiting. The panel below splits them by gRPC code.",
+      "description": "Sign-ins that created no session, for any reason (see Failed sign-ins by reason).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -129,7 +129,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(zeroray_controlplane_grpc_requests_total{grpc_service=\"zeroray.edge.v1.AuthService\",grpc_method=\"CompleteLogin\",grpc_code!=\"OK\"}[1h])) or vector(0)",
+          "expr": "sum(increase(zeroray_controlplane_logins_total{outcome=\"failure\"}[1h])) or vector(0)",
           "legendFormat": "failed"
         }
       ],
@@ -174,8 +174,8 @@
     {
       "id": 6,
       "type": "timeseries",
-      "title": "Sign-ins by result",
-      "description": "CompleteLogin calls by gRPC code (IF-2 AuthService): OK signed in; Unauthenticated a failed, expired, replayed or unbound login or an identity provider error; FailedPrecondition a forced re-authentication (second factor) without a new login; ResourceExhausted rate limited. The metrics carry no deny reason or user.",
+      "title": "Sign-ins and failures by reason",
+      "description": "Sign-ins by outcome and failed sign-ins by reason (observability.md section 3.4). idp_error is an error answer of the identity provider, for example a cancelled login; browser_binding_mismatch and invalid_state are callbacks that do not belong to the browser or the login transaction.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -193,8 +193,17 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (grpc_code) (rate(zeroray_controlplane_grpc_requests_total{grpc_service=\"zeroray.edge.v1.AuthService\",grpc_method=\"CompleteLogin\"}[$__rate_interval]))",
-          "legendFormat": "{{grpc_code}}"
+          "expr": "sum by (outcome) (rate(zeroray_controlplane_logins_total[$__rate_interval]))",
+          "legendFormat": "{{outcome}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (reason) (rate(zeroray_controlplane_login_failures_total[$__rate_interval]))",
+          "legendFormat": "failed: {{reason}}"
         }
       ],
       "fieldConfig": {
@@ -332,8 +341,8 @@
     {
       "id": 11,
       "type": "timeseries",
-      "title": "Access checks by result",
-      "description": "AccessService.Authorize calls of the data planes by gRPC code; a deny is an OK answer, errors mean the check itself failed.",
+      "title": "Denials by reason",
+      "description": "Denied policy decisions by IF-2 deny reason. second_factor_required counts the second-factor denials (ADR-0065); policy_denied and no_policy are users without access. Denials per application are in the admin UI dashboard and the audit log, not in metrics (ADR-0077).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -351,8 +360,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (grpc_code) (rate(zeroray_controlplane_grpc_requests_total{grpc_service=\"zeroray.edge.v1.AccessService\",grpc_method=\"Authorize\"}[$__rate_interval]))",
-          "legendFormat": "{{grpc_code}}"
+          "expr": "sum by (reason) (rate(zeroray_controlplane_policy_denials_total[$__rate_interval]))",
+          "legendFormat": "{{reason}}"
         }
       ],
       "fieldConfig": {
@@ -499,8 +508,8 @@
     {
       "id": 16,
       "type": "timeseries",
-      "title": "Access requests by users",
-      "description": "CreateAccessRequest and CancelAccessRequest calls from the portal (IF-2 AccessRequestService), by gRPC code. Refusals the user can act on (already allowed, pending, out of range) are OK answers.",
+      "title": "Access requests",
+      "description": "Access requests created by users and cancelled by them, approved or rejected by approvers, or expired at their decision deadline (ADR-0069).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -518,8 +527,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (grpc_method, grpc_code) (rate(zeroray_controlplane_grpc_requests_total{grpc_service=\"zeroray.edge.v1.AccessRequestService\",grpc_method=~\"CreateAccessRequest|CancelAccessRequest\"}[$__rate_interval]))",
-          "legendFormat": "{{grpc_method}} {{grpc_code}}"
+          "expr": "sum by (reason) (rate(zeroray_controlplane_access_requests_total[$__rate_interval]))",
+          "legendFormat": "{{reason}}"
         }
       ],
       "fieldConfig": {
@@ -533,8 +542,8 @@
     {
       "id": 17,
       "type": "timeseries",
-      "title": "Approvals, rejections and grant revocations",
-      "description": "Admin API decisions on access requests and revocations of temporary grants, by operation and status.",
+      "title": "Temporary grants",
+      "description": "Temporary grants issued on approval, revoked by an administrator or expired at their end (ADR-0069). The access grants that depended on a revoked or expired temporary grant appear under Revocations by reason as temporary_access_ended.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -552,8 +561,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (route, code) (rate(zeroray_controlplane_http_requests_total{route=~\"/api/admin/v1/(access-requests/.+:(approve|reject)|temporary-grants/.+:revoke)\"}[$__rate_interval]))",
-          "legendFormat": "{{route}} {{code}}"
+          "expr": "sum by (reason) (rate(zeroray_controlplane_temporary_grants_total[$__rate_interval]))",
+          "legendFormat": "{{reason}}"
         }
       ],
       "fieldConfig": {
@@ -614,8 +623,8 @@
     {
       "id": 20,
       "type": "timeseries",
-      "title": "Pushed webhook verdicts",
-      "description": "Verdicts that webhook endpoints pushed to the webhook API (asynchronous answers to a 202), by HTTP status.",
+      "title": "Webhook verdicts by endpoint",
+      "description": "Verdicts of the webhook endpoints (IF-9): allow or deny answered or pushed, pending for a call answered with 202 whose verdict follows as a push. Panel Webhook calls shows failed calls.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -633,8 +642,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (code) (rate(zeroray_controlplane_http_requests_total{route=\"/api/webhook/v1/verdicts\"}[$__rate_interval]))",
-          "legendFormat": "{{code}}"
+          "expr": "sum by (endpoint, outcome) (rate(zeroray_controlplane_webhook_verdicts_total[$__rate_interval]))",
+          "legendFormat": "{{endpoint}} {{outcome}}"
         }
       ],
       "fieldConfig": {

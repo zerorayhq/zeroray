@@ -297,7 +297,7 @@ func plugIdentityAndPolicy(p *Plugged, d pluginDeps, auditSink contracts.AuditSi
 	ids, err := identity.New(identity.Deps{
 		DB: d.pool, Envelope: d.env, Audit: auditSink, Revoker: revoker,
 		Settings: d.readers, Applications: d.readers, Notifier: configdist.Notifier{Store: d.store},
-		Logger: d.logger.With("subsystem", "identity"),
+		Logger: d.logger.With("subsystem", "identity"), Metrics: d.cpMetrics,
 	}, d.cfg.Identity)
 	if err != nil {
 		return err

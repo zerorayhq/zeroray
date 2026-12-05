@@ -12,3 +12,4 @@ zeroray_controlplane_webhook_calls_total: a policy with a webhook rule calls a w
 zeroray_controlplane_siem_backlog_events: a SIEM destination is configured (FR-AUD-03)
 zeroray_dataplane_stream_rejects_total: a data plane answers a stream with StreamReject (IF-3), for example for an expired or revoked grant
 zeroray_ray_stream_rejects_total: a ray rejects a stream (IF-5 rejection codes), for example a target outside its allow-list
+zeroray_controlplane_webhook_verdicts_total: a webhook endpoint answers or pushes a verdict, or answers a call with 202 (IF-9)
