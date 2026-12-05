@@ -131,6 +131,73 @@ func TestReplacedMatching(t *testing.T) {
 			},
 			hidden: []string{"zeroray-dataplane-aaa-s2"},
 		},
+		{
+			// Names without "-" share the empty generation: replicas
+			// started together are a cohort, so a young one that dies
+			// is shown down (#142).
+			name: "dash-free names started together, one dies young",
+			kind: kindDataPlane,
+			now:  "5m",
+			rows: []rep{
+				{"dp1", "0s", "5m"},
+				{"dp2", "10s", "3m"},
+				{"dp3", "20s", "5m"},
+			},
+			hidden: nil,
+		},
+		{
+			// Dash-free peers first seen more than CohortWindow apart: the
+			// later one counts as the successor of a young replica that
+			// dies (known limitation, ADR-0030, #142).
+			name: "dash-free names started apart, one dies young (known limitation)",
+			kind: kindDataPlane,
+			now:  "5m",
+			rows: []rep{
+				{"dp1", "0s", "3m"},
+				{"dp2", "2m", "5m"},
+			},
+			hidden: []string{"dp1"},
+		},
+		{
+			// Non-Kubernetes names whose prefixes differ are different
+			// generations, so a peer installed with a young replica that
+			// dies counts as its successor (known limitation, #142).
+			name: "non-Kubernetes names, one dies young (known limitation)",
+			kind: kindDataPlane,
+			now:  "5m",
+			rows: []rep{
+				{"edge-fra-1", "0s", "3m"},
+				{"edge-ams-1", "10s", "5m"},
+			},
+			hidden: []string{"edge-fra-1"},
+		},
+		{
+			// Two Deployments of the same kind installed together: their
+			// ReplicaSets are different generations, so a young replica of
+			// one is hidden by a later replica of the other (known
+			// limitation, ADR-0030, #142).
+			name: "two Deployments installed together, one dies young (known limitation)",
+			kind: kindDataPlane,
+			now:  "5m",
+			rows: []rep{
+				{"zeroray-dataplane-eu-7c9d5f8b4-e1x2a", "0s", "3m"},
+				{"zeroray-dataplane-us-5b6f7d9c8-u3y4b", "10s", "5m"},
+			},
+			hidden: []string{"zeroray-dataplane-eu-7c9d5f8b4-e1x2a"},
+		},
+		{
+			// The same two Deployments, but the replica dies more than
+			// ReplacementWindow after the other Deployment's replica was
+			// first seen: it is shown down (#142).
+			name: "two Deployments, loss after the replacement window",
+			kind: kindDataPlane,
+			now:  "12m",
+			rows: []rep{
+				{"zeroray-dataplane-eu-7c9d5f8b4-e1x2a", "0s", "10m"},
+				{"zeroray-dataplane-us-5b6f7d9c8-u3y4b", "10s", "12m"},
+			},
+			hidden: nil,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -167,6 +234,11 @@ func TestGeneration(t *testing.T) {
 		"controlplane-0":                    "controlplane",
 		"dp1":                               "",
 		"-x":                                "",
+		// Names of #142: two Deployments of one kind are two generations,
+		// and so are non-Kubernetes names with different prefixes.
+		"zeroray-dataplane-eu-7c9d5f8b4-e1x2a": "zeroray-dataplane-eu-7c9d5f8b4",
+		"zeroray-dataplane-us-5b6f7d9c8-u3y4b": "zeroray-dataplane-us-5b6f7d9c8",
+		"edge-fra-1":                           "edge-fra",
 	} {
 		if got := generation(key); got != want {
 			t.Errorf("generation(%q) = %q, want %q", key, got, want)
