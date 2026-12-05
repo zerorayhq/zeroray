@@ -12,6 +12,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import vuln_gate
 
@@ -39,6 +40,12 @@ def report(vulns, os_family="debian", os_name="13.8", eosl=False, target="img (d
 
 class VulnGateTest(unittest.TestCase):
     def setUp(self):
+        # The gate writes GitHub annotations when GITHUB_ACTIONS is true;
+        # these tests expect plain lines, also when they run in Actions.
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("GITHUB_ACTIONS", None)
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = self.tmp.name
         self.out = os.path.join(self.dir, "out")
@@ -119,11 +126,8 @@ class VulnGateTest(unittest.TestCase):
 
     def test_github_annotations_supply_chain(self):
         os.environ["GITHUB_ACTIONS"] = "true"
-        try:
-            self.run_gate(self.both(report([vuln("CVE-2026-1", "x", "CRITICAL", "2"),
-                                            vuln("CVE-2026-3", "y", "HIGH", "2")])))
-        finally:
-            del os.environ["GITHUB_ACTIONS"]
+        self.run_gate(self.both(report([vuln("CVE-2026-1", "x", "CRITICAL", "2"),
+                                        vuln("CVE-2026-3", "y", "HIGH", "2")])))
         self.assertIn("::error::ray: CRITICAL CVE-2026-1", self.stdout)
         self.assertIn("::warning::ray: HIGH CVE-2026-3", self.stdout)
 
