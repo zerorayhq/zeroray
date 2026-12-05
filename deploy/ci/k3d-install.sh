@@ -1138,7 +1138,18 @@ write_e2e_env() {
   echo "$pf" > "$dir/keycloak-port-forward.pid"
   check_host_keycloak
   create_tour_accounts "$dir/tour-secrets.json"
-  if [[ "$TOUR_KIT" == "1" ]]; then merge_tour_secret "$dir/tour-secrets.json" break_glass "$WORK/break-glass/tour.json"; fi
+  if [[ "$TOUR_KIT" == "1" ]]; then
+    merge_tour_secret "$dir/tour-secrets.json" break_glass "$WORK/break-glass/tour.json"
+    # The account of the sample remote-access targets (user demo), for the
+    # tour features that type target credentials at launch
+    # (capability target-account). The password goes through the
+    # environment, never a command line.
+    (umask 077; REMOTE_PASSWORD=$ZERORAY_E2E_REMOTE_PASSWORD python3 -c '
+import json, os
+print(json.dumps({"username": "demo", "password": os.environ["REMOTE_PASSWORD"]}))' > "$WORK/remote-target.json") \
+      || die "cannot write the remote target account"
+    merge_tour_secret "$dir/tour-secrets.json" remote_target "$WORK/remote-target.json"
+  fi
   local tmp="$E2E_ENV_FILE.tmp.$$"
   (
     umask 077

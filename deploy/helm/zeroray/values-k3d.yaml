@@ -99,7 +99,10 @@ keycloak:
     enabled: true
     # The end-to-end harness logs in with password and TOTP and enrolls
     # TOTP through the realm's CONFIGURE_TOTP action, so this profile keeps
-    # the test realm's own flow instead of a security key by default.
+    # the test realm's own flow instead of a security key by default: TOTP
+    # by default, a security key as the alternative, and a security key set
+    # up by users with the realm role zeroray-security-key (the feature
+    # tour's user-allowed).
     secondFactor: realm
     # A separate admin client, so that a person (the approver of the
     # access request scenario, ADR-0069) can log in to the admin UI;

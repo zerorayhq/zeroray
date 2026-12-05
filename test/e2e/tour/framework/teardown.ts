@@ -8,6 +8,12 @@
 //   them, then they are deleted.
 // - Run-scoped groups and users of this run at the identity provider
 //   (keycloak_admin) are deleted.
+// - With a kit hook (kit_cmd), its run-end command removes this run's rays,
+//   removes the data plane replicas the tour added and restores the replica
+//   count, and starts the recording store if a feature left it stopped.
+// - With a kit hook, whatever the level and UXT_SWEEP, the recording store
+//   is started (recording-storage start, idempotent), so that a run that
+//   stopped inside recordings.required-mode leaves it running.
 //
 // Each part runs on its own: a failure is logged, does not skip the other
 // part and never changes the run's result. Concurrent runs
@@ -16,6 +22,7 @@ import { request } from '@playwright/test';
 import { AdminApi, ApiError } from './api';
 import type { Browser } from './catalogue';
 import { KeycloakAdmin } from './keycloak';
+import { kitHook } from './kit';
 import { loadProfile, type Profile } from './profile';
 import type { RunInfo } from './run';
 import { loadSecrets, type Secrets } from './secrets';
@@ -33,6 +40,12 @@ export default async function globalTeardown(): Promise<void> {
   } finally {
     dropSessions(run.id);
   }
+  try {
+    const profile = loadProfile();
+    if (profile.kit_cmd && profile.kit_cmd !== 'none') await kitHook(profile, ['recording-storage', 'start']);
+  } catch (err) {
+    console.warn(`tour: starting the recording store at the end of the run failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 /** Runs each cleanup on its own, so that one failure does not skip the others. */
@@ -42,6 +55,7 @@ async function sweepRun(run: RunInfo): Promise<void> {
   const parts: [string, () => Promise<void>][] = [];
   if (secrets.accounts['system-admin']) parts.push(['enabled identity providers of this run', () => removeOwnProviders(run, profile, secrets)]);
   if (secrets.keycloak_admin) parts.push(['groups and users of this run at the identity provider', () => sweepOwnKeycloak(run, profile)]);
+  if (profile.kit_cmd !== 'none') parts.push(['kit hook', async () => void (await kitHook(profile, ['run-end', run.id]))]);
   for (const [what, fn] of parts) {
     try {
       await fn();

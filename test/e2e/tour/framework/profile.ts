@@ -49,7 +49,8 @@ export interface Profile {
   /**
    * Kit hook: a shell command the tour runs with a subcommand and its
    * arguments for changes no API offers (framework/kit.ts kitHook,
-   * kit/k3d-hook.sh), or none. Capability kit-ray.
+   * kit/k3d-hook.sh), or none. Capability kit-hook; a profile whose hook also
+   * starts run-scoped ray containers declares kit-ray in capabilities.
    */
   kit_cmd: string;
   browsers: Browser[];
