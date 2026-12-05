@@ -7,7 +7,8 @@
 # (GitHub Actions OIDC, Fulcio, Rekor, signatures stored on ghcr.io) and the
 # real verify.sh against this run's own identity. It also checks that the
 # release policy refuses the dry run's identity (the workflow is not
-# release.yml).
+# release.yml), and signs and verifies a SHA256SUMS as the release does
+# (sign.sh --blob, verify.sh --sums).
 #
 # Runs only on pull requests from branches of this repository that carry the
 # label "signing-dry-run" (adding the label starts it; later pushes re-run it).
@@ -128,6 +129,26 @@ jobs:
           grep -E -q "none of the expected identities matched|no matching CertificateIdentity" "$OUT/policy.log" \
             || { echo "::error::the release policy refused the dry run for another reason than its identity"; exit 1; }
           echo "release policy refused the dry-run identity, as expected"
+      - name: Signed SHA256SUMS over release-like assets (sign.sh --blob, verify.sh --sums)
+        run: |
+          # As the release's "Release checksums" step (issue #226): a checksum
+          # file over the assets, signed as a blob, verified against this run's
+          # identity, and refused once an asset changes.
+          rel="$OUT/release"
+          mkdir -p "$rel"
+          cp "$OUT/signing-dry-run-0.0.0-run.$GITHUB_RUN_ID.tgz" "$OUT/ctx/dry-run.txt" "$rel/"
+          (cd "$rel" && sha256sum -- * > SHA256SUMS)
+          deploy/supply-chain/sign.sh --blob "$rel/SHA256SUMS"
+          COSIGN_CERTIFICATE_IDENTITY="$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" \
+            deploy/supply-chain/verify.sh --sums "$rel/SHA256SUMS"
+          echo tampered >> "$rel/dry-run.txt"
+          if COSIGN_CERTIFICATE_IDENTITY="$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" \
+            deploy/supply-chain/verify.sh --sums "$rel/SHA256SUMS" 2>"$OUT/sums-tamper.log"; then
+            echo "::error::verify.sh --sums accepted a changed asset"; exit 1
+          fi
+          cat "$OUT/sums-tamper.log"
+          grep -q "does not match the sha256 in the signed SHA256SUMS" "$OUT/sums-tamper.log" \
+            || { echo "::error::verify.sh --sums refused the changed asset for another reason"; exit 1; }
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -135,6 +156,7 @@ jobs:
           path: |
             bin/dry-run/sbom/*.sigstore.json
             bin/dry-run/sbom/images.txt
+            bin/dry-run/release/SHA256SUMS*
             bin/dry-run/*.txt
             bin/dry-run/*.log
           if-no-files-found: ignore
