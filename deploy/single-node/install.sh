@@ -382,6 +382,10 @@ check_tls_files() {
     [[ -s "$f" && -r "$f" ]] || die "$f is empty or not readable"
   done
   openssl x509 -in "$TLS_CERT_FILE" -noout 2>/dev/null || die "TLS_CERT_FILE $TLS_CERT_FILE is not a PEM certificate"
+  # The front reads the key without a passphrase.
+  if grep -q -- '-----BEGIN ENCRYPTED PRIVATE KEY-----\|^Proc-Type: 4,ENCRYPTED' "$TLS_KEY_FILE"; then
+    die "TLS_KEY_FILE is encrypted with a passphrase; the front needs it unencrypted (openssl pkey -in <file> -out <new file>)"
+  fi
   [[ "$(openssl x509 -in "$TLS_CERT_FILE" -noout -pubkey 2>/dev/null)" == "$(openssl pkey -in "$TLS_KEY_FILE" -pubout 2>/dev/null)" ]] \
     || die "TLS_KEY_FILE does not belong to the certificate in TLS_CERT_FILE"
   openssl x509 -in "$TLS_CERT_FILE" -noout -checkend 86400 >/dev/null || die "the certificate in TLS_CERT_FILE expires within a day"
@@ -390,9 +394,18 @@ check_tls_files() {
       || die "the certificate in TLS_CERT_FILE does not cover $h (a wildcard *.$DOMAIN does)"
   done < <(front_hosts)
   if [[ -n "$TLS_CA_FILE" ]]; then
+    # Only certificates reach the chart (a ConfigMap): never a key.
+    ! grep -q -- 'PRIVATE KEY-----' "$TLS_CA_FILE" \
+      || die "TLS_CA_FILE $TLS_CA_FILE contains a private key; give only the root certificate"
     openssl x509 -in "$TLS_CA_FILE" -noout 2>/dev/null || die "TLS_CA_FILE $TLS_CA_FILE is not a PEM certificate"
     openssl verify -CAfile "$TLS_CA_FILE" -untrusted "$TLS_CERT_FILE" "$TLS_CERT_FILE" >/dev/null 2>&1 \
       || die "the certificate in TLS_CERT_FILE does not chain to TLS_CA_FILE"
+  else
+    # Without TLS_CA_FILE the chart gives the control plane no extra root,
+    # so the certificate must verify against the public CAs; a privately
+    # signed one would break every login (the issuer is behind the front).
+    openssl verify -untrusted "$TLS_CERT_FILE" "$TLS_CERT_FILE" >/dev/null 2>&1 \
+      || die "the certificate in TLS_CERT_FILE is not publicly trusted (it does not verify against the system CA store): set TLS_CA_FILE to its root"
   fi
   log "TLS: own certificate from $TLS_CERT_FILE${TLS_CA_FILE:+ (root $TLS_CA_FILE)} instead of Let's Encrypt"
 }
@@ -949,7 +962,11 @@ print(json.dumps(sorted(out, key=lambda c: (ipaddress.ip_network(c).version, ipa
   # A private CA's root: the control plane reaches the issuer
   # https://keycloak.<domain> through the front, which serves the own
   # certificate (TLS_CA_FILE).
-  [[ -z "$TLS_CA_FILE" ]] || args+=(--set-file "controlplane.extraRootCAs.pem=$TLS_CA_FILE")
+  if [[ -n "$TLS_CA_FILE" ]]; then
+    # Only the CERTIFICATE blocks of the file (check_tls_files refused keys).
+    awk '/-----BEGIN CERTIFICATE-----/{p=1} p{print} /-----END CERTIFICATE-----/{p=0}' "$TLS_CA_FILE" > "$STATE_DIR/front-root-ca.crt"
+    args+=(--set-file "controlplane.extraRootCAs.pem=$STATE_DIR/front-root-ca.crt")
+  fi
   [[ -z "$EXTRA_VALUES" ]] || args+=(-f "$EXTRA_VALUES")
   log "helm upgrade --install (break-glass token $([[ "$BREAK_GLASS" == true ]] && echo on || echo off))"
   "$HELM" upgrade --install "$RELEASE" "$CHART" --namespace "$RELEASE_NS" --create-namespace "${args[@]}" --timeout "$TIMEOUT" >/dev/null
@@ -1803,6 +1820,41 @@ publish_apps() {
   stop_admin_api
 }
 
+# Final self-check through the front, as a browser reaches it (the node's
+# own address, the host names of DOMAIN): the portal, the Admin API and the
+# issuer must answer with a certificate that verifies (TLS_CA_FILE, else
+# the system CA store). It waits, because the control plane has just
+# restarted (break-glass off) and Let's Encrypt may still be issuing the
+# certificates of portal and admin; after 5 minutes it names the host.
+verify_front() {
+  local node_ip deadline=$((SECONDS + ${VERIFY_FRONT_SECONDS:-300})) entry url want host code failing
+  node_ip=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}' | awk '{print $1}')
+  local checks=("https://portal.$DOMAIN/ 2-4" "https://$ADMIN_HOST/api/admin/v1/auth/login-options 200"
+    "$OIDC_ISSUER/.well-known/openid-configuration 200")
+  while :; do
+    failing=""
+    for entry in "${checks[@]}"; do
+      url=${entry% *}; want=${entry##* }
+      host=${url#https://}; host=${host%%/*}
+      code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 ${TLS_CA_FILE:+--cacert "$TLS_CA_FILE"} \
+        --resolve "$host:443:$node_ip" "$url" 2>/dev/null) || true
+      code=${code:-000}
+      if [[ "$want" == 2-4 ]]; then [[ "$code" =~ ^[234][0-9][0-9]$ ]] || failing+="${failing:+, }$url (HTTP $code)"
+      else [[ "$code" == "$want" ]] || failing+="${failing:+, }$url (HTTP $code)"; fi
+    done
+    if [[ -z "$failing" ]]; then
+      log "front: portal, Admin API and identity provider answer with trusted certificates"
+      return 0
+    fi
+    (( SECONDS < deadline )) || break
+    sleep 5
+  done
+  local hint="kubectl -n $FRONT_NS logs deploy/front"
+  if [[ -n "$TLS_CERT_FILE" ]]; then hint="check TLS_CERT_FILE${TLS_CA_FILE:+ and TLS_CA_FILE}; $hint"
+  else hint="are ports 80 and 443 of $PUBLIC_IP reachable for Let's Encrypt? $hint"; fi
+  die "not answering through the front after $(( ${VERIFY_FRONT_SECONDS:-300} / 60 )) minutes: $failing (HTTP 000: no connection or an untrusted certificate; $hint)"
+}
+
 summary() {
   log "done. Portal: https://portal.$DOMAIN/  Admin UI: https://$ADMIN_HOST/ (realm group zeroray-admins, for example alice; zeroray-policy-admins for policy editors)"
   log "users alice, bob, carol: passwords in Secret $CP_NS/zeroray-generated (alice-password, bob-password, carol-password); a second factor (TOTP or security key) is set up at the first login"
@@ -1878,7 +1930,7 @@ protected_path() {
 # STATE_DIR.
 installer_state_entry() {
   local f
-  case "$1" in "$STATE_SENTINEL"|*.tmp|resp.*|helm-v*-linux-*.tar.gz*|linux-amd64|linux-arm64) return 0 ;; esac
+  case "$1" in "$STATE_SENTINEL"|front-root-ca.crt|*.tmp|resp.*|helm-v*-linux-*.tar.gz*|linux-amd64|linux-arm64) return 0 ;; esac
   for f in "${LEGACY_STATE_FILES[@]}"; do [[ "$1" != "$f" ]] || return 0; done
   return 1
 }
@@ -2408,4 +2460,5 @@ wait_dataplane
 install_ray
 publish_apps
 disable_break_glass
+verify_front
 summary

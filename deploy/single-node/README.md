@@ -150,6 +150,8 @@ The script takes 5 to 15 minutes. It logs each step and does, in order:
 7. Starts one ray in the cluster and waits until it is online.
 8. Publishes the applications given in `APPS`, each with a policy for the realm group `engineering`.
 9. Turns the break-glass token off again and deletes it (also when a step fails).
+10. Checks the portal, the Admin API and Keycloak through the front with trusted certificates (waiting up to 5
+    minutes) and names the host that does not answer.
 
 Rerunning the script is safe: finished steps are skipped. Settings are environment variables:
 
@@ -193,9 +195,12 @@ sudo DOMAIN=zeroray.corp.example TLS_CERT_FILE=/root/tls/wildcard.crt TLS_KEY_FI
   `APPS`; a wildcard `*.<domain>` does. The installer checks the names, that the key belongs to the
   certificate, that it is valid for at least another day and, with `TLS_CA_FILE`, that it chains to that root,
   and stops before changing anything otherwise.
-- `TLS_CA_FILE` is needed when the certificate is not publicly trusted: the control plane reaches Keycloak at
-  `https://keycloak.<domain>` through the front and must trust the root. Browsers and ray hosts must trust it
-  as well (your company's devices usually do already).
+- `TLS_CA_FILE` is required when the certificate is not publicly trusted: the control plane reaches Keycloak at
+  `https://keycloak.<domain>` through the front and must trust the root. Without it the installer refuses a
+  certificate that does not verify against the server's CA store. Give the root certificate only; a file with
+  a private key is refused, and an encrypted `TLS_KEY_FILE` too (the front needs it without a passphrase).
+  Browsers and ray hosts must trust the root as well (your company's devices usually do already). Keep
+  `TLS_CA_FILE` on every rerun, also when you renew the certificate.
 - No Let's Encrypt, so ports 80 and 443 need not be reachable from the internet, only from the users. The names
   still have to resolve to the server (internal DNS, or `/etc/hosts` on a test machine).
 - Renewal is yours: rerun the installer with the new files before the certificate expires. A rerun without

@@ -54,6 +54,9 @@
 {{- if and $roots.pem (not (contains "-----BEGIN CERTIFICATE-----" $roots.pem)) }}
 {{- fail "controlplane.extraRootCAs.pem holds no PEM certificate" }}
 {{- end }}
+{{- if and $roots.pem (contains "PRIVATE KEY" $roots.pem) }}
+{{- fail "controlplane.extraRootCAs.pem contains a private key; give only certificates" }}
+{{- end }}
 {{- $hasRoots := or $roots.pem $roots.configMap }}
 {{- if $hasPrivCA }}
 {{- $_ := set $cfg "upstream_trust" (dict "private_ca_file" "/etc/zeroray/upstream-trust/private-ca.crt") }}

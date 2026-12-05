@@ -26,9 +26,10 @@ import (
 )
 
 type testCA struct {
-	cert *x509.Certificate
-	key  *ecdsa.PrivateKey
-	pem  []byte
+	cert   *x509.Certificate
+	key    *ecdsa.PrivateKey
+	pem    []byte
+	keyPEM []byte
 }
 
 func newTestCA(t *testing.T, name string) testCA {
@@ -45,7 +46,12 @@ func newTestCA(t *testing.T, name string) testCA {
 		t.Fatal(err)
 	}
 	cert, _ := x509.ParseCertificate(der)
-	return testCA{cert: cert, key: key, pem: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
+	kder, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return testCA{cert: cert, key: key, pem: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		keyPEM: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kder})}
 }
 
 // leaf writes a certificate for names signed by ca and its key; returns the paths.
@@ -93,23 +99,40 @@ func TestSingleNodeOwnCertificateChecks_NFR_OPS_01(t *testing.T) {
 	wild, wildKey := ca.leaf(t, dir, "wild", 30*24*time.Hour, "*.zeroray.test")
 	narrow, narrowKey := ca.leaf(t, dir, "narrow", 30*24*time.Hour, "portal.zeroray.test", "admin.zeroray.test", "keycloak.zeroray.test")
 	short, shortKey := ca.leaf(t, dir, "short", time.Hour, "*.zeroray.test")
+	// A root file that also holds the CA's private key.
+	caWithKey := filepath.Join(dir, "ca-with-key.pem")
+	write(t, caWithKey, append(append([]byte{}, ca.pem...), ca.keyPEM...))
+	// The certificate's key, encrypted with a passphrase.
+	encKey := filepath.Join(dir, "wild-enc.key")
+	if out, err := exec.Command("openssl", "pkey", "-in", wildKey, "-aes256", "-passout", "pass:test-only", "-out", encKey).CombinedOutput(); err != nil {
+		t.Fatalf("encrypt key: %v %s", err, out)
+	}
 	for _, tc := range []struct {
 		name, cert, key, ca, apps, want string
+		env                             []string
 	}{
-		{"wildcard with root", wild, wildKey, caFile, "wiki=http://10.0.0.2:80 jump=ssh://10.0.0.3:22", "TLS: own certificate"},
-		{"publicly trusted, no root", wild, wildKey, "", "", "TLS: own certificate"},
-		{"names without the application", narrow, narrowKey, caFile, "wiki=http://10.0.0.2:80", "does not cover wiki.zeroray.test"},
-		{"names, remote application only", narrow, narrowKey, caFile, "jump=ssh://10.0.0.3:22", "TLS: own certificate"},
-		{"key of another certificate", wild, narrowKey, caFile, "", "does not belong"},
-		{"other root", wild, wildKey, otherFile, "", "does not chain to TLS_CA_FILE"},
-		{"expires today", short, shortKey, caFile, "", "expires within a day"},
-		{"certificate only", wild, "", "", "", "set TLS_CERT_FILE and TLS_KEY_FILE together"},
-		{"root only", "", "", caFile, "", "set TLS_CERT_FILE and TLS_KEY_FILE together"},
-		{"not a certificate", wildKey, wildKey, "", "", "is not a PEM certificate"},
+		{"wildcard with root", wild, wildKey, caFile, "wiki=http://10.0.0.2:80 jump=ssh://10.0.0.3:22", "TLS: own certificate", nil},
+		// Without TLS_CA_FILE the control plane gets no extra root: a
+		// privately signed certificate would break every login (review of
+		// #212), so it is refused before anything changes.
+		{"private root, no TLS_CA_FILE", wild, wildKey, "", "", "not publicly trusted", nil},
+		// A root the system store trusts (openssl reads SSL_CERT_FILE as
+		// its default store) needs no TLS_CA_FILE.
+		{"root in the system store, no TLS_CA_FILE", wild, wildKey, "", "", "TLS: own certificate", []string{"SSL_CERT_FILE=" + caFile}},
+		{"root file with a private key", wild, wildKey, caWithKey, "", "contains a private key", nil},
+		{"encrypted key", wild, encKey, caFile, "", "encrypted with a passphrase", nil},
+		{"names without the application", narrow, narrowKey, caFile, "wiki=http://10.0.0.2:80", "does not cover wiki.zeroray.test", nil},
+		{"names, remote application only", narrow, narrowKey, caFile, "jump=ssh://10.0.0.3:22", "TLS: own certificate", nil},
+		{"key of another certificate", wild, narrowKey, caFile, "", "does not belong", nil},
+		{"other root", wild, wildKey, otherFile, "", "does not chain to TLS_CA_FILE", nil},
+		{"expires today", short, shortKey, caFile, "", "expires within a day", nil},
+		{"certificate only", wild, "", "", "", "set TLS_CERT_FILE and TLS_KEY_FILE together", nil},
+		{"root only", "", "", caFile, "", "set TLS_CERT_FILE and TLS_KEY_FILE together", nil},
+		{"not a certificate", wildKey, wildKey, "", "", "is not a PEM certificate", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, _ := runSourced(t, "", `DOMAIN=zeroray.test; check_tls_files && echo checked`,
-				"TLS_CERT_FILE="+tc.cert, "TLS_KEY_FILE="+tc.key, "TLS_CA_FILE="+tc.ca, "APPS="+tc.apps)
+			env := append([]string{"TLS_CERT_FILE=" + tc.cert, "TLS_KEY_FILE=" + tc.key, "TLS_CA_FILE=" + tc.ca, "APPS=" + tc.apps}, tc.env...)
+			r, _ := runSourced(t, "", `DOMAIN=zeroray.test; check_tls_files && echo checked`, env...)
 			if !strings.Contains(r.out, tc.want) {
 				t.Errorf("want %q in\n%s", tc.want, r.out)
 			}
@@ -193,7 +216,8 @@ install_front`, "STUB_LB=1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`--set-file "controlplane.extraRootCAs.pem=$TLS_CA_FILE"`,
+	for _, want := range []string{`--set-file "controlplane.extraRootCAs.pem=$STATE_DIR/front-root-ca.crt"`,
+		"disable_break_glass\nverify_front\nsummary",
 		`${TLS_CA_FILE:+--cacert "$TLS_CA_FILE"} --resolve "keycloak.$DOMAIN:443:$node_ip"`,
 		`configmap/front-backend-ca secret/front-tls`} {
 		if !strings.Contains(string(script), want) {
@@ -265,8 +289,51 @@ func TestControlPlaneExtraRootCAs_FR_IDN_01(t *testing.T) {
 		!strings.Contains(err.Error(), "not both") {
 		t.Errorf("pem and configMap together: %v", err)
 	}
+	withKey := filepath.Join(dir, "ca-with-key.pem")
+	ca := newTestCA(t, "Key root")
+	write(t, withKey, append(append([]byte{}, ca.pem...), ca.keyPEM...))
+	if _, err := render(t, append(base, "--set-file", "controlplane.extraRootCAs.pem="+withKey)...); err == nil ||
+		!strings.Contains(err.Error(), "private key") {
+		t.Errorf("pem with a private key: %v", err)
+	}
 	if _, err := render(t, append(base, "--set", "controlplane.extraRootCAs.pem=nonsense")...); err == nil ||
 		!strings.Contains(err.Error(), "no PEM certificate") {
 		t.Errorf("no PEM: %v", err)
+	}
+}
+
+// TestSingleNodeVerifyFront_FR_IDN_01: before it prints "done", the
+// installer checks portal, Admin API and issuer through the front at the
+// node's address, with the run's root when TLS_CA_FILE is set, and names
+// what does not answer (review of #212).
+func TestSingleNodeVerifyFront_FR_IDN_01(t *testing.T) {
+	const fake = `curl() {
+  echo "curl $*" >> "$STUB_LOG"
+  case "$*" in
+    *admin.zeroray.test*) echo "${ADMIN_CODE:-200}" ;;
+    *portal.zeroray.test*) echo 302 ;;
+    *) echo 200 ;;
+  esac
+}
+DOMAIN=zeroray.test ADMIN_HOST=admin.$DOMAIN OIDC_ISSUER=https://keycloak.$DOMAIN/realms/$REALM PUBLIC_IP=10.0.0.9
+verify_front && echo verified`
+	r, _ := runSourced(t, "", fake, "TLS_CERT_FILE=/x/tls.crt", "TLS_CA_FILE=/x/ca.crt")
+	if !strings.Contains(r.out, "verified") {
+		t.Fatalf("all answering: not verified\n%s", r.out)
+	}
+	for _, want := range []string{"--cacert /x/ca.crt --resolve portal.zeroray.test:443:",
+		"https://admin.zeroray.test/api/admin/v1/auth/login-options",
+		"https://keycloak.zeroray.test/realms/zeroray-dev/.well-known/openid-configuration"} {
+		if !strings.Contains(r.calls, want) {
+			t.Errorf("no check with %q\n%s", want, r.calls)
+		}
+	}
+	r, _ = runSourced(t, "", fake, "ADMIN_CODE=502", "VERIFY_FRONT_SECONDS=0")
+	if strings.Contains(r.out, "verified") || !strings.Contains(r.out, "https://admin.zeroray.test/api/admin/v1/auth/login-options (HTTP 502)") ||
+		!strings.Contains(r.out, "Let's Encrypt") {
+		t.Errorf("admin 502 on the Let's Encrypt path:\n%s", r.out)
+	}
+	if strings.Contains(r.calls, "--cacert") {
+		t.Errorf("--cacert without TLS_CA_FILE\n%s", r.calls)
 	}
 }

@@ -167,7 +167,11 @@ controlplane:
   # amendment). Inline PEM ("pem"), or a ConfigMap in the control plane
   # namespace ("configMap" with the PEM under "key"), not both. Mounted
   # read-only at /etc/zeroray/extra-roots and added through SSL_CERT_DIR;
-  # the system bundle of the image stays trusted.
+  # the system bundle of the image stays trusted. A change of "pem" rolls
+  # the control plane; a change inside your own ConfigMap does not (Go
+  # reads the roots once at start): restart the control plane after it
+  # (kubectl -n <namespace> rollout restart deployment/zeroray-controlplane).
+  # A value with a private key is refused.
   extraRootCAs:
     pem: ""
     configMap: ""

@@ -215,6 +215,14 @@ in the same position.
    bundle file stays trusted). The value is process wide, not limited to the identity provider; a dedicated
    CA setting of the identity provider in the Admin API would be a contract change and is not needed for this.
 3. The DNS check stays: the names must resolve to `PUBLIC_IP` on the host, through DNS or `/etc/hosts`.
+4. Without `TLS_CA_FILE` the certificate must verify against the host's CA store; otherwise the installer
+   stops before changing anything (a rerun without the root would drop it from the control plane and break
+   every login). `TLS_CA_FILE` and `controlplane.extraRootCAs.pem` must not hold a private key, and only the
+   certificate blocks reach the chart. An encrypted `TLS_KEY_FILE` is refused with that reason.
+5. Before it prints "done", every installation (own certificate or Let's Encrypt) checks the portal, the Admin
+   API and the issuer through the front at the node's address with trusted certificates, waiting up to five
+   minutes (the control plane has just restarted, and Let's Encrypt may still be issuing), and names the host
+   that does not answer.
 
 **Consequences.** The nightly workflow installs on the runner with `*.zeroray.test` in `/etc/hosts` and a CA
 made for the run (`deploy/ci/nightly/single-node.sh`). Browsers must trust the operator's root themselves; the
