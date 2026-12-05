@@ -25,7 +25,24 @@ env:
   IMAGE_PREFIX: ghcr.io/zerorayhq/zeroray
 
 jobs:
+  # Release gate (NFR-QA-02, issue #158): the feature tour on k3d with every
+  # non-passing feature failing the run, and the nightly workflow's scoped
+  # profiles for the features the k3d install cannot provide.
+  tour-gate:
+    name: Feature tour release gate (NFR-QA-02)
+    uses: ./.github/workflows/e2e.yml
+    with:
+      tour_require_all_pass: true
+    permissions:
+      contents: read
+  nightly-gate:
+    name: Nightly tour profiles (NFR-QA-02)
+    uses: ./.github/workflows/nightly.yml
+    permissions:
+      contents: read
+
   release:
+    needs: [tour-gate, nightly-gate]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     environment: release

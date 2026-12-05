@@ -40,7 +40,7 @@ with the label `full-e2e`; plain pull request CI stays as it is.
 2. Tag that commit (`git tag v0.1.0 && git push origin v0.1.0`), or start the `Release` workflow from the Actions tab on `main` with the tag as input; the run then tags the head of `main` itself. `ci/scripts/release_meta.py` checks the tag
    (SemVer, no build metadata) and derives the version; versions with major 0 or a pre-release suffix are
    marked as pre-releases.
-3. The `Release` workflow refuses a tag without release notes or one that is not on `main`.
+3. The `Release` workflow refuses a tag without release notes or one that is not on `main`, and publishes only after its release gate passes: the end-to-end workflow with `tour_require_all_pass` and the nightly workflow (NFR-QA-02).
 
 Signing: create a cosign key pair, commit `deploy/supply-chain/cosign.pub`, and store `COSIGN_PRIVATE_KEY` and
 `COSIGN_PASSWORD` as secrets of the `release` environment. Until then releases are published unsigned, and the
