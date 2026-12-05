@@ -134,6 +134,7 @@ async function capabilities(profile: Profile, secrets: Secrets): Promise<Capabil
   if (profile.siem_sink !== 'none') out.add('siem-sink');
   if (profile.webhook_stub !== 'none') out.add('webhook-stub');
   if (profile.kit_cmd !== 'none') out.add('kit-ray');
+  if (profile.acme_directory !== 'none' && profile.acme_domain !== 'none') out.add('acme');
   if (secrets.keycloak_admin) out.add('keycloak-admin');
   if (secrets.break_glass) out.add('break-glass');
   const ctx = await request.newContext({ ignoreHTTPSErrors: profile.tls_insecure || Boolean(profile.ca_file) });

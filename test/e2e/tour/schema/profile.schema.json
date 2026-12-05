@@ -127,6 +127,14 @@
       "type": "string",
       "description": "none, or the URL of a webhook stub the tour can read back."
     },
+    "acme_directory": {
+      "type": "string",
+      "description": "none, or the URL of an ACME directory the control plane can reach and whose CA validates tls-alpn-01 against the data plane. With acme_domain it gives capability acme."
+    },
+    "acme_domain": {
+      "type": "string",
+      "description": "none, or the domain under which run-scoped host names (<run-scoped name>.<domain>) resolve to the data plane for the ACME server, so TLS-ALPN-01 validation reaches it."
+    },
     "kit_cmd": {
       "type": "string",
       "description": "none, or the kit hook: a shell command, run from test/e2e/tour, that takes a subcommand and its arguments (recording-storage stop|start, ...; kit/k3d-hook.sh) for changes to the installation that no API offers. Its presence gives capability kit-ray."

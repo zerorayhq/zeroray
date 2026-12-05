@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
 	"github.com/zerorayhq/zeroray/internal/controlplane/core/adminapi"
+	"github.com/zerorayhq/zeroray/internal/controlplane/core/edgelink"
 	"github.com/zerorayhq/zeroray/internal/controlplane/core/store"
 )
 
@@ -324,13 +326,26 @@ type ConfigService struct {
 	D *Distributor
 	// ReadyTimeout bounds how long a stream waits for the first build.
 	ReadyTimeout time.Duration
+	// Streams records the streams of identified data plane replicas and
+	// their capabilities (ADR-0076); nil records nothing.
+	Streams *Streams
 }
 
 // WatchConfig sends a full snapshot, then a delta for every change: a
 // configuration change carries the new revision, a tunnel map change alone
 // keeps it (section 6.2).
-func (c *ConfigService) WatchConfig(_ *edgev1.WatchConfigRequest, stream edgev1.ConfigService_WatchConfigServer) error {
+//
+// ACME challenges reach only a data plane that advertises
+// CapabilityAcmeChallenges; for any other they are left out of snapshots
+// and deltas (ADR-0053 decisions 5 and 6).
+func (c *ConfigService) WatchConfig(req *edgev1.WatchConfigRequest, stream edgev1.ConfigService_WatchConfigServer) error {
 	ctx := stream.Context()
+	acme := slices.Contains(req.GetCapabilities(), CapabilityAcmeChallenges)
+	if c.Streams != nil {
+		if dp, ok := edgelink.ReplicaFrom(ctx); ok && dp != "" {
+			defer c.Streams.open(dp, req.GetCapabilities())()
+		}
+	}
 	timeout := c.ReadyTimeout
 	if timeout == 0 {
 		timeout = 10 * time.Second
@@ -345,9 +360,13 @@ func (c *ConfigService) WatchConfig(_ *edgev1.WatchConfigRequest, stream edgev1.
 		return status.Error(codes.Unavailable, "configuration is not ready yet")
 	}
 	sent := c.D.latest()
+	first := sent.snapshot()
+	if !acme {
+		first.AcmeChallenges = nil
+	}
 	if err := stream.Send(&edgev1.WatchConfigResponse{
 		Revision: sent.revision,
-		Update:   &edgev1.WatchConfigResponse_Snapshot{Snapshot: sent.snapshot()},
+		Update:   &edgev1.WatchConfigResponse_Snapshot{Snapshot: first},
 	}); err != nil {
 		return err
 	}
@@ -362,6 +381,9 @@ func (c *ConfigService) WatchConfig(_ *edgev1.WatchConfigRequest, stream edgev1.
 		}
 		next := c.D.latest()
 		changes := Diff(sent, next)
+		if !acme {
+			changes = slices.DeleteFunc(changes, isAcmeChange)
+		}
 		if len(changes) == 0 && next.revision == sent.revision {
 			continue
 		}

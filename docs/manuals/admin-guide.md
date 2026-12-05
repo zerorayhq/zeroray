@@ -500,9 +500,11 @@ Sources:
   wildcards allowed), the *ACME directory URL* (for example Let's Encrypt
   `https://acme-v02.api.letsencrypt.org/directory`), the *Challenge type* and an *ACME account email*.
   **DNS-01** (default, required for wildcards) needs a *DNS provider* configured on the control plane,
-  currently `google-cloud-dns` (Helm values `controlplane.pki.acme.googleCloudDNS`). HTTP-01 and TLS-ALPN-01
-  are answered by the data plane replicas where the installation supports it; otherwise the form answers
-  that the challenge is not available. Certificates renew automatically at two thirds of their lifetime.
+  currently `google-cloud-dns` (Helm values `controlplane.pki.acme.googleCloudDNS`). **TLS-ALPN-01** is
+  answered by every data plane replica on port 443, so the ACME server must reach the data plane under each
+  host name; no wildcards. While a connected data plane replica runs a version that cannot answer it, the
+  order fails and is retried. HTTP-01 is not offered (no inbound port 80); the form answers that the
+  challenge is not available. Certificates renew automatically at two thirds of their lifetime.
 - **Upload**: paste the certificate chain and the private key (PEM). Renew by uploading a new one.
 - **Self-signed**: for tests only.
 

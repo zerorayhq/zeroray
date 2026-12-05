@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -58,16 +59,19 @@ type TunnelReport struct {
 	Report              []byte // serialized edgev1.ReportTunnelsRequest
 	ControlPlaneReplica string
 	UpdatedAt           time.Time
+	// ConfigRevision is the report's config_revision, kept in its own
+	// column for the ACME challenge publisher (ADR-0076).
+	ConfigRevision uint64
 }
 
 // PutTunnelReport stores the latest full tunnel state of a data plane
 // replica, bumps the tunnel map generation and announces it (ADR-0017).
 func PutTunnelReport(ctx context.Context, q Querier, r TunnelReport) error {
-	if _, err := q.Exec(ctx, `INSERT INTO dataplane_tunnel_reports (replica_id, peer_address, report, controlplane_replica, updated_at)
-		VALUES ($1, $2, $3, $4, now())
+	if _, err := q.Exec(ctx, `INSERT INTO dataplane_tunnel_reports (replica_id, peer_address, report, controlplane_replica, config_revision, updated_at)
+		VALUES ($1, $2, $3, $4, $5, now())
 		ON CONFLICT (replica_id) DO UPDATE SET peer_address = EXCLUDED.peer_address, report = EXCLUDED.report,
-			controlplane_replica = EXCLUDED.controlplane_replica, updated_at = now()`,
-		r.ReplicaID, r.PeerAddress, r.Report, r.ControlPlaneReplica); err != nil {
+			controlplane_replica = EXCLUDED.controlplane_replica, config_revision = EXCLUDED.config_revision, updated_at = now()`,
+		r.ReplicaID, r.PeerAddress, r.Report, r.ControlPlaneReplica, int64(min(r.ConfigRevision, math.MaxInt64))); err != nil {
 		return err
 	}
 	if _, err := q.Exec(ctx, `SELECT nextval('tunnel_map_generation')`); err != nil {

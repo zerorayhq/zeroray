@@ -95,6 +95,8 @@ type harness struct {
 	linkFixture *linkFixture
 	// snapHook adjusts the configuration snapshot.
 	snapHook func(*edgev1.ConfigSnapshot)
+	// watchReq is the latest WatchConfigRequest the edge sent.
+	watchReq atomic.Pointer[edgev1.WatchConfigRequest]
 }
 
 // harnessOption adjusts the harness or the edge options before start.
@@ -287,7 +289,8 @@ func (h *harness) grant(token, app string, rc *edgev1.RequestContext) *edgev1.Ac
 func (h *harness) programAPI() {
 	valid := func(tok string) bool { return tok == aliceToken || tok == bobToken }
 	h.api.Handle(edgev1.ConfigService_WatchConfig_FullMethodName, fakes.ServerStream(
-		func(ctx context.Context, _ *edgev1.WatchConfigRequest, send func(*edgev1.WatchConfigResponse) error) error {
+		func(ctx context.Context, req *edgev1.WatchConfigRequest, send func(*edgev1.WatchConfigResponse) error) error {
+			h.watchReq.Store(req)
 			if err := send(h.snapshot()); err != nil {
 				return err
 			}

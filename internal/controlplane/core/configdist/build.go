@@ -144,6 +144,9 @@ func (b *Builder) Build(ctx context.Context) (*edgev1.ConfigSnapshot, uint64, er
 	if snap.IdentityProviders, err = b.identityProviders(ctx); err != nil {
 		return nil, 0, err
 	}
+	if snap.AcmeChallenges, err = acmeChallenges(ctx, q, b.now()); err != nil {
+		return nil, 0, err
+	}
 
 	reachable := map[string]bool{}
 	for _, a := range apps {
@@ -479,4 +482,23 @@ func port(p int) uint32 {
 		return 0
 	}
 	return uint32(p)
+}
+
+// acmeChallenges returns the pending ACME challenges that have not expired
+// (ADR-0053); WatchConfig sends them only to data planes with
+// CapabilityAcmeChallenges.
+func acmeChallenges(ctx context.Context, q store.Querier, now time.Time) ([]*edgev1.AcmeChallenge, error) {
+	rows, err := store.ActiveAcmeChallenges(ctx, q, now)
+	if err != nil {
+		return nil, fmt.Errorf("configdist: acme challenges: %w", err)
+	}
+	out := make([]*edgev1.AcmeChallenge, 0, len(rows))
+	for _, c := range rows {
+		out = append(out, &edgev1.AcmeChallenge{Host: c.Host, Token: c.Token, Type: edgev1.AcmeChallengeType(c.Type),
+			KeyAuthorization: c.KeyAuthorization, ExpiresAt: timestamppb.New(c.ExpiresAt)})
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
 }

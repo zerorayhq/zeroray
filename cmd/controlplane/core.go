@@ -383,6 +383,12 @@ func plugPKI(p *Plugged, d pluginDeps, auditSink contracts.AuditSink) (*pki.Serv
 	// revokes through the closer at once; the other replicas follow the new
 	// configuration revision (ADR-0049 decision 4, #128).
 	closer := &edgeLinkCloser{}
+	// The data planes answer TLS-ALPN-01 challenges; they are reachable
+	// only over the edge link (ADR-0053, ADR-0076).
+	var challenges pki.ChallengePublisher
+	if len(d.cfg.EdgeLink.Targets) > 0 {
+		challenges = dataPlaneChallenges{a: &configdist.AcmeChallenges{Store: d.store}}
+	}
 	svc, err := pki.New(pki.Config{
 		TunnelEndpoints: tunnel, MasterKeySwitchGrace: masterKeySwitchGrace,
 		ACMEHTTPClient: acmeClient, DNSPropagationDelay: d.cfg.PKI.ACME.DNSPropagationDelay,
@@ -391,7 +397,7 @@ func plugPKI(p *Plugged, d pluginDeps, auditSink contracts.AuditSink) (*pki.Serv
 		Notifier: configdist.Notifier{Store: d.store}, Rays: d.readers, RayObserver: rayObserver{}, Secrets: secrets,
 		Actor: principalName, Logger: d.logger.With("subsystem", "pki"), DNSProviders: dns,
 		MasterKeys: d.masterKeys, MasterKeyDestroyer: d.keyDestroyer, Rewrappers: rewrappers(d),
-		LinkCloser: closer, DataPlaneStatus: dataPlaneStatus{q: d.pool},
+		LinkCloser: closer, DataPlaneStatus: dataPlaneStatus{q: d.pool}, Challenges: challenges,
 	})
 	if err != nil {
 		return nil, err
@@ -626,7 +632,11 @@ func edgeLink(cfg *Config, replica string, st *store.Store, dist *configdist.Dis
 	}
 	lis := edgelink.NewListener()
 	gs := grpc.NewServer(append(edgelink.ServerOptions(), grpcMetricOptions(m)...)...)
-	edgeapi.Register(gs, &configdist.ConfigService{D: dist},
+	streams := &configdist.Streams{Replica: replica, Logger: logger}
+	if st != nil {
+		streams.Pool = st.Pool
+	}
+	edgeapi.Register(gs, &configdist.ConfigService{D: dist, Streams: streams},
 		&edgeapi.TelemetryService{Store: st, States: p.StateSink, Persisted: auditWake, HostKeys: hostKeyHandler(st, p, auditWake, logger), Logger: logger},
 		&edgeapi.TunnelRegistryService{Store: st, Replica: replica, States: p.StateSink, Changed: func() { dist.Trigger(false) }, Logger: logger},
 		p.Edge)
@@ -659,6 +669,9 @@ func edgeLink(cfg *Config, replica string, st *store.Store, dist *configdist.Dis
 			defer func() { <-checks }()
 		}
 		if st != nil && st.Pool != nil {
+			streamsDone := make(chan struct{})
+			go func() { defer close(streamsDone); streams.Run(ctx) }()
+			defer func() { <-streamsDone }()
 			reports := make(chan struct{})
 			go func() { defer close(reports); reportEdgeLinks(ctx, st.Pool, replica, dialer.Links, logger) }()
 			defer func() { <-reports }()
