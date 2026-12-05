@@ -192,17 +192,94 @@ func TestGateProfileNotRunGuard(t *testing.T) {
 		{ID: "a.planned", Status: "planned", Needs: []string{"kit-ray"}},
 	}
 	p := gateProfile{Capabilities: []string{"app-routing"}, ExpectCapabilities: []string{"echo-target"}, ExpectRun: true}
-	got := strings.Join(p.check("profiles/k3d.yaml", features), "\n")
+	got := strings.Join(p.check("profiles/k3d.yaml", features, nil), "\n")
 	if !strings.Contains(got, "a.lacks needs webauthn-user") || strings.Contains(got, "a.runs") || strings.Contains(got, "a.planned") {
 		t.Fatalf("problems: %s", got)
 	}
 	p.AllowNotRun = map[string]string{"a.lacks": "no security key account here", "a.planned": "not active"}
-	got = strings.Join(p.check("profiles/k3d.yaml", features), "\n")
+	got = strings.Join(p.check("profiles/k3d.yaml", features, nil), "\n")
 	if strings.Contains(got, "a.lacks needs") || !strings.Contains(got, "allow_not_run names a.planned, which is not an active feature") {
 		t.Fatalf("problems with allow_not_run: %s", got)
 	}
 	p = gateProfile{}
-	if got := p.check("profiles/example.yaml", features); len(got) != 0 {
+	if got := p.check("profiles/example.yaml", features, nil); len(got) != 0 {
 		t.Fatalf("a profile without expect_run: %v", got)
 	}
+}
+
+// TestScopedProfileAndRunsElsewhere: a feature that only a scoped profile's
+// installation can run (the Prometheus Operator in the nightly workflow) is
+// handed over with runs_elsewhere; the scoped profile must list it in its
+// scope and have expect_run, and checks only the features of its scope
+// (ADR-0061, amendment of 2026-12-05; NFR-QA-02, FR-MON-04).
+func TestScopedProfileAndRunsElsewhere(t *testing.T) {
+	features := []Feature{
+		{ID: "a.runs", Status: "active", Needs: []string{"echo-target"}},
+		{ID: "a.nightly", Status: "active", Needs: []string{"prometheus-operator"}},
+		{ID: "a.planned", Status: "planned"},
+	}
+	whole := gateProfile{ExpectCapabilities: []string{"echo-target"}, ExpectRun: true}
+	scoped := gateProfile{ExpectCapabilities: []string{"prometheus-operator"}, ExpectRun: true, Scope: []string{"a.nightly"}}
+	profiles := map[string]gateProfile{"k3d": whole, "k3d-monitoring": scoped}
+
+	if got := strings.Join(whole.check("profiles/k3d.yaml", features, profiles), "\n"); !strings.Contains(got, "a.nightly needs prometheus-operator") {
+		t.Fatalf("without runs_elsewhere: %s", got)
+	}
+	whole.RunsElsewhere = map[string]string{"a.nightly": "k3d-monitoring"}
+	profiles["k3d"] = whole
+	if got := whole.check("profiles/k3d.yaml", features, profiles); len(got) != 0 {
+		t.Fatalf("handed over: %v", got)
+	}
+	// The scoped profile checks its scope only: a.runs needs echo-target,
+	// which it does not offer, and that is fine.
+	if got := scoped.check("profiles/k3d-monitoring.yaml", features, profiles); len(got) != 0 {
+		t.Fatalf("scoped profile: %v", got)
+	}
+
+	cases := map[string]struct {
+		elsewhere map[string]string
+		scoped    gateProfile
+		want      string
+	}{
+		"unknown profile":  {map[string]string{"a.nightly": "nowhere"}, scoped, "hands a.nightly to profile nowhere, which is not in"},
+		"not in scope":     {map[string]string{"a.nightly": "k3d-monitoring"}, gateProfile{ExpectRun: true, Scope: []string{"a.runs"}}, "whose scope does not list it"},
+		"no expect_run":    {map[string]string{"a.nightly": "k3d-monitoring"}, gateProfile{Scope: []string{"a.nightly"}}, "which has no expect_run"},
+		"inactive feature": {map[string]string{"a.planned": "k3d-monitoring"}, scoped, "runs_elsewhere names a.planned, which is not an active feature"},
+	}
+	for name, tc := range cases {
+		w := gateProfile{ExpectCapabilities: []string{"echo-target", "prometheus-operator"}, ExpectRun: true, RunsElsewhere: tc.elsewhere}
+		got := strings.Join(w.check("profiles/k3d.yaml", features, map[string]gateProfile{"k3d": w, "k3d-monitoring": tc.scoped}), "\n")
+		if !strings.Contains(got, tc.want) {
+			t.Errorf("%s: want %q in %s", name, tc.want, got)
+		}
+	}
+	bad := gateProfile{ExpectRun: true, Scope: []string{"a.planned"}}
+	if got := strings.Join(bad.check("profiles/x.yaml", features, nil), "\n"); !strings.Contains(got, "scope names a.planned, which is not an active feature") {
+		t.Fatalf("scope with a planned feature: %s", got)
+	}
+}
+
+// Review of #209, B1: a scope on the whole-catalogue gate profile leaves
+// the other active features without a gate (NFR-QA-02).
+func TestScopeOnTheGateProfileLeavesFeaturesUngated(t *testing.T) {
+	root := fixture(t)
+	edit(t, filepath.Join(root, profilesDir, "k3d.yaml"), "expect_run: true\n", "expect_run: true\nscope: [monitoring.prometheus-operator]\n")
+	wantProblem(t, root, "active feature audit.chain-verifies is gated by no profile")
+}
+
+// Review of #209, B2: a scoped profile that hands its features to itself,
+// or a chain A -> B -> A, gates nothing.
+func TestRunsElsewhereLoopsFail(t *testing.T) {
+	root := fixture(t)
+	edit(t, filepath.Join(root, profilesDir, "k3d-monitoring.yaml"), "expect_run: true\n",
+		"expect_run: true\nruns_elsewhere:\n  monitoring.prometheus-operator: k3d-monitoring\n")
+	wantProblem(t, root, "k3d-monitoring.yaml: a profile with a scope cannot hand features on")
+	wantProblem(t, root, "hands monitoring.prometheus-operator to profile k3d-monitoring, which hands it on again")
+	wantProblem(t, root, "active feature monitoring.prometheus-operator is gated by no profile")
+
+	root = fixture(t)
+	edit(t, filepath.Join(root, profilesDir, "k3d-monitoring.yaml"), "expect_run: true\n",
+		"expect_run: true\nruns_elsewhere:\n  monitoring.prometheus-operator: k3d\n")
+	wantProblem(t, root, "profiles/k3d.yaml: runs_elsewhere hands monitoring.prometheus-operator to profile k3d-monitoring, which hands it on again (to k3d)")
+	wantProblem(t, root, "active feature monitoring.prometheus-operator is gated by no profile")
 }

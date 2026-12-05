@@ -27,7 +27,8 @@ export type Capability =
   | 'acme'
   | 'keycloak-admin'
   | 'break-glass'
-  | 'long-running';
+  | 'long-running'
+  | 'prometheus-operator';
 
 export type Browser = 'chrome' | 'firefox' | 'edge' | 'webkit';
 
