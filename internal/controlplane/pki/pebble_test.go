@@ -89,14 +89,34 @@ type pebble struct {
 	tlsPort   int
 }
 
-func freePort(t *testing.T) int {
+// freePorts returns n distinct local ports that are free for TCP and UDP
+// (Pebble's DNS server listens on both). The listeners stay open until all
+// n ports are chosen, so no two of them are the same: closing each one at
+// once let a later pick return an earlier port (#204).
+func freePorts(t *testing.T, n int) []int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	var closers []func() error
+	defer func() {
+		for _, c := range closers {
+			_ = c()
+		}
+	}()
+	ports := make([]int, 0, n)
+	for len(ports) < n {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		closers = append(closers, l.Close)
+		port := l.Addr().(*net.TCPAddr).Port
+		u, err := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			continue // taken for UDP: keep the TCP listener open and pick again
+		}
+		closers = append(closers, u.Close)
+		ports = append(ports, port)
 	}
-	defer func() { _ = l.Close() }()
-	return l.Addr().(*net.TCPAddr).Port
+	return ports
 }
 
 func startPebble(t *testing.T) *pebble {
@@ -121,8 +141,9 @@ func startPebble(t *testing.T) *pebble {
 	roots := x509.NewCertPool()
 	roots.AddCert(leaf)
 
-	p := &pebble{httpPort: freePort(t), tlsPort: freePort(t)}
-	dnsPort, mgmtPort, wfePort, apiPort := freePort(t), freePort(t), freePort(t), freePort(t)
+	ports := freePorts(t, 6)
+	p := &pebble{httpPort: ports[0], tlsPort: ports[1]}
+	dnsPort, mgmtPort, wfePort, apiPort := ports[2], ports[3], ports[4], ports[5]
 	cfg := map[string]any{"pebble": map[string]any{
 		"listenAddress":                  fmt.Sprintf("127.0.0.1:%d", wfePort),
 		"managementListenAddress":        fmt.Sprintf("127.0.0.1:%d", apiPort),
