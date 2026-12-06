@@ -5,7 +5,8 @@ Reads the tag (argument or CI_COMMIT_TAG) and prints dotenv lines:
 
   RELEASE_VERSION=0.2.0-rc.1   the tag without the leading "v" (chart
                                version, appVersion and image tag)
-  RELEASE_PRERELEASE=true      a SemVer pre-release suffix or major version 0
+  RELEASE_PRERELEASE=true      only for a SemVer pre-release suffix
+                               (v0.1.0 is the first stable release)
   RELEASE_NOTES=docs/releases/v0.2.0-rc.1.md
 
 Exits 1 when the tag is not "v" followed by a SemVer 2.0.0 version without
@@ -27,7 +28,7 @@ def meta(tag):
     m = SEMVER.match(tag)
     if not m:
         raise ValueError(f"tag {tag!r} is not v<major>.<minor>.<patch>[-<pre-release>] (SemVer 2.0.0, no build metadata)")
-    pre = m.group("pre") is not None or m.group("major") == "0"
+    pre = m.group("pre") is not None
     return {
         "RELEASE_VERSION": tag[1:],
         "RELEASE_PRERELEASE": "true" if pre else "false",
