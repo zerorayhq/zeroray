@@ -39,8 +39,8 @@ with the label `full-e2e`; plain pull request CI stays as it is.
 
 1. Add `docs/releases/<tag>.md` on `main` through a pull request.
 2. Tag that commit (`git tag v0.1.0 && git push origin v0.1.0`), or start the `Release` workflow from the Actions tab on `main` with the tag as input; the run then tags the head of `main` itself. `ci/scripts/release_meta.py` checks the tag
-   (SemVer, no build metadata) and derives the version; versions with major 0 or a pre-release suffix are
-   marked as pre-releases.
+   (SemVer, no build metadata) and derives the version; versions with a pre-release suffix (for example
+   `-rc.1`) are marked as pre-releases; `v0.1.0` and later versions without a suffix are stable releases.
 3. The `Release` workflow refuses a tag without release notes or one that is not on `main` in its preflight job, before the gate starts, and publishes only after its release gate passes: the end-to-end workflow with `tour_require_all_pass` and the nightly workflow (NFR-QA-02). The gate runs the whole end-to-end workflow, so the live flows and the strict V1 traceability job must pass as well. A manual run whose tag already exists is refused unless the tag points to the head of `main` that the gate tested.
 4. Vulnerability scan (ADR-0078): after the images are pushed and before the Helm chart, the bundles, the
    signatures and the GitHub release, `ci/scripts/image-scan.sh` scans every released image (`controlplane`,

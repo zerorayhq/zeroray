@@ -9,14 +9,16 @@ from release_meta import meta  # noqa: E402
 
 
 class ReleaseMetaTest(unittest.TestCase):
-    def test_zero_major_is_prerelease(self):
+    def test_zero_major_without_suffix_is_stable(self):
+        # v0.1.0 is the first stable release (#162); major 0 alone is not a pre-release.
         self.assertEqual(meta("v0.2.0"), {
             "RELEASE_VERSION": "0.2.0",
-            "RELEASE_PRERELEASE": "true",
+            "RELEASE_PRERELEASE": "false",
             "RELEASE_NOTES": "docs/releases/v0.2.0.md",
         })
 
     def test_rc_is_prerelease(self):
+        self.assertEqual(meta("v0.1.0-rc.4")["RELEASE_PRERELEASE"], "true")
         self.assertEqual(meta("v1.0.0-rc.1")["RELEASE_PRERELEASE"], "true")
         self.assertEqual(meta("v1.0.0-rc.1")["RELEASE_VERSION"], "1.0.0-rc.1")
 
