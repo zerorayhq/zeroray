@@ -56,4 +56,5 @@ Rules:
 | 0031 | ws2 | 0031_person_key.sql | Person identifier claim on identity providers, person_key on users with backfill, Access Approver role on role mappings and API tokens (ADR-0069) |
 | 0032 | ws3 | 0032_temporary_access.sql | Access requests, temporary grants, temporary grant uses and access_grants.temporary_grant_id (ADR-0069) |
 | 0033 | ws1 | 0033_acme_challenges.sql | Pending ACME TLS-ALPN-01 challenges, the WatchConfig streams with data plane capabilities and the reported configuration revision of tunnel reports, with runtime GRANTs (ADR-0053, ADR-0076) |
+| 0034 | ws9 | 0034_recording_integrity_result.sql | Result and time of the last recording integrity check on recordings, returned as integrity.verified (FR-REC-03, #218) |
 <!-- migrations:end -->

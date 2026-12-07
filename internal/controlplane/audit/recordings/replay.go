@@ -95,13 +95,14 @@ func (s *Service) StartRecordingReplay(ctx context.Context, req adminapi.StartRe
 		return conflict("The recording is still being written."), nil
 	}
 	// A playback start checks every chunk against the anchored hash list.
+	started := s.now()
 	if _, _, err = s.checkAnchor(ctx, r); err == nil {
 		_, _, _, err = s.prepare(ctx, r, 0, -1)
 	}
 	if errors.Is(err, ErrIntegrity) {
 		// Counted first, so a failure is counted even when the audit write
 		// fails.
-		s.integrityFailed(ctx, r.ID)
+		s.integrityFailed(ctx, r.ID, started)
 		if aerr := failed(r.ID, "integrity_check_failed"); aerr != nil {
 			return nil, aerr
 		}
@@ -110,6 +111,7 @@ func (s *Service) StartRecordingReplay(ctx context.Context, req adminapi.StartRe
 	if err != nil {
 		return nil, err
 	}
+	s.storeCheck(ctx, r.ID, true, started)
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return nil, fmt.Errorf("recordings: replay token: %w", err)

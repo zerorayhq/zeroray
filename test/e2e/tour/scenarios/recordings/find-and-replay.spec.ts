@@ -38,13 +38,14 @@ feature('recordings.find-and-replay', async ({ user, admin, apps, profile, step,
     await expect(auditor.page.getByTestId('export-error')).toHaveCount(0);
   });
   await step('expect', async () => {
+    // The replay start and the export each checked every chunk hash against
+    // the audit chain; the result of the last check is stored with the
+    // recording and returned as integrity.verified (FR-REC-03, issue #218).
     const stored = await auditor.api.get<Recording>(`/recordings/${rec!.id}`);
-    // integrity.verified is null until a check ran in the same request
-    // (internal/controlplane/audit/recordings/index.go; issue #218), so the
-    // check is the export: it verifies every chunk hash against the audit
-    // chain and answers 409 when one does not match (FR-REC-03).
-    expect(stored.integrity.verified, 'integrity of the recording').not.toBe(false);
+    expect(stored.integrity.verified, 'stored result of the last integrity check').toBe(true);
     expect(stored.integrity.audit_event_id, 'audit entry that anchors the chunk hashes').toBeTruthy();
+    const listed = (await auditor.api.list<Recording>('/recordings', { user_id: me.user.id, application_id: appId, from: since.toISOString() })).find((r) => r.id === rec!.id);
+    expect(listed?.integrity.verified, 'stored integrity result in the list').toBe(true);
     const exported = await auditor.api.raw('POST', `/recordings/${rec!.id}:export`, { headers: { Accept: 'application/octet-stream, application/problem+json' } });
     expect(exported.status(), `export with integrity check: ${exported.status() === 200 ? '' : await exported.text()}`).toBe(200);
     expect((await exported.body()).length, 'exported bytes').toBeGreaterThan(0);

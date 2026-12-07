@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -157,6 +158,31 @@ func remoteApp(id, name, proto, mode string, retention *int) adminapi.Applicatio
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// gatedObjects holds the first Get until gate is closed, after signalling
+// entered; later Gets pass straight through.
+type gatedObjects struct {
+	ObjectStore
+	entered, gate chan struct{}
+	once          sync.Once
+}
+
+func (g *gatedObjects) Get(ctx context.Context, key string) ([]byte, error) {
+	first := false
+	g.once.Do(func() { first = true })
+	if first {
+		close(g.entered)
+		<-g.gate
+	}
+	return g.ObjectStore.Get(ctx, key)
+}
+
+func fmtBool(b *bool) string {
+	if b == nil {
+		return "null"
+	}
+	return fmt.Sprint(*b)
+}
 
 // env is one migrated database with a recording store, the audit store it
 // anchors in, and a gRPC client for IF-10.
@@ -668,7 +694,7 @@ func TestRecordingStore(t *testing.T) {
 		// with a cancelled request context too.
 		gone, cancel := context.WithCancel(adminCtx(t))
 		cancel()
-		if err := e.svc.streamIntegrityFailed(gone, v.RecordingID); err != nil {
+		if err := e.svc.streamIntegrityFailed(gone, v.RecordingID, e.clock.Load().UTC()); err != nil {
 			t.Fatalf("audit after the request ended: %v", err)
 		}
 		if replays := e.events(t, "replay"); len(replays) != 3 || replays[2]["outcome"] != "failure" {
@@ -753,6 +779,219 @@ func TestRecordingStore(t *testing.T) {
 		}
 		if err := e2.svc.Verify(t.Context(), v2.RecordingID); !errors.Is(err, ErrIntegrity) {
 			t.Fatalf("changed index: %v", err)
+		}
+	})
+
+	// FR-REC-03, issue #218: the result and time of the last integrity
+	// check are stored with the recording and returned as
+	// integrity.verified by GET /recordings/{id} and GET /recordings: null
+	// until a check ran, true after a full check passed (replay start,
+	// export, stream without a range, Verify), false after any check found
+	// a mismatch, and a later check replaces an earlier result.
+	t.Run("last integrity check is stored", func(t *testing.T) {
+		e := c.newEnv(t)
+		v, _ := e.recordVector(t, "ssh-sample")
+		id := uuid.MustParse(v.RecordingID)
+		ctx := adminCtx(t)
+		get := func() adminapi.Recording {
+			t.Helper()
+			r, err := e.svc.GetRecording(t.Context(), adminapi.GetRecordingRequestObject{Id: id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return adminapi.Recording(r.(adminapi.GetRecording200JSONResponse))
+		}
+		checkedAt := func() *time.Time {
+			t.Helper()
+			var at *time.Time
+			if err := e.owner.QueryRow(t.Context(), `SELECT integrity_checked_at FROM recordings WHERE id = $1`, v.RecordingID).Scan(&at); err != nil {
+				t.Fatal(err)
+			}
+			return at
+		}
+		want := func(step string, verified *bool, at *time.Time) {
+			t.Helper()
+			got := get().Integrity.Verified
+			if (got == nil) != (verified == nil) || (got != nil && *got != *verified) {
+				t.Fatalf("%s: integrity.verified %v, want %v", step, fmtBool(got), fmtBool(verified))
+			}
+			gotAt := checkedAt()
+			if (gotAt == nil) != (at == nil) || (gotAt != nil && !gotAt.Equal(*at)) {
+				t.Fatalf("%s: checked at %v, want %v", step, gotAt, at)
+			}
+		}
+		yes, no := ptr(true), ptr(false)
+		want("before any check", nil, nil)
+		r, err := e.svc.ListRecordings(t.Context(), adminapi.ListRecordingsRequestObject{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if items := r.(adminapi.ListRecordings200JSONResponse).Items; len(items) != 1 || items[0].Integrity.Verified != nil {
+			t.Fatalf("list before any check: %+v", items)
+		}
+
+		// A replay start checks every chunk.
+		e.advance(time.Minute)
+		t1 := *e.clock.Load()
+		st := e.startReplay(t, ctx, id)
+		want("after the replay start", yes, &t1)
+		r, err = e.svc.ListRecordings(t.Context(), adminapi.ListRecordingsRequestObject{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if items := r.(adminapi.ListRecordings200JSONResponse).Items; len(items) != 1 || items[0].Integrity.Verified == nil || !*items[0].Integrity.Verified {
+			t.Fatalf("list after the replay start: %+v", items)
+		}
+
+		// A stream range checks only the chunks it returns: no new result.
+		e.advance(time.Minute)
+		rng := "bytes=0-99"
+		resp, err := e.svc.ReplayRecording(ctx, adminapi.ReplayRecordingRequestObject{Id: id, Params: streamParams(st.Token, &rng)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		readAll(t, resp.(adminapi.ReplayRecording206ApplicationoctetStreamResponse).Body)
+		want("after a stream range", yes, &t1)
+
+		// A stream request without a range checks the whole file.
+		t2 := *e.clock.Load()
+		resp, err = e.svc.ReplayRecording(ctx, adminapi.ReplayRecordingRequestObject{Id: id, Params: streamParams(st.Token, nil)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		readAll(t, resp.(adminapi.ReplayRecording200ApplicationoctetStreamResponse).Body)
+		want("after a full stream", yes, &t2)
+
+		// An export checks every chunk.
+		e.advance(time.Minute)
+		t3 := *e.clock.Load()
+		ex, err := e.svc.ExportRecording(ctx, adminapi.ExportRecordingRequestObject{Id: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		readAll(t, ex.(adminapi.ExportRecording200ApplicationoctetStreamResponse).Body)
+		want("after the export", yes, &t3)
+
+		// A modified chunk found by a stream range is stored as failed.
+		key := chunkKey(v.RecordingID, 1)
+		orig, _ := e.objects.Get(t.Context(), key)
+		bad := bytes.Clone(orig)
+		bad[0] ^= 1
+		_ = e.objects.Put(t.Context(), key, bad)
+		e.advance(time.Minute)
+		t4 := *e.clock.Load()
+		tail := "bytes=-1"
+		resp, err = e.svc.ReplayRecording(ctx, adminapi.ReplayRecordingRequestObject{Id: id, Params: streamParams(st.Token, &tail)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := resp.(adminapi.ReplayRecording409ApplicationProblemPlusJSONResponse); !ok {
+			t.Fatalf("stream range over the modified chunk: %T", resp)
+		}
+		want("after a failed stream range", no, &t4)
+
+		// So is a failed replay start, and the failure stays until a check
+		// passes again.
+		e.advance(time.Minute)
+		t5 := *e.clock.Load()
+		start, err := e.svc.StartRecordingReplay(ctx, adminapi.StartRecordingReplayRequestObject{Id: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := start.(adminapi.StartRecordingReplay409ApplicationProblemPlusJSONResponse); !ok {
+			t.Fatalf("start on the modified chunk: %T", start)
+		}
+		want("after a failed replay start", no, &t5)
+
+		// Verify finds the mismatch too.
+		e.advance(time.Minute)
+		t5v := *e.clock.Load()
+		if err := e.svc.Verify(t.Context(), v.RecordingID); !errors.Is(err, ErrIntegrity) {
+			t.Fatalf("verify of the modified chunk: %v", err)
+		}
+		want("after a failed Verify", no, &t5v)
+
+		// With the chunk restored, Verify passes and replaces the failure.
+		_ = e.objects.Put(t.Context(), key, orig)
+		e.advance(time.Minute)
+		t6 := *e.clock.Load()
+		if err := e.svc.Verify(t.Context(), v.RecordingID); err != nil {
+			t.Fatalf("verify: %v", err)
+		}
+		want("after Verify", yes, &t6)
+
+		// A failure found while a body streams is stored even when the
+		// request context is already cancelled.
+		e.advance(time.Minute)
+		t7 := *e.clock.Load()
+		gone, cancel := context.WithCancel(ctx)
+		cancel()
+		_ = e.svc.streamIntegrityFailed(gone, v.RecordingID, t7)
+		want("after a failure in a streaming body", no, &t7)
+
+		// Results are ordered by the start of their check: an older check
+		// never replaces a newer result, and at the same start a mismatch
+		// wins over a pass.
+		e.svc.storeCheck(t.Context(), v.RecordingID, true, t7.Add(-time.Hour))
+		want("after an older passed check", no, &t7)
+		e.svc.storeCheck(t.Context(), v.RecordingID, true, t7)
+		want("after a passed check that began with the failed one", no, &t7)
+		t8 := t7.Add(time.Minute)
+		e.svc.storeCheck(t.Context(), v.RecordingID, true, t8)
+		want("after a newer passed check", yes, &t8)
+		e.svc.storeCheck(t.Context(), v.RecordingID, false, t8)
+		want("after a failed check that began with the passed one", no, &t8)
+	})
+
+	// FR-REC-03, issue #218: a long full check that passes cannot hide a
+	// mismatch that another check found and stored while it ran, because
+	// results are ordered by the start of their check, not by the time
+	// they are written.
+	t.Run("a long passed check does not hide a mismatch found meanwhile", func(t *testing.T) {
+		e := c.newEnv(t)
+		v, _ := e.recordVector(t, "ssh-sample")
+		id := uuid.MustParse(v.RecordingID)
+		gated := &gatedObjects{ObjectStore: e.objects, entered: make(chan struct{}), gate: make(chan struct{})}
+		e.svc.d.Objects = gated
+		e.advance(time.Minute)
+		long := make(chan error, 1)
+		go func() { long <- e.svc.Verify(context.Background(), v.RecordingID) }()
+		<-gated.entered // the long check has begun and waits on its first chunk
+
+		// Meanwhile a chunk is modified, a replay start finds it and
+		// stores the mismatch, and the chunk is put back.
+		e.advance(time.Minute)
+		t1 := *e.clock.Load()
+		key := chunkKey(v.RecordingID, 1)
+		orig, _ := e.objects.Get(t.Context(), key)
+		bad := bytes.Clone(orig)
+		bad[0] ^= 1
+		_ = e.objects.Put(t.Context(), key, bad)
+		start, err := e.svc.StartRecordingReplay(adminCtx(t), adminapi.StartRecordingReplayRequestObject{Id: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := start.(adminapi.StartRecordingReplay409ApplicationProblemPlusJSONResponse); !ok {
+			t.Fatalf("start on the modified chunk: %T", start)
+		}
+		_ = e.objects.Put(t.Context(), key, orig)
+
+		// The long check now reads unmodified chunks and passes, later.
+		e.advance(time.Minute)
+		close(gated.gate)
+		if err := <-long; err != nil {
+			t.Fatalf("long check: %v", err)
+		}
+		r, err := e.svc.GetRecording(t.Context(), adminapi.GetRecordingRequestObject{Id: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.(adminapi.GetRecording200JSONResponse).Integrity.Verified; got == nil || *got {
+			t.Fatalf("integrity.verified %s after the long check, want false", fmtBool(got))
+		}
+		var at time.Time
+		if err := e.owner.QueryRow(t.Context(), `SELECT integrity_checked_at FROM recordings WHERE id = $1`, v.RecordingID).Scan(&at); err != nil || !at.Equal(t1) {
+			t.Fatalf("checked at %v (%v), want %v", at, err, t1)
 		}
 	})
 

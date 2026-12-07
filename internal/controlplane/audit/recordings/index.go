@@ -16,7 +16,8 @@ var requestIDRe = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 // rowColumns are the columns indexRow.dest scans, in order.
 const rowColumns = `id::text, session_id::text, user_ref, application_id::text, application_name, protocol, mode,
 	request_id, state, started_at, ended_at, end_reason, chunk_count, size_bytes, chunk_list_sha256,
-	audit_event_id::text, retention_days, retention_until, wrapped_key, delete_event_id IS NOT NULL`
+	audit_event_id::text, retention_days, retention_until, wrapped_key, delete_event_id IS NOT NULL,
+	integrity_verified, integrity_checked_at`
 
 // indexRow is one row of recordings.
 type indexRow struct {
@@ -41,12 +42,17 @@ type indexRow struct {
 	WrappedKey      []byte
 	// Deleting is true once a deletion has been claimed (delete_event_id set).
 	Deleting bool
+	// Verified and CheckedAt are the result and time of the last integrity
+	// check (storeCheck), nil until a check ran (FR-REC-03, #218).
+	Verified  *bool
+	CheckedAt *time.Time
 }
 
 func (r *indexRow) dest() []any {
 	return []any{&r.ID, &r.SessionID, &r.UserRef, &r.ApplicationID, &r.ApplicationName, &r.Protocol, &r.Mode,
 		&r.RequestID, &r.State, &r.StartedAt, &r.EndedAt, &r.EndReason, &r.ChunkCount, &r.SizeBytes, &r.ChunkList,
-		&r.AuditEventID, &r.RetentionDays, &r.RetentionUntil, &r.WrappedKey, &r.Deleting}
+		&r.AuditEventID, &r.RetentionDays, &r.RetentionUntil, &r.WrappedKey, &r.Deleting,
+		&r.Verified, &r.CheckedAt}
 }
 
 func (r *indexRow) user() adminapi.UserRef {
@@ -55,9 +61,9 @@ func (r *indexRow) user() adminapi.UserRef {
 	return u
 }
 
-// toAPI is the IF-1 representation. verified is the result of the last
-// integrity check, nil when none ran in this request.
-func (r *indexRow) toAPI(verified *bool) adminapi.Recording {
+// toAPI is the IF-1 representation. integrity.verified is the stored result
+// of the last integrity check, null if none ran yet.
+func (r *indexRow) toAPI() adminapi.Recording {
 	out := adminapi.Recording{
 		Id:         uuid.MustParse(r.ID),
 		SessionId:  uuid.MustParse(r.SessionID),
@@ -81,7 +87,7 @@ func (r *indexRow) toAPI(verified *bool) adminapi.Recording {
 		id := uuid.MustParse(*r.AuditEventID)
 		out.Integrity.AuditEventId = &id
 	}
-	out.Integrity.Verified = verified
+	out.Integrity.Verified = r.Verified
 	// While a recording is still being written, retention runs from now.
 	if r.RetentionUntil != nil {
 		out.RetentionUntil = r.RetentionUntil.UTC()
