@@ -1,7 +1,7 @@
 # ADR-0070: OpenTofu provider in a separate repository, with an MPL-2.0 licence exception
 
 - **Status:** accepted
-- **Date:** 2026-12-04
+- **Date:** 2026-12-04 (amended 2026-12-07, #160: one-time-secret tokens)
 - **Workstream:** WS0 (specification); implemented by WS1 (control plane core and Admin API), with WS13
 - **Issue:** #156 (part of the v0.1.0 tracking issue #155)
 - **Requirements:** FR-ADM-06, FR-ADM-07 (priority R, exit criteria of release v0.1.0)
@@ -102,10 +102,13 @@ API (IF-1) with API tokens, and that the provider is licensed MPL-2.0 while the 
   they move into the strict gate.
 - The supply-chain notice of ADR-0048 and ADR-0066 does not cover the provider; the provider release carries
   its own notice (decision 3).
-- Decided by the owner on 2026-12-07 (was an open question): create-only resources whose secret the API
-  returns once (ray enrollment tokens, data plane join tokens, API tokens) are managed only as ephemeral
-  resources (`zeroray_api_token`, `zeroray_enrollment_token`). The secret never sits in plan or state, every
-  run creates a new token, the token has a required time to live, and it is revoked when the run ends unless
-  the configuration asks to keep it. They are not managed resources with the secret in state.
+- Decided by the owner on 2026-12-07 (was an open question, #160): create-only resources whose secret the API
+  returns once are managed only as ephemeral resources (`zeroray_api_token` for API tokens;
+  `zeroray_enrollment_token` with `kind = "ray"` or `kind = "dataplane"` for ray enrollment and data plane join
+  tokens). The secret never sits in plan or state, every plan and apply that uses them creates a new token, and
+  the token has a required time to live. The provider revokes it when the run ends (`revoke_on_close`, default
+  `true`) unless the configuration sets `revoke_on_close = false`. Revocation is best effort: a failed
+  revocation is a warning and the token expires at its time to live, and a ray enrollment token that a ray has
+  already used cannot be revoked. They are not managed resources with the secret in state.
 - Revisit if the registries accept monorepo providers, if a permissively licensed plugin library becomes
   available, or if the owner changes the licences of decision 4.
