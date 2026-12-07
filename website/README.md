@@ -28,8 +28,10 @@ Edit `assets/config.js`:
 
 ## Content rules
 
-- Original text and graphics only. Apache Guacamole is the only other product named, because ZeroRay uses
-  its components.
+- Original text and graphics only. Never name or compare against another vendor's product, and never write
+  copy aimed at another vendor's customers; comparisons use generic categories (VPN, reverse proxy,
+  remote-desktop gateway). The one exception is crediting Apache Guacamole as a component ZeroRay uses.
+- No social-media links or share buttons.
 - No invented customers, testimonials, numbers or certifications. No compliance claims: NIS2 and DORA appear
   only as "helps you meet access-control and logging duties".
 - Every page says that ZeroRay is AI-generated, pre-1.0 and not independently audited.

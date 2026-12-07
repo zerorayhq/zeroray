@@ -4,7 +4,7 @@ window.ZERORAY_SITE = {
   showPrices: true,
 
   // Address for enquiries. Leave empty until the mailbox works: the site then offers only the form.
-  contactEmail: "",
+  contactEmail: "hello@zeroray.io",
 
   // URL of the contact service (website/backend), printed by setup-gcp.sh, ending in /enquiry.
   // Leave empty until it is deployed: the form then explains that it is not available yet.
