@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Security – ZeroRay</title>
-  <meta name="description" content="What you should know before you trust ZeroRay: it is AI-generated, pre-1.0 and not independently audited. How it is built, what is tested, and how to report a vulnerability.">
+  <meta name="description" content="What you should know before you trust ZeroRay: it is AI-generated, pre-1.0 and not independently audited. Security architecture, threat model, residual risks, supply chain, and how to report a vulnerability.">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#01042a">
   <meta property="og:title" content="Security – ZeroRay">
@@ -69,17 +69,68 @@
       </ul>
       <p>Tests show that the specified behaviour works. They do not prove the absence of vulnerabilities, which is why an independent audit is still needed.</p>
 
-      <h2>How it is designed to fail safely</h2>
+      <h2 id="architecture">Security architecture</h2>
+      <p>The design assumes that the internet-facing data plane is the component most likely to be compromised, and limits what an attacker gains there: no long-lived secrets, no ability to mint access, no path into the internal network without a grant signed by the control plane (<a href="https://github.com/zerorayhq/zeroray/blob/v0.1.0/docs/spec/zeroray-specification.md#8-security-model">specification, section 8</a>).</p>
       <ul>
-        <li><strong>Default deny.</strong> An application without an allowing policy is unreachable and invisible. Anything that is not an explicit allow is a deny, and webhook errors and timeouts deny by default.</li>
-        <li><strong>No inbound paths.</strong> The data plane in the DMZ never connects into the management or internal networks; the control plane and the rays connect out to it.</li>
-        <li><strong>Mutual TLS between components</strong>, issued by a built-in certificate authority whose keys can live in a PKCS#11 module.</li>
-        <li><strong>Tamper-evident audit.</strong> The audit log is hash-chained with signed checkpoints, so deleted or altered entries are detectable.</li>
-        <li><strong>Separation for production.</strong> The single-server install is for evaluation; production uses separate management and DMZ clusters.</li>
+        <li><strong>Clientless.</strong> Users reach web applications and RDP, VNC, SSH and telnet sessions in the browser. No agent runs on their devices, and no VPN puts them on the internal network.</li>
+        <li><strong>Outbound-only rays.</strong> The ray in the internal network dials out to the data plane in the DMZ, and the control plane dials its data planes. No component in the internal or management network accepts connections from the DMZ or the internet. Targets are dialed only by rays.</li>
+        <li><strong>Mutual TLS between components.</strong> TLS 1.3 everywhere (TLS 1.2 only toward legacy targets). Control plane, data planes and rays authenticate with client certificates from a built-in certificate authority: 7 days for cluster components and 30 days for rays, rotated automatically. Ray enrollment tokens are single use and expire after 24 hours. Data plane join tokens expire (30 days by default) and are used only on connections the control plane dials to its configured data planes. Rays and data plane replicas can be revoked one by one.</li>
+        <li><strong>Default deny, evaluated continuously.</strong> An application without an allowing policy is unreachable and invisible, and webhook errors and timeouts deny by default. Each new connection needs a decision from the control plane. The resulting grant lasts 5 minutes, and every renewal re-evaluates the full policy with fresh context. A change of client IP address or user agent within a session forces a new decision at once, and logout, policy changes and revocations end access with a target of under 10 seconds.</li>
+        <li><strong>Grants the data plane cannot forge.</strong> Grants are signed by the control plane with Ed25519 and checked again by the ray, which holds a signed allow-list of its targets. A compromised data plane cannot reach other applications or read stored target credentials, which are sealed to the rays.</li>
+        <li><strong>Keys behind PKCS#11.</strong> The certificate authority keys, the grant signing key and the master key that encrypts secrets at rest (AES-256-GCM) live in a PKCS#11 token. Version 0.1 uses the software token SoftHSM2; the module is configuration, so a hardware HSM can replace it without code changes.</li>
+        <li><strong>Tamper-evident audit log.</strong> Every administrative change is audited in the same transaction as the change, and every access decision is audited, in a hash chain with checkpoints signed by the control plane. The checkpoints are exported to your SIEM, so a database administrator who alters or deletes rows is detected by comparing against the copy held outside the database. If the audit store is unavailable, access decisions fail closed.</li>
+        <li><strong>Session recording integrity.</strong> Recordings are encrypted with a key per session (AES-256-GCM per chunk), and their integrity is anchored in the audit chain, so altered or dropped chunks are detectable. In the <code>required</code> mode a session does not start, or ends, when recording fails. Only Auditors and System Administrators can replay a recording, and every replay is audited.</li>
+        <li><strong>Separation for production.</strong> The single-server install is for evaluation; production uses separate management and DMZ clusters (<a href="https://github.com/zerorayhq/zeroray/blob/v0.1.0/docs/operations/install.md">installation guide</a>).</li>
+      </ul>
+
+      <h2 id="threat-model">Threat model in brief</h2>
+      <p>The <a href="https://github.com/zerorayhq/zeroray/blob/v0.1.0/docs/security/threat-model.md">threat-model review</a> applies STRIDE to each of the ten interface contracts and names, for every required mitigation, the test or manual procedure that verifies it. The main threats:</p>
+      <div class="table-wrap">
+        <table class="compare">
+          <caption class="sr-only">Main threats to ZeroRay, their mitigations and their verification status in release 0.1.0</caption>
+          <thead>
+            <tr><th scope="col">Threat</th><th scope="col">Mitigation and status</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Stolen session cookie replayed from another device</th><td>Session bound to client context, re-authorized on change, idle timeout. Verified in a live end-to-end test.</td></tr>
+            <tr><th scope="row">Compromised data plane opens streams to arbitrary targets</th><td>The ray accepts a stream only with a valid signed grant for an application on its allow-list. Verified.</td></tr>
+            <tr><th scope="row">Rogue ray joins with a stolen enrollment token</th><td>Single-use, expiring, rate-limited enrollment tokens; per-ray revocation. Verified.</td></tr>
+            <tr><th scope="row">Rogue data plane joins with a stolen join token</th><td>Join tokens expire but are reusable until then, so they are not the only control: a join runs only on connections the control plane dials to configured data planes, every join is audited, and replicas can be revoked one by one. Verified at integration level.</td></tr>
+            <tr><th scope="row">Server-side request forgery through application definitions</th><td>Only rays dial targets; target changes need the right admin role and are audited. Verified.</td></tr>
+            <tr><th scope="row">Privilege escalation between admin roles</th><td>Declarative role matrix tested against every endpoint and role. Verified.</td></tr>
+            <tr><th scope="row">Audit log tampering by a database administrator</th><td>Hash chain, signed checkpoints, export to SIEM. Verified.</td></tr>
+            <tr><th scope="row">Clipboard or file exfiltration from remote sessions</th><td>Transfers filtered in the data plane and again in the ray. Partial: verified at component level; the live scenario was pending its first run when the review was last updated.</td></tr>
+            <tr><th scope="row">Policy bypass through a webhook outage</th><td>Errors and timeouts deny by default. Verified.</td></tr>
+            <tr><th scope="row">Supply chain</th><td>Pinned dependencies and base images, SBOMs, signatures, vulnerability gate (see below). Partial: signing and the scan gate are in place since 0.1.0-rc.3; the control plane and ray images are not yet distroless (open finding F2).</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="residual-risks">Residual risks and open findings</h2>
+      <p>These are documented in the threat model and the decision records. Where the owner accepted a risk, the record says so.</p>
+      <ul>
+        <li><strong>A compromised control plane is a full compromise.</strong> It holds the identity provider secrets, the signing and CA keys, the target credentials and the audit log. Mitigations: management-network isolation without internet exposure, keys in the PKCS#11 token, role separation, and checkpoints at the SIEM so that later tampering is detectable.</li>
+        <li><strong>A compromised data plane</strong> can read and alter the traffic of active sessions and replay live grants until they expire: 5 minutes, or at most 10.5 minutes after issue if it also withholds configuration from the ray. Accepted by the owner (<a href="https://github.com/zerorayhq/zeroray/blob/v0.1.0/docs/adr/0042-degraded-mode-grant-extension.md">ADR-0042</a>).</li>
+        <li><strong>A compromised ray host</strong> gives the attacker that host's network position; small ray groups and revocation limit the reach.</li>
+        <li><strong>Replay from the same device context.</strong> A stolen cookie used from the same client address and user agent cannot be told apart from the victim; timeouts and continuous evaluation limit the window.</li>
+        <li><strong>Software token.</strong> SoftHSM2 runs inside the control plane process, so the keys are protected in software, not by hardware. Key values can remain in saved CPU registers in process memory after a signing call; anyone who can read that memory already holds the PIN and the token files. Accepted by the owner (<a href="https://github.com/zerorayhq/zeroray/blob/v0.1.0/docs/adr/0071-software-token-register-residue.md">ADR-0071</a>). The residue disappears with a hardware HSM.</li>
+        <li><strong>Approval workflow.</strong> Approvers decide only after logging in through one designated identity provider, but a person with an approver account there who files a request through a portal account at another provider is not recognised automatically; this remains an organisational control with a documented audit review. A user who can edit their own email or username can block one approver from deciding their requests (never grant themselves access), and a misconfigured approver identity provider stops approvals; both fail closed and are accepted by design (<a href="https://github.com/zerorayhq/zeroray/blob/v0.1.0/docs/security/threat-model.md#7-time-limited-access-with-an-approval-workflow-adr-0069">threat model, section 7</a>).</li>
+        <li><strong>Open findings at release 0.1.0:</strong> the control plane image and the ray image with the remote-desktop proxy are not distroless (high); that proxy's base image is an end-of-life Alpine release with an end-of-life TLS library, covered by a time-limited scan exception until 5 March 2027 (medium); clipboard and file transfer controls verified at component level only (medium); one low finding on error page codes.</li>
+        <li><strong>Split topology.</strong> The network separation rules are verified in CI on a single cluster. The charts for separate management and DMZ clusters exist, but CI does not run their cross-cluster network test.</li>
+      </ul>
+
+      <h2 id="supply-chain">Supply chain</h2>
+      <ul>
+        <li><strong>Keyless signing.</strong> For release 0.1.0, the release workflow signed every image (index and each platform image), the Helm chart, each SBOM, and <code>SHA256SUMS</code> of all release assets with Sigstore cosign, using the workflow's own GitHub Actions identity. No long-lived signing key exists to leak, and every signature is recorded in the public Rekor transparency log. A failure to sign fails the release (<a href="https://github.com/zerorayhq/zeroray/blob/v0.1.0/docs/adr/0079-keyless-release-signing.md">ADR-0079</a>). The release candidates rc.1 and rc.2 were not signed.</li>
+        <li><strong>Vulnerability gate.</strong> Every release image is scanned with Trivy for linux/amd64 and linux/arm64. A critical vulnerability with an available fix, or an end-of-life base system, blocks the release unless a reviewed, expiring exception covers it. High findings and findings without a fix are reported, not enforced; the scan report is attached to each release (<a href="https://github.com/zerorayhq/zeroray/blob/v0.1.0/docs/adr/0078-release-image-vulnerability-scan.md">ADR-0078</a>, <a href="https://github.com/zerorayhq/zeroray/releases/tag/v0.1.0">v0.1.0 release</a>).</li>
+        <li><strong>Pinned and hardened.</strong> Go and npm dependencies are pinned, base images are pinned by digest, and ZeroRay containers run as non-root with a read-only root filesystem.</li>
+        <li><strong>Verify before you install.</strong> Check the image and chart digests listed in the release notes with <code>cosign verify</code> or <code>deploy/supply-chain/verify.sh</code>, and downloads against the signed <code>SHA256SUMS</code>: <a href="https://github.com/zerorayhq/zeroray/blob/v0.1.0/docs/operations/install.md#verify-the-release-signatures">how to verify a release</a>. The single-node installer itself checks only the bundle's checksum, not its signature, so verify the bundle by hand first (<a href="https://github.com/zerorayhq/zeroray/blob/v0.1.0/docs/operations/install.md#check-downloaded-release-assets">check downloaded release assets</a>).</li>
       </ul>
 
       <h2>What ZeroRay does not claim</h2>
       <ul>
+        <li>No independent security audit or external penetration test yet.</li>
+        <li>No 1.0 yet: ZeroRay is pre-1.0, and breaking changes are possible before 1.0.</li>
         <li>No certification of any kind.</li>
         <li>No claim that using it makes you compliant with NIS2, DORA or any other regulation. It can help with access-control and logging duties; your obligations remain yours.</li>
         <li>No hosted service, so no one but you holds your data, recordings or keys.</li>
