@@ -58,8 +58,24 @@ const (
 	// a lost link asks for, so a replaced replica's address is dropped as
 	// soon as the name stops resolving to it (#144).
 	ResolveMinInterval = 2 * time.Second
-	MinBackoff         = 250 * time.Millisecond
-	MaxBackoff         = 15 * time.Second
+	// SettleMinInterval is the first gap of the resolutions that follow a
+	// resolution after which some resolved address has no link yet (the
+	// control plane just started, or a replica was added or replaced):
+	// they repeat after 1 s, doubling up to the resolve interval, until
+	// every resolved address is linked. A dial to the address of a
+	// terminated pod can hang for HandshakeTimeout without failing, so the
+	// early resolution a failed dial asks for can come late (#203).
+	SettleMinInterval = time.Second
+	MinBackoff        = 250 * time.Millisecond
+	MaxBackoff        = 15 * time.Second
+	// NewTargetMaxBackoff caps the redial backoff of an address that has
+	// not been linked yet, for its first NewTargetWindow: a starting data
+	// plane replica is published by the headless Service (it publishes
+	// addresses that are not ready) before it listens, and must not wait
+	// up to MaxBackoff once it does (#203). An address that never answers
+	// falls back to MaxBackoff after the window.
+	NewTargetMaxBackoff = 2 * time.Second
+	NewTargetWindow     = time.Minute
 	// ServerPingInterval and ServerPingTimeout detect a dead data plane
 	// from the control plane side.
 	ServerPingInterval = 15 * time.Second
@@ -876,15 +892,17 @@ func (d *Dialer) Run(ctx context.Context) error {
 		}
 		wg.Wait()
 	}()
-	tick := time.NewTicker(interval)
-	defer tick.Stop()
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
 	minGap := min(ResolveMinInterval, interval)
+	settle := min(SettleMinInterval, interval)
 	var last time.Time
 	resolved := false // the first resolution adds targets without a log line
 	resolveFailures := 0
 	for {
 		addrs, err := d.resolve(ctx)
 		last = time.Now() // the gap counts from the end of a lookup
+		next := interval
 		if err != nil && ctx.Err() == nil {
 			// Warn once; while the name keeps failing, early resolutions
 			// repeat every minGap, so repeats are debug messages.
@@ -910,10 +928,12 @@ func (d *Dialer) Run(ctx context.Context) error {
 					d.forget(a)
 				}
 			}
+			added := false
 			for _, a := range addrs {
 				if _, ok := running[a]; ok {
 					continue
 				}
+				added = true
 				if resolved {
 					logger.InfoContext(ctx, "edge link target added", "address", a)
 				}
@@ -926,11 +946,29 @@ func (d *Dialer) Run(ctx context.Context) error {
 				}()
 			}
 			resolved = true
+			// Until every resolved address is linked, resolve again soon:
+			// after 1 s, doubling up to the interval (#203).
+			if added {
+				settle = min(SettleMinInterval, interval)
+			}
+			if d.unlinked(addrs) {
+				next = settle
+				settle = min(settle*2, interval)
+			} else {
+				settle = min(SettleMinInterval, interval)
+			}
 		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(next)
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-tick.C:
+		case <-timer.C:
 		case <-d.resolveNow:
 			// A dial failed or a link went down: the replica may have been
 			// replaced. Resolve again soon, at most every minGap.
@@ -943,6 +981,18 @@ func (d *Dialer) Run(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+// unlinked reports whether some of addrs has no established link.
+func (d *Dialer) unlinked(addrs []string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, a := range addrs {
+		if l := d.links[a]; l == nil || !l.up {
+			return true
+		}
+	}
+	return false
 }
 
 // askResolve asks Run for an early resolution.
@@ -995,12 +1045,15 @@ func (d *Dialer) resolve(ctx context.Context) ([]string, error) {
 func (d *Dialer) keep(ctx context.Context, addr string, cfg *tls.Config, logger *slog.Logger) {
 	backoff := MinBackoff
 	failures := 0 // dial failures since the last link or join
+	linked := false
+	added := time.Now()
 	for ctx.Err() == nil {
 		start := time.Now()
 		c, err := d.establish(ctx, addr, cfg)
 		switch {
 		case err == nil:
 			failures = 0
+			linked = true
 			logger.InfoContext(ctx, "edge link up", "address", addr, "peer", peerName(c))
 			d.setUp(addr, c)
 			d.hold(ctx, addr, cfg, c, logger)
@@ -1037,7 +1090,13 @@ func (d *Dialer) keep(ctx context.Context, addr string, cfg *tls.Config, logger 
 			return
 		case <-time.After(wait):
 		}
-		backoff = min(backoff*2, MaxBackoff)
+		limit := MaxBackoff
+		if !linked && time.Since(added) < NewTargetWindow {
+			// A replica that is still starting is linked within about
+			// NewTargetMaxBackoff once it listens (#203).
+			limit = NewTargetMaxBackoff
+		}
+		backoff = min(backoff*2, limit)
 	}
 }
 
