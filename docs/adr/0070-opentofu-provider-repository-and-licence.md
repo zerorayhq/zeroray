@@ -102,9 +102,10 @@ API (IF-1) with API tokens, and that the provider is licensed MPL-2.0 while the 
   they move into the strict gate.
 - The supply-chain notice of ADR-0048 and ADR-0066 does not cover the provider; the provider release carries
   its own notice (decision 3).
-- Open question for the owner:
-  1. Whether create-only resources whose secret the API returns once (ray enrollment tokens, data plane join
-     tokens, API tokens) become provider resources, and if so whether the secret may sit in state as a
-     sensitive value or only in an ephemeral resource. Until decided, the provider does not manage them.
+- Decided by the owner on 2026-12-07 (was an open question): create-only resources whose secret the API
+  returns once (ray enrollment tokens, data plane join tokens, API tokens) are managed only as ephemeral
+  resources (`zeroray_api_token`, `zeroray_enrollment_token`). The secret never sits in plan or state, every
+  run creates a new token, the token has a required time to live, and it is revoked when the run ends unless
+  the configuration asks to keep it. They are not managed resources with the secret in state.
 - Revisit if the registries accept monorepo providers, if a permissively licensed plugin library becomes
   available, or if the owner changes the licences of decision 4.
