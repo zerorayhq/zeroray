@@ -56,6 +56,12 @@ skipped elsewhere when the image cannot be pulled.
 check, with its time in `recordings.integrity_checked_at` (not part of the Admin API): `null` until a check ran,
 `true` after a check of every chunk and the audit anchor passed (replay start, export, a stream request without
 a range, `Service.Verify`), `false` after any check found a mismatch, a stream range or a body that was
-already streaming included. A passed stream range covers only some chunks and is not stored. A later check
-replaces an earlier result; an older one never replaces a newer one. A failed write of the result is logged
-and does not fail the request that ran the check.
+already streaming included. A passed stream range covers only some chunks and is not stored. A failed write
+of the result is logged and does not fail the request that ran the check.
+
+Results are ordered by the time their check began, which is what `integrity_checked_at` holds, not by the
+time they are written. A result never replaces one from a check that began later, and a pass never replaces
+a mismatch from a check that began at the same time or later, so a long full check that passes cannot hide a
+mismatch found while it ran. The start times come from the clock of the replica that ran each check, so the
+ordering assumes that control plane replicas keep synchronized clocks (NTP), as audit event times already do;
+a replica whose clock runs behind can have a newer result ignored until the next check.

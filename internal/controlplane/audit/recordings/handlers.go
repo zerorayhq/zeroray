@@ -379,12 +379,13 @@ func (s *Service) Verify(ctx context.Context, id string) error {
 	if r == nil {
 		return contracts.ErrNotFound
 	}
+	started := s.now()
 	_, _, _, err = s.prepare(ctx, r, 0, -1)
 	switch {
 	case err == nil:
-		s.storeCheck(ctx, r.ID, true)
+		s.storeCheck(ctx, r.ID, true, started)
 	case errors.Is(err, ErrIntegrity):
-		s.storeCheck(ctx, r.ID, false)
+		s.storeCheck(ctx, r.ID, false, started)
 	}
 	return err
 }
@@ -436,8 +437,10 @@ type fileReader struct {
 // The entry is written even when the player has gone away and the request
 // context is cancelled, which is common once a body has started; a failed
 // write is logged as well as returned.
-func (s *Service) streamIntegrityFailed(ctx context.Context, id string) error {
-	s.integrityFailed(ctx, id)
+//
+// started is when the check that failed began (see storeCheck).
+func (s *Service) streamIntegrityFailed(ctx context.Context, id string, started time.Time) error {
+	s.integrityFailed(ctx, id, started)
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditWriteTimeout)
 	defer cancel()
 	err := s.emit(actx, s.adminEvent(actx, "replay", id, map[string]any{"error": "integrity_check_failed"}, false))
@@ -449,26 +452,37 @@ func (s *Service) streamIntegrityFailed(ctx context.Context, id string) error {
 
 // integrityFailed logs an integrity failure, counts it for WS10's
 // dashboard issue (recording.md section 5) and stores it as the result of
-// the last check.
-func (s *Service) integrityFailed(ctx context.Context, id string) {
+// the check that began at started.
+func (s *Service) integrityFailed(ctx context.Context, id string, started time.Time) {
 	s.log.ErrorContext(ctx, "recording integrity check failed", "recording_id", id)
 	s.integrity.Inc()
-	s.storeCheck(ctx, id, false)
+	s.storeCheck(ctx, id, false, started)
 }
 
-// storeCheck stores the result and time of an integrity check, which
-// GET /recordings and GET /recordings/{id} return as integrity.verified
-// (FR-REC-03, #218). A passed check is stored only when it covered every
-// chunk and the audit anchor (a replay start, an export, a stream request
-// without a range, Verify); a mismatch is stored whichever check found it,
-// a stream range included. The write outlives a cancelled request, and a
-// failed write is logged, not returned: the check has already decided the
-// request. An older check never overwrites a newer result.
-func (s *Service) storeCheck(ctx context.Context, id string, ok bool) {
+// storeCheck stores the result of an integrity check that began at started,
+// which GET /recordings and GET /recordings/{id} return as
+// integrity.verified (FR-REC-03, #218); integrity_checked_at is the start of
+// the check whose result is stored. A passed check is stored only when it
+// covered every chunk and the audit anchor (a replay start, an export, a
+// stream request without a range, Verify); a mismatch is stored whichever
+// check found it, a stream range included.
+//
+// Results are ordered by the start of their check, not by when they are
+// written, so a long check cannot hide a mismatch found while it ran: a
+// result never replaces one from a check that began later, and a pass never
+// replaces a mismatch from a check that began at the same time or later. A
+// mismatch from a check that began at the same time replaces a pass. Start
+// times come from the clock of the replica that ran the check, so replicas
+// are assumed to keep synchronized clocks (NTP), as audit event times do.
+//
+// The write outlives a cancelled request, and a failed write is logged, not
+// returned: the check has already decided the request.
+func (s *Service) storeCheck(ctx context.Context, id string, ok bool, started time.Time) {
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditWriteTimeout)
 	defer cancel()
 	if _, err := s.d.Pool.Exec(wctx, `UPDATE recordings SET integrity_verified = $2, integrity_checked_at = $3
-		WHERE id = $1 AND (integrity_checked_at IS NULL OR integrity_checked_at <= $3)`, id, ok, s.now()); err != nil {
+		WHERE id = $1 AND (integrity_checked_at IS NULL OR integrity_checked_at < $3
+			OR (integrity_checked_at = $3 AND (NOT $2 OR integrity_verified)))`, id, ok, started); err != nil {
 		s.log.ErrorContext(ctx, "recording integrity check result could not be stored", "recording_id", id, "error", err)
 	}
 }
@@ -491,12 +505,13 @@ func (f *fileReader) Read(p []byte) (int, error) {
 		if c == nil {
 			return 0, io.ErrUnexpectedEOF
 		}
+		started := f.s.now()
 		pt, err := f.s.readChunk(f.ctx, f.r, f.key, *c)
 		if errors.Is(err, ErrIntegrity) && !f.failed {
 			// A chunk changed after the request verified it; the
 			// response has started, so the failure ends the body.
 			f.failed = true
-			if aerr := f.s.streamIntegrityFailed(f.ctx, f.r.ID); aerr != nil {
+			if aerr := f.s.streamIntegrityFailed(f.ctx, f.r.ID, started); aerr != nil {
 				err = errors.Join(err, aerr)
 			}
 		}
@@ -583,6 +598,7 @@ func (s *Service) ReplayRecording(ctx context.Context, req adminapi.ReplayRecord
 	if r.State == "recording" {
 		return conflict("The recording is still being written."), nil
 	}
+	started := s.now()
 	chunks, size, err := s.checkAnchor(ctx, r)
 	if err != nil && !errors.Is(err, ErrIntegrity) {
 		return nil, err
@@ -606,7 +622,7 @@ func (s *Service) ReplayRecording(ctx context.Context, req adminapi.ReplayRecord
 		key, chunks, size, err = s.prepare(ctx, r, from, to)
 	}
 	if errors.Is(err, ErrIntegrity) {
-		if aerr := s.streamIntegrityFailed(ctx, r.ID); aerr != nil {
+		if aerr := s.streamIntegrityFailed(ctx, r.ID, started); aerr != nil {
 			return nil, aerr
 		}
 		return conflict("The recording failed its integrity check."), nil
@@ -618,7 +634,7 @@ func (s *Service) ReplayRecording(ctx context.Context, req adminapi.ReplayRecord
 	accept := "bytes"
 	if rangeHdr == "" {
 		// The whole file was checked before the body starts.
-		s.storeCheck(ctx, r.ID, true)
+		s.storeCheck(ctx, r.ID, true, started)
 		n := int(size)
 		return adminapi.ReplayRecording200ApplicationoctetStreamResponse{
 			Body: body, ContentLength: size,
@@ -654,9 +670,10 @@ func (s *Service) ExportRecording(ctx context.Context, req adminapi.ExportRecord
 	if r.State == "recording" {
 		return conflict("The recording is still being written."), nil
 	}
+	started := s.now()
 	key, chunks, size, err := s.prepare(ctx, r, 0, -1)
 	if errors.Is(err, ErrIntegrity) {
-		s.integrityFailed(ctx, r.ID) // counted even when the audit write fails
+		s.integrityFailed(ctx, r.ID, started) // counted even when the audit write fails
 		if aerr := s.emit(ctx, s.adminEvent(ctx, "export", r.ID, map[string]any{"error": "integrity_check_failed"}, false)); aerr != nil {
 			return nil, fmt.Errorf("recordings: audit export: %w", aerr)
 		}
@@ -665,7 +682,7 @@ func (s *Service) ExportRecording(ctx context.Context, req adminapi.ExportRecord
 	if err != nil {
 		return nil, err
 	}
-	s.storeCheck(ctx, r.ID, true)
+	s.storeCheck(ctx, r.ID, true, started)
 	if err := s.emit(ctx, s.adminEvent(ctx, "export", r.ID, map[string]any{}, true)); err != nil {
 		return nil, fmt.Errorf("recordings: audit export: %w", err)
 	}
