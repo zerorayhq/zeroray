@@ -173,6 +173,18 @@ certificate expiring, webhook failing, SIEM backlog, revision drift) and require
    does not hold back the link to a new one, which is found at the next resolution, at most
    `edgelink.ResolveInterval` later. Nothing of the delay is tracked separately any more.
 
+   Two edge cases of that remained (amendment #203). A dial to the address of a terminated pod that the
+   network drops fails only after the 10-second handshake timeout, so it asks for an early resolution
+   late; and the edge Service publishes addresses that are not ready, so a starting replica is dialed
+   before it listens and its redial backoff grew towards 15 seconds. The control plane now resolves
+   again 1 second after a resolution that left some resolved address without a link, doubling up to
+   `edgelink.ResolveInterval`, until every resolved address is linked (`edgelink.SettleMinInterval`),
+   and an address that has never been linked is redialed at least every 2 seconds for its first minute
+   (`edgelink.NewTargetMaxBackoff`, `edgelink.NewTargetWindow`). The resolver sees only DNS, so it cannot
+   drop terminating endpoints by their EndpointSlice conditions; doing so would need Kubernetes API access
+   for the control plane, which the cross-cluster deployment (an operator-managed record or an address
+   list, section 5.13) does not have. `ReplacementGrace` stays at 10 seconds.
+
    Data plane replicas send their software version as a `ComponentState` event at the start of every tunnel report
    stream; the control plane records a data plane's own state under the replica name from its
    certificate. A partial outage that Kubernetes does not repair is therefore visible for 15 minutes on the

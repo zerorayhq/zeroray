@@ -308,3 +308,159 @@ func TestDialerFindsAddedPodWithinResolveInterval(t *testing.T) {
 		t.Fatalf("the added pod was dialed after %s, want within ResolveInterval %s", took, edgelink.ResolveInterval)
 	}
 }
+
+// countingResolver counts the lookups of a switchResolver.
+type countingResolver struct {
+	*switchResolver
+	lookups atomic.Int64
+}
+
+func (r *countingResolver) LookupHost(ctx context.Context, host string) ([]string, error) {
+	r.lookups.Add(1)
+	return r.switchResolver.LookupHost(ctx, host)
+}
+
+// hangingPod accepts TCP connections on ip:port and never answers the TLS
+// handshake, like the address of a terminated pod that the network
+// silently drops: a dial to it fails only after HandshakeTimeout.
+func hangingPod(t *testing.T, ip string, port int) {
+	t.Helper()
+	ln, err := net.Listen("tcp", net.JoinHostPort(ip, strconv.Itoa(port)))
+	if err != nil {
+		t.Skipf("listen on %s: %v", ip, err)
+	}
+	var mu sync.Mutex
+	var conns []net.Conn
+	t.Cleanup(func() {
+		_ = ln.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	})
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, c)
+			mu.Unlock()
+		}
+	}()
+}
+
+// edgeTestDialer returns a Dialer for the targets of r on port, with a
+// listener that holds every link open, and runs it until the test ends.
+func edgeTestDialer(t *testing.T, ca *mtlstest.CA, port int, r interface {
+	LookupHost(ctx context.Context, host string) ([]string, error)
+}, interval time.Duration) *edgelink.Dialer {
+	t.Helper()
+	cp := ca.Issue(t, mtlstest.Options{URIs: []*url.URL{mtls.ID{Role: mtls.RoleControlPlane, Name: "cp-0"}.URL()}, Client: true, Server: true})
+	cfg, err := mtls.MutualClientConfig(func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &cp, nil }, ca.Pool, mtls.AllowRoles(mtls.RoleDataPlane))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lis := edgelink.NewListener()
+	go func() {
+		for {
+			c, err := lis.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _, _ = c.Read(make([]byte, 1)); _ = c.Close() }()
+		}
+	}()
+	d := &edgelink.Dialer{Targets: []string{"dataplane-edge.zeroray.svc.cluster.local:" + strconv.Itoa(port)},
+		TLS: cfg, Listener: lis, Resolver: r, ResolveInterval: interval}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = d.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done; _ = lis.Close() })
+	return d
+}
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	probe, err := net.Listen("tcp", "127.0.0.2:0")
+	if err != nil {
+		t.Skipf("no 127.0.0.2: %v", err)
+	}
+	port := probe.Addr().(*net.TCPAddr).Port
+	_ = probe.Close()
+	return port
+}
+
+// TestDialerResolvesAgainUntilEveryTargetIsLinked covers NFR-HA-01 and
+// FR-ADM-04 (#203): a control plane starts while the edge Service name
+// still resolves to the address of a terminated pod whose dial hangs until
+// HandshakeTimeout, so no failed dial asks for an early resolution. The
+// new data plane replica appears in DNS a moment later and must be linked
+// within a few seconds, not at the next resolve interval (here a minute)
+// or after the hanging dial times out. Once every resolved address is
+// linked, the extra resolutions stop.
+func TestDialerResolvesAgainUntilEveryTargetIsLinked(t *testing.T) {
+	ca := mtlstest.NewCA(t, "internal CA")
+	port := freePort(t)
+	hangingPod(t, "127.0.0.2", port)
+	fresh := startPod(t, ca, "127.0.0.3", port, "dataplane-new")
+	r := &countingResolver{switchResolver: &switchResolver{}}
+	r.set("127.0.0.2")
+	d := edgeTestDialer(t, ca, port, r, time.Minute)
+	waitFor(t, "the first resolution", func() bool { return r.lookups.Load() > 0 })
+
+	r.set("127.0.0.3")
+	start := time.Now()
+	waitFor(t, "a link to the new pod", func() bool { return len(d.Up()) == 1 && fresh.accepted.Load() > 0 })
+	if took := time.Since(start); took > 4*time.Second {
+		t.Fatalf("the new pod was linked after %s, want within a few seconds (#203)", took)
+	}
+	if up := d.Up(); len(up) != 1 || up[0] != net.JoinHostPort("127.0.0.3", strconv.Itoa(port)) {
+		t.Fatalf("links up: %v", up)
+	}
+	// Settled: one resolution that was already scheduled confirms that
+	// every resolved address is linked, and then the early resolutions stop
+	// (with a settling interval still doubling, the next would come within
+	// 4 s).
+	n := r.lookups.Load()
+	time.Sleep(2500 * time.Millisecond)
+	if extra := r.lookups.Load() - n; extra > 1 {
+		t.Fatalf("%d resolutions in 2.5 s after the link, want at most one", extra)
+	}
+	n = r.lookups.Load()
+	time.Sleep(4500 * time.Millisecond)
+	if extra := r.lookups.Load() - n; extra > 0 {
+		t.Fatalf("%d resolutions in 4.5 s with every target linked and a one-minute interval", extra)
+	}
+}
+
+// TestDialerLinksStartingReplicaPromptly covers NFR-HA-01 and FR-ADM-04
+// (#203): the headless edge Service publishes a starting data plane
+// replica before it listens, so the first dials are refused. Once the
+// replica listens it is linked within about NewTargetMaxBackoff, not after
+// a redial backoff that grew towards MaxBackoff while it started.
+func TestDialerLinksStartingReplicaPromptly(t *testing.T) {
+	if edgelink.NewTargetMaxBackoff > 3*time.Second {
+		t.Fatalf("NewTargetMaxBackoff %s: a starting replica could wait that long after it listens (#203)", edgelink.NewTargetMaxBackoff)
+	}
+	ca := mtlstest.NewCA(t, "internal CA")
+	port := freePort(t)
+	r := &switchResolver{}
+	r.set("127.0.0.2")
+	d := edgeTestDialer(t, ca, port, r, time.Minute)
+
+	// The replica starts listening after enough refused dials that the
+	// regular backoff would have reached several seconds.
+	time.Sleep(6 * time.Second)
+	if len(d.Up()) != 0 {
+		t.Fatal("link up before the replica listens")
+	}
+	pod := startPod(t, ca, "127.0.0.2", port, "dataplane-0")
+	start := time.Now()
+	waitFor(t, "a link to the started replica", func() bool { return len(d.Up()) == 1 && pod.accepted.Load() > 0 })
+	if took, limit := time.Since(start), edgelink.NewTargetMaxBackoff+time.Second; took > limit {
+		t.Fatalf("the replica was linked %s after it listened, want within %s (#203)", took, limit)
+	}
+}
