@@ -3,6 +3,7 @@ package tunnelserver
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"sync"
 	"time"
 
@@ -12,7 +13,8 @@ import (
 
 // Run reports the tunnel registry (TunnelRegistryService.ReportTunnels) and
 // relays ray audit events (TelemetryService.ReportEvents) until ctx
-// ends. It reconnects with backoff when the edge link is down.
+// ends. It reconnects with jittered backoff when a stream fails and waits
+// for an edge link while there is none (#203).
 //
 // Run is called once per Server; a second concurrent call returns
 // ErrRunning, since the event relay keeps its unacknowledged batches on the
@@ -37,35 +39,109 @@ func (s *Server) Run(ctx context.Context) error {
 // ErrRunning is returned by Run when it is already running.
 var ErrRunning = errors.New("tunnelserver: Run is already running")
 
-func (s *Server) retry(ctx context.Context, what string, fn func(context.Context) error) {
-	backoff := 500 * time.Millisecond
+// linkWaiter is implemented by the edge link pool (edge.Links): Wait
+// blocks until at least one edge link exists or ctx ends.
+type linkWaiter interface {
+	Wait(ctx context.Context) error
+}
+
+// Reconnect backoff of the tunnel report and event relay streams.
+const (
+	retryBase = 500 * time.Millisecond
+	retryMax  = 30 * time.Second
+)
+
+// retryDelay is the backoff before reconnect attempt n (from 0), doubling
+// from base up to limit, with plus or minus 20 percent jitter so replicas
+// that lost the same control plane do not reconnect in lockstep.
+func retryDelay(base, limit time.Duration, n int) time.Duration {
+	d := limit
+	if n < 16 {
+		d = min(base<<n, limit)
+	}
+	return time.Duration(float64(d) * (0.8 + 0.4*rand.Float64())) //nolint:gosec // jitter, not security
+}
+
+func (s *Server) retryDelay(n int) time.Duration {
+	base, limit := s.retryBase, s.retryMax
+	if base == 0 {
+		base = retryBase
+	}
+	if limit == 0 {
+		limit = retryMax
+	}
+	return retryDelay(base, limit, n)
+}
+
+// retry keeps fn running until ctx ends, with backoff between attempts.
+//
+// While the edge link pool has no link, retry waits for one instead of
+// backing off, so the first stream after a control plane links this
+// replica opens at once (NFR-HA-01, #203): attempts that cannot succeed
+// must not leave the replica asleep in a long backoff when the link
+// arrives. A link that comes up resets the backoff, since it is a new
+// connection to a control plane; how often that happens is bounded by the
+// control plane's dialing, not by this loop.
+//
+// fn calls confirmed once the control plane has accepted its stream, which
+// resets the backoff. Opening a client stream and sending on it succeed
+// locally, so only an answer from the server (or a stream that outlived a
+// report interval) counts; a control plane that rejects every stream, for
+// example while its store is down, sees the backoff grow to retryMax.
+func (s *Server) retry(ctx context.Context, what string, fn func(ctx context.Context, confirmed func()) error) {
+	w, _ := s.o.EdgeAPI.(linkWaiter)
+	attempt := 0
 	for ctx.Err() == nil {
-		start := time.Now()
-		err := fn(ctx)
+		if w != nil && !hasLink(w) {
+			s.log.Info(what + " waiting for an edge link to the control plane")
+			if w.Wait(ctx) != nil {
+				return
+			}
+			attempt = 0
+		}
+		confirmed := false
+		err := fn(ctx, func() { confirmed = true })
 		if ctx.Err() != nil {
 			return
 		}
-		if time.Since(start) > time.Minute {
-			backoff = 500 * time.Millisecond
+		if confirmed {
+			attempt = 0
 		}
 		s.log.Warn(what+" stream ended", "error", err)
+		if w != nil && !hasLink(w) {
+			// No link: wait for one at the top of the loop rather than
+			// spending a backoff step on an attempt that cannot succeed.
+			continue
+		}
 		select {
-		case <-time.After(backoff):
+		case <-time.After(s.retryDelay(attempt)):
 		case <-ctx.Done():
 			return
 		}
-		backoff = min(backoff*2, 30*time.Second)
+		attempt++
 	}
+}
+
+// hasLink reports whether w has a link now, without blocking: Wait with an
+// ended context returns nil only when a link exists.
+func hasLink(w linkWaiter) bool {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return w.Wait(ctx) == nil
 }
 
 // reportTunnels sends a full report at the start of every stream, on every
 // change and at least every ReportInterval (section 5.4). Closed tunnels are
-// reported once with TUNNEL_STATE_CLOSED.
-func (s *Server) reportTunnels(ctx context.Context) error {
+// reported once with TUNNEL_STATE_CLOSED. The control plane answers only
+// when the stream ends, so the stream counts as accepted (confirmed) once a
+// report was sent after it had been open for a ReportInterval: a rejected
+// stream fails that send.
+func (s *Server) reportTunnels(ctx context.Context, confirmed func()) error {
 	stream, err := edgev1.NewTunnelRegistryServiceClient(s.o.EdgeAPI).ReportTunnels(ctx)
 	if err != nil {
 		return err
 	}
+	openedAt, accepted := time.Now(), false
 	// The registry learns this replica's software version from a
 	// ComponentState event, sent once per stream so it is back after a
 	// control plane restart or after the replica left the registry (#171).
@@ -90,6 +166,10 @@ func (s *Server) reportTunnels(ctx context.Context) error {
 			s.closed = append(closed, s.closed...)
 			s.mu.Unlock()
 			return err
+		}
+		if !accepted && time.Since(openedAt) >= s.o.ReportInterval {
+			accepted = true
+			confirmed()
 		}
 		select {
 		case <-ctx.Done():
@@ -132,7 +212,10 @@ func (s *Server) relayEvent(ev *edgev1.TelemetryEvent) {
 // on the next stream, also after the stream failed; the control plane
 // deduplicates by event ID. Only relayEvents touches s.pendingEvents, and
 // it runs in one goroutine.
-func (s *Server) relayEvents(ctx context.Context) error {
+//
+// A stream counts as accepted (confirmed) when the control plane answered
+// it with a ReportEventsResponse.
+func (s *Server) relayEvents(ctx context.Context, confirmed func()) error {
 	for ctx.Err() == nil {
 		// Trim only here: batch sequence numbers count from the start of
 		// the stream, so nothing may be dropped while it is open.
@@ -208,6 +291,7 @@ func (s *Server) relayEvents(ctx context.Context) error {
 		if early.err != nil {
 			return early.err
 		}
+		confirmed()
 		n := int(min(early.resp.GetBatchesPersisted(), uint64(len(pending)))) //nolint:gosec // bounded by len(pending)
 		s.pendingEvents = pending[n:]
 	}

@@ -105,6 +105,10 @@ type Server struct {
 	events        chan *edgev1.TelemetryEvent
 	pendingEvents [][]*edgev1.TelemetryEvent // sent, not yet acknowledged; relayEvents only
 	running       atomic.Bool                // Run is active
+
+	// Reconnect backoff of Run's streams; zero means retryBase and
+	// retryMax. Tests shorten them.
+	retryBase, retryMax time.Duration
 }
 
 type rayInfo struct {
