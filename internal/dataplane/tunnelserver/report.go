@@ -3,6 +3,7 @@ package tunnelserver
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"sync"
 	"time"
 
@@ -12,7 +13,8 @@ import (
 
 // Run reports the tunnel registry (TunnelRegistryService.ReportTunnels) and
 // relays ray audit events (TelemetryService.ReportEvents) until ctx
-// ends. It reconnects with backoff when the edge link is down.
+// ends. It reconnects with jittered backoff when a stream fails and waits
+// for an edge link while there is none (#203).
 //
 // Run is called once per Server; a second concurrent call returns
 // ErrRunning, since the event relay keeps its unacknowledged batches on the
@@ -37,35 +39,86 @@ func (s *Server) Run(ctx context.Context) error {
 // ErrRunning is returned by Run when it is already running.
 var ErrRunning = errors.New("tunnelserver: Run is already running")
 
-func (s *Server) retry(ctx context.Context, what string, fn func(context.Context) error) {
-	backoff := 500 * time.Millisecond
+// linkWaiter is implemented by the edge link pool (edge.Links): Wait
+// blocks until at least one edge link exists or ctx ends.
+type linkWaiter interface {
+	Wait(ctx context.Context) error
+}
+
+// Reconnect backoff of the tunnel report and event relay streams.
+const (
+	retryBase = 500 * time.Millisecond
+	retryMax  = 30 * time.Second
+)
+
+// retryDelay is the backoff before reconnect attempt n (from 0), doubling
+// from retryBase up to retryMax, with plus or minus 20 percent jitter so
+// replicas that lost the same control plane do not reconnect in lockstep.
+func retryDelay(n int) time.Duration {
+	d := retryMax
+	if n < 16 {
+		d = min(retryBase<<n, retryMax)
+	}
+	return time.Duration(float64(d) * (0.8 + 0.4*rand.Float64())) //nolint:gosec // jitter, not security
+}
+
+// retry keeps fn running until ctx ends. While the edge link pool has no
+// link it waits for one instead of backing off, so the first stream after a
+// control plane links this replica opens at once (NFR-HA-01, #203): a
+// replica that waited for a link through several failed attempts must not
+// be asleep in a long backoff when the link arrives. fn calls opened once
+// its stream is established; that resets the backoff.
+func (s *Server) retry(ctx context.Context, what string, fn func(ctx context.Context, opened func()) error) {
+	w, _ := s.o.EdgeAPI.(linkWaiter)
+	attempt := 0
 	for ctx.Err() == nil {
-		start := time.Now()
-		err := fn(ctx)
+		if w != nil && !hasLink(w) {
+			s.log.Info(what + " waiting for an edge link to the control plane")
+			if w.Wait(ctx) != nil {
+				return
+			}
+			attempt = 0
+		}
+		opened := false
+		err := fn(ctx, func() { opened = true })
 		if ctx.Err() != nil {
 			return
 		}
-		if time.Since(start) > time.Minute {
-			backoff = 500 * time.Millisecond
+		if opened {
+			attempt = 0
 		}
 		s.log.Warn(what+" stream ended", "error", err)
+		if w != nil && !hasLink(w) {
+			// No link: wait for one at the top of the loop rather than
+			// spending a backoff step on an attempt that cannot succeed.
+			continue
+		}
 		select {
-		case <-time.After(backoff):
+		case <-time.After(retryDelay(attempt)):
 		case <-ctx.Done():
 			return
 		}
-		backoff = min(backoff*2, 30*time.Second)
+		attempt++
 	}
+}
+
+// hasLink reports whether w has a link now, without blocking: Wait with an
+// ended context returns nil only when a link exists.
+func hasLink(w linkWaiter) bool {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return w.Wait(ctx) == nil
 }
 
 // reportTunnels sends a full report at the start of every stream, on every
 // change and at least every ReportInterval (section 5.4). Closed tunnels are
 // reported once with TUNNEL_STATE_CLOSED.
-func (s *Server) reportTunnels(ctx context.Context) error {
+func (s *Server) reportTunnels(ctx context.Context, opened func()) error {
 	stream, err := edgev1.NewTunnelRegistryServiceClient(s.o.EdgeAPI).ReportTunnels(ctx)
 	if err != nil {
 		return err
 	}
+	first := true
 	// The registry learns this replica's software version from a
 	// ComponentState event, sent once per stream so it is back after a
 	// control plane restart or after the replica left the registry (#171).
@@ -90,6 +143,10 @@ func (s *Server) reportTunnels(ctx context.Context) error {
 			s.closed = append(closed, s.closed...)
 			s.mu.Unlock()
 			return err
+		}
+		if first {
+			first = false
+			opened()
 		}
 		select {
 		case <-ctx.Done():
@@ -132,7 +189,7 @@ func (s *Server) relayEvent(ev *edgev1.TelemetryEvent) {
 // on the next stream, also after the stream failed; the control plane
 // deduplicates by event ID. Only relayEvents touches s.pendingEvents, and
 // it runs in one goroutine.
-func (s *Server) relayEvents(ctx context.Context) error {
+func (s *Server) relayEvents(ctx context.Context, opened func()) error {
 	for ctx.Err() == nil {
 		// Trim only here: batch sequence numbers count from the start of
 		// the stream, so nothing may be dropped while it is open.
@@ -143,6 +200,7 @@ func (s *Server) relayEvents(ctx context.Context) error {
 			cancel()
 			return err
 		}
+		opened()
 		// The answer arrives when the stream ends, from either side; the
 		// receiver notices an edge that ended it early (for example on a
 		// failure) so the batches are sent again without waiting 30 s.
