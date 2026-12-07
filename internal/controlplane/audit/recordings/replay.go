@@ -110,6 +110,7 @@ func (s *Service) StartRecordingReplay(ctx context.Context, req adminapi.StartRe
 	if err != nil {
 		return nil, err
 	}
+	s.storeCheck(ctx, r.ID, true)
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return nil, fmt.Errorf("recordings: replay token: %w", err)

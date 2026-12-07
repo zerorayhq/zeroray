@@ -36,7 +36,7 @@ features:
       - The Auditor replays it.
       - The Auditor exports it.
     expect:
-      - The recording is complete with its integrity verified, the player draws, and the replay and the export are audited.
+      - The recording is complete, the result of its last integrity check is stored and returned as verified, the player draws, and the replay and the export are audited.
     spec: scenarios/recordings/find-and-replay.spec.ts
 
   - id: recordings.policy-admin-refused

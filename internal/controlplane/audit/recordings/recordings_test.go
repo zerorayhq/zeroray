@@ -158,6 +158,13 @@ func remoteApp(id, name, proto, mode string, retention *int) adminapi.Applicatio
 
 func ptr[T any](v T) *T { return &v }
 
+func fmtBool(b *bool) string {
+	if b == nil {
+		return "null"
+	}
+	return fmt.Sprint(*b)
+}
+
 // env is one migrated database with a recording store, the audit store it
 // anchors in, and a gRPC client for IF-10.
 type env struct {
@@ -754,6 +761,151 @@ func TestRecordingStore(t *testing.T) {
 		if err := e2.svc.Verify(t.Context(), v2.RecordingID); !errors.Is(err, ErrIntegrity) {
 			t.Fatalf("changed index: %v", err)
 		}
+	})
+
+	// FR-REC-03, issue #218: the result and time of the last integrity
+	// check are stored with the recording and returned as
+	// integrity.verified by GET /recordings/{id} and GET /recordings: null
+	// until a check ran, true after a full check passed (replay start,
+	// export, stream without a range, Verify), false after any check found
+	// a mismatch, and a later check replaces an earlier result.
+	t.Run("last integrity check is stored", func(t *testing.T) {
+		e := c.newEnv(t)
+		v, _ := e.recordVector(t, "ssh-sample")
+		id := uuid.MustParse(v.RecordingID)
+		ctx := adminCtx(t)
+		get := func() adminapi.Recording {
+			t.Helper()
+			r, err := e.svc.GetRecording(t.Context(), adminapi.GetRecordingRequestObject{Id: id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return adminapi.Recording(r.(adminapi.GetRecording200JSONResponse))
+		}
+		checkedAt := func() *time.Time {
+			t.Helper()
+			var at *time.Time
+			if err := e.owner.QueryRow(t.Context(), `SELECT integrity_checked_at FROM recordings WHERE id = $1`, v.RecordingID).Scan(&at); err != nil {
+				t.Fatal(err)
+			}
+			return at
+		}
+		want := func(step string, verified *bool, at *time.Time) {
+			t.Helper()
+			got := get().Integrity.Verified
+			if (got == nil) != (verified == nil) || (got != nil && *got != *verified) {
+				t.Fatalf("%s: integrity.verified %v, want %v", step, fmtBool(got), fmtBool(verified))
+			}
+			gotAt := checkedAt()
+			if (gotAt == nil) != (at == nil) || (gotAt != nil && !gotAt.Equal(*at)) {
+				t.Fatalf("%s: checked at %v, want %v", step, gotAt, at)
+			}
+		}
+		yes, no := ptr(true), ptr(false)
+		want("before any check", nil, nil)
+		r, err := e.svc.ListRecordings(t.Context(), adminapi.ListRecordingsRequestObject{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if items := r.(adminapi.ListRecordings200JSONResponse).Items; len(items) != 1 || items[0].Integrity.Verified != nil {
+			t.Fatalf("list before any check: %+v", items)
+		}
+
+		// A replay start checks every chunk.
+		e.advance(time.Minute)
+		t1 := *e.clock.Load()
+		st := e.startReplay(t, ctx, id)
+		want("after the replay start", yes, &t1)
+		r, err = e.svc.ListRecordings(t.Context(), adminapi.ListRecordingsRequestObject{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if items := r.(adminapi.ListRecordings200JSONResponse).Items; len(items) != 1 || items[0].Integrity.Verified == nil || !*items[0].Integrity.Verified {
+			t.Fatalf("list after the replay start: %+v", items)
+		}
+
+		// A stream range checks only the chunks it returns: no new result.
+		e.advance(time.Minute)
+		rng := "bytes=0-99"
+		resp, err := e.svc.ReplayRecording(ctx, adminapi.ReplayRecordingRequestObject{Id: id, Params: streamParams(st.Token, &rng)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		readAll(t, resp.(adminapi.ReplayRecording206ApplicationoctetStreamResponse).Body)
+		want("after a stream range", yes, &t1)
+
+		// A stream request without a range checks the whole file.
+		t2 := *e.clock.Load()
+		resp, err = e.svc.ReplayRecording(ctx, adminapi.ReplayRecordingRequestObject{Id: id, Params: streamParams(st.Token, nil)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		readAll(t, resp.(adminapi.ReplayRecording200ApplicationoctetStreamResponse).Body)
+		want("after a full stream", yes, &t2)
+
+		// An export checks every chunk.
+		e.advance(time.Minute)
+		t3 := *e.clock.Load()
+		ex, err := e.svc.ExportRecording(ctx, adminapi.ExportRecordingRequestObject{Id: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		readAll(t, ex.(adminapi.ExportRecording200ApplicationoctetStreamResponse).Body)
+		want("after the export", yes, &t3)
+
+		// A modified chunk found by a stream range is stored as failed.
+		key := chunkKey(v.RecordingID, 1)
+		orig, _ := e.objects.Get(t.Context(), key)
+		bad := bytes.Clone(orig)
+		bad[0] ^= 1
+		_ = e.objects.Put(t.Context(), key, bad)
+		e.advance(time.Minute)
+		t4 := *e.clock.Load()
+		tail := "bytes=-1"
+		resp, err = e.svc.ReplayRecording(ctx, adminapi.ReplayRecordingRequestObject{Id: id, Params: streamParams(st.Token, &tail)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := resp.(adminapi.ReplayRecording409ApplicationProblemPlusJSONResponse); !ok {
+			t.Fatalf("stream range over the modified chunk: %T", resp)
+		}
+		want("after a failed stream range", no, &t4)
+
+		// So is a failed replay start, and the failure stays until a check
+		// passes again.
+		e.advance(time.Minute)
+		t5 := *e.clock.Load()
+		start, err := e.svc.StartRecordingReplay(ctx, adminapi.StartRecordingReplayRequestObject{Id: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := start.(adminapi.StartRecordingReplay409ApplicationProblemPlusJSONResponse); !ok {
+			t.Fatalf("start on the modified chunk: %T", start)
+		}
+		want("after a failed replay start", no, &t5)
+
+		// With the chunk restored, Verify passes and replaces the failure.
+		_ = e.objects.Put(t.Context(), key, orig)
+		e.advance(time.Minute)
+		t6 := *e.clock.Load()
+		if err := e.svc.Verify(t.Context(), v.RecordingID); err != nil {
+			t.Fatalf("verify: %v", err)
+		}
+		want("after Verify", yes, &t6)
+
+		// A failure found while a body streams is stored even when the
+		// request context is already cancelled.
+		e.advance(time.Minute)
+		t7 := *e.clock.Load()
+		gone, cancel := context.WithCancel(ctx)
+		cancel()
+		_ = e.svc.streamIntegrityFailed(gone, v.RecordingID)
+		want("after a failure in a streaming body", no, &t7)
+
+		// An older check never replaces a newer result.
+		e.advance(-time.Hour)
+		e.svc.storeCheck(t.Context(), v.RecordingID, true)
+		want("after an older check", no, &t7)
 	})
 
 	// FR-REC-01: chunks are acknowledged only once stored; a resent chunk

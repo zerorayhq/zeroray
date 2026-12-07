@@ -9,6 +9,7 @@ FR-REC-03, FR-REC-04). Decisions: [ADR-0034](../../../../docs/adr/0034-recording
 | `RecordingService`: open with a sealed key, chunk acceptance and acknowledgement, close with the audit anchor | `edge.go` |
 | Chunk AES-256-GCM, HPKE key sealing, chunk-list hash | `crypto.go` |
 | Index tables `recordings`, `recording_chunks` | [`db/migrations/ws9/0014_recordings.sql`](../../../../db/migrations/ws9/0014_recordings.sql) |
+| Result and time of the last integrity check (`integrity.verified`, #218) | `handlers.go` (`storeCheck`), [`db/migrations/ws9/0034_recording_integrity_result.sql`](../../../../db/migrations/ws9/0034_recording_integrity_result.sql) |
 | `POST /recordings/{id}:replay` (audited start, hashed replay tokens bound to recording, principal and admin session, 1 hour TTL) and the token check of `GET .../stream` | `replay.go`, [`db/migrations/ws9/0016_recording_replay_tokens.sql`](../../../../db/migrations/ws9/0016_recording_replay_tokens.sql) |
 | Object storage: S3 (`S3Objects`, minio-go) and in-memory (`MemoryObjects`) | `objects.go` |
 | `GET /recordings`, `GET /recordings/{id}`, `DELETE`, `GET .../stream` with ranges, `POST ...:export`, integrity checks, retention | `handlers.go` |
@@ -48,3 +49,13 @@ a `replay_id`; export is audited; a modified chunk or index is detected; resends
 recordings; retention and deletion; search. The S3 adapter test runs MinIO from the chart's pinned image
 (`docker.io/bitnamilegacy/minio`, override with `ZERORAY_TEST_MINIO_IMAGE`); it fails in CI (`CI` set) and is
 skipped elsewhere when the image cannot be pulled.
+
+## Last integrity check (FR-REC-03, #218)
+
+`integrity.verified` in `GET /recordings` and `GET /recordings/{id}` is the stored result of the last integrity
+check, with its time in `recordings.integrity_checked_at` (not part of the Admin API): `null` until a check ran,
+`true` after a check of every chunk and the audit anchor passed (replay start, export, a stream request without
+a range, `Service.Verify`), `false` after any check found a mismatch, a stream range or a body that was
+already streaming included. A passed stream range covers only some chunks and is not stored. A later check
+replaces an earlier result; an older one never replaces a newer one. A failed write of the result is logged
+and does not fail the request that ran the check.
