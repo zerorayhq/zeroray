@@ -14,13 +14,17 @@ import (
 
 // k3sRerunPrelude replaces the steps around the upstream script like
 // k3sInstallSnippet does; download_k3s also places a k3s stub on the PATH,
-// as the real one places /usr/local/bin/k3s before the script runs.
+// as the real one places /usr/local/bin/k3s before the script runs, and
+// its sha256 is the pinned one for this host's architecture
+// (place_pinned_k3s puts the same binary there without an install).
 // systemctl answers is-active and cat from STUB_ACTIVE and STUB_UNIT
 // (1 = yes) and logs every call.
 const k3sRerunPrelude = noisyK3sScript + `NODE_NAME=demo-1
+place_pinned_k3s() { printf '#!/bin/sh\necho pinned k3s\n' > "$TEST_DIR/bin/k3s"; chmod 755 "$TEST_DIR/bin/k3s"; hash -r; }
+printf -v "K3S_SHA256_$(host_arch)" '%s' "$(printf '#!/bin/sh\necho pinned k3s\n' | sha256sum | cut -d' ' -f1)"
 download_k3s() {
   noisy_script "$STATE_DIR/k3s-install.sh" "$UPSTREAM_RC"
-  printf '#!/bin/sh\nexit 0\n' > "$TEST_DIR/bin/k3s"; chmod 755 "$TEST_DIR/bin/k3s"
+  place_pinned_k3s
   echo "download_k3s ran" >> "$STUB_LOG"
 }
 systemctl() {
@@ -48,7 +52,23 @@ const k3sRerunResult = `[[ -e "$STATE_DIR/$MARK_K3S" ]] && echo "marker written"
 // was never created, and writes the K3s marker.
 func TestSingleNodeRerunFinishesK3sInstall_NFR_OPS_01(t *testing.T) {
 	skipWithHostK3s(t)
-	r, dir := runSourced(t, "", k3sRerunPrelude+`UPSTREAM_RC=3
+	for _, stale := range []bool{false, true} {
+		setup := ""
+		if stale {
+			// N1: the first run found a K3s that the user removed since;
+			// the install drops that record, so its failure stays resumable.
+			setup = `: > "$STATE_DIR/$MARK_FOUND_K3S"
+`
+		}
+		t.Run(map[bool]string{false: "fresh host", true: "stale found-k3s record"}[stale], func(t *testing.T) {
+			rerunFinishes(t, setup)
+		})
+	}
+}
+
+func rerunFinishes(t *testing.T, setup string) {
+	t.Helper()
+	r, dir := runSourced(t, "", k3sRerunPrelude+setup+`UPSTREAM_RC=3
 ( install_k3s ) && echo "first rc=0" || echo "first rc=$?"
 hash -r; command -v k3s >/dev/null && echo "k3s on the PATH after the failure"
 `+k3sRerunResult+`echo "--- rerun" >> "$STUB_LOG"; echo "--- rerun"
@@ -95,13 +115,19 @@ func TestSingleNodeKeepsExistingK3s_NFR_OPS_01(t *testing.T) {
 		{name: "running K3s is used as it is", env: []string{"STUB_ACTIVE=1"},
 			want: []string{"rc=0"}, wantCalls: []string{"wait_k3s_api"}},
 		{name: "found K3s with an install script in STATE_DIR is not installed over",
-			setup: `: > "$STATE_DIR/k3s-install.sh"; : > "$STATE_DIR/$MARK_FOUND_K3S"`, env: []string{"STUB_UNIT=1"},
+			setup: `place_pinned_k3s; : > "$STATE_DIR/k3s-install.sh"; : > "$STATE_DIR/$MARK_FOUND_K3S"`, env: []string{"STUB_UNIT=1"},
 			want: []string{"K3s: starting", "rc=0"}, wantCalls: []string{"systemctl start k3s"}},
 		{name: "installed K3s with its marker is not installed again",
-			setup: `: > "$STATE_DIR/k3s-install.sh"; : > "$STATE_DIR/$MARK_K3S"`, env: []string{"STUB_ACTIVE=1"},
+			setup: `place_pinned_k3s; : > "$STATE_DIR/k3s-install.sh"; : > "$STATE_DIR/$MARK_K3S"`, env: []string{"STUB_ACTIVE=1"},
+			want: []string{"rc=0"}, wantCalls: []string{"wait_k3s_api"}},
+		{name: "K3s the user installed after a failed run (not the pinned binary) is started, not installed",
+			setup: `: > "$STATE_DIR/k3s-install.sh"`, env: []string{"STUB_UNIT=1"},
+			want: []string{"K3s: starting", "rc=0"}, wantCalls: []string{"systemctl start k3s", "wait_k3s_api"}},
+		{name: "pinned binary with a running k3s service is used, not installed",
+			setup: `place_pinned_k3s; : > "$STATE_DIR/k3s-install.sh"`, env: []string{"STUB_ACTIVE=1"},
 			want: []string{"rc=0"}, wantCalls: []string{"wait_k3s_api"}},
 		{name: "k3s without a service stops with a recovery hint",
-			want:  []string{"FAIL: k3s is on the PATH (", "but systemd has no k3s service", "remove ", "and rerun the installer, which installs K3s", "rc=1"},
+			want:  []string{"FAIL: k3s is on the PATH (", "but there is no k3s systemd service (or systemd is not running)", "remove ", "and rerun the installer, which installs K3s", "rc=1"},
 			fails: true},
 	}
 	for _, c := range cases {

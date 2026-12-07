@@ -598,11 +598,19 @@ download_k3s() {
 
 # k3s_install_unfinished: an earlier run of this installer placed the k3s
 # binary, but the K3s install script then failed or was interrupted
-# (issue #238): the script it downloaded is still in STATE_DIR and no K3s
-# marker was written. A K3s that the first run found on the host
-# ($MARK_FOUND_K3S) is the user's and never counts as unfinished.
+# (issue #238): the script it downloaded is still in STATE_DIR, no K3s
+# marker was written, the k3s on the PATH is exactly the pinned binary
+# download_k3s places, and no k3s service runs. A K3s that the first run
+# found on the host ($MARK_FOUND_K3S), any other k3s binary (one the user
+# installed after the failed run) and a running k3s service are the
+# user's and never count as unfinished.
 k3s_install_unfinished() {
-  [[ -e "$STATE_DIR/k3s-install.sh" && ! -e "$STATE_DIR/$MARK_K3S" && ! -e "$STATE_DIR/$MARK_FOUND_K3S" ]]
+  local bin_sha=$K3S_SHA256_amd64 k3s_bin
+  [[ "$(host_arch)" != arm64 ]] || bin_sha=$K3S_SHA256_arm64
+  [[ -e "$STATE_DIR/k3s-install.sh" && ! -e "$STATE_DIR/$MARK_K3S" && ! -e "$STATE_DIR/$MARK_FOUND_K3S" ]] || return 1
+  k3s_bin=$(command -v k3s) || return 1
+  check_sha256 "$k3s_bin" "$bin_sha" || return 1
+  ! systemctl is-active --quiet k3s
 }
 
 # K3s without its Traefik: ports 80 and 443 go to ZeroRay's front. The
@@ -626,7 +634,7 @@ install_k3s() {
     # The running K3s tells the name of its node (pin_node_name).
     if ! systemctl is-active --quiet k3s; then
       systemctl cat k3s >/dev/null 2>&1 \
-        || die "k3s is on the PATH ($(command -v k3s)) but systemd has no k3s service. If it is left over from a failed K3s install, remove $(command -v k3s) and rerun the installer, which installs K3s; otherwise set up and start your K3s service, then rerun"
+        || die "k3s is on the PATH ($(command -v k3s)) but there is no k3s systemd service (or systemd is not running). If it is left over from a failed K3s install, remove $(command -v k3s) and rerun the installer, which installs K3s; otherwise set up and start your K3s service, then rerun"
       log "K3s: starting"
       systemctl start k3s || die "cannot start K3s (systemctl status k3s; journalctl -u k3s); fix the cause and rerun the installer"
     fi
@@ -635,6 +643,9 @@ install_k3s() {
   pin_node_name || restart=1
   if [[ -n "$install" ]]; then
     log "K3s: installing $K3S_VERSION (node $NODE_NAME; output in $STATE_DIR/$K3S_INSTALL_LOG)"
+    # A K3s the first run found is gone: this install is the installer's,
+    # and a failed one stays resumable (k3s_install_unfinished).
+    rm -f "$STATE_DIR/$MARK_FOUND_K3S"
     download_k3s
     # The install script of the same release sets up the service around the
     # binary placed (and checked) above; it downloads no binary itself. Its
