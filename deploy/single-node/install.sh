@@ -262,6 +262,8 @@ MARK_FOUND_HELM="found-helm"
 UNMARKED_K3S_VERSIONS=(v1.31.5+k3s1)
 UNMARKED_HELM_VERSIONS=(v3.19.0)
 UNINSTALL_IMAGES=uninstall-images
+# Output of the upstream K3s install script (run_logged, issue #230).
+K3S_INSTALL_LOG=k3s-install.log
 # Marks STATE_DIR as this script's: the removal deletes it as a whole only
 # when the file is there.
 STATE_SENTINEL=.zeroray-install-state
@@ -613,12 +615,14 @@ install_k3s() {
   fi
   pin_node_name || restart=1
   if ! command -v k3s >/dev/null; then
-    log "K3s: installing $K3S_VERSION (node $NODE_NAME)"
+    log "K3s: installing $K3S_VERSION (node $NODE_NAME; output in $STATE_DIR/$K3S_INSTALL_LOG)"
     download_k3s
     # The install script of the same release sets up the service around the
-    # binary placed (and checked) above; it downloads no binary itself.
-    INSTALL_K3S_VERSION="$K3S_VERSION" INSTALL_K3S_SKIP_DOWNLOAD=binary INSTALL_K3S_BIN_DIR=/usr/local/bin \
-      sh "$STATE_DIR/k3s-install.sh" >/dev/null
+    # binary placed (and checked) above; it downloads no binary itself. Its
+    # output goes to a log, shown only on failure (issue #230).
+    run_logged "$STATE_DIR/$K3S_INSTALL_LOG" env INSTALL_K3S_VERSION="$K3S_VERSION" INSTALL_K3S_SKIP_DOWNLOAD=binary \
+      INSTALL_K3S_BIN_DIR=/usr/local/bin sh "$STATE_DIR/k3s-install.sh" \
+      || die "the K3s $K3S_VERSION install script failed; its output: $STATE_DIR/$K3S_INSTALL_LOG"
     rm -f "$STATE_DIR/k3s-install.sh"
     : > "$STATE_DIR/$MARK_K3S"
   elif [[ -n "$restart" ]]; then
@@ -1962,6 +1966,35 @@ act() {
 # quiet <command...>: without output (the step's log line stays visible).
 quiet() { "$@" >/dev/null 2>&1; }
 
+# run_logged <logfile> <command...>: runs an upstream script (the K3s
+# install and uninstall scripts) with its output in <logfile> (mode 0600)
+# instead of on the terminal, where its traces and harmless warnings would
+# look like errors (issue #230). On failure it prints the last lines of the
+# log and its path, and returns the command's exit status.
+run_logged() {
+  local logfile=$1 rc=0
+  shift
+  ( umask 077; : > "$logfile" ) || return 1
+  chmod 600 "$logfile"
+  "$@" > "$logfile" 2>&1 < /dev/null || rc=$?
+  if (( rc != 0 )); then
+    log "${*: -1} failed (exit status $rc); last lines of $logfile:"
+    tail -n "${RUN_LOGGED_TAIL:-25}" "$logfile" | sed 's/^/    /' >&2
+  fi
+  return "$rc"
+}
+
+# uninstall_k3s: runs K3S_UNINSTALL quietly. STATE_DIR is already deleted
+# with the data at this point, so the output goes to a private temporary
+# file that stays only when the removal fails.
+uninstall_k3s() {
+  local logfile
+  logfile=$(mktemp "${TMPDIR:-/tmp}/zeroray-k3s-uninstall.XXXXXX") || die "cannot create a log file for $K3S_UNINSTALL"
+  run_logged "$logfile" "$K3S_UNINSTALL" || die "$K3S_UNINSTALL failed; its output: $logfile"
+  rm -f -- "$logfile"
+  log "K3s removed"
+}
+
 # Sets DELETE_DATA from UNINSTALL_DATA, or from a confirmation typed on the
 # terminal. Without a terminal (pipe, cron, CI) the data stays.
 decide_data() {
@@ -2007,7 +2040,7 @@ protected_path() {
 # STATE_DIR.
 installer_state_entry() {
   local f
-  case "$1" in "$STATE_SENTINEL"|front-root-ca.crt|public-roots.crt|empty-capath|*.tmp|resp.*|helm-v*-linux-*.tar.gz*|linux-amd64|linux-arm64) return 0 ;; esac
+  case "$1" in "$STATE_SENTINEL"|front-root-ca.crt|public-roots.crt|empty-capath|"$K3S_INSTALL_LOG"|*.tmp|resp.*|helm-v*-linux-*.tar.gz*|linux-amd64|linux-arm64) return 0 ;; esac
   for f in "${LEGACY_STATE_FILES[@]}"; do [[ "$1" != "$f" ]] || return 0; done
   return 1
 }
@@ -2499,7 +2532,7 @@ uninstall() {
   fi
   uninstall_host
   if [[ -n "$remove_k3s" ]]; then
-    if [[ -x "$K3S_UNINSTALL" ]]; then act "uninstall K3s ($K3S_UNINSTALL)" "$K3S_UNINSTALL"
+    if [[ -x "$K3S_UNINSTALL" ]]; then act "uninstall K3s ($K3S_UNINSTALL)" uninstall_k3s
     else log "K3s: $K3S_UNINSTALL not present (already removed)"; fi
   elif [[ -n "$RESTART_K3S" ]] && systemctl is-active --quiet k3s 2>/dev/null; then
     act "restart K3s to apply its restored configuration" systemctl restart k3s
