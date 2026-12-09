@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ZeroRay – self-hosted browser access for staff and suppliers</title>
-  <meta name="description" content="Open-source, self-hosted zero-trust access. Give staff and external suppliers browser access to web apps, RDP, SSH and VNC, with per-app policies and every session recorded. No VPN, no client, no inbound firewall rules.">
+  <title>ZeroRay – self-hosted browser access for staff and contractors</title>
+  <meta name="description" content="Open-source, self-hosted zero-trust access. Give staff and external contractors browser access to web apps, RDP, SSH and VNC, with per-app policies and every session recorded. No VPN, no client, no inbound firewall rules.">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#01042a">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="ZeroRay – self-hosted browser access for staff and suppliers">
+  <meta property="og:title" content="ZeroRay – self-hosted browser access for staff and contractors">
   <meta property="og:description" content="Web apps, RDP, SSH and VNC in the browser. Per-app policies, your identity provider, every session recorded. Open source, self-hosted.">
   <meta property="og:image" content="assets/social-preview.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -51,8 +51,8 @@
         <span class="tag">Self-hosted</span>
         <a class="tag" href="security.html">AI-generated · pre-1.0 · not yet audited</a>
       </div>
-      <h1 id="hero-title">Let suppliers in. <span class="beam">Keep your network closed.</span></h1>
-      <p class="lede">ZeroRay gives staff and external suppliers browser access to exactly the internal systems they need: web apps, remote desktop, SSH and VNC. Every session is checked against a policy and recorded. No VPN, no client, no inbound firewall rules, and it all runs on your own servers.</p>
+      <h1 id="hero-title">Let contractors in. <span class="beam">Keep your network closed.</span></h1>
+      <p class="lede">ZeroRay gives staff, contractors and third-party vendors browser access to exactly the internal systems they need: web apps, remote desktop, SSH and VNC. Every session is checked against a policy and recorded. No VPN, no client, no inbound firewall rules, and it all runs on your own servers.</p>
       <div class="hero-cta">
         <a class="btn btn-primary" href="#install">Install it on one server</a>
         <a class="btn btn-ghost" href="contact.html?topic=pilot" data-contact="pilot">Talk to us about a pilot</a>
@@ -88,11 +88,11 @@
       <div>
         <span class="kicker">The use case</span>
         <h2 id="uc-title">A contractor needs one application. Not your whole network.</h2>
-        <p>A VPN account hands an outsider a network address inside your perimeter, a client to install and support, and very little record of what happened. ZeroRay turns that around: the supplier gets a link, signs in through your identity provider with multi-factor authentication, and sees only the applications you published to them, in the browser.</p>
+        <p>A VPN account hands an outsider a network address inside your perimeter, a client to install and support, and very little record of what happened. ZeroRay turns that around: the contractor gets a link, signs in through your identity provider with multi-factor authentication, and sees only the applications you published to them, in the browser.</p>
         <p>You decide the conditions, and you can play back every remote session afterwards. The data, the recordings and the keys stay on your servers.</p>
       </div>
       <ol class="steps">
-        <li><strong>Put the supplier's people in a group</strong><span>in Keycloak or Microsoft Entra ID, with the second factor you require, including security keys.</span></li>
+        <li><strong>Put the contractor's people in a group</strong><span>in Keycloak or Microsoft Entra ID, with the second factor you require, including security keys.</span></li>
         <li><strong>Publish one application to that group</strong><span>a web app, a Windows server over RDP, a Linux host over SSH, a machine panel over VNC.</span></li>
         <li><strong>Set the conditions</strong><span>country, IP range, time window, browser, or a call to your own risk or EDR system.</span></li>
         <li><strong>They work in the browser</strong><span>nothing to install, nothing routed into your network.</span></li>
@@ -142,7 +142,7 @@
         <!-- browser -->
         <rect x="30" y="155" width="160" height="70" rx="12" fill="#141c5c" stroke="#3a4499"/>
         <text x="110" y="187" text-anchor="middle" fill="#fff" font-size="17" font-weight="700">Browser</text>
-        <text x="110" y="207" text-anchor="middle" fill="#a6acd4" font-size="13">staff or supplier</text>
+        <text x="110" y="207" text-anchor="middle" fill="#a6acd4" font-size="13">staff or contractor</text>
         <!-- data plane -->
         <rect x="262" y="140" width="176" height="100" rx="14" fill="#01042A" stroke="url(#beamH)" stroke-width="2.5"/>
         <text x="350" y="182" text-anchor="middle" fill="#fff" font-size="18" font-weight="800">Data plane</text>
@@ -185,7 +185,7 @@
         </defs>
         <rect x="105" y="8" width="150" height="54" rx="12" fill="#141c5c" stroke="#3a4499"/>
         <text x="180" y="32" text-anchor="middle" fill="#fff" font-size="16" font-weight="700">Browser</text>
-        <text x="180" y="50" text-anchor="middle" fill="#a6acd4" font-size="12">staff or supplier</text>
+        <text x="180" y="50" text-anchor="middle" fill="#a6acd4" font-size="12">staff or contractor</text>
         <line x1="180" y1="62" x2="180" y2="113" stroke="#00F0FF" stroke-width="2.5" marker-end="url(#ahv)"/>
         <text x="190" y="92" fill="#00F0FF" font-size="11" font-weight="700">HTTPS</text>
         <rect x="8" y="98" width="344" height="110" rx="14" fill="#0a1040" stroke="#2a3380" stroke-dasharray="5 5"/>
@@ -446,7 +446,7 @@
       </details>
       <details>
         <summary>Does ZeroRay make us NIS2 or DORA compliant?</summary>
-        <p>No product does that on its own. ZeroRay helps you meet the access-control and logging duties those rules contain: controlled access for staff and suppliers, multi-factor authentication through your identity provider, recordings and a verifiable audit log. It holds no certification.</p>
+        <p>No product does that on its own. ZeroRay helps you meet the access-control and logging duties those rules contain: controlled access for staff and third parties, multi-factor authentication through your identity provider, recordings and a verifiable audit log. It holds no certification.</p>
       </details>
       <details>
         <summary>Can you host it for us?</summary>
@@ -463,7 +463,7 @@
 <section class="cta" id="contact" aria-labelledby="cta-title">
   <div class="wrap">
     <h2 id="cta-title">See it with your own systems.</h2>
-    <p>Install it on one server this afternoon, or let us run a four-week pilot with you on a real supplier-access case.</p>
+    <p>Install it on one server this afternoon, or let us run a four-week pilot with you on a real contractor-access case.</p>
     <div class="hero-cta">
       <a class="btn btn-primary" href="#install">Install it on one server</a>
       <a class="btn btn-ghost" href="contact.html?topic=pilot" data-contact="pilot">Talk to us about a pilot</a>
