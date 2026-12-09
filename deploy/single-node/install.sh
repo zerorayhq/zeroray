@@ -262,6 +262,8 @@ MARK_FOUND_HELM="found-helm"
 UNMARKED_K3S_VERSIONS=(v1.31.5+k3s1)
 UNMARKED_HELM_VERSIONS=(v3.19.0)
 UNINSTALL_IMAGES=uninstall-images
+# Output of the upstream K3s install script (run_logged, issue #230).
+K3S_INSTALL_LOG=k3s-install.log
 # Marks STATE_DIR as this script's: the removal deletes it as a whole only
 # when the file is there.
 STATE_SENTINEL=.zeroray-install-state
@@ -594,7 +596,26 @@ download_k3s() {
   rm -f "$STATE_DIR/k3s.download"
 }
 
-# K3s without its Traefik: ports 80 and 443 go to ZeroRay's front.
+# k3s_install_unfinished: an earlier run of this installer placed the k3s
+# binary, but the K3s install script then failed or was interrupted
+# (issue #238): the script it downloaded is still in STATE_DIR, no K3s
+# marker was written, the k3s on the PATH is exactly the pinned binary
+# download_k3s places, and no k3s service runs. A K3s that the first run
+# found on the host ($MARK_FOUND_K3S), any other k3s binary (one the user
+# installed after the failed run) and a running k3s service are the
+# user's and never count as unfinished.
+k3s_install_unfinished() {
+  local bin_sha=$K3S_SHA256_amd64 k3s_bin
+  [[ "$(host_arch)" != arm64 ]] || bin_sha=$K3S_SHA256_arm64
+  [[ -e "$STATE_DIR/k3s-install.sh" && ! -e "$STATE_DIR/$MARK_K3S" && ! -e "$STATE_DIR/$MARK_FOUND_K3S" ]] || return 1
+  k3s_bin=$(command -v k3s) || return 1
+  check_sha256 "$k3s_bin" "$bin_sha" || return 1
+  ! systemctl is-active --quiet k3s
+}
+
+# K3s without its Traefik: ports 80 and 443 go to ZeroRay's front. The
+# install runs when k3s is missing or when an earlier run's install did not
+# finish; an installed K3s is started when it is not running.
 install_k3s() {
   mkdir -p "$(dirname "$K3S_DROPIN")"
   local cfg=$K3S_DROPIN restart=""
@@ -603,22 +624,35 @@ install_k3s() {
     log "K3s: disabling the bundled Traefik"
     restart=1
   fi
-  if command -v k3s >/dev/null; then
+  local install=""
+  if ! command -v k3s >/dev/null; then
+    install=1
+  elif k3s_install_unfinished; then
+    log "K3s: the install of an earlier run did not finish; installing again"
+    install=1
+  else
     # The running K3s tells the name of its node (pin_node_name).
     if ! systemctl is-active --quiet k3s; then
+      systemctl cat k3s >/dev/null 2>&1 \
+        || die "k3s is on the PATH ($(command -v k3s)) but there is no k3s systemd service (or systemd is not running). If it is left over from a failed K3s install, remove $(command -v k3s) and rerun the installer, which installs K3s; otherwise set up and start your K3s service, then rerun"
       log "K3s: starting"
-      systemctl start k3s
+      systemctl start k3s || die "cannot start K3s (systemctl status k3s; journalctl -u k3s); fix the cause and rerun the installer"
     fi
     wait_k3s_api
   fi
   pin_node_name || restart=1
-  if ! command -v k3s >/dev/null; then
-    log "K3s: installing $K3S_VERSION (node $NODE_NAME)"
+  if [[ -n "$install" ]]; then
+    log "K3s: installing $K3S_VERSION (node $NODE_NAME; output in $STATE_DIR/$K3S_INSTALL_LOG)"
+    # A K3s the first run found is gone: this install is the installer's,
+    # and a failed one stays resumable (k3s_install_unfinished).
+    rm -f "$STATE_DIR/$MARK_FOUND_K3S"
     download_k3s
     # The install script of the same release sets up the service around the
-    # binary placed (and checked) above; it downloads no binary itself.
-    INSTALL_K3S_VERSION="$K3S_VERSION" INSTALL_K3S_SKIP_DOWNLOAD=binary INSTALL_K3S_BIN_DIR=/usr/local/bin \
-      sh "$STATE_DIR/k3s-install.sh" >/dev/null
+    # binary placed (and checked) above; it downloads no binary itself. Its
+    # output goes to a log, shown only on failure (issue #230).
+    run_logged "$STATE_DIR/$K3S_INSTALL_LOG" env INSTALL_K3S_VERSION="$K3S_VERSION" INSTALL_K3S_SKIP_DOWNLOAD=binary \
+      INSTALL_K3S_BIN_DIR=/usr/local/bin sh "$STATE_DIR/k3s-install.sh" \
+      || die "the K3s $K3S_VERSION install script failed; its output: $STATE_DIR/$K3S_INSTALL_LOG. Fix the cause shown there and rerun the installer: it runs the K3s install again"
     rm -f "$STATE_DIR/k3s-install.sh"
     : > "$STATE_DIR/$MARK_K3S"
   elif [[ -n "$restart" ]]; then
@@ -1962,6 +1996,35 @@ act() {
 # quiet <command...>: without output (the step's log line stays visible).
 quiet() { "$@" >/dev/null 2>&1; }
 
+# run_logged <logfile> <command...>: runs an upstream script (the K3s
+# install and uninstall scripts) with its output in <logfile> (mode 0600)
+# instead of on the terminal, where its traces and harmless warnings would
+# look like errors (issue #230). On failure it prints the last lines of the
+# log and its path, and returns the command's exit status.
+run_logged() {
+  local logfile=$1 rc=0
+  shift
+  ( umask 077; : > "$logfile" ) || return 1
+  chmod 600 "$logfile"
+  "$@" > "$logfile" 2>&1 < /dev/null || rc=$?
+  if (( rc != 0 )); then
+    log "${*: -1} failed (exit status $rc); last lines of $logfile:"
+    tail -n "${RUN_LOGGED_TAIL:-25}" "$logfile" | sed 's/^/    /' >&2
+  fi
+  return "$rc"
+}
+
+# uninstall_k3s: runs K3S_UNINSTALL quietly. STATE_DIR is already deleted
+# with the data at this point, so the output goes to a private temporary
+# file that stays only when the removal fails.
+uninstall_k3s() {
+  local logfile
+  logfile=$(mktemp "${TMPDIR:-/tmp}/zeroray-k3s-uninstall.XXXXXX") || die "cannot create a log file for $K3S_UNINSTALL"
+  run_logged "$logfile" "$K3S_UNINSTALL" || die "$K3S_UNINSTALL failed; its output: $logfile"
+  rm -f -- "$logfile"
+  log "K3s removed"
+}
+
 # Sets DELETE_DATA from UNINSTALL_DATA, or from a confirmation typed on the
 # terminal. Without a terminal (pipe, cron, CI) the data stays.
 decide_data() {
@@ -2007,7 +2070,7 @@ protected_path() {
 # STATE_DIR.
 installer_state_entry() {
   local f
-  case "$1" in "$STATE_SENTINEL"|front-root-ca.crt|public-roots.crt|empty-capath|*.tmp|resp.*|helm-v*-linux-*.tar.gz*|linux-amd64|linux-arm64) return 0 ;; esac
+  case "$1" in "$STATE_SENTINEL"|front-root-ca.crt|public-roots.crt|empty-capath|"$K3S_INSTALL_LOG"|*.tmp|resp.*|helm-v*-linux-*.tar.gz*|linux-amd64|linux-arm64) return 0 ;; esac
   for f in "${LEGACY_STATE_FILES[@]}"; do [[ "$1" != "$f" ]] || return 0; done
   return 1
 }
@@ -2499,7 +2562,7 @@ uninstall() {
   fi
   uninstall_host
   if [[ -n "$remove_k3s" ]]; then
-    if [[ -x "$K3S_UNINSTALL" ]]; then act "uninstall K3s ($K3S_UNINSTALL)" "$K3S_UNINSTALL"
+    if [[ -x "$K3S_UNINSTALL" ]]; then act "uninstall K3s ($K3S_UNINSTALL)" uninstall_k3s
     else log "K3s: $K3S_UNINSTALL not present (already removed)"; fi
   elif [[ -n "$RESTART_K3S" ]] && systemctl is-active --quiet k3s 2>/dev/null; then
     act "restart K3s to apply its restored configuration" systemctl restart k3s

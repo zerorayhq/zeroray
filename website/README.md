@@ -12,7 +12,7 @@ python3 -m http.server -d website 8000
 | Path | What |
 | --- | --- |
 | `index.html` | home page: pitch, demo, installer, use case, how it works, features, comparison, pricing, FAQ, contact |
-| `security.html` | AI-generated, pre-1.0, not audited; how it is built and tested; how to report a vulnerability |
+| `security.html` | AI-generated, pre-1.0, not audited; architecture, threat model, residual risks, supply chain; how to report a vulnerability |
 | `404.html` | not-found page for GitHub Pages (uses root-relative links, so it assumes the site is served at a domain root) |
 | `assets/config.js` | site settings: whether prices are shown, the contact address |
 | `assets/site.css`, `assets/site.js` | styles and small progressive enhancements (copy button, contact links); every page works without JavaScript |
