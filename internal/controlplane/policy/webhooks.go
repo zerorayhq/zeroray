@@ -2,6 +2,7 @@ package policy
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -14,6 +15,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -144,23 +146,28 @@ func endpointClient(e EndpointRecord) (*http.Client, error) {
 // pushed by user, the newer one counts, the deny on a tie.
 //
 // A single-use verdict (ttl 0, issue #274) counts only when consume is set
-// and this decision deletes it first; otherwise it is no verdict. Decisions
-// that start no calls (consume false) never use one.
+// and this decision deletes it first. Decisions that start no calls
+// (consume false) never use one. A single-use verdict that cannot be used
+// is skipped and the next record counts, so an unexpired user-wide deny
+// behind it still denies (fail closed).
 func (w *webhooks) verdicts(ctx context.Context, in callInput, endpoints []string, consume bool) (map[string]policy.Verdict, error) {
 	user := in.session.GetUser()
 	recs, err := w.store.Verdicts(ctx, user.GetIdpId(), user.GetSubject(), in.digest, endpoints, w.now())
 	if err != nil {
 		return nil, err
 	}
-	best := make(map[string]VerdictRecord, len(recs))
-	for _, v := range recs {
-		cur, ok := best[v.EndpointID]
-		if !ok || v.UpdatedAt.After(cur.UpdatedAt) || (v.UpdatedAt.Equal(cur.UpdatedAt) && v.State == StateDeny) {
-			best[v.EndpointID] = v
+	// Newest first, the deny first on a tie.
+	slices.SortStableFunc(recs, func(a, b VerdictRecord) int {
+		if c := b.UpdatedAt.Compare(a.UpdatedAt); c != 0 {
+			return c
 		}
-	}
-	out := make(map[string]policy.Verdict, len(best))
-	for id, v := range best {
+		return cmp.Compare(boolInt(a.State != StateDeny), boolInt(b.State != StateDeny))
+	})
+	best := make(map[string]VerdictRecord, len(endpoints))
+	for _, v := range recs {
+		if _, done := best[v.EndpointID]; done {
+			continue
+		}
 		if v.SingleUse {
 			if !consume {
 				continue
@@ -173,6 +180,10 @@ func (w *webhooks) verdicts(ctx context.Context, in callInput, endpoints []strin
 				continue // another decision used it
 			}
 		}
+		best[v.EndpointID] = v
+	}
+	out := make(map[string]policy.Verdict, len(best))
+	for id, v := range best {
 		switch v.State {
 		case StateAllow:
 			out[id] = policy.VerdictAllow
@@ -183,6 +194,13 @@ func (w *webhooks) verdicts(ctx context.Context, in callInput, endpoints []strin
 		}
 	}
 	return out, nil
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // callInput is what an outbound call tells the external system.

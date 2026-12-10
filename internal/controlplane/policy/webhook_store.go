@@ -100,8 +100,12 @@ type WebhookStore interface {
 	// PutVerdict inserts or replaces a verdict.
 	PutVerdict(ctx context.Context, v VerdictRecord) error
 	// PutUserVerdict applies a verdict pushed by user (webhook.yaml) to
-	// every unexpired verdict of the user for the endpoint, whatever its
-	// inputs. A deny that may be cached (not SingleUse) is also stored
+	// the unexpired verdicts of the user for the endpoint, whatever their
+	// inputs. A deny replaces every such row, pending calls and errors
+	// included (fail closed); an allow replaces only rows that hold an
+	// external verdict (allow or deny), so inputs the external system has
+	// not judged yet never become allow and their own call still finishes.
+	// A deny that may be cached (not SingleUse) is also stored
 	// user-wide (empty inputs digest), so it answers inputs not seen
 	// before; an allow removes a user-wide deny but never creates a
 	// user-wide allow. v.InputsDigest is ignored.
@@ -331,6 +335,9 @@ func (m *MemoryStore) PutUserVerdict(_ context.Context, v VerdictRecord, now tim
 	}
 	for k, cur := range w.verdicts {
 		if k.endpoint != v.EndpointID || k.idp != v.IDPID || k.subject != v.Subject || k.inputs == "" || !cur.ExpiresAt.After(now) {
+			continue
+		}
+		if v.State == StateAllow && cur.State != StateAllow && cur.State != StateDeny {
 			continue
 		}
 		u := v
@@ -614,7 +621,8 @@ func (s *PGStore) PutVerdict(ctx context.Context, v VerdictRecord) error {
 func (s *PGStore) PutUserVerdict(ctx context.Context, v VerdictRecord, now time.Time) error {
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE webhook_verdicts SET state = $4, reason = $5, single_use = $6, expires_at = $7, updated_at = $8
-			WHERE endpoint_id = $1 AND idp_id = $2 AND subject = $3 AND inputs_digest <> '' AND expires_at > $9`,
+			WHERE endpoint_id = $1 AND idp_id = $2 AND subject = $3 AND inputs_digest <> '' AND expires_at > $9
+				AND ($4 = 'deny' OR state IN ('allow', 'deny'))`,
 			v.EndpointID, v.IDPID, v.Subject, v.State, v.Reason, v.SingleUse, v.ExpiresAt, v.UpdatedAt, now); err != nil {
 			return err
 		}

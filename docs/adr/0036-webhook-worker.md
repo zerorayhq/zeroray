@@ -100,8 +100,12 @@ it can decide on them.
 3. A push by `user` applies, as `webhook.yaml` says, to every cached verdict of that user for the endpoint,
    whatever its inputs. A pushed `deny` with a `ttl` other than 0 is also stored user-wide (empty digest)
    so that it holds for inputs not seen yet; a pushed `allow` removes such a user-wide deny but never
-   creates a user-wide allow, because the external system has not seen those inputs. When both a verdict
-   for the inputs and a user-wide deny exist, the newer counts, the deny on a tie.
+   creates a user-wide allow, because the external system has not seen those inputs. For the same reason
+   a pushed `allow` replaces only rows that hold a verdict of the external system (`allow` or `deny`):
+   inputs whose call is still in flight stay `pending` and their call's own answer is stored, and failed
+   calls stay `error`. A pushed `deny` replaces every row, `pending` and `error` included (fail closed).
+   When both a verdict for the inputs and a user-wide deny exist, the newer counts, the deny on a tie; a
+   newer single-use verdict that a decision cannot use is skipped, so the user-wide deny still counts.
 4. Migration 0035 adds the columns and the new primary key and drops the cached rows of both tables
    rather than migrating them: they are caches. After the upgrade the next decision calls again, and a push
    for a `decision_id` of a call made before the upgrade answers 404 (that call then times out and takes
@@ -119,7 +123,13 @@ those 10 seconds reused it, contrary to the contract's "0 means do not cache".
    waiting on the same call at the same time get no verdict from it and start a new call, and no later
    decision ever reuses it. Decisions that start no calls (the eligibility checks of ADR-0069) do not use
    single-use verdicts. A push by `user` with `ttl: 0` makes the cached verdicts of the user single use and
-   stores no user-wide deny.
+   stores no user-wide deny. Combined with `on_pending: allow`, `ttl: 0` therefore lets every decision
+   through except the one that consumes a `deny`: all others find no verdict and take `on_pending`.
+   Administrators who want a fresh check on every decision should keep `on_pending: pending` or `deny`.
+6. **Upgrade.** Control plane replicas older than this amendment cannot read the new rows correctly:
+   during a rolling upgrade an old replica may reuse a row of one set of inputs for other inputs, or its
+   webhook rules fail with an error until it is replaced. Upgrade all control plane replicas together
+   (scale to the new version at once rather than rolling one by one) when policies use webhook rules.
 
 Consequences: an external system is called once per user, endpoint and distinct set of inputs per `ttl`
 rather than once per user, so a user switching between applications or networks causes more calls; this is

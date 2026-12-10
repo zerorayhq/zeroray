@@ -267,6 +267,49 @@ func TestWebhookStoreUserVerdictsAndSingleUse(t *testing.T) {
 		if ok, _ := s.ConsumeVerdict(ctx, row(whIn2, StateAllow, t2)); ok {
 			t.Fatal("cached verdict consumed")
 		}
+		// An allow pushed by user leaves inputs the external system has not
+		// judged yet (a call in flight, a failed call) as they are, and the
+		// call in flight still finishes (review of #285, B1).
+		whIn3, whIn4 := strings.Repeat("4", 64), strings.Repeat("5", 64)
+		tp := now.Add(3500 * time.Millisecond)
+		inFlight := row(whIn3, StatePending, tp)
+		if ok, err := s.ClaimCall(ctx, inFlight, tp); !ok || err != nil {
+			t.Fatalf("claim: %v %v", ok, err)
+		}
+		if err := s.PutVerdict(ctx, row(whIn4, StateError, tp)); err != nil {
+			t.Fatal(err)
+		}
+		ta := tp.Add(100 * time.Millisecond)
+		if err := s.PutUserVerdict(ctx, row("", StateAllow, ta), ta); err != nil {
+			t.Fatal(err)
+		}
+		if vs := get(whIn3, ta); len(vs) != 1 || vs[0].State != StatePending {
+			t.Fatalf("call in flight after a user allow: %+v", vs)
+		}
+		if vs := get(whIn4, ta); len(vs) != 1 || vs[0].State != StateError {
+			t.Fatalf("failed call after a user allow: %+v", vs)
+		}
+		if ok, err := s.FinishCall(ctx, row(whIn3, StateDeny, ta), tp); !ok || err != nil {
+			t.Fatalf("finish after a user allow: %v %v", ok, err)
+		}
+		if vs := get(whIn3, ta); len(vs) != 1 || vs[0].State != StateDeny {
+			t.Fatalf("own answer after a user allow: %+v", vs)
+		}
+		// A deny pushed by user replaces calls in flight too (fail closed).
+		tq := ta.Add(100 * time.Millisecond)
+		if err := s.PutVerdict(ctx, row(whIn3, StatePending, tq)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PutUserVerdict(ctx, row("", StateDeny, tq.Add(time.Millisecond)), tq); err != nil {
+			t.Fatal(err)
+		}
+		if vs := get(whIn3, tq); len(vs) != 2 || vs[0].State != StateDeny || vs[1].State != StateDeny {
+			t.Fatalf("call in flight after a user deny: %+v", vs)
+		}
+		if err := s.PutUserVerdict(ctx, row("", StateAllow, tq.Add(2*time.Millisecond)), tq); err != nil {
+			t.Fatal(err)
+		}
+
 		// A deny with ttl 0 pushed by user stores no user-wide deny.
 		t4 := now.Add(4 * time.Second)
 		zero := row("", StateDeny, t4)

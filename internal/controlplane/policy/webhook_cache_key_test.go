@@ -2,12 +2,14 @@ package policy
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
+	"github.com/zerorayhq/zeroray/internal/policy"
 )
 
 // authorizeWith is authorize for another application or request context.
@@ -238,5 +240,110 @@ func TestWebhookInputsDigest(t *testing.T) {
 		if inputsDigest(c) == ref {
 			t.Errorf("%s did not change the digest", name)
 		}
+	}
+}
+
+// TestWebhookUserAllowLeavesCallInFlight: an allow pushed by user does not
+// answer request inputs whose own call is still in flight; they stay
+// pending and the call's own answer is stored (review of #285, B1;
+// webhook.yaml, FR-POL-05).
+func TestWebhookUserAllowLeavesCallInFlight(t *testing.T) {
+	forEachStore(t, func(t *testing.T, s Store) {
+		h := newWebhookHarnessWith(t, s, "")
+		h.svc.webhooks.pendingTimeout = 5 * time.Second
+		other := newAppID()
+		h.apps.put(app(other, "billing", h.policy))
+		release := make(chan struct{})
+		var n atomic.Int32
+		h.ext.setAnswer(func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			if n.Add(1) == 1 {
+				_, _ = w.Write([]byte(`{"verdict":"allow","ttl":600}`))
+				return
+			}
+			<-release // the second application's call is slow, then denies
+			_, _ = w.Write([]byte(`{"verdict":"deny","ttl":600}`))
+		})
+		defer func() {
+			select {
+			case <-release:
+			default:
+				close(release)
+			}
+		}()
+		if d := h.waitDecision(t, 3*time.Second); d.GetGrant() == nil {
+			t.Fatalf("first application: %v", d)
+		}
+		if d := h.authorizeWith(t, other, exIP, uaChromeWin); !pending(d) {
+			t.Fatalf("second application: %v, want pending", d)
+		}
+		h.waitCalls(t, 2)
+		user := `{"idp_id":"` + exIDP + `","subject":"subject-` + whUser + `"}`
+		if code, body := h.push(t, h.endpoint, `{"user":`+user+`,"verdict":"allow"}`, nil); code != 200 {
+			t.Fatalf("push allow: %d %s", code, body)
+		}
+		if d := h.authorizeWith(t, other, exIP, uaChromeWin); !pending(d) {
+			t.Fatalf("second application after a user allow: %v, want still pending", d)
+		}
+		if d := h.authorize(t); d.GetGrant() == nil {
+			t.Fatalf("first application after a user allow: %v", d)
+		}
+		close(release)
+		if d := h.waitDecisionWith(t, other, exIP, uaChromeWin, 3*time.Second); d.GetDenial().GetReason() != edgev1.DenyReason_DENY_REASON_POLICY_DENIED {
+			t.Fatalf("second application after its own deny: %v, want policy_denied", d)
+		}
+	})
+}
+
+// lostRaceStore loses every ConsumeVerdict, as when another decision used
+// the single-use verdict first.
+type lostRaceStore struct{ *MemoryStore }
+
+func (lostRaceStore) ConsumeVerdict(context.Context, VerdictRecord) (bool, error) { return false, nil }
+
+// TestWebhookUnusableSingleUseFallsBack: a newer single-use verdict that
+// this decision cannot use (lost race, or a decision that starts no calls)
+// does not hide an older user-wide deny (review of #285, N1; fail closed).
+func TestWebhookUnusableSingleUseFallsBack(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	in := newCallInput(newID(), session(whSession, whUser, "grp-ops"), app(exApp, "crm", ""),
+		enricher{}.requestClient(&edgev1.RequestContext{ClientIp: exIP, UserAgent: uaChromeWin}), uaChromeWin, now)
+	mem := NewMemoryStore()
+	if err := mem.CreateEndpoint(ctx, EndpointRecord{ID: whE1, Name: "Risk", URL: "https://risk.example.test/v", TimeoutMS: 3000,
+		DefaultTTLSeconds: 300, InboundAuth: "hmac", Revision: 1, CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	user := in.session.GetUser()
+	base := VerdictRecord{EndpointID: whE1, IDPID: user.GetIdpId(), Subject: user.GetSubject(), ExpiresAt: now.Add(time.Minute)}
+	wide := base
+	wide.State, wide.UpdatedAt = StateDeny, now.Add(-time.Second)
+	once := base
+	once.InputsDigest, once.State, once.SingleUse, once.UpdatedAt = in.digest, StateAllow, true, now
+	for _, v := range []VerdictRecord{wide, once} {
+		if err := mem.PutVerdict(ctx, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, c := range map[string]struct {
+		store   Store
+		consume bool
+	}{
+		"no calls":  {mem, false},
+		"lost race": {lostRaceStore{mem}, true},
+	} {
+		w := newWebhooks(c.store, nil, "", time.Now, slog.New(slog.DiscardHandler))
+		got, err := w.verdicts(ctx, in, []string{whE1}, c.consume)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got[whE1] != policy.VerdictDeny {
+			t.Errorf("%s: verdict %v, want the user-wide deny", name, got[whE1])
+		}
+	}
+	// The decision that wins the single-use verdict uses it.
+	w := newWebhooks(mem, nil, "", time.Now, slog.New(slog.DiscardHandler))
+	if got, err := w.verdicts(ctx, in, []string{whE1}, true); err != nil || got[whE1] != policy.VerdictAllow {
+		t.Fatalf("consuming decision: %v %v, want allow", got, err)
 	}
 }

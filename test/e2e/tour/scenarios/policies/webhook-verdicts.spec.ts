@@ -50,9 +50,12 @@ feature('policies.webhook-verdicts', async ({ admin, user, apps, profile, name, 
   const otherHost = (await sys.api.get<{ hostname: string }>(`/applications/${otherAppId}`)).hostname;
   const otherUrl = `https://${otherHost}/`;
   const u = await user('user-allowed');
+  // Checked with the browser itself, so every decision sees the same user
+  // agent and client hints and therefore the same webhook request inputs
+  // (the verdict cache is per inputs, issue #273).
   const refused = async () => {
-    const res = await u.page.request.get(url, { maxRedirects: 0, failOnStatusCode: false });
-    return res.status() === 403 || (res.headers().location ?? '').includes('/.zeroray/denied');
+    const res = await u.page.goto(url, { waitUntil: 'domcontentloaded' });
+    return res?.status() === 403 || u.page.url().includes('/.zeroray/denied');
   };
 
   let deniedFirst = false;

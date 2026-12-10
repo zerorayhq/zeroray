@@ -46,7 +46,8 @@ info:
       decision for another application or with a changed context calls the endpoint again.
     - A push with `user` applies to every cached verdict of that user for the endpoint, whatever its
       request inputs; a pushed `deny` with a `ttl` other than 0 also applies to request inputs that have
-      no cached verdict yet, a pushed `allow` does not. A push with `decision_id` applies to the user,
+      no cached verdict yet, a pushed `allow` does not, and a pushed `allow` replaces only verdicts the
+      endpoint gave (`allow` or `deny`), not calls still in flight or failed calls. A push with `decision_id` applies to the user,
       endpoint and request inputs of that decision.
     - `ttl` is in seconds; 0 means do not cache: the verdict is used by one decision only, the first
       decision with the same request inputs that reads it (normally the waiting page's retry of the
