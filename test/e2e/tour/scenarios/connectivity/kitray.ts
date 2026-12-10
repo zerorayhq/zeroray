@@ -77,6 +77,45 @@ export async function waitOnline(api: AdminApi, group: string, n = 1, timeout = 
   return online;
 }
 
+/** Tunnels each kit ray keeps open (ZERORAY_RAY_TUNNELS default, section 5.5). */
+export const kitRayTunnels = 2;
+
+/**
+ * Waits until group has n online rays and each of them holds tunnels to
+ * min(online data plane replicas, kitRayTunnels) distinct replicas, and
+ * returns them. A replica balances a group's new streams only across the
+ * rays it holds a tunnel to (section 5.4; it relays only when it holds
+ * none), and the ray spreads its tunnels over the replicas (ADR-0080),
+ * which can take a few redials after it comes online. With at most
+ * kitRayTunnels replicas this means every ray is reachable from every
+ * replica; with more, it cannot be, which is logged.
+ */
+export async function waitOnEveryReplica(api: AdminApi, group: string, n = 1, timeout = 120_000): Promise<Ray[]> {
+  let online: Ray[] = [];
+  let missing = '';
+  let replicas: string[] = [];
+  await expect
+    .poll(
+      async () => {
+        replicas = (await api.list<{ name: string; state: string }>('/dataplanes')).filter((d) => d.state === 'online').map((d) => d.name);
+        const need = Math.min(replicas.length, kitRayTunnels);
+        online = (await raysOf(api, group)).filter((r) => r.state === 'online');
+        const gaps = online.flatMap((r) => {
+          const held = new Set((r.tunnels ?? []).map((t) => t.dataplane_replica).filter((d) => replicas.includes(d)));
+          return held.size < need ? [`${r.name} on ${[...held].sort().join(', ') || 'no online replica'} (needs ${need})`] : [];
+        });
+        missing = gaps.join('; ');
+        return replicas.length > 0 && online.length >= n && gaps.length === 0;
+      },
+      { timeout, intervals: [1_000], message: `online rays of the run-scoped group with tunnels to min(online data plane replicas, ${kitRayTunnels}) distinct replicas (${missing || 'none missing'})` },
+    )
+    .toBe(true);
+  if (replicas.length > kitRayTunnels) {
+    console.log(`tour: ${replicas.length} online data plane replicas, more than the ${kitRayTunnels} tunnels per ray; a replica may not reach every ray of the group`);
+  }
+  return online;
+}
+
 /** Registers revoking and deleting every ray of group (before the group itself goes). */
 export function cleanupRays(api: AdminApi, group: string, cleanup: (label: string, fn: () => Promise<void>) => void): void {
   cleanup('revoke and delete the rays of the group', async () => {

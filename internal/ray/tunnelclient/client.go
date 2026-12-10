@@ -91,7 +91,25 @@ type Config struct {
 	BackoffMin        time.Duration // 500 ms
 	BackoffMax        time.Duration // 30 s
 	RetireCheck       time.Duration // 1 s: how often a rotated tunnel checks for its last stream
+
+	// Replica spreading (ADR-0080). A new tunnel that lands on a data
+	// plane replica another tunnel of this ray already holds is closed
+	// and redialed, up to SpreadAttempts times in a row (0 means 4, a
+	// negative value turns spreading off); after that it is kept, and
+	// every SpreadRecheck (0 means 30 s, doubling up to 10 minutes) the
+	// slot tries once more to move it to another replica,
+	// make-before-break.
+	SpreadAttempts int
+	SpreadRecheck  time.Duration
 }
+
+// maxSpreadRecheck caps the doubling SpreadRecheck interval.
+const maxSpreadRecheck = 10 * time.Minute
+
+// errSameReplica is returned by connect when the new tunnel landed on a
+// replica another tunnel of this ray already holds and the caller asked
+// for another replica; the tunnel was closed with CLOSE_CODE_SHUTDOWN.
+var errSameReplica = errors.New("tunnelclient: replica already holds a tunnel of this ray")
 
 // Client keeps the ray's tunnels open.
 type Client struct {
@@ -111,6 +129,7 @@ type Client struct {
 	stop      chan struct{}
 	stopOnce  sync.Once
 	nextEP    atomic.Uint64
+	seq       uint64 // registration order of tunnels, under mu
 }
 
 // New validates the configuration and returns a client.
@@ -130,6 +149,10 @@ func New(cfg Config) (*Client, error) {
 	def(&cfg.BackoffMin, 500*time.Millisecond)
 	def(&cfg.BackoffMax, 30*time.Second)
 	def(&cfg.RetireCheck, time.Second)
+	def(&cfg.SpreadRecheck, 30*time.Second)
+	if cfg.SpreadAttempts == 0 {
+		cfg.SpreadAttempts = 4
+	}
 	if cfg.Tunnels <= 0 {
 		cfg.Tunnels = 2
 	}
@@ -174,16 +197,38 @@ func (c *Client) Run(ctx context.Context) error {
 	return nil
 }
 
-// slot keeps one tunnel open, redialing with backoff.
+// slot keeps one tunnel open, redialing with backoff. It prefers a data
+// plane replica that no other tunnel of this ray holds (ADR-0080): the
+// data plane balances a group's streams only across the rays it has a
+// tunnel to, so two tunnels on one replica leave every other replica
+// without this ray (FR-CON-03, NFR-HA-01).
 func (c *Client) slot(ctx context.Context, n int) {
 	backoff := c.cfg.BackoffMin
+	// spreadTries counts the spread rejections (errSameReplica) since this
+	// slot last held a tunnel; ordinary connect errors neither reset nor
+	// extend it, so they do not renew the spread budget. Spread redials
+	// back off from BackoffMin, doubling up to spreadBackoffMax, so that
+	// many rays redialing at once do not storm one replica.
+	spreadTries := 0
+	spreadBackoff := c.cfg.BackoffMin
 	var retiring *Tunnel // rotated tunnel, retired once its replacement is up
+outer:
 	for ctx.Err() == nil && !c.isDraining() {
-		t, err := c.connect(ctx)
+		t, err := c.connect(ctx, c.cfg.SpreadAttempts > 0 && spreadTries < c.cfg.SpreadAttempts)
 		if err != nil {
 			if errors.Is(err, ErrRayRevoked) {
 				c.revoke()
 				return
+			}
+			if errors.Is(err, errSameReplica) {
+				// Not a failure: redial and let the load balancer pick again.
+				spreadTries++
+				c.log.Info("tunnel reached a replica this ray already holds, redialing", "slot", n, "attempt", spreadTries)
+				if !c.sleep(ctx, jitter(spreadBackoff)) {
+					return
+				}
+				spreadBackoff = min(spreadBackoff*2, c.spreadBackoffMax())
+				continue
 			}
 			c.log.Warn("tunnel connect failed", "slot", n, "error", err)
 			if !c.sleep(ctx, jitter(backoff)) {
@@ -193,25 +238,52 @@ func (c *Client) slot(ctx context.Context, n int) {
 			continue
 		}
 		backoff = c.cfg.BackoffMin
+		spreadTries = 0
+		spreadBackoff = c.cfg.BackoffMin
 		c.log.Info("tunnel established", "slot", n, "tunnel_id", t.ID, "replica_id", t.ReplicaID, "version", t.Version)
 		if retiring != nil {
-			go c.retire(retiring)
+			go c.retire(retiring, "replaced by a tunnel with the renewed certificate")
 			retiring = nil
 		}
-		select {
-		case <-t.done:
-		case <-t.peerDrain:
-			// The data plane is going away: open a replacement now and let
-			// the old tunnel finish its streams in the background.
-			c.log.Info("data plane draining tunnel, reconnecting", "slot", n, "tunnel_id", t.ID)
-		case <-t.rotate:
-			// A renewed certificate: open a replacement first, then retire
-			// this tunnel; until then it keeps serving.
-			c.log.Info("rotating tunnel to the renewed certificate", "slot", n, "tunnel_id", t.ID)
-			retiring = t
-			continue
-		case <-ctx.Done():
-			return
+		recheck := c.cfg.SpreadRecheck
+	wait:
+		for {
+			var respread <-chan time.Time
+			var timer *time.Timer
+			if c.cfg.SpreadAttempts > 0 && c.sharesReplica(t) {
+				timer = time.NewTimer(jitter(recheck))
+				respread = timer.C
+			}
+			select {
+			case <-t.done:
+			case <-t.peerDrain:
+				// The data plane is going away: open a replacement now and let
+				// the old tunnel finish its streams in the background.
+				c.log.Info("data plane draining tunnel, reconnecting", "slot", n, "tunnel_id", t.ID)
+				// During a rollout the other replicas are busy taking over
+				// tunnels: keep the replacement wherever it lands and leave
+				// spreading to the later recheck (ADR-0080).
+				spreadTries = c.cfg.SpreadAttempts
+			case <-t.rotate:
+				// A renewed certificate: open a replacement first, then retire
+				// this tunnel; until then it keeps serving.
+				c.log.Info("rotating tunnel to the renewed certificate", "slot", n, "tunnel_id", t.ID)
+				retiring = t
+				stopTimer(timer)
+				continue outer
+			case <-ctx.Done():
+				stopTimer(timer)
+				return
+			case <-respread:
+				if nt := c.moveOff(ctx, n, t); nt != nil {
+					t, recheck = nt, c.cfg.SpreadRecheck
+				} else {
+					recheck = min(recheck*2, maxSpreadRecheck)
+				}
+				continue wait
+			}
+			stopTimer(timer)
+			break
 		}
 		if t.closeReason() == tunnelv1.CloseCode_CLOSE_CODE_REVOKED || c.revoked.Load() {
 			c.revoke()
@@ -223,6 +295,70 @@ func (c *Client) slot(ctx context.Context, n int) {
 			return
 		}
 	}
+}
+
+// spreadBackoffMax caps the spread redial backoff: 5 s, or BackoffMax
+// when that is lower.
+func (c *Client) spreadBackoffMax() time.Duration {
+	return min(5*time.Second, c.cfg.BackoffMax)
+}
+
+func stopTimer(t *time.Timer) {
+	if t != nil {
+		t.Stop()
+	}
+}
+
+// moveOff tries once to replace t, which shares its replica with an
+// earlier tunnel of this ray, by a tunnel to a replica no other tunnel
+// holds (ADR-0080). On success it retires t, make-before-break, and
+// returns the replacement; otherwise it returns nil and t stays.
+func (c *Client) moveOff(ctx context.Context, n int, t *Tunnel) *Tunnel {
+	if !c.sharesReplica(t) || t.Draining() {
+		return nil
+	}
+	nt, err := c.connect(ctx, true)
+	if err != nil {
+		if errors.Is(err, ErrRayRevoked) {
+			c.revoke()
+		} else if !errors.Is(err, errSameReplica) {
+			c.log.Info("tunnel could not move to another replica", "slot", n, "error", err)
+		}
+		return nil
+	}
+	c.log.Info("tunnel moved to another replica", "slot", n, "tunnel_id", nt.ID, "replica_id", nt.ReplicaID, "replaced_tunnel_id", t.ID, "replaced_replica_id", t.ReplicaID)
+	go c.retire(t, "replaced by a tunnel to another replica")
+	return nt
+}
+
+// sharesReplica reports whether a tunnel registered before t holds t's
+// replica and still takes new streams.
+func (c *Client) sharesReplica(t *Tunnel) bool {
+	if t.ReplicaID == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for u := range c.tunnels {
+		if u != t && u.seq < t.seq && u.ReplicaID == t.ReplicaID && u.holdsReplica() {
+			return true
+		}
+	}
+	return false
+}
+
+// replicaHeldLocked reports whether a registered tunnel holds replica and
+// still takes new streams. c.mu is held.
+func (c *Client) replicaHeldLocked(replica string) bool {
+	if replica == "" {
+		return false
+	}
+	for u := range c.tunnels {
+		if u.ReplicaID == replica && u.holdsReplica() {
+			return true
+		}
+	}
+	return false
 }
 
 // Rotate replaces every tunnel make-before-break, for example after the
@@ -245,8 +381,9 @@ func (c *Client) Rotate() {
 	}
 }
 
-// retire drains a rotated tunnel and closes it when its streams ended.
-func (c *Client) retire(t *Tunnel) {
+// retire drains a replaced tunnel (rotated to a renewed certificate or
+// moved to another replica) and closes it when its streams ended.
+func (c *Client) retire(t *Tunnel, reason string) {
 	deadline := time.Now().Add(time.Hour)
 	if t.clientCert != nil && t.clientCert.Leaf != nil {
 		deadline = t.clientCert.Leaf.NotAfter
@@ -262,8 +399,8 @@ func (c *Client) retire(t *Tunnel) {
 		case <-tick.C:
 		}
 	}
-	c.log.Info("rotated tunnel retired", "tunnel_id", t.ID)
-	t.Close(tunnelv1.CloseCode_CLOSE_CODE_SHUTDOWN, "replaced by a tunnel with the renewed certificate")
+	c.log.Info("tunnel retired", "tunnel_id", t.ID, "reason", reason)
+	t.Close(tunnelv1.CloseCode_CLOSE_CODE_SHUTDOWN, reason)
 }
 
 func (c *Client) sleep(ctx context.Context, d time.Duration) bool {
@@ -376,8 +513,10 @@ func yamuxConfig() *yamux.Config {
 	return y
 }
 
-// connect dials one tunnel and completes the handshake.
-func (c *Client) connect(ctx context.Context) (*Tunnel, error) {
+// connect dials one tunnel and completes the handshake. With spread set,
+// a tunnel that lands on a replica another tunnel of this ray holds is
+// closed again and connect returns errSameReplica (ADR-0080).
+func (c *Client) connect(ctx context.Context, spread bool) (*Tunnel, error) {
 	eps := c.cfg.Endpoints()
 	if len(eps) == 0 {
 		return nil, errors.New("tunnelclient: no tunnel endpoint")
@@ -394,7 +533,7 @@ func (c *Client) connect(ctx context.Context) (*Tunnel, error) {
 		if err != nil {
 			return nil, err
 		}
-		return c.handshake(hctx, conn, nil, gen)
+		return c.handshake(hctx, conn, nil, gen, spread)
 	}
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -436,13 +575,14 @@ func (c *Client) connect(ctx context.Context) (*Tunnel, error) {
 		_ = conn.Close()
 		return nil, fmt.Errorf("tunnelclient: %s did not negotiate ALPN %s", addr, tunnelframe.ALPN)
 	}
-	return c.handshake(hctx, conn, presented, gen)
+	return c.handshake(hctx, conn, presented, gen, spread)
 }
 
 // handshake runs yamux and the Hello exchange on an established connection;
 // cert is the client certificate presented in its TLS handshake, if known,
-// and gen the rotation generation read before that handshake.
-func (c *Client) handshake(ctx context.Context, conn net.Conn, cert *tls.Certificate, gen uint64) (*Tunnel, error) {
+// gen the rotation generation read before that handshake, and spread
+// whether a replica another tunnel holds is refused (errSameReplica).
+func (c *Client) handshake(ctx context.Context, conn net.Conn, cert *tls.Certificate, gen uint64, spread bool) (*Tunnel, error) {
 	session, err := yamux.Client(conn, yamuxConfig())
 	if err != nil {
 		_ = conn.Close()
@@ -495,6 +635,17 @@ func (c *Client) handshake(ctx context.Context, conn net.Conn, cert *tls.Certifi
 	}
 	t.lastPong.Store(time.Now().UnixNano())
 	c.mu.Lock()
+	// Checked and registered under one lock, so two slots that reach the
+	// same replica at once do not both keep (or both drop) their tunnel.
+	if spread && c.replicaHeldLocked(t.ReplicaID) {
+		c.mu.Unlock()
+		_ = control.SetWriteDeadline(time.Now().Add(time.Second))
+		writeClose(control, tunnelv1.CloseCode_CLOSE_CODE_SHUTDOWN, "ray already holds a tunnel to this replica")
+		_ = session.Close()
+		return nil, errSameReplica
+	}
+	c.seq++
+	t.seq = c.seq
 	draining := c.draining
 	dl := c.drainDL
 	c.tunnels[t] = struct{}{}

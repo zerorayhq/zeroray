@@ -16,7 +16,7 @@ match the Compose file in `deploy/ray/` (agreed with WS12 on #38):
 | `ZERORAY_ENROLLMENT_TOKEN` | | One-time token; needed only for the first start. Environment or `_FILE` only. |
 | `ZERORAY_STATE_DIR` | `/var/lib/zeroray/ray` | Key, certificate, CA bundle and configuration, and the per-grant RDP drives in `drive/` (removed at session end and at start, ADR-0064). Mount a volume; the image creates it owned by UID 65532. |
 | `ZERORAY_RAY_SERVER_CA_FILE` | | Extra CA certificates for the tunnel host certificate (development installations without a public certificate). |
-| `ZERORAY_RAY_TUNNELS` | `2` | Tunnels kept open. |
+| `ZERORAY_RAY_TUNNELS` | `2` | Tunnels kept open. The ray spreads them over the data plane replicas: a tunnel that reaches a replica another tunnel of the ray already holds is redialed (ADR-0080). |
 | `ZERORAY_RAY_DRAIN_TIMEOUT` | `30s` | Drain period on SIGTERM when the configuration sets none. |
 | `ZERORAY_RAY_HOSTNAME` | host name | Name shown to administrators. |
 | `ZERORAY_RAY_GUACD_ADDR` | `127.0.0.1:4822` | guacd for RDP, VNC, SSH and telnet sessions. A literal loopback IP and port (not a host name), because guacd receives target credentials; the release image runs guacd next to the ray (ADR-0035). |
@@ -27,7 +27,10 @@ match the Compose file in `deploy/ray/` (agreed with WS12 on #38):
 1. First start: the ray generates an ECDSA P-256 key and a credential key, posts the CSR with the
    token to `/enroll/v1/enroll`, and stores the certificate (30 days) in the state directory.
 2. It opens its tunnels to the endpoints returned at enrollment, receives its signed configuration and the
-   revocation list, and reports health and target probes every 10 seconds.
+   revocation list, and reports health and target probes every 10 seconds. A tunnel whose HelloAck names
+   a replica that another tunnel of the ray already holds is closed and redialed, up to 4 times in a
+   row; after that it is kept and moved later, make-before-break, once another replica answers
+   (checked every 30 seconds, doubling up to 10 minutes; ADR-0080).
 3. From two thirds of the certificate lifetime it renews through `/enroll/v1/renew`; established streams
    continue on the old certificate. The renewed certificate must chain to the CA from enrollment. After a
    renewal the tunnels are rotated make-before-break: each slot opens a tunnel with the new certificate, then

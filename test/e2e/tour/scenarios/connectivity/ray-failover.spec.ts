@@ -5,14 +5,19 @@
 // the least-loaded ray, and its upstream connections are kept alive per
 // grant, so one client's sequential requests stay on one stream: the
 // feature sends its requests in concurrent bursts, which open several
-// streams. Both rays' targets must answer before the kill. The tour then
+// streams. A data plane replica balances only across the rays it holds a
+// tunnel to (section 5.4), so the tour first waits until both rays hold
+// tunnels to min(replicas, tunnels per ray) distinct data plane replicas,
+// which is every replica on k3d's two (ADR-0080); before that, a replica
+// holding only ray B's tunnel sends every stream to ray B (issue #281).
+// Both rays' targets must answer before the kill. The tour then
 // kills ray A's container, as a crash would, while the bursts go on:
 // requests continue within 5 seconds, and from then on only ray B's target
 // answers.
 import { expect, feature } from '../../framework';
 import { application, assignPolicy, firstHttpApp } from '../http-publishing/apps';
 import { kitHook } from '../../framework/kit';
-import { cleanupRays, createGroup, issueToken, startContainer, waitOnline, webApp } from './kitray';
+import { cleanupRays, createGroup, issueToken, startContainer, waitOnEveryReplica, webApp } from './kitray';
 
 /** Concurrent requests per burst. */
 const BURST = 6;
@@ -51,7 +56,8 @@ feature('connectivity.ray-failover', async ({ admin, user, apps, profile, name, 
   };
 
   const before = await step(1, async () => {
-    await waitOnline(sys.api, group, 2, 120_000);
+    const rays = await waitOnEveryReplica(sys.api, group, 2, 120_000);
+    console.log(`tour: ray tunnels before the bursts: ${rays.map((r) => `${r.name === rayA ? 'A' : r.name === rayB ? 'B' : r.name} on ${(r.tunnels ?? []).map((t) => t.dataplane_replica).sort().join(', ')}`).join('; ')}`);
     await expect(async () => {
       await u.page.goto(url, { waitUntil: 'domcontentloaded' });
       expect(await ask(), 'the application answers through the group').not.toBe('');

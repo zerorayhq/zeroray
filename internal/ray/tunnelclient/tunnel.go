@@ -45,6 +45,21 @@ type Tunnel struct {
 	rotateOnce sync.Once
 	rotate     chan struct{}
 	streams    atomic.Int64 // data streams whose HandleStream has not returned
+	seq        uint64       // registration order in the client, set under client.mu
+}
+
+// holdsReplica reports whether the tunnel still counts as this ray's
+// tunnel to its replica (ADR-0080): open, not draining and not about to be
+// replaced by a rotation.
+func (t *Tunnel) holdsReplica() bool {
+	select {
+	case <-t.done:
+		return false
+	case <-t.rotate:
+		return false
+	default:
+	}
+	return !t.draining.Load()
 }
 
 // ClientCertificate returns the client certificate this tunnel presented
