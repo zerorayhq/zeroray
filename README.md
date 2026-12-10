@@ -80,11 +80,12 @@ You need one Ubuntu 22.04 or 24.04 server (amd64 or arm64, at least 4 vCPU, 8 GB
 public address, and a wildcard DNS record (`*.zeroray.example.com`) pointing at it. Then:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/zerorayhq/zeroray/main/deploy/single-node/get.sh \
-  | sudo DOMAIN=zeroray.example.com bash
+curl -fsSL https://raw.githubusercontent.com/zerorayhq/zeroray/v0.2.0/deploy/single-node/get.sh \
+  | sudo DOMAIN=zeroray.example.com VERSION=v0.2.0 bash
 ```
 
-The script downloads the latest release bundle, verifies it, and installs K3s, ZeroRay, PostgreSQL, Keycloak
+The script comes from the release tag and installs that release: it checks the Sigstore signature of the
+release's `SHA256SUMS` and the bundle against it before it unpacks or runs anything, and installs K3s, ZeroRay, PostgreSQL, Keycloak
 with a test realm, MinIO for session recordings and one ray, with Let's Encrypt certificates. When it finishes,
 open `https://portal.zeroray.example.com/`. Read the [single-node guide](deploy/single-node/README.md) first
 for all options (publishing your own apps, restricting the admin UI, choosing the second factor).

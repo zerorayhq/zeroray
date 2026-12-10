@@ -113,9 +113,8 @@ Two questions are open: how to sign (keyless or key pair, or both), and what an 
 - After a failed run the images stay in the registry under the release tag (as with a failed scan, ADR-0078);
   release a new tag or re-run, and do not install digests that the release notes do not list.
 - The static binaries and the single-node bundles are not signed one by one; since the amendment below, the
-  signed `SHA256SUMS` covers them. Verifying that signature in `deploy/single-node/get.sh` is a follow-up; it
-  needs cosign on the installing host, which the installer does not have today, so `get.sh` still checks the
-  bundle's `.sha256` file only.
+  signed `SHA256SUMS` covers them. `deploy/single-node/get.sh` verifies that signature since the amendment of
+  2026-12-10 below; the installers of v0.1.0 and earlier checked the bundle's `.sha256` file only.
 - The documentation uses the pinned cosign v3.1.6, which stores signatures as Sigstore bundles; operators
   should verify with cosign v3 as well, since older releases may not find signatures in that format.
 
@@ -139,3 +138,33 @@ The `SHA256SUMS` of v0.1.0-rc.3 listed only the four static binaries: it was wri
 3. Operators verify the bundle with the policy of decision 5 (`cosign verify-blob` or `verify.sh --sums`) and
    then the downloads with `sha256sum -c --ignore-missing SHA256SUMS`
    ([install.md](../operations/install.md#check-downloaded-release-assets)).
+
+## Amendment of 2026-12-10: the single-node installer verifies the signed SHA256SUMS (issue #257)
+
+- **Workstream:** WS12 (platform-engineer)
+- **Issues:** #257 (external security review), #246
+
+1. `deploy/single-node/get.sh` downloads `SHA256SUMS` and `SHA256SUMS.sigstore.json` of the requested release
+   and checks the Sigstore bundle with `cosign verify-blob` before it downloads, unpacks or runs the bundle,
+   then checks the bundle archive against the verified `SHA256SUMS`. Every failure stops it (fail closed).
+2. The identity is the release workflow at the requested tag or on `main`
+   (`^https://github\.com/zerorayhq/zeroray/\.github/workflows/release\.yml@refs/(tags/<VERSION>|heads/main)$`):
+   a subset of decision 5's policy. `refs/heads/main` stays because a release started from the Actions tab is
+   signed as the run on `main`; v0.1.0 was, so a tags-only identity would refuse it. The version is bound
+   through the asset name: the verified `SHA256SUMS` must list `zeroray-<version>-linux-<arch>.tar.gz`.
+3. cosign: an explicit `COSIGN`, a `cosign` on `PATH` that reports exactly the version pinned in
+   `deploy/supply-chain/tools.sh` (v3.1.6), or the released `cosign-linux-<arch>` of that version downloaded
+   from `github.com/sigstore/cosign` into a temporary directory and used only if it has the sha256 pinned in
+   `get.sh` (taken from the release's `cosign_checksums.txt` and checked against a download). It is run from
+   there and deleted at the end; nothing is installed on the host. Go is not needed on the server.
+4. `install.sh` repeats the check when `SHA256SUMS`, its Sigstore bundle and the archive are in the directory
+   above the unpacked bundle (the layout `get.sh` creates), and ties the unpacked files to the signed archive by
+   comparing the archive's own `SHA256SUMS` with the unpacked one before checking the files against it. It does
+   not download cosign. Without the signature files it prints that the signature was not checked and goes on,
+   so that copied bundles and checkouts keep working; their authenticity rests on the operator's own check.
+5. Offline: `COSIGN_TRUSTED_ROOT` passes a local copy of Sigstore's trusted root (`--trusted-root`). The v0.3
+   Sigstore bundle carries the Rekor entry with its signed entry timestamp and inclusion proof, so no Sigstore
+   service is contacted then (checked against the v0.1.0 assets). `ZERORAY_SKIP_SIGNATURE=1` turns the check
+   off and prints a warning; the archive is still checked against the unsigned `SHA256SUMS`.
+6. The documented one-liner fetches `get.sh` from a release tag and passes the same tag as `VERSION`; a test
+   checks every documented one-liner. The first tag with this `get.sh` is the release after v0.1.0.

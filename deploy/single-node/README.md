@@ -89,6 +89,10 @@ load balancer), so it sees the real address of every client.
   (`registry-1.docker.io`, `auth.docker.io`, `production.cloudflare.docker.com`), from which K3s pulls its
   own system images (CoreDNS, the pause image, the local storage provisioner). The bundle brings every
   ZeroRay image, every image the chart uses, and Helm.
+- With `get.sh` (Step 1), outbound HTTPS to `raw.githubusercontent.com`, `github.com` and
+  `release-assets.githubusercontent.com` (the release files and, if needed, cosign), to `api.github.com` when
+  `VERSION` is not set, and to `tuf-repo-cdn.sigstore.dev` for the signature check unless
+  `COSIGN_TRUSTED_ROOT` is set.
 - Outbound HTTPS to `download.db-ip.com` for the country database (default `GEOIP=dbip`), or to
   `download.maxmind.com` with `GEOIP=maxmind`; not needed with `GEOIP=off` or your own file.
 - The applications you want to publish must be reachable from the server, or from a second ray
@@ -107,21 +111,104 @@ with a clear message if a required name does not resolve to the same address.
 
 ## Step 1: get the bundle
 
-Get the bundle of the version you want, with its `.sha256` file, from the project team (or build it, see
-below), and copy both to the server. Check and unpack it:
+### Quick install: get.sh
+
+`get.sh` downloads the bundle of a GitHub release for this server's architecture, verifies it and runs its
+installer. Fetch it from the release tag you install (not from a branch) and install that same release:
 
 ```sh
-sha256sum -c zeroray-<version>-linux-amd64.tar.gz.sha256
+curl -fsSL https://raw.githubusercontent.com/zerorayhq/zeroray/v0.2.0/deploy/single-node/get.sh \
+  | sudo DOMAIN=demo.example.com VERSION=v0.2.0 ADMIN_ALLOW=<your office network> bash
+```
+
+Replace `v0.2.0` in both places with the release you want; the first release whose `get.sh` verifies
+signatures is the one after v0.1.0. To read the script before it runs, save it with `curl -fsSLo get.sh ...`
+and run `sudo DOMAIN=... VERSION=... bash get.sh`. It takes every setting of the installer (Step 2), plus:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `VERSION` | latest release | Release tag to install. Set it: the latest release is looked up through the GitHub API. |
+| `WORKDIR` | `/opt/zeroray` | Where the release files are downloaded and the bundle is unpacked |
+| `COSIGN` | | Path of the cosign binary to use |
+| `COSIGN_TRUSTED_ROOT` | | A copy of Sigstore's trusted root (`trusted_root.json`) for a server that cannot reach `tuf-repo-cdn.sigstore.dev` (see below) |
+| `ZERORAY_SKIP_SIGNATURE` | | `1` skips the signature check; see below |
+
+Before anything is unpacked or run, `get.sh`
+
+1. downloads the release assets `SHA256SUMS` and `SHA256SUMS.sigstore.json` and checks the Sigstore bundle with
+   cosign (ADR-0079): the certificate must come from Sigstore's public Fulcio for the issuer
+   `https://token.actions.githubusercontent.com` with the identity of ZeroRay's release workflow at the tag
+   `VERSION` (`https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@refs/tags/<VERSION>`, or
+   `...@refs/heads/main` for a release started from the Actions tab, as v0.1.0 was), and the signature must be
+   in the public Rekor log;
+2. downloads `zeroray-<version>-linux-<arch>.tar.gz` and checks it against the sha256 that the verified
+   `SHA256SUMS` lists for it;
+3. unpacks it into `WORKDIR` and runs its `install.sh`, which checks the signature, the archive and the unpacked
+   files once more (Step 2).
+
+Any failure stops it with a message that says which check failed; nothing is unpacked or run. A release
+without `SHA256SUMS.sigstore.json` (up to v0.1.0-rc.3) is refused.
+
+**cosign.** `get.sh` uses `COSIGN` if set, otherwise a `cosign` on `PATH` that reports exactly v3.1.6 (the
+version pinned in `deploy/supply-chain/tools.sh`). Otherwise it downloads the released `cosign-linux-<arch>`
+v3.1.6 from `github.com/sigstore/cosign` into a temporary directory, checks it against the sha256 pinned in the
+script (amd64 `318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6`, arm64
+`bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334`), runs it from there and deletes it at the
+end. Nothing is installed on the server for this.
+
+**Without access to Sigstore.** cosign fetches Sigstore's trusted root (the Fulcio certificates and the Rekor
+key) from `tuf-repo-cdn.sigstore.dev`. The Sigstore bundle itself carries the Rekor entry with its signed
+timestamp and inclusion proof, so with a local copy of the trusted root the check needs no Sigstore service at
+all: on a machine with access, take `trusted_root.json` from Sigstore's TUF repository (for example from the
+`targets/` directory of [sigstore/root-signing](https://github.com/sigstore/root-signing)), copy it to the
+server and set
+`COSIGN_TRUSTED_ROOT=/path/to/trusted_root.json`. The trusted root changes when Sigstore rotates keys; use a
+current copy. cosign's `--offline` flag is deprecated in v3 and not needed.
+
+**Opting out.** `ZERORAY_SKIP_SIGNATURE=1` skips the signature check, for example for a mirror that serves the
+bundle and `SHA256SUMS` but not the Sigstore bundle. The archive is then checked only against the unsigned
+`SHA256SUMS`, which shows a damaged download but not where it came from, and both `get.sh` and the installer
+print a warning. Verify the release yourself first (below).
+
+### A bundle you copy to the server
+
+Get the bundle of the version you want from the GitHub release (or build it, see below). For the installer to
+check its signature, put the release's `SHA256SUMS` and `SHA256SUMS.sigstore.json` in the same directory as the
+archive and unpack it there:
+
+```sh
+ls   # SHA256SUMS  SHA256SUMS.sigstore.json  zeroray-<version>-linux-amd64.tar.gz
 tar xzf zeroray-<version>-linux-amd64.tar.gz
 cd zeroray-<version>-linux-amd64
 ```
 
-The installer checks every file against `SHA256SUMS` before it changes anything, and every imported image
-against the digest recorded when the bundle was built. These checks find a damaged file. To check that a bundle
-from a GitHub release is genuine, check the release's signed `SHA256SUMS` (it lists the bundle archive) and
-the bundle's ZeroRay images against the signed image digests, as described in
-[install.md](../../docs/operations/install.md#check-downloaded-release-assets) (releases up to v0.1.0-rc.3 have
-no signed `SHA256SUMS`). The installer itself does not check signatures.
+When the directory above the unpacked bundle holds these three files, the installer checks, before anything
+else, the signature of `SHA256SUMS` (as `get.sh` does, with `COSIGN` or a cosign v3.1.6 on `PATH`, and
+`COSIGN_TRUSTED_ROOT` if set), the archive against it, and that the archive's own `SHA256SUMS` is the one of the
+unpacked files; any failure stops it. It does not download cosign: without one it stops and says so. Without
+`SHA256SUMS.sigstore.json` next to the bundle it prints that the signature was not checked and goes on, so
+verify such a bundle yourself first.
+
+The installer then checks every file against the bundle's `SHA256SUMS` and every imported image against the
+digest recorded when the bundle was built.
+
+### Verify the bundle yourself
+
+On any machine with cosign v3 (and network access to Sigstore, or a copy of the trusted root), in the directory
+with the downloaded release files:
+
+```sh
+cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
+  --certificate-identity-regexp '^https://github\.com/zerorayhq/zeroray/\.github/workflows/release\.yml@refs/(tags/v<version>|heads/main)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com    # add --trusted-root trusted_root.json offline
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
+or, from a checkout of the release tag, `deploy/supply-chain/verify.sh --sums SHA256SUMS`, which does both. To
+also tie the bundle's ZeroRay images to the signed image digests, see
+[install.md](../../docs/operations/install.md#check-the-images-of-a-single-node-bundle). After that, copy the
+archive to the server and run the installer with `ZERORAY_SKIP_SIGNATURE=1` if the signature files are not
+next to it there (otherwise the installer checks them itself).
 
 To build a bundle yourself, run on a machine with access to the registry and with `crane` installed:
 `deploy/single-node/build-bundle.sh <image tag> [amd64|arm64]` from a checkout of the matching commit. It packs
@@ -553,6 +640,9 @@ removed: delete it yourself.
 | --- | --- |
 | `... does not resolve to ...` | DNS records (see Requirements); wait for the TTL after creating them. |
 | `bundle files do not match SHA256SUMS`, `cannot import ...` or `image ... expected config ...` | The bundle is damaged or for another architecture: unpack a fresh copy. |
+| `zeroray-get: FAIL: SHA256SUMS of v... has no valid signature ...` or `zeroray-install: FAIL: .../SHA256SUMS has no valid signature ...` | cosign's own error is printed above the message. `no matching CertificateIdentity` or `invalid signature`: the files are not the release's; do not install them. A TUF or network error (`tuf-repo-cdn.sigstore.dev`): the server cannot reach Sigstore; set `COSIGN_TRUSTED_ROOT` (see [Quick install](#quick-install-getsh)). |
+| `... does not match the sha256 in the signed SHA256SUMS` or `... differs from the one in the signed archive` | The download or the unpacked files changed after signing: download the release again and unpack a fresh copy. |
+| `cosign v3.1.6 is needed to check the release signature of this bundle` | The release signature files are next to the bundle but no cosign v3.1.6 is on `PATH`: install it (sha256 values in [Quick install](#quick-install-getsh)), set `COSIGN`, or use `get.sh`. |
 | `LoadBalancer Services already use ports 80 or 443` | Another ingress (for example the bundled Traefik of an older K3s setup) holds the ports: remove it. |
 | `... without its network policy controller ...` | The existing K3s does not enforce NetworkPolicies; see Requirements. |
 | `the K3s ... install script failed` or `.../k3s-uninstall.sh failed` | The installer keeps the output of the upstream K3s scripts out of the terminal and prints the last lines only when a script fails. The whole output is in `/var/lib/zeroray-install/k3s-install.log` (`STATE_DIR`, readable by root only) for the install, and in the temporary file `zeroray-k3s-uninstall.*` under `$TMPDIR` (default `/tmp`) that the message names for the removal (deleted after a successful removal, since `STATE_DIR` is gone by then). A line `k3s-install.sh: 1107: [: Illegal number:` in the install log is harmless: the K3s install script checks the memory cgroup in `/proc/cgroups`, and a host whose `/proc/cgroups` lists no `memory` controller (some recent kernels with cgroup v2) makes that check print this line; K3s itself is not affected. After a failed install, fix the cause the log shows and rerun the installer: it runs the K3s install again, although the `k3s` binary is already in place, as long as `/var/lib/zeroray-install` is kept (otherwise see the next row). |
