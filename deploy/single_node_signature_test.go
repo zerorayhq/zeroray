@@ -266,6 +266,16 @@ func TestSingleNodeGetVerifiesSignature_NFR_OPS_01(t *testing.T) {
 			`mkdir -p "$WORKDIR"; echo '{}' > "$WORKDIR/SHA256SUMS.sigstore.json"; main`)
 		r.failedBeforeUnpack(t, "cannot download SHA256SUMS.sigstore.json")
 	})
+	t.Run("an earlier unpacked directory is replaced, not merged", func(t *testing.T) {
+		r := runGet(t, true, nil, `mkdir -p "$WORKDIR/`+sigTestName+`"; echo planted > "$WORKDIR/`+sigTestName+`/stale"; main`)
+		if r.err != nil {
+			t.Fatalf("get.sh failed: %v", r.err)
+		}
+		r.has(t, "INSTALL RAN")
+		if _, err := os.Stat(filepath.Join(r.workdir, sigTestName, "stale")); err == nil {
+			t.Errorf("a file of an earlier run survived the unpacking")
+		}
+	})
 	t.Run("version that is not a release tag", func(t *testing.T) {
 		r := runGet(t, true, nil, "", "VERSION=main")
 		r.failedBeforeUnpack(t, "VERSION main is not a release tag")
@@ -530,17 +540,31 @@ func TestSingleNodeSignaturePins_NFR_OPS_01(t *testing.T) {
 		}
 	}
 
+	// The documented one-liners fetch get.sh from main (the current script with
+	// the signature check) or from a release tag, and always name the release
+	// to install (bumped after each release, ci/README.md).
 	oneLiner := regexp.MustCompile(`raw\.githubusercontent\.com/zerorayhq/zeroray/([^/]+)/deploy/single-node/get\.sh[^\n]*(?:\n[^\n]*)?`)
+	explicit := regexp.MustCompile(`\bVERSION=(v[0-9]+\.[0-9]+\.[0-9]+)\b`)
+	tag := regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+	found := 0
 	for _, doc := range []string{"README.md", "deploy/single-node/README.md", "deploy/single-node/get.sh", "website/index.html", "docs/operations/install.md"} {
 		for _, m := range oneLiner.FindAllStringSubmatch(read(doc), -1) {
+			found++
 			ref := m[1]
-			if !regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`).MatchString(ref) {
-				t.Errorf("%s fetches get.sh from %q, not from a release tag", doc, ref)
+			if ref != "main" && !tag.MatchString(ref) {
+				t.Errorf("%s fetches get.sh from %q, neither main nor a release tag", doc, ref)
+			}
+			v := explicit.FindStringSubmatch(m[0])
+			if v == nil {
+				t.Errorf("%s: the one-liner does not name the release with VERSION=vX.Y.Z:\n%s", doc, m[0])
 				continue
 			}
-			if !strings.Contains(m[0], "VERSION="+ref) {
-				t.Errorf("%s: the one-liner fetches get.sh from %s but does not install VERSION=%s:\n%s", doc, ref, ref, m[0])
+			if ref != "main" && v[1] != ref {
+				t.Errorf("%s: the one-liner fetches get.sh from %s but installs VERSION=%s", doc, ref, v[1])
 			}
 		}
+	}
+	if found < 4 {
+		t.Errorf("found %d documented one-liners, want at least README.md, the guide, get.sh and the website", found)
 	}
 }

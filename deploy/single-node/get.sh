@@ -3,10 +3,10 @@
 # releases, verifies its signature and runs its installer
 # (deploy/single-node/README.md). For demos and evaluations, not production.
 #
-# Fetch this script from the release tag you install, never from a branch:
+# Always name the release to install with VERSION:
 #
-#   curl -fsSL https://raw.githubusercontent.com/zerorayhq/zeroray/v0.2.0/deploy/single-node/get.sh \
-#     | sudo DOMAIN=zeroray.example.com VERSION=v0.2.0 bash
+#   curl -fsSL https://raw.githubusercontent.com/zerorayhq/zeroray/main/deploy/single-node/get.sh \
+#     | sudo DOMAIN=zeroray.example.com VERSION=v0.1.0 bash
 #
 # Before anything is unpacked or run (ADR-0079, issue #257):
 #   1. The release assets SHA256SUMS and SHA256SUMS.sigstore.json are
@@ -31,7 +31,7 @@
 # proof, so cosign then needs no Sigstore service at all.
 #
 # Settings: every setting of install.sh (DOMAIN is required), plus
-#   VERSION                 release tag to install, for example v0.2.0
+#   VERSION                 release tag to install, for example v0.1.0
 #                           (default: the latest release)
 #   WORKDIR                 where the release files are downloaded and the
 #                           bundle is unpacked (default: /opt/zeroray)
@@ -81,14 +81,15 @@ skip_warning() {
 
 # find_cosign <tmpdir>: prints the path of the cosign to use.
 find_cosign() {
-  local tmp=$1 c want
+  local tmp=$1 c want out
   if [[ -n "${COSIGN:-}" ]]; then
     [[ -x "$COSIGN" && ! -d "$COSIGN" ]] || die "COSIGN=$COSIGN is not an executable file"
     echo "$COSIGN"
     return
   fi
-  if c=$(command -v cosign 2>/dev/null) \
-    && "$c" version 2>&1 </dev/null | grep -Eq "^GitVersion:[[:space:]]+${COSIGN_VERSION//./\\.}$"; then
+  # Output captured first: grep -q may exit early, which pipefail would see.
+  if c=$(command -v cosign 2>/dev/null) && out=$("$c" version 2>&1 </dev/null) \
+    && grep -Eq "^GitVersion:[[:space:]]+${COSIGN_VERSION//./\\.}$" <<<"$out"; then
     echo "$c"
     return
   fi
@@ -134,11 +135,11 @@ main() {
   if [[ -z "${VERSION:-}" ]]; then
     VERSION=$("${CURL[@]}" "https://api.github.com/repos/$REPO/releases/latest" |
       python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])') \
-      || die "cannot find the latest release: set VERSION, for example VERSION=v0.2.0"
+      || die "cannot find the latest release: set VERSION, for example VERSION=v0.1.0"
   fi
   # A SemVer tag (ci/scripts/release_meta.py); it goes into the identity.
   [[ "$VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
-    || die "VERSION $VERSION is not a release tag such as v0.2.0"
+    || die "VERSION $VERSION is not a release tag such as v0.1.0"
   VERSION=v${VERSION#v}
   name="zeroray-${VERSION#v}-linux-$arch"
   base="https://github.com/$REPO/releases/download/$VERSION"
@@ -176,6 +177,9 @@ main() {
   log "$name.tar.gz matches the $kind SHA256SUMS"
   [[ -z "$skip" ]] || skip_warning
 
+  # A directory of an earlier run (perhaps with ZERORAY_SKIP_SIGNATURE=1)
+  # must not leave files the verified archive does not have.
+  rm -rf -- "$name"
   tar -xzf "$name.tar.gz"
   cd "$name"
   # The installer checks again, with the same cosign (install.sh).

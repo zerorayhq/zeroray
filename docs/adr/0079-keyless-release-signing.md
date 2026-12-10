@@ -166,5 +166,10 @@ The `SHA256SUMS` of v0.1.0-rc.3 listed only the four static binaries: it was wri
    Sigstore bundle carries the Rekor entry with its signed entry timestamp and inclusion proof, so no Sigstore
    service is contacted then (checked against the v0.1.0 assets). `ZERORAY_SKIP_SIGNATURE=1` turns the check
    off and prints a warning; the archive is still checked against the unsigned `SHA256SUMS`.
-6. The documented one-liner fetches `get.sh` from a release tag and passes the same tag as `VERSION`; a test
-   checks every documented one-liner. The first tag with this `get.sh` is the release after v0.1.0.
+6. The documented one-liner fetches `get.sh` from `main` (the `get.sh` of the v0.1.0 tag does not check
+   signatures, and no later tag exists yet) and pins the release with an explicit `VERSION=vX.Y.Z`, so what is
+   installed is decided by the signed release, not by the script's source; a test checks every documented
+   one-liner. The documented `VERSION` is bumped after each release (ci/README.md, "Releases").
+7. Future work, not decided: attach `get.sh` to each release as an asset listed in the signed `SHA256SUMS`, so
+   that `https://github.com/zerorayhq/zeroray/releases/latest/download/get.sh` serves a script of the release
+   it installs.

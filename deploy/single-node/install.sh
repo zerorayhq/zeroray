@@ -359,7 +359,7 @@ signature_skip_warning() {
 # verify_release_signature: the signed release SHA256SUMS next to the
 # unpacked bundle (see the top of this file).
 verify_release_signature() {
-  local rel name sums sig archive version cosign want inner args
+  local rel name sums sig archive version cosign want inner args out
   rel=$(dirname "$HERE")
   name=$(basename "$HERE")
   sums=$rel/SHA256SUMS sig=$rel/SHA256SUMS.sigstore.json archive=$rel/$name.tar.gz
@@ -380,8 +380,9 @@ verify_release_signature() {
   if [[ -n "$COSIGN" ]]; then
     [[ -x "$COSIGN" && ! -d "$COSIGN" ]] || die "COSIGN=$COSIGN is not an executable file"
     cosign=$COSIGN
-  elif cosign=$(command -v cosign 2>/dev/null) \
-    && "$cosign" version 2>&1 </dev/null | grep -Eq "^GitVersion:[[:space:]]+${COSIGN_VERSION//./\\.}$"; then
+  # Output captured first: grep -q may exit early, which pipefail would see.
+  elif cosign=$(command -v cosign 2>/dev/null) && out=$("$cosign" version 2>&1 </dev/null) \
+    && grep -Eq "^GitVersion:[[:space:]]+${COSIGN_VERSION//./\\.}$" <<<"$out"; then
     :
   else
     die "cosign $COSIGN_VERSION is needed to check the release signature of this bundle: put the released binary on PATH (sha256 linux/amd64 $COSIGN_SHA256_amd64, linux/arm64 $COSIGN_SHA256_arm64) or set COSIGN, or use get.sh"

@@ -114,15 +114,19 @@ with a clear message if a required name does not resolve to the same address.
 ### Quick install: get.sh
 
 `get.sh` downloads the bundle of a GitHub release for this server's architecture, verifies it and runs its
-installer. Fetch it from the release tag you install (not from a branch) and install that same release:
+installer. Always name the release to install with `VERSION`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/zerorayhq/zeroray/v0.2.0/deploy/single-node/get.sh \
-  | sudo DOMAIN=demo.example.com VERSION=v0.2.0 ADMIN_ALLOW=<your office network> bash
+curl -fsSL https://raw.githubusercontent.com/zerorayhq/zeroray/main/deploy/single-node/get.sh \
+  | sudo DOMAIN=demo.example.com VERSION=v0.1.0 ADMIN_ALLOW=<your office network> bash
 ```
 
-Replace `v0.2.0` in both places with the release you want; the first release whose `get.sh` verifies
-signatures is the one after v0.1.0. To read the script before it runs, save it with `curl -fsSLo get.sh ...`
+Replace `v0.1.0` with the release you want (the newest is on the
+[releases page](https://github.com/zerorayhq/zeroray/releases)). The script comes from `main`, so it is the
+current `get.sh` with the signature check, and it installs exactly the release that `VERSION` names, signed by
+that release's workflow; whatever it downloads is checked against that signature, so the script's own source
+does not decide what gets installed. The `get.sh` of the v0.1.0 tag itself does not check signatures, so do
+not fetch the script from that tag. To read the script before it runs, save it with `curl -fsSLo get.sh ...`
 and run `sudo DOMAIN=... VERSION=... bash get.sh`. It takes every setting of the installer (Step 2), plus:
 
 | Setting | Default | Meaning |
