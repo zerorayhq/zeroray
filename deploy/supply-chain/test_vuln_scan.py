@@ -168,17 +168,21 @@ class VulnScanTest(unittest.TestCase):
         self.assertIn("not an image index", res.stderr)
         self.assertEqual(self.scanned_platforms(), [])
 
-    def test_policy_failure_is_the_exit_code_supply_chain(self):
-        rep = json.loads(json.dumps(CLEAN_REPORT))
-        rep["Results"][0]["Vulnerabilities"] = [{"VulnerabilityID": "CVE-2026-1", "PkgName": "libssl3t64",
-                                                 "InstalledVersion": "1", "FixedVersion": "2", "Status": "fixed",
-                                                 "Severity": "CRITICAL"}]
-        with open(self.report, "w") as f:
-            json.dump(rep, f)
-        res = self.run_scan(index(entry("linux", "amd64"), entry("linux", "arm64")))
-        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
-        with open(os.path.join(self.out, "summary.txt")) as f:
-            self.assertTrue(f.read().startswith("FAIL: 1 critical with a fix"))
+    def test_policy_failure_is_the_exit_code_NFR_SEC_05_supply_chain(self):
+        """A fixable CRITICAL or HIGH finding (issue #275) is exit code 1."""
+        for severity, summary in (("CRITICAL", "FAIL: 1 critical with a fix"),
+                                  ("HIGH", "FAIL: 0 critical with a fix, 1 high with a fix")):
+            with self.subTest(severity):
+                rep = json.loads(json.dumps(CLEAN_REPORT))
+                rep["Results"][0]["Vulnerabilities"] = [{"VulnerabilityID": "CVE-2026-1", "PkgName": "libssl3t64",
+                                                         "InstalledVersion": "1", "FixedVersion": "2",
+                                                         "Status": "fixed", "Severity": severity}]
+                with open(self.report, "w") as f:
+                    json.dump(rep, f)
+                res = self.run_scan(index(entry("linux", "amd64"), entry("linux", "arm64")))
+                self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+                with open(os.path.join(self.out, "summary.txt")) as f:
+                    self.assertTrue(f.read().startswith(summary))
 
 
 if __name__ == "__main__":

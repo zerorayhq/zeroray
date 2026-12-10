@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Policy of the release image vulnerability scan (ADR-0078; specification
-section 8.4 and the WS12 acceptance criterion "the vulnerability scan has no
-critical finding").
+"""Policy of the release image vulnerability scan (ADR-0078 with its amendment
+of 2026-12-10; specification section 8.4, NFR-SEC-05 and the WS12 acceptance
+criterion "the vulnerability scan has no critical finding").
 
     vuln_gate.py --images images.txt --exceptions vuln-exceptions.json \\
         --out <dir> [--scanner TEXT] [--db-updated TEXT] [--today YYYY-MM-DD]
@@ -12,11 +12,11 @@ file relative to the directory of images.txt.
 
 Policy:
 
-- A vulnerability of severity CRITICAL with a fix available (Trivy status
-  "fixed" or a fixed version) fails the scan unless a valid exception covers
-  it.
-- HIGH vulnerabilities with a fix are reported and annotated as warnings;
-  vulnerabilities without a fix, of any severity, are reported only.
+- A vulnerability of severity CRITICAL or HIGH with a fix available (Trivy
+  status "fixed" or a fixed version) fails the scan unless a valid exception
+  covers it.
+- Vulnerabilities without a fix, of any severity, and MEDIUM, LOW and
+  UNKNOWN ones with a fix are reported only.
 - An operating system past its end of life (Trivy "EOSL") fails the scan
   unless an end-of-life exception names the image: the scanner still checks
   the distribution's frozen security data, but misses every vulnerability
@@ -47,8 +47,10 @@ EXCEPTION_MAX_DAYS = 180
 # An end-of-life base gets shorter exceptions: it stays an open finding (F13)
 # that needs a plan, not a standing acceptance.
 EOSL_EXCEPTION_MAX_DAYS = 90
-# High findings printed to the log (all are in report.md).
-MAX_HIGH_LINES = 20
+# Severities that block when a fix is available and no exception covers them.
+BLOCKING_SEVERITIES = ("CRITICAL", "HIGH")
+# Blocking findings printed to the log (all are in report.md).
+MAX_LOG_LINES = 20
 VULN_EXCEPTION_KEYS = {"id", "images", "package", "reason", "expires"}
 EOSL_EXCEPTION_KEYS = {"eosl", "images", "reason", "expires"}
 ID_PATTERN = re.compile(r"^[A-Z][A-Z0-9]*-[0-9A-Za-z][0-9A-Za-z-]*$")
@@ -221,11 +223,9 @@ def evaluate(images, valid, expired):
             if exc is not None:
                 used.add(exc)
                 cls = "excepted"
-            elif f["severity"] == "CRITICAL" and f["fix"]:
+            elif f["severity"] in BLOCKING_SEVERITIES and f["fix"]:
                 cls = "blocking"
-            elif f["severity"] == "HIGH" and f["fix"]:
-                cls = "high"
-            elif f["severity"] in ("CRITICAL", "HIGH"):
+            elif f["severity"] in BLOCKING_SEVERITIES:
                 cls = "nofix"
             else:
                 cls = None
@@ -253,13 +253,13 @@ def evaluate(images, valid, expired):
 
 
 def summary_line(ev, scanner, db_updated):
-    def n(cls):
-        return sum(1 for f in ev["findings"] if f["cls"] == cls)
+    def n(cls, severity=None):
+        return sum(1 for f in ev["findings"] if f["cls"] == cls and severity in (None, f["severity"]))
 
     eosl_open = sorted({r["image"] for r in ev["eosl"] if r["exception"] is None})
     status = "FAIL" if n("blocking") or eosl_open else "PASS"
     eosl = f", end-of-life base without an exception: {', '.join(eosl_open)}" if eosl_open else ""
-    return (f"{status}: {n('blocking')} critical with a fix, {n('high')} high with a fix, "
+    return (f"{status}: {n('blocking', 'CRITICAL')} critical with a fix, {n('blocking', 'HIGH')} high with a fix, "
             f"{n('nofix')} critical or high without a fix, {n('excepted')} excepted{eosl} "
             f"({len(ev['rows'])} platform images; {scanner}, database {db_updated})")
 
@@ -281,11 +281,10 @@ def report_md(ev, scanner, db_updated):
         by.setdefault(f["cls"], []).append(f)
     out = ["# Image vulnerability scan", "",
            f"Result: **{summary_line(ev, scanner, db_updated)}**", "",
-           "Policy (ADR-0078): a CRITICAL vulnerability with a fix available, or an operating system past its "
-           "end of life, fails the release unless `deploy/supply-chain/vuln-exceptions.json` has a valid "
-           "exception for it; HIGH vulnerabilities "
-           "with a fix and all vulnerabilities without a fix are reported. The counts per platform image include "
-           "findings covered by an exception.", "",
+           "Policy (ADR-0078): a CRITICAL or HIGH vulnerability with a fix available, or an operating system "
+           "past its end of life, fails the release unless `deploy/supply-chain/vuln-exceptions.json` has a "
+           "valid, expiring exception for it; vulnerabilities without a fix and lower severities are reported. "
+           "The counts per platform image include findings covered by an exception.", "",
            "| Image | Platform | Digest | OS | Critical (fix / no fix) | High (fix / no fix) | Medium | Low | Unknown | Excepted |",
            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for r in ev["rows"]:
@@ -306,8 +305,8 @@ def report_md(ev, scanner, db_updated):
             state = (f"excepted until {e['expires']}: {e['reason']}" if e
                      else "**blocking: no valid end-of-life exception**")
             out.append(f"- {r['image']} ({r['platform']}), {r['os']}: {state}")
-    sections = (("blocking", "Blocking: critical with a fix"), ("excepted", "Covered by an exception"),
-                ("high", "High with a fix (reported)"), ("nofix", "Critical or high without a fix (reported)"))
+    sections = (("blocking", "Blocking: critical or high with a fix"), ("excepted", "Covered by an exception"),
+                ("nofix", "Critical or high without a fix (reported)"))
     for cls, title in sections:
         if by.get(cls):
             out += ["", f"## {title}", ""] + finding_table(by[cls])
@@ -340,21 +339,15 @@ def main(argv=None):
         f.write(report_md(ev, args.scanner, args.db_updated))
     with open(os.path.join(args.out, "summary.txt"), "w") as f:
         f.write(line + "\n")
-    highs = 0
-    for f_ in ev["findings"]:
-        if f_["cls"] not in ("blocking", "high"):
-            continue
-        level = "error" if f_["cls"] == "blocking" else "warning"
-        if level == "warning":
-            highs += 1
-            if highs > MAX_HIGH_LINES:
-                continue
+    blocking = sorted((f_ for f_ in ev["findings"] if f_["cls"] == "blocking"),
+                      key=lambda f_: (SEVERITIES.index(f_["severity"]), f_["image"], f_["id"], f_["package"]))
+    for f_ in blocking[:MAX_LOG_LINES]:
         msg = (f"{f_['image']}: {f_['severity']} {f_['id']} in {f_['package']} {', '.join(f_['installed'])}, "
                f"fixed in {', '.join(f_['fixed'])}")
-        print(f"::{level}::{msg}" if annotate else f"{level}: {msg}")
-    if highs > MAX_HIGH_LINES:
-        msg = f"{highs - MAX_HIGH_LINES} more high vulnerabilities with a fix; see report.md"
-        print(f"::warning::{msg}" if annotate else f"warning: {msg}")
+        print(f"::error::{msg}" if annotate else f"error: {msg}")
+    if len(blocking) > MAX_LOG_LINES:
+        msg = f"{len(blocking) - MAX_LOG_LINES} more blocking vulnerabilities with a fix; see report.md"
+        print(f"::error::{msg}" if annotate else f"error: {msg}")
     for r in ev["eosl"]:
         e = r["exception"]
         if e:

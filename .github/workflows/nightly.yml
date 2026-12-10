@@ -10,7 +10,7 @@
 # (FR-IDN-01, deploy/ci/nightly/single-node.sh). Job image-scan: the release
 # images of this commit for linux/amd64 and linux/arm64, pushed to a local
 # registry and scanned with the release's vulnerability scan policy
-# (ADR-0078), so a critical vulnerability with a fix shows up before release
+# (ADR-0078), so a critical or high vulnerability with a fix shows up before release
 # day; in the release gate it stops the release before any image is pushed.
 #
 # Runs every night on main, on demand, from other workflows (release), and

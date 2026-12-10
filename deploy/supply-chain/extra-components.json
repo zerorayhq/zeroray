@@ -14,13 +14,13 @@
     {"name": "libwebsockets", "version": "4.3.5", "license": "MIT",
      "source": "https://github.com/warmcat/libwebsockets/archive/refs/tags/v4.3.5.tar.gz"}
   ],
-  "_comment_acme-ca": "Go binaries of the private ACME CA image (FR-CRT-03, ADR-0056), named here as the image's own programs. Since ADR-0066 the SBOM also carries the licence of every Go module linked into them (including the MPL-2.0 HashiCorp modules), found by Syft's Go licence search. Versions from 'go version -m' on /usr/local/bin of docker.io/smallstep/step-ca:0.30.2-hsm@sha256:22e4c0d73b10a031fed40a31d0736c2f4538995da2c083556565dd282a9d2c92, the base of deploy/acme-ca/Dockerfile. SoftHSM2 is a Debian package whose DEP-5 copyright file gives its licences (BSD-2-Clause and others), so the SBOM already lists it. Update when the base image changes.",
+  "_comment_acme-ca": "Go binaries of the private ACME CA image (FR-CRT-03, ADR-0056), named here as the image's own programs. Since ADR-0066 the SBOM also carries the licence of every Go module linked into them (including the MPL-2.0 HashiCorp modules), found by Syft's Go licence search. deploy/acme-ca/Dockerfile builds them from the upstream release tags required in deploy/acme-ca/build/go.mod (ADR-0056 amendment of 2026-12-10); the versions here are those tags (checked by test_notices.py). SoftHSM2 is a Debian package whose DEP-5 copyright file gives its licences (BSD-2-Clause and others), so the SBOM already lists it. Update with deploy/acme-ca/build/go.mod.",
   "acme-ca": [
     {"name": "step-ca (github.com/smallstep/certificates)", "version": "0.30.2", "license": "Apache-2.0",
      "source": "https://github.com/smallstep/certificates/archive/refs/tags/v0.30.2.tar.gz"},
-    {"name": "step CLI (github.com/smallstep/cli)", "version": "0.30.2", "license": "Apache-2.0",
-     "source": "https://github.com/smallstep/cli/archive/refs/tags/v0.30.2.tar.gz"},
-    {"name": "step-kms-plugin (github.com/smallstep/step-kms-plugin)", "version": "0.16.2", "license": "Apache-2.0",
-     "source": "https://github.com/smallstep/step-kms-plugin/archive/refs/tags/v0.16.2.tar.gz"}
+    {"name": "step CLI (github.com/smallstep/cli)", "version": "0.31.0", "license": "Apache-2.0",
+     "source": "https://github.com/smallstep/cli/archive/refs/tags/v0.31.0.tar.gz"},
+    {"name": "step-kms-plugin (github.com/smallstep/step-kms-plugin)", "version": "0.17.0", "license": "Apache-2.0",
+     "source": "https://github.com/smallstep/step-kms-plugin/archive/refs/tags/v0.17.0.tar.gz"}
   ]
 }

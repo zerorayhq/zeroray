@@ -18,10 +18,10 @@
 #   report.md, summary.txt          the policy result of vuln_gate.py
 #
 # and then applies the policy (vuln_gate.py with vuln-exceptions.json): it
-# exits 1 when an image has a CRITICAL vulnerability with a fix available
-# or an operating system past its end of life that no valid exception
-# covers, and 0 otherwise; HIGH and unfixed findings are reported, not
-# enforced. A reference that is not an index, a missing platform, a scan
+# exits 1 when an image has a CRITICAL or HIGH vulnerability with a fix
+# available or an operating system past its end of life that no valid
+# exception covers, and 0 otherwise; unfixed findings and lower severities
+# are reported, not enforced (ADR-0078, amendment of 2026-12-10). A reference that is not an index, a missing platform, a scan
 # error, an empty report or a malformed exceptions file fails as well.
 #
 # Registry credentials come from the Docker configuration (docker login).

@@ -2209,7 +2209,7 @@ func TestImagesPinnedByDigest_SupplyChain(t *testing.T) {
 		img, ok := v.(map[string]any)
 		if !ok || name == "controlplane" || name == "dataplane" || name == "acmeCA" {
 			// Built by this project: controlplane and dataplane in CI (built
-			// and signed); acmeCA from the digest-pinned base in
+			// and signed); acmeCA from the digest-pinned bases in
 			// deploy/acme-ca/Dockerfile (checked below), built and signed in CI (#162).
 			continue
 		}
@@ -2229,21 +2229,10 @@ func TestImagesPinnedByDigest_SupplyChain(t *testing.T) {
 		t.Error("malformed digest rendered, want an error")
 	}
 	argRE := regexp.MustCompile(`(?m)^ARG [A-Z_]+_IMAGE=(\S+)$`)
-	fromRE := regexp.MustCompile(`(?m)^FROM (\S+)`)
-	b, err := os.ReadFile(filepath.Join(root, "deploy/acme-ca/Dockerfile"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	froms := fromRE.FindAllStringSubmatch(string(b), -1)
-	if len(froms) == 0 {
-		t.Error("deploy/acme-ca/Dockerfile: no FROM found")
-	}
-	for _, m := range froms {
-		if !regexp.MustCompile(`@sha256:[0-9a-f]{64}$`).MatchString(m[1]) {
-			t.Errorf("deploy/acme-ca/Dockerfile: base %s is not pinned by digest", m[1])
-		}
-	}
-	for _, f := range []string{"deploy/ray/Dockerfile", "deploy/targets/Dockerfile"} {
+	// Every FROM names a base image ARG or an earlier stage, never a literal
+	// image that could escape the digest check.
+	fromRE := regexp.MustCompile(`(?m)^FROM (?:--platform=\S+ )?(\S+)`)
+	for _, f := range []string{"deploy/acme-ca/Dockerfile", "deploy/ray/Dockerfile", "deploy/targets/Dockerfile"} {
 		b, err := os.ReadFile(filepath.Join(root, f))
 		if err != nil {
 			t.Fatal(err)
@@ -2251,6 +2240,11 @@ func TestImagesPinnedByDigest_SupplyChain(t *testing.T) {
 		m := argRE.FindAllStringSubmatch(string(b), -1)
 		if len(m) == 0 {
 			t.Errorf("%s: no base image ARG found", f)
+		}
+		for _, fm := range fromRE.FindAllStringSubmatch(string(b), -1) {
+			if !strings.HasPrefix(fm[1], "${") && strings.ContainsAny(fm[1], "/:@") {
+				t.Errorf("%s: FROM %s is a literal image; name it in a digest-pinned *_IMAGE ARG", f, fm[1])
+			}
 		}
 		for _, a := range m {
 			if !regexp.MustCompile(`@sha256:[0-9a-f]{64}$`).MatchString(a[1]) {

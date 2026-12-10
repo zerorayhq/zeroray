@@ -4,19 +4,19 @@ This image (`zeroray/acme-ca`, ADR-0056) contains, besides the chart's init scri
 (`/usr/local/bin/zeroray-acme-ca-init`, part of ZeroRay under the GNU Affero General Public License v3.0,
 source at https://github.com/zerorayhq/zeroray):
 
-- the Smallstep step-ca HSM image `smallstep/step-ca:0.30.2-hsm` as its base (Debian 13), with these
-  Go programs:
+- these Smallstep Go programs, built from their unmodified upstream source at the release tags below (the
+  Go modules they link, at the versions of `deploy/acme-ca/build/go.sum`, are listed in the SBOM):
 
 | Component | Version | Licence | Source |
 | --- | --- | --- | --- |
 | step-ca (github.com/smallstep/certificates) | 0.30.2 | Apache-2.0 | https://github.com/smallstep/certificates/archive/refs/tags/v0.30.2.tar.gz |
-| step CLI (github.com/smallstep/cli) | 0.30.2 | Apache-2.0 | https://github.com/smallstep/cli/archive/refs/tags/v0.30.2.tar.gz |
-| step-kms-plugin (github.com/smallstep/step-kms-plugin) | 0.16.2 | Apache-2.0 | https://github.com/smallstep/step-kms-plugin/archive/refs/tags/v0.16.2.tar.gz |
+| step CLI (github.com/smallstep/cli) | 0.31.0 | Apache-2.0 | https://github.com/smallstep/cli/archive/refs/tags/v0.31.0.tar.gz |
+| step-kms-plugin (github.com/smallstep/step-kms-plugin) | 0.17.0 | Apache-2.0 | https://github.com/smallstep/step-kms-plugin/archive/refs/tags/v0.17.0.tar.gz |
 
-- the Debian packages of that base image and SoftHSM2 (`softhsm2`, BSD-2-Clause) from Debian trixie, among
-  them GPL and LGPL packages. Each Debian package carries its copyright and licence in
-  `/usr/share/doc/<package>/copyright`; the common licence texts, including Apache-2.0, are in
-  `/usr/share/common-licenses/`.
+- the Debian packages of the `debian:trixie-slim` base image and those the image installs from Debian trixie
+  (SoftHSM2 `softhsm2`, BSD-2-Clause; `curl`; `ca-certificates`), among them GPL and LGPL packages. Each Debian
+  package carries its copyright and licence in `/usr/share/doc/<package>/copyright`; the common licence texts,
+  including Apache-2.0, are in `/usr/share/common-licenses/`.
 
 Every package and Go module of the image, with version and licence, is listed in the SPDX SBOM attached to
 the image in the registry and in `THIRD_PARTY_NOTICES.md` of the release (ADR-0048).
