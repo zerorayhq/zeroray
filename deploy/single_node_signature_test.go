@@ -444,13 +444,13 @@ func TestSingleNodeInstallVerifiesSignature_NFR_OPS_01(t *testing.T) {
 		refused(t, sigInstall(t, nil, "STUB_COSIGN_VERSION=v2.4.1"), "cosign v3.1.6 is needed to check the release signature")
 	})
 	t.Run("missing signature file: a note, no failure", func(t *testing.T) {
-		r := sigInstall(t, func(rel, _ string) { os.Remove(filepath.Join(rel, "SHA256SUMS.sigstore.json")) })
+		r := sigInstall(t, func(rel, _ string) { _ = os.Remove(filepath.Join(rel, "SHA256SUMS.sigstore.json")) })
 		passed(t, r)
 		r.has(t, "NOTE: no SHA256SUMS.sigstore.json in", "is not checked here")
 		r.lacks(t, "cosign verify-blob")
 	})
 	t.Run("signature file without the archive", func(t *testing.T) {
-		refused(t, sigInstall(t, func(rel, _ string) { os.Remove(filepath.Join(rel, sigTestName+".tar.gz")) }),
+		refused(t, sigInstall(t, func(rel, _ string) { _ = os.Remove(filepath.Join(rel, sigTestName+".tar.gz")) }),
 			"the bundle archive")
 	})
 	t.Run("unpacked files that are not the signed archive's", func(t *testing.T) {
