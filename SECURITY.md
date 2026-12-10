@@ -4,24 +4,36 @@ ZeroRay is an access gateway, so security reports get priority over everything e
 
 ## Reporting a vulnerability
 
-Please **do not open a public issue**. Report it privately through GitHub:
+Please **do not open a public issue**. Report it privately, either through GitHub:
 [Report a vulnerability](https://github.com/zerorayhq/zeroray/security/advisories/new) (the "Security" tab of
-this repository, "Report a vulnerability").
+this repository, "Report a vulnerability"), or by email to
+[security@zeroray.io](mailto:security@zeroray.io).
 
 Include what you found, the affected version or commit, how to reproduce it, and what an attacker gains. A
 proof of concept helps but is not required.
 
 What to expect:
 
-- an acknowledgement within 3 working days,
+- an acknowledgement within 3 business days,
 - an assessment and a plan within 14 days,
 - a fix and a published advisory, crediting you if you wish, coordinated with you before disclosure.
 
-ZeroRay is maintained by one person in their spare time, so these are targets, not guarantees.
+ZeroRay is developed and maintained by 500 miles s.r.o. These are our targets for every report. Customers with
+a support contract get the response times of their contract (see [docs/SUPPORT.md](docs/SUPPORT.md)).
 
 ## Supported versions
 
-Only the latest release receives security fixes until version 1.0.
+Security fixes follow the [support policy](docs/SUPPORT.md):
+
+| Version | Security fixes |
+|---|---|
+| Latest release | Yes, for everyone. |
+| Previous minor version | For customers with paid support, about 12 months per minor version. |
+| LTS releases (from 1.0) | For Enterprise customers, 24 months. |
+| Older versions | No. |
+
+Before 1.0 there is no LTS release, and only the latest release and, for paid support, the previous minor
+version receive fixes.
 
 ## Scope
 
