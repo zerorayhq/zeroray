@@ -14,7 +14,7 @@ proof of concept helps but is not required.
 
 What to expect:
 
-- an acknowledgement within 3 working days,
+- an acknowledgement within 3 business days,
 - an assessment and a plan within 14 days,
 - a fix and a published advisory, crediting you if you wish, coordinated with you before disclosure.
 
