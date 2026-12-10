@@ -108,13 +108,13 @@ func fakeTunnelID(n int) string {
 	return "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a" + string(hex[(n/16)%16]) + string(hex[n%16])
 }
 
-func startSpreadClient(t *testing.T, lb *replicaLB, attempts int, recheck time.Duration) *tunnelclient.Client {
+func startSpreadClient(t *testing.T, lb *replicaLB, tunnels, attempts int, recheck time.Duration) *tunnelclient.Client {
 	t.Helper()
 	c, err := tunnelclient.New(tunnelclient.Config{
 		Endpoints:      func() []string { return []string{"tunnel.example.test:443"} },
 		DialSecured:    lb.DialSecured,
 		Handler:        holdHandler{held: make(chan *heldStream, 16)},
-		Tunnels:        2,
+		Tunnels:        tunnels,
 		BackoffMin:     10 * time.Millisecond,
 		BackoffMax:     50 * time.Millisecond,
 		RetireCheck:    10 * time.Millisecond,
@@ -173,7 +173,7 @@ func TestTunnelsSpreadAcrossReplicas(t *testing.T) {
 		}
 		return "r2"
 	})
-	c := startSpreadClient(t, lb, 0, 0)
+	c := startSpreadClient(t, lb, 2, 0, 0)
 	waitReplicas(t, c, []string{"r1", "r2"})
 	if got := lb.dials(); got != 4 {
 		t.Errorf("dials = %d, want 4 (two tunnels, two redials)", got)
@@ -194,7 +194,7 @@ func TestTunnelsSpreadAcrossReplicas(t *testing.T) {
 // later tunnel moves there make-before-break (Drain, then Close).
 func TestTunnelMovesWhenAnotherReplicaAppears(t *testing.T) {
 	lb := newReplicaLB(t, func(int) string { return "r1" })
-	c := startSpreadClient(t, lb, 2, 20*time.Millisecond)
+	c := startSpreadClient(t, lb, 2, 2, 20*time.Millisecond)
 	waitReplicas(t, c, []string{"r1", "r1"})
 	if got := lb.dials(); got != 4 {
 		t.Errorf("dials = %d, want 4 (two tunnels, two redials of the second)", got)
@@ -227,10 +227,93 @@ func TestTunnelMovesWhenAnotherReplicaAppears(t *testing.T) {
 // tunnel stays where the load balancer put it.
 func TestTunnelSpreadingOff(t *testing.T) {
 	lb := newReplicaLB(t, func(int) string { return "r1" })
-	c := startSpreadClient(t, lb, -1, 10*time.Millisecond)
+	c := startSpreadClient(t, lb, 2, -1, 10*time.Millisecond)
 	waitReplicas(t, c, []string{"r1", "r1"})
 	time.Sleep(100 * time.Millisecond)
 	if got := lb.dials(); got != 2 {
 		t.Errorf("dials = %d, want 2 with spreading off", got)
+	}
+}
+
+// FR-CON-03 (ADR-0080): with more tunnels than replicas every replica gets
+// a tunnel, the extra tunnel is kept after SpreadAttempts redials, and the
+// rechecks that cannot find a free replica back off instead of redialing
+// continuously.
+func TestMoreTunnelsThanReplicas(t *testing.T) {
+	lb := newReplicaLB(t, func(n int) string { return []string{"r1", "r2"}[n%2] })
+	c := startSpreadClient(t, lb, 3, 2, 20*time.Millisecond)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got := replicasOf(c)
+		if len(got) == 3 && slices.Contains(got, "r1") && slices.Contains(got, "r2") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("tunnels on replicas %v, want three covering r1 and r2", got)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	settled := lb.dials()
+	if settled < 5 {
+		t.Errorf("dials = %d, want at least 5 (three tunnels, two redials of the third)", settled)
+	}
+	// Rechecks double from 20 ms: within 400 ms at most a handful more dials.
+	time.Sleep(400 * time.Millisecond)
+	if extra := lb.dials() - settled; extra > 6 {
+		t.Errorf("%d rechecks within 400 ms, want the recheck interval to double", extra)
+	}
+	if got := replicasOf(c); len(got) != 3 || !slices.Contains(got, "r1") || !slices.Contains(got, "r2") {
+		t.Errorf("tunnels on replicas %v after the rechecks", got)
+	}
+}
+
+// FR-CON-02, FR-CON-03 (ADR-0080): a certificate rotation while the
+// tunnels are spread replaces both (the rotating tunnels do not count as
+// holding their replica) and the tunnels end up spread again.
+func TestRotateWhileSpread(t *testing.T) {
+	lb := newReplicaLB(t, func(n int) string { return []string{"r1", "r2"}[n%2] })
+	c := startSpreadClient(t, lb, 2, 0, 20*time.Millisecond)
+	waitReplicas(t, c, []string{"r1", "r2"})
+	before := map[string]bool{}
+	for _, tun := range c.Tunnels() {
+		before[tun.ID] = true
+	}
+	c.Rotate()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		tuns := c.Tunnels()
+		fresh := 0
+		for _, tun := range tuns {
+			if !before[tun.ID] {
+				fresh++
+			}
+		}
+		if len(tuns) == 2 && fresh == 2 && slices.Equal(replicasOf(c), []string{"r1", "r2"}) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after Rotate: %d tunnels, %d new, on replicas %v; want 2 new on r1 and r2", len(tuns), fresh, replicasOf(c))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// The old tunnels are retired in the background once their
+	// replacements are up.
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		rotated := 0
+		for _, r := range []string{"r1", "r2"} {
+			for _, cl := range lb.closeFrames(r) {
+				if cl.GetMessage() == "replaced by a tunnel with the renewed certificate" {
+					rotated++
+				}
+			}
+		}
+		if rotated == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("rotated tunnels closed = %d, want 2", rotated)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

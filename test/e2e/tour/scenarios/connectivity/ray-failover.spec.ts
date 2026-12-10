@@ -6,8 +6,9 @@
 // grant, so one client's sequential requests stay on one stream: the
 // feature sends its requests in concurrent bursts, which open several
 // streams. A data plane replica balances only across the rays it holds a
-// tunnel to (section 5.4), so the tour first waits until both rays hold a
-// tunnel to every data plane replica (ADR-0080); before that, a replica
+// tunnel to (section 5.4), so the tour first waits until both rays hold
+// tunnels to min(replicas, tunnels per ray) distinct data plane replicas,
+// which is every replica on k3d's two (ADR-0080); before that, a replica
 // holding only ray B's tunnel sends every stream to ray B (issue #281).
 // Both rays' targets must answer before the kill. The tour then
 // kills ray A's container, as a crash would, while the bursts go on:

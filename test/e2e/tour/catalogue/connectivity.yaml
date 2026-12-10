@@ -135,7 +135,7 @@ features:
     covers: {}
     given: Two run-scoped rays of the tour kit in one run-scoped group serve a run-scoped HTTP application, each through its own sample target; the kit hook names each ray's target (ray-target-host), so an answer maps to the ray that carried it.
     steps:
-      - The tour runs two rays in one run-scoped group, waits until each ray holds a tunnel to every data plane replica (a replica balances only across the rays it holds a tunnel to), and the allowed user sends requests through them in concurrent bursts (new streams are balanced, one connection's requests stay on its stream).
+      - The tour runs two rays in one run-scoped group, waits until each ray holds tunnels to as many distinct data plane replicas as it can, every replica when there are no more replicas than tunnels per ray (a replica balances only across the rays it holds a tunnel to), and the allowed user sends requests through them in concurrent bursts (new streams are balanced, one connection's requests stay on its stream).
       - The tour kills ray A's container, as a crash would, while the bursts go on.
     expect:
       - Both rays' targets answered before the kill.

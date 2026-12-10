@@ -25,14 +25,20 @@ one replica takes both tunnels down at once.
 1. **The ray prefers a replica no other tunnel of it holds.** HelloAck names the replica
    (`replica_id`). When a new tunnel names a replica that another open tunnel of the same ray holds, and
    that tunnel is neither draining nor being rotated, the ray sends Close with `CLOSE_CODE_SHUTDOWN`
-   ("ray already holds a tunnel to this replica") and redials after a short pause with jitter
-   (`BackoffMin`, 500 ms by default) without growing its backoff. The check and the registration of the
-   new tunnel happen under one lock, so two slots that reach one replica at the same time keep exactly one
-   tunnel there.
+   ("ray already holds a tunnel to this replica") and redials after a pause with jitter that starts at
+   `BackoffMin` (500 ms by default) and doubles with each further rejection in a row, up to 5 seconds
+   (or `BackoffMax` when lower), so that many rays redialing at once do not storm one replica. The
+   counter of rejections runs from the slot's last established tunnel; ordinary connect failures use the
+   normal backoff and neither reset nor extend it. The check and the registration of the new tunnel
+   happen under one lock, so two slots that reach one replica at the same time keep exactly one tunnel
+   there.
 2. **Bounded attempts.** After 8 such redials in a row (`SpreadAttempts`) the tunnel is kept, so a
    deployment with one replica, or a load balancer that always picks the same replica, still gets all its
    tunnels. With two replicas and a random load balancer the chance that the second tunnel still shares a
    replica after 8 redials is 1 in 256.
+   A tunnel that replaces one the data plane drained (Drain from the data plane, as in a rollout) is
+   kept wherever it lands; spreading it is left to the later recheck, so a rollout does not add redials
+   against the replicas that are taking over.
 3. **Later move, make-before-break.** While a tunnel shares its replica with a tunnel registered before it,
    the slot tries once every 30 seconds (`SpreadRecheck`, doubling up to 10 minutes after each attempt that
    lands on a replica already held) to open a tunnel to a replica no other tunnel holds. When that works,
@@ -56,5 +62,6 @@ one replica takes both tunnels down at once.
   connected and closed.
 - `SpreadAttempts` below zero turns the behaviour off (tests and diagnostics); the ray binary uses the
   defaults.
-- The feature tour waits until both rays of `connectivity.ray-failover` hold a tunnel to every online data
-  plane replica before it measures the spread of requests.
+- The feature tour waits until both rays of `connectivity.ray-failover` hold tunnels to min(online data
+  plane replicas, tunnels per ray) distinct replicas, which is every replica on k3d, before it measures the
+  spread of requests.

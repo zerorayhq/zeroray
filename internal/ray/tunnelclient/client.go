@@ -204,7 +204,13 @@ func (c *Client) Run(ctx context.Context) error {
 // without this ray (FR-CON-03, NFR-HA-01).
 func (c *Client) slot(ctx context.Context, n int) {
 	backoff := c.cfg.BackoffMin
+	// spreadTries counts the spread rejections (errSameReplica) since this
+	// slot last held a tunnel; ordinary connect errors neither reset nor
+	// extend it, so they do not renew the spread budget. Spread redials
+	// back off from BackoffMin, doubling up to spreadBackoffMax, so that
+	// many rays redialing at once do not storm one replica.
 	spreadTries := 0
+	spreadBackoff := c.cfg.BackoffMin
 	var retiring *Tunnel // rotated tunnel, retired once its replacement is up
 outer:
 	for ctx.Err() == nil && !c.isDraining() {
@@ -215,13 +221,13 @@ outer:
 				return
 			}
 			if errors.Is(err, errSameReplica) {
-				// Not a failure: redial at once (with jitter) and let the
-				// load balancer pick again.
+				// Not a failure: redial and let the load balancer pick again.
 				spreadTries++
 				c.log.Info("tunnel reached a replica this ray already holds, redialing", "slot", n, "attempt", spreadTries)
-				if !c.sleep(ctx, jitter(c.cfg.BackoffMin)) {
+				if !c.sleep(ctx, jitter(spreadBackoff)) {
 					return
 				}
+				spreadBackoff = min(spreadBackoff*2, c.spreadBackoffMax())
 				continue
 			}
 			c.log.Warn("tunnel connect failed", "slot", n, "error", err)
@@ -233,6 +239,7 @@ outer:
 		}
 		backoff = c.cfg.BackoffMin
 		spreadTries = 0
+		spreadBackoff = c.cfg.BackoffMin
 		c.log.Info("tunnel established", "slot", n, "tunnel_id", t.ID, "replica_id", t.ReplicaID, "version", t.Version)
 		if retiring != nil {
 			go c.retire(retiring, "replaced by a tunnel with the renewed certificate")
@@ -253,6 +260,10 @@ outer:
 				// The data plane is going away: open a replacement now and let
 				// the old tunnel finish its streams in the background.
 				c.log.Info("data plane draining tunnel, reconnecting", "slot", n, "tunnel_id", t.ID)
+				// During a rollout the other replicas are busy taking over
+				// tunnels: keep the replacement wherever it lands and leave
+				// spreading to the later recheck (ADR-0080).
+				spreadTries = c.cfg.SpreadAttempts
 			case <-t.rotate:
 				// A renewed certificate: open a replacement first, then retire
 				// this tunnel; until then it keeps serving.
@@ -284,6 +295,12 @@ outer:
 			return
 		}
 	}
+}
+
+// spreadBackoffMax caps the spread redial backoff: 5 s, or BackoffMax
+// when that is lower.
+func (c *Client) spreadBackoffMax() time.Duration {
+	return min(5*time.Second, c.cfg.BackoffMax)
 }
 
 func stopTimer(t *time.Timer) {
