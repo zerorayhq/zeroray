@@ -79,14 +79,33 @@ feature('policies.webhook-verdicts', async ({ admin, user, apps, profile, name, 
     }).toPass({ timeout: 60_000 });
     sawPending = true;
     // The external system answers that decision with allow; the user gets in.
-    const res = await pushVerdict(profile, endpointId, secret, { decision_id: pendingCall!.body.decision_id!, verdict: 'allow', ttl: 600, reason: 'tour: allow' });
-    expect(res.status, `pushed allow: ${res.text}`).toBe(200);
+    // In the k3d profile each new connection can arrive with the address of
+    // another node (externalTrafficPolicy Cluster), which is a new request
+    // context with its own decision (issue #273), so every decision the stub
+    // left pending is answered the same way until the user is in.
+    const pushed = new Set<string>();
+    const pushPending = async () => {
+      for (const c of (await kit.calls(key)).filter((c) => c.answered === 202)) {
+        const id = c.body.decision_id;
+        if (!id || pushed.has(id)) continue;
+        pushed.add(id);
+        const res = await pushVerdict(profile, endpointId, secret, { decision_id: id, verdict: 'allow', ttl: 600, reason: 'tour: allow' });
+        // A decision whose pending window already ended refuses the verdict.
+        if (id === pendingCall!.body.decision_id) expect(res.status, `pushed allow: ${res.text}`).toBe(200);
+      }
+    };
+    await pushPending();
     await expect(async () => {
-      if (u.page.url().includes('/.zeroray/')) await u.page.goto(url, { waitUntil: 'domcontentloaded' });
+      if (u.page.url().includes('/.zeroray/')) {
+        await pushPending();
+        await u.page.goto(url, { waitUntil: 'domcontentloaded' });
+      }
       expect(new URL(u.page.url()).hostname).toBe(host);
       expect(u.page.url()).not.toContain('/.zeroray/');
-      expect(await refused()).toBe(false);
     }).toPass({ timeout: 60_000 });
+    // From here on the stub allows, so a later change of client address on
+    // the first application does not leave the user waiting.
+    await kit.setHook(key, 'allow', { ttl: 600, reason: 'tour: allow' });
   });
   let otherDenied = false;
   await step(3, async () => {
@@ -102,8 +121,10 @@ feature('policies.webhook-verdicts', async ({ admin, user, apps, profile, name, 
     const otherCalls = (await kit.calls(key)).filter((c) => c.body.application?.id === otherAppId);
     expect(otherCalls.length, 'calls for the second application').toBeGreaterThanOrEqual(1);
     otherDenied = true;
-    // The first application keeps its own cached allow.
-    expect(await refused()).toBe(false);
+    // The first application is still allowed (the stub allows again, since a
+    // new client address there is a new context that asks it).
+    await kit.setHook(key, 'allow', { ttl: 600, reason: 'tour: allow' });
+    await expect.poll(refused, { timeout: 30_000 }).toBe(false);
   });
   const who = pendingCall!.body.user;
   let pushedAt = 0;
