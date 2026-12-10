@@ -145,6 +145,7 @@ type webhookHarness struct {
 	ext      *externalSystem
 	endpoint string
 	app      string
+	policy   string
 	verdicts http.Handler
 	client   edgev1.AccessServiceClient
 }
@@ -156,7 +157,13 @@ const whUser = "0193a6f0-0000-7000-8000-00000000e201"
 // external system, an endpoint and an application whose policy is
 // "group grp-ops AND webhook".
 func newWebhookHarness(t *testing.T, rule string) *webhookHarness {
-	h := &webhookHarness{harness: newHarnessWith(t, nil, func(c *Config) {
+	return newWebhookHarnessWith(t, nil, rule)
+}
+
+// newWebhookHarnessWith is newWebhookHarness on the given store (nil: the
+// memory store).
+func newWebhookHarnessWith(t *testing.T, store Store, rule string) *webhookHarness {
+	h := &webhookHarness{harness: newHarnessWith(t, store, func(c *Config) {
 		c.Secrets = fakeSealer{}
 		c.WebhookCallbackURL = "https://admin.example.org/api/webhook/v1/verdicts"
 	})}
@@ -168,9 +175,9 @@ func newWebhookHarness(t *testing.T, rule string) *webhookHarness {
 		rule = `{"rule":"webhook","endpoint":"` + h.endpoint + `"}`
 	}
 	rule = strings.ReplaceAll(rule, "ENDPOINT", h.endpoint)
-	pid := h.createPolicy(t, "EDR policy", KindPolicy, `{"all":[`+groupRule("grp-ops")+`,`+rule+`]}`)
+	h.policy = h.createPolicy(t, "EDR policy", KindPolicy, `{"all":[`+groupRule("grp-ops")+`,`+rule+`]}`)
 	h.app = newAppID()
-	h.apps.put(app(h.app, "crm", pid))
+	h.apps.put(app(h.app, "crm", h.policy))
 	h.sessions.put("tok-wh", session(whSession, whUser, "grp-ops"))
 	h.verdicts = h.svc.VerdictHandler()
 	h.client = edgev1.NewAccessServiceClient(serve(t, h.harness))

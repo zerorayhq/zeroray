@@ -90,7 +90,7 @@ features:
     spec: scenarios/policies/webhook-endpoints.spec.ts
 
   - id: policies.webhook-verdicts
-    title: A webhook rule waits for, caches and accepts pushed verdicts
+    title: A webhook rule waits for, caches per application and context, and accepts pushed verdicts
     requirements: [FR-POL-05]
     status: active
     level: full
@@ -99,11 +99,12 @@ features:
     covers: {}
     given: The profile names the tour kit's webhook stub, which the control plane reaches over HTTPS and whose answers the tour sets.
     steps:
-      - Policy Administrator creates a webhook endpoint for the kit's stub and protects a run-scoped application with a webhook rule on it.
-      - The allowed user opens it while the stub answers deny, then while it answers 202 (pending); the external system then pushes allow for that decision.
+      - Policy Administrator creates a webhook endpoint for the kit's stub and protects two run-scoped applications with the same webhook rule on it.
+      - The allowed user opens the first application while the stub answers deny, then while it answers 202 (pending); the external system then pushes allow for that decision.
+      - The stub now answers deny, and the allowed user opens the second application.
       - The external system pushes deny for the user.
     expect:
-      - The user is refused while the stub answers deny, waits on the pending page after the 202, gets in after the pushed allow, and loses access within 10 seconds of the pushed deny; every call to the stub carries a valid signature.
+      - The user is refused while the stub answers deny, waits on the pending page after the 202, and gets in after the pushed allow; the second application calls the stub again instead of reusing the first application's allow and refuses the user, while the first keeps its allow (issue #273); the user loses access within 10 seconds of the pushed deny; every call to the stub carries a valid signature.
     spec: scenarios/policies/webhook-verdicts.spec.ts
 
   - id: policies.mfa-rule-live

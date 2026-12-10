@@ -158,10 +158,12 @@ func TestWebhookRuleWiredEndToEnd(t *testing.T) {
 	const token = "tok-wired"
 	h.sessions.put(token, session(whSession, whUser, "grp-ops"))
 	client := edgev1.NewAccessServiceClient(serve(t, h))
+	// The same client IP and user agent as the fake data plane below: a
+	// verdict answers only decisions with the inputs of its call (#273).
 	authorize := func() *edgev1.Decision {
 		t.Helper()
 		r, err := client.Authorize(ctx, &edgev1.AuthorizeRequest{SessionToken: token, ApplicationId: appID, Context: &edgev1.RequestContext{
-			ClientIp: exIP, UserAgent: uaChromeWin, RequestId: "req-wired",
+			ClientIp: exIP, UserAgent: exUA, RequestId: "req-wired",
 		}})
 		if err != nil {
 			t.Fatal(err)

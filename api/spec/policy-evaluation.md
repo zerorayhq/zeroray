@@ -85,7 +85,9 @@ Let `t` be the current time in the document's time zone, at minute resolution, a
 
 ### 2.2 Webhook rules
 
-A webhook rule's value comes from the verdict cache (`webhook_verdicts`) for this user and endpoint:
+A webhook rule's value comes from the verdict cache (`webhook_verdicts`) for this user and endpoint and the
+request inputs the call sends (application and request context; `webhook.yaml` lists them), so a verdict
+given for one application or context does not answer another:
 
 | Cache state | Value |
 | --- | --- |

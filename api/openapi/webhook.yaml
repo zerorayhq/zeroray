@@ -40,9 +40,20 @@ info:
     - Header names, the signed string and the replay window above.
     - Inbound pushes name their endpoint in the header `Zeroray-Webhook-Endpoint` so the control plane
       can select the HMAC secret or the expected client certificate.
-    - A push with `user` applies to every cached verdict of that user for the endpoint; a push with
-      `decision_id` applies to the user and endpoint of that decision.
-    - `ttl` is in seconds; 0 means do not cache.
+    - A cached verdict answers only decisions whose request inputs equal those of the call it answers:
+      the whole `VerdictRequest` except `decision_id`, `endpoint_id`, `context.time` and `callback_url`
+      (user, groups, application, client IP, country, user agent, browser and operating system). A
+      decision for another application or with a changed context calls the endpoint again.
+    - A push with `user` applies to every cached verdict of that user for the endpoint, whatever its
+      request inputs; a pushed `deny` with a `ttl` other than 0 also applies to request inputs that have
+      no cached verdict yet, a pushed `allow` does not, and a pushed `allow` replaces only verdicts the
+      endpoint gave (`allow` or `deny`), not calls still in flight or failed calls. A push with `decision_id` applies to the user,
+      endpoint and request inputs of that decision.
+    - `ttl` is in seconds; 0 means do not cache: the verdict is used by one decision only, the first
+      decision with the same request inputs that reads it (normally the waiting page's retry of the
+      decision that started the call), and only within the 10-second pending window after it arrives.
+      Other decisions waiting on the same call get no verdict from it and start a new call, and no later
+      decision reuses it.
   x-zeroray-signature-test-vector:
     secret: example-hmac-secret-0123456789abcdef
     timestamp: '1795428000'
@@ -263,7 +274,7 @@ components:
       type: integer
       minimum: 0
       maximum: 86400
-      description: Cache lifetime in seconds; 0 means do not cache. Absent means the endpoint's `default_ttl_seconds`.
+      description: Cache lifetime in seconds; 0 means do not cache (the verdict answers one waiting decision only, see above). Absent means the endpoint's `default_ttl_seconds`.
     VerdictRequest:
       type: object
       required: [decision_id, endpoint_id, user, groups, application, context]

@@ -185,32 +185,42 @@ func (a verdictAPI) PushVerdict(ctx context.Context, req webhookapi.PushVerdictR
 		return pushInvalid("ttl must be between 0 and 86400."), nil
 	}
 	now := s.now()
-	var idp, subject string
+	reason := ""
+	if b.Reason != nil {
+		reason = truncate(*b.Reason, 500)
+	}
+	ttl, singleUse := verdictTTL(b.Ttl, ep, s.webhooks.pendingTimeout)
+	v := VerdictRecord{
+		EndpointID: epID, State: string(b.Verdict), Reason: reason, SingleUse: singleUse,
+		ExpiresAt: now.Add(ttl), UpdatedAt: now,
+	}
 	if b.DecisionId != nil {
 		d, err := s.store.GetWebhookDecision(ctx, b.DecisionId.String(), now)
-		if errors.Is(err, contracts.ErrNotFound) || (err == nil && d.EndpointID != epID) {
+		// A decision without an inputs digest predates the cache key of
+		// issue #273; its verdict must not become a user-wide one.
+		if errors.Is(err, contracts.ErrNotFound) || (err == nil && (d.EndpointID != epID || d.InputsDigest == "")) {
 			return pushNotFound("decision_not_found", "No recent call of this endpoint has this decision_id."), nil
 		}
 		if err != nil {
 			return nil, err
 		}
-		idp, subject = d.IDPID, d.Subject
+		// The verdict answers the request inputs of that decision only.
+		v.IDPID, v.Subject, v.InputsDigest = d.IDPID, d.Subject, d.InputsDigest
+		if err := s.store.PutVerdict(ctx, v); err != nil {
+			return nil, err
+		}
 	} else {
-		idp, subject = b.User.IdpId.String(), b.User.Subject
-		if subject == "" {
+		v.IDPID, v.Subject = b.User.IdpId.String(), b.User.Subject
+		if v.Subject == "" {
 			return pushInvalid("user.subject must not be empty."), nil
 		}
+		// Every cached verdict of the user for the endpoint (webhook.yaml);
+		// a deny also holds for inputs not seen yet.
+		if err := s.store.PutUserVerdict(ctx, v, now); err != nil {
+			return nil, err
+		}
 	}
-	reason := ""
-	if b.Reason != nil {
-		reason = truncate(*b.Reason, 500)
-	}
-	if err := s.store.PutVerdict(ctx, VerdictRecord{
-		EndpointID: epID, IDPID: idp, Subject: subject, State: string(b.Verdict), Reason: reason,
-		ExpiresAt: now.Add(verdictTTL(b.Ttl, ep, s.webhooks.pendingTimeout)), UpdatedAt: now,
-	}); err != nil {
-		return nil, err
-	}
+	idp, subject := v.IDPID, v.Subject
 	s.webhooks.metrics.verdict(epID, string(b.Verdict))
 	revoked := 0
 	if b.Verdict == webhookapi.Deny {

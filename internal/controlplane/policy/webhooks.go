@@ -2,6 +2,7 @@ package policy
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -14,6 +15,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -135,16 +137,53 @@ func endpointClient(e EndpointRecord) (*http.Client, error) {
 	}, nil
 }
 
-// verdicts returns the cache state of the endpoints for the session user,
-// as the library reads it (api/spec/policy-evaluation.md section 2.2): a
-// pending call has no verdict yet.
-func (w *webhooks) verdicts(ctx context.Context, sess *edgev1.Session, endpoints []string) (map[string]policy.Verdict, error) {
-	recs, err := w.store.Verdicts(ctx, sess.GetUser().GetIdpId(), sess.GetUser().GetSubject(), endpoints, w.now())
+// verdicts returns the cache state of the endpoints for the session user
+// and the request inputs of in, as the library reads it
+// (api/spec/policy-evaluation.md section 2.2): a pending call has no
+// verdict yet. A verdict cached for other inputs (another application,
+// client IP, user agent, group list and so on) is not read (issue #273).
+// When the user has both a verdict for these inputs and a user-wide deny
+// pushed by user, the newer one counts, the deny on a tie.
+//
+// A single-use verdict (ttl 0, issue #274) counts only when consume is set
+// and this decision deletes it first. Decisions that start no calls
+// (consume false) never use one. A single-use verdict that cannot be used
+// is skipped and the next record counts, so an unexpired user-wide deny
+// behind it still denies (fail closed).
+func (w *webhooks) verdicts(ctx context.Context, in callInput, endpoints []string, consume bool) (map[string]policy.Verdict, error) {
+	user := in.session.GetUser()
+	recs, err := w.store.Verdicts(ctx, user.GetIdpId(), user.GetSubject(), in.digest, endpoints, w.now())
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]policy.Verdict, len(recs))
-	for id, v := range recs {
+	// Newest first, the deny first on a tie.
+	slices.SortStableFunc(recs, func(a, b VerdictRecord) int {
+		if c := b.UpdatedAt.Compare(a.UpdatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(boolInt(a.State != StateDeny), boolInt(b.State != StateDeny))
+	})
+	best := make(map[string]VerdictRecord, len(endpoints))
+	for _, v := range recs {
+		if _, done := best[v.EndpointID]; done {
+			continue
+		}
+		if v.SingleUse {
+			if !consume {
+				continue
+			}
+			ok, err := w.store.ConsumeVerdict(ctx, v)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue // another decision used it
+			}
+		}
+		best[v.EndpointID] = v
+	}
+	out := make(map[string]policy.Verdict, len(best))
+	for id, v := range best {
 		switch v.State {
 		case StateAllow:
 			out[id] = policy.VerdictAllow
@@ -157,6 +196,13 @@ func (w *webhooks) verdicts(ctx context.Context, sess *edgev1.Session, endpoints
 	return out, nil
 }
 
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 // callInput is what an outbound call tells the external system.
 type callInput struct {
 	decisionID string
@@ -166,11 +212,43 @@ type callInput struct {
 	client     policy.Client
 	userAgent  string
 	at         time.Time
+	// digest is inputsDigest of the other fields, part of the cache key.
+	digest string
+}
+
+// newCallInput builds the call input of a decision and its digest.
+func newCallInput(decisionID string, sess *edgev1.Session, app adminapi.Application, client policy.Client, userAgent string, at time.Time) callInput {
+	in := callInput{decisionID: decisionID, session: sess, app: app, client: client, userAgent: userAgent, at: at}
+	in.digest = inputsDigest(in)
+	return in
+}
+
+// inputsDigest is the lowercase hex SHA-256 of the decision-relevant inputs
+// that a call sends to the external system: the whole verdict request body
+// except decision_id, endpoint_id (a key column of its own), callback_url
+// and context.time, which differ between calls without changing what is
+// decided. A cached verdict answers only decisions with the same digest,
+// so a verdict given for one application, client IP, user agent, browser,
+// operating system, country, group list or user attribute never answers
+// another (issue #273, ADR-0036 amendment of 2026-12-10). The time is left
+// out on purpose: the verdict's ttl bounds how long it holds.
+func inputsDigest(in callInput) string {
+	r := requestInputs(in)
+	b, err := json.Marshal(r)
+	if err != nil {
+		// Cannot happen for these types; an unusable digest must never
+		// match a cached verdict.
+		b = []byte(newID())
+	}
+	h := sha256.New()
+	h.Write([]byte("zeroray-webhook-inputs-v1\n"))
+	h.Write(b)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // start claims and starts the calls of a decision. It never blocks on the
 // external systems; a claim held by another call (on any replica) means a
-// call is already in flight for this user and endpoint.
+// call is already in flight for this user, endpoint and set of inputs.
 func (w *webhooks) start(ctx context.Context, in callInput) {
 	if in.decisionID == "" {
 		in.decisionID = newID()
@@ -181,7 +259,7 @@ func (w *webhooks) start(ctx context.Context, in callInput) {
 	now := w.now().Truncate(time.Microsecond)
 	for _, ep := range in.endpoints {
 		claimed, err := w.store.ClaimCall(ctx, VerdictRecord{
-			EndpointID: ep, IDPID: user.GetIdpId(), Subject: user.GetSubject(), State: StatePending,
+			EndpointID: ep, IDPID: user.GetIdpId(), Subject: user.GetSubject(), InputsDigest: in.digest, State: StatePending,
 			ExpiresAt: now.Add(w.pendingTimeout), UpdatedAt: now,
 		}, now)
 		if err != nil {
@@ -193,7 +271,7 @@ func (w *webhooks) start(ctx context.Context, in callInput) {
 		}
 		if err := w.store.InsertWebhookDecision(ctx, WebhookDecision{
 			DecisionID: in.decisionID, EndpointID: ep, IDPID: user.GetIdpId(), Subject: user.GetSubject(),
-			ExpiresAt: now.Add(webhookDecisionRetention),
+			InputsDigest: in.digest, ExpiresAt: now.Add(webhookDecisionRetention),
 		}); err != nil {
 			w.log.ErrorContext(ctx, "record webhook decision", "err", err, "endpoint_id", ep)
 		}
@@ -211,11 +289,11 @@ func (w *webhooks) start(ctx context.Context, in callInput) {
 func (w *webhooks) call(endpointID string, in callInput, claimedAt time.Time) {
 	ctx := w.ctx
 	user := in.session.GetUser()
-	finish := func(state, reason string, ttl time.Duration) {
+	finish := func(state, reason string, ttl time.Duration, singleUse bool) {
 		now := w.now()
 		if _, err := w.store.FinishCall(ctx, VerdictRecord{
-			EndpointID: endpointID, IDPID: user.GetIdpId(), Subject: user.GetSubject(), State: state, Reason: reason,
-			ExpiresAt: now.Add(ttl), UpdatedAt: now,
+			EndpointID: endpointID, IDPID: user.GetIdpId(), Subject: user.GetSubject(), InputsDigest: in.digest,
+			State: state, Reason: reason, SingleUse: singleUse, ExpiresAt: now.Add(ttl), UpdatedAt: now,
 		}, claimedAt); err != nil && ctx.Err() == nil {
 			w.log.ErrorContext(ctx, "store webhook verdict", "err", err, "endpoint_id", endpointID)
 		}
@@ -223,7 +301,7 @@ func (w *webhooks) call(endpointID string, in callInput, claimedAt time.Time) {
 	fail := func(err error) {
 		w.count(endpointID, false)
 		w.log.WarnContext(ctx, "webhook call failed", "endpoint_id", endpointID, "decision_id", in.decisionID, "err", err)
-		finish(StateError, err.Error(), w.errorRetention)
+		finish(StateError, err.Error(), w.errorRetention, false)
 		_ = w.store.SetEndpointHealth(ctx, endpointID, w.now(), truncate(err.Error(), 500))
 	}
 
@@ -285,7 +363,8 @@ func (w *webhooks) call(endpointID string, in callInput, claimedAt time.Time) {
 		if v.Reason != nil {
 			reason = truncate(*v.Reason, 500)
 		}
-		finish(string(v.Verdict), reason, verdictTTL(v.Ttl, ep, w.pendingTimeout))
+		ttl, singleUse := verdictTTL(v.Ttl, ep, w.pendingTimeout)
+		finish(string(v.Verdict), reason, ttl, singleUse)
 		w.count(endpointID, true)
 		w.metrics.verdict(endpointID, string(v.Verdict))
 		_ = w.store.SetEndpointHealth(ctx, endpointID, w.now(), "")
@@ -298,7 +377,7 @@ func (w *webhooks) call(endpointID string, in callInput, claimedAt time.Time) {
 		case <-time.After(max(0, w.pendingTimeout-time.Since(started))):
 			now := w.now()
 			if done, err := w.store.FinishCall(ctx, VerdictRecord{
-				EndpointID: endpointID, IDPID: user.GetIdpId(), Subject: user.GetSubject(), State: StateError,
+				EndpointID: endpointID, IDPID: user.GetIdpId(), Subject: user.GetSubject(), InputsDigest: in.digest, State: StateError,
 				Reason: "no verdict pushed in time", ExpiresAt: now.Add(w.errorRetention), UpdatedAt: now,
 			}, claimedAt); err == nil && done {
 				w.count(endpointID, false)
@@ -313,25 +392,41 @@ func (w *webhooks) call(endpointID string, in callInput, claimedAt time.Time) {
 	}
 }
 
-// verdictTTL is the cache lifetime of a verdict: the given ttl, else the
-// endpoint's default; ttl 0 ("do not cache") keeps the verdict only for the
-// decisions waiting on it, for the pending window (ADR-0036).
-func verdictTTL(ttl *int, ep EndpointRecord, pending time.Duration) time.Duration {
+// verdictTTL is the cache lifetime of a verdict and whether it is single
+// use: the given ttl, else the endpoint's default. ttl 0 ("do not cache")
+// makes the verdict single use: it is held for at most the pending window
+// so that the decision waiting on the call (the waiting page's retry of
+// the decision that started it) can read it, the first decision with the
+// same inputs that reads it consumes it, and no later decision sees it
+// (issue #274, ADR-0036 amendment of 2026-12-10).
+func verdictTTL(ttl *int, ep EndpointRecord, pending time.Duration) (time.Duration, bool) {
 	switch {
 	case ttl == nil:
-		return time.Duration(ep.DefaultTTLSeconds) * time.Second
+		return time.Duration(ep.DefaultTTLSeconds) * time.Second, false
 	case *ttl == 0:
-		return pending
+		return pending, true
 	}
-	return time.Duration(*ttl) * time.Second
+	return time.Duration(*ttl) * time.Second, false
 }
 
 func verdictRequest(endpointID, callbackURL string, in callInput) webhookapi.VerdictRequest {
+	r := requestInputs(in)
+	r.DecisionId = uuid.MustParse(in.decisionID)
+	r.EndpointId = uuid.MustParse(endpointID)
+	r.Context.Time = in.at.UTC()
+	if callbackURL != "" {
+		r.CallbackUrl = ptr(callbackURL)
+	}
+	return r
+}
+
+// requestInputs is the verdict request body without decision_id,
+// endpoint_id, context.time and callback_url: the inputs the external
+// system decides on, which inputsDigest covers.
+func requestInputs(in callInput) webhookapi.VerdictRequest {
 	s := in.session
 	u := s.GetUser()
 	var r webhookapi.VerdictRequest
-	r.DecisionId = uuid.MustParse(in.decisionID)
-	r.EndpointId = uuid.MustParse(endpointID)
 	r.User.Id, _ = uuid.Parse(u.GetUserId())
 	r.User.IdpId, _ = uuid.Parse(u.GetIdpId())
 	r.User.Subject = u.GetSubject()
@@ -370,10 +465,6 @@ func verdictRequest(endpointID, callbackURL string, in callInput) webhookapi.Ver
 		r.Context.Os = &struct {
 			Family *string `json:"family,omitempty"`
 		}{Family: ptr(in.client.OS)}
-	}
-	r.Context.Time = in.at.UTC()
-	if callbackURL != "" {
-		r.CallbackUrl = ptr(callbackURL)
 	}
 	return r
 }

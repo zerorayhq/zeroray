@@ -72,7 +72,7 @@ export type components = {
          * @description Resource ID, a server-assigned UUIDv7 in canonical lower-case form. Same pattern as `ResourceId` in every ZeroRay contract (ADR-0005).
          */
         ResourceId: string;
-        /** @description Cache lifetime in seconds; 0 means do not cache. Absent means the endpoint's `default_ttl_seconds`. */
+        /** @description Cache lifetime in seconds; 0 means do not cache (the verdict answers one waiting decision only, see above). Absent means the endpoint's `default_ttl_seconds`. */
         Ttl: number;
         /** @enum {string} */
         Verdict: "allow" | "deny";
