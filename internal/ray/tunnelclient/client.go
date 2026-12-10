@@ -94,7 +94,7 @@ type Config struct {
 
 	// Replica spreading (ADR-0080). A new tunnel that lands on a data
 	// plane replica another tunnel of this ray already holds is closed
-	// and redialed, up to SpreadAttempts times in a row (0 means 8, a
+	// and redialed, up to SpreadAttempts times in a row (0 means 4, a
 	// negative value turns spreading off); after that it is kept, and
 	// every SpreadRecheck (0 means 30 s, doubling up to 10 minutes) the
 	// slot tries once more to move it to another replica,
@@ -151,7 +151,7 @@ func New(cfg Config) (*Client, error) {
 	def(&cfg.RetireCheck, time.Second)
 	def(&cfg.SpreadRecheck, 30*time.Second)
 	if cfg.SpreadAttempts == 0 {
-		cfg.SpreadAttempts = 8
+		cfg.SpreadAttempts = 4
 	}
 	if cfg.Tunnels <= 0 {
 		cfg.Tunnels = 2

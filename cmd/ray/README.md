@@ -28,7 +28,7 @@ match the Compose file in `deploy/ray/` (agreed with WS12 on #38):
    token to `/enroll/v1/enroll`, and stores the certificate (30 days) in the state directory.
 2. It opens its tunnels to the endpoints returned at enrollment, receives its signed configuration and the
    revocation list, and reports health and target probes every 10 seconds. A tunnel whose HelloAck names
-   a replica that another tunnel of the ray already holds is closed and redialed, up to 8 times in a
+   a replica that another tunnel of the ray already holds is closed and redialed, up to 4 times in a
    row; after that it is kept and moved later, make-before-break, once another replica answers
    (checked every 30 seconds, doubling up to 10 minutes; ADR-0080).
 3. From two thirds of the certificate lifetime it renews through `/enroll/v1/renew`; established streams

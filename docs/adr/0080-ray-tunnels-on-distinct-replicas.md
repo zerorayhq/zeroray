@@ -32,10 +32,12 @@ one replica takes both tunnels down at once.
    normal backoff and neither reset nor extend it. The check and the registration of the new tunnel
    happen under one lock, so two slots that reach one replica at the same time keep exactly one tunnel
    there.
-2. **Bounded attempts.** After 8 such redials in a row (`SpreadAttempts`) the tunnel is kept, so a
+2. **Bounded attempts.** After 4 such redials in a row (`SpreadAttempts`) the tunnel is kept, so a
    deployment with one replica, or a load balancer that always picks the same replica, still gets all its
-   tunnels. With two replicas and a random load balancer the chance that the second tunnel still shares a
-   replica after 8 redials is 1 in 256.
+   tunnels, after 4 to 7.5 seconds of redials (pauses of up to 500 ms, 1 s, 2 s and 4 s). With two replicas
+   and a random load balancer the chance that the second tunnel still shares a replica after 4 redials is
+   1 in 16; the recheck below moves it within about 30 seconds. More attempts would delay a
+   single-replica ray's second tunnel by half a minute on every start.
    A tunnel that replaces one the data plane drained (Drain from the data plane, as in a rollout) is
    kept wherever it lands; spreading it is left to the later recheck, so a rollout does not add redials
    against the replicas that are taking over.
@@ -57,7 +59,7 @@ one replica takes both tunnels down at once.
   and balance across those. Balancing across every ray of the group from every replica needs the data
   plane to choose among rays reached through peers too, which section 5.4 does not provide; that is left
   to a follow-up decision.
-- Starting a ray costs up to 8 extra short-lived tunnel handshakes, and a single-replica deployment sees one
+- Starting a ray costs up to 4 extra short-lived tunnel handshakes, and a single-replica deployment sees one
   extra handshake per recheck (at most every 10 minutes once settled). The data plane logs these tunnels as
   connected and closed.
 - `SpreadAttempts` below zero turns the behaviour off (tests and diagnostics); the ray binary uses the
