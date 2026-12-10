@@ -27,7 +27,7 @@ ARG BUILDARCH
 ARG TARGETOS
 ARG TARGETARCH
 # Versions reported by "step-ca version" and friends; they must match the
-# tool modules of build/go.mod (checked by deploy/deploy_test.go).
+# tool modules of build/go.mod (checked by deploy/supply-chain/test_notices.py).
 ARG STEP_CA_VERSION=0.30.2
 ARG STEP_CLI_VERSION=0.31.0
 ARG STEP_KMS_PLUGIN_VERSION=0.17.0
