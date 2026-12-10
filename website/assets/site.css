@@ -257,6 +257,9 @@ section.alt { background: var(--bg-alt); }
 .features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
 @media (max-width: 960px) { .features { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 620px) { .features { grid-template-columns: 1fr; } }
+.features-4 { grid-template-columns: repeat(4, 1fr); }
+@media (max-width: 1000px) { .features-4 { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 620px) { .features-4 { grid-template-columns: 1fr; } }
 .feature { padding: 24px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--border); }
 .feature p { margin: 0; color: var(--text-muted); font-size: 0.97rem; }
 .icon {
