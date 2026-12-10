@@ -46,24 +46,35 @@ const (
 )
 
 // VerdictRecord is one row of webhook_verdicts: the cached verdict of one
-// endpoint for one user. A row whose ExpiresAt passed counts as no verdict.
+// endpoint for one user and one set of request inputs. A row whose
+// ExpiresAt passed counts as no verdict.
 type VerdictRecord struct {
 	EndpointID string
 	IDPID      string
 	Subject    string
-	State      string
-	Reason     string
-	ExpiresAt  time.Time
-	UpdatedAt  time.Time
+	// InputsDigest is the digest of the decision-relevant inputs of the
+	// call (inputsDigest): a verdict answers only decisions with the same
+	// inputs (issue #273, ADR-0036 amendment of 2026-12-10). The empty
+	// digest marks a user-wide deny pushed by user, which applies to every
+	// request input of the user.
+	InputsDigest string
+	State        string
+	Reason       string
+	// SingleUse marks a verdict with ttl 0 (do not cache): the first
+	// decision that reads it consumes it with ConsumeVerdict (issue #274).
+	SingleUse bool
+	ExpiresAt time.Time
+	UpdatedAt time.Time
 }
 
 // WebhookDecision is one row of webhook_decisions.
 type WebhookDecision struct {
-	DecisionID string
-	EndpointID string
-	IDPID      string
-	Subject    string
-	ExpiresAt  time.Time
+	DecisionID   string
+	EndpointID   string
+	IDPID        string
+	Subject      string
+	InputsDigest string
+	ExpiresAt    time.Time
 }
 
 // WebhookStore is the persistence of the webhook rule (tables
@@ -83,14 +94,27 @@ type WebhookStore interface {
 	SetEndpointHealth(ctx context.Context, id string, at time.Time, callErr string) error
 
 	// Verdicts returns the unexpired cached verdicts of a user for the
-	// given endpoints, keyed by endpoint ID.
-	Verdicts(ctx context.Context, idpID, subject string, endpointIDs []string, now time.Time) (map[string]VerdictRecord, error)
+	// given endpoints whose inputs digest is inputsDigest or empty (a
+	// user-wide deny), in no particular order.
+	Verdicts(ctx context.Context, idpID, subject, inputsDigest string, endpointIDs []string, now time.Time) ([]VerdictRecord, error)
 	// PutVerdict inserts or replaces a verdict.
 	PutVerdict(ctx context.Context, v VerdictRecord) error
+	// PutUserVerdict applies a verdict pushed by user (webhook.yaml) to
+	// every unexpired verdict of the user for the endpoint, whatever its
+	// inputs. A deny that may be cached (not SingleUse) is also stored
+	// user-wide (empty inputs digest), so it answers inputs not seen
+	// before; an allow removes a user-wide deny but never creates a
+	// user-wide allow. v.InputsDigest is ignored.
+	PutUserVerdict(ctx context.Context, v VerdictRecord, now time.Time) error
+	// ConsumeVerdict deletes the single-use verdict v, identified by its
+	// key and UpdatedAt, and reports whether it did: only the decision that
+	// deleted it may use it.
+	ConsumeVerdict(ctx context.Context, v VerdictRecord) (bool, error)
 	// ClaimCall stores v (state pending) unless an unexpired row exists for
-	// the endpoint and user, and reports whether it did: only the claimant
-	// starts the call, so each user and endpoint has at most one call in
-	// flight across all control plane replicas.
+	// the endpoint, user and inputs digest, and reports whether it did:
+	// only the claimant starts the call, so each user, endpoint and set of
+	// inputs has at most one call in flight across all control plane
+	// replicas.
 	ClaimCall(ctx context.Context, v VerdictRecord, now time.Time) (bool, error)
 	// FinishCall replaces the pending row of a call with v, where the call
 	// is identified by the UpdatedAt of its claim (claimedAt, microsecond
@@ -135,7 +159,11 @@ type SealedSecret struct {
 // receivers keep the IDs of the last 10 minutes).
 const deliveryWindow = 10 * time.Minute
 
-type verdictKey struct{ endpoint, idp, subject string }
+type verdictKey struct{ endpoint, idp, subject, inputs string }
+
+func keyOf(v VerdictRecord) verdictKey {
+	return verdictKey{v.EndpointID, v.IDPID, v.Subject, v.InputsDigest}
+}
 
 type memWebhooks struct {
 	endpoints  map[string]EndpointRecord
@@ -265,13 +293,18 @@ func (m *MemoryStore) SetEndpointHealth(_ context.Context, id string, at time.Ti
 }
 
 // Verdicts implements WebhookStore.
-func (m *MemoryStore) Verdicts(_ context.Context, idpID, subject string, endpointIDs []string, now time.Time) (map[string]VerdictRecord, error) {
+func (m *MemoryStore) Verdicts(_ context.Context, idpID, subject, inputsDigest string, endpointIDs []string, now time.Time) ([]VerdictRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := map[string]VerdictRecord{}
+	var out []VerdictRecord
 	for _, id := range endpointIDs {
-		if v, ok := m.wh().verdicts[verdictKey{id, idpID, subject}]; ok && v.ExpiresAt.After(now) {
-			out[id] = v
+		for _, d := range []string{inputsDigest, ""} {
+			if v, ok := m.wh().verdicts[verdictKey{id, idpID, subject, d}]; ok && v.ExpiresAt.After(now) {
+				out = append(out, v)
+			}
+			if inputsDigest == "" {
+				break
+			}
 		}
 	}
 	return out, nil
@@ -284,8 +317,48 @@ func (m *MemoryStore) PutVerdict(_ context.Context, v VerdictRecord) error {
 	if _, ok := m.wh().endpoints[v.EndpointID]; !ok {
 		return contracts.ErrNotFound
 	}
-	m.wh().verdicts[verdictKey{v.EndpointID, v.IDPID, v.Subject}] = v
+	m.wh().verdicts[keyOf(v)] = v
 	return nil
+}
+
+// PutUserVerdict implements WebhookStore.
+func (m *MemoryStore) PutUserVerdict(_ context.Context, v VerdictRecord, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	w := m.wh()
+	if _, ok := w.endpoints[v.EndpointID]; !ok {
+		return contracts.ErrNotFound
+	}
+	for k, cur := range w.verdicts {
+		if k.endpoint != v.EndpointID || k.idp != v.IDPID || k.subject != v.Subject || k.inputs == "" || !cur.ExpiresAt.After(now) {
+			continue
+		}
+		u := v
+		u.InputsDigest = k.inputs
+		w.verdicts[k] = u
+	}
+	wide := v
+	wide.InputsDigest = ""
+	switch {
+	case v.State == StateDeny && !v.SingleUse:
+		w.verdicts[keyOf(wide)] = wide
+	case v.State == StateAllow:
+		delete(w.verdicts, keyOf(wide))
+	}
+	return nil
+}
+
+// ConsumeVerdict implements WebhookStore.
+func (m *MemoryStore) ConsumeVerdict(_ context.Context, v VerdictRecord) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := keyOf(v)
+	cur, ok := m.wh().verdicts[k]
+	if !ok || !cur.SingleUse || !cur.UpdatedAt.Equal(v.UpdatedAt) {
+		return false, nil
+	}
+	delete(m.wh().verdicts, k)
+	return true, nil
 }
 
 // ClaimCall implements WebhookStore.
@@ -295,7 +368,7 @@ func (m *MemoryStore) ClaimCall(_ context.Context, v VerdictRecord, now time.Tim
 	if _, ok := m.wh().endpoints[v.EndpointID]; !ok {
 		return false, contracts.ErrNotFound
 	}
-	k := verdictKey{v.EndpointID, v.IDPID, v.Subject}
+	k := keyOf(v)
 	if cur, ok := m.wh().verdicts[k]; ok && cur.ExpiresAt.After(now) {
 		return false, nil
 	}
@@ -307,7 +380,7 @@ func (m *MemoryStore) ClaimCall(_ context.Context, v VerdictRecord, now time.Tim
 func (m *MemoryStore) FinishCall(_ context.Context, v VerdictRecord, claimedAt time.Time) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	k := verdictKey{v.EndpointID, v.IDPID, v.Subject}
+	k := keyOf(v)
 	if cur, ok := m.wh().verdicts[k]; !ok || cur.State != StatePending || !cur.UpdatedAt.Equal(claimedAt) {
 		return false, nil
 	}
@@ -383,7 +456,8 @@ func (m *MemoryStore) PruneWebhooks(_ context.Context, now time.Time) error {
 	return nil
 }
 
-// PostgreSQL implementation (migration db/migrations/ws3/0015_policy_webhooks.sql).
+// PostgreSQL implementation (migrations db/migrations/ws3/0015_policy_webhooks.sql and
+// 0035_webhook_verdict_inputs.sql).
 
 const endpointSelect = `SELECT id::text, name, url, hmac_secret, ca_bundle_pem, timeout_ms, default_ttl_seconds, inbound_auth,
 	inbound_client_identity, inbound_client_ca_pem, last_success_at, last_error_at, coalesce(last_error, ''), revision, created_at, updated_at, updated_by
@@ -503,45 +577,77 @@ func (s *PGStore) SetEndpointHealth(ctx context.Context, id string, at time.Time
 }
 
 // Verdicts implements WebhookStore.
-func (s *PGStore) Verdicts(ctx context.Context, idpID, subject string, endpointIDs []string, now time.Time) (map[string]VerdictRecord, error) {
-	out := map[string]VerdictRecord{}
+func (s *PGStore) Verdicts(ctx context.Context, idpID, subject, inputsDigest string, endpointIDs []string, now time.Time) ([]VerdictRecord, error) {
 	if len(endpointIDs) == 0 || !resourceIDPattern.MatchString(idpID) {
-		return out, nil
+		return nil, nil
 	}
-	rows, err := s.Pool.Query(ctx, `SELECT endpoint_id::text, state, reason, expires_at, updated_at FROM webhook_verdicts
-		WHERE idp_id = $1 AND subject = $2 AND endpoint_id::text = ANY($3) AND expires_at > $4`, idpID, subject, endpointIDs, now)
+	rows, err := s.Pool.Query(ctx, `SELECT endpoint_id::text, inputs_digest, state, reason, single_use, expires_at, updated_at FROM webhook_verdicts
+		WHERE idp_id = $1 AND subject = $2 AND endpoint_id::text = ANY($3) AND expires_at > $4 AND inputs_digest IN ($5, '')`,
+		idpID, subject, endpointIDs, now, inputsDigest)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (VerdictRecord, error) {
 		v := VerdictRecord{IDPID: idpID, Subject: subject}
-		if err := rows.Scan(&v.EndpointID, &v.State, &v.Reason, &v.ExpiresAt, &v.UpdatedAt); err != nil {
-			return nil, err
-		}
-		out[v.EndpointID] = v
-	}
-	return out, rows.Err()
+		return v, r.Scan(&v.EndpointID, &v.InputsDigest, &v.State, &v.Reason, &v.SingleUse, &v.ExpiresAt, &v.UpdatedAt)
+	})
+}
+
+// upsertVerdict is the INSERT of a verdict row that replaces the row with
+// the same key; a ClaimCall adds a WHERE clause.
+const upsertVerdict = `INSERT INTO webhook_verdicts (endpoint_id, idp_id, subject, inputs_digest, state, reason, single_use, expires_at, updated_at)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+	ON CONFLICT (endpoint_id, idp_id, subject, inputs_digest) DO UPDATE SET state = EXCLUDED.state, reason = EXCLUDED.reason,
+		single_use = EXCLUDED.single_use, expires_at = EXCLUDED.expires_at, updated_at = EXCLUDED.updated_at`
+
+func verdictArgs(v VerdictRecord) []any {
+	return []any{v.EndpointID, v.IDPID, v.Subject, v.InputsDigest, v.State, v.Reason, v.SingleUse, v.ExpiresAt, v.UpdatedAt}
 }
 
 // PutVerdict implements WebhookStore.
 func (s *PGStore) PutVerdict(ctx context.Context, v VerdictRecord) error {
-	_, err := s.Pool.Exec(ctx, `INSERT INTO webhook_verdicts (endpoint_id, idp_id, subject, state, reason, expires_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (endpoint_id, idp_id, subject) DO UPDATE SET state = EXCLUDED.state, reason = EXCLUDED.reason,
-			expires_at = EXCLUDED.expires_at, updated_at = EXCLUDED.updated_at`,
-		v.EndpointID, v.IDPID, v.Subject, v.State, v.Reason, v.ExpiresAt, v.UpdatedAt)
+	_, err := s.Pool.Exec(ctx, upsertVerdict, verdictArgs(v)...)
 	return foreignKeyNotFound(err)
+}
+
+// PutUserVerdict implements WebhookStore.
+func (s *PGStore) PutUserVerdict(ctx context.Context, v VerdictRecord, now time.Time) error {
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE webhook_verdicts SET state = $4, reason = $5, single_use = $6, expires_at = $7, updated_at = $8
+			WHERE endpoint_id = $1 AND idp_id = $2 AND subject = $3 AND inputs_digest <> '' AND expires_at > $9`,
+			v.EndpointID, v.IDPID, v.Subject, v.State, v.Reason, v.SingleUse, v.ExpiresAt, v.UpdatedAt, now); err != nil {
+			return err
+		}
+		wide := v
+		wide.InputsDigest = ""
+		switch {
+		case v.State == StateDeny && !v.SingleUse:
+			_, err := tx.Exec(ctx, upsertVerdict, verdictArgs(wide)...)
+			return err
+		case v.State == StateAllow:
+			_, err := tx.Exec(ctx, `DELETE FROM webhook_verdicts WHERE endpoint_id = $1 AND idp_id = $2 AND subject = $3 AND inputs_digest = ''`,
+				v.EndpointID, v.IDPID, v.Subject)
+			return err
+		}
+		return nil
+	})
+	return foreignKeyNotFound(err)
+}
+
+// ConsumeVerdict implements WebhookStore.
+func (s *PGStore) ConsumeVerdict(ctx context.Context, v VerdictRecord) (bool, error) {
+	tag, err := s.Pool.Exec(ctx, `DELETE FROM webhook_verdicts
+		WHERE endpoint_id = $1 AND idp_id = $2 AND subject = $3 AND inputs_digest = $4 AND single_use AND updated_at = $5`,
+		v.EndpointID, v.IDPID, v.Subject, v.InputsDigest, v.UpdatedAt)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 // ClaimCall implements WebhookStore.
 func (s *PGStore) ClaimCall(ctx context.Context, v VerdictRecord, now time.Time) (bool, error) {
-	tag, err := s.Pool.Exec(ctx, `INSERT INTO webhook_verdicts (endpoint_id, idp_id, subject, state, reason, expires_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (endpoint_id, idp_id, subject) DO UPDATE SET state = EXCLUDED.state, reason = EXCLUDED.reason,
-			expires_at = EXCLUDED.expires_at, updated_at = EXCLUDED.updated_at
-		WHERE webhook_verdicts.expires_at <= $8`,
-		v.EndpointID, v.IDPID, v.Subject, v.State, v.Reason, v.ExpiresAt, v.UpdatedAt, now)
+	tag, err := s.Pool.Exec(ctx, upsertVerdict+` WHERE webhook_verdicts.expires_at <= $10`, append(verdictArgs(v), now)...)
 	if err != nil {
 		return false, foreignKeyNotFound(err)
 	}
@@ -550,9 +656,9 @@ func (s *PGStore) ClaimCall(ctx context.Context, v VerdictRecord, now time.Time)
 
 // FinishCall implements WebhookStore.
 func (s *PGStore) FinishCall(ctx context.Context, v VerdictRecord, claimedAt time.Time) (bool, error) {
-	tag, err := s.Pool.Exec(ctx, `UPDATE webhook_verdicts SET state = $4, reason = $5, expires_at = $6, updated_at = $7
-		WHERE endpoint_id = $1 AND idp_id = $2 AND subject = $3 AND state = 'pending' AND updated_at = $8`,
-		v.EndpointID, v.IDPID, v.Subject, v.State, v.Reason, v.ExpiresAt, v.UpdatedAt, claimedAt)
+	tag, err := s.Pool.Exec(ctx, `UPDATE webhook_verdicts SET state = $5, reason = $6, single_use = $7, expires_at = $8, updated_at = $9
+		WHERE endpoint_id = $1 AND idp_id = $2 AND subject = $3 AND inputs_digest = $4 AND state = 'pending' AND updated_at = $10`,
+		append(verdictArgs(v), claimedAt)...)
 	if err != nil {
 		return false, err
 	}
@@ -561,8 +667,8 @@ func (s *PGStore) FinishCall(ctx context.Context, v VerdictRecord, claimedAt tim
 
 // InsertWebhookDecision implements WebhookStore.
 func (s *PGStore) InsertWebhookDecision(ctx context.Context, d WebhookDecision) error {
-	_, err := s.Pool.Exec(ctx, `INSERT INTO webhook_decisions (decision_id, endpoint_id, idp_id, subject, expires_at)
-		VALUES ($1, $2, $3, $4, $5) ON CONFLICT (decision_id) DO NOTHING`, d.DecisionID, d.EndpointID, d.IDPID, d.Subject, d.ExpiresAt)
+	_, err := s.Pool.Exec(ctx, `INSERT INTO webhook_decisions (decision_id, endpoint_id, idp_id, subject, inputs_digest, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (decision_id) DO NOTHING`, d.DecisionID, d.EndpointID, d.IDPID, d.Subject, d.InputsDigest, d.ExpiresAt)
 	return foreignKeyNotFound(err)
 }
 
@@ -572,8 +678,8 @@ func (s *PGStore) GetWebhookDecision(ctx context.Context, decisionID string, now
 		return WebhookDecision{}, contracts.ErrNotFound
 	}
 	d := WebhookDecision{DecisionID: decisionID}
-	err := s.Pool.QueryRow(ctx, `SELECT endpoint_id::text, idp_id::text, subject, expires_at FROM webhook_decisions
-		WHERE decision_id = $1 AND expires_at > $2`, decisionID, now).Scan(&d.EndpointID, &d.IDPID, &d.Subject, &d.ExpiresAt)
+	err := s.Pool.QueryRow(ctx, `SELECT endpoint_id::text, idp_id::text, subject, inputs_digest, expires_at FROM webhook_decisions
+		WHERE decision_id = $1 AND expires_at > $2`, decisionID, now).Scan(&d.EndpointID, &d.IDPID, &d.Subject, &d.InputsDigest, &d.ExpiresAt)
 	return d, notFoundIf(err)
 }
 

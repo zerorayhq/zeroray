@@ -466,6 +466,14 @@ While a verdict is pending, users see the *Waiting for approval* page, which ret
 timeout* from the settings. Verdict changes pushed by the external system take effect on active sessions. The
 list shows the last successful call and the last error.
 
+A verdict is cached for the user, the application and the request context the call described (client IP,
+country, browser, operating system and user agent, and the user's groups). When the same user opens another
+application with a webhook rule on the same endpoint, or comes back from another network or browser, ZeroRay
+asks the external system again. A verdict lifetime of 0 means the verdict is not cached: it answers only the
+waiting page that was waiting for it, and the next access asks again. A deny pushed for a user applies to all
+of that user's applications and contexts on the endpoint; an allow pushed for a user applies only to the
+contexts the external system has already answered for.
+
 ## 12. Sessions
 
 *Identity > Sessions* lists users' portal sessions with user, email, identity provider, client IP and

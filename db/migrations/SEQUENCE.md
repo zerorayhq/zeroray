@@ -57,4 +57,5 @@ Rules:
 | 0032 | ws3 | 0032_temporary_access.sql | Access requests, temporary grants, temporary grant uses and access_grants.temporary_grant_id (ADR-0069) |
 | 0033 | ws1 | 0033_acme_challenges.sql | Pending ACME TLS-ALPN-01 challenges, the WatchConfig streams with data plane capabilities and the reported configuration revision of tunnel reports, with runtime GRANTs (ADR-0053, ADR-0076) |
 | 0034 | ws9 | 0034_recording_integrity_result.sql | Result and time of the last recording integrity check on recordings, returned as integrity.verified (FR-REC-03, #218) |
+| 0035 | ws3 | 0035_webhook_verdict_inputs.sql | Webhook verdict cache keyed by a digest of the request inputs, single-use ttl 0 verdicts; cached rows dropped (FR-POL-05, #273, #274) |
 <!-- migrations:end -->

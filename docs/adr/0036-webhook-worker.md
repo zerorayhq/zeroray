@@ -24,7 +24,7 @@ and the rule then takes its `on_pending` value). The specification and the contr
 
 ## Decision
 
-1. **Verdict cache.** Verdicts are cached per endpoint and user, the user being the identity provider ID and
+1. **Verdict cache.** (Amended 2026-12-10, see below: also per request inputs.) Verdicts are cached per endpoint and user, the user being the identity provider ID and
    the subject (table `webhook_verdicts`, migration 0015). A row has a state: `allow`, `deny`, `pending` (a
    call is in flight) or `error`, and an expiry. An expired row counts as no verdict. Evaluation reads only
    the cache: `allow` and `deny` are the verdicts, `error` makes the rule take `on_error`, and `pending` or
@@ -39,7 +39,7 @@ and the rule then takes its `on_pending` value). The specification and the contr
    202, a malformed body, an unknown verdict, a negative `ttl`, a redirect) writes an `error` row kept for
    30 seconds, so a failing endpoint is retried at most twice a minute per user. Every outcome also
    updates the endpoint's health columns shown in the admin API.
-5. **Verdict lifetime.** A verdict lives for the response's `ttl` seconds, or the endpoint's default
+5. **Verdict lifetime.** (Amended 2026-12-10, see below: `ttl: 0` is single use.) A verdict lives for the response's `ttl` seconds, or the endpoint's default
    (1 to 86400, default 300) when `ttl` is absent. `ttl: 0` means "do not cache": the verdict is kept only
    for the pending window (10 seconds), so the decision that started the call and those right after it
    still see it, and the next decision calls again. A push may set `ttl` from 0 to 86400 with the same
@@ -78,3 +78,50 @@ and the rule then takes its `on_pending` value). The specification and the contr
 - An administrator who wants a fresh verdict on every decision sets `ttl: 0`, at the price of one call per
   user every 10 seconds at most.
 - Deployments that want the `webhook` rule must configure envelope encryption (WS1) and the callback URL.
+
+## Amendment 2026-12-10: cache key per request inputs, `ttl: 0` is single use (issues #273, #274)
+
+An external security review found two gaps in decisions 1, 2, 5 and 7.
+
+**#273.** The cache key was endpoint and user only, so an `allow` that the external system gave for one
+application, client IP or device was reused for another application or a changed context of the same user
+until it expired. The external system receives the application and the request context precisely so that
+it can decide on them.
+
+1. The cache key is endpoint, user and `inputs_digest`: the lowercase hex SHA-256 of the decision-relevant
+   inputs of the call, which is the whole `VerdictRequest` body except `decision_id`, `endpoint_id`,
+   `context.time` and `callback_url`: user (ID, IdP, subject, display name, email), groups, application
+   (ID, name, host name) and context (client IP, country, user agent, derived browser and operating
+   system). A cached verdict answers only decisions with the same digest; any other input calls the
+   endpoint again. `context.time` is left out because it differs on every call; the `ttl` bounds how long
+   a verdict holds. The single-call claim of decision 2 is per endpoint, user and digest.
+2. `webhook_decisions` records the digest of each call, and a push by `decision_id` answers only that
+   decision's inputs.
+3. A push by `user` applies, as `webhook.yaml` says, to every cached verdict of that user for the endpoint,
+   whatever its inputs. A pushed `deny` with a `ttl` other than 0 is also stored user-wide (empty digest)
+   so that it holds for inputs not seen yet; a pushed `allow` removes such a user-wide deny but never
+   creates a user-wide allow, because the external system has not seen those inputs. When both a verdict
+   for the inputs and a user-wide deny exist, the newer counts, the deny on a tie.
+4. Migration 0035 adds the columns and the new primary key and drops the cached rows of both tables
+   rather than migrating them: they are caches. After the upgrade the next decision calls again, and a push
+   for a `decision_id` of a call made before the upgrade answers 404 (that call then times out and takes
+   `on_error`). A decision without a digest is never answered by push, so no old decision can become a
+   user-wide verdict.
+
+**#274.** Decision 5 kept a `ttl: 0` verdict for the 10-second pending window, so later decisions within
+those 10 seconds reused it, contrary to the contract's "0 means do not cache".
+
+5. A verdict with `ttl: 0`, answered or pushed, is stored as **single use** for at most the pending window
+   (10 seconds) after it arrives. Evaluation is asynchronous (section 7.4), so the decision that started the
+   call has already returned `pending`; the verdict is for the decision that waits on the call, which is the
+   waiting page's retry. The first decision with the same inputs that reads it deletes it atomically
+   (`DELETE … WHERE single_use AND updated_at = …`) and is the only one to use it. Other decisions that were
+   waiting on the same call at the same time get no verdict from it and start a new call, and no later
+   decision ever reuses it. Decisions that start no calls (the eligibility checks of ADR-0069) do not use
+   single-use verdicts. A push by `user` with `ttl: 0` makes the cached verdicts of the user single use and
+   stores no user-wide deny.
+
+Consequences: an external system is called once per user, endpoint and distinct set of inputs per `ttl`
+rather than once per user, so a user switching between applications or networks causes more calls; this is
+the point of the fix. With `ttl: 0`, every decision after the waiting one calls again, which is what the
+contract promised. The admin guide and `webhook.yaml` say so.

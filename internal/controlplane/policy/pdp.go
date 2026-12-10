@@ -318,18 +318,20 @@ func (p *PDP) decide(ctx context.Context, app adminapi.Application, sess *edgev1
 		}
 	}
 	eps := compiled.Endpoints()
+	var call callInput
 	if len(eps) > 0 && p.webhooks != nil {
-		if in.Webhooks, err = p.webhooks.verdicts(ctx, sess, eps); err != nil {
+		// The cache key covers every input the call sends that the
+		// external system can decide on (issue #273).
+		call = newCallInput(opts.decisionID, sess, app, in.Client, rc.GetUserAgent(), now)
+		if in.Webhooks, err = p.webhooks.verdicts(ctx, call, eps, !opts.noCalls); err != nil {
 			return d, err
 		}
 	}
 	d.result = compiled.Evaluate(in)
 	d.reason = d.result.Reason
 	if len(d.result.WebhookCalls) > 0 && p.webhooks != nil && !opts.noCalls {
-		p.webhooks.start(ctx, callInput{
-			decisionID: opts.decisionID, endpoints: d.result.WebhookCalls, session: sess, app: app,
-			client: in.Client, userAgent: rc.GetUserAgent(), at: now,
-		})
+		call.endpoints = d.result.WebhookCalls
+		p.webhooks.start(ctx, call)
 	}
 	return d, nil
 }
