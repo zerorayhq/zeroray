@@ -103,6 +103,7 @@ check-generated: generate ## Fail when generated files are not committed
 
 .PHONY: lint
 lint: $(GOLANGCI_LINT) $(TS_DEPS) ## Run all linters, contract validation and the TypeScript type check
+	python3 ci/scripts/check_action_pins.py
 	@unformatted="$$(gofmt -l $$(git ls-files --cached --others --exclude-standard '*.go'))"; \
 		if [ -n "$$unformatted" ]; then echo "gofmt needed:"; echo "$$unformatted"; exit 1; fi
 	$(GO) vet ./...

@@ -11,6 +11,25 @@ helper scripts they call live in [`ci/scripts/`](scripts/).
 | `Signing dry run` ([signing-dry-run.yml](../.github/workflows/signing-dry-run.yml)) | pull requests from branches of this repository labeled `signing-dry-run` | the release's real keyless signing path (`sbom.sh`, `sign.sh`, `verify.sh`, ADR-0079) on a scratch image and chart pushed to `ghcr.io/zerorayhq/zeroray/signing-dry-run*`, with one SBOM padded beyond Rekor's request limit, a check that the release policy refuses the dry run's identity, and a signed `SHA256SUMS` (`sign.sh --blob`, `verify.sh --sums`, refused after an asset changes) |
 | `Release` ([release.yml](../.github/workflows/release.yml)) | tags `v<SemVer>` on `main`, manual runs on `main` with the tag as input | a preflight job (tag, branch, release notes, commit on `main`), then the release gate (the end-to-end workflow with `tour_require_all_pass` and the nightly workflow), then images for linux/amd64 and linux/arm64 on `ghcr.io/zerorayhq/zeroray/*`, their vulnerability scan (ADR-0078), the Helm chart as an OCI artifact, static binaries of the data plane and the ray, single-node installation bundles, SBOMs and third-party notices, keyless cosign signatures of the scanned image digests and the chart (ADR-0079), and the GitHub release |
 
+## Pinned actions
+
+Every third-party action and reusable workflow in `.github/workflows/` (and in composite actions under
+`.github/actions/`, should any be added) is referenced by a full 40-character commit SHA with its version tag in a
+trailing comment, so a moved or compromised tag cannot change what runs in CI or in the signing release workflow
+(issue #276):
+
+```yaml
+- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+```
+
+Local references (`./...`) stay as they are; a `docker://` step must be pinned by digest (`@sha256:...`).
+`ci/scripts/check_action_pins.py` enforces this as the first command of `make lint` (step `Lint` of `CI`; standard
+library only, no extra CI time worth noting) and fails on any other `uses:`. Dependabot's `github-actions` entry in
+[`.github/dependabot.yml`](../.github/dependabot.yml) proposes new SHAs weekly and rewrites the version comment with
+them. To add or update an action by hand, resolve the tag to its commit, for example
+`git ls-remote --tags https://github.com/actions/checkout v7.0.1` (use the peeled `^{}` line of an annotated tag),
+and write the most specific version tag that points to that commit in the comment.
+
 ## Before merge
 
 1. Review approval and a green `CI` run on the head commit.
