@@ -32,6 +32,7 @@
       <a href="#how">How it works</a>
       <a href="#features">Features</a>
       <a href="#videos">Videos</a>
+      <a href="#roadmap">Roadmap</a>
       <a href="#pricing">Pricing</a>
       <a href="security.html">Security</a>
       <a href="contact.html">Contact</a>
@@ -357,7 +358,29 @@
   </div>
 </section>
 
-<section id="compare" class="alt" aria-labelledby="compare-title">
+<section id="roadmap" class="alt" aria-labelledby="roadmap-title">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="kicker">Roadmap</span>
+      <h2 id="roadmap-title">Our road to 1.0.</h2>
+      <p>What is already in your hands, what we are working on now, and what has to happen before we call ZeroRay 1.0. No dates, because we would rather ship it right. Progress is public in our <a href="https://github.com/zerorayhq/zeroray/milestones">GitHub milestones</a>.</p>
+    </div>
+    <ol class="roadmap">
+      <li class="rm-done"><span class="rm-badge">Done</span><div><h3>Stable release 0.1.0</h3><p>Released in December 2026, with release notes, a Helm chart and a one-command installer for a single server.</p></div></li>
+      <li class="rm-done"><span class="rm-badge">Done</span><div><h3>Signed images and SBOMs</h3><p>Every release image and the Helm chart are signed keylessly with Sigstore, with SBOMs, a vulnerability scan and signed checksums.</p></div></li>
+      <li class="rm-done"><span class="rm-badge">Done</span><div><h3>Tested end to end</h3><p>An automated tour clicks through every feature of the product on a fresh Kubernetes installation in CI.</p></div></li>
+      <li class="rm-done"><span class="rm-badge">Done</span><div><h3>Monitoring</h3><p>Prometheus metrics, ready-made Grafana dashboards and alert rules.</p></div></li>
+      <li class="rm-done"><span class="rm-badge">Done</span><div><h3>Backup and restore</h3><p>Documented backup and restore of the database and the keys that protect it.</p></div></li>
+      <li class="rm-progress"><span class="rm-badge">In progress</span><div><h3>Stable management API and OpenTofu provider</h3><p>A versioned API v1 you can automate against, with safe upgrades between releases, and an OpenTofu provider on top of it.</p></div></li>
+      <li class="rm-progress"><span class="rm-badge">In progress</span><div><h3>High availability</h3><p>The data plane already runs as several replicas; the control plane follows.</p></div></li>
+      <li class="rm-progress"><span class="rm-badge">In progress</span><div><h3>Full documentation and support policy</h3><p>Operator and user guides for every feature, and a published support and security-fix policy per release.</p></div></li>
+      <li class="rm-planned"><span class="rm-badge">Planned</span><div><h3>Shaped by pilot customers</h3><p>The next features come from what our first pilots need in their own environments.</p></div></li>
+      <li class="rm-planned"><span class="rm-badge">Planned</span><div><h3>Independent security audit</h3><p>An external review of the code and the architecture before we call it 1.0.</p></div></li>
+    </ol>
+  </div>
+</section>
+
+<section id="compare" aria-labelledby="compare-title">
   <div class="wrap">
     <div class="section-head">
       <span class="kicker">Why not build it yourself?</span>
@@ -384,7 +407,7 @@
   </div>
 </section>
 
-<section id="pricing" aria-labelledby="pricing-title">
+<section id="pricing" class="alt" aria-labelledby="pricing-title">
   <div class="wrap">
     <div class="section-head">
       <span class="kicker">Pricing</span>
@@ -450,7 +473,7 @@
   </div>
 </section>
 
-<section id="faq" class="alt" aria-labelledby="faq-title">
+<section id="faq" aria-labelledby="faq-title">
   <div class="wrap">
     <div class="section-head">
       <span class="kicker">Questions</span>
