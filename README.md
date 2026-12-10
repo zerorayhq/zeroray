@@ -81,10 +81,11 @@ public address, and a wildcard DNS record (`*.zeroray.example.com`) pointing at 
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/zerorayhq/zeroray/main/deploy/single-node/get.sh \
-  | sudo DOMAIN=zeroray.example.com bash
+  | sudo DOMAIN=zeroray.example.com VERSION=v0.1.0 bash
 ```
 
-The script downloads the latest release bundle, verifies it, and installs K3s, ZeroRay, PostgreSQL, Keycloak
+`VERSION` pins the release to install (the latest one when this was written). The script checks the Sigstore signature of the
+release's `SHA256SUMS` and the bundle against it before it unpacks or runs anything, and installs K3s, ZeroRay, PostgreSQL, Keycloak
 with a test realm, MinIO for session recordings and one ray, with Let's Encrypt certificates. When it finishes,
 open `https://portal.zeroray.example.com/`. Read the [single-node guide](deploy/single-node/README.md) first
 for all options (publishing your own apps, restricting the admin UI, choosing the second factor).

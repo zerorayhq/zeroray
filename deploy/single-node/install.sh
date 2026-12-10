@@ -71,6 +71,13 @@
 #                        an existing K3s, else the host name
 #   REALM_DISPLAY_NAME   name the login pages show (default "ZeroRay")
 #   STATE_DIR            install state (default /var/lib/zeroray-install)
+#   COSIGN               cosign binary for the release signature check of a
+#                        bundle (below); default: a cosign on PATH that
+#                        reports the pinned version
+#   COSIGN_TRUSTED_ROOT  copy of Sigstore's trusted root (trusted_root.json)
+#                        for that check on a host without access to
+#                        tuf-repo-cdn.sigstore.dev
+#   ZERORAY_SKIP_SIGNATURE=1  skip that check (prints a warning)
 #   RESET=1              remove an earlier installation first (all data!)
 #
 # Removal (UNINSTALL=1; DOMAIN and the other settings are not needed):
@@ -95,6 +102,15 @@
 #                        and keeps them when it cannot ask.
 #   DRY_RUN=1            print the removal steps without changing anything
 #                        (as root too: the install state is root-only)
+#
+# Release signature (ADR-0079, issue #257): when the directory that holds the
+# unpacked bundle also holds the release assets SHA256SUMS and
+# SHA256SUMS.sigstore.json and the bundle archive (the layout get.sh
+# downloads into), the installer checks the signature of SHA256SUMS with
+# cosign, the archive against it, and that the archive's SHA256SUMS is the
+# one of the unpacked files, before anything else; any failure stops it.
+# Without SHA256SUMS.sigstore.json there it says that the signature was not
+# checked here and goes on (verify a copied bundle first: the guide).
 #
 # The break-glass token (System Administrator) is turned on only while the
 # script configures the installation and turned off again at the end.
@@ -192,13 +208,22 @@ if [[ -n "$BUNDLE" ]]; then
   FRONT_IMAGE=${FRONT_IMAGE%@*}
   PULL_POLICY=Never
 fi
+# The release signature check of a bundle (verify_release_signature): the
+# cosign version and sha256 values pinned in get.sh, which downloads it.
+COSIGN_VERSION=v3.1.6
+COSIGN_SHA256_amd64=318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6
+COSIGN_SHA256_arm64=bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334
+OIDC_ISSUER=https://token.actions.githubusercontent.com
+COSIGN=${COSIGN:-}
+COSIGN_TRUSTED_ROOT=${COSIGN_TRUSTED_ROOT:-}
+ZERORAY_SKIP_SIGNATURE=${ZERORAY_SKIP_SIGNATURE:-}
 UNINSTALL=${UNINSTALL:-}
 UNINSTALL_DATA=${UNINSTALL_DATA:-}
 UNINSTALL_K3S=${UNINSTALL_K3S:-}
 UNINSTALL_UNMARKED=${UNINSTALL_UNMARKED:-}
 DRY_RUN=${DRY_RUN:-}
 # Switches take "", 0 or 1 only; 0 is off, as if unset.
-for flag in UNINSTALL UNINSTALL_K3S DRY_RUN TLS_CA_DROP; do
+for flag in UNINSTALL UNINSTALL_K3S DRY_RUN TLS_CA_DROP ZERORAY_SKIP_SIGNATURE; do
   case "${!flag}" in
     ""|1) ;;
     0) printf -v "$flag" '%s' "" ;;
@@ -314,6 +339,73 @@ json() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 
 # --- settings and host checks -------------------------------------------
 
+# release_identity_regexp <version>: the certificate identity of the release
+# workflow for that version's tag, or of a release started from the Actions
+# tab (signed as the run on main, ADR-0079). The same expression as in
+# get.sh; deploy/supply-chain/sign_plan.py holds the general policy.
+release_identity_regexp() {
+  local tag=v${1#v}
+  printf '^https://github\\.com/zerorayhq/zeroray/\\.github/workflows/release\\.yml@refs/(tags/%s|heads/main)$' "${tag//./\\.}"
+}
+
+signature_skip_warning() {
+  log "WARNING: ************************************************************************"
+  log "WARNING: ZERORAY_SKIP_SIGNATURE=1: the release signature of this bundle is NOT checked."
+  log "WARNING: Nothing shows that it comes from ZeroRay's release workflow; verify it by"
+  log "WARNING: hand first (deploy/single-node/README.md, \"Verify the bundle yourself\")."
+  log "WARNING: ************************************************************************"
+}
+
+# verify_release_signature: the signed release SHA256SUMS next to the
+# unpacked bundle (see the top of this file).
+verify_release_signature() {
+  local rel name sums sig archive version cosign want inner args out
+  rel=$(dirname "$HERE")
+  name=$(basename "$HERE")
+  sums=$rel/SHA256SUMS sig=$rel/SHA256SUMS.sigstore.json archive=$rel/$name.tar.gz
+  if [[ -n "$ZERORAY_SKIP_SIGNATURE" ]]; then
+    signature_skip_warning
+    return 0
+  fi
+  if [[ ! -e "$sig" ]]; then
+    log "NOTE: no SHA256SUMS.sigstore.json in $rel: the release signature of this bundle is not checked here."
+    log "NOTE: get.sh checks it before it unpacks a bundle; verify a bundle you copied yourself first (guide: \"Verify the bundle yourself\")."
+    return 0
+  fi
+  [[ -f "$sums" ]] || die "$sig is there but $sums is missing: download the release's SHA256SUMS next to it"
+  [[ -f "$archive" ]] \
+    || die "$sig is there but the bundle archive $archive is missing: keep the downloaded archive next to SHA256SUMS (or set ZERORAY_SKIP_SIGNATURE=1 after verifying the bundle yourself)"
+  version=$(cat "$HERE/VERSION")
+  [[ "$version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "the bundle's VERSION ($version) is not a release version"
+  if [[ -n "$COSIGN" ]]; then
+    [[ -x "$COSIGN" && ! -d "$COSIGN" ]] || die "COSIGN=$COSIGN is not an executable file"
+    cosign=$COSIGN
+  # Output captured first: grep -q may exit early, which pipefail would see.
+  elif cosign=$(command -v cosign 2>/dev/null) && out=$("$cosign" version 2>&1 </dev/null) \
+    && grep -Eq "^GitVersion:[[:space:]]+${COSIGN_VERSION//./\\.}$" <<<"$out"; then
+    :
+  else
+    die "cosign $COSIGN_VERSION is needed to check the release signature of this bundle: put the released binary on PATH (sha256 linux/amd64 $COSIGN_SHA256_amd64, linux/arm64 $COSIGN_SHA256_arm64) or set COSIGN, or use get.sh"
+  fi
+  args=(verify-blob --certificate-identity-regexp "$(release_identity_regexp "$version")"
+    --certificate-oidc-issuer "$OIDC_ISSUER" --bundle "$sig")
+  [[ -z "$COSIGN_TRUSTED_ROOT" ]] || args+=(--trusted-root "$COSIGN_TRUSTED_ROOT")
+  log "checking the release signature of $sums (release workflow of v${version#v})"
+  "$cosign" "${args[@]}" "$sums" >&2 \
+    || die "$sums has no valid signature of ZeroRay's release workflow (cosign's error above). Without access to tuf-repo-cdn.sigstore.dev, set COSIGN_TRUSTED_ROOT (guide)"
+  want=$(awk -v n="$name.tar.gz" '(NF == 2 && ($2 == n || $2 == "*" n)) { print $1 }' "$sums")
+  [[ "$want" =~ ^[0-9a-f]{64}$ ]] || die "the signed $sums does not list $name.tar.gz exactly once"
+  [[ "$(sha256sum "$archive" | cut -d' ' -f1)" == "$want" ]] \
+    || die "$archive does not match the sha256 in the signed SHA256SUMS: download the release again"
+  # The archive's own SHA256SUMS must be the one the unpacked files are
+  # checked against next, so the unpacked files are tied to the archive.
+  inner=$(tar -xzOf "$archive" "$name/SHA256SUMS" | sha256sum | cut -d' ' -f1) \
+    || die "$archive has no $name/SHA256SUMS"
+  [[ "$(sha256sum "$HERE/SHA256SUMS" | cut -d' ' -f1)" == "$inner" ]] \
+    || die "$HERE/SHA256SUMS differs from the one in the signed archive $archive: unpack a fresh copy"
+  log "release signature of the bundle verified ($name.tar.gz is listed in the signed SHA256SUMS)"
+}
+
 # valid_display_name <name>: plain text for the realm display name, without
 # markup, quotes, backslashes or commas (Helm and kcadm arguments).
 valid_display_name() { [[ "$1" =~ ^[[:alnum:]][[:alnum:]\ ._()-]{0,63}$ ]]; }
@@ -324,8 +416,9 @@ preflight() {
   for tool in curl python3 sha256sum tar getent; do command -v "$tool" >/dev/null || die "$tool not found (apt-get install $tool)"; done
   case "$(uname -m)" in x86_64|aarch64) ;; *) die "unsupported architecture $(uname -m) (amd64 or arm64)" ;; esac
   if [[ -n "$BUNDLE" ]]; then
-    # Shows a damaged or altered bundle; authenticity rests on where the
-    # bundle came from (the guide).
+    verify_release_signature
+    # Shows a damaged or altered bundle; authenticity comes from the
+    # release signature above, or from the operator's own check (the guide).
     log "checking the bundle against SHA256SUMS"
     ( cd "$HERE" && sha256sum -c --quiet --strict SHA256SUMS ) || die "bundle files do not match SHA256SUMS: unpack a fresh copy"
   fi
