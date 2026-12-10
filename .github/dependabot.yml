@@ -7,6 +7,14 @@ updates:
       go-minor-and-patch:
         update-types: [minor, patch]
     # Pre-releases are not proposed while the current version is a release.
+  # Build-only module of the acme-ca image (step-ca and tools built from
+  # source, ADR-0056 amendment 2026-12-10): fixable high findings block releases.
+  - package-ecosystem: gomod
+    directory: /deploy/acme-ca/build
+    schedule: {interval: weekly}
+    groups:
+      acme-ca-go-minor-and-patch:
+        update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /
     schedule: {interval: weekly}

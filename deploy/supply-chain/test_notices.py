@@ -103,25 +103,36 @@ class NoticesTest(unittest.TestCase):
             self.assertTrue(c["name"] and c["version"] and c["license"] and c["source"], c)
 
     def test_acme_ca_binaries_are_listed_FR_CRT_03(self):
-        """FR-CRT-03, ADR-0056: the private ACME CA image's Go binaries, which the
-        SBOM scan lists without a licence, carry their licence and source here,
-        at the version of the step-ca base image pinned in deploy/acme-ca/Dockerfile."""
+        """FR-CRT-03, ADR-0056: the private ACME CA image's Go binaries carry
+        their licence and source here, at the upstream release tags that
+        deploy/acme-ca/build/go.mod requires and deploy/acme-ca/Dockerfile
+        builds and stamps as the version (ADR-0056 amendment of 2026-12-10)."""
         root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         extra = notices.load_extra(os.path.join(root, "deploy/supply-chain/extra-components.json"))
+        with open(os.path.join(root, "deploy/acme-ca/build/go.mod"), encoding="utf-8") as fh:
+            gomod = fh.read()
         with open(os.path.join(root, "deploy/acme-ca/Dockerfile"), encoding="utf-8") as fh:
-            base = re.search(r"^FROM (docker\.io/smallstep/step-ca:(\d+\.\d+\.\d+)-hsm@sha256:[0-9a-f]{64})$", fh.read(), re.M)
-        self.assertIsNotNone(base, "deploy/acme-ca/Dockerfile no longer starts from a pinned step-ca HSM build")
-        with open(os.path.join(root, "deploy/supply-chain/extra-components.json"), encoding="utf-8") as fh:
-            comment = json.load(fh)["_comment_acme-ca"]
-        self.assertIn(base.group(1), comment, "the acme-ca entries were read from another base image; re-read them")
+            dockerfile = fh.read()
+        # Unmodified upstream source: no replace directive swaps a module
+        # for another source.
+        self.assertNotRegex(gomod, r"(?m)^\s*replace\b")
         comps = {c["name"].split(" (")[0]: c for c in extra.get("acme-ca", [])}
         self.assertEqual(set(comps), {"step-ca", "step CLI", "step-kms-plugin"})
-        self.assertEqual(comps["step-ca"]["version"], base.group(2))
+        for name, module, arg in (("step-ca", "github.com/smallstep/certificates", "STEP_CA_VERSION"),
+                                  ("step CLI", "github.com/smallstep/cli", "STEP_CLI_VERSION"),
+                                  ("step-kms-plugin", "github.com/smallstep/step-kms-plugin",
+                                   "STEP_KMS_PLUGIN_VERSION")):
+            req = re.search(r"^\t" + re.escape(module) + r" v(\d+\.\d+\.\d+)\b", gomod, re.M)
+            self.assertIsNotNone(req, f"deploy/acme-ca/build/go.mod does not require a release of {module}")
+            self.assertEqual(comps[name]["version"], req.group(1), name)
+            self.assertIn(f"\nARG {arg}={req.group(1)}\n", dockerfile, f"{arg} differs from build/go.mod")
+            self.assertEqual(comps[name]["source"], f"https://{module}/archive/refs/tags/v{req.group(1)}.tar.gz")
         for c in comps.values():
             self.assertEqual(c["license"], "Apache-2.0", c)
             self.assertIn(c["version"], c["source"], c)
         text = notices.render({"registry.test/x/acme-ca@sha256:aa": {}}, extra)
-        self.assertIn("| step-kms-plugin (github.com/smallstep/step-kms-plugin) | 0.16.2 | Apache-2.0 |", text)
+        self.assertIn("| step-kms-plugin (github.com/smallstep/step-kms-plugin) | "
+                      + comps["step-kms-plugin"]["version"] + " | Apache-2.0 |", text)
 
 
 class GoModuleLicenceTest(unittest.TestCase):

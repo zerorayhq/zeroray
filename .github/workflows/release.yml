@@ -151,7 +151,7 @@ jobs:
           make images-multiarch SKIP_WEB_BUILD=1 PLATFORMS=linux/amd64,linux/arm64 \
             VERSION="$RELEASE_VERSION" IMAGE_PREFIX="$IMAGE_PREFIX" BUILDX_FLAGS=--push
       # Vulnerability scan of every pushed image for linux/amd64 and
-      # linux/arm64 (ADR-0078): a CRITICAL vulnerability with a fix and no
+      # linux/arm64 (ADR-0078): a CRITICAL or HIGH vulnerability with a fix and no
       # reviewed exception in deploy/supply-chain/vuln-exceptions.json stops
       # the run here, before the chart, the bundles, the signatures and the
       # GitHub release. The images are then in the registry under the release

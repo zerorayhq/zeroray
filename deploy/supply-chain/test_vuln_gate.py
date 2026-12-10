@@ -1,6 +1,7 @@
 """Tests for vuln_gate.py, the policy of the release image vulnerability scan
-(ADR-0078; specification section 8.4 supply chain, WS12 acceptance criterion
-"the vulnerability scan has no critical finding").
+(ADR-0078 with its amendment of 2026-12-10; specification section 8.4 supply
+chain, NFR-SEC-05, WS12 acceptance criterion "the vulnerability scan has no
+critical finding"; issue #275: fixable HIGH findings block as well).
 
     python3 -m unittest discover -s deploy/supply-chain -p 'test_*.py'
 """
@@ -98,7 +99,7 @@ class VulnGateTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertTrue(self.summary().startswith("FAIL: 1 critical with a fix"), self.summary())
         md = self.report_md()
-        self.assertIn("## Blocking: critical with a fix", md)
+        self.assertIn("## Blocking: critical or high with a fix", md)
         # One row for both platforms, and a pipe in the title cannot break the table.
         self.assertEqual(md.count("| ray | amd64, arm64 | CRITICAL | CVE-2026-1 |"), 1)
         self.assertIn("issue / with pipe", md)
@@ -108,35 +109,64 @@ class VulnGateTest(unittest.TestCase):
         rc = self.run_gate(self.both(report([vuln("CVE-2026-1", "x", "CRITICAL", status="fixed")])))
         self.assertEqual(rc, 1)
 
-    def test_critical_without_fix_and_high_with_fix_pass_supply_chain(self):
+    def test_high_with_fix_fails_NFR_SEC_05_supply_chain(self):
+        """Issue #275: a HIGH vulnerability with a fix blocks like a CRITICAL one."""
+        for kw in ({"fixed": "2.0"}, {"status": "fixed"}):
+            with self.subTest(**kw):
+                rc = self.run_gate(self.both(report([vuln("CVE-2026-3", "libbar", "HIGH", **kw)])))
+                self.assertEqual(rc, 1, self.stdout + self.stderr)
+                self.assertTrue(self.summary().startswith("FAIL: 0 critical with a fix, 1 high with a fix,"),
+                                self.summary())
+                md = self.report_md()
+                self.assertIn("## Blocking: critical or high with a fix", md)
+                self.assertEqual(md.count("| ray | amd64, arm64 | HIGH | CVE-2026-3 |"), 1)
+                self.assertIn("error: ray: HIGH CVE-2026-3 in libbar", self.stdout)
+
+    def test_without_fix_and_lower_severities_pass_NFR_SEC_05_supply_chain(self):
         rc = self.run_gate(self.both(report([
             vuln("CVE-2026-2", "libfoo", "CRITICAL", status="affected"),
-            vuln("CVE-2026-3", "libbar", "HIGH", "2.0"),
+            vuln("CVE-2026-3", "libbar", "HIGH", status="will_not_fix"),
             vuln("CVE-2026-4", "libbaz", "MEDIUM", "2.0"),
+            vuln("CVE-2026-5", "libqux", "LOW", "2.0"),
+            vuln("CVE-2026-6", "libquux", "UNKNOWN", "2.0"),
         ])))
         self.assertEqual(rc, 0, self.stdout + self.stderr)
-        self.assertEqual(self.summary(), "PASS: 0 critical with a fix, 1 high with a fix, 1 critical or high "
+        self.assertEqual(self.summary(), "PASS: 0 critical with a fix, 0 high with a fix, 2 critical or high "
                                          "without a fix, 0 excepted (2 platform images; Trivy v0.0.0, "
                                          "database 2026-12-05)")
         md = self.report_md()
-        self.assertIn("## High with a fix (reported)", md)
         self.assertIn("## Critical or high without a fix (reported)", md)
         self.assertNotIn("## Blocking", md)
-        self.assertIn("warning: ray: HIGH CVE-2026-3 in libbar", self.stdout)
+        self.assertNotIn("error:", self.stdout)
 
     def test_github_annotations_supply_chain(self):
         os.environ["GITHUB_ACTIONS"] = "true"
         self.run_gate(self.both(report([vuln("CVE-2026-1", "x", "CRITICAL", "2"),
                                         vuln("CVE-2026-3", "y", "HIGH", "2")])))
         self.assertIn("::error::ray: CRITICAL CVE-2026-1", self.stdout)
-        self.assertIn("::warning::ray: HIGH CVE-2026-3", self.stdout)
+        self.assertIn("::error::ray: HIGH CVE-2026-3", self.stdout)
+        # Critical findings come first in the log.
+        self.assertLess(self.stdout.index("CRITICAL CVE-2026-1"), self.stdout.index("HIGH CVE-2026-3"))
 
-    def test_high_log_lines_are_capped_supply_chain(self):
-        vulns = [vuln(f"CVE-2026-{100 + i}", "p", "HIGH", "2") for i in range(vuln_gate.MAX_HIGH_LINES + 5)]
-        self.assertEqual(self.run_gate(self.both(report(vulns))), 0)
-        self.assertEqual(self.stdout.count("warning: ray: HIGH"), vuln_gate.MAX_HIGH_LINES)
-        self.assertIn("5 more high vulnerabilities with a fix", self.stdout)
-        self.assertEqual(self.report_md().count("| HIGH |"), vuln_gate.MAX_HIGH_LINES + 5)
+    def test_blocking_log_lines_are_capped_supply_chain(self):
+        vulns = [vuln(f"CVE-2026-{100 + i}", "p", "HIGH", "2") for i in range(vuln_gate.MAX_LOG_LINES + 5)]
+        self.assertEqual(self.run_gate(self.both(report(vulns))), 1)
+        self.assertEqual(self.stdout.count("error: ray: HIGH"), vuln_gate.MAX_LOG_LINES)
+        self.assertIn("5 more blocking vulnerabilities with a fix", self.stdout)
+        self.assertEqual(self.report_md().count("| HIGH |"), vuln_gate.MAX_LOG_LINES + 5)
+
+    def test_exception_covers_high_with_fix_NFR_SEC_05_supply_chain(self):
+        self.write_exceptions([{"id": "CVE-2026-3", "images": ["acme-ca"], "package": "golang.org/x/net",
+                                "reason": "the vulnerable HTML parser is not reached by step-ca",
+                                "expires": "2027-01-31"}])
+        rep_ = report([vuln("CVE-2026-3", "golang.org/x/net", "HIGH", "0.60.0")])
+        rc = self.run_gate({("acme-ca", "linux/amd64"): rep_, ("acme-ca", "linux/arm64"): rep_})
+        self.assertEqual(rc, 0, self.stdout + self.stderr)
+        self.assertTrue(self.summary().startswith("PASS: 0 critical with a fix, 0 high with a fix, "
+                                                  "0 critical or high without a fix, 1 excepted"), self.summary())
+        self.assertIn("## Covered by an exception", self.report_md())
+        # Expired, the same exception no longer applies and the finding blocks again.
+        self.assertEqual(self.run_gate({("acme-ca", "linux/amd64"): rep_}, today=datetime.date(2027, 2, 1)), 1)
 
     def test_exception_covers_matching_image_and_package_supply_chain(self):
         self.write_exceptions([{"id": "CVE-2026-1", "images": ["ray"], "package": "libssl3t64",
@@ -261,7 +291,7 @@ class VulnGateTest(unittest.TestCase):
                                                     vuln("CVE-2026-5", "b", "LOW")]),
             ("controlplane", "linux/arm64"): report([]),
         })
-        self.assertEqual(rc, 0)
+        self.assertEqual(rc, 1)
         md = self.report_md()
         self.assertIn("| controlplane | linux/amd64 | `sha256:" + "b" * 64 + "` | debian 13.8 | 0 / 0 | 1 / 0 | 0 | 1 | 0 | 0 |", md)
         self.assertIn("| controlplane | linux/arm64 |", md)

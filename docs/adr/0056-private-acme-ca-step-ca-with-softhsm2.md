@@ -1,6 +1,6 @@
 # ADR-0056: Private ACME CA: step-ca with SoftHSM2
 
-- **Status:** accepted (owner decision on 2026-11-26)
+- **Status:** accepted (owner decision on 2026-11-26); decision 1 amended 2026-12-10 (issue #275)
 - **Date:** 2026-11-26
 - **Workstream:** WS12 (chart and image), WS11 (ACME client)
 - **Issue:** #115; specification change in MR !273
@@ -81,3 +81,46 @@ aligned in MR !273.
   token, issue the certificate and restart. Automating it is follow-up work if needed.
 - The split topology (ADR-0051) installs the CA with the management chart. Targets in other networks reach it
   through `acmeCA.service`.
+
+## Amendment of 2026-12-10: step-ca built from source (issue #275)
+
+**Context.** The upstream image `smallstep/step-ca:0.30.2-hsm` (2026-03-23) is still the newest HSM build. Its
+binaries are built with Go 1.26.1 and link outdated modules; the image scan of v0.1.0 found 51 HIGH and 2
+CRITICAL vulnerabilities with a fix in them (ADR-0078 amendment of 2026-12-10). Since that amendment fixable HIGH
+findings block the release, and waiting for upstream is not a plan. The upstream source tags are newer: step CLI
+v0.31.0 and step-kms-plugin v0.17.0; step-ca v0.30.2 is still the newest step-ca release.
+
+**Decision.** Decision 1 changes from "unmodified upstream image" to "unmodified upstream source":
+
+- `deploy/acme-ca/build/go.mod` is a build-only module (never imported by ZeroRay code, not part of the main
+  module) whose `tool` directives name `github.com/smallstep/certificates/cmd/step-ca` v0.30.2,
+  `github.com/smallstep/cli/cmd/step` v0.31.0 and `github.com/smallstep/step-kms-plugin` v0.17.0. It requires the
+  fixed versions of the vulnerable dependencies; `go.sum` pins every module and the Go checksum database
+  verifies them. It has no `replace` directive, so no upstream file is changed (checked by `test_notices.py`).
+  It keeps the `godebug` settings the upstream release binaries were built with (`go version -m`).
+- `deploy/acme-ca/Dockerfile` builds the three programs with the project's Go image (the same digest as the
+  control plane) and cross-compiles for linux/amd64 and linux/arm64 like the control plane: step-ca and
+  step-kms-plugin with CGO for PKCS#11, the step CLI without CGO, as upstream does. The build tag `noyubikey`
+  leaves out the YubiKey PIV KMS, which needs the PC/SC library and is not used by the chart; every other KMS
+  stays as upstream builds it (go.step.sm/crypto's other `no*kms` tags do not compile in this version).
+- The runtime is `debian:trixie-slim` (pinned by digest) with `apt-get upgrade` and only `ca-certificates`,
+  `curl` (the init script's ConfigMap update) and `softhsm2`, user `step` with UID and GID 1000 and home
+  `/home/step`, as in the upstream image. The upstream image's OpenSC, YubiHSM and PC/SC packages are gone; a
+  hardware HSM's module is mounted by the operator anyway (decision 2). The binaries carry no file capability,
+  so the copy step that removed `cap_net_bind_service` is gone.
+- The step CLI moves from 0.30.2 to 0.31.0, the release that requires step-ca 0.30.2 itself. The init script uses
+  only `step kms`, `step certificate create --kms` and `step certificate fingerprint`, which did not change.
+  `extra-components.json` and `LICENSES.md` name the three source tags; `test_notices.py` checks them against
+  `build/go.mod` and the Dockerfile's version arguments.
+- Dependabot does not watch `deploy/acme-ca/build` yet; updating it is part of the WS12 base image routine, and
+  the nightly scan reports any module that falls behind.
+
+**Consequences.**
+
+- The image has no CRITICAL and no fixable HIGH finding (Trivy v0.76.2, database of 2026-12-10), and the two pgx
+  exceptions are removed. Upgrading step-ca to a later release is a `go get -tool` of the new tag, a `go mod
+  tidy` and a bump of the version argument.
+- Each build compiles the three programs (a few minutes per platform without a build cache), including the
+  k3d install in CI.
+- The image is smaller and carries fewer Debian packages than the upstream one.
+

@@ -8,8 +8,8 @@
 # The images are those "make print-images" names: the three components and,
 # when deploy/acme-ca is on the commit, the chart's ACME CA (ADR-0056). Writes the per-image reports,
 # report.md and summary.txt to <out-dir> and exits non-zero when the policy
-# refuses the images (a critical vulnerability with a fix and no valid
-# exception) or the scan cannot run. Registry credentials come from the
+# refuses the images (a critical or high vulnerability with a fix and no
+# valid exception, ADR-0078) or the scan cannot run. Registry credentials come from the
 # Docker configuration (docker login); SCAN_INSECURE_REGISTRY=1 for a plain
 # HTTP registry such as the nightly job's local one.
 set -euo pipefail

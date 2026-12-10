@@ -1,24 +1,6 @@
 {
-  "_comment": "Reviewed exceptions of the release image vulnerability scan (ADR-0078), applied by vuln_gate.py. Two kinds. A vulnerability exception: id (the vulnerability ID as the scanner reports it), images (the image names it applies to, such as acme-ca), package (the package name as the scanner reports it), reason (why the finding does not affect ZeroRay and what removes it) and expires (YYYY-MM-DD, at most 180 days ahead). An end-of-life exception: \"eosl\": true, images, reason and expires (at most 90 days ahead); without one, an image whose operating system is past its end of life fails the scan. An expired entry no longer applies, so the finding blocks the release again until it is fixed or the entry is reviewed and renewed in a pull request.",
+  "_comment": "Reviewed exceptions of the release image vulnerability scan (ADR-0078), applied by vuln_gate.py. A CRITICAL or HIGH vulnerability with a fix, or an end-of-life base, blocks the release unless an entry here covers it. Two kinds. A vulnerability exception: id (the vulnerability ID as the scanner reports it), images (the image names it applies to, such as acme-ca), package (the package name as the scanner reports it), reason (why the finding does not affect ZeroRay and what removes it) and expires (YYYY-MM-DD, at most 180 days ahead). An end-of-life exception: \"eosl\": true, images, reason and expires (at most 90 days ahead); without one, an image whose operating system is past its end of life fails the scan. An expired entry no longer applies, so the finding blocks the release again until it is fixed or the entry is reviewed and renewed in a pull request.",
   "exceptions": [
-    {
-      "id": "CVE-2026-33815",
-      "images": [
-        "acme-ca"
-      ],
-      "package": "github.com/jackc/pgx/v5",
-      "reason": "pgx v5.8.0 is linked into the upstream step and step-ca binaries of smallstep/step-ca:0.30.2-hsm, the newest upstream image (2026-03-23), for step-ca's PostgreSQL database backend. The chart configures the badgerv2 backend (deploy/helm/zeroray/templates/acme-ca.yaml), so no PostgreSQL connection is ever opened and the pgx code is not reached. Removed when an upstream step-ca image with pgx 5.9.0 or later is pinned in deploy/acme-ca/Dockerfile.",
-      "expires": "2027-03-05"
-    },
-    {
-      "id": "CVE-2026-33816",
-      "images": [
-        "acme-ca"
-      ],
-      "package": "github.com/jackc/pgx/v5",
-      "reason": "pgx v5.8.0 is linked into the upstream step and step-ca binaries of smallstep/step-ca:0.30.2-hsm, the newest upstream image (2026-03-23), for step-ca's PostgreSQL database backend. The chart configures the badgerv2 backend (deploy/helm/zeroray/templates/acme-ca.yaml), so no PostgreSQL connection is ever opened and the pgx code is not reached. Removed when an upstream step-ca image with pgx 5.9.0 or later is pinned in deploy/acme-ca/Dockerfile.",
-      "expires": "2027-03-05"
-    },
     {
       "eosl": true,
       "images": [

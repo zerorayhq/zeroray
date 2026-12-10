@@ -57,7 +57,13 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 RUN --mount=type=cache,target=/go/pkg/mod ./image-licences.sh /out/licenses /out/controlplane
 
 FROM ${RUNTIME_IMAGE}
+# The runtime base is pinned by digest, but Debian's slim image lags behind
+# trixie's security updates; apt-get upgrade applies them at build time (the
+# SBOM records the versions), so a fixed CRITICAL or HIGH vulnerability in a
+# base package does not block the release scan until the next digest bump
+# (ADR-0078 amendment of 2026-12-10, issue #275).
 RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends ca-certificates softhsm2 \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --gid 65532 nonroot \
