@@ -245,7 +245,7 @@ func TestSingleNodeGetVerifiesSignature_NFR_OPS_01(t *testing.T) {
 		r.has(t, "no matching CertificateIdentity found", "COSIGN_TRUSTED_ROOT")
 	})
 	t.Run("missing signature file", func(t *testing.T) {
-		r := runGet(t, true, func(rel string) { os.Remove(filepath.Join(rel, "SHA256SUMS.sigstore.json")) }, "")
+		r := runGet(t, true, func(rel string) { _ = os.Remove(filepath.Join(rel, "SHA256SUMS.sigstore.json")) }, "")
 		r.failedBeforeUnpack(t, "cannot download SHA256SUMS.sigstore.json of release v0.9.0")
 		r.lacks(t, "cosign verify-blob")
 	})
@@ -262,7 +262,7 @@ func TestSingleNodeGetVerifiesSignature_NFR_OPS_01(t *testing.T) {
 		r.failedBeforeUnpack(t, "does not match the sha256 in the signed SHA256SUMS")
 	})
 	t.Run("stale files of an earlier run do not count", func(t *testing.T) {
-		r := runGet(t, true, func(rel string) { os.Remove(filepath.Join(rel, "SHA256SUMS.sigstore.json")) },
+		r := runGet(t, true, func(rel string) { _ = os.Remove(filepath.Join(rel, "SHA256SUMS.sigstore.json")) },
 			`mkdir -p "$WORKDIR"; echo '{}' > "$WORKDIR/SHA256SUMS.sigstore.json"; main`)
 		r.failedBeforeUnpack(t, "cannot download SHA256SUMS.sigstore.json")
 	})
@@ -329,7 +329,7 @@ func TestSingleNodeGetCosignDownload_NFR_OPS_01(t *testing.T) {
 // the installer.
 func TestSingleNodeGetSkipSignature_NFR_OPS_01(t *testing.T) {
 	t.Run("opt-out warns and installs", func(t *testing.T) {
-		r := runGet(t, false, func(rel string) { os.Remove(filepath.Join(rel, "SHA256SUMS.sigstore.json")) }, "",
+		r := runGet(t, false, func(rel string) { _ = os.Remove(filepath.Join(rel, "SHA256SUMS.sigstore.json")) }, "",
 			"ZERORAY_SKIP_SIGNATURE=1")
 		if r.err != nil {
 			t.Fatalf("get.sh failed: %v", r.err)
