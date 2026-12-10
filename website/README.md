@@ -12,7 +12,7 @@ python3 -m http.server -d website 8000
 | Path | What |
 | --- | --- |
 | `index.html` | home page: pitch, demo, installer, use case, how it works, features, comparison, pricing, FAQ, contact |
-| `security.html` | AI-generated, pre-1.0, not audited; architecture, threat model, residual risks, supply chain; how to report a vulnerability |
+| `security.html` | pre-1.0, not audited, how it was built; architecture, threat model, residual risks, supply chain; how to report a vulnerability |
 | `404.html` | not-found page for GitHub Pages (uses root-relative links, so it assumes the site is served at a domain root) |
 | `assets/config.js` | site settings: whether prices are shown, the contact address |
 | `assets/site.css`, `assets/site.js` | styles and small progressive enhancements (copy button, contact links); every page works without JavaScript |
@@ -34,7 +34,8 @@ Edit `assets/config.js`:
 - No social-media links or share buttons.
 - No invented customers, testimonials, numbers or certifications. No compliance claims: NIS2 and DORA appear
   only as "helps you meet access-control and logging duties".
-- Every page says that ZeroRay is AI-generated, pre-1.0 and not independently audited.
+- The home page says that ZeroRay is pre-1.0 and not independently audited. That it was built by AI coding agents is
+  stated once, on the security page and in the FAQ, not as a headline (owner, 10 December).
 - Do not promise features that are not built; check the specification and the open issues first.
 - Prices are provisional until the maintainer approves them.
 

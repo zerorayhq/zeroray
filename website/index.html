@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ZeroRay – self-hosted browser access for staff and contractors</title>
-  <meta name="description" content="Open-source, self-hosted zero-trust access. Give staff and external contractors browser access to web apps, RDP, SSH and VNC, with per-app policies and every session recorded. No VPN, no client, no inbound firewall rules.">
+  <title>ZeroRay – a VPN opens your network, ZeroRay opens one app</title>
+  <meta name="description" content="Open-source, self-hosted access to internal apps from the browser. Remote staff, contractors and partners open only the web apps, remote desktops and servers they need, each behind its own conditions, every session recorded. No VPN, no client, no inbound ports.">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#01042a">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="ZeroRay – self-hosted browser access for staff and contractors">
+  <meta property="og:title" content="ZeroRay – a VPN opens your network, ZeroRay opens one app">
   <meta property="og:description" content="Web apps, RDP, SSH and VNC in the browser. Per-app policies, your identity provider, every session recorded. Open source, self-hosted.">
   <meta property="og:image" content="assets/social-preview.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -28,10 +28,11 @@
   <div class="wrap">
     <a class="brand" href="./" aria-label="ZeroRay home"><img src="assets/zeroray-logo-white.svg" alt="ZeroRay" width="115" height="30"></a>
     <nav class="nav" aria-label="Main">
-      <a href="#use-case">Use case</a>
+      <a href="#use-case">Why not a VPN</a>
       <a href="#how">How it works</a>
       <a href="#features">Features</a>
       <a href="#videos">Videos</a>
+      <a href="#roadmap">Roadmap</a>
       <a href="#pricing">Pricing</a>
       <a href="security.html">Security</a>
       <a href="contact.html">Contact</a>
@@ -49,10 +50,10 @@
       <div class="eyebrow">
         <span class="tag">Open source · AGPL-3.0</span>
         <span class="tag">Self-hosted</span>
-        <a class="tag" href="security.html">AI-generated · pre-1.0 · not yet audited</a>
+        <a class="tag" href="security.html">pre-1.0 · not yet audited</a>
       </div>
-      <h1 id="hero-title">Let contractors in. <span class="beam">Keep your network closed.</span></h1>
-      <p class="lede">ZeroRay gives staff, contractors and third-party vendors browser access to exactly the internal systems they need: web apps, remote desktop, SSH and VNC. Every session is checked against a policy and recorded. No VPN, no client, no inbound firewall rules, and it all runs on your own servers.</p>
+      <h1 id="hero-title">A VPN opens your network. <span class="beam">ZeroRay opens one app.</span></h1>
+      <p class="lede">Remote employees, contractors, partners and your service provider open exactly the internal web apps, remote desktops and servers they need, in the browser, and nothing else. Each app has its own conditions: a second factor, browser, country, time of day, or a check against your own systems. Sessions can be recorded. Nothing to install, no inbound ports, and it runs on your own servers.</p>
       <div class="hero-cta">
         <a class="btn btn-primary" href="#install">Install it on one server</a>
         <a class="btn btn-ghost" href="contact.html?topic=pilot" data-contact="pilot">Talk to us about a pilot</a>
@@ -77,7 +78,7 @@
 <div class="honesty" role="note">
   <div class="wrap">
     <strong>Straight talk:</strong>
-    <span>ZeroRay was written by AI coding agents under one maintainer's direction. It is pre-1.0 and has not had an independent security audit.</span>
+    <span>ZeroRay is pre-1.0 and has not had an independent security audit yet.</span>
     <a href="security.html">What that means for you</a>
   </div>
 </div>
@@ -86,13 +87,13 @@
   <div class="wrap">
     <div class="usecase">
       <div>
-        <span class="kicker">The use case</span>
-        <h2 id="uc-title">A contractor needs one application. Not your whole network.</h2>
-        <p>A VPN account hands an outsider a network address inside your perimeter, a client to install and support, and very little record of what happened. ZeroRay turns that around: the contractor gets a link, signs in through your identity provider with multi-factor authentication, and sees only the applications you published to them, in the browser.</p>
-        <p>You decide the conditions, and you can play back every remote session afterwards. The data, the recordings and the keys stay on your servers.</p>
+        <span class="kicker">Why not just a VPN?</span>
+        <h2 id="uc-title">A VPN asks one question: are you on the network?</h2>
+        <p>Once connected, a laptop you do not manage has an address inside your perimeter and can reach far more than the one system its user needed. You support a client on every device, and you learn little about what happened. ZeroRay asks per application, every time: who is this, with which second factor, from which country, in which browser, at what hour, and does your EDR or HR system agree? People get a link, sign in through your identity provider and see only the applications you published to them.</p>
+        <p>The answer is re-checked during the session, so a revoked yes ends it within seconds. Remote sessions can be played back afterwards, and the data, recordings and keys stay on your servers.</p>
       </div>
       <ol class="steps">
-        <li><strong>Put the contractor's people in a group</strong><span>in Keycloak or Microsoft Entra ID, with the second factor you require, including security keys.</span></li>
+        <li><strong>Put people in a group</strong><span>in Keycloak or Microsoft Entra ID, with the second factor you require, including security keys.</span></li>
         <li><strong>Publish one application to that group</strong><span>a web app, a Windows server over RDP, a Linux host over SSH, a machine panel over VNC.</span></li>
         <li><strong>Set the conditions</strong><span>country, IP range, time window, browser, or a call to your own risk or EDR system.</span></li>
         <li><strong>They work in the browser</strong><span>nothing to install, nothing routed into your network.</span></li>
@@ -102,8 +103,8 @@
 
     <div class="audiences">
       <div class="audience">
-        <h3>Organisations under NIS2 or DORA</h3>
-        <p>Controlled, logged access for staff and third parties helps you meet your access-control and logging duties, on infrastructure you operate yourself.</p>
+        <h3>Mid-size organisations</h3>
+        <p>Remote staff, contractors and partners each get the few apps they need instead of a VPN account. Controlled, logged access helps you meet NIS2 or DORA access-control and logging duties, on infrastructure you operate yourself.</p>
       </div>
       <div class="audience">
         <h3>Managed service providers</h3>
@@ -328,6 +329,57 @@
   </div>
 </section>
 
+<section id="trust" aria-labelledby="trust-title">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="kicker">Open, tested, supported</span>
+      <h2 id="trust-title">Nothing hidden, nothing held back.</h2>
+      <p>You are trusting an access gateway with your network, so you should be able to check every part of it.</p>
+    </div>
+    <div class="features features-4">
+      <div class="feature">
+        <h3>Open source, all of it</h3>
+        <p>Every line is on GitHub under AGPL-3.0, and every feature on this page is in it. You can read the code and build every image yourself.</p>
+      </div>
+      <div class="feature">
+        <h3>Designed in the open</h3>
+        <p>A public specification with numbered requirements, more than seventy architecture decision records and a threat model with trust boundaries and residual risks.</p>
+      </div>
+      <div class="feature">
+        <h3>Tested on every change</h3>
+        <p>Unit, contract, end-to-end and browser tests run in public CI on every change, and an automated tour clicks through the whole product on a fresh Kubernetes installation.</p>
+      </div>
+      <div class="feature">
+        <h3>Backed by a company</h3>
+        <p>ZeroRay is developed and supported by 500 miles s.r.o., a company registered in the Czech Republic, in the EU. Support plans with response times, guided pilots and proper invoices.</p>
+      </div>
+    </div>
+    <p class="fine">ZeroRay is pre-1.0 and has not yet had an independent security audit. The <a href="security.html">security page</a> says what that means and what we have done instead.</p>
+  </div>
+</section>
+
+<section id="roadmap" class="alt" aria-labelledby="roadmap-title">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="kicker">Roadmap</span>
+      <h2 id="roadmap-title">Our road to 1.0.</h2>
+      <p>What is already in your hands, what we are working on now, and what has to happen before we call ZeroRay 1.0. No dates, because we would rather ship it right. Progress is public in our <a href="https://github.com/zerorayhq/zeroray/milestones">GitHub milestones</a>.</p>
+    </div>
+    <ol class="roadmap">
+      <li class="rm-done"><span class="rm-badge">Done</span><div><h3>Stable release 0.1.0</h3><p>Released in December 2026, with release notes, a Helm chart and a one-command installer for a single server.</p></div></li>
+      <li class="rm-done"><span class="rm-badge">Done</span><div><h3>Signed images and SBOMs</h3><p>Every release image and the Helm chart are signed keylessly with Sigstore, with SBOMs, a vulnerability scan and signed checksums.</p></div></li>
+      <li class="rm-done"><span class="rm-badge">Done</span><div><h3>Tested end to end</h3><p>An automated tour clicks through every feature of the product on a fresh Kubernetes installation in CI.</p></div></li>
+      <li class="rm-done"><span class="rm-badge">Done</span><div><h3>Monitoring</h3><p>Prometheus metrics, ready-made Grafana dashboards and alert rules.</p></div></li>
+      <li class="rm-done"><span class="rm-badge">Done</span><div><h3>Backup and restore</h3><p>Documented backup and restore of the database and the keys that protect it.</p></div></li>
+      <li class="rm-progress"><span class="rm-badge">In progress</span><div><h3>Stable management API and OpenTofu provider</h3><p>A versioned API v1 you can automate against, with safe upgrades between releases, and an OpenTofu provider on top of it.</p></div></li>
+      <li class="rm-progress"><span class="rm-badge">In progress</span><div><h3>High availability</h3><p>The data plane already runs as several replicas; the control plane follows.</p></div></li>
+      <li class="rm-progress"><span class="rm-badge">In progress</span><div><h3>Full documentation and support policy</h3><p>Operator and user guides for every feature, and a published support and security-fix policy per release.</p></div></li>
+      <li class="rm-planned"><span class="rm-badge">Planned</span><div><h3>Shaped by pilot customers</h3><p>The next features come from what our first pilots need in their own environments.</p></div></li>
+      <li class="rm-planned"><span class="rm-badge">Planned</span><div><h3>Independent security audit</h3><p>An external review of the code and the architecture before we call it 1.0.</p></div></li>
+    </ol>
+  </div>
+</section>
+
 <section id="compare" aria-labelledby="compare-title">
   <div class="wrap">
     <div class="section-head">
@@ -373,36 +425,36 @@
         <ul>
           <li>The full product, no feature limits</li>
           <li>Single-server installer and Helm chart</li>
-          <li>Community help on GitHub</li>
+          <li>Fixes in the latest release, community help on GitHub</li>
           <li>Public specification and decision records</li>
         </ul>
         <a class="btn btn-outline" href="https://github.com/zerorayhq/zeroray">Get it on GitHub</a>
       </div>
       <div class="plan featured">
-        <h3>Business</h3>
+        <h3>Paid support</h3>
         <p class="who">Organisations that run ZeroRay in production and want help when it matters.</p>
         <p class="price">€4 <small>per user / month</small></p>
         <p class="price-note">minimum €2,400 per year</p>
         <p class="price-alt">Ask for a quote</p>
         <ul>
-          <li>Support by e-mail, next-business-day response target</li>
+          <li>Response within 1 business day, critical issues within 4 business hours (Central European Time)</li>
+          <li>Security and critical fixes for the current and the previous minor version</li>
           <li>Help with upgrades</li>
-          <li>Long-term support builds</li>
           <li>Everything in Community</li>
         </ul>
         <a class="btn btn-accent" href="contact.html?topic=sales" data-contact="sales">Talk to us</a>
       </div>
       <div class="plan">
         <h3>Enterprise</h3>
-        <p class="who">Organisations that need a commercial licence or a faster response.</p>
+        <p class="who">Organisations that need a commercial licence or long-term support releases.</p>
         <p class="price">€9 <small>per user / month</small></p>
         <p class="price-note">minimum €12,000 per year</p>
         <p class="price-alt">Ask for a quote</p>
         <ul>
           <li>Commercial licence instead of AGPL obligations</li>
-          <li>4-hour response target for critical issues in business hours (Central European Time)</li>
+          <li>Long-term support releases, supported for 24 months (from 1.0)</li>
           <li>Enterprise features as they ship</li>
-          <li>Everything in Business</li>
+          <li>Everything in Paid support</li>
         </ul>
         <a class="btn btn-outline" href="contact.html?topic=sales" data-contact="sales">Talk to us</a>
       </div>
@@ -410,7 +462,7 @@
     <div class="pilot">
       <div>
         <h3>Guided pilot, four weeks</h3>
-        <p>We set ZeroRay up with you in your environment for one real use case, connect your identity provider and agree on what success looks like.<span class="price-note" style="color:#c9cff5"> The fee is credited against your first year of Business or Enterprise.</span></p>
+        <p>We set ZeroRay up with you in your environment for one real use case, connect your identity provider and agree on what success looks like.<span class="price-note" style="color:#c9cff5"> The fee is credited against your first year of Paid support or Enterprise.</span></p>
       </div>
       <div>
         <p class="price">€3,000</p>
@@ -437,8 +489,8 @@
         <p>Only if you modify ZeroRay and offer the modified version to users over a network; then they are entitled to your modified source. Running it unmodified for your own organisation creates no such obligation. If that condition does not work for you, the Enterprise plan includes a commercial licence.</p>
       </details>
       <details>
-        <summary>Who wrote ZeroRay?</summary>
-        <p>AI coding agents, working from a specification and directed, reviewed and paid for by one maintainer. The specification, more than fifty architecture decision records and the instructions the agents follow are all in the repository, so you can see how it was built.</p>
+        <summary>Who is behind ZeroRay?</summary>
+        <p>500 miles s.r.o., a company registered in the Czech Republic, develops ZeroRay and sells support and pilots. We build it with AI coding agents working from a public specification; every change goes through an independent review and the full test suite before it merges. The specification, decision records and the agents' instructions are all in the repository.</p>
       </details>
       <details>
         <summary>Is it ready for production?</summary>
@@ -463,7 +515,7 @@
 <section class="cta" id="contact" aria-labelledby="cta-title">
   <div class="wrap">
     <h2 id="cta-title">See it with your own systems.</h2>
-    <p>Install it on one server this afternoon, or let us run a four-week pilot with you on a real contractor-access case.</p>
+    <p>Install it on one server this afternoon, or let us run a four-week pilot with you on a real access case of yours.</p>
     <div class="hero-cta">
       <a class="btn btn-primary" href="#install">Install it on one server</a>
       <a class="btn btn-ghost" href="contact.html?topic=pilot" data-contact="pilot">Talk to us about a pilot</a>
@@ -479,7 +531,7 @@
     <div class="footer-grid">
       <div class="footer-brand">
         <img src="assets/zeroray-logo-white.svg" alt="ZeroRay" width="107" height="28">
-        <p>Self-hosted, clientless zero-trust access. Open source under AGPL-3.0. Written by AI agents, steered by a human.</p>
+        <p>Self-hosted, clientless zero-trust access. Open source under AGPL-3.0.</p>
       </div>
       <div>
         <h3>Product</h3>
