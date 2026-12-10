@@ -77,6 +77,36 @@ export async function waitOnline(api: AdminApi, group: string, n = 1, timeout = 
   return online;
 }
 
+/**
+ * Waits until group has n online rays and each of them holds a tunnel to
+ * every online data plane replica, and returns them. A replica balances a
+ * group's new streams only across the rays it holds a tunnel to (section
+ * 5.4; it relays only when it holds none), so a ray is usable from every
+ * replica only with a tunnel there; the ray spreads its tunnels over the
+ * replicas (ADR-0080), which can take a few redials after it comes online.
+ */
+export async function waitOnEveryReplica(api: AdminApi, group: string, n = 1, timeout = 120_000): Promise<Ray[]> {
+  let online: Ray[] = [];
+  let missing = '';
+  await expect
+    .poll(
+      async () => {
+        const replicas = (await api.list<{ name: string; state: string }>('/dataplanes')).filter((d) => d.state === 'online').map((d) => d.name);
+        online = (await raysOf(api, group)).filter((r) => r.state === 'online');
+        const gaps = online.flatMap((r) => {
+          const held = new Set((r.tunnels ?? []).map((t) => t.dataplane_replica));
+          const lack = replicas.filter((d) => !held.has(d));
+          return lack.length > 0 ? [`${r.name} lacks ${lack.join(', ')}`] : [];
+        });
+        missing = gaps.join('; ');
+        return replicas.length > 0 && online.length >= n && gaps.length === 0;
+      },
+      { timeout, intervals: [1_000], message: `online rays of the run-scoped group with a tunnel to every online data plane replica (${missing || 'none missing'})` },
+    )
+    .toBe(true);
+  return online;
+}
+
 /** Registers revoking and deleting every ray of group (before the group itself goes). */
 export function cleanupRays(api: AdminApi, group: string, cleanup: (label: string, fn: () => Promise<void>) => void): void {
   cleanup('revoke and delete the rays of the group', async () => {
