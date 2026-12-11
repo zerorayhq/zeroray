@@ -590,7 +590,7 @@ export const cs: Record<MessageKey, string> = {
   "policy.allExplain": "Musí platit všechny následující.",
   "policy.anyExplain": "Musí platit alespoň jedna z následujících.",
   "policy.default": "Výchozí ({value})",
-  "policy.hygiene": "Prohlížeč a operační systém hlásí zařízení uživatele a lze je podvrhnout. Používejte je jako signály hygieny, ne jako důkaz stavu zařízení.",
+  "policy.hygiene": "Prohlížeč a operační systém hlásí zařízení uživatele a lze je podvrhnout. Používejte je jako signály hygieny, ne jako důkaz stavu zařízení. ZeroRay neověřuje, zda je zařízení spravované.",
   "policy.type.all": "Všechny (A)",
   "policy.type.any": "Kterákoli (NEBO)",
   "policy.type.not": "Ne",

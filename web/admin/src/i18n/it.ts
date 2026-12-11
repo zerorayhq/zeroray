@@ -590,7 +590,7 @@ export const it: Record<MessageKey, string> = {
   "policy.allExplain": "Devono essere soddisfatte tutte le condizioni seguenti.",
   "policy.anyExplain": "Deve essere soddisfatta almeno una delle condizioni seguenti.",
   "policy.default": "Predefinito ({value})",
-  "policy.hygiene": "Browser e sistema operativo vengono comunicati dal dispositivo dell'utente e possono essere falsificati. Usali come segnali di igiene, non come prova dello stato del dispositivo.",
+  "policy.hygiene": "Browser e sistema operativo vengono comunicati dal dispositivo dell'utente e possono essere falsificati. Usali come segnali di igiene, non come prova dello stato del dispositivo. ZeroRay non verifica se un dispositivo è gestito.",
   "policy.type.all": "Tutte (AND)",
   "policy.type.any": "Almeno una (OR)",
   "policy.type.not": "Non",

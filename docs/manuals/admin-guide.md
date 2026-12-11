@@ -425,7 +425,8 @@ Condition types:
 | **Temporary access (approved request)** | The user holds an approved, unexpired, unrevoked temporary grant for this application. Makes the application requestable in the portal; *Maximum duration (hours)* limits requests (section 22) |
 
 Browser and operating system are reported by the user's device and can be forged. Use them as hygiene
-signals, not as proof of device state.
+signals, not as proof of device state. ZeroRay does not check whether a device is managed; the
+[trust model and limits](../security/trust-model.md) explains this and the other boundaries of the design.
 
 A typical policy for an internal application: **All of** { *Groups* `engineering`, *Multi-factor
 authentication* `otp`, `hwk` }. Keep group names and MFA methods exactly as your identity provider sends them.
