@@ -28,6 +28,19 @@ reference their phase 0 issue. The owner approves the contracts as part of gate 
 6. **Review and merge.** The pull request needs passing CI and reviewer approval like any other.
    Consumers then adopt the change in their own workstreams.
 
+## Compatibility of the public OpenAPI contracts
+
+The Admin API (IF-1) and the webhook API (IF-9) are public: scripts, external systems and the OpenTofu provider
+depend on them. [ADR-0083](docs/adr/0083-admin-api-v1-compatibility-policy.md) defines what `/api/admin/v1`
+promises, what counts as breaking, how elements are deprecated (`deprecated: true` with `x-sunset`) and how
+`info.version` is raised; the same rules guard the enrollment API (IF-4) and the portal API (IF-6).
+`make lint` compares `api/openapi/*.yaml` with the copies of the last release in `api/compat/baseline/` and fails
+on a breaking change, on a missing `info.version` bump and on a deprecation without sunset. Before release 1.0.0
+a breaking change approved under step 4 above is recorded in `api/compat/accepted-breaking-changes.yaml` with
+the approving issue; from 1.0.0 on an Admin API entry also needs an ADR. Semantic changes that the schema does
+not show (defaults, error codes, roles, merge patch rules of ADR-0075) are breaking too and are the reviewer's
+to catch.
+
 ## Ownership
 
 | Path | Editor |
