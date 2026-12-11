@@ -50,7 +50,9 @@ install_previous() {
     docker build -q -f "$PREV_DIR/deploy/targets/Dockerfile" --target "$b" -t "zeroray/target-$b:$PREV_TAG" "$PREV_DIR/deploy/targets" >/dev/null
   done
   log "installing $PREV_REF with its own k3d-install.sh"
-  ( cd "$PREV_DIR" && IMAGE_TAG=$PREV_TAG SKIP_BUILD=1 SKIP_PORTAL_BUILD=1 TOUR_KIT=0 BACKUP_DRILL=0 \
+  # TARGET_TAG: the Compose files of the previous release name the sample
+  # targets zeroray/target-*:${ZERORAY_TARGET_TAG:-ci} (deploy/ci/e2e-ray.sh).
+  ( cd "$PREV_DIR" && IMAGE_TAG=$PREV_TAG TARGET_TAG=$PREV_TAG SKIP_BUILD=1 SKIP_PORTAL_BUILD=1 TOUR_KIT=0 BACKUP_DRILL=0 \
       "$PREV_DIR/deploy/ci/k3d-install.sh" )
 }
 
