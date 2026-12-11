@@ -1342,8 +1342,8 @@ setup_tour_kit() {
 # describes. The account can sign in only while the setting
 # break_glass.enabled is on, which stays off: the tour feature turns it on
 # for its run and off again. apply_tour_break_glass_secret writes the Secret
-# once the control plane namespace exists (after the install, and again
-# after the restore of the backup drill, which deletes the namespace); the
+# once the control plane namespace exists (after the install; the backup
+# drill saves and applies it again around its restore); the
 # control plane container waits for it. The tour secrets get the user name,
 # password and TOTP secret as break_glass (write_e2e_env); nothing of it is
 # printed.
@@ -1479,23 +1479,60 @@ YAML
 # when a pruning checkpoint exists), and with the edge link both data
 # plane replicas ready again (they join with the restored token against the
 # restored CA), and the private ACME CA back with the same root (its keys
-# come from its restored token). The end-to-end flows afterwards run on the
-# restored system.
+# come from its restored token). Run from main (BACKUP_DRILL=1), the
+# end-to-end flows afterwards run on the restored system. The session recordings in the bundled MinIO are part of
+# the backup; with DRILL_RECORDING=1 (deploy/ci/k3d-backup-drill.sh, after
+# the feature tour made recordings) the drill also replays a complete
+# recording before the backup and requires the same bytes and a passed
+# integrity check after the restore (issue #261), and requires every ray
+# that was online before to be online again.
+DRILL_RECORDING=${DRILL_RECORDING:-0}
 check_backup_restore() {
   [[ "$BACKUP_DRILL" == "1" ]] || { log "BACKUP_DRILL=0: backup and restore drill skipped"; return 0; }
   log "drill: backup, delete the installation, restore"
-  local fp_before fp_after acme_before acme_after
+  local fp_before fp_after acme_before acme_after rec_id="" rays_before="" idp_id=$IDP_ID
   fp_before=$("$KUBECTL" -n "$CP_NS" exec deploy/zeroray-controlplane -c controlplane -- \
     /usr/local/bin/controlplane pki trust-bundle -fingerprint)
   acme_before=$("$KUBECTL" -n "$CP_NS" get configmap zeroray-acme-ca-root -o jsonpath='{.data.ca\.crt}')
+  if [[ "$DRILL_RECORDING" == "1" ]]; then
+    start_admin_api
+    rec_id=$(admin_api GET '/recordings?limit=100' | python3 -c '
+import json, sys
+items = [r for r in json.load(sys.stdin)["items"] if r["state"] == "complete"]
+# Prefer one whose last integrity check passed, so a recording that a fault
+# injection of the tour damaged does not fail the drill.
+items.sort(key=lambda r: (r.get("integrity") or {}).get("verified") is not True)
+print(items[0]["id"] if items else "")')
+    [[ -n "$rec_id" ]] || { stop_admin_api; die "drill: no complete recording to replay (the feature tour's recordings features make one)"; }
+    replay_recording "$rec_id" "$WORK/replay-before.bin" || { stop_admin_api; die "drill: replay of recording $rec_id failed before the backup"; }
+    rays_before=$(online_rays)
+    [[ -n "$rays_before" ]] || { stop_admin_api; die "drill: no ray is online before the backup (the tour kit ray should be)"; }
+    [[ -n "$idp_id" ]] || idp_id=$(admin_api GET /identity-providers | python3 -c '
+import json, sys
+print(next((p["id"] for p in json.load(sys.stdin)["items"]), ""))')
+    stop_admin_api
+    log "drill: replayed recording $rec_id ($(wc -c < "$WORK/replay-before.bin") bytes); online rays: ${rays_before:-none}"
+  fi
   # Both parts under $WORK, which the EXIT trap removes; --same-place
   # because the drill restores at once and keeps nothing.
   KUBECTL="$KUBECTL" "$ROOT/deploy/backup/backup.sh" --same-place "$WORK/backup/data" "$WORK/backup/secrets"
+  # The tour's break-glass account (prepare_tour_break_glass) is a Secret of
+  # the test setup that the control plane's environment refers to.
+  local tour_secret="$WORK/backup/tour-break-glass.json"
+  if "$KUBECTL" -n "$CP_NS" get secret "$TOUR_BREAK_GLASS_SECRET" >/dev/null 2>&1; then
+    ( umask 077; "$KUBECTL" -n "$CP_NS" get secret "$TOUR_BREAK_GLASS_SECRET" -o json | python3 -c '
+import json, sys
+s = json.load(sys.stdin)
+s["metadata"] = {"name": s["metadata"]["name"], "namespace": s["metadata"]["namespace"]}
+json.dump(s, sys.stdout)' > "$tour_secret" )
+  fi
   "$HELM" uninstall "$RELEASE" --namespace "$RELEASE_NS" --wait --timeout "$TIMEOUT" >/dev/null
   "$KUBECTL" delete namespace "$CP_NS" "$DP_NS" "$IDP_NS" --wait --timeout "$TIMEOUT" >/dev/null
+  # A ray seen after this time has connected to the restored installation.
+  local restored_at; restored_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   log "drill: installation deleted; restoring"
   RELEASE="$RELEASE" RELEASE_NS="$RELEASE_NS" KUBECTL="$KUBECTL" "$ROOT/deploy/backup/restore.sh" secrets "$WORK/backup/secrets"
-  apply_tour_break_glass_secret
+  if [[ -s "$tour_secret" ]]; then "$KUBECTL" apply -f "$tour_secret" >/dev/null; fi
   "$HELM" upgrade --install "$RELEASE" "$CHART" --namespace "$RELEASE_NS" --create-namespace \
     "${HELM_ARGS[@]}" --set controlplane.replicas=0 --set acmeCA.replicas=0 --timeout "$TIMEOUT" >/dev/null
   "$KUBECTL" -n "$CP_NS" rollout status statefulset/zeroray-postgresql --timeout "$TIMEOUT" >/dev/null
@@ -1516,9 +1553,26 @@ check_backup_restore() {
   fi
   rm -f "$WORK/admin-auth.header"
   start_admin_api
-  [[ -z "$IDP_ID" ]] || admin_api GET "/identity-providers/$IDP_ID" >/dev/null \
-    || { stop_admin_api; die "identity provider $IDP_ID is missing after the restore"; }
+  [[ -z "$idp_id" ]] || admin_api GET "/identity-providers/$idp_id" >/dev/null \
+    || { stop_admin_api; die "identity provider $idp_id is missing after the restore"; }
   admin_api GET /audit-events:verify > "$WORK/audit-verify.json" || { stop_admin_api; die "audit chain verification failed after the restore"; }
+  if [[ -n "$rec_id" ]]; then
+    replay_recording "$rec_id" "$WORK/replay-after.bin" \
+      || { stop_admin_api; die "drill: recording $rec_id from before the backup cannot be replayed after the restore"; }
+    cmp -s "$WORK/replay-before.bin" "$WORK/replay-after.bin" \
+      || { stop_admin_api; die "drill: replay of recording $rec_id after the restore differs from before"; }
+    [[ "$(admin_api GET "/recordings/$rec_id" | python3 -c 'import json,sys; print(json.load(sys.stdin)["integrity"]["verified"])')" == "True" ]] \
+      || { stop_admin_api; die "drill: recording $rec_id does not verify against the audit chain after the restore"; }
+    log "drill: recording $rec_id replays with the same bytes and verifies after the restore"
+    local ray missing
+    for _ in $(seq 60); do
+      missing=""
+      for ray in $rays_before; do grep -qx "$ray" <<<"$(online_rays "$restored_at")" || missing+=" $ray"; done
+      [[ -z "$missing" ]] && break
+      sleep 5
+    done
+    [[ -z "$missing" ]] || { stop_admin_api; die "drill: rays not online again 5 minutes after the restore:$missing"; }
+  fi
   stop_admin_api
   python3 -c '
 import json, sys
@@ -1532,6 +1586,35 @@ print("audit chain after restore: valid=%s events=%s checkpoint_signature=%s" % 
 sys.exit(0 if ok else 1)' "$WORK/audit-verify.json" || die "audit chain is not valid after the restore"
   rm -rf -- "$WORK/backup"
   log "drill: restore passed (same CA $fp_after, identity provider and audit chain intact)"
+}
+
+# replay_recording <id> <file>: starts an audited replay (FR-REC-04) and
+# writes the decrypted recording stream to <file>; the control plane checks
+# every chunk against the audit chain while it serves it (FR-REC-03).
+replay_recording() {
+  local token
+  token=$(admin_api POST "/recordings/$1:replay" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])') || return 1
+  ( umask 077; printf 'Zeroray-Replay-Token: %s\n' "$token" > "$WORK/replay-token.header" )
+  curl -sS --fail-with-body --max-time 120 --cacert "$WORK/controlplane-ca.crt" -H "@$WORK/admin-auth.header" \
+    -H "@$WORK/replay-token.header" -o "$2" "https://localhost:$ADMIN_LOCAL_PORT/api/admin/v1/recordings/$1/stream" || return 1
+  rm -f "$WORK/replay-token.header"
+  [[ -s "$2" ]]
+}
+
+# online_rays [since]: IDs of the rays in state online, one per line; with
+# an RFC 3339 UTC time only those whose last_seen_at is at or after it, that
+# is, rays that reported a tunnel to the restored installation.
+online_rays() {
+  admin_api GET '/rays?limit=200' | python3 -c '
+import datetime, json, sys
+since = datetime.datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00")) if len(sys.argv) > 1 else None
+for r in json.load(sys.stdin)["items"]:
+    seen = r.get("last_seen_at")
+    if r.get("state") != "online":
+        continue
+    if since and not (seen and datetime.datetime.fromisoformat(seen.replace("Z", "+00:00")) >= since):
+        continue
+    print(r["id"])' "$@"
 }
 
 main() {

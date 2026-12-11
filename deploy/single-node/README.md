@@ -269,6 +269,7 @@ Rerunning the script is safe: finished steps are skipped. Settings are environme
 | `NODE_NAME` | the node of an existing K3s, else the host name | K3s node name, pinned in `/etc/rancher/k3s/config.yaml.d/40-zeroray-node-name.yaml` (see [Host name changes](#host-name-changes)) |
 | `REALM_DISPLAY_NAME` | `ZeroRay` | Name the Keycloak login and account pages show (letters, digits, spaces, `.`, `-`, `_`, parentheses; at most 64). Unset, a rerun replaces only the test fixture's development wording and keeps a name you gave the realm in Keycloak's console; set, it always applies |
 | `STATE_DIR` | `/var/lib/zeroray-install` | Install state (mode 0700) |
+| `RESTORE_DATA_DIR`, `RESTORE_SECRETS_DIR` | empty | The two parts of a backup made with `backup/backup.sh`: install from them instead of starting empty, see [Backup and restore](#backup-and-restore). Only on a host without an installation |
 | `RESET` | empty | `1` deletes the earlier installation and all its data first |
 | `UNINSTALL` | empty | `1` removes the installation instead of installing; see [Remove or start over](#remove-or-start-over) (with `UNINSTALL_DATA`, `UNINSTALL_K3S`, `UNINSTALL_UNMARKED`, `DRY_RUN`) |
 
@@ -529,17 +530,33 @@ sudo systemctl restart k3s
 sudo kubectl delete node <new node name>                  # once the old node is Ready again
 ```
 
-## Backup
+## Backup and restore
 
-Back up, as described in [backup-and-restore.md](../../docs/operations/backup-and-restore.md):
+`backup/backup.sh` (in a checkout `deploy/backup/backup.sh`) backs up everything a restore needs, in two parts
+that you store apart: the database, the control plane token volume `zeroray-controlplane-token` and the Secret
+`zeroray-generated` (without them the encrypted data cannot be read), the private ACME CA volume `zeroray-acme-ca`
+(ADR-0056), the session recordings in MinIO and the Keycloak data volume `zeroray-keycloak-data` (users, second
+factors):
 
-- the control plane token volume `zeroray-controlplane-token` and the Secret `zeroray-generated`
-  (without them the encrypted data cannot be read),
-- the database,
-- the private ACME CA token volume `zeroray-acme-ca` (ADR-0056),
-- the Keycloak data volume `zeroray-keycloak-data` (users, second factors).
+```sh
+sudo KUBECONFIG=/etc/rancher/k3s/k3s.yaml ./backup/backup.sh /mnt/backup-a/zeroray-data /mnt/backup-b/zeroray-secrets
+```
 
-For a demo host a VM snapshot is a simple alternative.
+The private ACME CA, MinIO and Keycloak are stopped while their volumes are copied; run it in a quiet hour.
+Keep your installer settings with the backup.
+
+To restore, on a new host or on this one after `UNINSTALL=1 UNINSTALL_DATA=1`, run the installer of the same
+version with the same settings and the two parts:
+
+```sh
+sudo DOMAIN=zeroray.example.com ... RESTORE_DATA_DIR=/mnt/backup-a/zeroray-data \
+  RESTORE_SECRETS_DIR=/mnt/backup-b/zeroray-secrets ./install.sh
+```
+
+Details, and what the installer does in a restore, are in
+[backup-and-restore.md](../../docs/operations/backup-and-restore.md#single-node-installation). The nightly
+workflow rehearses this restore with the installer and scripts of the checkout. For a demo host a VM snapshot is
+a simple alternative.
 
 ## Country rules
 
@@ -599,7 +616,7 @@ sudo UNINSTALL=1 UNINSTALL_DATA=1 UNINSTALL_K3S=1 UNINSTALL_UNMARKED=1 ./install
 a terminal (a pipe, cron, CI) and without `UNINSTALL_DATA`, the data stays and the script says so;
 `UNINSTALL_DATA=0` keeps it without asking. The kept namespaces hold the volume claims and Secrets as the chart
 leaves them on uninstall (`helm.sh/resource-policy: keep`); the volumes stay under `/var/lib/rancher/k3s/storage`.
-Rerun with `UNINSTALL=1 UNINSTALL_DATA=1` to delete them later. Back up first (see [Backup](#backup)) if you may need it.
+Rerun with `UNINSTALL=1 UNINSTALL_DATA=1` to delete them later. Back up first (see [Backup and restore](#backup-and-restore)) if you may need it.
 
 **Helm.** The removal deletes only the installer's own copy in `/usr/local/lib/zeroray`. A `helm` in
 `/usr/local/bin` stays unless an installer up to v0.1.0 recorded it as its own (those versions installed Helm

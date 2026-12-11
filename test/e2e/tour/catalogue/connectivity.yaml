@@ -17,7 +17,7 @@ features:
       - The Auditor opens Issues.
     expect:
       - The dashboard shows the components, the active sessions and the rays, with numbers that match the Admin API dashboard.
-      - At least one ray is online, the control plane and the data plane each have a healthy replica, and none of their replicas is down, also after the rolling restarts and the backup restore of the install flow (replaced replicas are not listed, #171, ADR-0030). A data plane replica that the kit hook removed without a replacement less than ReplicaRetention (15 minutes) ago is listed as down by design; exactly those, recorded by the hook, are tolerated and logged.
+      - At least one ray is online, the control plane and the data plane each have a healthy replica, and none of their replicas is down, also after the rolling restarts of the install flow; on k3d the backup and restore drill runs after the tour (issue #261) (replaced replicas are not listed, #171, ADR-0030). A data plane replica that the kit hook removed without a replacement less than ReplicaRetention (15 minutes) ago is listed as down by design; exactly those, recorded by the hook, are tolerated and logged.
       - Every control plane and data plane replica shows its software version.
       - The issues page lists the open issues of the Admin API.
     spec: scenarios/connectivity/dashboard.spec.ts

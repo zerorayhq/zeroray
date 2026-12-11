@@ -23,6 +23,15 @@
 #                             (each attempt's status codes are logged), and
 #                             check that the admin host refuses the runner's
 #                             primary address (HTTP 403)
+#   single-node.sh restore-drill  back up with deploy/backup/backup.sh,
+#                             remove the installation with its data
+#                             (UNINSTALL=1 UNINSTALL_DATA=1), install again
+#                             with RESTORE_DATA_DIR and RESTORE_SECRETS_DIR,
+#                             and require the same internal CA and the same
+#                             Keycloak user ID of bob (the Keycloak data
+#                             volume came back, not a new realm import);
+#                             issue #261. The tour then runs on the restored
+#                             installation.
 #   single-node.sh tour-env   write the tour's secrets file (the realm user
 #                             bob as the allowed user, password from the
 #                             installation's Secret) and print the variables
@@ -119,13 +128,16 @@ prepare() {
   log "host names *.$DOMAIN -> $ip, admin client address $ADMIN_CLIENT_IP ($(grep -c "\.$DOMAIN\$" /etc/hosts) entries in /etc/hosts)"
 }
 
+# Extra installer settings of the next install (restore_drill).
+RESTORE_ENV=()
+
 install() {
   local d=$WORK/tls
   [[ -s "$d/tls.crt" ]] || die "run prepare first"
   [[ -s "$WORK/images/controlplane.tar" ]] || die "run build first"
   # GEOIP=off: no download from a third party in CI. The installer reads no
   # terminal; every setting comes from the environment.
-  sudo env DOMAIN="$DOMAIN" TAG="$TAG" REGISTRY="$REGISTRY" IMAGES_DIR="$WORK/images" GEOIP=off \
+  sudo env "${RESTORE_ENV[@]}" DOMAIN="$DOMAIN" TAG="$TAG" REGISTRY="$REGISTRY" IMAGES_DIR="$WORK/images" GEOIP=off \
     ADMIN_ALLOW="$ADMIN_CLIENT_IP/32" \
     TLS_CERT_FILE="$d/tls.crt" TLS_KEY_FILE="$d/tls.key" TLS_CA_FILE="$d/ca.crt" TIMEOUT="$TIMEOUT" \
     "$ROOT/deploy/single-node/install.sh" </dev/null
@@ -154,6 +166,45 @@ wait_ready() {
   done
   curl -sv -o /dev/null --max-time 10 --cacert "$ca" "https://admin.$DOMAIN/api/admin/v1/auth/login-options" 2>&1 | tail -n 25 >&2
   die "the installation does not answer through the front after 5 minutes: $codes"
+}
+
+# ca_fingerprint, keycloak_user_id: what must survive the restore.
+ca_fingerprint() {
+  sudo k3s kubectl -n zeroray-controlplane exec deploy/zeroray-controlplane -c controlplane -- \
+    /usr/local/bin/controlplane pki trust-bundle -fingerprint
+}
+keycloak_user_id() {
+  # shellcheck disable=SC2016 # expanded inside the pod
+  sudo k3s kubectl -n zeroray-idp exec deploy/zeroray-keycloak -- /bin/sh -ec '
+    c=$(mktemp); trap "rm -f $c" EXIT
+    kc=/opt/keycloak/bin/kcadm.sh
+    $kc config credentials --config "$c" --server http://localhost:8080 --realm master \
+      --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" >/dev/null
+    $kc get users --config "$c" -r zeroray-dev -q username=bob -q exact=true --fields id --format csv --noquotes'
+}
+
+restore_drill() {
+  local b=$WORK/backup ca_before kc_before ca_after kc_after ip
+  ca_before=$(ca_fingerprint)
+  kc_before=$(keycloak_user_id)
+  [[ "$ca_before" =~ ^[0-9a-f]{64}$ && -n "$kc_before" ]] || die "cannot read the CA fingerprint or bob's Keycloak user ID before the backup"
+  log "backup (CA $ca_before, Keycloak user bob $kc_before)"
+  # Both parts under $WORK on one filesystem: the drill restores at once.
+  sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml "$ROOT/deploy/backup/backup.sh" --same-place "$b/data" "$b/secrets"
+  log "removing the installation with its data"
+  sudo env UNINSTALL=1 UNINSTALL_DATA=1 UNINSTALL_UNMARKED=0 "$ROOT/deploy/single-node/install.sh" </dev/null
+  # The installer's DNS check wants every host name at the runner's address.
+  ip=$(host_ip)
+  sudo sed -i "s/^[0-9.]* admin\.${DOMAIN//./\\.}\$/$ip admin.$DOMAIN/" /etc/hosts
+  log "installing again from the backup"
+  RESTORE_ENV=(RESTORE_DATA_DIR="$b/data" RESTORE_SECRETS_DIR="$b/secrets")
+  install
+  ca_after=$(ca_fingerprint)
+  kc_after=$(keycloak_user_id)
+  [[ "$ca_after" == "$ca_before" ]] || die "internal CA after the restore ($ca_after) differs from before ($ca_before)"
+  [[ "$kc_after" == "$kc_before" ]] || die "Keycloak user bob after the restore ($kc_after) differs from before ($kc_before): the Keycloak data was not restored"
+  sudo rm -rf -- "$b"
+  log "restore drill passed (same CA, same Keycloak data)"
 }
 
 tour_env() {
@@ -191,7 +242,8 @@ case "${1:-}" in
   prepare) prepare ;;
   install) install ;;
   wait-ready) wait_ready ;;
+  restore-drill) restore_drill ;;
   tour-env) tour_env ;;
   diagnostics) diagnostics ;;
-  *) echo "usage: $0 build|prepare|install|wait-ready|tour-env|diagnostics" >&2; exit 2 ;;
+  *) echo "usage: $0 build|prepare|install|wait-ready|restore-drill|tour-env|diagnostics" >&2; exit 2 ;;
 esac

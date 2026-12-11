@@ -873,3 +873,63 @@ func TestBundleRefusesOtherHelm_NFR_OPS_01(t *testing.T) {
 		}
 	})
 }
+
+// restorePrelude stubs Helm (its status answers from STUB_RELEASE) and the
+// backup scripts for restore_backup.
+const restorePrelude = `HELM=$TEST_DIR/bin/helm-stub
+printf '#!/bin/sh\necho "helm $*" >> "$STUB_LOG"\n[ "$1" != status ] || [ "${STUB_RELEASE:-}" = 1 ]\n' > "$HELM"; chmod 755 "$HELM"
+BACKUP_DIR=$TEST_DIR/backup
+mkdir -p "$BACKUP_DIR"
+printf '#!/bin/sh\necho "restore.sh $* release=$RELEASE cp=$CP_NS idp=$IDP_NS" >> "$STUB_LOG"\n' > "$BACKUP_DIR/restore.sh"; chmod 755 "$BACKUP_DIR/restore.sh"
+RESTORE_DATA_DIR=/backup/data RESTORE_SECRETS_DIR=/backup/secrets
+`
+
+// TestSingleNodeRestore_FR_REC_03 (#261): with RESTORE_DATA_DIR the first
+// install puts the saved Secrets in before the release, installs it with
+// the control plane and the private ACME CA stopped, and loads the data
+// (database, tokens, recordings, Keycloak) before anything starts; it
+// refuses a host that already has an installation.
+func TestSingleNodeRestore_FR_REC_03(t *testing.T) {
+	r, _ := runSourced(t, "", restorePrelude+`restore_backup -f values.yaml && echo "restored=$RESTORED"
+ls "$STATE_DIR"`)
+	if r.err != nil || !strings.Contains(r.out, "restored=1") || !strings.Contains(r.out, "restore-done") || strings.Contains(r.out, "restore-incomplete") {
+		t.Fatalf("restore_backup failed: %v\n%s", r.err, r.out)
+	}
+	var order []string
+	for _, l := range strings.Split(r.calls, "\n") {
+		switch {
+		case strings.HasPrefix(l, "restore.sh secrets /backup/secrets release=zeroray cp=zeroray-controlplane idp=zeroray-idp"):
+			order = append(order, "secrets")
+		case strings.HasPrefix(l, "helm upgrade --install zeroray"):
+			if !strings.Contains(l, "-f values.yaml") || !strings.Contains(l, "--set controlplane.replicas=0 --set acmeCA.replicas=0") {
+				t.Errorf("install of the restore: %s", l)
+			}
+			order = append(order, "install")
+		case strings.Contains(l, "rollout status statefulset/zeroray-postgresql"):
+			order = append(order, "database")
+		case strings.HasPrefix(l, "restore.sh data /backup/data"):
+			order = append(order, "data")
+		}
+	}
+	if got := strings.Join(order, " "); got != "secrets install database data" {
+		t.Errorf("restore steps = %q, want secrets install database data\n%s", got, r.calls)
+	}
+
+	r, _ = runSourced(t, "", restorePrelude+`restore_backup -f values.yaml`, "STUB_RELEASE=1")
+	if r.err == nil || !strings.Contains(r.out, "already has an installation") || strings.Contains(r.calls, "restore.sh") {
+		t.Errorf("restore over an existing installation: err=%v\n%s\n%s", r.err, r.out, r.calls)
+	}
+
+	// A rerun after a finished restore goes on without restoring again.
+	r, _ = runSourced(t, "", restorePrelude+`: > "$STATE_DIR/restore-done"; restore_backup -f values.yaml && echo "restored=$RESTORED"`, "STUB_RELEASE=1")
+	if r.err != nil || !strings.Contains(r.out, "restored=1") || strings.Contains(r.calls, "restore.sh") {
+		t.Errorf("rerun after a finished restore: err=%v\n%s\n%s", r.err, r.out, r.calls)
+	}
+
+	// A failed data restore leaves the marker that stops a plain rerun.
+	r, _ = runSourced(t, "", restorePrelude+`printf '#!/bin/sh\n[ "$1" != data ]\n' > "$BACKUP_DIR/restore.sh"
+(restore_backup -f values.yaml) || true; ls "$STATE_DIR"`)
+	if !strings.Contains(r.out, "restore-incomplete") || !strings.Contains(r.out, "UNINSTALL=1 UNINSTALL_DATA=1") {
+		t.Errorf("failed restore: want the restore-incomplete marker and the removal hint\n%s", r.out)
+	}
+}
