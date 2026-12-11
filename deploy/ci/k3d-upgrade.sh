@@ -51,12 +51,12 @@ install_previous() {
   for b in ssh telnet vnc rdp; do
     docker build -q -f "$PREV_DIR/deploy/targets/Dockerfile" --target "$b" -t "zeroray/target-$b:$PREV_TAG" "$PREV_DIR/deploy/targets" >/dev/null
   done
-  wait_lb_ports
+  prev_lb_ports
   log "installing $PREV_REF with its own k3d-install.sh"
   # TARGET_TAG: the Compose files of the previous release name the sample
   # targets zeroray/target-*:${ZERORAY_TARGET_TAG:-ci} (deploy/ci/e2e-ray.sh).
   ( cd "$PREV_DIR" && IMAGE_TAG=$PREV_TAG TARGET_TAG=$PREV_TAG SKIP_BUILD=1 SKIP_PORTAL_BUILD=1 TOUR_KIT=0 BACKUP_DRILL=0 \
-      "$PREV_DIR/deploy/ci/k3d-install.sh" )
+      LB_PORTS="$PREV_LB_PORTS" K3D_EXTRA_ARGS="$PREV_K3D_EXTRA_ARGS" "$PREV_DIR/deploy/ci/k3d-install.sh" )
 }
 
 # candidate_args: HELM_ARGS of the upgrade.
@@ -96,26 +96,31 @@ restart_dataplane() {
   log "data plane restarted"
 }
 
-# wait_lb_ports: GitHub-hosted runners have now and then had a host port
-# of k3d's load balancer (443) taken when the cluster was created, and the
-# previous release's k3d-install.sh does not retry. Log who holds a busy
-# port and wait up to two minutes for it to come free.
-wait_lb_ports() {
-  local p busy i
-  for i in $(seq 1 24); do
-    busy=""
-    for p in $LB_PORTS; do
-      if ss -Htln "sport = :$p" | grep -q .; then busy="$busy $p"; fi
-    done
-    [[ -z "$busy" ]] && return 0
-    if [[ "$i" == "1" ]]; then
-      log "load balancer ports in use:$busy"
-      for p in $busy; do { sudo -n ss -Htlnp "sport = :$p" 2>/dev/null || ss -Htln "sport = :$p"; } >&2 || true; done
-      docker ps -a --format '{{.Names}} {{.Ports}}' >&2 || true
+# prev_lb_ports: some GitHub-hosted runners run a proxy listening on
+# 127.0.0.2:443, so k3d's load balancer cannot publish 443 on 0.0.0.0, and
+# the proxy never goes away. As lb_port_args does for this checkout (#305),
+# a busy port is published on 127.0.0.1 and on the Docker bridge gateway
+# (where the Compose rays reach the host) instead; the previous release's
+# k3d-install.sh takes them through K3D_EXTRA_ARGS, the free ones through
+# LB_PORTS. Sets PREV_LB_PORTS and PREV_K3D_EXTRA_ARGS.
+prev_lb_ports() {
+  local p gw=""
+  PREV_LB_PORTS=""
+  PREV_K3D_EXTRA_ARGS=${K3D_EXTRA_ARGS:-}
+  for p in $LB_PORTS; do
+    if ss -Htln "sport = :$p" 2>/dev/null | grep -q .; then
+      [[ -n "$gw" ]] || gw=$(docker network inspect bridge -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' | awk '{print $1}')
+      [[ "$gw" =~ ^[0-9.]+$ ]] || die "port $p is in use on the host and the Docker bridge gateway is unknown"
+      log "port $p is in use on the host ($(ss -Htln "sport = :$p" | awk '{print $4}' | paste -sd ' ')); publishing it on 127.0.0.1 and $gw"
+      PREV_K3D_EXTRA_ARGS="$PREV_K3D_EXTRA_ARGS -p 127.0.0.1:$p:$p@server:0 -p $gw:$p:$p@server:0"
+    else
+      PREV_LB_PORTS="$PREV_LB_PORTS $p"
     fi
-    sleep 5
   done
-  die "load balancer ports still in use:$busy"
+  PREV_LB_PORTS=${PREV_LB_PORTS# }
+  # An empty LB_PORTS would mean the default (443 8080) to the old script.
+  [[ -n "$PREV_LB_PORTS" ]] || die "every load balancer port ($LB_PORTS) is in use on the host"
+  PREV_K3D_EXTRA_ARGS=${PREV_K3D_EXTRA_ARGS# }
 }
 
 # restart_e2e_port_forwards: the tests' port-forward to the Admin API
