@@ -3,7 +3,8 @@
 Structured review of the threat model required by section 8.4 of the specification: STRIDE per interface
 contract (IF-1 to IF-10) and, for every threat of the section 8.4 table, the automated test or documented
 manual procedure that verifies its mitigation. Owner: WS13. The penetration-style test pass of phase 3 builds on
-this review.
+this review. The operator-facing summary of the boundaries in section 5 is the
+[trust model and limits](trust-model.md).
 
 - **Reviewed revision:** `main` at 904f0f4 (25 November 2026); finding status refreshed at daeddec (26 November 2026), plus the open merge requests named where a
   mitigation depends on them. Finding status and the section 1 and 2 evidence refreshed again for release
