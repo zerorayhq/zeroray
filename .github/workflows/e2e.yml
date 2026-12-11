@@ -64,8 +64,12 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - name: Install k3d
         run: curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/v5.8.3/install.sh | TAG=v5.8.3 bash
+      # The backup and restore drill runs at the end of the job instead
+      # (k3d-backup-drill.sh), once the feature tour has made recordings.
       - name: Helm install on k3d
         id: install
+        env:
+          BACKUP_DRILL: "0"
         run: |
           mkdir -p /tmp/e2e
           deploy/ci/k3d-install.sh || { ci/scripts/k3d-diagnostics.sh install; exit 1; }
@@ -164,6 +168,22 @@ jobs:
             done
             exit "$rc"
           fi
+      # Back up, delete the installation, restore into a new one, and
+      # require a recording made by the tour before the backup to replay
+      # with the same bytes and a passed integrity check, the rays to come
+      # back online, the same CAs and a valid audit chain (ADR-0055,
+      # issue #261).
+      - name: Backup and restore drill with a recording (ADR-0055)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        id: drill
+        run: deploy/ci/k3d-backup-drill.sh || { ci/scripts/k3d-diagnostics.sh backup-drill; exit 1; }
+      # A user through the restored data plane and ray: login, open, deny,
+      # logout (flow A) on the installation the drill restored.
+      - name: Live flow A on the restored installation
+        if: ${{ !cancelled() && steps.drill.outcome == 'success' }}
+        run: |
+          set -a; . "$E2E_ENV_FILE"; set +a
+          go test -count=1 -run 'TestFlowA_LoginOpenDenyLogout' ./test/e2e/ || { ci/scripts/k3d-diagnostics.sh after-restore; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

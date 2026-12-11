@@ -10,10 +10,17 @@
 #                                   signer keys, encrypted under the token PIN)
 #                   acme-ca.tar.gz  the private ACME CA's volume (its SoftHSM2 token,
 #                                   CA certificates and database), when it is installed
+#                   recordings.tar  the bundled MinIO's volume: the encrypted session
+#                                   recordings (objectStorage.bundled), when it is installed
+#                   keycloak.tar.gz the bundled Keycloak's data directory (users, second
+#                                   factors), when keycloak.bundled.persistence is set
 #                   manifest.txt    what was saved, with SHA-256 sums
 #   <secrets-dir>   generated.json  the chart's generated Secret (database role
 #                                   passwords, token PINs and SO PINs, ...)
 #                   join.json       the data plane join token Secret, when present
+#                   self-signed-<namespace>-<name>.json
+#                                   the chart's self-signed certificates
+#                                   (rays may pin the data plane's)
 # Together they restore the installation; either alone is not enough to read
 # the keys. The script refuses when one directory is inside the other or both
 # are on the same filesystem; --same-place allows it (the CI drill, or an
@@ -22,6 +29,13 @@
 # control plane. Do not run a backup while keys are created or rotated (the
 # master key, the CA): take it afterwards, or scale the control plane to 0
 # for a cold copy.
+# The private ACME CA, the bundled MinIO and the bundled Keycloak are stopped
+# for a cold copy of their volumes (seconds for the CA and Keycloak; for
+# MinIO as long as the recordings take to copy). While MinIO is stopped, a
+# session whose policy requires recording is refused and other recordings
+# miss chunks; while Keycloak is stopped, logins wait. Recordings in your own
+# object storage are not copied: back up the bucket with its own tools on the
+# same schedule (docs/operations/backup-and-restore.md).
 #
 #   KUBE_CONTEXT, KUBECTL, CP_NS, DP_NS   cluster and namespaces
 #   RELEASE                               Helm release (default zeroray)
@@ -56,27 +70,70 @@ kube -n "$CP_NS" exec "deploy/$CP_DEPLOY" -c controlplane -- tar -C "$TOKEN_DIR"
   || bk_die "cannot archive the token directory (controlplane.pkcs11.enabled?)"
 [[ "$(tar -tzf "$data/token.tar.gz" | grep -c '\.object$')" != "0" ]] || bk_die "the token archive holds no token objects"
 
+# Workloads stopped for a cold copy, as "<namespace> <kind/name> <replicas>";
+# the EXIT trap starts them again and removes the volume pod when a step
+# fails.
+stopped=()
+on_exit() {
+  local w ns wl n
+  for ns in "$CP_NS" "$IDP_NS"; do volume_pod_delete zeroray-backup-volume "$ns"; done
+  for w in ${stopped[@]+"${stopped[@]}"}; do
+    read -r ns wl n <<<"$w"
+    kube -n "$ns" scale "$wl" --replicas="$n" >/dev/null 2>&1 || true
+  done
+}
+trap on_exit EXIT
+cp_image=$(deploy_image "$CP_DEPLOY")
+
+# cold_copy <namespace> <kind/name> <pod selector> <pvc> <uid> <image> <out> <tar options...>:
+# stops the workload, archives its volume from a volume pod that runs as the
+# workload's user, and starts the workload again.
+cold_copy() {
+  local ns=$1 wl=$2 sel=$3 pvc=$4 uid=$5 image=$6 out=$7 replicas
+  shift 7
+  replicas=$(kube -n "$ns" get "$wl" -o jsonpath='{.spec.replicas}')
+  stopped+=("$ns $wl $replicas")
+  bk_log "$wl: stopping for a cold copy of volume $pvc"
+  stop_workload "$ns" "$wl" "$sel"
+  volume_pod zeroray-backup-volume "$pvc" "$VOLUME_DIR" "$image" "$uid" "$ns" "$(pull_secrets "$ns" "$wl")"
+  kube -n "$ns" exec zeroray-backup-volume -- tar -C "$VOLUME_DIR" "$@" -f - . > "$out" \
+    || bk_die "cannot archive volume $pvc"
+  volume_pod_delete zeroray-backup-volume "$ns"
+  kube -n "$ns" scale "$wl" --replicas="$replicas" >/dev/null
+  unset 'stopped[${#stopped[@]}-1]'
+  bk_log "$wl: volume archived, started again"
+}
+
 # The private ACME CA is stopped for a few seconds for a consistent copy of
 # its database (BadgerDB has no online backup in step-ca); ACME clients retry.
-acme_files=""
-acme_replicas=$(kube -n "$CP_NS" get "deploy/$ACME_DEPLOY" -o jsonpath='{.spec.replicas}' 2>/dev/null || true)
-if [[ -n "$acme_replicas" ]]; then
-  acme_image=$(deploy_image "$ACME_DEPLOY")
-  trap 'volume_pod_delete zeroray-acme-ca-backup; kube -n "$CP_NS" scale "deploy/$ACME_DEPLOY" --replicas="$acme_replicas" >/dev/null 2>&1 || true' EXIT
-  bk_log "private ACME CA: stopping deployment/$ACME_DEPLOY for a cold copy"
-  kube -n "$CP_NS" scale "deploy/$ACME_DEPLOY" --replicas=0 >/dev/null
-  kube -n "$CP_NS" wait --for=delete pod -l "$ACME_PODS" --timeout=120s >/dev/null 2>&1 \
-    || [[ -z "$(kube -n "$CP_NS" get pods -l "$ACME_PODS" -o name)" ]] \
-    || bk_die "the private ACME CA pod is still running after 120 s; no hot copy of its database is taken"
-  volume_pod zeroray-acme-ca-backup "$ACME_PVC" "$ACME_DIR" "$acme_image" 1000
-  kube -n "$CP_NS" exec zeroray-acme-ca-backup -- tar -C "$ACME_DIR" -czf - . > "$data/acme-ca.tar.gz" \
-    || bk_die "cannot archive the private ACME CA volume"
-  volume_pod_delete zeroray-acme-ca-backup
-  kube -n "$CP_NS" scale "deploy/$ACME_DEPLOY" --replicas="$acme_replicas" >/dev/null
+extra_files=()
+if exists "$CP_NS" "deploy/$ACME_DEPLOY"; then
+  cold_copy "$CP_NS" "deploy/$ACME_DEPLOY" "$ACME_PODS" "$ACME_PVC" 1000 "$(deploy_image "$ACME_DEPLOY")" \
+    "$data/acme-ca.tar.gz" -cz
   [[ "$(tar -tzf "$data/acme-ca.tar.gz" | grep -c 'certs/root_ca\.crt$')" != "0" ]] \
     || bk_die "the private ACME CA archive holds no root certificate"
-  acme_files=acme-ca.tar.gz
-  bk_log "private ACME CA archived; deployment/$ACME_DEPLOY restarted"
+  extra_files+=(acme-ca.tar.gz)
+fi
+
+# Session recordings in the bundled MinIO: its whole data directory (the
+# bucket and MinIO's own configuration). The chunks are encrypted, so the
+# archive is not compressed. The control plane image provides tar.
+if exists "$CP_NS" "statefulset/$MINIO_STS"; then
+  cold_copy "$CP_NS" "statefulset/$MINIO_STS" "$MINIO_PODS" "$MINIO_PVC" 1000 "$cp_image" "$data/recordings.tar" -c
+  extra_files+=(recordings.tar)
+else
+  bk_log "recordings: no bundled MinIO; back up your recordings bucket with its own tools"
+fi
+
+# The bundled Keycloak's H2 database, when it is on a volume. The realm
+# import directory is mounted from a ConfigMap and left out.
+kc_claim=$(keycloak_claim)
+if [[ -n "$kc_claim" ]]; then
+  cold_copy "$IDP_NS" "deploy/$KEYCLOAK_DEPLOY" "$KEYCLOAK_PODS" "$kc_claim" 1000 "$cp_image" "$data/keycloak.tar.gz" \
+    --exclude=./import -cz
+  extra_files+=(keycloak.tar.gz)
+else
+  bk_log "keycloak: no bundled Keycloak with a data volume; nothing to copy"
 fi
 
 # Secrets without the cluster-assigned metadata, so they apply to a new
@@ -96,10 +153,25 @@ kube -n "$CP_NS" get secret "$GENERATED_SECRET" -o json | strip_secret > "$secre
 if kube -n "$DP_NS" get secret "$JOIN_SECRET" >/dev/null 2>&1; then
   kube -n "$DP_NS" get secret "$JOIN_SECRET" -o json | strip_secret > "$secrets/join.json"
 fi
+# The chart's self-signed certificates (annotation zeroray.io/self-signed,
+# for example the data plane's): a new installation would generate new ones,
+# and rays that pinned the old data plane certificate could not reconnect.
+# With them restored first, the chart's lookup keeps them.
+for ns in "$CP_NS" "$DP_NS" "$IDP_NS"; do
+  names=$(kube -n "$ns" get secrets -o json 2>/dev/null | python3 -c '
+import json, sys
+for s in json.load(sys.stdin)["items"]:
+    if "zeroray.io/self-signed" in (s["metadata"].get("annotations") or {}):
+        print(s["metadata"]["name"])') || bk_die "cannot list Secrets in $ns"
+  for name in $names; do
+    bk_log "secrets: self-signed certificate $ns/$name"
+    kube -n "$ns" get secret "$name" -o json | strip_secret > "$secrets/self-signed-$ns-$name.json" \
+      || bk_die "cannot read Secret $ns/$name"
+  done
+done
 
 ( cd "$data" && {
     echo "zeroray backup $(date -u +%Y-%m-%dT%H:%M:%SZ) database=$DB_NAME"
-    # shellcheck disable=SC2086 # acme_files is empty or one file name
-    sha256sum database.dump token.tar.gz $acme_files
+    sha256sum database.dump token.tar.gz ${extra_files[@]+"${extra_files[@]}"}
   } > manifest.txt )
 bk_log "wrote $data and $secrets; store them apart (ADR-0055)"

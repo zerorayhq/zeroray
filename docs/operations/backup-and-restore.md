@@ -1,17 +1,22 @@
 # Backup and restore
 
 Sources: ADR-0006 decision 6 (envelope encryption), ADR-0025 (master key at first start), ADR-0014 (PKI
-storage), ADR-0055 (backup and restore scripts), specification sections 5.10, 5.12 and 5.14, [`deploy/helm/zeroray/README.md`](../../deploy/helm/zeroray/README.md).
+storage), ADR-0055 (backup and restore scripts, amendment of 2026-12-11 for recordings, Keycloak and the
+single-node installer), specification sections 5.10, 5.12 and 5.14, [`deploy/helm/zeroray/README.md`](../../deploy/helm/zeroray/README.md).
 
 ## What to back up
 
-Three things belong together. A database backup without the token that matches it cannot be read.
+Three things belong together. A database backup without the token that matches it cannot be read, and a
+restore of only some of them can leave sealed values unreadable or recordings without their chunks.
 
 | Item | Where | Why |
 | --- | --- | --- |
 | PostgreSQL database | bundled StatefulSet `zeroray-postgresql` or your external PostgreSQL | All state: configuration, policies, sessions, the audit chain, sealed secrets (client secrets, stored application credentials, certificate keys), PKI records |
 | PKCS#11 token | PVC `zeroray-controlplane-token` in `zeroray-controlplane`, mounted at `/var/lib/zeroray/softhsm/tokens` | The master key that wraps every data key in the database, the internal CA key and the grant signing key. These keys never leave the token (section 5.14). |
 | Secret `zeroray-generated` | `zeroray-controlplane` | The token PIN and SO PIN, the database role passwords, the break-glass token if generated, and the bundled Keycloak passwords |
+| Session recordings | the bundled MinIO's volume `data-zeroray-minio-0` in `zeroray-controlplane`, or your own S3-compatible bucket (`controlplane.recordings.objectStorage`) | The encrypted recording chunks. Their index, data keys and chunk hashes are in the database and the audit chain, so a bucket without the matching database cannot be replayed, and a database without the bucket lists recordings that fail to replay. |
+| Private ACME CA | volume `zeroray-acme-ca` in `zeroray-controlplane`, when `acmeCA` is installed | Its own SoftHSM2 token, CA certificates and database (ADR-0056) |
+| Bundled Keycloak data | volume `zeroray-keycloak-data` in `zeroray-idp`, with `keycloak.bundled.persistence` (the single-node installer sets it) | Users, their second factors (security keys, one-time password secrets) and realm changes |
 
 Also keep your Helm values file and every Secret you created yourself: TLS certificates, the external database
 Secret, the registry pull Secret and the data plane join token Secret (`zeroray-dataplane-join` in the k3d
@@ -24,11 +29,27 @@ up: a ray that loses it is enrolled again with a new token ([rays.md](rays.md)).
 
 `deploy/backup/backup.sh` and `deploy/backup/restore.sh` (ADR-0055) do the steps below for an installation of
 the chart: a `pg_dump` of the bundled or CloudNativePG database, the token volume, the private ACME CA's volume
-when `acmeCA` is installed, the generated Secret and the data plane join token Secret. They write two
+when `acmeCA` is installed, the bundled MinIO's volume with the session recordings, the bundled Keycloak's data
+volume when it has one, the generated Secret and the data plane join token Secret. They write two
 directories that must be stored apart, and refuse when both are on the same filesystem. The usage is in the
-header of each script. The end-to-end job on k3d runs them as a drill on every run of the end-to-end workflow (back up, delete the
-installation, restore, then the live tests). The manual steps below explain what the scripts do, and are what
-you use for an external database or your own volume snapshots.
+header of each script. The single-node bundle ships them in `backup/` (see
+[Single-node installation](#single-node-installation)).
+
+```sh
+deploy/backup/backup.sh /mnt/backup-a/zeroray-data /mnt/backup-b/zeroray-secrets
+```
+
+The private ACME CA, MinIO and Keycloak are stopped while their volumes are copied, so the copy is consistent:
+the CA and Keycloak for a few seconds (ACME clients retry, logins wait), MinIO for as long as the recordings take
+to copy. While MinIO is stopped, sessions whose policy requires recording are refused and other recordings miss
+the chunks of that time, so run the backup in a quiet hour. Recordings in your own object storage are not copied:
+back up that bucket with its own tools (versioning, replication, or a copy such as `mc mirror` or
+`aws s3 sync`) on the same schedule as the database, and restore it before the control plane starts.
+
+The end-to-end job on k3d runs the scripts as a drill on every run of the end-to-end workflow: after the feature
+tour it replays a recording, backs up, deletes the installation, restores it into a new one and requires the same
+recording to replay with the same bytes and a passed integrity check (see Status). The manual steps below explain
+what the scripts do, and are what you use for an external database or your own volume snapshots.
 
 ## Taking a backup
 
@@ -59,7 +80,10 @@ kubectl -n zeroray-controlplane get secret zeroray-generated -o json | jq "$stri
 kubectl -n zeroray-dataplane get secret zeroray-dataplane-join -o json | jq "$strip" > dataplane-join.json
 ```
 
-Do the same for your TLS Secrets, the registry pull Secret and the external database Secret. Store these files
+Do the same for your TLS Secrets, the registry pull Secret and the external database Secret, and for the
+chart's self-signed certificates (Secrets annotated `zeroray.io/self-signed`, such as `zeroray-dataplane-tls`):
+a new installation would generate new ones, and rays that pinned the old data plane certificate could not
+reconnect. `deploy/backup/backup.sh` saves and restores them. Store these files
 encrypted: they hold the token PIN, the database passwords and the join token.
 
 **Database.** Use `pg_dump` (custom format) with a role that can read every schema, or your PostgreSQL
@@ -120,24 +144,72 @@ start before the token and the database are back.
    and the schema must be at the same migration version as the dump), add
    `--disable-triggers` and run it as a superuser: otherwise foreign keys between tables restored in the wrong
    order fail the load, and the triggers stay in force for anything that tries to clear a table first.
+   Restore the recordings too: the scripted restore replaces the bundled MinIO's volume; restore your own
+   bucket with its own tools. With the bundled Keycloak on a volume, also restore `zeroray-keycloak-data`
+   while Keycloak is scaled to 0.
 5. Start the control plane: `helm upgrade ... -f my-values.yaml` without the `replicas` override. It finds the
    master key marker in the database and requires the key in the token (ADR-0025). If the key is missing, it
    refuses to start and names the key label. That means the token does not match the database: do not delete
    the marker, which would make every sealed value unreadable. Restore the matching token instead.
-6. Check: `GET $ADMIN/audit-events:verify` reports an intact chain, the data planes reconnect, and a test login
-   reaches an application.
+6. Check: `GET $ADMIN/audit-events:verify` reports an intact chain, the data planes and rays reconnect, a
+   test login reaches an application, and a recording made before the backup replays in the admin UI (its
+   integrity check passes).
 
 Data plane replicas hold certificates from the internal CA. If the token was restored from before a CA
 rotation, their certificates still verify. If you restored a different installation's token, every replica
 and ray must join or enroll again.
 
+## Single-node installation
+
+The single-node installer (`deploy/single-node/install.sh`) installs the same chart on K3s, with the bundled
+PostgreSQL, MinIO, private ACME CA and Keycloak on volumes, so the same scripts back it up. Run them on the host
+as root, with K3s's kubeconfig; in a bundle they are in `backup/`, in a checkout in `deploy/backup/`:
+
+```sh
+sudo KUBECONFIG=/etc/rancher/k3s/k3s.yaml ./backup/backup.sh /mnt/backup-a/zeroray-data /mnt/backup-b/zeroray-secrets
+```
+
+Keep a copy of the settings you install with (`DOMAIN`, `TLS_*` files, `SECOND_FACTOR`, `APPS`, `ADMIN_ALLOW`,
+`EXTRA_VALUES`, ...). The install state in `/var/lib/zeroray-install` is not needed for a restore.
+
+To restore, on a new host (or on the same host after `UNINSTALL=1 UNINSTALL_DATA=1`), point the DNS names at it
+and run the installer of the same version with the same settings and the two backup parts:
+
+```sh
+sudo DOMAIN=zeroray.example.com ... \
+  RESTORE_DATA_DIR=/mnt/backup-a/zeroray-data RESTORE_SECRETS_DIR=/mnt/backup-b/zeroray-secrets ./install.sh
+```
+
+The installer applies the saved Secrets, installs the release with the control plane and the private ACME CA
+stopped, loads the database, both tokens, the recordings and the Keycloak data with `restore.sh`, and then goes on
+as usual: it reuses the restored identity provider and ray group, issues a new data plane join token and enrolls a
+new ray in the same group (the old ray stays listed as offline; delete it in the admin UI), and gets new
+certificates for the front. The old data plane join token from the backup stays valid until it expires: revoke
+it in the admin UI (enrollment tokens) once the new data plane has joined. The installer refuses a host that
+already has an installation. If a restore fails, remove the partial installation with
+`UNINSTALL=1 UNINSTALL_DATA=1` and run the restore again; a rerun after a restore that finished goes on as a
+normal run. Users keep their passwords and
+security keys, because the Keycloak data is restored.
+
 ## Status
 
 - The WS12 acceptance criterion "backup and restore drill is scripted and passes in CI" is met:
-  `deploy/ci/k3d-install.sh` (`check_backup_restore`) runs `deploy/backup/backup.sh` and `restore.sh` in the
-  end-to-end workflow before the live tests.
+  `deploy/ci/k3d-backup-drill.sh` (`check_backup_restore` in `deploy/ci/k3d-install.sh` with
+  `DRILL_RECORDING=1`) runs `deploy/backup/backup.sh` and `restore.sh` at the end of the end-to-end workflow,
+  after the feature tour. It requires the same internal CA and ACME CA root, the identity provider, a valid audit
+  chain, both data plane replicas, every ray that was online to be online again, and a recording made before the
+  backup to replay with the same bytes and a passed integrity check (issue #261). `deploy/ci/k3d-install.sh` on
+  its own (other workflows, local runs) runs the drill during the install, before the live tests
+  (`BACKUP_DRILL=1`).
+  The workflow then runs live flow A (login, open an application through a ray, denial, logout) on the restored
+  installation.
+- The single-node restore (`RESTORE_DATA_DIR`, `RESTORE_SECRETS_DIR`) runs in the nightly workflow
+  (`deploy/ci/nightly/single-node.sh restore-drill`): back up, remove the installation with its data, install
+  again from the backup with the installer of the checkout, require the same internal CA and the same Keycloak
+  user ID (so the Keycloak volume part runs there), then the single-node tour on the restored installation. Its
+  steps also have a unit test (`deploy` `TestSingleNodeRestore_FR_REC_03`).
 - With CloudNativePG (`database.cloudnativepg`), the scripts dump the primary. The operator's base backups and
   WAL archiving are a later option for point-in-time recovery (ADR-0055).
-- Session recordings live in the S3-compatible object store (`controlplane.recordings.objectStorage`) and are
-  not in the backup (ADR-0055 decision 5). Back up the bucket with the same schedule as the database: the
-  recording index and the chunk hashes in the audit chain are in the database, the chunks in the bucket.
+- Session recordings in the bundled MinIO are in the backup (ADR-0055, amendment of 2026-12-11). Recordings in
+  your own object store are not: back up the bucket with the same schedule as the database, because the
+  recording index and the chunk hashes in the audit chain are in the database and the chunks in the bucket.

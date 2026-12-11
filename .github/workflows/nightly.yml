@@ -148,8 +148,9 @@ jobs:
     # (a fresh Ubuntu 24.04 VM, so K3s may go there), with host names that
     # resolve only on the runner (/etc/hosts) and a certificate of a private
     # CA made for the run instead of public DNS and Let's Encrypt
-    # (deploy/ci/nightly/single-node.sh). Then the tour with profile
-    # single-node, whose scope is what only that installation shows, under
+    # (deploy/ci/nightly/single-node.sh). Then a backup and restore drill
+    # (issue #261) and the tour with profile single-node on the restored
+    # installation, whose scope is what only that installation shows, under
     # the strict gate.
     if: >-
       github.event_name != 'pull_request' ||
@@ -159,7 +160,7 @@ jobs:
       group: nightly-single-node-${{ github.workflow }}-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75
     env:
       WORK: /tmp/e2e/single-node
       DOMAIN: zeroray.test
@@ -185,11 +186,20 @@ jobs:
         run: |
           deploy/ci/nightly/single-node.sh install || { deploy/ci/nightly/single-node.sh diagnostics; exit 1; }
           deploy/ci/nightly/single-node.sh wait-ready || { deploy/ci/nightly/single-node.sh diagnostics; exit 1; }
+      # Back up, remove the installation with its data, install again from
+      # the backup (RESTORE_DATA_DIR, RESTORE_SECRETS_DIR), so the tour
+      # below runs on the restored installation (ADR-0055, issue #261).
+      - name: Backup and restore drill of the single-node installation
+        id: restore
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          deploy/ci/nightly/single-node.sh restore-drill || { deploy/ci/nightly/single-node.sh diagnostics; exit 1; }
+          deploy/ci/nightly/single-node.sh wait-ready || { deploy/ci/nightly/single-node.sh diagnostics; exit 1; }
       # Profile single-node: only the features of its scope, with the strict
       # gate (--require-all-pass): every one of them must pass, and one that
       # ends not run fails the step.
       - name: Feature tour (profile single-node, strict)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.restore.outcome == 'success' }}
         env:
           UXT_OUTPUT_DIR: ${{ github.workspace }}/bin/e2e/tour
           UXT_STATE_DIR: /tmp/e2e/tour-state

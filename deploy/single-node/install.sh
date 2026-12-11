@@ -64,6 +64,15 @@
 #                        (recommended); empty leaves the admin login page
 #                        reachable from anywhere
 #   EXTRA_VALUES         additional Helm values file
+#   RESTORE_DATA_DIR, RESTORE_SECRETS_DIR
+#                        restore a backup of backup.sh (the two parts) into
+#                        this host instead of starting empty: the release is
+#                        installed with the restored Secrets and the control
+#                        plane stopped, the database, keys, recordings and
+#                        Keycloak data are loaded, then the run goes on as
+#                        usual. Only on a host without an installation (new,
+#                        or after UNINSTALL=1 UNINSTALL_DATA=1); use the
+#                        same DOMAIN and settings as the backed-up host
 #   K3S_VERSION          K3s release to install when K3s is missing
 #   NODE_NAME            K3s node name, pinned in a K3s drop-in so that a
 #                        restart keeps it even when the host name changes
@@ -126,11 +135,13 @@ if [[ -f "$HERE/VERSION" && -d "$HERE/chart" ]]; then
   ROOT=$HERE
   CHART=$HERE/chart
   REALM_TEMPLATE=$HERE/realm/realm-zeroray-dev.json.tmpl
+  BACKUP_DIR=$HERE/backup
 else
   BUNDLE=""
   ROOT=$(cd "$HERE/../.." && pwd)
   CHART=$ROOT/deploy/helm/zeroray
   REALM_TEMPLATE=$ROOT/test/fixtures/keycloak/realm-zeroray-dev.json.tmpl
+  BACKUP_DIR=$ROOT/deploy/backup
 fi
 STATE_DIR=${STATE_DIR:-/var/lib/zeroray-install}
 REGISTRY=${REGISTRY:-ghcr.io/zerorayhq/zeroray}
@@ -161,6 +172,11 @@ DATA_DIR=/var/lib/zeroray
 GEOIP_DIR=$DATA_DIR/geoip
 RAY_GROUP=${RAY_GROUP:-local}
 EXTRA_VALUES=${EXTRA_VALUES:-}
+# Restore of a backup taken with backup.sh (issue #261): the data part and
+# the secrets part. Only into a host without an installation.
+RESTORE_DATA_DIR=${RESTORE_DATA_DIR:-}
+RESTORE_SECRETS_DIR=${RESTORE_SECRETS_DIR:-}
+RESTORED=""
 # The release CI runs (deploy/ci/k3d-install.sh). Its install script and
 # binary are checked against the sha256 values pinned below, not against
 # files from the same server (NFR-OPS-01): taken from the release's
@@ -435,6 +451,11 @@ preflight() {
     *) die "GEOIP must be dbip, maxmind, off or the absolute path of an .mmdb file" ;;
   esac
   [[ "$RAY_GROUP" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]] || die "RAY_GROUP: letters, digits, dot, dash, underscore"
+  if [[ -n "$RESTORE_DATA_DIR$RESTORE_SECRETS_DIR" ]]; then
+    [[ -s "$RESTORE_DATA_DIR/manifest.txt" ]] || die "RESTORE_DATA_DIR must be the data part of a backup (manifest.txt missing)"
+    [[ -s "$RESTORE_SECRETS_DIR/generated.json" ]] || die "RESTORE_SECRETS_DIR must be the secrets part of a backup (generated.json missing)"
+    [[ -x "$BACKUP_DIR/restore.sh" ]] || die "$BACKUP_DIR/restore.sh not found"
+  fi
   valid_display_name "$REALM_DISPLAY_NAME" \
     || die "REALM_DISPLAY_NAME: up to 64 letters, digits, spaces, dot, dash, underscore, parentheses"
   if [[ -z "$PUBLIC_IP" ]]; then
@@ -460,6 +481,12 @@ preflight() {
   KEYCLOAK_ACCOUNT_URL=$OIDC_ISSUER/account/
   ADMIN_HOST=admin.$DOMAIN
   mark_state_dir
+  if [[ -f "$STATE_DIR/restore-incomplete" && -z "$RESTORE_DATA_DIR" ]]; then
+    die "an earlier restore did not finish, so the database is empty: remove the installation with UNINSTALL=1 UNINSTALL_DATA=1 and run the restore again (RESTORE_DATA_DIR, RESTORE_SECRETS_DIR)"
+  fi
+  if [[ -f "$STATE_DIR/restore-incomplete" ]]; then
+    die "an earlier restore did not finish: remove the partial installation with UNINSTALL=1 UNINSTALL_DATA=1 first"
+  fi
   # Read the break-glass token fresh in every run.
   rm -f "$STATE_DIR/admin-auth.header"
   log "domain $DOMAIN ($PUBLIC_IP), image tag $TAG"
@@ -899,7 +926,7 @@ reset_install() {
   "$HELM" uninstall "$RELEASE" --namespace "$RELEASE_NS" --wait --timeout "$TIMEOUT" >/dev/null 2>&1 || true
   kubectl delete namespace "${ZERORAY_NAMESPACES[@]}" --ignore-not-found --wait --timeout=10m >/dev/null
   drop_coredns_key
-  rm -f "${STATE_DIR:?}/join-ca-fingerprint" "${STATE_DIR:?}/ray-group"
+  rm -f "${STATE_DIR:?}/join-ca-fingerprint" "${STATE_DIR:?}/ray-group" "${STATE_DIR:?}/restore-done" "${STATE_DIR:?}/restore-incomplete"
 }
 
 # --- GeoIP country database ----------------------------------------------
@@ -1140,11 +1167,42 @@ print(json.dumps(sorted(out, key=lambda c: (ipaddress.ip_network(c).version, ipa
     args+=(--set-file "controlplane.extraRootCAs.pem=$STATE_DIR/front-root-ca.crt")
   fi
   [[ -z "$EXTRA_VALUES" ]] || args+=(-f "$EXTRA_VALUES")
+  if [[ -n "$RESTORE_DATA_DIR" && -z "$RESTORED" ]]; then restore_backup "${args[@]}"; fi
   log "helm upgrade --install (break-glass token $([[ "$BREAK_GLASS" == true ]] && echo on || echo off))"
   "$HELM" upgrade --install "$RELEASE" "$CHART" --namespace "$RELEASE_NS" --create-namespace "${args[@]}" --timeout "$TIMEOUT" >/dev/null
   kubectl -n "$CP_NS" rollout status statefulset/zeroray-postgresql --timeout "$TIMEOUT" >/dev/null
   kubectl -n "$IDP_NS" rollout status deployment/zeroray-keycloak --timeout "$TIMEOUT" >/dev/null
   kubectl -n "$CP_NS" rollout status deployment/zeroray-controlplane --timeout "$TIMEOUT" >/dev/null
+}
+
+# restore_backup <helm args...>: the first install of a restore
+# (RESTORE_DATA_DIR, RESTORE_SECRETS_DIR; ADR-0055, issue #261). The saved
+# Secrets go in before the release, so it reuses the old passwords and token
+# PINs; the release starts without the control plane and the private ACME CA;
+# restore.sh then loads the database, both tokens, the recordings and the
+# Keycloak data. install_chart's own upgrade afterwards starts everything.
+restore_backup() {
+  # A rerun after a restore that finished goes on as a normal run.
+  if [[ -f "$STATE_DIR/restore-done" ]]; then RESTORED=1; return 0; fi
+  "$HELM" status "$RELEASE" --namespace "$RELEASE_NS" >/dev/null 2>&1 \
+    && die "RESTORE_DATA_DIR: this host already has an installation; restore only into a new host or after UNINSTALL=1 UNINSTALL_DATA=1"
+  # Marks a restore in progress: a rerun without RESTORE_* must not start
+  # the control plane on the empty database a failed restore leaves.
+  : > "$STATE_DIR/restore-incomplete"
+  local env=(RELEASE="$RELEASE" RELEASE_NS="$RELEASE_NS" CP_NS="$CP_NS" DP_NS="$DP_NS" IDP_NS="$IDP_NS" KUBECTL=kubectl)
+  log "restore: Secrets from $RESTORE_SECRETS_DIR"
+  env "${env[@]}" "$BACKUP_DIR/restore.sh" secrets "$RESTORE_SECRETS_DIR" \
+    || die "restore of the Secrets failed; remove the partial installation with UNINSTALL=1 UNINSTALL_DATA=1 and run the restore again"
+  log "restore: installing the release with the control plane and the private ACME CA stopped"
+  "$HELM" upgrade --install "$RELEASE" "$CHART" --namespace "$RELEASE_NS" --create-namespace "$@" \
+    --set controlplane.replicas=0 --set acmeCA.replicas=0 --timeout "$TIMEOUT" >/dev/null
+  kubectl -n "$CP_NS" rollout status statefulset/zeroray-postgresql --timeout "$TIMEOUT" >/dev/null
+  log "restore: database, keys, recordings and Keycloak data from $RESTORE_DATA_DIR"
+  env "${env[@]}" "$BACKUP_DIR/restore.sh" data "$RESTORE_DATA_DIR" \
+    || die "restore of the data failed; remove the partial installation with UNINSTALL=1 UNINSTALL_DATA=1 and run the restore again"
+  : > "$STATE_DIR/restore-done"
+  rm -f "$STATE_DIR/restore-incomplete"
+  RESTORED=1
 }
 
 # The break-glass token is a System Administrator credential without MFA:
