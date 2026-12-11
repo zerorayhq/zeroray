@@ -13,6 +13,17 @@ ACME_DEPLOY=${ACME_DEPLOY:-zeroray-acme-ca}
 ACME_PVC=${ACME_PVC:-zeroray-acme-ca}
 ACME_DIR=/home/step
 ACME_PODS="app.kubernetes.io/component=acme-ca,app.kubernetes.io/instance=${RELEASE:-zeroray}"
+# Bundled MinIO (objectStorage.bundled): the encrypted session recordings.
+MINIO_STS=${MINIO_STS:-zeroray-minio}
+MINIO_PVC=${MINIO_PVC:-data-zeroray-minio-0}
+MINIO_PODS="app.kubernetes.io/component=minio,app.kubernetes.io/instance=${RELEASE:-zeroray}"
+# Bundled Keycloak with keycloak.bundled.persistence: users, credentials
+# (second factors) and realm changes in its H2 database.
+IDP_NS=${IDP_NS:-zeroray-idp}
+KEYCLOAK_DEPLOY=${KEYCLOAK_DEPLOY:-zeroray-keycloak}
+KEYCLOAK_PODS="app.kubernetes.io/component=keycloak,app.kubernetes.io/instance=${RELEASE:-zeroray}"
+# Mount path of a volume in the short-lived volume pods.
+VOLUME_DIR=/volume
 
 bk_log() { printf '%s %s: %s\n' "$(date -u +%H:%M:%S)" "$(basename "$0")" "$*" >&2; }
 bk_die() { bk_log "FAIL: $*"; exit 1; }
@@ -40,14 +51,15 @@ db_target() {
   echo "$pod postgresql"
 }
 
-# volume_pod <pod> <pvc> <mount path> <image> <uid>: starts a short-lived
-# pod (restricted Pod Security level) that mounts the volume, and waits until
-# it runs. The caller removes it (volume_pod_delete) on every exit, because
-# it holds a ReadWriteOnce volume.
+# volume_pod <pod> <pvc> <mount path> <image> <uid> [namespace]: starts a
+# short-lived pod (restricted Pod Security level) that mounts the volume, and
+# waits until it runs. The caller removes it (volume_pod_delete) on every
+# exit, because it holds a ReadWriteOnce volume. The namespace defaults to
+# the control plane's.
 volume_pod() {
-  local pod=$1 pvc=$2 path=$3 image=$4 uid=$5
-  kube -n "$CP_NS" delete pod "$pod" --ignore-not-found --wait >/dev/null
-  kube -n "$CP_NS" apply -f - >/dev/null <<YAML
+  local pod=$1 pvc=$2 path=$3 image=$4 uid=$5 ns=${6:-$CP_NS}
+  kube -n "$ns" delete pod "$pod" --ignore-not-found --wait >/dev/null
+  kube -n "$ns" apply -f - >/dev/null <<YAML
 apiVersion: v1
 kind: Pod
 metadata:
@@ -82,9 +94,27 @@ spec:
       persistentVolumeClaim:
         claimName: $pvc
 YAML
-  kube -n "$CP_NS" wait --for=condition=Ready "pod/$pod" --timeout=180s >/dev/null || bk_die "pod $pod did not start"
+  kube -n "$ns" wait --for=condition=Ready "pod/$pod" --timeout=180s >/dev/null || bk_die "pod $pod did not start"
 }
-volume_pod_delete() { kube -n "$CP_NS" delete pod "$1" --ignore-not-found --wait=false >/dev/null 2>&1 || true; }
+# volume_pod_delete <pod> [namespace]
+volume_pod_delete() { kube -n "${2:-$CP_NS}" delete pod "$1" --ignore-not-found --wait=false >/dev/null 2>&1 || true; }
+
+# stop_workload <namespace> <kind/name> <pod selector>: scales a workload to
+# 0 and waits until its pods are gone, so its volume can be copied cold.
+stop_workload() {
+  kube -n "$1" scale "$2" --replicas=0 >/dev/null
+  kube -n "$1" wait --for=delete pod -l "$3" --timeout=120s >/dev/null 2>&1 \
+    || [[ -z "$(kube -n "$1" get pods -l "$3" -o name)" ]] \
+    || bk_die "$2 still has pods after 120 s"
+}
+
+# keycloak_claim: the PersistentVolumeClaim of the bundled Keycloak's data
+# directory, empty when Keycloak is not installed or keeps its data in an
+# emptyDir (no keycloak.bundled.persistence).
+keycloak_claim() {
+  kube -n "$IDP_NS" get "deploy/$KEYCLOAK_DEPLOY" \
+    -o jsonpath='{range .spec.template.spec.volumes[?(@.name=="data")]}{.persistentVolumeClaim.claimName}{end}' 2>/dev/null || true
+}
 
 # deploy_image <deployment>: image of the deployment's first container.
 deploy_image() { kube -n "$CP_NS" get "deploy/$1" -o jsonpath='{.spec.template.spec.containers[0].image}'; }

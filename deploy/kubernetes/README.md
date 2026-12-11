@@ -767,13 +767,15 @@ run the `helm upgrade` above without the break-glass setting and delete the toke
 ## Backup
 
 Back up as described in [backup-and-restore.md](../../docs/operations/backup-and-restore.md); the scripts in
-[`deploy/backup/`](../backup/backup.sh) handle the bundled database. What matters:
+[`deploy/backup/`](../backup/backup.sh) handle the bundled database, both tokens, the bundled MinIO's recordings and
+the Keycloak volume. What matters:
 
 - the control plane token volume `zeroray-controlplane-token` and the Secret `zeroray-generated`
   (without them the encrypted data cannot be read),
 - the database (PostgreSQL in `zeroray-controlplane`),
 - the private ACME CA volume `zeroray-acme-ca`,
 - the Keycloak volume `zeroray-keycloak-data` (users and their second factors),
+- the session recordings: the bundled MinIO's volume, or your own bucket with its own tools,
 - your `my-*` files and the certificate. (The GeoIP volume needs no backup: the CronJob downloads it again.)
 
 ## Uninstall

@@ -1611,6 +1611,88 @@ func TestBackupDrillWired(t *testing.T) {
 	}
 }
 
+// TestBackupDrillWithRecording_FR_REC_03 keeps the drill with a recording (issue #261)
+// in the end-to-end workflow: after the feature tour, with
+// DRILL_RECORDING=1, and the install step without the earlier drill.
+func TestBackupDrillWithRecording_FR_REC_03(t *testing.T) {
+	root := repoRoot(t)
+	read := func(rel string) string {
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	drill := read("deploy/ci/k3d-backup-drill.sh")
+	for _, want := range []string{"DRILL_RECORDING=1 check_backup_restore", `get values "$RELEASE"`} {
+		if !strings.Contains(drill, want) {
+			t.Errorf("deploy/ci/k3d-backup-drill.sh does not contain %q", want)
+		}
+	}
+	install := read("deploy/ci/k3d-install.sh")
+	for _, want := range []string{`replay_recording "$rec_id" "$WORK/replay-before.bin"`, `cmp -s "$WORK/replay-before.bin" "$WORK/replay-after.bin"`,
+		`online_rays "$restored_at"`} {
+		if !strings.Contains(install, want) {
+			t.Errorf("deploy/ci/k3d-install.sh does not contain %q", want)
+		}
+	}
+	wf := read(".github/workflows/e2e.yml")
+	tour := strings.Index(wf, "- name: Feature tour (level full")
+	step := strings.Index(wf, "run: deploy/ci/k3d-backup-drill.sh")
+	if tour < 0 || step < tour {
+		t.Error("e2e.yml does not run deploy/ci/k3d-backup-drill.sh after the feature tour")
+	}
+	if !strings.Contains(wf, "BACKUP_DRILL: \"0\"") {
+		t.Error("e2e.yml install step still runs the drill before the tour (BACKUP_DRILL: \"0\")")
+	}
+}
+
+// TestBackupCoversChartVolumes_FR_REC_03 keeps the names that deploy/backup/lib.sh
+// uses for the volumes outside the database (issue #261) in step with the
+// chart: the bundled MinIO's claim, its pod labels and user, and the bundled
+// Keycloak's data volume with persistence.
+func TestBackupCoversChartVolumes_FR_REC_03(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "deploy/backup/lib.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib := string(raw)
+	objs := renderK3d(t, "--set", "keycloak.bundled.persistence.size=1Gi")
+
+	minio := find(t, objs, "StatefulSet", cpNS, "zeroray-minio")
+	claims := list(minio, "spec", "volumeClaimTemplates")
+	if len(claims) != 1 {
+		t.Fatalf("MinIO volume claim templates = %v", claims)
+	}
+	pvc := str(claims[0], "metadata", "name") + "-" + str(minio, "metadata", "name") + "-0"
+	if !strings.Contains(lib, "MINIO_PVC=${MINIO_PVC:-"+pvc+"}") {
+		t.Errorf("lib.sh MINIO_PVC is not %q", pvc)
+	}
+	if !strings.Contains(lib, "app.kubernetes.io/component="+str(minio, "spec", "selector", "matchLabels", "app.kubernetes.io/component")+",") {
+		t.Error("lib.sh MINIO_PODS does not match the MinIO selector")
+	}
+	if uid := fmt.Sprint(get(podSpec(minio), "securityContext", "runAsUser")); uid != "1000" {
+		t.Errorf("MinIO runs as %s; backup.sh and restore.sh copy its volume as 1000", uid)
+	}
+
+	kc := find(t, objs, "Deployment", idpNS, "zeroray-keycloak")
+	var claim string
+	for _, v := range list(podSpec(kc), "volumes") {
+		if str(v, "name") == "data" {
+			claim = str(v, "persistentVolumeClaim", "claimName")
+		}
+	}
+	if claim == "" {
+		t.Fatal("Keycloak with persistence has no PersistentVolumeClaim in volume \"data\" (keycloak_claim in lib.sh)")
+	}
+	if uid := fmt.Sprint(get(podSpec(kc), "securityContext", "runAsUser")); uid != "1000" {
+		t.Errorf("Keycloak runs as %s; backup.sh and restore.sh copy its volume as 1000", uid)
+	}
+	if !strings.Contains(lib, "app.kubernetes.io/component="+str(kc, "spec", "selector", "matchLabels", "app.kubernetes.io/component")+",") {
+		t.Error("lib.sh KEYCLOAK_PODS does not match the Keycloak selector")
+	}
+}
+
 // TestPrivateACMECA_FR_CRT_03 checks the chart's private ACME CA (FR-CRT-03,
 // FR-CRT-04, ADR-0056): step-ca with its keys in its own PKCS#11 token, an
 // ACME provisioner without EAB, the root published to the ConfigMap that the

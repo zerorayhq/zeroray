@@ -75,3 +75,36 @@ The database without the token cannot unwrap anything, and the token without its
   skips it.
 - Backups contain secrets. The scripts write them with mode 0600 and directories with mode 0700. Encrypting
   them at rest is the operator's job and belongs in the operator guide (WS13).
+
+## Amendment of 2026-12-11: recordings, Keycloak data and the single-node installer (issue #261)
+
+An external agent review found that a restore of the shipped backup loses the session recordings (decision 5) and
+that a database without the matching token and Secrets leaves data unreadable. For 1.0 the backup covers
+everything a restore needs for both install types.
+
+1. **Recordings in the bundled MinIO are in the backup** (replaces decision 5 for the bundled store).
+   `backup.sh` stops the MinIO StatefulSet, archives its volume `data-zeroray-minio-0` (plain tar, the chunks are
+   encrypted) from a volume pod that runs as MinIO's user, and starts it again; `restore.sh data` replaces the new
+   installation's MinIO volume the same way. MinIO is stopped for the copy because a hot copy of its data
+   directory is not consistent; sessions whose policy requires recording are refused meanwhile (deny-safe), so
+   the guide says to back up in a quiet hour. Recordings in the operator's own object store are still backed up
+   with that store's tools, on the database's schedule.
+2. **The bundled Keycloak's data volume is in the backup** when it has one (`keycloak.bundled.persistence`, set by
+   the single-node installer): users and their second factors would otherwise be lost. Cold copy as above; the
+   realm import directory (a ConfigMap) is left out.
+3. **Volume pods use the control plane image**, which has `tar`, with the workload's user, so MinIO's and
+   Keycloak's images need no shell tools. The scripts and the chart are kept in step by `deploy`
+   `TestBackupCoversChartVolumes_FR_REC_03` (claim names, pod labels, users).
+4. **Drill with a recording.** The end-to-end workflow runs the drill after the feature tour
+   (`deploy/ci/k3d-backup-drill.sh`, which reinstalls with the release's own values from `helm get values`)
+   instead of during the install. Before the backup it replays a complete recording that the tour made; after the
+   restore it requires the same bytes from a new replay, a passed integrity check against the audit chain, and
+   every ray that was online to be online again, besides the checks of decision 6. The install-time drill stays
+   the default of `k3d-install.sh` for other callers. The live flows no longer run on a restored system in that
+   workflow; the post-restore checks cover the control plane, the data plane link, the rays and the recordings.
+5. **Single-node restore.** The installer takes `RESTORE_DATA_DIR` and `RESTORE_SECRETS_DIR`: on a host without an
+   installation it applies the saved Secrets, installs the release with the control plane and the private ACME CA
+   at 0 replicas, runs `restore.sh data`, and goes on with its usual steps, which reuse the restored identity
+   provider and ray group and enroll a new ray. The bundle ships `backup/`. The nightly single-node job runs a
+   drill (back up, remove with data, install from the backup) and then the tour on the restored installation.
+
