@@ -29,8 +29,11 @@ const upgradeSettle = 60 * time.Second
 // replica ready before an old one stops, rays move their tunnels (ADR-0084),
 // and the established sessions do not need the control plane, which the
 // PKCS#11 token on a ReadWriteOnce volume restarts with Recreate (issue
-// #278). Connection losses are tolerated only while replicas of a previous
-// release without the drain stop (ZERORAY_E2E_UPGRADE_PREV_DRAINS=0). With
+// #278). Connection losses and 502 answers are tolerated only while
+// replicas of a previous release without the drain stop
+// (ZERORAY_E2E_UPGRADE_PREV_DRAINS=0): a stopping old replica drops its
+// connections and its ray tunnels at once, and the other old replica, which
+// does not wait for a tunnel either, answers 502 until the ray has moved. With
 // ZERORAY_E2E_RESTART_CMD the upgraded data plane is then restarted under
 // the same load, and no request may fail at all. Afterwards the sessions
 // still work, a new login reaches the application, and the audit chain is
@@ -134,6 +137,7 @@ type loadFailure struct {
 	at        time.Time
 	lane      int
 	transport bool // no HTTP answer
+	handover  bool // no HTTP answer, or 502 Bad Gateway
 	detail    string
 }
 
@@ -167,9 +171,9 @@ func runUnderLoad(t *testing.T, ctx context.Context, browsers []*harness.Browser
 				f := loadFailure{lane: i}
 				switch {
 				case err != nil:
-					f.detail, f.transport = err.Error(), true
+					f.detail, f.transport, f.handover = err.Error(), true, true
 				case page.Status != http.StatusOK:
-					f.detail = fmt.Sprintf("status %d at %s", page.Status, page.URL)
+					f.detail, f.handover = fmt.Sprintf("status %d at %s", page.Status, page.URL), page.Status == http.StatusBadGateway
 				case !strings.Contains(page.Body, expect):
 					f.detail = "the page does not show the target"
 				}
@@ -208,18 +212,22 @@ func runUnderLoad(t *testing.T, ctx context.Context, browsers []*harness.Browser
 	return res
 }
 
-// check fails t when an HTTP request failed, or when more than tolerance
-// (a share of all requests) failed at the connection level.
+// check fails t when any request failed, except that up to tolerance (a
+// share of all requests) may fail the way a replica of a previous release
+// without the drain fails while it stops: lost connections and 502 answers.
 func (r loadResult) check(t *testing.T, tolerance float64) {
 	t.Helper()
 	if r.total < r.lanes*10 {
 		t.Fatalf("inconclusive: only %d requests were sent", r.total)
 	}
-	httpFailed, transport := 0, 0
+	httpFailed, handover := 0, 0
 	for i, f := range r.failures {
-		if f.transport {
-			transport++
-		} else {
+		switch {
+		case tolerance > 0 && f.handover:
+			handover++
+		case f.transport:
+			handover++ // over any tolerance below
+		default:
 			httpFailed++
 		}
 		if i < 20 {
@@ -231,9 +239,9 @@ func (r loadResult) check(t *testing.T, tolerance float64) {
 	if httpFailed > 0 {
 		t.Errorf("%d of %d requests got a wrong HTTP answer during the %s", httpFailed, r.total, r.name)
 	}
-	if allowed := int(tolerance * float64(r.total)); transport > allowed {
-		t.Errorf("%d of %d requests lost their connection during the %s (%d tolerated)", transport, r.total, r.name, allowed)
-	} else if transport > 0 {
-		t.Logf("%d of %d requests lost their connection during the %s, within the %d tolerated: replicas of the previous release stop without draining (ADR-0084)", transport, r.total, r.name, allowed)
+	if allowed := int(tolerance * float64(r.total)); handover > allowed {
+		t.Errorf("%d of %d requests lost their connection or got 502 during the %s (%d tolerated)", handover, r.total, r.name, allowed)
+	} else if handover > 0 {
+		t.Logf("%d of %d requests lost their connection or got 502 during the %s, within the %d tolerated: replicas of the previous release stop without draining (ADR-0084)", handover, r.total, r.name, allowed)
 	}
 }

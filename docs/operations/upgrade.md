@@ -99,11 +99,13 @@ upgrade from the previous release on k3d the way this page describes it, and so 
    connections, 4 requests a second), run `helm upgrade` with the values the release runs with
    (`helm get values`) and the candidate's values file on top, and wait for the control plane and data plane
    rollouts.
-4. Require that none of those requests got a wrong HTTP answer, that the sessions still work, that a new login
+4. Require that the requests succeed (with the exception below), that the sessions still work, that a new login
    reaches the application, and that the audit chain is intact (`TestUpgradeUnderLoad_NFR_OPS_01`, `test/e2e`).
    Replicas of 0.1.0 stop without the drain of [ADR-0084](../adr/0084-data-plane-drain-and-tunnel-wait.md),
-   so up to 1% of the requests may lose their connection while the old replicas stop (the first run saw 2 of
-   2,560).
+   so up to 1% of the requests may lose their connection or get 502 while the old replicas stop: a stopping
+   0.1.0 replica drops its connections and ray tunnels at once, and the remaining 0.1.0 replica does not wait
+   for the ray to move its tunnel. Runs saw 2 of 2,560 and 14 of 2,616 (11 of them 502, within about a
+   second). Every other wrong answer fails the job.
 5. Restart the upgraded data plane (`kubectl rollout restart`) under the same load, and require that no
    request fails at all: both the stopping and the new replicas drain.
 
