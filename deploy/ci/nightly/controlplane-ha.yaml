@@ -1,0 +1,38 @@
+# Values of the control plane high availability check on k3d
+# (deploy/ci/k3d-ha.sh, issue #278, ADR-0082, NFR-HA-02), applied after
+# values-k3d.yaml: two control plane replicas in the network HSM mode.
+#
+# The stand-in for the network HSM is one SoftHSM2 token that every replica
+# opens: deploy/ci/k3d-ha.sh mounts a host directory into every k3d node and
+# binds it to the claim zeroray-ci-hsm (a hostPath PersistentVolume, so the
+# restricted Pod Security level of the namespace still applies). All k3d
+# nodes share the host's kernel, so SoftHSM2's file locks hold across the
+# replicas. A PKCS#11 network proxy in front of SoftHSM2 (p11-kit server and
+# p11-kit-client) was tried first and does not work: its RPC protocol does
+# not carry the Ed25519 key generation (CKM_EC_EDWARDS_KEY_PAIR_GEN) that the
+# signer key needs (checked with p11-kit 0.25.3, 0.25.5 and 0.26.2).
+controlplane:
+  replicas: 2
+  config:
+    identity:
+      # The load sends a login start every second besides the full logins,
+      # all from the one address of k3d's load balancer; the default of 30
+      # per minute and replica would refuse most of them.
+      login_rate_per_minute: 1000
+  pkcs11:
+    initSoftHSM: false
+    # Created by deploy/ci/k3d-ha.sh with the PIN the token was initialized with.
+    existingSecret: zeroray-ci-hsm-pin
+    # The module of the control plane image; the token and its configuration
+    # come from the shared volume.
+    modulePath: /usr/lib/softhsm/libsofthsm2.so
+    tokenLabel: zeroray
+    moduleVolume:
+      persistentVolumeClaim:
+        claimName: zeroray-ci-hsm
+    moduleMountPath: /opt/pkcs11
+    # SoftHSM2 writes its token files and locks there.
+    moduleReadOnly: false
+    moduleEnv:
+      - name: SOFTHSM2_CONF
+        value: /opt/pkcs11/softhsm2.conf

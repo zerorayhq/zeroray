@@ -826,7 +826,11 @@ ready_replicas() {
 
 check_ready() {
   log "check: components ready"
-  [[ "$(ready_replicas "$CP_NS" deployment/zeroray-controlplane)" == "1" ]] || die "control plane not ready"
+  # One replica with the SoftHSM2 token, more in the network HSM mode
+  # (deploy/ci/k3d-ha.sh, ADR-0082).
+  local cp_want
+  cp_want=$("$KUBECTL" -n "$CP_NS" get deployment/zeroray-controlplane -o jsonpath='{.spec.replicas}')
+  [[ "$(ready_replicas "$CP_NS" deployment/zeroray-controlplane)" == "$cp_want" ]] || die "control plane not ready ($cp_want replicas)"
   if [[ "$REQUIRE_DATAPLANE_READY" == "1" ]]; then
     [[ "$(ready_replicas "$DP_NS" deployment/zeroray-dataplane)" == "2" ]] || die "data plane does not have 2 ready replicas"
   else
@@ -840,8 +844,12 @@ check_ready() {
   [[ "$(ready_replicas "$IDP_NS" deployment/zeroray-keycloak)" == "1" ]] || die "Keycloak not ready"
   local pod
   pod=$("$KUBECTL" -n "$CP_NS" get pods -l app.kubernetes.io/component=controlplane -o name | head -n1)
-  grep -q "token .* initialized\|already initialized" <<<"$("$KUBECTL" -n "$CP_NS" logs "$pod" -c token-init)" \
-    || die "SoftHSM2 token was not initialized"
+  if [[ " $("$KUBECTL" -n "$CP_NS" get "$pod" -o jsonpath='{.spec.initContainers[*].name}') " == *" token-init "* ]]; then
+    grep -q "token .* initialized\|already initialized" <<<"$("$KUBECTL" -n "$CP_NS" logs "$pod" -c token-init)" \
+      || die "SoftHSM2 token was not initialized"
+  else
+    log "control plane: no token-init container (network HSM mode, controlplane.pkcs11.initSoftHSM=false)"
+  fi
   "$KUBECTL" -n "$IDP_NS" exec deploy/zeroray-keycloak -- \
     bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf "GET /realms/zeroray-dev/.well-known/openid-configuration HTTP/1.0\r\n\r\n" >&3 && head -n1 <&3' \
     | grep -q " 200" || die "Keycloak realm zeroray-dev not served"

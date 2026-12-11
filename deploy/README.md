@@ -10,6 +10,7 @@
 | [`ci/k3d-install.sh`](ci/k3d-install.sh) | Creates a k3d cluster, installs the chart from locally built images and checks the result |
 | [`helm/zeroray-controlplane/`](helm/zeroray-controlplane/values.yaml), [`helm/zeroray-dataplane/`](helm/zeroray-dataplane/values.yaml) | Wrapper charts of the split topology (management and DMZ clusters, ADR-0051) |
 | [`ci/k3d-split.sh`](ci/k3d-split.sh) | Split topology on two k3d clusters with MetalLB in the DMZ cluster: install from both wrapper charts, edge link across clusters, network test that the DMZ cannot reach the management cluster (NFR-OPS-03, NFR-SEC-05) |
+| [`ci/k3d-ha.sh`](ci/k3d-ha.sh) | Two control plane replicas in the network HSM mode (a shared SoftHSM2 token as the stand-in HSM, `ci/nightly/controlplane-ha.yaml`) and a rolling restart of the control plane under login load without a failed new login (`ci/hacheck`, NFR-HA-02, ADR-0082); nightly workflow |
 | [`ci/e2e-ray.sh`](ci/e2e-ray.sh) | Starts and stops a ray with the sample web and remote-access targets next to the k3d cluster (used by WS13 and WS6) |
 | [`acme-ca/`](acme-ca/Dockerfile) | Image of the private ACME CA: step-ca, the step CLI and step-kms-plugin built from their upstream release tags (`build/go.mod`), with SoftHSM2 and its init script (ADR-0056) |
 | [`backup/`](backup/backup.sh) | Backup and restore of database and keys: `backup.sh <data-dir> <secrets-dir>`, `restore.sh secrets\|data <dir>` (ADR-0055); the drill runs in `ci/k3d-install.sh` |
