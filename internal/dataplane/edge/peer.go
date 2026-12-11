@@ -157,7 +157,8 @@ func (r *relayTunnels) OpenStream(ctx context.Context, group string, open *tunne
 	deadline := start.Add(w.TunnelWait())
 	interval := tunnelRetryInterval
 	for time.Now().Before(deadline) && !w.Stopping() {
-		t := time.NewTimer(interval)
+		// The last sleep ends at the deadline, so the wait stays within TunnelWait.
+		t := time.NewTimer(min(interval, time.Until(deadline)))
 		interval = min(interval*2, tunnelRetryMax)
 		select {
 		case <-ctx.Done():

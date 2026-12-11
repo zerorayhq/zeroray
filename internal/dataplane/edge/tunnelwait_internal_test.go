@@ -76,7 +76,7 @@ func TestOpenStreamWaitsForExpectedTunnel_NFR_OPS_01(t *testing.T) {
 // TestOpenStreamGivesUpAfterTunnelWait_NFR_OPS_01: the wait is bounded.
 func TestOpenStreamGivesUpAfterTunnelWait_NFR_OPS_01(t *testing.T) {
 	ok, d := openWait(t, &waitingTunnels{expected: true})
-	if ok || d < 350*time.Millisecond || d > 2*time.Second {
+	if ok || d < 350*time.Millisecond || d > 600*time.Millisecond {
 		t.Fatalf("accepted %v after %s, want a failure after about the 400 ms TunnelWait", ok, d)
 	}
 }
