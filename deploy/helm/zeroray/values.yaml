@@ -88,7 +88,7 @@ images:
 controlplane:
   # One replica while the SoftHSM2 token lives on a ReadWriteOnce volume
   # (the chart refuses more). Highly available control planes need a key
-  # store that several replicas share: ADR-0082 (proposed, issue #278).
+  # store that several replicas share, a network HSM (ADR-0082, issue #278).
   replicas: 1
   logLevel: info
   # Extra configuration merged over the chart's config.yaml for the control

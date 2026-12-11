@@ -1,6 +1,6 @@
 # ADR-0082: Control plane high availability and the key store
 
-- **Status:** proposed (owner decision open on issue #278)
+- **Status:** accepted (owner decision 2026-12-11, option 1, recorded on issue #278)
 - **Date:** 2026-12-11
 - **Workstream:** WS1 with WS11 and WS12
 - **Issue:** #278 (external agent review of a38cfb2), related #248 (HA multi-node), #259 (upgrade under load)
@@ -54,9 +54,12 @@ stays documented together with how the degraded grace covers established session
 
 ## Decision
 
-Open. The owner decides between the options on issue #278. Until then the limit is enforced by the chart
-(`controlplane.replicas` must be 1 with the SoftHSM2 token) and documented in docs/operations/install.md,
-docs/operations/upgrade.md and docs/security/trust-model.md.
+Option 1, decided by the owner on 2026-12-11. A highly available control plane needs a network HSM: with a
+network PKCS#11 module the chart runs two or more replicas with a `RollingUpdate` strategy, an anti-affinity and
+a PodDisruptionBudget, and mounts no token volume. Installations with the SoftHSM2 token stay at one replica with
+`Recreate`; the chart keeps refusing more, and the restart outage stays documented in
+docs/operations/install.md, docs/operations/upgrade.md and docs/security/trust-model.md. The implementation is
+tracked on issue #278 and follows this ADR.
 
 ## Consequences
 
