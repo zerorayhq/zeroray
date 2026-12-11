@@ -79,10 +79,13 @@ RUN set -e; cd guacamole-server; \
 
 # guacd runtime: the built tree, its library packages, fonts for the
 # terminal protocols, Ghostscript for RDP printing to PDF, and netcat for
-# the health check.
+# the health check. apk upgrade brings the base image's own packages
+# (busybox, OpenSSL) to the fixed releases between digest bumps, so the
+# image scan (ADR-0078) sees the current Alpine 3.24 packages.
 FROM ${ALPINE_IMAGE} AS guacd
 COPY --from=guacd-build /opt/guacamole /opt/guacamole
-RUN apk add --no-cache ca-certificates ghostscript netcat-openbsd terminus-font ttf-dejavu ttf-liberation \
+RUN apk upgrade --no-cache \
+ && apk add --no-cache ca-certificates ghostscript netcat-openbsd terminus-font ttf-dejavu ttf-liberation \
  && xargs apk add --no-cache < /opt/guacamole/DEPENDENCIES \
  && cp -a /opt/guacamole/freerdp2/. /usr/lib/freerdp2/ \
  && rm -rf /opt/guacamole/include /opt/guacamole/freerdp2 /opt/guacamole/lib/*.la /opt/guacamole/lib/pkgconfig \
