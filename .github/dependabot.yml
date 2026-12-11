@@ -6,6 +6,12 @@ updates:
     groups:
       go-minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # A new oasdiff minor or major version can add or change rules of the
+      # API breaking-change check (ADR-0083); it is updated deliberately in its
+      # own pull request, with the check's tests reviewed. Patches still come.
+      - dependency-name: github.com/oasdiff/oasdiff
+        update-types: [version-update:semver-minor, version-update:semver-major]
     # Pre-releases are not proposed while the current version is a release.
   # Build-only module of the acme-ca image (step-ca and tools built from
   # source, ADR-0056 amendment 2026-12-10): fixable high findings block releases.

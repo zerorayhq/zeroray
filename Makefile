@@ -113,6 +113,42 @@ lint: $(GOLANGCI_LINT) $(TS_DEPS) ## Run all linters, contract validation and th
 	cd api && $(GO) tool buf build
 	cd $(TS_DIR) && npx --no-install tsc --noEmit -p tsconfig.json
 	$(GO) test ./api/ -run 'TestOpenAPIDocumentsAreValid31|TestJSONSchemasAreValid2020|TestValidatorsRejectBrokenContracts|TestProtoExamplesParseAndCoverContracts|TestProtoExampleParserRejectsBrokenExamples'
+	$(GO) test -count=1 ./internal/contracts/apicompat/ -run 'TestPublicContractsCompatibleWithBaseline|TestBaselineMatchesReleaseTag'
+	@if git rev-parse --verify --quiet "$(API_BASELINE_TAG)^{commit}" >/dev/null; then \
+		echo "cd api && $(GO) tool buf breaking --against '../.git#tag=$(API_BASELINE_TAG),subdir=api'"; \
+		cd api && $(GO) tool buf breaking --against '../.git#tag=$(API_BASELINE_TAG),subdir=api'; \
+	elif [ -n "$${ZERORAY_REQUIRE_BASELINE_TAG:-}" ]; then \
+		echo "tag $(API_BASELINE_TAG) missing: git fetch origin tag $(API_BASELINE_TAG)"; exit 1; \
+	else \
+		echo "skipping buf breaking: tag $(API_BASELINE_TAG) missing (git fetch origin tag $(API_BASELINE_TAG))"; \
+	fi
+
+# Breaking-change checks against the last release (ADR-0083): make lint runs
+# the OpenAPI check against the release copies in api/compat/baseline and
+# buf breaking against the Protobuf contracts of the same tag (CI fetches the
+# tag). The two targets below help with release notes and with moving the
+# baseline after a release.
+API_BASELINE     := api/compat/baseline
+API_BASELINE_TAG  = $(shell sed -n 's/^release: *//p' $(API_BASELINE)/baseline.yaml)
+API_DOCS          = $(shell sed -n 's/^documents: *\[\(.*\)\]/\1/p' $(API_BASELINE)/baseline.yaml | tr ',' ' ')
+
+.PHONY: api-changelog
+api-changelog: ## List the changes of the public OpenAPI contracts since the baseline release (ADR-0083)
+	@for doc in $(API_DOCS); do \
+		echo "== $$doc"; $(GO) tool oasdiff changelog $(API_BASELINE)/$$doc.yaml api/openapi/$$doc.yaml; \
+	done
+
+.PHONY: api-baseline
+api-baseline: ## Move the compatibility baseline to RELEASE=<tag> and clear the accepted breaking changes (ADR-0083)
+	@if [ -z "$(RELEASE)" ]; then echo "usage: make api-baseline RELEASE=vX.Y.Z"; exit 1; fi
+	@git rev-parse --verify --quiet "$(RELEASE)^{commit}" >/dev/null || { echo "tag $(RELEASE) not found (git fetch --tags)"; exit 1; }
+	@for doc in $(API_DOCS); do git show "$(RELEASE):api/openapi/$$doc.yaml" > $(API_BASELINE)/$$doc.yaml; done
+	@released="$$(git log -1 --format=%cs "$(RELEASE)")"; \
+		python3 -c 'import re,sys; p=sys.argv[1]; s=open(p).read(); s=re.sub(r"(?m)^release: .*$$", "release: "+sys.argv[2], s); s=re.sub(r"(?m)^released: .*$$", "released: "+sys.argv[3], s); open(p,"w").write(s)' \
+			$(API_BASELINE)/baseline.yaml "$(RELEASE)" "$$released"; \
+		python3 -c 'import sys; p=sys.argv[1]; s=open(p).read(); i=s.index("\naccepted:"); open(p,"w").write(s[:i]+"\naccepted: []\n")' \
+			api/compat/accepted-breaking-changes.yaml; \
+		echo "baseline is now $(RELEASE) ($$released): $(API_DOCS)"
 
 .PHONY: test
 test: ## Run unit and contract tests (TEST_JSON=file also keeps the go test -json events)
