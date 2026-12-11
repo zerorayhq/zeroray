@@ -24,6 +24,14 @@ func (s *Server) Run(ctx context.Context) error {
 		return ErrRunning
 	}
 	defer s.running.Store(false)
+	// The replica stops when Run's context ends: no more waiting for
+	// tunnels (TunnelExpected), also on a replica without tunnels.
+	stop := context.AfterFunc(ctx, func() { s.stopping.Store(true) })
+	defer func() {
+		if !stop() || ctx.Err() != nil {
+			s.stopping.Store(true)
+		}
+	}()
 	if s.o.EdgeAPI == nil {
 		<-ctx.Done()
 		return nil

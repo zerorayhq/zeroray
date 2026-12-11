@@ -8,10 +8,10 @@
 {{- if .Values.metrics.enabled }}{{ $metricsSecret = include "zeroray.dp.metricsTLSSecretName" . }}{{ end }}
 {{- $cfg := dict "log" (dict "level" $dp.logLevel) "observability" (include "zeroray.observability" (dict "root" .) | fromJson) }}
 {{- if $tlsSecret }}
-{{- $_ := set $cfg "server" (dict "listen_addr" (printf ":%d" (int $dp.ports.public)) "tls" (dict "cert_file" "/etc/zeroray/tls/server/tls.crt" "key_file" "/etc/zeroray/tls/server/tls.key") "shutdown_timeout" "20s") }}
+{{- $_ := set $cfg "server" (dict "listen_addr" (printf ":%d" (int $dp.ports.public)) "tls" (dict "cert_file" "/etc/zeroray/tls/server/tls.crt" "key_file" "/etc/zeroray/tls/server/tls.key") "shutdown_timeout" "20s" "shutdown_delay" "5s") }}
 {{- else if $dp.edge.enabled }}
 {{- /* Certificates come from the control plane's configuration snapshot (FR-CRT-01). */}}
-{{- $_ := set $cfg "server" (dict "listen_addr" (printf ":%d" (int $dp.ports.public)) "shutdown_timeout" "20s") }}
+{{- $_ := set $cfg "server" (dict "listen_addr" (printf ":%d" (int $dp.ports.public)) "shutdown_timeout" "20s" "shutdown_delay" "5s") }}
 {{- end }}
 {{- if $dp.edge.enabled }}
 {{- /* peer_listen_addr: the peer relay between replicas (ADR-0039, section 6.4), so a request on a
@@ -172,7 +172,10 @@ spec:
       {{- include "zeroray.imagePullSecrets" . | nindent 6 }}
       automountServiceAccountToken: false
       enableServiceLinks: false
-      terminationGracePeriodSeconds: 30
+      # server.shutdown_delay (5 s, serving while the replica leaves the
+      # Service endpoints) + the 20 s shutdown grace (cmd/dataplane) + 10 s
+      # margin before SIGKILL (NFR-OPS-01).
+      terminationGracePeriodSeconds: 35
       securityContext:
         {{- include "zeroray.podSecurityContext" dict | nindent 8 }}
       containers:

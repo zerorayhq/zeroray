@@ -350,21 +350,42 @@ import_images() {
   "$K3D" image import -c "$cluster" --mode "$K3D_IMPORT_MODE" "${images[@]}" >/dev/null
 }
 
+# lb_port_args sets LB_PORT_ARGS to the k3d -p arguments of the load balancer ports
+# (LB_PORTS). A port is published on all addresses, unless something on the
+# host already listens on it on one address: some GitHub-hosted runners
+# have a proxy ("outbound-proxy") on 127.0.0.2:443, and Docker then cannot
+# bind 0.0.0.0:443. Such a port is published on 127.0.0.1, which the tests
+# and browsers use, and on the Docker bridge gateway, which containers
+# reach as host-gateway (the Compose rays, deploy/ray/compose.k3d.yaml).
+lb_port_args() {
+  local p gw=""
+  LB_PORT_ARGS=()
+  for p in $LB_PORTS; do
+    if ss -Htln "sport = :$p" 2>/dev/null | grep -q .; then
+      [[ -n "$gw" ]] || gw=$(docker network inspect bridge -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' | awk '{print $1}')
+      [[ "$gw" =~ ^[0-9.]+$ ]] || die "port $p is in use on the host and the Docker bridge gateway is unknown"
+      log "port $p is in use on the host ($(ss -Htln "sport = :$p" | awk '{print $4}' | paste -sd ' ')); publishing it on 127.0.0.1 and $gw"
+      LB_PORT_ARGS+=(-p "127.0.0.1:$p:$p@server:0" -p "$gw:$p:$p@server:0")
+    else
+      LB_PORT_ARGS+=(-p "$p:$p@server:0")
+    fi
+  done
+}
+
 create_cluster() {
   "$K3D" cluster delete "$CLUSTER" >/dev/null 2>&1 || true
   log "creating k3d cluster $CLUSTER (1 server, agents: $AGENTS, $K3S_IMAGE)"
   # Traefik is disabled as on the reference clusters (section 11.1). K3s
   # enforces NetworkPolicies with its embedded controller.
-  local ports=() p
-  for p in $LB_PORTS; do ports+=(-p "$p:$p@server:0"); done
-  # GitHub-hosted runners have now and then had a host port of the load
-  # balancer (443) taken when the cluster is created. Show who holds it and
-  # try once more, so the log says what to fix next time.
+  local p
+  lb_port_args
+  # Show who holds a port if the load balancer still cannot bind, and try
+  # once more.
   local attempt
   for attempt in 1 2; do
     # shellcheck disable=SC2086
     if "$K3D" cluster create "$CLUSTER" --image "$K3S_IMAGE" --agents "$AGENTS" \
-      --k3s-arg "--disable=traefik@server:*" "${ports[@]}" --wait --timeout "$K3D_CREATE_TIMEOUT" $K3D_EXTRA_ARGS >/dev/null; then
+      --k3s-arg "--disable=traefik@server:*" "${LB_PORT_ARGS[@]}" --wait --timeout "$K3D_CREATE_TIMEOUT" $K3D_EXTRA_ARGS >/dev/null; then
       break
     fi
     log "k3d cluster create failed (attempt $attempt); listeners on the load balancer ports:"

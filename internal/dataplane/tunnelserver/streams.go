@@ -20,7 +20,8 @@ import (
 // answer. On an accept it returns the raw stream. On a reject it returns a
 // nil connection and the result; DRAINING and OVERLOADED rejects and
 // transport failures are retried on the next ray first. It returns
-// ErrNoTunnel (wrapped) when no ray could be asked.
+// ErrNoTunnel (wrapped) when no ray could be asked. It does not wait for
+// a tunnel; the edge does (TunnelExpected, after its peer relay).
 func (s *Server) OpenStream(ctx context.Context, rayGroupID string, open *tunnelv1.StreamOpen) (net.Conn, *tunnelv1.StreamOpenResult, error) {
 	tried := map[*tunnel]bool{}
 	var lastReject *tunnelv1.StreamOpenResult
@@ -58,6 +59,46 @@ func (s *Server) OpenStream(ctx context.Context, rayGroupID string, open *tunnel
 	}
 	return nil, nil, ErrNoTunnel
 }
+
+// tunnelRecentWindow is how long after a group's last tunnel on this
+// replica ended TunnelExpected still expects one.
+const tunnelRecentWindow = time.Minute
+
+// TunnelWait is how long the edge may wait for a tunnel that
+// TunnelExpected expects; 0 turns the wait off.
+func (s *Server) TunnelWait() time.Duration { return max(s.o.TunnelWait, 0) }
+
+// TunnelExpected reports whether a usable tunnel of the group may appear
+// on this replica soon: a tunnel of the group is open here but still in
+// its handshake (no initial Revoke yet), or the group's last tunnel here
+// ended within the last minute (a ray moving its tunnel after Drain, or
+// reconnecting). It is false on a stopping replica and for a group the
+// configuration does not have. The edge combines it with the tunnel map
+// of the other replicas (NFR-OPS-01).
+func (s *Server) TunnelExpected(groupID string) bool {
+	if s.stopping.Load() {
+		return false
+	}
+	now := s.o.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.groups[groupID]; !ok {
+		return false
+	}
+	if last, ok := s.lastTunnel[groupID]; ok && now.Sub(last) < tunnelRecentWindow {
+		return true
+	}
+	for _, t := range s.tunnels {
+		if t.groupID == groupID && !t.initialRevokeSent() {
+			return true
+		}
+	}
+	return false
+}
+
+// Stopping reports whether the replica has started to stop; the edge does
+// not wait for tunnels then.
+func (s *Server) Stopping() bool { return s.stopping.Load() }
 
 // pick returns the usable tunnel with the lowest load, preferring one
 // tunnel per ray. Load is the larger of the ray's reported open

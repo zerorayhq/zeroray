@@ -86,9 +86,9 @@ images:
     digest: sha256:d5544dd2296e14c9141abce3942f05e55d42f02c621286a6e2ce2c5b0e61cdbf
 
 controlplane:
-  # One replica in M1: the SoftHSM2 token lives on a ReadWriteOnce volume.
-  # Highly available control planes follow with the external token service
-  # in M2 (NFR-HA-02).
+  # One replica while the SoftHSM2 token lives on a ReadWriteOnce volume
+  # (the chart refuses more). Highly available control planes need a key
+  # store that several replicas share, a network HSM (ADR-0082, issue #278).
   replicas: 1
   logLevel: info
   # Extra configuration merged over the chart's config.yaml for the control

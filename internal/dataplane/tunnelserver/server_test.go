@@ -1031,3 +1031,128 @@ func TestReportConfigRevision_FR_CRT_01(t *testing.T) {
 	f.s.ApplyConfig(&edgev1.ConfigSnapshot{})
 	want(42)
 }
+
+// TestDrainOnStop_NFR_OPS_01 checks the data plane side of a rolling
+// update: when the replica stops, each tunnel gets Drain (IF-3, "sent by
+// the data plane before it shuts down") so the ray can open a replacement
+// elsewhere first, no new stream goes to the draining tunnel, a stream
+// that is open keeps working, and the tunnel is closed with SHUTDOWN once
+// that stream has ended.
+func TestDrainOnStop_NFR_OPS_01(t *testing.T) {
+	id := newID(t)
+	f := newFixture(t, id)
+	ctx, stop := context.WithCancel(f.ctx)
+	f.ctx = ctx
+	c := f.connect(t, id)
+	open, _, err := f.s.OpenStream(t.Context(), f.group, tcpOpen())
+	if err != nil || open == nil {
+		t.Fatalf("OpenStream: %v", err)
+	}
+	stop()
+	m := c.WaitFor(wait, func(m *tunnelv1.ControlMessage) bool { return m.GetDrain() != nil })
+	if dl := m.GetDrain().GetDeadline().AsTime(); time.Until(dl) <= 0 || time.Until(dl) > 11*time.Second {
+		t.Errorf("Drain deadline %s, want within the 10 s drain timeout", dl)
+	}
+	if _, _, err := f.s.OpenStream(t.Context(), f.group, tcpOpen()); !errors.Is(err, ErrNoTunnel) {
+		t.Errorf("OpenStream on a stopping replica: %v, want ErrNoTunnel at once", err)
+	}
+	if n := len(c.StreamOpens()); n != 1 {
+		t.Errorf("%d streams opened, want 1 (none on the draining tunnel)", n)
+	}
+	// The open stream still carries data (the fake echoes).
+	if _, err := open.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(open, buf); err != nil || string(buf) != "ping" {
+		t.Fatalf("echo on the open stream during the drain: %q %v", buf, err)
+	}
+	for _, r := range c.Received() {
+		if r.GetClose() != nil {
+			t.Fatalf("tunnel closed while a stream was open: %v", r.GetClose())
+		}
+	}
+	_ = open.Close()
+	cl := c.WaitFor(wait, func(m *tunnelv1.ControlMessage) bool { return m.GetClose() != nil })
+	if cl.GetClose().GetCode() != tunnelv1.CloseCode_CLOSE_CODE_SHUTDOWN {
+		t.Errorf("Close %v, want SHUTDOWN", cl.GetClose())
+	}
+}
+
+// TestDrainTimeout_NFR_OPS_01 checks that a stream that does not end
+// does not hold the tunnel past DrainTimeout.
+func TestDrainTimeout_NFR_OPS_01(t *testing.T) {
+	id := newID(t)
+	f := newFixture(t, id)
+	f.s.o.DrainTimeout = 300 * time.Millisecond
+	ctx, stop := context.WithCancel(f.ctx)
+	f.ctx = ctx
+	c := f.connect(t, id)
+	open, _, err := f.s.OpenStream(t.Context(), f.group, tcpOpen())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = open.Close() }()
+	start := time.Now()
+	stop()
+	cl := c.WaitFor(wait, func(m *tunnelv1.ControlMessage) bool { return m.GetClose() != nil })
+	if cl.GetClose().GetCode() != tunnelv1.CloseCode_CLOSE_CODE_SHUTDOWN {
+		t.Errorf("Close %v, want SHUTDOWN", cl.GetClose())
+	}
+	if d := time.Since(start); d < 250*time.Millisecond || d > 3*time.Second {
+		t.Errorf("tunnel closed %s after the stop, want about the 300 ms drain timeout", d)
+	}
+}
+
+// TestTunnelExpected_NFR_OPS_01 checks when the replica tells the edge
+// that a tunnel of a group may appear soon: while a tunnel is in its
+// handshake and for a minute after the group's last tunnel here ended, not
+// for a group that never had one (an offline application fails at once),
+// not for a group the configuration does not have, and not on a stopping
+// replica. OpenStream itself never waits.
+func TestTunnelExpected_NFR_OPS_01(t *testing.T) {
+	id := newID(t)
+	f := newFixture(t, id)
+	if f.s.TunnelExpected(f.group) {
+		t.Error("group that never had a tunnel here: expected")
+	}
+	start := time.Now()
+	if _, _, err := f.s.OpenStream(t.Context(), f.group, tcpOpen()); !errors.Is(err, ErrNoTunnel) || time.Since(start) > time.Second {
+		t.Errorf("OpenStream without a tunnel: %v after %s, want ErrNoTunnel at once", err, time.Since(start))
+	}
+	if f.s.TunnelExpected(newID(t)) {
+		t.Error("unknown group: expected")
+	}
+	ctx, cancel := context.WithCancel(f.ctx)
+	f.ctx = ctx
+	c := f.connect(t, id)
+	if f.s.TunnelExpected(f.group) {
+		t.Error("usable tunnel open: TunnelExpected should be false (nothing to wait for)")
+	}
+	c.Close(tunnelv1.CloseCode_CLOSE_CODE_SHUTDOWN, "ray moving")
+	deadline := time.Now().Add(wait)
+	for !f.s.TunnelExpected(f.group) {
+		if time.Now().After(deadline) {
+			t.Fatal("tunnel of the group ended a moment ago: not expected")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	f.s.mu.Lock()
+	f.s.lastTunnel[f.group] = time.Now().Add(-2 * tunnelRecentWindow)
+	f.s.mu.Unlock()
+	if f.s.TunnelExpected(f.group) {
+		t.Error("last tunnel ended long ago: expected")
+	}
+	f.s.mu.Lock()
+	f.s.lastTunnel[f.group] = time.Now()
+	f.s.mu.Unlock()
+	runCtx, stopRun := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = f.s.Run(runCtx) }()
+	stopRun()
+	<-done
+	cancel()
+	if !f.s.Stopping() || f.s.TunnelExpected(f.group) {
+		t.Errorf("stopping replica: Stopping %v, TunnelExpected %v; want true, false", f.s.Stopping(), f.s.TunnelExpected(f.group))
+	}
+}

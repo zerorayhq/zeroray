@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"os/signal"
@@ -70,6 +71,12 @@ type PublicServer struct {
 	TLS             config.TLS    `yaml:"tls"`
 	SelfSigned      bool          `yaml:"self_signed"`
 	ShutdownTimeout time.Duration `yaml:"shutdown_timeout"`
+	// ShutdownDelay keeps the replica serving for this long after SIGTERM,
+	// already reporting not ready, before it starts to shut down: the time
+	// Kubernetes needs to take it out of the Service endpoints, so no new
+	// connection reaches a closed listener during a rolling update
+	// (NFR-OPS-01). 0 (the default) starts the shutdown at once.
+	ShutdownDelay time.Duration `yaml:"shutdown_delay"`
 	// ProxyProtocol enables PROXY protocol v1/v2 from trusted load
 	// balancers (#55).
 	ProxyProtocol ProxyProtocol `yaml:"proxy_protocol"`
@@ -139,6 +146,9 @@ func (c *Config) Validate() error {
 	if s.ShutdownTimeout < 0 {
 		return errors.New("server.shutdown_timeout must not be negative")
 	}
+	if s.ShutdownDelay < 0 {
+		return errors.New("server.shutdown_delay must not be negative")
+	}
 	// All traffic is TLS 1.3 (NFR-SEC-01): the public listener needs a
 	// certificate source.
 	if s.ListenAddr != "" && !s.TLS.Configured() && !s.SelfSigned && c.Edge.ListenAddr == "" {
@@ -179,14 +189,45 @@ func main() {
 	}
 }
 
+// delayStop returns a context that ends delay after ctx ends; when ctx
+// ends it calls draining at once (readiness turns false) and logs it. With
+// delay 0 it returns ctx. Values of ctx are kept. The returned function
+// releases the context's resources.
+func delayStop(ctx context.Context, delay time.Duration, draining func(), log *slog.Logger) (context.Context, context.CancelFunc) {
+	if delay <= 0 {
+		return ctx, func() {}
+	}
+	out, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-out.Done():
+			return
+		}
+		draining()
+		log.Info("stop requested; serving on while the replica leaves the load balancer", "delay", delay.String())
+		t := time.NewTimer(delay)
+		defer t.Stop()
+		select {
+		case <-t.C:
+		case <-out.Done():
+		}
+		cancel()
+	}()
+	return out, cancel
+}
+
 // shutdownGrace bounds how long the components may take to stop after
 // SIGTERM before the control plane links are closed to unblock them: the
 // remote channel drain (10 s) plus the audit reporter's final flush
 // (3 s), with the public listener's shutdown (10 s) running in parallel.
-// It counts from the signal, in parallel with the observability server's
+// It counts from the start of the shutdown (the signal, or the end of
+// server.shutdown_delay after it), in parallel with the observability server's
 // shutdown (server.shutdown_timeout, 20 s by default), so both end about
-// 20 s after SIGTERM, below the pod's terminationGracePeriodSeconds (30 s):
-// the forced close runs before SIGKILL with a 10 s margin.
+// 20 s after the shutdown starts. server.shutdown_delay comes before it,
+// so delay + 20 s stays below the pod's terminationGracePeriodSeconds
+// (chart: 5 s delay, 35 s grace): the forced close runs before SIGKILL
+// with a 10 s margin.
 //
 // Keep shutdownGrace and server.shutdown_timeout below the data plane pod's
 // terminationGracePeriodSeconds in the chart (WS12), with margin.
@@ -230,6 +271,8 @@ func run(ctx context.Context, args []string, lookupEnv func(string) (string, boo
 	if err != nil {
 		return err
 	}
+	ctx, stopDelay := delayStop(ctx, cfg.Server.ShutdownDelay, a.Health.SetDraining, a.Logger)
+	defer stopDelay()
 
 	links := edge.NewLinks(a.Logger)
 	replica := cfg.Edge.Replica
