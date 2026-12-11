@@ -149,7 +149,7 @@ func TestHandshakeOrder_FR_CON_04(t *testing.T) {
 // replay completed (ADR-0010).
 func TestInitialRevokeWaitsForReplay_FR_CON_04(t *testing.T) {
 	id := newID(t)
-	s := New(Options{ReplicaID: "r"})
+	s := New(Options{ReplicaID: "r", TunnelWait: -1}) // fail at once while the tunnel waits for its Revoke
 	g := &edgev1.RayGroup{RayGroupId: newID(t), Rays: []*edgev1.Ray{{RayId: id, State: edgev1.RayState_RAY_STATE_ACTIVE}}}
 	s.ApplyConfig(&edgev1.ConfigSnapshot{RayGroups: []*edgev1.RayGroup{g}})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1030,4 +1030,129 @@ func TestReportConfigRevision_FR_CRT_01(t *testing.T) {
 	rev.Store(42)
 	f.s.ApplyConfig(&edgev1.ConfigSnapshot{})
 	want(42)
+}
+
+// TestDrainOnStop_NFR_OPS_01 checks the data plane side of a rolling
+// update: when the replica stops, each tunnel gets Drain (IF-3, "sent by
+// the data plane before it shuts down") so the ray can open a replacement
+// elsewhere first, no new stream goes to the draining tunnel, a stream
+// that is open keeps working, and the tunnel is closed with SHUTDOWN once
+// that stream has ended.
+func TestDrainOnStop_NFR_OPS_01(t *testing.T) {
+	id := newID(t)
+	f := newFixture(t, id)
+	ctx, stop := context.WithCancel(f.ctx)
+	f.ctx = ctx
+	c := f.connect(t, id)
+	open, _, err := f.s.OpenStream(t.Context(), f.group, tcpOpen())
+	if err != nil || open == nil {
+		t.Fatalf("OpenStream: %v", err)
+	}
+	stop()
+	m := c.WaitFor(wait, func(m *tunnelv1.ControlMessage) bool { return m.GetDrain() != nil })
+	if dl := m.GetDrain().GetDeadline().AsTime(); time.Until(dl) <= 0 || time.Until(dl) > 11*time.Second {
+		t.Errorf("Drain deadline %s, want within the 10 s drain timeout", dl)
+	}
+	if _, _, err := f.s.OpenStream(t.Context(), f.group, tcpOpen()); !errors.Is(err, ErrNoTunnel) {
+		t.Errorf("OpenStream on a stopping replica: %v, want ErrNoTunnel at once", err)
+	}
+	if n := len(c.StreamOpens()); n != 1 {
+		t.Errorf("%d streams opened, want 1 (none on the draining tunnel)", n)
+	}
+	// The open stream still carries data (the fake echoes).
+	if _, err := open.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(open, buf); err != nil || string(buf) != "ping" {
+		t.Fatalf("echo on the open stream during the drain: %q %v", buf, err)
+	}
+	for _, r := range c.Received() {
+		if r.GetClose() != nil {
+			t.Fatalf("tunnel closed while a stream was open: %v", r.GetClose())
+		}
+	}
+	_ = open.Close()
+	cl := c.WaitFor(wait, func(m *tunnelv1.ControlMessage) bool { return m.GetClose() != nil })
+	if cl.GetClose().GetCode() != tunnelv1.CloseCode_CLOSE_CODE_SHUTDOWN {
+		t.Errorf("Close %v, want SHUTDOWN", cl.GetClose())
+	}
+}
+
+// TestDrainTimeout_NFR_OPS_01 checks that a stream that does not end
+// does not hold the tunnel past DrainTimeout.
+func TestDrainTimeout_NFR_OPS_01(t *testing.T) {
+	id := newID(t)
+	f := newFixture(t, id)
+	f.s.o.DrainTimeout = 300 * time.Millisecond
+	ctx, stop := context.WithCancel(f.ctx)
+	f.ctx = ctx
+	c := f.connect(t, id)
+	open, _, err := f.s.OpenStream(t.Context(), f.group, tcpOpen())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = open.Close() }()
+	start := time.Now()
+	stop()
+	cl := c.WaitFor(wait, func(m *tunnelv1.ControlMessage) bool { return m.GetClose() != nil })
+	if cl.GetClose().GetCode() != tunnelv1.CloseCode_CLOSE_CODE_SHUTDOWN {
+		t.Errorf("Close %v, want SHUTDOWN", cl.GetClose())
+	}
+	if d := time.Since(start); d < 250*time.Millisecond || d > 3*time.Second {
+		t.Errorf("tunnel closed %s after the stop, want about the 300 ms drain timeout", d)
+	}
+}
+
+// TestOpenStreamWaitsForTunnel_NFR_OPS_01 checks that a request that
+// arrives while the group's ray is moving its tunnel to this replica
+// (rolling update) waits for the tunnel instead of failing, and that a
+// group without any recent tunnel still fails at once.
+func TestOpenStreamWaitsForTunnel_NFR_OPS_01(t *testing.T) {
+	id := newID(t)
+	f := newFixture(t, id)
+	type result struct {
+		err error
+		d   time.Duration
+	}
+	done := make(chan result, 1)
+	start := time.Now()
+	go func() {
+		c, _, err := f.s.OpenStream(t.Context(), f.group, tcpOpen())
+		if c != nil {
+			_ = c.Close()
+		}
+		done <- result{err, time.Since(start)}
+	}()
+	time.Sleep(300 * time.Millisecond)
+	f.connect(t, id)
+	r := <-done
+	if r.err != nil || r.d < 250*time.Millisecond {
+		t.Fatalf("OpenStream while the tunnel connects: %v after %s, want a stream after the ray connected", r.err, r.d)
+	}
+
+	// Long after the replica started and the group's last tunnel here
+	// ended: no wait.
+	g := newID(t)
+	f2 := newFixture(t, g)
+	f2.s.started = time.Now().Add(-2 * tunnelWaitWindow)
+	start = time.Now()
+	if _, _, err := f2.s.OpenStream(t.Context(), f2.group, tcpOpen()); !errors.Is(err, ErrNoTunnel) {
+		t.Fatalf("group without a tunnel: %v, want ErrNoTunnel", err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("group without a recent tunnel waited %s, want no wait", d)
+	}
+	// A tunnel of the group ended a moment ago: wait up to TunnelWait.
+	f2.s.o.TunnelWait = 200 * time.Millisecond
+	f2.s.mu.Lock()
+	f2.s.lastTunnel[f2.group] = time.Now()
+	f2.s.mu.Unlock()
+	start = time.Now()
+	if _, _, err := f2.s.OpenStream(t.Context(), f2.group, tcpOpen()); !errors.Is(err, ErrNoTunnel) {
+		t.Fatalf("group whose tunnel just ended, no ray coming back: %v, want ErrNoTunnel", err)
+	}
+	if d := time.Since(start); d < 150*time.Millisecond || d > 2*time.Second {
+		t.Errorf("waited %s, want about the 200 ms TunnelWait", d)
+	}
 }

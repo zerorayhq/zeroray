@@ -20,16 +20,31 @@ import (
 // answer. On an accept it returns the raw stream. On a reject it returns a
 // nil connection and the result; DRAINING and OVERLOADED rejects and
 // transport failures are retried on the next ray first. It returns
-// ErrNoTunnel (wrapped) when no ray could be asked.
+// ErrNoTunnel (wrapped) when no ray could be asked. When no usable
+// tunnel of the group is open but one may come soon (waitForTunnel), it
+// waits for one up to TunnelWait first.
 func (s *Server) OpenStream(ctx context.Context, rayGroupID string, open *tunnelv1.StreamOpen) (net.Conn, *tunnelv1.StreamOpenResult, error) {
 	tried := map[*tunnel]bool{}
 	var lastReject *tunnelv1.StreamOpenResult
 	var lastErr error
+	var waitUntil time.Time
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
 		t := s.pick(rayGroupID, tried)
+		if t == nil && lastReject == nil && s.waitForTunnel(rayGroupID) {
+			if waitUntil.IsZero() {
+				waitUntil = time.Now().Add(s.o.TunnelWait)
+			}
+			if time.Now().Before(waitUntil) {
+				select {
+				case <-ctx.Done():
+				case <-time.After(tunnelWaitPoll):
+				}
+				continue
+			}
+		}
 		if t == nil {
 			break
 		}
@@ -57,6 +72,46 @@ func (s *Server) OpenStream(ctx context.Context, rayGroupID string, open *tunnel
 		return nil, nil, fmt.Errorf("%w: %w", ErrNoTunnel, lastErr)
 	}
 	return nil, nil, ErrNoTunnel
+}
+
+// tunnelWaitPoll is how often OpenStream looks for a usable tunnel while
+// it waits for one.
+const tunnelWaitPoll = 25 * time.Millisecond
+
+// tunnelWaitWindow is how long after a group's last tunnel on this
+// replica ended, or after this replica started, OpenStream waits for a
+// tunnel of the group instead of failing at once.
+const tunnelWaitWindow = time.Minute
+
+// waitForTunnel reports whether OpenStream should wait for a usable tunnel
+// of the group: during a rolling update a ray moves its tunnels from the
+// replica that stops to the others (Drain, make-before-break) and a new
+// replica gets its first tunnels shortly after it starts (NFR-OPS-01). A
+// group that had no tunnel on a running replica for a while fails at
+// once, and so do a group the configuration does not have and every
+// group on a replica that is stopping.
+func (s *Server) waitForTunnel(groupID string) bool {
+	if s.o.TunnelWait < 0 || s.stopping.Load() {
+		return false
+	}
+	now := s.o.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.groups[groupID]; !ok {
+		return false // not in the configuration: no ray of it can connect
+	}
+	if now.Sub(s.started) < tunnelWaitWindow {
+		return true
+	}
+	if last, ok := s.lastTunnel[groupID]; ok && now.Sub(last) < tunnelWaitWindow {
+		return true
+	}
+	for _, t := range s.tunnels {
+		if t.groupID == groupID {
+			return true // open but not usable yet (handshake, initial revocation list)
+		}
+	}
+	return false
 }
 
 // pick returns the usable tunnel with the lowest load, preferring one

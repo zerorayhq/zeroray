@@ -77,6 +77,17 @@ type Options struct {
 	// closed, so a stalled host delays neither the others nor the next
 	// update (FR-CON-05); 0 means 5 s.
 	ControlWriteTimeout time.Duration
+	// DrainTimeout bounds a tunnel's drain when the data plane stops:
+	// the tunnel gets Drain (the ray opens a replacement to another
+	// replica first) and is closed once this replica holds no stream on
+	// it, at the latest after DrainTimeout; 0 means 10 s, the remote
+	// channel drain of the edge.
+	DrainTimeout time.Duration
+	// TunnelWait is how long OpenStream waits for a usable tunnel of a
+	// group that recently had one on this replica, or on a replica that
+	// started recently: the gap while a ray moves its tunnel during a
+	// rolling update (NFR-OPS-01). 0 means 5 s; negative turns it off.
+	TunnelWait time.Duration
 	// Now returns the time; nil uses time.Now.
 	Now func() time.Time
 }
@@ -93,6 +104,9 @@ type Server struct {
 	revSerials map[string]bool    // revoked certificate serials from the trust bundle
 	tunnels    map[string]*tunnel // by tunnel ID
 	closed     []*edgev1.TunnelStatus
+	started    time.Time            // New
+	lastTunnel map[string]time.Time // per ray group: when its last tunnel here ended
+	stopping   atomic.Bool          // a tunnel drain for shutdown has started
 
 	revMu          sync.Mutex
 	replayComplete bool
@@ -132,6 +146,10 @@ func New(o Options) *Server {
 	def(&o.HandshakeTimeout, 30*time.Second)
 	def(&o.StreamOpenTimeout, 3*time.Second)
 	def(&o.ControlWriteTimeout, 5*time.Second)
+	def(&o.DrainTimeout, 10*time.Second)
+	if o.TunnelWait == 0 {
+		o.TunnelWait = 5 * time.Second
+	}
 	if o.Now == nil {
 		o.Now = time.Now
 	}
@@ -141,6 +159,8 @@ func New(o Options) *Server {
 		groups:       map[string]*edgev1.RayGroup{},
 		rays:         map[string]rayInfo{},
 		tunnels:      map[string]*tunnel{},
+		started:      o.Now(),
+		lastTunnel:   map[string]time.Time{},
 		replayCh:     make(chan struct{}),
 		grants:       map[string]*tunnelv1.RevokedGrant{},
 		scopes:       map[string]*tunnelv1.RevokedScope{},
@@ -474,6 +494,7 @@ func (s *Server) removeTunnel(t *tunnel) {
 	st.State = edgev1.TunnelState_TUNNEL_STATE_CLOSED
 	s.mu.Lock()
 	delete(s.tunnels, t.id)
+	s.lastTunnel[t.groupID] = s.o.Now()
 	if s.o.EdgeAPI != nil { // nothing reports closed tunnels without it
 		s.closed = append(s.closed, st)
 		if len(s.closed) > maxClosedReports {
