@@ -38,7 +38,12 @@ say how the external copy is monitored or compared.
    before the pruning checkpoint that chain verification accepted (its signed event, with signature valid)
    and before every checkpoint of the copy that is still anchored, by `event_count` when the copy carries it,
    else by time; retention only removes the oldest part of the chain, so a missing checkpoint newer than an
-   anchored one is always tampering. Index rows are never trusted on their own for this. It prints a JSON report (`valid`, `checked`, `anchored`, `pruned`, `mismatches`, `newest_anchored_id`,
+   anchored one is always tampering. The positions and times used for this come from signed events (the
+   accepted pruning checkpoint and the anchored checkpoints), never from index rows alone. A copy without
+   `details` (CEF with truncated `msg`) can only be ordered by the signed times, which come from the control
+   plane's clock: if that clock stepped backwards, a deleted checkpoint signed after the step could be taken
+   for a pruned one. Exports that carry `details` (key-value, IF-8 JSON) are ordered by `event_count` and do
+   not have this limit. It prints a JSON report (`valid`, `checked`, `anchored`, `pruned`, `mismatches`, `newest_anchored_id`,
    `newest_anchored_time`, `unanchored`, `chain`) and exits 1 unless at least one checkpoint is anchored,
    nothing differs or is missing, and the chain verifies.
 4. **Hash comparison is enough.** A checkpoint's hash covers its signature, its covered event, hash and count,

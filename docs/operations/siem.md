@@ -103,7 +103,8 @@ elsewhere shows the difference (issue #279, ADR-0081).
    for yet. Run it after every restore, upgrade or suspected compromise, and regularly (for example
    monthly) as part of the audit review. CEF truncates long `details`, so a CEF copy is compared by event ID and
    hash only, which is enough: the hash covers the signature and the covered chain position. Without `details`,
-   whether an unknown checkpoint was pruned is decided by its time.
+   whether an unknown checkpoint was pruned is decided by its signed time, which relies on the control plane's
+   clock never having stepped backwards; prefer the key-value format for the anchoring destination.
 
 ### Database connections
 

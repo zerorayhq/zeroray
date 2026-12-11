@@ -339,11 +339,12 @@ func (s *Store) VerifyAnchors(ctx context.Context, ext []ExternalCheckpoint, mis
 			count, seq    int64
 			at            time.Time
 			eventHash     *string
+			event         *string
 		)
 		err := tx.QueryRow(ctx, `
-SELECT c.hash, c.through_hash, c.event_count, c.event_seq, c.time, e.hash
+SELECT c.hash, c.through_hash, c.event_count, c.event_seq, c.time, e.hash, e.event
 FROM audit_checkpoints c LEFT JOIN audit_events e ON e.seq = c.event_seq AND e.id = c.event_id
-WHERE c.event_id::text = $1`, cp.ID).Scan(&hash, &through, &count, &seq, &at, &eventHash)
+WHERE c.event_id::text = $1`, cp.ID).Scan(&hash, &through, &count, &seq, &at, &eventHash, &event)
 		if errors.Is(err, pgx.ErrNoRows) {
 			absent = append(absent, cp)
 			continue
@@ -368,11 +369,16 @@ WHERE c.event_id::text = $1`, cp.ID).Scan(&hash, &through, &count, &seq, &at, &e
 			rep.Mismatches = append(rep.Mismatches, AnchorMismatch{ID: cp.ID, Line: cp.Line, Reason: reason})
 			continue
 		}
+		// Position and time come from the signed event, whose hash the copy
+		// vouches for, not from the index row.
+		f, ok := signedCheckpoint(*event)
+		if !ok {
+			rep.Mismatches = append(rep.Mismatches, AnchorMismatch{ID: cp.ID, Line: cp.Line, Reason: AnchorEventHashMismatch})
+			continue
+		}
 		rep.Anchored++
-		// The anchored event's hash equals the copy's, so its time and
-		// count are the ones the copy saw.
-		if oldest == nil || count < oldest.count {
-			oldest = &anchorPos{count: count, time: at}
+		if oldest == nil || f.count < oldest.count {
+			oldest = &f
 		}
 		if seq > newestSeq {
 			newestSeq, rep.NewestAnchoredID = seq, cp.ID
@@ -397,6 +403,24 @@ WHERE c.event_id::text = $1`, cp.ID).Scan(&hash, &through, &count, &seq, &at, &e
 	sort.SliceStable(rep.Mismatches, func(i, j int) bool { return rep.Mismatches[i].Line < rep.Mismatches[j].Line })
 	rep.Valid = rep.Anchored > 0 && len(rep.Mismatches) == 0 && rep.Chain.Valid
 	return rep, nil
+}
+
+// signedCheckpoint reads the covered event count and the time of a stored
+// checkpoint event.
+func signedCheckpoint(event string) (anchorPos, bool) {
+	ev, err := decodeObject([]byte(event))
+	if err != nil {
+		return anchorPos{}, false
+	}
+	f, ok := parseCheckpoint(ev)
+	if !ok {
+		return anchorPos{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, f.time)
+	if err != nil {
+		return anchorPos{}, false
+	}
+	return anchorPos{count: f.count, time: at}, true
 }
 
 // anchorPos is a chain position of a checkpoint: the events it covers and
