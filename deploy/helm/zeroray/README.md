@@ -32,6 +32,11 @@ Keycloak and to external TCP 443 (identity provider, ACME, SIEM, webhooks); brow
 plane namespace can open no connection to the control plane namespace: its own egress is limited to DNS
 and its peers, and the Admin API and Keycloak exclude it on their side too. Clients outside the cluster
 need `ipBlock` entries in `controlplane.networkPolicy.adminIngressFrom` and `keycloak.bundled.ingressFrom`.
+The Admin API admits no peer at all until `adminIngressFrom` lists some (`adminIngressDefault: deny`; `kubectl
+port-forward` still works); `adminIngressDefault: cluster` restores the behaviour of release 0.1.0, every
+namespace except the data plane's, for development. External egress is limited by port and, once
+`controlplane.networkPolicy.externalEgressTo` lists them, by destination. All of this needs a CNI that
+enforces NetworkPolicies, egress included.
 
 ## Secrets
 
@@ -127,7 +132,9 @@ deployment/zeroray-controlplane` after the upgrade, then export the CA again.
 | `dataplane.forwarded.trustedCIDRs` | `[]` | Reverse proxies whose `X-Forwarded-For` carries the client address (ADR-0059, `server.forwarded.trusted_cidrs`); restrict `dataplane.networkPolicy.publicIngressFrom` to them. The single-node install sets the node pod CIDR |
 | `keycloak.bundled.proxyHeaders` | `""` | `KC_PROXY_HEADERS` (`xforwarded` or `forwarded`) when a TLS-terminating proxy is in front of Keycloak |
 | `keycloak.bundled.adminHostname` | `""` | `KC_HOSTNAME_ADMIN`: admin console on another URL (for example `http://localhost:8080` over a port-forward) |
-| `controlplane.networkPolicy.adminIngressFrom` | `[]` (cluster except data plane) | Who may reach the Admin API |
+| `controlplane.networkPolicy.adminIngressFrom` | `[]` (see `adminIngressDefault`) | Who may reach the Admin API |
+| `controlplane.networkPolicy.adminIngressDefault` | `deny` | With `adminIngressFrom` empty: `deny` admits nobody (port-forward only), `cluster` every namespace except the data plane's (development) |
+| `controlplane.networkPolicy.externalEgressTo` | `[]` (any destination) | NetworkPolicy peers the control plane may reach on `externalEgressPorts` |
 | `controlplane.networkPolicy.externalEgressPorts` | `[443]` | External ports the control plane may open |
 | `controlplane.identity.adminURL` | `""` | Origin of the admin UI (identity.admin_url, ADR-0044); admin login redirects to `<adminURL>/api/admin/v1/auth/callback`, which the identity provider's admin client must allow (`keycloak.bundled.adminClient` registers it in the bundled realm; the k3d profile uses `https://localhost:18444`, the Admin API port-forward). `http://` only with `controlplane.config.identity.allow_insecure_issuers`. Empty: no admin login through OIDC |
 | `controlplane.identity.loginTTL` | `30m` | How long a sign-in may take from the redirect to the identity provider until the callback (identity.login_ttl; the control plane default is 10m). A first login that sets a password and registers a security key needs several minutes; after the limit the portal says the sign-in took too long and offers to start again |

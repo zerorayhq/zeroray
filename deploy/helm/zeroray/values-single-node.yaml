@@ -35,6 +35,12 @@ controlplane:
   breakGlassToken:
     generate: false
   networkPolicy:
+    # Administrators reach admin.<domain> through the front, which limits
+    # them to ADMIN_ALLOW (install.sh); only the front reaches the Admin API.
+    adminIngressFrom:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: zeroray-front
     # The https issuer (keycloak.<domain>) resolves in the cluster to the
     # front, whose pod listens on 8443.
     externalEgressPorts: [443, 8443]

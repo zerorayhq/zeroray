@@ -485,7 +485,9 @@ as before. Data, users and applications stay. Rays on other hosts are upgraded a
 [upgrade.md](../../docs/operations/upgrade.md) for database migrations and rollback.
 
 Never change chart objects by hand (`kubectl edit`, `kubectl set image`): the next run of the script would
-conflict with them. Put changes in an `EXTRA_VALUES` file.
+conflict with them. Put changes in an `EXTRA_VALUES` file. Helm replaces lists instead of merging them: if
+that file sets `controlplane.networkPolicy.adminIngressFrom`, keep the entry for the `zeroray-front` namespace,
+or `admin.<domain>` stops answering.
 
 To run Helm by hand (to look at the release, or for a `helm rollback`), call the installer's own copy by path,
 as root so that it reads the K3s kubeconfig: `sudo KUBECONFIG=/etc/rancher/k3s/k3s.yaml

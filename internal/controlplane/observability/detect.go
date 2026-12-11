@@ -114,6 +114,9 @@ func (s *Service) DetectOnce(ctx context.Context) error {
 		add(CategoryRecordingIntegrity, is2, err)
 	}
 
+	is2, err = s.detectAnchor(ctx, now)
+	add(CategoryAuditAnchor, is2, err)
+
 	samples, err := s.freshSamples(ctx, now)
 	if err == nil {
 		add(CategoryWebhookOutage, s.detectWebhooks(now, samples, open), nil)
@@ -424,6 +427,50 @@ func (s *Service) detectSIEM(now time.Time, samples map[string]map[string][]floa
 		})
 	}
 	return out
+}
+
+// detectAnchor raises audit_anchor when the signed audit checkpoints have
+// no copy outside the deployment (issue #279, ADR-0033): a checkpoint
+// exists but no enabled SIEM destination over TLS receives the export, or
+// the newest checkpoint is older than AnchorLag and none of them has
+// delivered it yet. UDP destinations do not count, because their cursor
+// moves without any confirmation of delivery.
+func (s *Service) detectAnchor(ctx context.Context, now time.Time) ([]issue, error) {
+	var (
+		cpSeq   *int64
+		cpTime  *time.Time
+		dests   int64
+		deliver *int64
+	)
+	err := s.o.Pool.QueryRow(ctx, `
+SELECT (SELECT max(event_seq) FROM audit_checkpoints),
+       (SELECT max(time) FROM audit_checkpoints),
+       count(d.id),
+       max(c.last_seq)
+FROM siem_destinations d LEFT JOIN siem_cursors c ON c.destination_id = d.id
+WHERE d.enabled AND d.transport = 'tcp_tls'`).Scan(&cpSeq, &cpTime, &dests, &deliver)
+	if err != nil {
+		return nil, err
+	}
+	if cpSeq == nil {
+		return nil, nil
+	}
+	sev := string(adminapi.IssueSeverityWarning)
+	if dests == 0 {
+		return []issue{{dedup: CategoryAuditAnchor, category: CategoryAuditAnchor, severity: sev,
+			title: "Audit checkpoints have no copy outside the deployment",
+			detail: "No enabled SIEM destination over TLS receives the signed audit checkpoints, so later tampering " +
+				"with the audit log cannot be proven against an independent copy. Add one (docs/operations/siem.md).",
+		}}, nil
+	}
+	if (deliver == nil || *deliver < *cpSeq) && now.Sub(*cpTime) > s.th.AnchorLag {
+		return []issue{{dedup: CategoryAuditAnchor, category: CategoryAuditAnchor, severity: sev,
+			title: "Newest audit checkpoint has not reached a SIEM",
+			detail: fmt.Sprintf("The newest signed audit checkpoint was written %s ago and no SIEM destination over TLS "+
+				"has delivered it yet.", now.Sub(*cpTime).Truncate(time.Minute)),
+		}}, nil
+	}
+	return nil, nil
 }
 
 // integrityKey is the dedup key of the single recording_integrity issue.

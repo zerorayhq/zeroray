@@ -357,9 +357,25 @@ create_cluster() {
   # enforces NetworkPolicies with its embedded controller.
   local ports=() p
   for p in $LB_PORTS; do ports+=(-p "$p:$p@server:0"); done
-  # shellcheck disable=SC2086
-  "$K3D" cluster create "$CLUSTER" --image "$K3S_IMAGE" --agents "$AGENTS" \
-    --k3s-arg "--disable=traefik@server:*" "${ports[@]}" --wait --timeout "$K3D_CREATE_TIMEOUT" $K3D_EXTRA_ARGS >/dev/null
+  # GitHub-hosted runners have now and then had a host port of the load
+  # balancer (443) taken when the cluster is created. Show who holds it and
+  # try once more, so the log says what to fix next time.
+  local attempt
+  for attempt in 1 2; do
+    # shellcheck disable=SC2086
+    if "$K3D" cluster create "$CLUSTER" --image "$K3S_IMAGE" --agents "$AGENTS" \
+      --k3s-arg "--disable=traefik@server:*" "${ports[@]}" --wait --timeout "$K3D_CREATE_TIMEOUT" $K3D_EXTRA_ARGS >/dev/null; then
+      break
+    fi
+    log "k3d cluster create failed (attempt $attempt); listeners on the load balancer ports:"
+    for p in $LB_PORTS; do
+      { sudo -n ss -Htlnp "sport = :$p" 2>/dev/null || ss -Htln "sport = :$p"; } >&2 || true
+    done
+    docker ps -a --format '{{.Names}} {{.Ports}}' >&2 || true
+    [[ "$attempt" == "2" ]] && die "k3d cluster create failed twice"
+    "$K3D" cluster delete "$CLUSTER" >/dev/null 2>&1 || true
+    sleep 15
+  done
   # The images of the ZeroRay chart and its test dependencies are pulled
   # once on the host and imported, so the nodes pull nothing from Docker Hub.
   render > "$WORK/rendered.yaml" || die "helm template failed"
@@ -876,14 +892,32 @@ check_network_policies() {
   local db="zeroray-postgresql.$CP_NS.svc.cluster.local:5432"
   [[ "$K3D_DATABASE" == "cloudnativepg" ]] && db="zeroray-pg-rw.$CP_NS.svc.cluster.local:5432"
   local targets="$db zeroray-minio.$CP_NS.svc.cluster.local:9000 zeroray-controlplane.$CP_NS.svc.cluster.local:443 zeroray-keycloak.$IDP_NS.svc.cluster.local:8080 zeroray-acme-ca.$CP_NS.svc.cluster.local:443"
-  "$KUBECTL" -n "$DP_NS" apply -f - >/dev/null <<EOF
+  probe_blocked "$DP_NS" "$targets" "zeroray.io/network-role: dataplane" \
+    || die "a connection from the data plane namespace was not blocked"
+  # Production default (issue #277): with no adminIngressFrom peers the
+  # Admin API admits no namespace at all; the profile reaches it through
+  # kubectl port-forward. The probe runs in the default namespace, which no
+  # value of the profile lists; EXTRA_VALUES that open the Admin API to it
+  # (adminIngressDefault cluster, or default listed) fail this check.
+  log "check: another namespace of the cluster cannot reach the Admin API (adminIngressDefault deny)"
+  probe_blocked default "zeroray-controlplane.$CP_NS.svc.cluster.local:443" "zeroray.io/ci-probe: admin-api" \
+    || die "a connection from the default namespace to the Admin API was not blocked"
+}
+
+# probe_blocked <namespace> <host:port ...> <extra label line>: runs a probe
+# pod in the namespace that tries a TCP connection to every target; fails
+# when one connects or does not resolve.
+probe_blocked() {
+  local ns=$1 targets=$2 extra=$3
+  "$KUBECTL" -n "$ns" delete pod netpol-probe --ignore-not-found --wait=true --timeout=60s >/dev/null || return 1
+  "$KUBECTL" -n "$ns" apply -f - >/dev/null <<EOF || return 1
 apiVersion: v1
 kind: Pod
 metadata:
   name: netpol-probe
   labels:
     app.kubernetes.io/name: zeroray-ci-probe
-    zeroray.io/network-role: dataplane
+    ${extra}
 spec:
   restartPolicy: Never
   automountServiceAccountToken: false
@@ -920,13 +954,13 @@ spec:
 EOF
   local phase=""
   for _ in $(seq 1 60); do
-    phase=$("$KUBECTL" -n "$DP_NS" get pod netpol-probe -o jsonpath='{.status.phase}')
+    phase=$("$KUBECTL" -n "$ns" get pod netpol-probe -o jsonpath='{.status.phase}')
     [[ "$phase" == "Succeeded" || "$phase" == "Failed" ]] && break
     sleep 2
   done
-  "$KUBECTL" -n "$DP_NS" logs netpol-probe >&2 || true
-  "$KUBECTL" -n "$DP_NS" delete pod netpol-probe --wait=false >/dev/null
-  [[ "$phase" == "Succeeded" ]] || die "a connection from the data plane namespace was not blocked (phase $phase)"
+  "$KUBECTL" -n "$ns" logs netpol-probe >&2 || true
+  "$KUBECTL" -n "$ns" delete pod netpol-probe --wait=false >/dev/null
+  [[ "$phase" == "Succeeded" ]]
 }
 
 # check_minio_from_controlplane: the control plane reaches the bundled
