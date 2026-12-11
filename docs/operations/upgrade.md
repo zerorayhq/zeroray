@@ -180,5 +180,6 @@ period; the release notes name such migrations.
 - The WS12 acceptance criterion "rolling upgrade from the previous release tag passes with zero failed new
   requests in the load test" has no CI job yet. The load harness exists (`test/e2e/cmd/loadtest`) but no job
   runs it during an upgrade.
-- Two control plane replicas (section 5.1) need a shared PKCS#11 token service, which is not on `main` (the
+- Two control plane replicas (section 5.1) need a key store that the replicas share (a network HSM, ADR-0082,
+  issue #278), which is not on `main` (the
   split topology is). Until then every control plane upgrade is a short control plane outage.
