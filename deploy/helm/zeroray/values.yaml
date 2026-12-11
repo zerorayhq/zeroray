@@ -198,7 +198,10 @@ controlplane:
     # that the module reaches over the network, set up with the vendor's
     # tools; the chart mounts no token volume, runs no init container, and
     # allows controlplane.replicas of 2 or more with a RollingUpdate
-    # strategy. Needs existingSecret with the partition's PIN (key "pin").
+    # strategy. Needs keyProvider true, moduleVolume, and existingSecret
+    # with the partition's PIN (key "pin"). An installation that runs on the
+    # SoftHSM2 token cannot switch to this mode by changing values: its keys
+    # cannot leave the token (see docs/operations/install.md).
     # Every replica uses the same keys in the HSM; the first start creates
     # them once (ADR-0025, ADR-0082).
     initSoftHSM: true

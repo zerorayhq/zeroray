@@ -42,8 +42,9 @@ What happens:
 
 - **Control plane in the network HSM mode** (`controlplane.pkcs11.initSoftHSM=false`, two or more replicas,
   ADR-0082). The Deployment rolls with `maxUnavailable: 0`: a new pod runs its `migrate` init container and
-  becomes ready before an old one stops, so new logins keep being served. While the new pod migrates, the old
-  replicas keep serving on the new schema; migrations are forward compatible for that (ADR-0006). The
+  becomes ready before an old one stops. While the new pod migrates, the old replicas keep serving on the new
+  schema, so a migration must stay readable by the previous version's replicas (ADR-0006 tolerates a newer
+  schema version; ADR-0073 is to be revisited for more than one replica). The
   nightly job `controlplane-ha` (`deploy/ci/k3d-ha.sh`) checks that a rolling restart of two replicas fails no
   new login.
 - **Control plane with the SoftHSM2 token** (the default). The token is on a ReadWriteOnce volume, so the

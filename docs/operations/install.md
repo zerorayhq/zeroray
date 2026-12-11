@@ -270,6 +270,10 @@ Prerequisites:
   (Ed25519). A PKCS#11 proxy such as p11-kit's RPC does not carry the Ed25519 mechanisms and does not work.
 - A Secret in the control plane namespace with the PIN under the key `pin`.
 - Network access from the control plane nodes to the HSM.
+- A new installation. An installation that runs on the SoftHSM2 token cannot switch to this mode by changing
+  values: its master key and CA keys are not extractable, so a pod in network HSM mode finds no master key and
+  refuses to start (the rollout stops, the old pod keeps serving). Moving keys from SoftHSM2 into an HSM is a
+  vendor key migration outside the chart.
 
 Values:
 
@@ -306,7 +310,9 @@ The module itself (a shared library) is usually too large for a ConfigMap; bring
 
 - mounts no token volume and runs no token-init container; `moduleVolume` is mounted read-only at
   `moduleMountPath` (set `moduleReadOnly: false` only for a client that writes into its directory);
-- requires `controlplane.pkcs11.existingSecret` (a generated PIN cannot match an existing partition);
+- requires `controlplane.pkcs11.keyProvider`, `moduleVolume` and `existingSecret` (a generated PIN cannot match
+  an existing partition). `deploy/backup/restore.sh` does not restore that Secret: recreate it, and restore
+  the partition with the vendor's procedure, before a restore;
 - uses `RollingUpdate` with `maxSurge: 1` and `maxUnavailable: 0`: a new pod is ready before an old one stops;
 - with more than one replica, prefers to place the replicas on different nodes (unless `controlplane.affinity`
   is set) and adds a PodDisruptionBudget (`controlplane.podDisruptionBudget.minAvailable`, default 1).

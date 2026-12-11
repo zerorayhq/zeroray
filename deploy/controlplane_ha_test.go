@@ -228,7 +228,12 @@ func TestControlPlaneNetworkHSMOptions_NFR_HA_02(t *testing.T) {
 		args []string
 		want string
 	}{
-		"generated PIN":  {[]string{"--set", "controlplane.replicas=2", "--set", "controlplane.pkcs11.initSoftHSM=false"}, "needs controlplane.pkcs11.existingSecret"},
+		"no key provider": {[]string{"--set", "controlplane.replicas=2", "--set", "controlplane.pkcs11.initSoftHSM=false"}, "needs controlplane.pkcs11.keyProvider=true"},
+		"no module": {[]string{"--set", "controlplane.replicas=2", "--set", "controlplane.pkcs11.initSoftHSM=false",
+			"--set", "controlplane.pkcs11.keyProvider=true"}, "needs controlplane.pkcs11.moduleVolume"},
+		"generated PIN": {[]string{"--set", "controlplane.replicas=2", "--set", "controlplane.pkcs11.initSoftHSM=false",
+			"--set", "controlplane.pkcs11.keyProvider=true",
+			"--set-json", `controlplane.pkcs11.moduleVolume={"hostPath":{"path":"/opt/vendor-pkcs11"}}`}, "needs controlplane.pkcs11.existingSecret"},
 		"relative mount": {append(networkHSMArgs("2"), "--set", "controlplane.pkcs11.moduleMountPath=pkcs11"), "moduleMountPath must be an absolute path"},
 		"bad HSM port":   {append(networkHSMArgs("2"), "--set-json", `controlplane.pkcs11.networkEgress={"ports":[70000]}`), "is not a TCP port"},
 	} {

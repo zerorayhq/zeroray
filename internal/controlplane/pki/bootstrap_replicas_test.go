@@ -2,6 +2,7 @@ package pki
 
 import (
 	"context"
+	"crypto"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +21,10 @@ import (
 func TestBootstrapConcurrentReplicas_NFR_HA_02(t *testing.T) {
 	db := testDB(t)
 	keys := NewMemoryKeyStore() // the shared token
+	// A slow key generation, like a network HSM's, widens the window between
+	// a replica's "no CA yet" check and its insert, so a missing lock or
+	// re-check shows up in every run rather than now and then.
+	slow := slowKeyStore{MemoryKeyStore: keys, delay: 100 * time.Millisecond}
 	kp, err := envelope.NewRandomSoftwareProvider("test-master")
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +40,7 @@ func TestBootstrapConcurrentReplicas_NFR_HA_02(t *testing.T) {
 	services := make([]*Service, replicas)
 	for i := range services {
 		s, err := New(Config{TunnelEndpoints: []string{"tunnel.access.example.com:443"}, AllowSoftwareKeys: true},
-			Deps{DB: db, Keys: keys, Envelope: en, Audit: audit, Notifier: &notifyRecorder{}, Rays: &groups{}, Now: clk.Now})
+			Deps{DB: db, Keys: slow, Envelope: en, Audit: audit, Notifier: &notifyRecorder{}, Rays: &groups{}, Now: clk.Now})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -95,4 +100,15 @@ func TestBootstrapConcurrentReplicas_NFR_HA_02(t *testing.T) {
 			t.Errorf("replica %d: active signer: %v", i, err)
 		}
 	}
+}
+
+// slowKeyStore delays Generate.
+type slowKeyStore struct {
+	*MemoryKeyStore
+	delay time.Duration
+}
+
+func (s slowKeyStore) Generate(ctx context.Context, label string, alg KeyAlgorithm) (crypto.Signer, error) {
+	time.Sleep(s.delay)
+	return s.MemoryKeyStore.Generate(ctx, label, alg)
 }

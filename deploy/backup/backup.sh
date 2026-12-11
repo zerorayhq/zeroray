@@ -58,7 +58,7 @@ kube -n "$CP_NS" exec "$dbpod" -c "$dbctr" -- pg_dump -U postgres -Fc -d "$DB_NA
 # procedure (the vendor's tools) covers them.
 token_file=""
 if [[ -z "$(kube -n "$CP_NS" get "deploy/$CP_DEPLOY" -o jsonpath='{.spec.template.spec.volumes[?(@.name=="token")].name}')" ]]; then
-  bk_log "keys: no SoftHSM2 token volume (network HSM mode); back up the HSM partition with the vendor's tools"
+  bk_log "keys: the control plane has no SoftHSM2 token volume; with a network HSM, back up its partition with the vendor's tools"
 else
   bk_log "keys: SoftHSM2 token directory from deployment/$CP_DEPLOY"
   kube -n "$CP_NS" exec "deploy/$CP_DEPLOY" -c controlplane -- tar -C "$TOKEN_DIR" -czf - . > "$data/token.tar.gz" \

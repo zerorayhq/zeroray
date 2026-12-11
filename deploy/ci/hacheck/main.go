@@ -191,9 +191,9 @@ func run(args []string, out io.Writer) error {
 
 	time.Sleep(*warmup)
 	started := time.Now()
-	fmt.Fprintf(out, "hacheck: running under load: %s\n", *cmd)
-	output, cmdErr := exec.CommandContext(ctx, "bash", "-c", *cmd).CombinedOutput()
-	fmt.Fprintf(out, "%s", output)
+	_, _ = fmt.Fprintf(out, "hacheck: running under load: %s\n", *cmd)
+	output, cmdErr := exec.CommandContext(ctx, "bash", "-c", *cmd).CombinedOutput() //nolint:gosec // the CI job supplies the command
+	_, _ = fmt.Fprintf(out, "%s", output)
 	took := time.Since(started)
 	if cmdErr == nil {
 		time.Sleep(*settle)
@@ -206,14 +206,14 @@ func run(args []string, out io.Writer) error {
 
 	res.mu.Lock()
 	defer res.mu.Unlock()
-	fmt.Fprintf(out, "hacheck: command took %s; logins %d, login starts %d, session requests %d, failed %d\n",
+	_, _ = fmt.Fprintf(out, "hacheck: command took %s; logins %d, login starts %d, session requests %d, failed %d\n",
 		took.Round(time.Second), res.counts["login"], res.counts["login start"], res.counts["session"], len(res.failures))
 	for i, f := range res.failures {
 		if i == 20 {
-			fmt.Fprintf(out, "hacheck: ... %d more failures\n", len(res.failures)-i)
+			_, _ = fmt.Fprintf(out, "hacheck: ... %d more failures\n", len(res.failures)-i)
 			break
 		}
-		fmt.Fprintf(out, "hacheck: %s failed at %+ds: %s\n", f.kind, int(f.at.Sub(started).Seconds()), f.detail)
+		_, _ = fmt.Fprintf(out, "hacheck: %s failed at %+ds: %s\n", f.kind, int(f.at.Sub(started).Seconds()), f.detail)
 	}
 	if len(res.failures) > 0 {
 		return fmt.Errorf("%d requests failed during the command (NFR-HA-02)", len(res.failures))

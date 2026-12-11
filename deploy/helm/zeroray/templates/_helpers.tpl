@@ -417,6 +417,12 @@ spec:
 {{- fail "controlplane.replicas must be 1 while the SoftHSM2 token is on a ReadWriteOnce volume (controlplane.pkcs11.initSoftHSM); a highly available control plane needs a network HSM (controlplane.pkcs11.initSoftHSM=false, ADR-0082)" -}}
 {{- end -}}
 {{- if and $p11.enabled (not $p11.initSoftHSM) -}}
+{{- if not $p11.keyProvider -}}
+{{- fail "controlplane.pkcs11.initSoftHSM=false (network HSM mode) needs controlplane.pkcs11.keyProvider=true: without it the control plane does not use the HSM at all" -}}
+{{- end -}}
+{{- if not $p11.moduleVolume -}}
+{{- fail "controlplane.pkcs11.initSoftHSM=false (network HSM mode) needs controlplane.pkcs11.moduleVolume with the HSM's PKCS#11 module" -}}
+{{- end -}}
 {{- if not $p11.existingSecret -}}
 {{- fail "controlplane.pkcs11.initSoftHSM=false (network HSM mode) needs controlplane.pkcs11.existingSecret with the PIN of the HSM partition (key pin): a generated PIN cannot match an existing token" -}}
 {{- end -}}

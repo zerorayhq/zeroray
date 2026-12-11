@@ -81,15 +81,16 @@ pre_install() {
   log "stand-in HSM: initializing token $HSM_TOKEN_LABEL in $HSM_WORK/token"
   # The control plane image has softhsm2-util; it runs as the control plane's
   # UID, so the token files belong to the user that opens them later. The PIN
-  # reaches the container as a file, not as a docker argument.
-  docker run --rm --user 65532:65532 --network none \
-    -v "$HSM_WORK/token:/opt/pkcs11" -v "$HSM_WORK/pin:/run/hsm-pin:ro" \
+  # reaches the container on standard input (the file is the runner user's
+  # and mode 0600, which UID 65532 cannot read).
+  docker run --rm -i --user 65532:65532 --network none \
+    -v "$HSM_WORK/token:/opt/pkcs11" \
     -e SOFTHSM2_CONF=/opt/pkcs11/softhsm2.conf -e TOKEN_LABEL="$HSM_TOKEN_LABEL" \
     --entrypoint /bin/sh "zeroray/controlplane:$IMAGE_TAG" -ec '
       if softhsm2-util --show-slots | grep -Eq "Label: +${TOKEN_LABEL} *$"; then exit 0; fi
-      pin=$(cat /run/hsm-pin)
+      pin=$(cat)
       softhsm2-util --init-token --free --label "$TOKEN_LABEL" --pin "$pin" --so-pin "$pin" >/dev/null' \
-    || die "cannot initialize the stand-in token"
+    < "$HSM_WORK/pin" || die "cannot initialize the stand-in token"
   # The release adopts a namespace that carries Helm's ownership marks.
   "$KUBECTL" apply -f - >/dev/null <<YAML || die "cannot create namespace $CP_NS"
 apiVersion: v1

@@ -23,21 +23,36 @@ import (
 // (ADR-0025). A second key under the same label would make every later start
 // fail ("found 2 AES keys"), and replicas that each wrapped under their own
 // key could not read each other's values. Run with make test-pkcs11.
+//
+// One round catches a missing lock only now and then, so the test runs
+// several rounds, each with a new key label (and so a new first start).
 func TestConcurrentFirstStartMasterKey_NFR_HA_02(t *testing.T) {
-	pcfg := envelope.PKCS11Config{
-		ModulePath: os.Getenv("ZERORAY_TEST_PKCS11_MODULE"),
-		TokenLabel: os.Getenv("ZERORAY_TEST_PKCS11_TOKEN_LABEL"),
-		PIN:        os.Getenv("ZERORAY_TEST_PKCS11_PIN"),
-		// A label no other test creates: the replicas must create it.
-		KeyLabel: "controlplane-test-ha-master-" + strconv.FormatInt(time.Now().UnixNano(), 36),
-	}
-	if pcfg.ModulePath == "" || pcfg.TokenLabel == "" || pcfg.PIN == "" {
+	module, token, pin := os.Getenv("ZERORAY_TEST_PKCS11_MODULE"), os.Getenv("ZERORAY_TEST_PKCS11_TOKEN_LABEL"), os.Getenv("ZERORAY_TEST_PKCS11_PIN")
+	if module == "" || token == "" || pin == "" {
 		t.Skip("ZERORAY_TEST_PKCS11_* not set; skipping SoftHSM2 test")
 	}
-	cfg := defaultConfig()
-	cfg.Database.URL = pgtest.Start(t)
-	cfg.KeyProvider = KeyProvider{Type: "pkcs11", PKCS11: pcfg}
+	dbURL := pgtest.Start(t)
+	const rounds = 10
+	for round := range rounds {
+		pcfg := envelope.PKCS11Config{
+			ModulePath: module,
+			TokenLabel: token,
+			PIN:        pin,
+			// A label no other test creates: the replicas must create it.
+			KeyLabel: "controlplane-test-ha-master-" + strconv.FormatInt(time.Now().UnixNano(), 36),
+		}
+		cfg := defaultConfig()
+		cfg.Database.URL = dbURL
+		cfg.KeyProvider = KeyProvider{Type: "pkcs11", PKCS11: pcfg}
+		if !concurrentFirstStart(t, round, cfg, pcfg) {
+			return
+		}
+	}
+}
 
+// concurrentFirstStart runs one round; false when it failed.
+func concurrentFirstStart(t *testing.T, round int, cfg *Config, pcfg envelope.PKCS11Config) bool {
+	t.Helper()
 	ctx := context.Background()
 	const replicas = 6
 	envs := make([]*envelope.Envelope, replicas)
@@ -62,7 +77,8 @@ func TestConcurrentFirstStartMasterKey_NFR_HA_02(t *testing.T) {
 	wg.Wait()
 	for i, err := range errs {
 		if err != nil {
-			t.Fatalf("replica %d: open master key: %v", i, err)
+			t.Errorf("round %d, replica %d: open master key: %v", round, i, err)
+			return false
 		}
 	}
 
@@ -70,7 +86,8 @@ func TestConcurrentFirstStartMasterKey_NFR_HA_02(t *testing.T) {
 	// on zero keys and on more than one.
 	p, err := envelope.NewPKCS11Provider(pcfg)
 	if err != nil {
-		t.Fatalf("master key after concurrent first starts: %v", err)
+		t.Errorf("round %d: master key after concurrent first starts: %v", round, err)
+		return false
 	}
 	_ = p.Close()
 
@@ -79,10 +96,13 @@ func TestConcurrentFirstStartMasterKey_NFR_HA_02(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ok := true
 	for i, e := range envs[1:] {
 		got, err := e.Open(ctx, sealed, []byte("ha-test"))
 		if err != nil || string(got) != "shared secret" {
-			t.Errorf("replica %d cannot open replica 0's value: %v", i+1, err)
+			t.Errorf("round %d: replica %d cannot open replica 0's value: %v", round, i+1, err)
+			ok = false
 		}
 	}
+	return ok
 }
