@@ -87,7 +87,7 @@ upgrade() {
 }
 
 # restart_dataplane: a rolling restart of the upgraded data plane, where the
-# stopping and the new replicas both drain (ADR-0083); the test requires
+# stopping and the new replicas both drain (ADR-0084); the test requires
 # zero failed requests during it.
 restart_dataplane() {
   log "rolling restart of the data plane"

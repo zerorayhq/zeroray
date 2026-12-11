@@ -26,7 +26,7 @@ const upgradeSettle = 60 * time.Second
 // Sessions that were established before the upgrade send requests to an
 // application through a ray over several kept-alive connections the whole
 // time. None may get a wrong HTTP answer: the data plane rolls with a new
-// replica ready before an old one stops, rays move their tunnels (ADR-0083),
+// replica ready before an old one stops, rays move their tunnels (ADR-0084),
 // and the established sessions do not need the control plane, which the
 // PKCS#11 token on a ReadWriteOnce volume restarts with Recreate (issue
 // #278). Connection losses are tolerated only while replicas of a previous
@@ -82,7 +82,7 @@ func TestUpgradeUnderLoad_NFR_OPS_01(t *testing.T) {
 	})
 
 	// A rolling restart of the candidate's data plane under the same load:
-	// here both the stopping and the new replicas drain (ADR-0083), so no
+	// here both the stopping and the new replicas drain (ADR-0084), so no
 	// request may fail, whatever the previous release did.
 	if restart := strings.TrimSpace(os.Getenv("ZERORAY_E2E_RESTART_CMD")); restart != "" {
 		rs := load("data plane rolling restart", restart, upgradeSettle/2)
@@ -120,7 +120,7 @@ func TestUpgradeUnderLoad_NFR_OPS_01(t *testing.T) {
 // connection level (no HTTP answer: EOF, reset) during the upgrade itself,
 // as a share of all requests. ZERORAY_E2E_UPGRADE_PREV_DRAINS=0 says the
 // previous release stops its data plane replicas without the drain of
-// ADR-0083 (0.1.0): a replica of that release closes its connections at
+// ADR-0084 (0.1.0): a replica of that release closes its connections at
 // SIGTERM, while Kubernetes may still send it new ones. HTTP errors (a 502
 // from a replica without a tunnel) are never tolerated.
 func upgradeTransportTolerance() float64 {
@@ -234,6 +234,6 @@ func (r loadResult) check(t *testing.T, tolerance float64) {
 	if allowed := int(tolerance * float64(r.total)); transport > allowed {
 		t.Errorf("%d of %d requests lost their connection during the %s (%d tolerated)", transport, r.total, r.name, allowed)
 	} else if transport > 0 {
-		t.Logf("%d of %d requests lost their connection during the %s, within the %d tolerated: replicas of the previous release stop without draining (ADR-0083)", transport, r.total, r.name, allowed)
+		t.Logf("%d of %d requests lost their connection during the %s, within the %d tolerated: replicas of the previous release stop without draining (ADR-0084)", transport, r.total, r.name, allowed)
 	}
 }

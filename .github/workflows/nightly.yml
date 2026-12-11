@@ -270,7 +270,7 @@ jobs:
         run: |
           set -a; . "$E2E_ENV_FILE"; set +a
           # 0.1.0 stops its data plane replicas without the drain of
-          # ADR-0083; drop ZERORAY_E2E_UPGRADE_PREV_DRAINS once the previous
+          # ADR-0084; drop ZERORAY_E2E_UPGRADE_PREV_DRAINS once the previous
           # release has it.
           ZERORAY_E2E_UPGRADE_CMD="$GITHUB_WORKSPACE/deploy/ci/k3d-upgrade.sh upgrade" \
           ZERORAY_E2E_RESTART_CMD="$GITHUB_WORKSPACE/deploy/ci/k3d-upgrade.sh restart-dataplane" \
