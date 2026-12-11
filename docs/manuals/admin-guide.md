@@ -87,7 +87,8 @@ grants, and does nothing else; Policy Administrators can decide requests too (se
 ## 3. Signing in to the admin UI
 
 The admin UI is served by the control plane at `https://admin.<domain>/`. It should be reachable from the
-management network only: the chart restricts it with `controlplane.networkPolicy.adminIngressFrom`, and a
+management network only: the chart's default admits nobody to it until you list the allowed peers in
+`controlplane.networkPolicy.adminIngressFrom` (until then only `kubectl port-forward` reaches it), and a
 public front end should add an IP allow list.
 
 ### With the identity provider (normal case)
@@ -466,6 +467,10 @@ ticketing or approval system, or a device posture service) for a verdict.
 While a verdict is pending, users see the *Waiting for approval* page, which retries for the *Waiting page
 timeout* from the settings. Verdict changes pushed by the external system take effect on active sessions. The
 list shows the last successful call and the last error.
+
+The push endpoint (`/api/webhook/v1/verdicts`) is served on the Admin API port, so the network the external
+system pushes from must be allowed there: add it to `controlplane.networkPolicy.adminIngressFrom` (an `ipBlock`,
+or a `namespaceSelector` for a system inside the cluster), or the pushes time out.
 
 A verdict is cached for the user, the application and the request context the call described (client IP,
 country, browser, operating system and user agent, and the user's groups). When the same user opens another

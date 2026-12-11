@@ -876,14 +876,32 @@ check_network_policies() {
   local db="zeroray-postgresql.$CP_NS.svc.cluster.local:5432"
   [[ "$K3D_DATABASE" == "cloudnativepg" ]] && db="zeroray-pg-rw.$CP_NS.svc.cluster.local:5432"
   local targets="$db zeroray-minio.$CP_NS.svc.cluster.local:9000 zeroray-controlplane.$CP_NS.svc.cluster.local:443 zeroray-keycloak.$IDP_NS.svc.cluster.local:8080 zeroray-acme-ca.$CP_NS.svc.cluster.local:443"
-  "$KUBECTL" -n "$DP_NS" apply -f - >/dev/null <<EOF
+  probe_blocked "$DP_NS" "$targets" "zeroray.io/network-role: dataplane" \
+    || die "a connection from the data plane namespace was not blocked"
+  # Production default (issue #277): with no adminIngressFrom peers the
+  # Admin API admits no namespace at all; the profile reaches it through
+  # kubectl port-forward. The probe runs in the default namespace, which no
+  # value of the profile lists; EXTRA_VALUES that open the Admin API to it
+  # (adminIngressDefault cluster, or default listed) fail this check.
+  log "check: another namespace of the cluster cannot reach the Admin API (adminIngressDefault deny)"
+  probe_blocked default "zeroray-controlplane.$CP_NS.svc.cluster.local:443" "zeroray.io/ci-probe: admin-api" \
+    || die "a connection from the default namespace to the Admin API was not blocked"
+}
+
+# probe_blocked <namespace> <host:port ...> <extra label line>: runs a probe
+# pod in the namespace that tries a TCP connection to every target; fails
+# when one connects or does not resolve.
+probe_blocked() {
+  local ns=$1 targets=$2 extra=$3
+  "$KUBECTL" -n "$ns" delete pod netpol-probe --ignore-not-found --wait=true --timeout=60s >/dev/null || return 1
+  "$KUBECTL" -n "$ns" apply -f - >/dev/null <<EOF || return 1
 apiVersion: v1
 kind: Pod
 metadata:
   name: netpol-probe
   labels:
     app.kubernetes.io/name: zeroray-ci-probe
-    zeroray.io/network-role: dataplane
+    ${extra}
 spec:
   restartPolicy: Never
   automountServiceAccountToken: false
@@ -920,13 +938,13 @@ spec:
 EOF
   local phase=""
   for _ in $(seq 1 60); do
-    phase=$("$KUBECTL" -n "$DP_NS" get pod netpol-probe -o jsonpath='{.status.phase}')
+    phase=$("$KUBECTL" -n "$ns" get pod netpol-probe -o jsonpath='{.status.phase}')
     [[ "$phase" == "Succeeded" || "$phase" == "Failed" ]] && break
     sleep 2
   done
-  "$KUBECTL" -n "$DP_NS" logs netpol-probe >&2 || true
-  "$KUBECTL" -n "$DP_NS" delete pod netpol-probe --wait=false >/dev/null
-  [[ "$phase" == "Succeeded" ]] || die "a connection from the data plane namespace was not blocked (phase $phase)"
+  "$KUBECTL" -n "$ns" logs netpol-probe >&2 || true
+  "$KUBECTL" -n "$ns" delete pod netpol-probe --wait=false >/dev/null
+  [[ "$phase" == "Succeeded" ]]
 }
 
 # check_minio_from_controlplane: the control plane reaches the bundled

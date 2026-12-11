@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
@@ -79,5 +80,45 @@ func TestShutdownAfterRunAppReturns(t *testing.T) {
 	err := runWithShutdown(ctx, cancel, func() error { return context.Canceled }, func() { stopped = true })
 	if !errors.Is(err, context.Canceled) || !stopped {
 		t.Fatalf("err %v, stopped %v", err, stopped)
+	}
+}
+
+// TestDelayStop_NFR_OPS_01 covers server.shutdown_delay: at the signal the
+// replica turns not ready at once, and its components stop only after the
+// delay, while Kubernetes takes it out of the Service endpoints.
+func TestDelayStop_NFR_OPS_01(t *testing.T) {
+	const delay = 300 * time.Millisecond
+	type key struct{}
+	parent, signal := context.WithCancel(context.WithValue(context.Background(), key{}, "v"))
+	defer signal()
+	drained := make(chan time.Time, 1)
+	ctx, release := delayStop(parent, delay, func() { drained <- time.Now() }, slog.New(slog.DiscardHandler))
+	defer release()
+	if ctx.Value(key{}) != "v" {
+		t.Error("delayStop dropped the context's values")
+	}
+	start := time.Now()
+	signal()
+	select {
+	case at := <-drained:
+		if d := at.Sub(start); d > 100*time.Millisecond {
+			t.Errorf("not ready %s after the signal, want at once", d)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("draining not called")
+	}
+	if ctx.Err() != nil {
+		t.Fatal("components stopped before the delay")
+	}
+	<-ctx.Done()
+	if d := time.Since(start); d < delay || d > delay+500*time.Millisecond {
+		t.Errorf("components stopped %s after the signal, want about the %s delay", d, delay)
+	}
+
+	// Without a delay the context is the parent itself.
+	p2, c2 := context.WithCancel(context.Background())
+	defer c2()
+	if got, _ := delayStop(p2, 0, func() { t.Error("draining called without a delay") }, nil); got != p2 {
+		t.Error("delay 0 should return the parent context")
 	}
 }

@@ -35,7 +35,8 @@ The Admin API can also issue self-signed certificates for chosen host names
 
 The Admin API listener needs its own certificate: `controlplane.tls.existingSecret` (a TLS Secret in the control
 plane namespace), or `controlplane.tls.selfSigned=true` for development. Without either, the listener is off.
-Administrators reach it through the network peers allowed in `controlplane.networkPolicy.adminIngressFrom`.
+Administrators reach it through the network peers allowed in `controlplane.networkPolicy.adminIngressFrom`;
+with that list empty, only through `kubectl port-forward`.
 
 ## Internal applications behind a private CA
 

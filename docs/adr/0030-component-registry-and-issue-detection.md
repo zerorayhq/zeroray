@@ -72,6 +72,7 @@ certificate expiring, webhook failing, SIEM backlog, revision drift) and require
    | `siem_lag` | warning; critical at 100 000 events | a destination's backlog stayed above zero without decreasing for 30 s (≤ 45 s) | the backlog decreases or reaches zero |
    | `revision_drift` | warning | a reachable data plane or ray has run an older revision than the current one for 30 s (≤ 45 s) | it runs the current revision |
    | `recording_integrity` | critical | `zeroray_controlplane_recording_integrity_failures_total` grew on any replica: a replay, stream or export failed its integrity check (recording.md section 5) (≤ 25 s) | 24 hours after the last failure |
+   | `audit_anchor` | warning | signed audit checkpoints exist but no enabled `tcp_tls` SIEM destination exists, or the newest checkpoint is older than 15 minutes and none has delivered it (next run; ADR-0081) | a destination exists and has delivered the newest checkpoint |
 
    The webhook and SIEM rules keep a short history in memory on the leader. After a leader change, a
    restart, or a gap of more than two detection intervals on this replica, they start empty. That delays a new issue by at most one window and never resolves an open one

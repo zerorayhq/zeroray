@@ -67,6 +67,45 @@ Plan for these behaviours:
   and its alert in `deploy/grafana/zeroray-alerts.yaml` show this ([monitoring.md](monitoring.md)).
 - **Trust.** The SIEM's server certificate must chain to a CA the control plane trusts.
 
+### Anchor the audit checkpoints outside the deployment
+
+The hash chain and the checkpoints prove that the audit log was not changed only if you can compare them with a
+copy that an attacker inside the deployment cannot rewrite. Someone with full control of the control plane or its
+database could rebuild the whole chain, sign new checkpoints and replace the index; only an earlier copy kept
+elsewhere shows the difference (issue #279, ADR-0081).
+
+1. **Keep a copy.** Configure at least one SIEM destination over `tcp_tls`. Signed checkpoints (`system.checkpoint`,
+   one per hour and one after every pruning run) go to every destination whatever its class filter. Keep them in
+   the SIEM for at least the audit retention, in storage that the ZeroRay administrators cannot change, for example
+   an index with a retention lock or write-once object storage (WORM) behind the SIEM. UDP destinations do not
+   count: their delivery is not confirmed. A new destination starts at the chain head (no back-fill), so its copy
+   anchors the chain only from the first checkpoint after it was created.
+2. **Watch it.** The control plane raises the warning issue `audit_anchor` when checkpoints exist but no enabled
+   `tcp_tls` destination receives them, or when the newest checkpoint is older than 15 minutes and no such
+   destination has delivered it yet. The issue resolves by itself once the copy catches up.
+3. **Compare.** Export the checkpoints from the SIEM, one event per line in the key-value format, CEF (a SIEM's
+   raw syslog lines with their header are fine) or IF-8 JSON, and run the comparison in the control plane
+   container, which has the database and the token:
+
+   ```sh
+   kubectl -n zeroray-controlplane exec -i deploy/zeroray-controlplane -- \
+     controlplane audit verify-anchors - < checkpoints-from-siem.log
+   ```
+
+   The command prints a JSON report and exits with status 1 unless at least one checkpoint of the copy is still in
+   the stored chain unchanged, every other one is either unchanged too or older than both the pruning checkpoint
+   the chain verification accepted and every anchored checkpoint of the copy (retention removed it; listed under
+   `pruned`), no checkpoint line was unreadable, and the whole stored chain verifies, all in one
+   database snapshot. `mismatches` names each checkpoint that differs: `missing`, `event_missing` (indexed but
+   its event is gone, which pruning never leaves behind), `hash_mismatch`, `through_hash_mismatch`,
+   `event_count_mismatch`, `event_hash_mismatch`, `duplicate_differs` (the copy itself holds two versions) or
+   `unreadable`; `newest_anchored_id` and `unanchored` tell how much of the newest chain the copy cannot vouch
+   for yet. Run it after every restore, upgrade or suspected compromise, and regularly (for example
+   monthly) as part of the audit review. CEF truncates long `details`, so a CEF copy is compared by event ID and
+   hash only, which is enough: the hash covers the signature and the covered chain position. Without `details`,
+   whether an unknown checkpoint was pruned is decided by its signed time, which relies on the control plane's
+   clock never having stepped backwards; prefer the key-value format for the anchoring destination.
+
 ### Database connections
 
 Each control plane replica holds the export lock of every destination it exports on a database connection
@@ -102,3 +141,4 @@ For example, two replicas with the defaults need 2 × (16 + 8) = 48 connections 
 - The audit log, the hash chain, the verification endpoint and job, signed checkpoints and the SIEM export
   (FR-AUD-04, ADR-0037, both formats, signed checkpoints included in the export) are on `main`.
 - The CEF names and severities of the eight time-limited access actions (WS9 #143) are on `main`.
+- The `audit_anchor` issue and `controlplane audit verify-anchors` (issue #279, ADR-0081) are on `main`.

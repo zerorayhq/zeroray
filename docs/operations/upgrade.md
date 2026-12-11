@@ -13,6 +13,18 @@ migrations), ADR-0021, specification sections 5.4 and 6.5 (degraded mode).
 3. Check that the installation is healthy: `GET $ADMIN/dashboard` shows no open issue that the upgrade could
    hide, and every component is ready.
 
+### Upgrading from 0.1.0
+
+- **The Admin API closes unless you list who may reach it** (issue #277). Up to 0.1.0 an empty
+  `controlplane.networkPolicy.adminIngressFrom` admitted every namespace of the cluster except the data
+  plane's. Now an empty list admits nobody (`adminIngressDefault: deny`), and only `kubectl port-forward`
+  reaches the Admin API and the admin UI. Before the upgrade, add your administrators' networks
+  (`ipBlock`), the namespace of the ingress controller or reverse proxy that publishes `admin.<domain>`, and
+  any system that pushes webhook verdicts to `adminIngressFrom`; or set `adminIngressDefault: cluster` to
+  keep the old rule while you do. The single-node install lists its front automatically; Helm replaces lists
+  instead of merging them, so an `EXTRA_VALUES` file that sets `adminIngressFrom` there must keep the
+  `zeroray-front` namespace selector.
+
 ## Upgrade
 
 ```sh
@@ -41,7 +53,14 @@ What happens:
 - **Data plane.** The Deployment rolls with `maxUnavailable: 0`, so a new replica is ready before an old
   one stops. A rescheduled replica joins again with the data plane join token under its new pod name, so the
   token in `dataplane.edge.joinTokenSecret` must still be valid ([data-plane-join-tokens.md](data-plane-join-tokens.md)).
-  Connections on a replica that stops are dropped and the browser reconnects to another replica.
+  A replica that gets SIGTERM reports not ready at once and keeps serving for 5 seconds
+  (`server.shutdown_delay`) while Kubernetes takes it out of the Service endpoints. Then it stops: it
+  closes idle connections, which the browser reopens on another replica, finishes the requests in flight
+  and sends `Drain` on each ray tunnel. The ray opens a replacement tunnel to another replica before this one goes, and
+  the tunnel is closed once the replica's last stream on it has ended (at most 10 seconds). A replica that has
+  no tunnel to a ray group yet, because it has just started or the ray is moving its tunnel to it, holds a
+  request for up to 5 seconds until the tunnel arrives instead of answering 502. Long-lived connections on
+  the stopping replica (remote sessions, WebSockets) end with it and the browser reconnects.
 - **Rays** are not part of the chart. Upgrade them separately ([rays.md](rays.md)). The data plane
   supports the current and the previous tunnel protocol version (section 6.3), so upgrade the cluster first
   and the rays after it.
