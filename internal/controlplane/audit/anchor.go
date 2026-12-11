@@ -290,12 +290,13 @@ func validExternal(cp ExternalCheckpoint) bool {
 
 // VerifyAnchors compares the external checkpoints with the stored chain
 // (issue #279, ADR-0081) in one read-only snapshot. Every checkpoint of the
-// copy must either be older than the chain's pruning base (retention
-// removed it; listed in Pruned) or be in the checkpoint index with the same
-// hash and covered position and with its event still in the chain carrying
-// that hash. Legitimate pruning removes index rows together with their
-// events, so an index row without its event is reported as tampering. Then
-// the whole stored chain is verified, which checks every stored
+// copy must either be in the checkpoint index with the same hash and
+// covered position and with its event still in the chain carrying that
+// hash, or, when the store no longer holds it, lie before both the pruning
+// checkpoint that chain verification accepted and every anchored
+// checkpoint of the copy (retention removed it; listed in Pruned). Legitimate pruning removes index rows together with their
+// events, so an index row without its event is reported as tampering. The
+// whole stored chain is verified first, which checks every stored
 // checkpoint's signature and recomputes every hash. Because a checkpoint's
 // hash covers its signature and the chain position it vouches for, a match
 // proves that the stored chain up to the newest anchored checkpoint is the
@@ -309,21 +310,29 @@ func (s *Store) VerifyAnchors(ctx context.Context, ext []ExternalCheckpoint, mis
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 
-	// The pruning base: the checkpoint that covers the pruned events, when
-	// the first stored event does not start the chain.
-	var (
-		baseTime  *time.Time
-		baseCount *int64
-	)
-	err = tx.QueryRow(ctx, `
-SELECT c.time, c.event_count FROM audit_checkpoints c
-WHERE c.through_hash = (SELECT prev_hash FROM audit_events ORDER BY seq LIMIT 1) AND c.through_hash <> $1
-ORDER BY c.event_seq LIMIT 1`, ZeroHash).Scan(&baseTime, &baseCount)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return rep, fmt.Errorf("audit: verify anchors: pruning base: %w", err)
+	// Chain first: its pruning checkpoint (the signed event the first
+	// stored event links to) is the only trustworthy pruning base.
+	if rep.Chain, _, err = s.verifyTx(ctx, tx, nil, nil); err != nil {
+		return rep, err
+	}
+	var base *anchorPos
+	if cp := rep.Chain.Checkpoint; cp != nil && cp.SignatureValid {
+		var n int64
+		err := tx.QueryRow(ctx, `SELECT c.event_count FROM audit_checkpoints c JOIN audit_events e ON e.id = c.event_id AND e.seq = c.event_seq
+			WHERE c.event_id::text = $1`, cp.Id.String()).Scan(&n)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return rep, fmt.Errorf("audit: verify anchors: pruning base: %w", err)
+		}
+		if err == nil {
+			base = &anchorPos{count: n, time: cp.Time}
+		}
 	}
 
-	newestSeq := int64(-1)
+	var (
+		newestSeq = int64(-1)
+		oldest    *anchorPos // oldest anchored checkpoint of the copy
+		absent    []ExternalCheckpoint
+	)
 	for _, cp := range ext {
 		var (
 			hash, through string
@@ -336,11 +345,7 @@ SELECT c.hash, c.through_hash, c.event_count, c.event_seq, c.time, e.hash
 FROM audit_checkpoints c LEFT JOIN audit_events e ON e.seq = c.event_seq AND e.id = c.event_id
 WHERE c.event_id::text = $1`, cp.ID).Scan(&hash, &through, &count, &seq, &at, &eventHash)
 		if errors.Is(err, pgx.ErrNoRows) {
-			if prunedBefore(cp, baseTime, baseCount) {
-				rep.Pruned = append(rep.Pruned, cp.ID)
-				continue
-			}
-			rep.Mismatches = append(rep.Mismatches, AnchorMismatch{ID: cp.ID, Line: cp.Line, Reason: AnchorMissing})
+			absent = append(absent, cp)
 			continue
 		}
 		if err != nil {
@@ -364,34 +369,52 @@ WHERE c.event_id::text = $1`, cp.ID).Scan(&hash, &through, &count, &seq, &at, &e
 			continue
 		}
 		rep.Anchored++
+		// The anchored event's hash equals the copy's, so its time and
+		// count are the ones the copy saw.
+		if oldest == nil || count < oldest.count {
+			oldest = &anchorPos{count: count, time: at}
+		}
 		if seq > newestSeq {
 			newestSeq, rep.NewestAnchoredID = seq, cp.ID
 			t := at.UTC()
 			rep.NewestAnchoredTime = &t
 		}
 	}
+	// Retention removes only the oldest part of the chain: a checkpoint the
+	// store no longer holds counts as pruned only when it lies before the
+	// verified pruning base and before every checkpoint of the copy that is
+	// still anchored. Anything else is missing.
+	for _, cp := range absent {
+		if base != nil && oldest != nil && cp.before(*base) && cp.before(*oldest) {
+			rep.Pruned = append(rep.Pruned, cp.ID)
+			continue
+		}
+		rep.Mismatches = append(rep.Mismatches, AnchorMismatch{ID: cp.ID, Line: cp.Line, Reason: AnchorMissing})
+	}
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM audit_checkpoints WHERE event_seq > $1`, newestSeq).Scan(&rep.Unanchored); err != nil {
 		return rep, fmt.Errorf("audit: verify anchors: %w", err)
-	}
-	if rep.Chain, _, err = s.verifyTx(ctx, tx, nil, nil); err != nil {
-		return rep, err
 	}
 	sort.SliceStable(rep.Mismatches, func(i, j int) bool { return rep.Mismatches[i].Line < rep.Mismatches[j].Line })
 	rep.Valid = rep.Anchored > 0 && len(rep.Mismatches) == 0 && rep.Chain.Valid
 	return rep, nil
 }
 
-// prunedBefore reports whether an external checkpoint lies before the
-// pruning base, by its covered event count when the copy carries it, else
-// by its time.
-func prunedBefore(cp ExternalCheckpoint, baseTime *time.Time, baseCount *int64) bool {
+// anchorPos is a chain position of a checkpoint: the events it covers and
+// its signed time.
+type anchorPos struct {
+	count int64
+	time  time.Time
+}
+
+// before reports whether an external checkpoint lies strictly before p, by
+// its covered event count when the copy carries it, else by its time. A
+// checkpoint with neither is never before anything (fail closed).
+func (cp ExternalCheckpoint) before(p anchorPos) bool {
 	switch {
-	case baseTime == nil || baseCount == nil:
-		return false
 	case cp.EventCount != 0:
-		return cp.EventCount < *baseCount
+		return cp.EventCount < p.count
 	case !cp.Time.IsZero():
-		return cp.Time.Before(*baseTime)
+		return cp.Time.Before(p.time)
 	}
 	return false
 }

@@ -30,14 +30,15 @@ say how the external copy is monitored or compared.
    token for the trust anchors, like `controlplane pki trust-bundle`) and reads a copy exported from the SIEM:
    one event per line in the IF-8 key-value format, CEF (with or without the RFC 5424 header) or IF-8 JSON.
    It keeps the distinct `system.checkpoint` events (IDs compared in lower case; a line that names a checkpoint
-   but cannot be read is a mismatch) and, in one read-only snapshot, for each requires either that it lies
-   before the pruning base (the checkpoint whose `through_hash` the first stored event's `prev_hash` equals:
-   by `event_count` when the copy carries it, else by time), in which case it is listed as pruned, or an
-   `audit_checkpoints` row with the same event ID and hash whose event is still in `audit_events` (same ID
+   but cannot be read is a mismatch) and, in one read-only snapshot, first verifies the whole stored chain
+   (ADR-0033), then for each requires either an `audit_checkpoints` row with the same event ID and hash whose event is still in `audit_events` (same ID
    and sequence) with that hash, and, where the copy carries complete `details`, the same `through_hash` and
    `event_count`. Retention deletes index rows together with their events (`audit_prune()`), so an index row
-   without its event is tampering. It then verifies the whole stored chain (ADR-0033) in the same snapshot. It
-   prints a JSON report (`valid`, `checked`, `anchored`, `pruned`, `mismatches`, `newest_anchored_id`,
+   without its event is tampering. A checkpoint the store no longer holds counts as pruned only when it lies
+   before the pruning checkpoint that chain verification accepted (its signed event, with signature valid)
+   and before every checkpoint of the copy that is still anchored, by `event_count` when the copy carries it,
+   else by time; retention only removes the oldest part of the chain, so a missing checkpoint newer than an
+   anchored one is always tampering. Index rows are never trusted on their own for this. It prints a JSON report (`valid`, `checked`, `anchored`, `pruned`, `mismatches`, `newest_anchored_id`,
    `newest_anchored_time`, `unanchored`, `chain`) and exits 1 unless at least one checkpoint is anchored,
    nothing differs or is missing, and the chain verifies.
 4. **Hash comparison is enough.** A checkpoint's hash covers its signature, its covered event, hash and count,

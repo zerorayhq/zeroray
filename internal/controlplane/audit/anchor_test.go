@@ -257,3 +257,92 @@ func TestVerifyAnchorsAfterPruning_FR_AUD_03(t *testing.T) {
 		t.Fatalf("pruned checkpoint without details at the same time: %+v, want missing", rep)
 	}
 }
+
+// TestVerifyAnchorsForgedPruningBase_FR_AUD_03 covers two attacks on the
+// pruned classification (issue #279): after legitimate pruning, the
+// database owner deletes the newest exported checkpoint and everything
+// after it, then either inserts a fake index row that looks like a pruning
+// base far in the future, or moves the real base row's time forward for a
+// copy without details. The pruning base comes from the verified chain and
+// a deleted checkpoint newer than an anchored one is never pruned, so both
+// fail.
+func TestVerifyAnchorsForgedPruningBase_FR_AUD_03(t *testing.T) {
+	c := startCluster(t)
+	setup := func(t *testing.T) (*testDB, []ExternalCheckpoint, string, string) {
+		d := c.newDBWith(t, func(o *Options) {
+			o.Signer = newVectorSigner(t)
+			o.Now = func() time.Time { return signerTime }
+		})
+		var ids []string
+		for _, n := range []int{5, 3, 2, 2} {
+			appendDenies(t, d, n)
+			ids = append(ids, checkpoint(t, d))
+		}
+		appendDenies(t, d, 2)
+		var copyText string
+		for _, id := range ids {
+			var s string
+			if err := d.app.QueryRow(t.Context(), "SELECT event FROM audit_events WHERE id = $1", id).Scan(&s); err != nil {
+				t.Fatal(err)
+			}
+			copyText += s + "\n"
+		}
+		d.age(t, d.seqOf(t, ids[1]), 500)
+		if res, err := d.store.Prune(t.Context()); err != nil || res.Checkpoint != ids[1] {
+			t.Fatalf("prune: %+v %v", res, err)
+		}
+		ext, bad, err := ParseExternalCheckpoints(strings.NewReader(copyText))
+		if err != nil || len(bad) != 0 {
+			t.Fatal(err, bad)
+		}
+		// Honest state: the first checkpoint is pruned, the rest anchored.
+		rep, err := d.store.VerifyAnchors(t.Context(), ext, nil)
+		if err != nil || !rep.Valid || len(rep.Pruned) != 1 || rep.Pruned[0] != ids[0] || rep.Anchored != 3 {
+			t.Fatalf("honest state: %+v %v", rep, err)
+		}
+		seqC := itoa64(d.seqOf(t, ids[2]))
+		d.ownerExec(t, "DELETE FROM audit_events WHERE seq > "+seqC, "DELETE FROM audit_checkpoints WHERE event_seq > "+seqC)
+		return d, ext, ids[1], ids[3]
+	}
+	check := func(t *testing.T, d *testDB, ext []ExternalCheckpoint, deleted string) {
+		t.Helper()
+		rep, err := d.store.VerifyAnchors(t.Context(), ext, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Valid || len(rep.Mismatches) != 1 || rep.Mismatches[0].ID != deleted || rep.Mismatches[0].Reason != AnchorMissing {
+			t.Fatalf("report %+v, want the deleted checkpoint %s missing", rep, deleted)
+		}
+	}
+
+	t.Run("fake base row", func(t *testing.T) {
+		d, ext, _, deleted := setup(t)
+		var firstPrev string
+		if err := d.app.QueryRow(t.Context(), "SELECT prev_hash FROM audit_events ORDER BY seq LIMIT 1").Scan(&firstPrev); err != nil {
+			t.Fatal(err)
+		}
+		d.ownerExec(t, "INSERT INTO audit_checkpoints VALUES ('00000000-0000-7000-8000-000000000001', -5, '2100-01-01', "+
+			"'00000000-0000-7000-8000-000000000002', -6, '"+firstPrev+"', 1000000000000, '"+strings.Repeat("e", 64)+"')")
+		check(t, d, ext, deleted)
+	})
+	t.Run("base row time moved, copy without details", func(t *testing.T) {
+		d, ext, base, deleted := setup(t)
+		for i := range ext {
+			ext[i].EventCount, ext[i].ThroughHash = 0, ""
+			ext[i].Time = signerTime.Add(time.Duration(i) * time.Second)
+		}
+		d.ownerExec(t, "UPDATE audit_checkpoints SET time = '2100-01-01' WHERE event_id = '"+base+"'")
+		rep, err := d.store.VerifyAnchors(t.Context(), ext, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range rep.Pruned {
+			if id == deleted {
+				t.Fatalf("deleted checkpoint reported pruned: %+v", rep)
+			}
+		}
+		if rep.Valid {
+			t.Fatalf("report %+v, want invalid", rep)
+		}
+	})
+}

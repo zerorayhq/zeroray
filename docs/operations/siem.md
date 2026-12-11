@@ -93,8 +93,9 @@ elsewhere shows the difference (issue #279, ADR-0081).
    ```
 
    The command prints a JSON report and exits with status 1 unless at least one checkpoint of the copy is still in
-   the stored chain unchanged, every other one is either unchanged too or older than the part retention pruned
-   (listed under `pruned`), no checkpoint line was unreadable, and the whole stored chain verifies, all in one
+   the stored chain unchanged, every other one is either unchanged too or older than both the pruning checkpoint
+   the chain verification accepted and every anchored checkpoint of the copy (retention removed it; listed under
+   `pruned`), no checkpoint line was unreadable, and the whole stored chain verifies, all in one
    database snapshot. `mismatches` names each checkpoint that differs: `missing`, `event_missing` (indexed but
    its event is gone, which pruning never leaves behind), `hash_mismatch`, `through_hash_mismatch`,
    `event_count_mismatch`, `event_hash_mismatch`, `duplicate_differs` (the copy itself holds two versions) or
