@@ -58,17 +58,23 @@ func (s *Store) Verify(ctx context.Context, from, to *time.Time) (adminapi.Chain
 
 // verify is Verify that also returns the last verified position.
 func (s *Store) verify(ctx context.Context, from, to *time.Time) (adminapi.ChainVerification, chainState, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return adminapi.ChainVerification{Valid: true}, chainState{hash: ZeroHash}, fmt.Errorf("audit: verify: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	return s.verifyTx(ctx, tx, from, to)
+}
+
+// verifyTx is verify inside a read-only REPEATABLE READ transaction that
+// the caller owns, so other checks can share its snapshot.
+func (s *Store) verifyTx(ctx context.Context, tx pgx.Tx, from, to *time.Time) (adminapi.ChainVerification, chainState, error) {
 	res := adminapi.ChainVerification{Valid: true}
 	end := chainState{hash: ZeroHash}
 	roots, err := s.anchors(ctx)
 	if err != nil {
 		return res, end, fmt.Errorf("audit: verify: trust anchors: %w", err)
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return res, end, fmt.Errorf("audit: verify: %w", err)
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
 
 	var lo, hi *int64
 	err = tx.QueryRow(ctx, `SELECT min(seq), max(seq) FROM audit_events

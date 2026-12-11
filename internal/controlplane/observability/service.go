@@ -125,6 +125,11 @@ type Thresholds struct {
 	// zero. Defaults 30 s and 100000 events.
 	SIEMWindow   time.Duration
 	SIEMCritical float64
+	// AnchorLag: audit_anchor is raised when the newest signed audit
+	// checkpoint is older than this and no enabled tcp_tls SIEM destination
+	// has delivered it (issue #279). Default 15 min, a quarter of the
+	// default checkpoint interval plus delivery retries.
+	AnchorLag time.Duration
 	// IntegrityClear: recording_integrity is raised on any increase of
 	// zeroray_controlplane_recording_integrity_failures_total on any
 	// replica and resolves this long after the last failure. A tampered
@@ -185,6 +190,7 @@ func (t Thresholds) withDefaults() Thresholds {
 	def(&t.WebhookWindow, 60*time.Second)
 	def(&t.WebhookQuiet, 5*time.Minute)
 	def(&t.SIEMWindow, 30*time.Second)
+	def(&t.AnchorLag, 15*time.Minute)
 	def(&t.IntegrityClear, 24*time.Hour)
 	def(&t.ReplicaRetention, 15*time.Minute)
 	def(&t.ReplacementWindow, 5*time.Minute)

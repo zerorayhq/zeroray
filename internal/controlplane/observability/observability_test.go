@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -416,6 +417,56 @@ VALUES ($1, $2, '', 3, $4), ($1, $3, '', 3, $4)`, oldCP, sampleIntegrity, sample
 		// A huge backlog is critical at once.
 		e.m.SIEMBacklog.WithLabelValues(siemID).Set(250000)
 		e.until(20*time.Second, nil, func() bool { return e.openIssues()[key].Severity == adminapi.IssueSeverityCritical })
+	})
+
+	// Audit anchoring (issue #279, FR-AUD-03): with checkpoints but no
+	// enabled TLS SIEM destination the issue is open (UDP does not count);
+	// with one, it opens only once the newest checkpoint is older than
+	// AnchorLag and still undelivered, and resolves when it is delivered.
+	t.Run("audit anchor FR-AUD-03", func(t *testing.T) {
+		e := c.newEnv(t)
+		ctx := t.Context()
+		key := CategoryAuditAnchor
+		detect := func() map[string]adminapi.Issue {
+			t.Helper()
+			if err := e.svc.DetectOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			return e.openIssues()
+		}
+		exec := func(sql string, args ...any) {
+			t.Helper()
+			if _, err := e.owner.Exec(ctx, sql, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, ok := detect()[key]; ok {
+			t.Fatal("audit_anchor open without any checkpoint")
+		}
+		h := strings.Repeat("a", 64)
+		exec(`INSERT INTO audit_checkpoints (event_id, event_seq, time, through_event_id, through_seq, through_hash, event_count, hash)
+			VALUES (gen_random_uuid(), 10, $1, gen_random_uuid(), 9, $2, 9, $2)`, start, h)
+		if is, ok := detect()[key]; !ok || is.Severity != adminapi.IssueSeverityWarning || is.Subject != nil {
+			t.Fatalf("no destination: issue %+v open=%v, want a warning", is, ok)
+		}
+		exec(`INSERT INTO siem_destinations (id, name, host, port, transport, format) VALUES (gen_random_uuid(), 'udp', 'siem.test', 514, 'udp', 'kv')`)
+		if _, ok := detect()[key]; !ok {
+			t.Fatal("a UDP destination resolved audit_anchor")
+		}
+		tlsID := uuid.New()
+		exec(`INSERT INTO siem_destinations (id, name, host, port, transport, format) VALUES ($1, 'tls', 'siem.test', 6514, 'tcp_tls', 'kv')`, tlsID)
+		exec(`INSERT INTO siem_cursors (destination_id, last_seq) VALUES ($1, 5)`, tlsID)
+		if _, ok := detect()[key]; ok {
+			t.Fatal("audit_anchor open for a checkpoint younger than AnchorLag")
+		}
+		e.clock.Advance(16 * time.Minute)
+		if is, ok := detect()[key]; !ok || !strings.Contains(is.Title, "has not reached a SIEM") {
+			t.Fatalf("undelivered checkpoint after 16 min: %+v open=%v", is, ok)
+		}
+		exec(`UPDATE siem_cursors SET last_seq = 11 WHERE destination_id = $1`, tlsID)
+		if _, ok := detect()[key]; ok {
+			t.Fatal("audit_anchor still open after delivery")
+		}
 	})
 
 	// Recording integrity (recording.md section 5): a failed integrity
