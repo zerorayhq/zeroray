@@ -269,7 +269,12 @@ jobs:
       - name: Upgrade under load
         run: |
           set -a; . "$E2E_ENV_FILE"; set +a
+          # 0.1.0 stops its data plane replicas without the drain of
+          # ADR-0083; drop ZERORAY_E2E_UPGRADE_PREV_DRAINS once the previous
+          # release has it.
           ZERORAY_E2E_UPGRADE_CMD="$GITHUB_WORKSPACE/deploy/ci/k3d-upgrade.sh upgrade" \
+          ZERORAY_E2E_RESTART_CMD="$GITHUB_WORKSPACE/deploy/ci/k3d-upgrade.sh restart-dataplane" \
+          ZERORAY_E2E_UPGRADE_PREV_DRAINS=0 \
             go test -count=1 -timeout 45m -v -run 'TestUpgradeUnderLoad' ./test/e2e/ \
             || { ci/scripts/k3d-diagnostics.sh upgrade; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

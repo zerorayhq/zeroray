@@ -14,6 +14,8 @@
 #       the values the release runs with (helm get values), then this
 #       checkout's values-k3d.yaml and image tags on top; returns when the
 #       control plane and the data plane have rolled out
+#   deploy/ci/k3d-upgrade.sh restart-dataplane
+#       rolling restart of the upgraded data plane (both sides drain)
 #
 # The end-to-end test TestUpgradeUnderLoad_NFR_OPS_01 (test/e2e) runs
 # "upgrade" as ZERORAY_E2E_UPGRADE_CMD while sessions send requests, so
@@ -84,6 +86,16 @@ upgrade() {
   log "upgrade rolled out"
 }
 
+# restart_dataplane: a rolling restart of the upgraded data plane, where the
+# stopping and the new replicas both drain (ADR-0083); the test requires
+# zero failed requests during it.
+restart_dataplane() {
+  log "rolling restart of the data plane"
+  "$KUBECTL" -n "$DP_NS" rollout restart deployment/zeroray-dataplane
+  "$KUBECTL" -n "$DP_NS" rollout status deployment/zeroray-dataplane --timeout "$TIMEOUT"
+  log "data plane restarted"
+}
+
 # wait_lb_ports: GitHub-hosted runners have now and then had a host port
 # of k3d's load balancer (443) taken when the cluster was created, and the
 # previous release's k3d-install.sh does not retry. Log who holds a busy
@@ -127,5 +139,6 @@ case "$step" in
   install-previous) install_previous ;;
   prepare) prepare ;;
   upgrade) upgrade ;;
-  *) echo "usage: $0 install-previous|prepare|upgrade" >&2; exit 2 ;;
+  restart-dataplane) restart_dataplane ;;
+  *) echo "usage: $0 install-previous|prepare|upgrade|restart-dataplane" >&2; exit 2 ;;
 esac
