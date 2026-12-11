@@ -17,6 +17,7 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
+	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
 	tunnelv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/tunnel/v1"
 	"github.com/zerorayhq/zeroray/internal/contracts/tunnelframe"
 	"github.com/zerorayhq/zeroray/internal/platform/mtls"
@@ -131,9 +132,13 @@ type tunnelWaiter interface {
 	Stopping() bool
 }
 
-// tunnelRetryInterval is how often OpenStream tries again while it waits
-// for a tunnel.
-const tunnelRetryInterval = 100 * time.Millisecond
+// tunnelRetryInterval is the first pause while OpenStream waits for a
+// tunnel; it doubles up to tunnelRetryMax, so a waiting request dials each
+// peer about eight times in 5 s.
+const (
+	tunnelRetryInterval = 100 * time.Millisecond
+	tunnelRetryMax      = 800 * time.Millisecond
+)
 
 // OpenStream implements TunnelServer. When neither the local tunnels nor
 // a peer can take the stream (no tunnel, or the ray is draining) and a
@@ -143,22 +148,24 @@ const tunnelRetryInterval = 100 * time.Millisecond
 // replica may have a usable one (NFR-OPS-01). A group no replica had a
 // tunnel to recently fails at once.
 func (r *relayTunnels) OpenStream(ctx context.Context, group string, open *tunnelv1.StreamOpen) (net.Conn, *tunnelv1.StreamOpenResult, error) {
-	conn, res, err := r.attempt(ctx, group, open)
+	conn, res, err := r.attempt(ctx, group, open, false)
 	w, ok := r.TunnelServer.(tunnelWaiter)
 	if !ok || !waitable(res, err) || ctx.Err() != nil || w.TunnelWait() <= 0 || w.Stopping() || !r.e.tunnelExpected(w, group) {
 		return conn, res, err
 	}
 	start := time.Now()
 	deadline := start.Add(w.TunnelWait())
+	interval := tunnelRetryInterval
 	for time.Now().Before(deadline) && !w.Stopping() {
-		t := time.NewTimer(tunnelRetryInterval)
+		t := time.NewTimer(interval)
+		interval = min(interval*2, tunnelRetryMax)
 		select {
 		case <-ctx.Done():
 			t.Stop()
 			return nil, nil, ctx.Err()
 		case <-t.C:
 		}
-		c, cres, cerr := r.attempt(ctx, group, open)
+		c, cres, cerr := r.attempt(ctx, group, open, true)
 		if !waitable(cres, cerr) || ctx.Err() != nil {
 			if cerr == nil && cres.GetAccept() != nil {
 				r.e.logger.Info("tunnel to the ray group available after a wait", "ray_group_id", group, "request_id", open.GetRequestId(), "waited", time.Since(start).String())
@@ -178,8 +185,10 @@ func waitable(res *tunnelv1.StreamOpenResult, err error) bool {
 }
 
 // tunnelExpected reports whether a tunnel of the group may be usable soon:
-// the local tunnel server expects one, or a replica (this one included)
-// still has a tunnel of the group in the tunnel map, whatever its status.
+// the local tunnel server expects one, or the tunnel map lists a tunnel of
+// the group on some replica (this one included) to a ray that is active in
+// the configuration and reports ready, degraded or draining. A disabled or
+// unhealthy ray stays connected but takes no stream, so it is not waited for.
 func (e *Edge) tunnelExpected(w tunnelWaiter, group string) bool {
 	if w.TunnelExpected(group) {
 		return true
@@ -189,15 +198,30 @@ func (e *Edge) tunnelExpected(w tunnelWaiter, group string) bool {
 		return false
 	}
 	for _, en := range cfg.Snapshot.GetTunnelMap().GetEntries() {
-		if en.GetRayGroupId() == group && en.GetTunnelCount() > 0 {
+		if en.GetRayGroupId() != group || en.GetTunnelCount() == 0 {
+			continue
+		}
+		switch en.GetStatus() {
+		case commonv1.ComponentStatus_COMPONENT_STATUS_READY, commonv1.ComponentStatus_COMPONENT_STATUS_DEGRADED,
+			commonv1.ComponentStatus_COMPONENT_STATUS_DRAINING:
+		default:
+			continue
+		}
+		if cfg.rays[en.GetRayId()].GetState() == edgev1.RayState_RAY_STATE_ACTIVE {
 			return true
 		}
 	}
 	return false
 }
 
-// attempt tries the local tunnel server, then the peers.
-func (r *relayTunnels) attempt(ctx context.Context, group string, open *tunnelv1.StreamOpen) (net.Conn, *tunnelv1.StreamOpenResult, error) {
+// attempt tries the local tunnel server, then the peers. With quiet (the
+// retries while OpenStream waits for a tunnel) a failed peer is logged at
+// debug level only.
+func (r *relayTunnels) attempt(ctx context.Context, group string, open *tunnelv1.StreamOpen, quiet bool) (net.Conn, *tunnelv1.StreamOpenResult, error) {
+	warn, info := r.e.logger.Warn, r.e.logger.Info
+	if quiet {
+		warn, info = r.e.logger.Debug, r.e.logger.Debug
+	}
 	conn, res, err := r.TunnelServer.OpenStream(ctx, group, open)
 	if (err == nil && !retryableReject(res)) || ctx.Err() != nil || r.id == nil {
 		return conn, res, err
@@ -212,11 +236,11 @@ func (r *relayTunnels) attempt(ctx context.Context, group string, open *tunnelv1
 			if ctx.Err() != nil {
 				return nil, nil, ctx.Err()
 			}
-			r.e.logger.Warn("peer relay failed, trying the next replica", "peer", p.replica, "ray_group_id", group, "request_id", open.GetRequestId(), "error", perr)
+			warn("peer relay failed, trying the next replica", "peer", p.replica, "ray_group_id", group, "request_id", open.GetRequestId(), "error", perr)
 			continue
 		}
 		if retryableReject(pres) {
-			r.e.logger.Info("peer's ray is draining or overloaded, trying the next replica", "peer", p.replica, "ray_group_id", group, "request_id", open.GetRequestId(), "code", pres.GetReject().GetCode().String())
+			info("peer's ray is draining or overloaded, trying the next replica", "peer", p.replica, "ray_group_id", group, "request_id", open.GetRequestId(), "code", pres.GetReject().GetCode().String())
 			if firstErr != nil {
 				firstRes, firstErr = pres, nil
 			}
