@@ -79,7 +79,23 @@ upgrade() {
   "$KUBECTL" -n "$CP_NS" rollout status deployment/zeroray-controlplane --timeout "$TIMEOUT"
   "$KUBECTL" -n "$CP_NS" rollout status deployment/zeroray-acme-ca --timeout "$TIMEOUT"
   "$KUBECTL" -n "$DP_NS" rollout status deployment/zeroray-dataplane --timeout "$TIMEOUT"
+  restart_e2e_port_forwards
   log "upgrade rolled out"
+}
+
+# restart_e2e_port_forwards: the tests' port-forward to the Admin API
+# (written by the previous release's write_e2e_env next to E2E_ENV_FILE)
+# was bound to the replaced control plane pod; its loop would reconnect
+# about a second later, but the test calls the Admin API right after the
+# upgrade command returns. Start it again, and wait until it forwards.
+restart_e2e_port_forwards() {
+  [[ -n "${E2E_ENV_FILE:-}" ]] || return 0
+  local dir pf
+  dir=$(dirname "$E2E_ENV_FILE")
+  stop_persistent_port_forward "$dir/admin-port-forward.pid"
+  pf=$(persistent_port_forward "$CP_NS" zeroray-controlplane "$ADMIN_PORT:443" "$dir/admin-port-forward.log") \
+    || die "no port-forward to the Admin API on $ADMIN_PORT"
+  echo "$pf" > "$dir/admin-port-forward.pid"
 }
 
 WORK=$(mktemp -d)
