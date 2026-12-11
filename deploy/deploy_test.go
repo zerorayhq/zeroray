@@ -626,8 +626,21 @@ func TestRayImageGuacd_FR_CON_01(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := string(df)
-	if !strings.Contains(d, "guacamole/guacd:1.6.0@sha256:") {
-		t.Error("guacd image is not pinned to a release and digest")
+	// guacd is built from the pinned source release on a pinned, supported
+	// Alpine base (issue #256, threat model F13), not on the end-of-life
+	// upstream guacd image.
+	if !regexp.MustCompile(`ARG ALPINE_IMAGE=docker\.io/library/alpine:3\.\d+@sha256:[0-9a-f]{64}`).MatchString(d) {
+		t.Error("the guacd base is not pinned to an Alpine release and digest")
+	}
+	if !regexp.MustCompile(`ARG GUACAMOLE_SERVER_SHA256=[0-9a-f]{64}`).MatchString(d) || !regexp.MustCompile(`ARG LIBTELNET_SHA256=[0-9a-f]{64}`).MatchString(d) ||
+		!strings.Contains(d, "sha256sum -c") {
+		t.Error("the guacd source archives are not checked against pinned SHA-256 digests")
+	}
+	if strings.Contains(d, strings.Repeat("0", 64)) {
+		t.Error("a guacd source digest is a placeholder")
+	}
+	if strings.Contains(d, "guacamole/guacd:") || strings.Contains(d, "openssl1.1") {
+		t.Error("the ray image still uses the upstream guacd image or OpenSSL 1.1")
 	}
 	for _, want := range []string{"USER 65532:65532", "COPY --from=ray /usr/local/bin/ray",
 		`ENTRYPOINT ["/usr/local/bin/zeroray-ray-entrypoint"]`} {
@@ -676,12 +689,12 @@ func TestRayImageHostKeyPref_FR_ACC_03(t *testing.T) {
 	if !strings.Contains(final, "COPY --from=hostkeypref --chmod=0444 /out/zeroray-hostkey-pref.so "+so) {
 		t.Errorf("final stage does not copy the library read-only (0444) to %s", so)
 	}
-	if !strings.Contains(d, "FROM ${GUACD_IMAGE} AS hostkeypref") {
-		t.Error("the library is not built on the pinned guacd image")
+	if !strings.Contains(d, "FROM guacd AS hostkeypref") {
+		t.Error("the library is not built on the guacd stage of the image")
 	}
-	j := strings.Index(d, "ARG GUACD_IMAGE=")
+	j := strings.Index(d, "ARG GUACAMOLE_SERVER_VERSION=")
 	if j < 0 || !strings.Contains(d[:j], "re-verify deploy/ray/hostkey-pref") {
-		t.Error("GUACD_IMAGE lacks the note to re-verify hostkey-pref on a guacd bump")
+		t.Error("GUACAMOLE_SERVER_VERSION lacks the note to re-verify hostkey-pref on a guacd bump")
 	}
 
 	var preload []string
@@ -2470,7 +2483,7 @@ func TestImageLicenceFiles_SupplyChain(t *testing.T) {
 		}
 	}
 	for _, f := range []string{"guacamole-server/LICENSE", "guacamole-server/NOTICE", "freerdp/LICENSE",
-		"libvncserver/COPYING", "libwebsockets/LICENSE", "libtelnet/COPYING"} {
+		"libvncserver/COPYING", "libwebsockets/LICENSE", "libtelnet/COPYING", "libssh2/COPYING"} {
 		if _, err := os.Stat(filepath.Join(root, "deploy/ray/licenses", f)); err != nil {
 			t.Errorf("ray image licence text: %v", err)
 		}

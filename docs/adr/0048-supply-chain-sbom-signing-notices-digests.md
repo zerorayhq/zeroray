@@ -137,3 +137,13 @@ ADR-0079 supersedes decisions 2 and 3: the key pair was never created, and the r
 images, their SBOMs (as blob signatures with Sigstore bundles) and the Helm chart keylessly with the GitHub Actions OIDC identity and the
 public Sigstore services (Fulcio, Rekor). `signing-config.json`, `cosign.pub` and the `COSIGN_PRIVATE_KEY` and
 `COSIGN_PASSWORD` secrets are no longer used; `verify.sh` checks the workflow identity instead of a key.
+
+## Amendment of 2026-12-11: guacd built in the ray image (issue #256)
+
+The ray image no longer starts from `GUACD_IMAGE` (ADR-0035 amendment of 2026-12-11). FreeRDP, LibVNCServer,
+libssh2 and libwebsockets now come from Alpine packages of the pinned base, so they are in the image SBOM and
+leave `extra-components.json`, which lists only the two source builds (guacamole-server, libtelnet; updated with
+`GUACAMOLE_SERVER_VERSION` and `LIBTELNET_VERSION`). The texts in `deploy/ray/licenses/` stay, with libssh2's
+`COPYING` added because Alpine's runtime package does not ship it; they are updated with those versions and when
+the Alpine packages change their licence. The Alpine 3.18 risk named above is gone.
+

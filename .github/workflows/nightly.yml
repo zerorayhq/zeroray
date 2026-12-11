@@ -12,6 +12,8 @@
 # registry and scanned with the release's vulnerability scan policy
 # (ADR-0078), so a critical or high vulnerability with a fix shows up before release
 # day; in the release gate it stops the release before any image is pushed.
+# Job upgrade: the previous release on k3d, upgraded to this commit while
+# sessions send requests (NFR-OPS-01, deploy/ci/k3d-upgrade.sh).
 #
 # Runs every night on main, on demand, from other workflows (release), and
 # on pull requests labeled "nightly-e2e".
@@ -229,6 +231,70 @@ jobs:
             bin/e2e/tour/run.json
             bin/e2e/tour/evidence/
           if-no-files-found: warn
+          retention-days: 14
+
+  upgrade:
+    name: Rolling upgrade from the previous release under load (NFR-OPS-01)
+    # The previous release (PREV_VERSION) installed on k3d with its own
+    # install script and published images, then this commit's chart and
+    # images rolled out while established sessions send requests through a
+    # ray; from 0.1.0 (no drain) up to 1% lost connections or 502 while its
+    # replicas stop, then a rolling restart of the upgraded data plane where
+    # no request may fail, and a new login works afterwards
+    # (deploy/ci/k3d-upgrade.sh, TestUpgradeUnderLoad_NFR_OPS_01, issue #259).
+    if: >-
+      github.event_name != 'pull_request' ||
+      (contains(github.event.pull_request.labels.*.name, 'nightly-e2e') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'nightly-e2e'))
+    concurrency:
+      group: nightly-upgrade-${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      KEEP_CLUSTER: "1"
+      E2E_ENV_FILE: /tmp/e2e/e2e.env
+      PREV_VERSION: "0.1.0"
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - name: Install k3d
+        run: curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/v5.8.3/install.sh | TAG=v5.8.3 bash
+      - name: Install the previous release on k3d
+        id: install
+        run: |
+          mkdir -p /tmp/e2e
+          deploy/ci/k3d-upgrade.sh install-previous || { ci/scripts/k3d-diagnostics.sh install-previous; exit 1; }
+      - name: Build and import the images of this commit
+        run: deploy/ci/k3d-upgrade.sh prepare
+      - name: Upgrade under load
+        run: |
+          set -a; . "$E2E_ENV_FILE"; set +a
+          # 0.1.0 stops its data plane replicas without the drain of
+          # ADR-0084; drop ZERORAY_E2E_UPGRADE_PREV_DRAINS once the previous
+          # release has it.
+          ZERORAY_E2E_UPGRADE_CMD="$GITHUB_WORKSPACE/deploy/ci/k3d-upgrade.sh upgrade" \
+          ZERORAY_E2E_RESTART_CMD="$GITHUB_WORKSPACE/deploy/ci/k3d-upgrade.sh restart-dataplane" \
+          ZERORAY_E2E_UPGRADE_PREV_DRAINS=0 \
+            go test -count=1 -timeout 45m -v -run 'TestUpgradeUnderLoad' ./test/e2e/ \
+            || { ci/scripts/k3d-diagnostics.sh upgrade; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: upgrade-nightly
+          path: bin/e2e/diagnostics/
+          if-no-files-found: ignore
           retention-days: 14
 
   image-scan:

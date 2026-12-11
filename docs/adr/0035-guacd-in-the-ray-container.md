@@ -57,3 +57,31 @@ say how the two processes share one container, which base image carries guacd, o
   cannot work without guacd, and HTTP sessions reconnect.
 - If guacd is ever needed without a ray process (for example in a Kubernetes ray pod), it can run
   as a sidecar that shares the pod's loopback with the same command line.
+
+## Amendment of 2026-12-11: own guacd build on a supported base (issue #256, threat model F13)
+
+The upstream guacd 1.6.0 image is based on Alpine 3.18, which is past its end of life, with OpenSSL 1.1. The
+ray image no longer starts from it. `deploy/ray/Dockerfile` now builds guacd itself:
+
+- The base is a current Alpine release pinned by tag and digest (`ALPINE_IMAGE`); a base past its end of life
+  fails the release vulnerability scan (ADR-0078), because the end-of-life exception for `ray` is removed.
+- guacamole-server 1.6.0 is downloaded from the Apache release archive and checked against a pinned SHA-256.
+  Alpine's FreeRDP 2, libssh2, libvncserver, Pango and OpenSSL 3 packages provide the protocol libraries.
+  Alpine does not package libtelnet, so libtelnet 0.23 is built from its release tarball, checked against a
+  pinned SHA-256 of the GitHub release asset.
+- guacd is installed under `/opt/guacamole` with the same command line, user, volume and health check as before
+  (points 2 to 5 above stay valid). The FreeRDP channel plugins that guacamole-server installs are kept.
+- The Kubernetes protocol plugin is not built (`--disable-kubernetes`, checked in the build stage); the ray serves
+  RDP, SSH, telnet and VNC only.
+- The licence notice (`deploy/ray/LICENSES.md`, `deploy/supply-chain/extra-components.json`) lists the two
+  source builds; the Alpine packages are covered by the image SBOM, and libssh2's licence text is added to
+  `deploy/ray/licenses/` because Alpine's runtime package does not ship it (ADR-0048 amendment).
+- The k3d job runs the real-guacd SSH pin test against the built image (`deploy/ci/guacd-hostkey-check.sh`):
+  Ed25519, ECDSA and RSA pins must work through the host key preference library (ADR-0050 decision 11) and a
+  wrong key must be refused.
+- Residual risk: RDP uses Alpine's FreeRDP 2 package, the line upstream guacd 1.6.0 also defaults to. FreeRDP
+  itself develops only 3.x, so fixes for 2.x depend on the distribution. Building against FreeRDP 3, which
+  guacamole-server 1.6.0 supports, is follow-up issue #298.
+
+A new guacd release means new version and digest ARGs in the Dockerfile; a new Alpine release means a new
+`ALPINE_IMAGE` digest. Both are re-verified before they are changed.

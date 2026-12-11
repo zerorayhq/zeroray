@@ -31,7 +31,7 @@
  * when `host-key` is empty.
  *
  * It depends on these guacd 1.6.0 details, which must be re-checked on
- * every guacd upgrade (deploy/ray/Dockerfile, GUACD_IMAGE):
+ * every guacd upgrade (deploy/ray/Dockerfile, GUACAMOLE_SERVER_VERSION):
  *   - the signature of guac_user_parse_args_string in libguac (LIBGUAC_SONAME);
  *   - the SSH plugin's argument name `host-key` (src/protocols/ssh/settings.c);
  *   - guac_common_ssh_create_session calling libssh2_session_handshake;
