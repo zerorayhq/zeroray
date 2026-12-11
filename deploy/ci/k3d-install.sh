@@ -357,9 +357,25 @@ create_cluster() {
   # enforces NetworkPolicies with its embedded controller.
   local ports=() p
   for p in $LB_PORTS; do ports+=(-p "$p:$p@server:0"); done
-  # shellcheck disable=SC2086
-  "$K3D" cluster create "$CLUSTER" --image "$K3S_IMAGE" --agents "$AGENTS" \
-    --k3s-arg "--disable=traefik@server:*" "${ports[@]}" --wait --timeout "$K3D_CREATE_TIMEOUT" $K3D_EXTRA_ARGS >/dev/null
+  # GitHub-hosted runners have now and then had a host port of the load
+  # balancer (443) taken when the cluster is created. Show who holds it and
+  # try once more, so the log says what to fix next time.
+  local attempt
+  for attempt in 1 2; do
+    # shellcheck disable=SC2086
+    if "$K3D" cluster create "$CLUSTER" --image "$K3S_IMAGE" --agents "$AGENTS" \
+      --k3s-arg "--disable=traefik@server:*" "${ports[@]}" --wait --timeout "$K3D_CREATE_TIMEOUT" $K3D_EXTRA_ARGS >/dev/null; then
+      break
+    fi
+    log "k3d cluster create failed (attempt $attempt); listeners on the load balancer ports:"
+    for p in $LB_PORTS; do
+      { sudo -n ss -Htlnp "sport = :$p" 2>/dev/null || ss -Htln "sport = :$p"; } >&2 || true
+    done
+    docker ps -a --format '{{.Names}} {{.Ports}}' >&2 || true
+    [[ "$attempt" == "2" ]] && die "k3d cluster create failed twice"
+    "$K3D" cluster delete "$CLUSTER" >/dev/null 2>&1 || true
+    sleep 15
+  done
   # The images of the ZeroRay chart and its test dependencies are pulled
   # once on the host and imported, so the nodes pull nothing from Docker Hub.
   render > "$WORK/rendered.yaml" || die "helm template failed"
