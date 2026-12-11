@@ -49,6 +49,7 @@ install_previous() {
   for b in ssh telnet vnc rdp; do
     docker build -q -f "$PREV_DIR/deploy/targets/Dockerfile" --target "$b" -t "zeroray/target-$b:$PREV_TAG" "$PREV_DIR/deploy/targets" >/dev/null
   done
+  wait_lb_ports
   log "installing $PREV_REF with its own k3d-install.sh"
   # TARGET_TAG: the Compose files of the previous release name the sample
   # targets zeroray/target-*:${ZERORAY_TARGET_TAG:-ci} (deploy/ci/e2e-ray.sh).
@@ -81,6 +82,28 @@ upgrade() {
   "$KUBECTL" -n "$DP_NS" rollout status deployment/zeroray-dataplane --timeout "$TIMEOUT"
   restart_e2e_port_forwards
   log "upgrade rolled out"
+}
+
+# wait_lb_ports: GitHub-hosted runners have now and then had a host port
+# of k3d's load balancer (443) taken when the cluster was created, and the
+# previous release's k3d-install.sh does not retry. Log who holds a busy
+# port and wait up to two minutes for it to come free.
+wait_lb_ports() {
+  local p busy i
+  for i in $(seq 1 24); do
+    busy=""
+    for p in $LB_PORTS; do
+      if ss -Htln "sport = :$p" | grep -q .; then busy="$busy $p"; fi
+    done
+    [[ -z "$busy" ]] && return 0
+    if [[ "$i" == "1" ]]; then
+      log "load balancer ports in use:$busy"
+      for p in $busy; do { sudo -n ss -Htlnp "sport = :$p" 2>/dev/null || ss -Htln "sport = :$p"; } >&2 || true; done
+      docker ps -a --format '{{.Names}} {{.Ports}}' >&2 || true
+    fi
+    sleep 5
+  done
+  die "load balancer ports still in use:$busy"
 }
 
 # restart_e2e_port_forwards: the tests' port-forward to the Admin API
