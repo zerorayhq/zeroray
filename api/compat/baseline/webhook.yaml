@@ -1,0 +1,483 @@
+# IF-9 webhook API. Contract owned by WS0 (contracts-architect); see CONTRACTS.md for changes.
+openapi: 3.1.0
+info:
+  title: ZeroRay Policy Webhook API
+  version: 1.0.0
+  summary: IF-9 webhook rule calls to external systems and pushed verdicts back to the control plane.
+  description: |
+    IF-9 webhook part (sections 6.9, 7.3 to 7.5 and FR-POL-05 of the specification). The policy document
+    half of IF-9 is `../schema/policy.json`.
+
+    - **Outbound call** (`webhooks.verdictRequest`): when a `webhook` rule needs a verdict that is not
+      cached, the control plane's webhook worker calls the endpoint configured in the Admin API
+      (`webhook-endpoints`). The endpoint answers `200` with a verdict, or `202` and pushes the verdict
+      later. Timeouts, non-2xx answers and malformed bodies yield the rule's `on_error` (default deny).
+    - **Inbound push** (`POST /api/webhook/v1/verdicts`): the external system answers a `202` call or
+      changes a verdict at any time, per decision or per user. A pushed `deny` for a user revokes that
+      user's grants that depend on the endpoint within 10 seconds (section 7.5, FR-POL-07).
+
+    ## Signatures (both directions)
+
+    Every request carries three headers:
+
+    | Header | Content |
+    | --- | --- |
+    | `Zeroray-Webhook-Id` | Unique delivery ID (UUID). Receivers keep the IDs of the last 10 minutes and drop repeats. |
+    | `Zeroray-Webhook-Timestamp` | Send time as Unix seconds. Receivers reject values more than 300 seconds from their clock. |
+    | `Zeroray-Webhook-Signature` | `v1=` followed by the lowercase hex HMAC-SHA256 of the signed string. |
+
+    The signed string is the bytes `zeroray-webhook-v1`, LF, the timestamp header value, LF, the
+    delivery ID header value, LF, then the raw request body exactly as sent. The key is the endpoint's
+    `hmac_secret` from the Admin API. Receivers compare in constant time. During secret rotation the
+    header may carry several space-separated `v1=` values; one valid value suffices. Including the
+    timestamp and delivery ID in the signed string prevents replay of captured requests.
+
+    `x-zeroray-signature-test-vector` in this document is a worked example that the contract tests
+    verify.
+
+    ## Decisions where the specification is silent
+
+    - Header names, the signed string and the replay window above.
+    - Inbound pushes name their endpoint in the header `Zeroray-Webhook-Endpoint` so the control plane
+      can select the HMAC secret or the expected client certificate.
+    - A push with `user` applies to every cached verdict of that user for the endpoint; a push with
+      `decision_id` applies to the user and endpoint of that decision.
+    - `ttl` is in seconds; 0 means do not cache.
+  x-zeroray-signature-test-vector:
+    secret: example-hmac-secret-0123456789abcdef
+    timestamp: '1795428000'
+    delivery_id: 0193a740-0c1d-7e2f-8a3b-4c5d6e7f8091
+    body: '{"decision_id":"0193a73f-9a8b-7c6d-8e5f-4a3b2c1d0e9f","verdict":"deny","ttl":600,"reason":"EDR reports an active threat"}'
+    signature: v1=4be49790664ee61017d4b9aea038f002cdfa8b37a4269430ebbfc3ce9bab5f73
+servers:
+  - url: https://{controlplane_host}
+    description: Control plane in the management network (inbound pushes).
+    variables:
+      controlplane_host:
+        default: admin.example.com
+tags:
+  - name: Verdicts
+    description: Webhook rule verdicts (FR-POL-05).
+webhooks:
+  verdictRequest:
+    post:
+      operationId: requestVerdict
+      tags: [Verdicts]
+      summary: Ask an external system for a verdict
+      description: |
+        Sent by the control plane to the endpoint `url` with the endpoint's `timeout_ms`. The decision
+        that needed the verdict evaluates as `pending` (or the rule's `on_pending`) until the verdict
+        arrives (section 7.4).
+      security:
+        - webhookSignature: []
+      parameters:
+        - $ref: '#/components/parameters/DeliveryId'
+        - $ref: '#/components/parameters/Timestamp'
+        - $ref: '#/components/parameters/Signature'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerdictRequest'
+            example:
+              decision_id: 0193a73f-9a8b-7c6d-8e5f-4a3b2c1d0e9f
+              endpoint_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a85
+              user:
+                id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a70
+                idp_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71
+                subject: 6f1c2a94-3e0b-4f7e-9b44-2d1e8c0a7b55
+                display_name: Alice Novak
+                email: alice@example.com
+              groups: [grp-sales, grp-staff]
+              application:
+                id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a72
+                name: CRM
+                hostname: crm.access.example.com
+              context:
+                client_ip: 198.51.100.23
+                country: CZ
+                user_agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0 Safari/537.36
+                browser:
+                  family: chrome
+                  major_version: 142
+                os:
+                  family: windows
+                time: '2026-11-23T10:00:00Z'
+              callback_url: https://admin.example.com/api/webhook/v1/verdicts
+      responses:
+        '200':
+          description: Verdict given now.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerdictResponse'
+              example:
+                verdict: allow
+                ttl: 300
+        '202':
+          description: Verdict will be pushed to `callback_url` later. Any body is ignored.
+paths:
+  /api/webhook/v1/verdicts:
+    post:
+      operationId: pushVerdict
+      tags: [Verdicts]
+      summary: Push a verdict to the control plane
+      description: |
+        Answers an earlier `202` (by `decision_id`) or sets a verdict for a user (by `user`). Exactly one
+        of the two is present. Authenticated by the signature headers or by a client certificate,
+        according to the endpoint's `inbound_auth` in the Admin API. A `deny` revokes the user's affected
+        grants (section 6.9).
+      security:
+        - webhookSignature: []
+        - webhookClientCertificate: []
+      parameters:
+        - $ref: '#/components/parameters/EndpointId'
+        - $ref: '#/components/parameters/DeliveryIdOptional'
+        - $ref: '#/components/parameters/TimestampOptional'
+        - $ref: '#/components/parameters/SignatureOptional'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerdictPush'
+            examples:
+              byDecision:
+                summary: Answer to a 202
+                value:
+                  decision_id: 0193a73f-9a8b-7c6d-8e5f-4a3b2c1d0e9f
+                  verdict: deny
+                  ttl: 600
+                  reason: EDR reports an active threat
+              byUser:
+                summary: Verdict change for a user
+                value:
+                  user:
+                    idp_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71
+                    subject: 6f1c2a94-3e0b-4f7e-9b44-2d1e8c0a7b55
+                  verdict: allow
+                  ttl: 3600
+                  reason: Device remediated
+      responses:
+        '200':
+          description: Verdict stored and applied.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerdictPushResult'
+              example:
+                status: applied
+                revoked_grants: 2
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+components:
+  securitySchemes:
+    webhookSignature:
+      type: apiKey
+      in: header
+      name: Zeroray-Webhook-Signature
+      description: HMAC-SHA256 signature over timestamp, delivery ID and body; see the document description.
+    webhookClientCertificate:
+      type: mutualTLS
+      description: Client certificate matching the endpoint's `inbound_client_identity`.
+  parameters:
+    DeliveryId:
+      name: Zeroray-Webhook-Id
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Timestamp:
+      name: Zeroray-Webhook-Timestamp
+      in: header
+      required: true
+      schema:
+        type: string
+        pattern: ^[0-9]{10}$
+        example: '1795521600'
+    Signature:
+      name: Zeroray-Webhook-Signature
+      in: header
+      required: true
+      schema:
+        type: string
+        pattern: ^v1=[0-9a-f]{64}( v1=[0-9a-f]{64})*$
+        example: v1=5257a869e7ecebeda32affa62cdca3fa51cad7e77a0e56ff536d0ce8e108d8bd
+    DeliveryIdOptional:
+      name: Zeroray-Webhook-Id
+      in: header
+      required: false
+      description: Required with signature authentication.
+      schema:
+        type: string
+        format: uuid
+    TimestampOptional:
+      name: Zeroray-Webhook-Timestamp
+      in: header
+      required: false
+      description: Required with signature authentication.
+      schema:
+        type: string
+        pattern: ^[0-9]{10}$
+        example: '1795521600'
+    SignatureOptional:
+      name: Zeroray-Webhook-Signature
+      in: header
+      required: false
+      description: Required with signature authentication.
+      schema:
+        type: string
+        pattern: ^v1=[0-9a-f]{64}( v1=[0-9a-f]{64})*$
+        example: v1=5257a869e7ecebeda32affa62cdca3fa51cad7e77a0e56ff536d0ce8e108d8bd
+    EndpointId:
+      name: Zeroray-Webhook-Endpoint
+      in: header
+      required: true
+      description: ID of the webhook endpoint in the Admin API.
+      schema:
+        $ref: '#/components/schemas/ResourceId'
+  schemas:
+    ResourceId:
+      type: string
+      format: uuid
+      pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$
+      description: Resource ID, a server-assigned UUIDv7 in canonical lower-case form. Same pattern as `ResourceId` in every ZeroRay contract (ADR-0005).
+    RequestId:
+      type: string
+      pattern: ^[A-Za-z0-9._:-]{1,128}$
+      description: Request ID (api/spec/observability.md section 4.1), an opaque token; ZeroRay generates UUIDv7 values.
+    Verdict:
+      type: string
+      enum: [allow, deny]
+    Ttl:
+      type: integer
+      minimum: 0
+      maximum: 86400
+      description: Cache lifetime in seconds; 0 means do not cache. Absent means the endpoint's `default_ttl_seconds`.
+    VerdictRequest:
+      type: object
+      required: [decision_id, endpoint_id, user, groups, application, context]
+      properties:
+        decision_id:
+          allOf:
+            - $ref: '#/components/schemas/ResourceId'
+          description: Decision that needs the verdict; quote it in a later push.
+        endpoint_id:
+          $ref: '#/components/schemas/ResourceId'
+        user:
+          type: object
+          required: [id, idp_id, subject]
+          properties:
+            id:
+              $ref: '#/components/schemas/ResourceId'
+            idp_id:
+              $ref: '#/components/schemas/ResourceId'
+            subject:
+              type: string
+            display_name:
+              type: string
+            email:
+              type: [string, 'null']
+              format: email
+        groups:
+          type: array
+          items:
+            type: string
+          description: External group IDs of the user at the identity provider.
+        application:
+          type: object
+          required: [id, name]
+          properties:
+            id:
+              $ref: '#/components/schemas/ResourceId'
+            name:
+              type: string
+            hostname:
+              type: string
+        context:
+          type: object
+          required: [client_ip, time]
+          properties:
+            client_ip:
+              type: string
+            country:
+              type: [string, 'null']
+              pattern: ^[A-Z]{2}$
+            user_agent:
+              type: string
+            browser:
+              type: object
+              properties:
+                family:
+                  type: string
+                major_version:
+                  type: integer
+            os:
+              type: object
+              properties:
+                family:
+                  type: string
+            time:
+              type: string
+              format: date-time
+        callback_url:
+          type: string
+          format: uri
+          description: Where to push the verdict after answering 202.
+    VerdictResponse:
+      type: object
+      required: [verdict]
+      properties:
+        verdict:
+          $ref: '#/components/schemas/Verdict'
+        ttl:
+          $ref: '#/components/schemas/Ttl'
+        reason:
+          type: string
+          maxLength: 500
+          description: Stored in the decision trace and audit entry.
+    VerdictPush:
+      type: object
+      additionalProperties: false
+      required: [verdict]
+      oneOf:
+        - required: [decision_id]
+          not:
+            required: [user]
+        - required: [user]
+          not:
+            required: [decision_id]
+      properties:
+        decision_id:
+          $ref: '#/components/schemas/ResourceId'
+        user:
+          type: object
+          additionalProperties: false
+          required: [idp_id, subject]
+          properties:
+            idp_id:
+              $ref: '#/components/schemas/ResourceId'
+            subject:
+              type: string
+        verdict:
+          $ref: '#/components/schemas/Verdict'
+        ttl:
+          $ref: '#/components/schemas/Ttl'
+        reason:
+          type: string
+          maxLength: 500
+    VerdictPushResult:
+      type: object
+      required: [status, revoked_grants]
+      properties:
+        status:
+          type: string
+          enum: [applied]
+        revoked_grants:
+          type: integer
+          minimum: 0
+          description: Number of grants revoked by a deny.
+    Problem:
+      type: object
+      description: RFC 9457 problem details with the ZeroRay `code` and `request_id` extension members.
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri-reference
+          pattern: ^urn:zeroray:problem:[a-z][a-z0-9-]*$
+          description: Problem type, `urn:zeroray:problem:` followed by a kebab-case name (ADR-0005).
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 100
+          maximum: 599
+        detail:
+          type: string
+        code:
+          type: string
+          pattern: ^[a-z][a-z0-9_]*$
+        request_id:
+          $ref: '#/components/schemas/RequestId'
+  headers:
+    RetryAfter:
+      description: Seconds to wait before retrying.
+      schema:
+        type: integer
+        minimum: 1
+  responses:
+    BadRequest:
+      description: Malformed body or headers.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:zeroray:problem:bad-request
+            title: Bad request
+            status: 400
+            code: invalid_body
+            request_id: req-01JD8Q4K2M7N9P3R69
+    Unauthorized:
+      description: Missing or invalid signature, stale timestamp, repeated delivery ID or wrong client certificate.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:zeroray:problem:invalid-signature
+            title: Invalid signature
+            status: 401
+            code: invalid_signature
+            request_id: req-01JD8Q4K2M7N9P3R6A
+    NotFound:
+      description: Unknown endpoint, decision or user.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:zeroray:problem:not-found
+            title: Not found
+            status: 404
+            code: decision_not_found
+            request_id: req-01JD8Q4K2M7N9P3R6B
+    ValidationFailed:
+      description: The body is well-formed but not acceptable, for example both `decision_id` and `user`.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:zeroray:problem:validation-failed
+            title: Validation failed
+            status: 422
+            detail: Exactly one of decision_id and user is required.
+            code: validation_failed
+            request_id: req-01JD8Q4K2M7N9P3R6C
+    TooManyRequests:
+      description: Rate limit exceeded.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:zeroray:problem:rate-limited
+            title: Too many requests
+            status: 429
+            code: rate_limited
+            request_id: req-01JD8Q4K2M7N9P3R6D

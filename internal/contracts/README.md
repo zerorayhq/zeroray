@@ -12,6 +12,7 @@ Owned by WS0 (`contracts-architect`); changes after gate G0 follow [CONTRACTS.md
 | `protocheck` | Convention checks for Protobuf messages and access to `api/proto/examples`. |
 | `oas` | The embedded OpenAPI documents: operations, examples, validation. |
 | `tunnelframe` | IF-3 frame reading and writing with the size limits. |
+| `apicompat` | Breaking-change check of the public OpenAPI contracts against the last release (ADR-0083), run by `make lint`. |
 | `hostkey` | SSH host key format, fingerprint and report signing input of ADR-0050 (`Parse`, `Fingerprint`, `SigningInput`, `Verify`). |
 
 Generated code from the contracts is in [`api/gen/`](../../api/gen): Go packages `edgev1`, `tunnelv1`, `commonv1`

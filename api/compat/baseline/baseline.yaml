@@ -1,0 +1,7 @@
+# The public OpenAPI contracts as released in the tag below, copied unchanged with
+# `make api-baseline RELEASE=<tag>` (ADR-0083). The breaking-change check of `make lint`
+# compares api/openapi/<document>.yaml with api/compat/baseline/<document>.yaml, and
+# buf breaking compares api/proto with the same tag. released is the tag commit's date.
+release: v0.1.0
+released: 2026-12-06
+documents: [admin, enroll, portal, webhook]

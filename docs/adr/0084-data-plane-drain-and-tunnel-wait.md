@@ -1,4 +1,4 @@
-# ADR-0083: Data plane drain and the wait for a ray tunnel
+# ADR-0084: Data plane drain and the wait for a ray tunnel
 
 - **Status:** accepted
 - **Date:** 2026-12-11

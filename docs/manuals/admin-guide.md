@@ -242,6 +242,9 @@ API with one role. Creating a token is a role assignment and is audited with the
 Every change made with a token is attributed to the token in the audit log. Delete a token to revoke it.
 Never keep tokens in shell history on shared hosts; read them from a file.
 
+What stays compatible across upgrades, how elements are deprecated and how the Admin API is versioned is
+described in [Admin API compatibility](../api/compatibility.md).
+
 ## 7. Ray groups, rays and enrollment tokens
 
 *Connectivity* (System Administrator). A **ray group** is a set of rays in the same network

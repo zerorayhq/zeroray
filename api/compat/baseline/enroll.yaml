@@ -1,0 +1,556 @@
+# IF-4 Enrollment API. Contract owned by WS0 (contracts-architect); see CONTRACTS.md for changes.
+openapi: 3.1.0
+info:
+  title: ZeroRay Enrollment API
+  version: 1.0.0
+  summary: IF-4 ray enrollment, certificate renewal and data plane join.
+  description: |
+    IF-4 (sections 4.5, 6.4 and 6.10 of the specification). Rays obtain and renew their mutual
+    TLS identity here; data plane replicas join the installation with the same mechanism (section 5.13).
+    The data plane relays every call to the control plane (`EnrollmentService` of IF-2); the data plane
+    holds no CA key and makes no decision itself.
+
+    ## Rules
+
+    - **Tokens** are created with the Admin API (`POST /enrollment-tokens`, kind `ray` or
+      `dataplane`), are valid for at most 24 hours and are consumed by the first successful call. Only
+      their hash is stored. An unknown, expired, used or wrong-kind token gives the same 401 so the
+      response reveals nothing about which tokens exist.
+    - **Keys** never leave the requester: it generates an ECDSA P-256 key pair and sends a PKCS#10 CSR
+      (section 8.2). The control plane ignores the CSR subject and SANs and sets the identity itself:
+      `spiffe://zeroray/ray/<ray_id>` (the ray ID is a server-assigned UUIDv7) or
+      `spiffe://zeroray/dataplane/<replica>`.
+    - **Ray credential key.** With every CSR a ray also generates a second P-256 key pair,
+      used only to receive stored target credentials sealed with HPKE (IF-3 `SealedCredentials`,
+      `api/spec/remote-channel.md` section 6.1, ADR-0003 decision 9). It sends the public key as
+      `credential_public_key` and proves possession with `credential_key_proof`: an ECDSA P-256 SHA-256
+      signature (ASN.1 DER) over ASCII `zeroray/ray-credential-key/v1`, a 0x00 byte, the 65-byte
+      public key and SHA-256 of the CSR DER. On enroll the CSR key signs. On renew the key of the
+      currently certified certificate signs, under the label `zeroray/ray-credential-key-renew/v1`
+      and with that certificate's serial number appended, so a relaying data plane can neither substitute
+      the credential key nor renew a ray's certificate with a replayed public certificate, and a
+      captured proof cannot be replayed after that certificate was renewed. The control plane accepts a
+      renewal only from the newest certificate it issued to the ray, so no older certificate or
+      proof can roll the credential key back. The control
+      plane stores the credential key with the issued certificate and seals credentials to it while that
+      certificate is valid and the ray is not revoked. The ray keeps each credential private
+      key in its state volume until the certificate issued with it has expired.
+    - **Lifetimes.** Ray certificates last 30 days, data plane certificates 7 days; both are
+      renewed at two thirds of their lifetime (`renew_after`).
+    - **Rate limits** per client IP apply to enroll and join (section 8.3); excess calls get 429 with
+      `Retry-After`. A failed call is audited as the endpoint's `system` action
+      (`ray_enroll`, `dataplane_join`, `certificate_renew`) with outcome `failure`; a lockout is
+      audited once, when it starts, as `system.lockout` with the endpoint, `retry_after_s` and the
+      number of failed attempts (IF-8, api/spec/audit-cef-mapping.md).
+    - **Errors** are RFC 9457 problem details (`application/problem+json`). When the control plane is
+      unreachable the data plane fails closed with 503.
+
+    ## Decisions where the specification is silent
+
+    - Enroll returns 201 and adds `ray_group_id`, `not_after` and `renew_after` to the fields of
+      section 6.4; renew returns the same certificate fields.
+    - Data plane join (`POST /join/v1/join`) uses the request and response shape of ray enrollment.
+      Transport follows ADR-0003 (decision 3), which keeps NFR-SEC-05: the control plane dials the
+      not-yet-joined replica on port 8443; the replica serves a temporary self-signed certificate with
+      ALPN `zeroray-join/1`, pins the control plane by the CA fingerprint configured with its join
+      token, and is the HTTP/1.1 client that sends this request over that connection. The control plane
+      answers and then redials as a normal edge link. The `servers` entry of the join path therefore names
+      the replica's listener although the replica sends the request.
+servers:
+  - url: https://tunnel.{base_domain}
+    description: Tunnel endpoint of the data plane (port 443).
+    variables:
+      base_domain:
+        default: access.example.com
+tags:
+  - name: Ray enrollment
+    description: First enrollment and certificate renewal of rays (FR-CON-02).
+  - name: Data plane join
+    description: Bootstrap of a data plane replica with a reusable data plane join token (section 5.13).
+paths:
+  /enroll/v1/enroll:
+    post:
+      operationId: enrollRay
+      tags: [Ray enrollment]
+      summary: Enroll a ray with a one-time token
+      description: |
+        No client certificate is required. On success the token is consumed, the ray is recorded
+        in the token's ray group and a client certificate is issued from the internal CA
+        (flow C, section 4.5).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnrollRequest'
+            example:
+              token: oset_EXAMPLEONLY0c3f8a1e9b7d5c2a4f6e8d0b1a3c5e7f9
+              csr_pem: |
+                -----BEGIN CERTIFICATE REQUEST-----
+                MIHcMIGDAgEAMCExHzAdBgNVBAMMFnByZy1jb25uLTEgZXhhbXBsZSBvbmx5
+                -----END CERTIFICATE REQUEST-----
+              hostname: prg-conn-1.internal.example.com
+              version: 1.0.0
+              credential_public_key: BHXZBkS8UNNumNAIs-PxMhXeWjEJidsRGd76p3gHbKirEt_xDSwsPfvAXdUrStn2w9nZW4-NkTzQ_HSo4bQPtqk
+              credential_key_proof: MEYCIQAcEQzTgUoNERAAU6TvTzNLb1FkHuOu7omwCJFW0zx4yQIhAO3jQ0hT7acfy_JNnSDidw0YWSsPAI-4vGDo2J1CG7QV
+      responses:
+        '201':
+          description: Enrolled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnrollResponse'
+              example:
+                ray_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a75
+                ray_group_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a74
+                certificate_pem: |
+                  -----BEGIN CERTIFICATE-----
+                  MIIBszCCAVmgAwIBAgIUExampleRayLeafOnly
+                  -----END CERTIFICATE-----
+                ca_bundle_pem: |
+                  -----BEGIN CERTIFICATE-----
+                  MIIBjTCCATOgAwIBAgIUExampleComponentCAOnly
+                  -----END CERTIFICATE-----
+                tunnel_endpoints:
+                  - tunnel.access.example.com:443
+                not_after: '2026-12-23T10:00:00Z'
+                renew_after: '2026-12-13T10:00:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/InvalidToken'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /enroll/v1/renew:
+    post:
+      operationId: renewRayCertificate
+      tags: [Ray enrollment]
+      summary: Renew the ray certificate
+      description: |
+        Authenticated by the ray's current, unexpired client certificate (mutual TLS) and by
+        `credential_key_proof`, which only the holder of that certificate's key can produce and which
+        names that certificate's serial number. Rays only. The presented certificate must be the
+        newest one issued to the ray. The new certificate keeps the ray ID and group; the
+        new credential key replaces the previous one for sealing. A revoked ray or an older
+        certificate gets 403 (FR-CON-05); a missing or invalid proof gets 401.
+      security:
+        - rayCertificate: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RenewRequest'
+            example:
+              csr_pem: |
+                -----BEGIN CERTIFICATE REQUEST-----
+                MIHcMIGDAgEAMCExHzAdBgNVBAMMFnByZy1jb25uLTEgcmVuZXdhbCBvbmx5
+                -----END CERTIFICATE REQUEST-----
+              version: 1.0.1
+              credential_public_key: BNCe0XBd2VjpBPGPckjY178gEvZdt-2NJ4bPEXytfm0IoTnlo_Iv8QPVp5Jp3T_QiJVXzbC65p1GtT99SvjV-Ys
+              credential_key_proof: MEYCIQC5KLv141uQzNH--aSKH9PmbnsvAbO_oBd8zGiriz6itAIhAAcWRiYOW2ewNEyNqHxLvYUFz0BaBddvClOciIGE0D1e
+      responses:
+        '200':
+          description: Renewed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CertificateResponse'
+              example:
+                certificate_pem: |
+                  -----BEGIN CERTIFICATE-----
+                  MIIBszCCAVmgAwIBAgIUExampleRenewedLeafOnly
+                  -----END CERTIFICATE-----
+                ca_bundle_pem: |
+                  -----BEGIN CERTIFICATE-----
+                  MIIBjTCCATOgAwIBAgIUExampleComponentCAOnly
+                  -----END CERTIFICATE-----
+                not_after: '2027-01-12T10:00:00Z'
+                renew_after: '2027-01-02T10:00:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/CertificateRequired'
+        '403':
+          $ref: '#/components/responses/Revoked'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /join/v1/join:
+    servers:
+      - url: https://{dataplane_replica}:8443
+        description: Port 8443 listener of the joining replica; the connection is opened by the control plane and the replica sends the request over it (ADR-0003).
+        variables:
+          dataplane_replica:
+            default: dataplane-0.dmz.example.com
+    post:
+      operationId: joinDataPlane
+      tags: [Data plane join]
+      summary: Join a data plane replica with a data plane join token
+      description: |
+        The replica sends its join token (kind `dataplane`), a CSR and its replica name; the control
+        plane validates the token and returns a 7-day certificate with the identity
+        `spiffe://zeroray/dataplane/<replica>` (IF-2), the internal CA bundle and the SPIFFE ID
+        prefix by which the replica pins control plane replicas on the edge link (any
+        `spiffe://zeroray/controlplane/<replica>`). Renewal afterwards runs over the Edge API with
+        `EnrollmentService.RenewDataplaneCertificate`: the replica sends only a new CSR, and the control
+        plane takes the identity from the certificate the replica presents on the edge link. Data planes
+        have no credential key, and the ray-only `/enroll/v1/renew` and `RenewCertificate` do not
+        apply to them. A replica name that an administrator revoked (IF-1 `POST /dataplanes/{id}:revoke`,
+        section 8.4) is refused with 403 `replica_revoked` until its record is deleted, even with a valid token.
+        The token is checked first: an invalid token gets 401 `invalid_token` for any replica name, so revoked names
+        cannot be probed without a valid token (ADR-0049).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JoinRequest'
+            example:
+              token: oset_EXAMPLEONLY4d6f8a0c2e4b6d8f0a2c4e6b8d0f2a4c
+              csr_pem: |
+                -----BEGIN CERTIFICATE REQUEST-----
+                MIHcMIGDAgEAMCExHzAdBgNVBAMMFmRhdGFwbGFuZS0wIGV4YW1wbGUgb25seQ==
+                -----END CERTIFICATE REQUEST-----
+              replica: dataplane-0
+              version: 1.0.0
+      responses:
+        '201':
+          description: Joined.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JoinResponse'
+              example:
+                dataplane_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a8c
+                spiffe_id: spiffe://zeroray/dataplane/dataplane-0
+                certificate_pem: |
+                  -----BEGIN CERTIFICATE-----
+                  MIIBszCCAVmgAwIBAgIUExampleDataplaneLeafOnly
+                  -----END CERTIFICATE-----
+                ca_bundle_pem: |
+                  -----BEGIN CERTIFICATE-----
+                  MIIBjTCCATOgAwIBAgIUExampleComponentCAOnly
+                  -----END CERTIFICATE-----
+                controlplane_id_prefix: spiffe://zeroray/controlplane/
+                not_after: '2026-11-30T10:00:00Z'
+                renew_after: '2026-11-28T06:00:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/InvalidToken'
+        '409':
+          description: A replica with this name holds an unexpired, unrevoked certificate. A stateless replica
+            uses its pod name, which is new after every reschedule.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:zeroray:problem:conflict
+                title: Replica already joined
+                status: 409
+                code: replica_exists
+                request_id: req-01JD8Q4K2M7N9P3R61
+        '403':
+          description: The token is valid, but the replica name was revoked by an administrator (section 8.4);
+            the record must be deleted before the name can join again.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:zeroray:problem:forbidden
+                title: Replica revoked
+                status: 403
+                code: replica_revoked
+                request_id: req-01JD8Q4K2M7N9P3R64
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+components:
+  securitySchemes:
+    rayCertificate:
+      type: mutualTLS
+      description: Client certificate issued by the internal CA to a ray (`spiffe://zeroray/ray/<id>`).
+  schemas:
+    ResourceId:
+      type: string
+      format: uuid
+      pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$
+      description: Resource ID, a server-assigned UUIDv7 in canonical lower-case form. Same pattern as `ResourceId` in every ZeroRay contract (ADR-0005).
+    RequestId:
+      type: string
+      pattern: ^[A-Za-z0-9._:-]{1,128}$
+      description: Request ID (api/spec/observability.md section 4.1), an opaque token; ZeroRay generates UUIDv7 values.
+    Problem:
+      type: object
+      description: RFC 9457 problem details with the ZeroRay `code` and `request_id` extension members.
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri-reference
+          pattern: ^urn:zeroray:problem:[a-z][a-z0-9-]*$
+          description: Problem type, `urn:zeroray:problem:` followed by a kebab-case name (ADR-0005).
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 100
+          maximum: 599
+        detail:
+          type: string
+        code:
+          type: string
+          pattern: ^[a-z][a-z0-9_]*$
+        request_id:
+          $ref: '#/components/schemas/RequestId'
+    CsrPem:
+      type: string
+      description: PEM-encoded PKCS#10 certificate signing request for an ECDSA P-256 key.
+      pattern: '^-----BEGIN CERTIFICATE REQUEST-----'
+      maxLength: 16384
+    CredentialPublicKey:
+      type: string
+      pattern: ^[A-Za-z0-9_-]{87}$
+      description: |
+        Ray credential public key: the 65-byte uncompressed P-256 point (0x04 || X || Y),
+        base64url without padding. Its key ID is base64url without padding of the first 16 bytes of
+        SHA-256 over the 65 bytes (IF-3 `CredentialKeyRecipient.recipient_key_id`).
+    CredentialKeyProof:
+      type: string
+      pattern: ^[A-Za-z0-9_-]{8,128}$
+      description: |
+        ASN.1 DER ECDSA P-256 SHA-256 signature, base64url without padding. Enroll: signed by the CSR key
+        over ASCII `zeroray/ray-credential-key/v1`, 0x00, the 65-byte credential public key and
+        SHA-256 of the CSR DER. Renew: signed by the key of the presented client certificate over ASCII
+        `zeroray/ray-credential-key-renew/v1`, 0x00, the 65-byte credential public key, SHA-256
+        of the new CSR DER and the presented certificate's serial number as unsigned big-endian bytes
+        without leading zero bytes.
+    Version:
+      type: string
+      description: Semantic version of the requesting binary.
+      pattern: ^\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$
+    EnrollRequest:
+      type: object
+      additionalProperties: false
+      required: [token, csr_pem, hostname, version, credential_public_key, credential_key_proof]
+      properties:
+        token:
+          type: string
+          minLength: 32
+          maxLength: 256
+          description: One-time enrollment token of kind `ray`.
+        csr_pem:
+          $ref: '#/components/schemas/CsrPem'
+        hostname:
+          type: string
+          minLength: 1
+          maxLength: 253
+          description: Host name of the ray host, for display.
+        version:
+          $ref: '#/components/schemas/Version'
+        credential_public_key:
+          $ref: '#/components/schemas/CredentialPublicKey'
+        credential_key_proof:
+          $ref: '#/components/schemas/CredentialKeyProof'
+    CertificateResponse:
+      type: object
+      required: [certificate_pem, ca_bundle_pem, not_after, renew_after]
+      properties:
+        certificate_pem:
+          type: string
+          description: Issued leaf certificate followed by any intermediates.
+        ca_bundle_pem:
+          type: string
+          description: Internal CA certificates to trust for the tunnel endpoint and configuration signatures.
+        not_after:
+          type: string
+          format: date-time
+        renew_after:
+          type: string
+          format: date-time
+          description: Two thirds of the lifetime; renew from this time on.
+    EnrollResponse:
+      description: Result of a successful enrollment.
+      allOf:
+        - $ref: '#/components/schemas/CertificateResponse'
+        - type: object
+          required: [ray_id, ray_group_id, tunnel_endpoints]
+          properties:
+            ray_id:
+              $ref: '#/components/schemas/ResourceId'
+            ray_group_id:
+              $ref: '#/components/schemas/ResourceId'
+            tunnel_endpoints:
+              type: array
+              minItems: 1
+              items:
+                type: string
+                description: '`host:port` of a tunnel endpoint (IF-3).'
+    RenewRequest:
+      type: object
+      additionalProperties: false
+      required: [csr_pem, credential_public_key, credential_key_proof]
+      properties:
+        csr_pem:
+          $ref: '#/components/schemas/CsrPem'
+        version:
+          $ref: '#/components/schemas/Version'
+        credential_public_key:
+          $ref: '#/components/schemas/CredentialPublicKey'
+        credential_key_proof:
+          $ref: '#/components/schemas/CredentialKeyProof'
+    JoinRequest:
+      type: object
+      additionalProperties: false
+      required: [token, csr_pem, replica, version]
+      properties:
+        token:
+          type: string
+          minLength: 32
+          maxLength: 256
+          description: Join token of kind `dataplane`. It is reusable until it expires or is revoked (section
+            5.13).
+        csr_pem:
+          $ref: '#/components/schemas/CsrPem'
+        replica:
+          type: string
+          pattern: ^[a-z0-9][a-z0-9-]{0,62}$
+          description: Replica name, for example the pod name; becomes part of the SPIFFE ID.
+        version:
+          $ref: '#/components/schemas/Version'
+    JoinResponse:
+      description: Result of a successful data plane join.
+      allOf:
+        - $ref: '#/components/schemas/CertificateResponse'
+        - type: object
+          required: [dataplane_id, spiffe_id, controlplane_id_prefix]
+          properties:
+            dataplane_id:
+              allOf:
+                - $ref: '#/components/schemas/ResourceId'
+              description: Component ID of the replica (server-assigned); the replica name stays in `spiffe_id`.
+            spiffe_id:
+              type: string
+              format: uri
+            controlplane_id_prefix:
+              type: string
+              const: spiffe://zeroray/controlplane/
+              description: |
+                The replica pins the control plane by role (section 5.4): it accepts an edge link peer whose
+                certificate chains to the internal CA and carries exactly one URI SAN of the form
+                `spiffe://zeroray/controlplane/<replica>`. The grant signer
+                (`spiffe://zeroray/signer/grant`) is never accepted as a TLS peer (ADR-0003).
+  headers:
+    RetryAfter:
+      description: Seconds to wait before retrying.
+      schema:
+        type: integer
+        minimum: 1
+  responses:
+    BadRequest:
+      description: Malformed JSON or PEM.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:zeroray:problem:bad-request
+            title: Bad request
+            status: 400
+            detail: csr_pem is not a PEM certificate request.
+            code: invalid_csr
+            request_id: req-01JD8Q4K2M7N9P3R62
+    InvalidToken:
+      description: The token is unknown, expired, already used or of the wrong kind.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:zeroray:problem:invalid-token
+            title: Invalid token
+            status: 401
+            code: invalid_token
+            request_id: req-01JD8Q4K2M7N9P3R63
+    CertificateRequired:
+      description: No valid client certificate was presented.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:zeroray:problem:certificate-required
+            title: Client certificate required
+            status: 401
+            code: certificate_required
+            request_id: req-01JD8Q4K2M7N9P3R64
+    Revoked:
+      description: The ray is revoked.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:zeroray:problem:revoked
+            title: Ray revoked
+            status: 403
+            code: ray_revoked
+            request_id: req-01JD8Q4K2M7N9P3R65
+    ValidationFailed:
+      description: The CSR is well-formed but not acceptable, for example a key other than ECDSA P-256.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:zeroray:problem:validation-failed
+            title: Unsupported key
+            status: 422
+            detail: The CSR key must be ECDSA P-256.
+            code: unsupported_key
+            request_id: req-01JD8Q4K2M7N9P3R66
+    TooManyRequests:
+      description: Rate limit exceeded.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:zeroray:problem:rate-limited
+            title: Too many requests
+            status: 429
+            code: rate_limited
+            request_id: req-01JD8Q4K2M7N9P3R67
+    Unavailable:
+      description: The control plane cannot be reached; the data plane fails closed.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:zeroray:problem:unavailable
+            title: Control plane unavailable
+            status: 503
+            code: controlplane_unavailable
+            request_id: req-01JD8Q4K2M7N9P3R68
