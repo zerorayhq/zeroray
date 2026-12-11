@@ -94,4 +94,6 @@ protocol version (section 6.3).
 - SSH host keys are pinned on first use (ADR-0050): the ray reports a target's host key at the first SSH
   connection and refuses a different key from then on; resetting a pinned key is described in the admin guide,
   section 9.
-- The ray image's guacd base image is Alpine 3.18 with libssl1.1, both end of life (WS12, #124).
+- The ray image's guacd is built on a supported Alpine release with OpenSSL 3 (#256, ADR-0035 amendment of
+  2026-12-11); its RDP support uses Alpine's FreeRDP 2 package, a release line that FreeRDP itself no longer
+  develops (threat model F13).

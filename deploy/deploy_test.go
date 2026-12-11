@@ -2310,7 +2310,7 @@ func TestImageLicenceFiles_SupplyChain(t *testing.T) {
 		}
 	}
 	for _, f := range []string{"guacamole-server/LICENSE", "guacamole-server/NOTICE", "freerdp/LICENSE",
-		"libvncserver/COPYING", "libwebsockets/LICENSE", "libtelnet/COPYING"} {
+		"libvncserver/COPYING", "libwebsockets/LICENSE", "libtelnet/COPYING", "libssh2/COPYING"} {
 		if _, err := os.Stat(filepath.Join(root, "deploy/ray/licenses", f)); err != nil {
 			t.Errorf("ray image licence text: %v", err)
 		}

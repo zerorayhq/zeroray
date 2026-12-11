@@ -69,6 +69,12 @@ jobs:
         run: |
           mkdir -p /tmp/e2e
           deploy/ci/k3d-install.sh || { ci/scripts/k3d-diagnostics.sh install; exit 1; }
+      # The ray image's guacd with Ed25519, ECDSA and RSA host key pins and a
+      # wrong pin against the sample SSH target (ADR-0050 decision 11,
+      # issue #256): the host key preference library still works with the
+      # guacd and libssh2 that deploy/ray/Dockerfile builds.
+      - name: Real guacd SSH host key pins (ADR-0050)
+        run: deploy/ci/guacd-hostkey-check.sh
       # Includes the metrics check (test/e2e/metrics_test.go, FR-MON-05):
       # every metric of the shipped dashboards and alert rules must be
       # exported; the env file names ci/scripts/k3d-scrape-metrics.sh.

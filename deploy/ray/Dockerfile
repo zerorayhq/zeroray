@@ -41,7 +41,7 @@ ARG GUACAMOLE_SERVER_VERSION
 ARG GUACAMOLE_SERVER_SHA256
 ARG LIBTELNET_VERSION
 ARG LIBTELNET_SHA256
-RUN apk add --no-cache autoconf automake build-base cairo-dev cunit-dev freerdp2-dev grep \
+RUN apk add --no-cache autoconf automake build-base cairo-dev freerdp2-dev grep \
       libjpeg-turbo-dev libpng-dev libssh2-dev libtool libvncserver-dev libvorbis-dev libwebp-dev \
       libwebsockets-dev openssl-dev pango-dev pulseaudio-dev util-linux-dev
 ADD https://archive.apache.org/dist/guacamole/${GUACAMOLE_SERVER_VERSION}/source/guacamole-server-${GUACAMOLE_SERVER_VERSION}.tar.gz /src/guacamole-server.tar.gz
@@ -56,7 +56,8 @@ RUN set -e; \
     mkdir libtelnet guacamole-server; \
     tar -xzf libtelnet.tar.gz --strip-components=1 -C libtelnet; \
     tar -xzf guacamole-server.tar.gz --strip-components=1 -C guacamole-server
-RUN set -e; cd libtelnet; autoreconf -fi; \
+# The release asset is a "make dist" archive that ships its configure script.
+RUN set -e; cd libtelnet; \
     ./configure --prefix=/opt/guacamole --disable-static --disable-util; \
     make -j"$(nproc)"; make install
 # -Wno-error as in the Alpine package: newer compilers warn where 1.6.0 was
@@ -64,12 +65,13 @@ RUN set -e; cd libtelnet; autoreconf -fi; \
 RUN set -e; cd guacamole-server; \
     ./configure --prefix=/opt/guacamole --disable-static --disable-guaclog --disable-guacenc \
       --with-rdp --with-ssh --with-telnet --with-vnc --with-pango --with-terminal --with-webp \
-      --without-kubernetes \
+      --disable-kubernetes \
       CPPFLAGS="-I/opt/guacamole/include" LDFLAGS="-L/opt/guacamole/lib -Wl,-rpath,/opt/guacamole/lib" \
       CFLAGS="-O2 -Wno-error"; \
     make -j"$(nproc)"; make install; \
     test -x /opt/guacamole/sbin/guacd; \
     for p in rdp ssh telnet vnc; do test -e /opt/guacamole/lib/libguac-client-$p.so.0; done; \
+    ! ls /opt/guacamole/lib/libguac-client-kubernetes* >/dev/null 2>&1; \
     mkdir -p /opt/guacamole/freerdp2; cp -a /usr/lib/freerdp2/*guac*.so /opt/guacamole/freerdp2/; \
     sh src/guacd-docker/bin/list-dependencies.sh /opt/guacamole/sbin/guacd /opt/guacamole/lib/libguac-client-*.so \
       /opt/guacamole/freerdp2/*guac*.so > /opt/guacamole/DEPENDENCIES; \
@@ -83,7 +85,8 @@ COPY --from=guacd-build /opt/guacamole /opt/guacamole
 RUN apk add --no-cache ca-certificates ghostscript netcat-openbsd terminus-font ttf-dejavu ttf-liberation \
  && xargs apk add --no-cache < /opt/guacamole/DEPENDENCIES \
  && cp -a /opt/guacamole/freerdp2/. /usr/lib/freerdp2/ \
- && rm -rf /opt/guacamole/include /opt/guacamole/freerdp2 /opt/guacamole/lib/*.la /opt/guacamole/lib/pkgconfig
+ && rm -rf /opt/guacamole/include /opt/guacamole/freerdp2 /opt/guacamole/lib/*.la /opt/guacamole/lib/pkgconfig \
+      /opt/guacamole/DEPENDENCIES
 ENV LC_ALL=C.UTF-8 \
     LD_LIBRARY_PATH=/opt/guacamole/lib
 

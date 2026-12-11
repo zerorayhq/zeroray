@@ -71,8 +71,17 @@ ray image no longer starts from it. `deploy/ray/Dockerfile` now builds guacd its
   pinned SHA-256 of the GitHub release asset.
 - guacd is installed under `/opt/guacamole` with the same command line, user, volume and health check as before
   (points 2 to 5 above stay valid). The FreeRDP channel plugins that guacamole-server installs are kept.
+- The Kubernetes protocol plugin is not built (`--disable-kubernetes`, checked in the build stage); the ray serves
+  RDP, SSH, telnet and VNC only.
 - The licence notice (`deploy/ray/LICENSES.md`, `deploy/supply-chain/extra-components.json`) lists the two
-  source builds; the Alpine packages are covered by the image SBOM.
+  source builds; the Alpine packages are covered by the image SBOM, and libssh2's licence text is added to
+  `deploy/ray/licenses/` because Alpine's runtime package does not ship it (ADR-0048 amendment).
+- The k3d job runs the real-guacd SSH pin test against the built image (`deploy/ci/guacd-hostkey-check.sh`):
+  Ed25519, ECDSA and RSA pins must work through the host key preference library (ADR-0050 decision 11) and a
+  wrong key must be refused.
+- Residual risk: RDP uses Alpine's FreeRDP 2 package, the line upstream guacd 1.6.0 also defaults to. FreeRDP
+  itself develops only 3.x, so fixes for 2.x depend on the distribution. Building against FreeRDP 3, which
+  guacamole-server 1.6.0 supports, is follow-up issue #298.
 
 A new guacd release means new version and digest ARGs in the Dockerfile; a new Alpine release means a new
 `ALPINE_IMAGE` digest. Both are re-verified before they are changed.

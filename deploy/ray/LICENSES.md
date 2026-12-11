@@ -15,7 +15,7 @@ This image (`zeroray/ray`) contains, besides the ZeroRay ray binary:
   the SPDX SBOM attached to each image in the registry and in `THIRD_PARTY_NOTICES.md` of the release
   (ADR-0048); the source of each Alpine package is published by the Alpine Linux project (aports).
 
-The licence texts of guacamole-server, libtelnet, FreeRDP, LibVNCServer and libwebsockets are in
+The licence texts of guacamole-server, libtelnet, FreeRDP, LibVNCServer, libssh2 and libwebsockets are in
 `/licenses/guacd/<component>/`;
 the licence texts of ZeroRay (AGPL-3.0) and of the Go modules of the ray binary are in `/licenses/LICENSE`
 and `/licenses/go/` (see `/licenses/README.md`).
