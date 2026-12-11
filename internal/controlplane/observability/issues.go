@@ -26,6 +26,7 @@ const (
 	CategorySIEMLag            = "siem_lag"
 	CategoryRevisionDrift      = "revision_drift"
 	CategoryRecordingIntegrity = "recording_integrity"
+	CategoryAuditAnchor        = "audit_anchor"
 )
 
 // issue is a condition the detector wants open.

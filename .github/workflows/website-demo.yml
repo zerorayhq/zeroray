@@ -44,7 +44,11 @@ jobs:
       - name: Helm install on k3d
         run: |
           mkdir -p /tmp/e2e /tmp/demo
-          deploy/ci/k3d-install.sh 2>&1 | tee /tmp/demo/install.log
+          # The weather webhook pushes verdicts to the control plane's API port from its own namespace
+          # (the Admin API admits no peer unless listed, issue #277).
+          printf '%s\n' 'controlplane:' '  networkPolicy:' '    adminIngressFrom:' '      - namespaceSelector:' \
+            '          matchLabels:' '            kubernetes.io/metadata.name: weather' > /tmp/demo/values-weather.yaml
+          EXTRA_VALUES=/tmp/demo/values-weather.yaml deploy/ci/k3d-install.sh 2>&1 | tee /tmp/demo/install.log
           test "${PIPESTATUS[0]}" = 0 || { ci/scripts/k3d-diagnostics.sh install; exit 1; }
       - name: Sample applications and browser fixture
         run: |

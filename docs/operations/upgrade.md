@@ -13,6 +13,18 @@ migrations), ADR-0021, specification sections 5.4 and 6.5 (degraded mode).
 3. Check that the installation is healthy: `GET $ADMIN/dashboard` shows no open issue that the upgrade could
    hide, and every component is ready.
 
+### Upgrading from 0.1.0
+
+- **The Admin API closes unless you list who may reach it** (issue #277). Up to 0.1.0 an empty
+  `controlplane.networkPolicy.adminIngressFrom` admitted every namespace of the cluster except the data
+  plane's. Now an empty list admits nobody (`adminIngressDefault: deny`), and only `kubectl port-forward`
+  reaches the Admin API and the admin UI. Before the upgrade, add your administrators' networks
+  (`ipBlock`), the namespace of the ingress controller or reverse proxy that publishes `admin.<domain>`, and
+  any system that pushes webhook verdicts to `adminIngressFrom`; or set `adminIngressDefault: cluster` to
+  keep the old rule while you do. The single-node install lists its front automatically; Helm replaces lists
+  instead of merging them, so an `EXTRA_VALUES` file that sets `adminIngressFrom` there must keep the
+  `zeroray-front` namespace selector.
+
 ## Upgrade
 
 ```sh

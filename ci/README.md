@@ -5,7 +5,7 @@ helper scripts they call live in [`ci/scripts/`](scripts/).
 
 | Workflow | Runs on | What |
 | --- | --- | --- |
-| `CI` ([ci.yml](../.github/workflows/ci.yml)) | every pull request, every push to `main` | `make check-generated`, `make lint`, `make test`, PKCS#11 tests against SoftHSM2, `make build`, cgo-free builds of the data plane and the ray, requirement traceability; portal and admin UI checks with Playwright in Chromium; remote client unit tests; type check of the end-to-end browser suite, type check and unit tests of the feature tour suite (the tour-coverage guard itself runs in `make test`, ADR-0061) |
+| `CI` ([ci.yml](../.github/workflows/ci.yml)) | every pull request, every push to `main` | `make check-generated`, `make lint` (with the breaking-change checks against the last release: OpenAPI and `buf breaking`, ADR-0083), `make test`, PKCS#11 tests against SoftHSM2, `make build`, cgo-free builds of the data plane and the ray, requirement traceability; portal and admin UI checks with Playwright in Chromium; remote client unit tests; type check of the end-to-end browser suite, type check and unit tests of the feature tour suite (the tour-coverage guard itself runs in `make test`, ADR-0061) |
 | `End-to-end on k3d` ([e2e.yml](../.github/workflows/e2e.yml)) | every push to `main`, manual runs, calls from the `Release` workflow, pull requests labeled `full-e2e` | Helm install on a fresh k3d cluster (`deploy/ci/k3d-install.sh`), the live end-to-end flows A and C and the metrics check of the shipped dashboards and alert rules (`test/e2e`, scraping through `ci/scripts/k3d-scrape-metrics.sh`), flows A and B in Chromium, the tour kit (echo target, webhook stub, syslog sink, `test/e2e/tour/kit/README.md`), the feature tour at level `full` in Chromium on the same cluster with the artifact `feature-tour` (report, `failures.json`, evidence; NFR-QA-02, `test/e2e/tour/README.md`; an active feature that is not run fails it, and a manual run with the input `tour_require_all_pass` makes every non-passing feature fail it for release runs), the unit, contract and PKCS#11 tests again for their `go test -json` events, and the strict V1 requirement traceability gate; on failure `ci/scripts/k3d-diagnostics.sh` keeps pod logs, events, descriptions and the kernel's crash reports as an artifact |
 | `Nightly on k3d` ([nightly.yml](../.github/workflows/nightly.yml)) | every night at 02:17 UTC on `main`, manual runs, calls from other workflows, pull requests labeled `nightly-e2e` | the feature tour features whose installation the k3d job does not build (ADR-0061, amendment of 2026-12-05): `deploy/ci/k3d-install.sh` with kube-prometheus-stack (`deploy/ci/nightly/`, pinned version and SHA-256) and the chart's monitoring switches, then the tour with profile `k3d-monitoring` under the strict gate (`monitoring.prometheus-operator` and `monitoring.security-metrics`, FR-MON-04, FR-MON-05); on failure the diagnostics and the tour evidence are kept as the artifact `feature-tour-nightly`. A second job runs the single-node installer `deploy/single-node/install.sh` on the runner itself (`deploy/ci/nightly/single-node.sh`: images of the commit, names in `/etc/hosts`, a private CA made for the run through the installer's own-certificate settings), then the tour with profile `single-node` under the strict gate (`login.single-node-identity-provider-pages`, FR-IDN-01); artifact `feature-tour-nightly-single-node`. A third job builds the release images of the commit for linux/amd64 and linux/arm64 into a local registry and runs the release's vulnerability scan on them with the same policy (`ci/scripts/image-scan.sh`, ADR-0078: a CRITICAL or HIGH vulnerability with a fix and no valid exception fails); artifact `image-scan-nightly` |
 | `Signing dry run` ([signing-dry-run.yml](../.github/workflows/signing-dry-run.yml)) | pull requests from branches of this repository labeled `signing-dry-run` | the release's real keyless signing path (`sbom.sh`, `sign.sh`, `verify.sh`, ADR-0079) on a scratch image and chart pushed to `ghcr.io/zerorayhq/zeroray/signing-dry-run*`, with one SBOM padded beyond Rekor's request limit, a check that the release policy refuses the dry run's identity, and a signed `SHA256SUMS` (`sign.sh --blob`, `verify.sh --sums`, refused after an asset changes) |
@@ -29,6 +29,41 @@ library only, no extra CI time worth noting) and fails on any other `uses:`. Dep
 them. To add or update an action by hand, resolve the tag to its commit, for example
 `git ls-remote --tags https://github.com/actions/checkout v7.0.1` (use the peeled `^{}` line of an annotated tag),
 and write the most specific version tag that points to that commit in the comment.
+
+## API compatibility
+
+The public OpenAPI contracts (`api/openapi/admin.yaml`, `webhook.yaml`, `enroll.yaml`, `portal.yaml`) only grow
+within their major version ([ADR-0083](../docs/adr/0083-admin-api-v1-compatibility-policy.md)). `make lint`
+runs `internal/contracts/apicompat`, which compares each document with its copy from the last release in
+`api/compat/baseline/` using oasdiff (pinned in `go.mod`, also available as `go tool oasdiff`; webhooks are
+compared with request and response swapped, as synthetic `/webhooks/<name>/<status>` operations), and
+`buf breaking` against the Protobuf contracts of the same release. The step `Fetch the compatibility baseline tag`
+of `CI` fetches the release tag named in `api/compat/baseline/baseline.yaml` for `buf breaking` and for the test
+that verifies the baseline copy. The check fails when a pull request:
+
+- removes, renames or narrows anything a client sends or reads (oasdiff level warning or error, plus a removed
+  optional response member or header and a changed `operationId`); new response enum values are allowed;
+- removes anything, also an element marked `deprecated: true` (deprecated elements stay until a v2);
+- changes a document without raising its `info.version` (minor for additions, patch for description fixes;
+  once per release cycle; accepted breaking changes count), lowers it or changes its major version;
+- uses `x-sunset` or `x-stability-level` (there is no removal date and no unstable part within v1).
+
+Reviewer checks that the tool cannot do: a deprecation names its replacement and the release that deprecated it,
+and the release notes announce it; semantic changes (defaults, error codes, roles, the merge patch rules of
+ADR-0075) are breaking even when the schema does not change; an accepted entry's issue carries the
+`contract-change` label and the coordinator's approval.
+
+Contributor rule: never weaken the check to get a change through. Make the change additive, or, before release
+1.0.0, get a `contract-change` issue approved by the coordinator and add a reviewed entry to
+`api/compat/accepted-breaking-changes.yaml` (document, rule id and operation as the check printed them, text in
+`contains` when one rule reports several findings on the operation, the issue, the reason); from 1.0.0 on an
+Admin API entry also names the existing ADR that approves the exception (`adr: ADR-NNNN`). An entry that matches
+nothing, more than one finding, or another entry's finding fails the check. An approved Protobuf break adds a
+`breaking.ignore_only` entry to `api/buf.yaml` (`{RULE: [file]}`, as narrow as possible) with a comment such as
+`# contract-change #123, baseline v0.1.0`; the check refuses entries without the issue or with an old baseline.
+Locally `make lint` skips `buf breaking` with a message when the baseline tag has not been fetched
+(`git fetch origin tag <tag>`); CI sets `ZERORAY_REQUIRE_BASELINE_TAG`, so there a missing tag fails. `make api-changelog` lists the changes since the baseline for the release
+notes; `go tool oasdiff breaking api/compat/baseline/admin.yaml api/openapi/admin.yaml` shows the raw report.
 
 ## Before merge
 
@@ -56,7 +91,9 @@ with the label `full-e2e`; plain pull request CI stays as it is.
 
 ## Releases
 
-1. Add `docs/releases/<tag>.md` on `main` through a pull request.
+1. Add `docs/releases/<tag>.md` on `main` through a pull request. It names the `info.version` of the Admin API
+   and the webhook API the release serves and lists their changes since the previous release, with new
+   deprecations and their replacements (`make api-changelog`, ADR-0083).
 2. Tag that commit (`git tag v0.1.0 && git push origin v0.1.0`), or start the `Release` workflow from the Actions tab on `main` with the tag as input; the run then tags the head of `main` itself. `ci/scripts/release_meta.py` checks the tag
    (SemVer, no build metadata) and derives the version; versions with a pre-release suffix (for example
    `-rc.1`) are marked as pre-releases; `v0.1.0` and later versions without a suffix are stable releases.
@@ -100,6 +137,12 @@ with the label `full-e2e`; plain pull request CI stays as it is.
    tag through a pull request: `README.md`, `website/index.html`, `deploy/single-node/README.md` and the header
    of `deploy/single-node/get.sh` (`TestSingleNodeSignaturePins_NFR_OPS_01` requires an explicit
    `VERSION=vX.Y.Z` in each; ADR-0079 amendment of 2026-12-10).
+
+8. After the release is published, move the API compatibility baseline to the new tag through a pull request:
+   `make api-baseline RELEASE=<tag>` copies the tag's `api/openapi/*.yaml` to `api/compat/baseline/`, records
+   the tag and its date in `baseline.yaml` and empties `api/compat/accepted-breaking-changes.yaml` (ADR-0083).
+   Remove any `breaking.ignore_only` entries from `api/buf.yaml` in the same pull request (the check names them).
+   Do it for stable releases only; release candidates keep the previous stable baseline.
 
 Release prerequisite (maintainer setting, ADR-0079): a tag ruleset that restricts creating, updating and deleting
 `v*` tags to the release maintainers. A tag push runs `release.yml` as it is on the tagged commit, so whoever can

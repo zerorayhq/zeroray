@@ -589,7 +589,7 @@ export const en = {
   "policy.allExplain": "All of the following must match.",
   "policy.anyExplain": "At least one of the following must match.",
   "policy.default": "Default ({value})",
-  "policy.hygiene": "Browser and operating system are reported by the user's device and can be forged. Use them as hygiene signals, not as proof of device state.",
+  "policy.hygiene": "Browser and operating system are reported by the user's device and can be forged. Use them as hygiene signals, not as proof of device state. ZeroRay does not check whether a device is managed.",
   "policy.type.all": "All of (AND)",
   "policy.type.any": "Any of (OR)",
   "policy.type.not": "Not",

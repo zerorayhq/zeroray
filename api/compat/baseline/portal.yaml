@@ -1,0 +1,1346 @@
+# IF-6 Portal API. Contract owned by WS0 (contracts-architect); see CONTRACTS.md for changes.
+openapi: 3.1.0
+info:
+  title: ZeroRay Portal API
+  version: 1.0.0
+  summary: IF-6 Portal API between the portal single-page application and the data plane.
+  description: |
+    IF-6 (section 6.6 of the specification). The data plane serves this API on the portal host
+    `portal.<base-domain>` and answers it through the Edge API (`AuthService`, `AccessService`) of the
+    control plane. The portal single-page application uses nothing else (section 5.7).
+
+    ## Conventions
+
+    - JSON bodies; errors are RFC 9457 problem details (`application/problem+json`).
+    - **Session.** Login sets the host-only cookie `__Host-zeroray-portal` (Secure, HttpOnly,
+      SameSite=Lax, Path=/) on the portal host. The cookie value is the opaque session token created by
+      the control plane (section 5.2).
+    - **CSRF.** Every state-changing call (`POST`) must carry the session-bound CSRF token from
+      `GET /me` in the header `X-Zeroray-CSRF` (section 8.3). A missing or wrong token fails with 403
+      and code `csrf_token_invalid`.
+    - **Rate limits.** `/auth/start`, `/auth/callback` and launches are rate limited per client IP and
+      per user (section 8.3); excess requests get 429 with `Retry-After`.
+    - **Return URLs** are accepted only for the portal host and configured application hostnames; this
+      prevents open redirects (section 8.3).
+
+    ## Reserved paths on application hosts
+
+    Every application hostname `<app>.<base-domain>` reserves the path prefix `/.zeroray/`; requests
+    under it are answered by the data plane and never reach the target. The paths are listed in this
+    document with a path-level server for the application host:
+
+    - `GET /.zeroray/auth` receives a one-time handoff ticket from the portal host, checks it against
+      the browser's handoff binding cookie, sets the host-only application cookie `__Host-zeroray-app`
+      and redirects to the original path (flow A, step 7).
+    - `GET /.zeroray/login` starts a login on the portal host with this host's handoff binding and returns
+      to this host; with `prompt=login` it forces a new identity provider authentication (FR-IDN-04).
+    - `GET /.zeroray/logout` clears the application cookie and continues to the portal logout.
+    - `GET /.zeroray/portal` redirects to the portal launcher without changing any cookie or session, so
+      a page on an application host can link back to the portal without knowing its hostname.
+    - `GET /.zeroray/denied` and `GET /.zeroray/error` render the access-denied and error pages.
+
+    ## Opening an HTTP application (flow A)
+
+    A request to an application host without a valid application cookie gets a handoff binding (below)
+    and is redirected to `GET /auth/start?return_to=<original URL>&binding=<hash>` on the portal host.
+    Without a portal session that starts the identity provider login; with one it skips the provider, asks
+    the control plane to authorize the application and redirects to
+    `https://<app>.<base-domain>/.zeroray/auth?ticket=...`. On deny it redirects to `/.zeroray/denied`
+    on the application host. `POST /applications/{id}:launch` authorizes the application for the portal's
+    feedback and returns the application URL itself, so every handoff starts at the application host and is
+    bound to the launching browser.
+
+    ## Handoff binding (FR-IDN-05, section 8.3, ADR-0043)
+
+    A handoff ticket is redeemable only in a browser that holds the handoff cookie it was bound to. A
+    ticket URL planted in another browser (login CSRF, session fixation on the application host) fails
+    there, and a ticket of a flow that an attacker started in the victim's browser with the attacker's own
+    binding is consumed by the victim's browser before the attacker can use it.
+
+    1. Before redirecting to `/auth/start`, the application host sets the host-only cookie
+       `__Host-zeroray-handoff` (Secure, HttpOnly, SameSite=Lax, Path=/, Max-Age=600) to 32 random bytes,
+       base64url without padding. When the request already carries a well-formed handoff cookie, the host
+       reuses its value, so parallel tabs do not invalidate each other's handoff.
+    2. It sends `binding = base64url(SHA-256(cookie value))` (43 characters) with the redirect.
+    3. `/auth/start` stores the binding with the login state when it starts an identity provider login, and
+       seals it into the ticket when it hands off (directly or after `/auth/callback`). It rejects a
+       `return_to` on an application host without a well-formed `binding` (400, code
+       `handoff_binding_required`).
+    4. `/.zeroray/auth` redeems the ticket only when the request's handoff cookie hashes to the sealed
+       binding, compared in constant time; then it clears the handoff cookie with the application cookie
+       response. On a missing cookie or a mismatch the ticket is consumed all the same (one-time use as
+       for a redeemed ticket, ADR-0022 decision 2) and the browser is redirected to `/.zeroray/error`
+       with code `handoff_binding_mismatch`.
+    5. The redirect to `/.zeroray/auth` and the responses of `/.zeroray/auth` carry
+       `Referrer-Policy: no-referrer`, so a ticket URL does not leak to the target or to other sites, and
+       redemption is rate limited per client IP like `/auth/start`. A request to an application host that
+       already has a valid application cookie never starts a handoff, except `GET /.zeroray/login`, which
+       starts one on request (FR-IDN-04).
+
+    The `__Host-zeroray-` prefix is reserved on application hosts: the data plane strips such cookies
+    from requests to the target and from its responses. Script running on the application host's origin
+    could still set the handoff cookie, but such script already controls that host. Remote applications
+    are unaffected: their channel runs on the portal host (IF-7) and needs no handoff.
+
+    ## Decisions where the specification is silent
+
+    - Section 4.3 names the identity provider redirect URI `https://portal.<base-domain>/auth/callback`,
+      section 6.6 places the callback under `/api/portal/v1`. This contract follows section 6.6: the
+      redirect URI registered at the provider is `https://portal.<base-domain>/api/portal/v1/auth/callback`.
+    - The handoff to application hosts uses a one-time ticket in `/.zeroray/auth` (valid 60 seconds,
+      bound to session, application and the launching browser's handoff binding).
+    - `GET /login-options?login_hint=` performs home realm discovery by email domain (FR-IDN-02).
+    - `GET /applications` is not paginated; the sizing target is 200 applications (NFR-PERF-01).
+    - Time-limited access (priority L, ADR-0069): `GET /requestable-applications`, `GET /access-requests`,
+      `POST /access-requests` and `POST /access-requests/{id}:cancel`. A user only ever sees their own requests.
+      An application the user may not request answers 404 like an unknown one. Request creation is rate limited
+      per user like launches.
+servers:
+  - url: https://portal.{base_domain}/api/portal/v1
+    description: Portal host on the data plane.
+    variables:
+      base_domain:
+        default: access.example.com
+security:
+  - portalSession: []
+tags:
+  - name: Login
+    description: Identity provider selection and the OIDC code flow (FR-IDN-01, FR-IDN-02, FR-IDN-05).
+  - name: Session
+    description: Current user, session information and logout (FR-IDN-06).
+  - name: Applications
+    description: Launcher (FR-ACC-04) and application launch, including the recording notice (FR-REC-02).
+  - name: Access requests
+    description: Requests for time-limited access to applications and their status (FR-POL-09, priority L,
+      ADR-0069). The data plane relays them to the Edge API `AccessRequestService`; approvers decide them in the
+      admin UI (IF-1).
+  - name: Application host
+    description: Reserved `/.zeroray/` paths on every application hostname.
+paths:
+  /login-options:
+    get:
+      operationId: getLoginOptions
+      tags: [Login]
+      summary: List the identity providers offered at login
+      security: []
+      parameters:
+        - name: login_hint
+          in: query
+          required: false
+          description: Email address or domain for home realm discovery; when it matches a provider's domain, `routed_idp` names it.
+          schema:
+            type: string
+            maxLength: 254
+      responses:
+        '200':
+          description: Login options.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginOptions'
+              examples:
+                choice:
+                  summary: Several providers, no routing
+                  value:
+                    providers:
+                      - id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71
+                        display_name: Company login
+                      - id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f
+                        display_name: Partner login
+                    routed_idp: null
+                routed:
+                  summary: Email domain routed to one provider
+                  value:
+                    providers:
+                      - id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71
+                        display_name: Company login
+                      - id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f
+                        display_name: Partner login
+                    routed_idp: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f
+  /auth/start:
+    get:
+      operationId: startLogin
+      tags: [Login]
+      summary: Start a login or hand off to an application host
+      description: |
+        Without a portal session: redirects to the identity provider's authorization endpoint
+        (code flow with PKCE, `state` and `nonce`, section 5.2) when a provider is selected: by `idp`,
+        by `login_hint` routing to one (home realm discovery, as `GET /login-options`), or because only
+        one provider is enabled. When none is selected and more than one provider is enabled, it
+        redirects to the portal login page instead, which lists the providers (section 5, #147):
+        `/?return_to=<return_to>&binding=<binding>`, with each parameter only when the request carried
+        it, URL-encoded, after the same validation as below (an invalid `return_to` or a missing
+        `binding` still fails with 400). An unrouted `login_hint` is passed on as `login_hint` too.
+        The login page sends the chosen provider back to `/auth/start` as `idp`, together with the
+        `return_to`, `binding` and `login_hint` it received, so the handoff binding of an application
+        host survives the provider choice.
+        With a portal session and `return_to` on an application host: authorizes that application and
+        redirects to its `/.zeroray/auth` handoff, or to its `/.zeroray/denied` page on deny.
+        A `return_to` on an application host requires `binding`, which is sealed into the ticket (or kept
+        with the login state until `/auth/callback`); without a well-formed `binding` the call fails with
+        400 and code `handoff_binding_required`. See "Handoff binding" above.
+        With `prompt=login` (FR-IDN-04): always starts an identity provider login, even with a portal
+        session and an application `return_to`, and the authorization request carries the OIDC
+        parameters `prompt=login` and `max_age=0`, so the provider authenticates the user again instead of
+        reusing its SSO session (`StartLoginRequest.prompt`, IF-2 Edge API). A redirect to the portal login page
+        (several providers, none selected) carries `prompt=login` too, and the login page sends it back
+        to `/auth/start` with the chosen `idp`, like `return_to` and `binding`; this round trip is part of
+        this contract. The outcome is decided at `/auth/callback`: a new session that ends the previous
+        one, or the error page with code `reauthentication_failed`. A `prompt` other than `login` fails
+        with 400 and code `prompt_invalid`.
+      security: []
+      parameters:
+        - name: idp
+          in: query
+          required: false
+          description: Identity provider ID.
+          schema:
+            $ref: '#/components/schemas/ResourceId'
+        - name: login_hint
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 254
+        - name: return_to
+          in: query
+          required: false
+          description: Absolute URL on the portal host or a configured application hostname.
+          schema:
+            type: string
+            format: uri
+        - name: binding
+          in: query
+          required: false
+          description: Handoff binding, base64url SHA-256 of the application host's `__Host-zeroray-handoff`
+            cookie. Required when `return_to` is on an application host; ignored otherwise.
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{43}$
+        - name: prompt
+          in: query
+          required: false
+          description: '`login` forces a new authentication at the identity provider even when a portal session
+            or an identity provider SSO session exists (FR-IDN-04). Other values fail with 400 and code
+            `prompt_invalid`.'
+          schema:
+            type: string
+            enum: [login]
+      responses:
+        '302':
+          description: Redirect to the identity provider, to the portal login page when no provider is
+            selected and several are enabled, or to the application host handoff.
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /auth/callback:
+    get:
+      operationId: completeLogin
+      tags: [Login]
+      summary: Identity provider redirect target
+      description: |
+        The data plane passes `code` and `state` to the control plane (`CompleteLogin`), which exchanges
+        the code; no provider secret or token reaches the data plane (flow A, step 3). On success the
+        session cookie is set and the browser is redirected to the stored `return_to` or the launcher.
+        Provider errors and failed validation redirect to the portal error page.
+        For a login started with `prompt=login` (FR-IDN-04) the data plane passes the browser's current
+        portal session cookie as `CompleteLoginRequest.previous_session_token`; on success the control
+        plane ends that session on the server (logout semantics, audited) and the new session cookie
+        replaces it. When the ID token shows no new authentication (`auth_time` missing or older than the
+        login transaction, `CompleteLogin` fails with `FAILED_PRECONDITION`), no session is created, the
+        previous session stays, and the browser is redirected to the portal error page
+        `/error?code=reauthentication_failed`. The `auth_time` check allows 30 seconds of clock skew, so a
+        provider that ignores `prompt` and `max_age` still passes when its last authentication was less
+        than 30 seconds before the transaction started; the user then gets the same denial and message
+        again on the next launch.
+        This assumes the default query response mode (a top-level GET redirect to this callback). With
+        `response_mode=form_post` the cross-site POST would not carry the `SameSite=Lax` portal session
+        cookie, so `previous_session_token` would be empty and the previous session would survive until it
+        expires or is logged out.
+      security: []
+      parameters:
+        - name: code
+          in: query
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: error
+          in: query
+          schema:
+            type: string
+        - name: error_description
+          in: query
+          schema:
+            type: string
+      responses:
+        '302':
+          description: Login finished or failed; redirect to the next page.
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+            Set-Cookie:
+              description: Portal session cookie `__Host-zeroray-portal` on success.
+              schema:
+                type: string
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /me:
+    get:
+      operationId: getMe
+      tags: [Session]
+      summary: Get the current user and session
+      responses:
+        '200':
+          description: The user and session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Me'
+              example:
+                user:
+                  id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a70
+                  display_name: Alice Novak
+                  email: alice@example.com
+                  idp_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a71
+                session:
+                  id: 0193a6f0-2c11-7d4e-8b9a-5f1e2d3c4b5a
+                  created_at: '2026-11-23T07:58:00Z'
+                  idle_expires_at: '2026-11-23T10:44:40Z'
+                  expires_at: '2026-11-23T17:58:00Z'
+                  amr: [pwd, otp]
+                csrf_token: cG9ydGFsLXNlc3Npb24tYm91bmQtZXhhbXBsZQ
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /applications:
+    get:
+      operationId: listApplications
+      tags: [Applications]
+      summary: List the applications the user may open now
+      description: Evaluated per call for the session and its current context; applications without an allowing policy are absent (FR-ACC-04, FR-POL-01).
+      responses:
+        '200':
+          description: The allowed applications.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationList'
+              example:
+                items:
+                  - id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a72
+                    name: CRM
+                    description: Sales CRM
+                    kind: http
+                    url: https://crm.access.example.com/
+                    recording: null
+                  - id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a73
+                    name: Ops bastion
+                    description: ''
+                    kind: remote
+                    protocol: ssh
+                    url: null
+                    recording:
+                      mode: required
+                      notice:
+                        en: This session is recorded.
+                        de: Diese Sitzung wird aufgezeichnet.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /applications/{id}:launch:
+    post:
+      operationId: launchApplication
+      tags: [Applications]
+      summary: Launch an application
+      description: |
+        Authorizes the application for the session (`Authorize`). For an HTTP application the result
+        is the application URL on its own host (`https://<app>.<base-domain>/`); the portal navigates
+        there and the application host starts the bound handoff (see "Handoff binding"). For a remote application it is the IF-7
+        WebSocket address and the session flags. A recorded application needs
+        `recording_notice_acknowledged: true` (FR-REC-02); without it the call fails with 422 and code
+        `recording_notice_required`. The remote result repeats the recording mode and the notice text in
+        the user's language for the client shell (IF-7). A deny returns 403 with the reason category; reason `pending`
+        (webhook verdict outstanding, section 7.4) comes with `Retry-After`.
+      security:
+        - portalSession: []
+          csrfToken: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Application ID.
+          schema:
+            $ref: '#/components/schemas/ResourceId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LaunchRequest'
+            example:
+              recording_notice_acknowledged: true
+      responses:
+        '200':
+          description: Launch information.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LaunchResult'
+              examples:
+                http:
+                  summary: HTTP application
+                  value:
+                    kind: http
+                    url: https://crm.access.example.com/
+                    expires_at: '2026-11-23T10:20:00Z'
+                remote:
+                  summary: Recorded SSH application
+                  value:
+                    kind: remote
+                    remote:
+                      websocket_url: wss://portal.access.example.com/remote/v1/connect?application=0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a73
+                      subprotocol: zeroray-remote.v1
+                      protocol: ssh
+                      clipboard: false
+                      file_transfer: false
+                      credentials_prompt: false
+                      recording: true
+                      recording_mode: required
+                      recording_notice: This session is recorded.
+                    expires_at: '2026-11-23T10:16:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Access denied, or the CSRF token is missing or wrong.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/AccessProblem'
+              examples:
+                denied:
+                  value:
+                    type: urn:zeroray:problem:access-denied
+                    title: Access denied
+                    status: 403
+                    code: access_denied
+                    reason: policy_denied
+                    request_id: req-01JD8Q4K2M7N9P3R5T
+                pending:
+                  value:
+                    type: urn:zeroray:problem:access-pending
+                    title: Waiting for an external check
+                    status: 403
+                    code: access_pending
+                    reason: pending
+                    retry_after_seconds: 2
+                    request_id: req-01JD8Q4K2M7N9P3R5U
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /requestable-applications:
+    get:
+      operationId: listRequestableApplications
+      tags: [Access requests]
+      summary: List the applications the user may request access to
+      description: Applications whose policy lets this user request time-limited access, that the user may not open
+        right now, and for which the user has neither a pending request nor an active temporary grant
+        (api/spec/policy-evaluation.md section 4.3). Evaluated per call for the session and its current context.
+      responses:
+        '200':
+          description: The requestable applications, sorted by name.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestableApplicationList'
+              example:
+                items:
+                  - id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90
+                    name: Finance ledger
+                    description: General ledger, month-end close
+                    kind: http
+                    min_duration_seconds: 900
+                    max_duration_seconds: 28800
+                  - id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a91
+                    name: Production database host
+                    description: ''
+                    kind: remote
+                    protocol: ssh
+                    min_duration_seconds: 900
+                    max_duration_seconds: 14400
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /access-requests:
+    get:
+      operationId: listAccessRequests
+      tags: [Access requests]
+      summary: List the user's own access requests
+      description: Every pending request, every request whose temporary grant is active, and the other requests of
+        the last 30 days, newest first, at most 100. Not paginated.
+      responses:
+        '200':
+          description: The user's requests.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessRequestList'
+              example:
+                items:
+                  - id: 0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e01
+                    application_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90
+                    application_name: Finance ledger
+                    status: approved
+                    duration_seconds: 14400
+                    justification: 'Month-end close: reconcile the November accounts (ticket FIN-2211).'
+                    created_at: '2026-12-03T08:00:00Z'
+                    decision_deadline: '2026-12-04T08:00:00Z'
+                    decided_at: '2026-12-03T08:12:00Z'
+                    decision_comment: Approved for two hours; ask again if the close runs late.
+                    grant:
+                      not_before: '2026-12-03T08:12:00Z'
+                      not_after: '2026-12-03T10:12:00Z'
+                      status: active
+                  - id: 0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e03
+                    application_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a91
+                    application_name: Production database host
+                    status: rejected
+                    duration_seconds: 28800
+                    justification: Look around.
+                    created_at: '2026-11-28T09:00:00Z'
+                    decision_deadline: '2026-11-29T09:00:00Z'
+                    decided_at: '2026-11-28T09:30:00Z'
+                    decision_comment: Please name the ticket you are working on.
+                    grant: null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      operationId: createAccessRequest
+      tags: [Access requests]
+      summary: Request time-limited access to an application
+      description: |
+        Files a request that approvers decide in the admin UI (FR-POL-09). The duration is in whole minutes,
+        at least `min_duration_seconds` and at most `max_duration_seconds` of the requestable application. A
+        request that nobody decides expires after the configured time (default 24 hours).
+
+        Refusals are checked in this order, and the first that applies answers, so that the maximum duration of
+        an application the user may not request cannot be probed:
+
+        1. Malformed body or fields (including a justification without visible characters or with control
+           characters other than line feed): 422, code `validation_failed`.
+        2. An application the user may not request (including every application when the user's identity provider
+           supplied no person identifier, ADR-0069 decision 5), or that does not exist: 404, code `not_found`.
+        3. An active temporary grant for the application: 409, code `access_active`.
+        4. A pending request for the application: 409, code `request_pending`.
+        5. The application is allowed for the session already: 409, code `access_allowed`.
+        6. Duration shorter than 15 minutes, longer than `max_duration_seconds` or not in whole minutes: 422,
+           code `duration_out_of_range`.
+      security:
+        - portalSession: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccessRequestCreate'
+            example:
+              application_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90
+              duration_seconds: 14400
+              justification: 'Month-end close: reconcile the November accounts (ticket FIN-2211).'
+      responses:
+        '201':
+          description: The new request, status pending.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessRequest'
+              example:
+                id: 0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e01
+                application_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90
+                application_name: Finance ledger
+                status: pending
+                duration_seconds: 14400
+                justification: 'Month-end close: reconcile the November accounts (ticket FIN-2211).'
+                created_at: '2026-12-03T08:00:00Z'
+                decision_deadline: '2026-12-04T08:00:00Z'
+                decided_at: null
+                decision_comment: null
+                grant: null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          description: The duration or another field is invalid.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:zeroray:problem:duration-out-of-range
+                title: Duration out of range
+                status: 422
+                detail: The requested duration must be between 15 minutes and 8 hours.
+                code: duration_out_of_range
+                request_id: req-01JD8Q4K2M7N9P3R61
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /access-requests/{id}:cancel:
+    post:
+      operationId: cancelAccessRequest
+      tags: [Access requests]
+      summary: Cancel one of the user's own pending access requests
+      description: Withdraws a pending request. A request of another user answers 404 like an unknown one; a request
+        that is no longer pending, including one whose `decision_deadline` has passed although the expiry job has
+        not run yet, fails with 409 and code `request_not_pending` (Edge API `FAILED_PRECONDITION`).
+      security:
+        - portalSession: []
+          csrfToken: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Access request ID.
+          schema:
+            $ref: '#/components/schemas/ResourceId'
+      responses:
+        '200':
+          description: The cancelled request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessRequest'
+              example:
+                id: 0193b1c0-4a2e-7c11-8f3d-5a6b7c8d9e04
+                application_id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a90
+                application_name: Finance ledger
+                status: cancelled
+                duration_seconds: 7200
+                justification: Check one invoice.
+                created_at: '2026-12-03T09:00:00Z'
+                decision_deadline: '2026-12-04T09:00:00Z'
+                decided_at: '2026-12-03T09:02:00Z'
+                decision_comment: null
+                grant: null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /logout:
+    post:
+      operationId: logout
+      tags: [Session]
+      summary: Log out
+      description: Ends the session and every application session of it; open streams close within 10 seconds (FR-IDN-06, FR-POL-07). Clears the portal cookie.
+      security:
+        - portalSession: []
+          csrfToken: []
+      responses:
+        '200':
+          description: Logged out.
+          headers:
+            Set-Cookie:
+              description: Expires the portal session cookie.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LogoutResult'
+              example:
+                redirect_url: https://sso.example.com/realms/staff/protocol/openid-connect/logout?client_id=zeroray-portal
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /.zeroray/auth:
+    servers:
+      - url: https://{app_host}
+        variables:
+          app_host:
+            default: crm.access.example.com
+            description: Application hostname `<slug>.<base-domain>`.
+    get:
+      operationId: appHostHandoff
+      tags: [Application host]
+      summary: Accept a handoff ticket on an application host
+      description: Redeems the one-time ticket (60 seconds, bound to session, application and the browser's handoff binding), sets `__Host-zeroray-app`, clears `__Host-zeroray-handoff` and redirects to `return_to` (a path on this host) or `/`. Without the handoff cookie, or when it does not hash to the ticket's binding, the ticket is consumed without effect and the browser goes to `/.zeroray/error?code=handoff_binding_mismatch`. Responses set the `Referrer-Policy` header to `no-referrer`.
+      security: []
+      parameters:
+        - name: ticket
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: return_to
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: ^/
+      responses:
+        '302':
+          description: Cookie set (or ticket rejected, then redirect to `/.zeroray/error`).
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+            Set-Cookie:
+              description: Host-only application cookie `__Host-zeroray-app` (Secure, HttpOnly, SameSite=Lax), and the handoff cookie `__Host-zeroray-handoff` cleared.
+              schema:
+                type: string
+  /.zeroray/login:
+    servers:
+      - url: https://{app_host}
+        variables:
+          app_host:
+            default: crm.access.example.com
+    get:
+      operationId: appHostLogin
+      tags: [Application host]
+      summary: Start a login from an application host
+      description: |
+        Starts a login on the portal host for this application host, with the handoff binding only the
+        application host can create (FR-IDN-04, FR-IDN-05, ADR-0065). The page on an application host
+        cannot link to `/auth/start` directly, because a `return_to` on an application host requires the
+        binding of this host's `__Host-zeroray-handoff` cookie ("Handoff binding" above).
+
+        The data plane sets or reuses the handoff cookie exactly as before any other redirect to
+        `/auth/start` (step 1 of "Handoff binding") and redirects to
+        `https://portal.<base-domain>/api/portal/v1/auth/start` with `return_to` set to
+        `https://<app_host><return_to>`, `binding` set to the cookie's hash and, when the request carries it,
+        `prompt=login`. From there the flow is that of `GET /auth/start`: with `prompt=login` a new identity
+        provider authentication whose result replaces the previous portal session or fails with
+        `reauthentication_failed`; without it, a login only when there is no portal session, otherwise a
+        new authorization and handoff. The browser comes back through `/.zeroray/auth` to `return_to`.
+
+        The request never reaches the target. It does not clear the application cookie: the application
+        session ends with the previous portal session when the new login replaces it, and stays when the
+        new login fails. `return_to` is validated like `return_to` of `/.zeroray/auth`: it must be a path
+        with an optional query on this host, starting with a single `/`, with no `//` prefix, no backslash,
+        no control characters and no scheme, host or userinfo; any other value is replaced by `/`. A `prompt` other than `login` redirects to `/.zeroray/error?code=prompt_invalid`.
+        Requests are rate limited per client IP like `/auth/start`. The page `/.zeroray/denied` links here
+        with `prompt=login` for reason `second_factor_required`.
+
+        A link from another site can start this flow, as it can start `/auth/start?prompt=login` on the
+        portal host. Nothing changes before the user authenticates at the identity provider in this
+        browser, and the binding is that browser's own cookie, so the flow cannot plant another user's
+        session.
+      security: []
+      parameters:
+        - name: prompt
+          in: query
+          required: false
+          description: '`login` forces a new authentication at the identity provider, as `prompt` of
+            `GET /auth/start` (FR-IDN-04). Other values redirect to `/.zeroray/error?code=prompt_invalid`.'
+          schema:
+            type: string
+            enum: [login]
+          example: login
+        - name: return_to
+          in: query
+          required: false
+          description: Path (with optional query) on this host to return to after the login, default `/`.
+            Validated like `return_to` of `/.zeroray/auth`; an invalid value is replaced by `/`.
+          schema:
+            type: string
+            pattern: '^/([^/\\\x00-\x1F\x7F][^\\\x00-\x1F\x7F]*)?$'
+          example: /
+      responses:
+        '302':
+          description: Redirect to `/auth/start` on the portal host (or to `/.zeroray/error` for an invalid
+            `prompt`).
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+            Set-Cookie:
+              description: Host-only handoff cookie `__Host-zeroray-handoff` (Secure, HttpOnly, SameSite=Lax,
+                Path=/, Max-Age=600), set or renewed as in step 1 of "Handoff binding".
+              schema:
+                type: string
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /.zeroray/logout:
+    servers:
+      - url: https://{app_host}
+        variables:
+          app_host:
+            default: crm.access.example.com
+    get:
+      operationId: appHostLogout
+      tags: [Application host]
+      summary: Log out from an application host
+      description: Clears the application cookie and redirects to the portal, which offers the session logout.
+      security: []
+      responses:
+        '302':
+          description: Redirect to the portal.
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+  /.zeroray/portal:
+    servers:
+      - url: https://{app_host}
+        variables:
+          app_host:
+            default: crm.access.example.com
+    get:
+      operationId: appHostPortal
+      tags: [Application host]
+      summary: Go back to the portal launcher from an application host
+      description: |
+        Redirects to the portal launcher `https://<settings.portal_hostname>/` (FR-ACC-01). The access-denied
+        and error pages on an application host link here for "Back to applications": they run on the
+        application host, make no Portal API call and cannot derive the configurable portal hostname from
+        their own host, so they need a fixed same-origin path.
+
+        Unlike `GET /.zeroray/logout`, this path changes nothing: it neither sets nor clears the application
+        cookie `__Host-zeroray-app` or the handoff cookie, and it leaves the portal session alone, so going
+        back to the launcher is never a logout (FR-IDN-06). It takes no parameters, accepts no return URL
+        (the target is always the portal launcher, so it cannot be used as an open redirect) and needs no
+        authentication. The request never reaches the target. The response carries the same security headers
+        as the other reserved paths, including `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
+      security: []
+      responses:
+        '302':
+          description: Redirect to `https://<settings.portal_hostname>/`. No `Set-Cookie` header.
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+  /.zeroray/denied:
+    servers:
+      - url: https://{app_host}
+        variables:
+          app_host:
+            default: crm.access.example.com
+    get:
+      operationId: appHostDenied
+      tags: [Application host]
+      summary: Access-denied page on an application host
+      security: []
+      parameters:
+        - name: reason
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [policy_denied, pending, no_policy, policy_invalid, application_disabled, context_changed, error, second_factor_required]
+          description: Deny reason category from `Authorize`. `second_factor_required` (FR-IDN-04) means the
+            policy denied only because the session's login did not use an accepted second factor; the page
+            offers a fresh login through `/.zeroray/login?prompt=login` on the same host, which returns to the
+            application's `/`. A consumer that does not know a value treats it as `policy_denied`.
+      responses:
+        '403':
+          description: Localized access-denied page (English or German, FR-UI-01). Reason `pending` renders the waiting page that retries.
+          content:
+            text/html:
+              schema:
+                type: string
+  /.zeroray/error:
+    servers:
+      - url: https://{app_host}
+        variables:
+          app_host:
+            default: crm.access.example.com
+    get:
+      operationId: appHostError
+      tags: [Application host]
+      summary: Error page on an application host
+      security: []
+      parameters:
+        - name: code
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: ^[a-z][a-z0-9_]*$
+        - name: request_id
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/RequestId'
+      responses:
+        '200':
+          description: Localized error page, for example for an unavailable ray group or an expired ticket.
+          content:
+            text/html:
+              schema:
+                type: string
+components:
+  securitySchemes:
+    portalSession:
+      type: apiKey
+      in: cookie
+      name: __Host-zeroray-portal
+      description: Portal session cookie set by `GET /auth/callback`.
+    csrfToken:
+      type: apiKey
+      in: header
+      name: X-Zeroray-CSRF
+      description: Session-bound CSRF token from `GET /me`; required on every state-changing call.
+  headers:
+    Location:
+      description: Redirect target.
+      schema:
+        type: string
+        format: uri-reference
+    RetryAfter:
+      description: Seconds to wait before retrying.
+      schema:
+        type: integer
+        minimum: 1
+  responses:
+    BadRequest:
+      description: Bad request, for example an unknown provider or a `return_to` outside the allowed hosts.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:zeroray:problem:bad-request
+            title: Bad request
+            status: 400
+            detail: return_to must be on the portal host or an application hostname.
+            code: return_to_not_allowed
+            request_id: req-01JD8Q4K2M7N9P3R5V
+    Unauthorized:
+      description: No valid portal session.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:zeroray:problem:unauthenticated
+            title: Login required
+            status: 401
+            code: unauthenticated
+            request_id: req-01JD8Q4K2M7N9P3R5W
+    Forbidden:
+      description: The CSRF token is missing or wrong.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:zeroray:problem:csrf
+            title: CSRF token invalid
+            status: 403
+            code: csrf_token_invalid
+            request_id: req-01JD8Q4K2M7N9P3R5X
+    NotFound:
+      description: The application does not exist or is not visible to the user.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:zeroray:problem:not-found
+            title: Not found
+            status: 404
+            code: not_found
+            request_id: req-01JD8Q4K2M7N9P3R5Y
+    ValidationFailed:
+      description: The request cannot be processed, for example a missing recording notice acknowledgement.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:zeroray:problem:recording-notice-required
+            title: Recording notice not acknowledged
+            status: 422
+            code: recording_notice_required
+            request_id: req-01JD8Q4K2M7N9P3R5Z
+    Conflict:
+      description: The request conflicts with the current state, for example an access request that is already pending.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:zeroray:problem:conflict
+            title: Request already pending
+            status: 409
+            detail: You already have a pending request for this application.
+            code: request_pending
+            request_id: req-01JD8Q4K2M7N9P3R62
+    TooManyRequests:
+      description: Rate limit exceeded.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:zeroray:problem:rate-limited
+            title: Too many requests
+            status: 429
+            code: rate_limited
+            request_id: req-01JD8Q4K2M7N9P3R60
+  schemas:
+    ResourceId:
+      type: string
+      format: uuid
+      pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$
+      description: Resource ID, a server-assigned UUIDv7 in canonical lower-case form. Same pattern as `ResourceId` in every ZeroRay contract (ADR-0005).
+    RequestId:
+      type: string
+      pattern: ^[A-Za-z0-9._:-]{1,128}$
+      description: Request ID (api/spec/observability.md section 4.1), an opaque token; ZeroRay generates UUIDv7 values.
+    Problem:
+      type: object
+      description: RFC 9457 problem details with the ZeroRay `code` and `request_id` extension members.
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri-reference
+          pattern: ^urn:zeroray:problem:[a-z][a-z0-9-]*$
+          description: Problem type, `urn:zeroray:problem:` followed by a kebab-case name (ADR-0005).
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 100
+          maximum: 599
+        detail:
+          type: string
+        instance:
+          type: string
+          format: uri-reference
+        code:
+          type: string
+          pattern: ^[a-z][a-z0-9_]*$
+        request_id:
+          $ref: '#/components/schemas/RequestId'
+    AccessProblem:
+      description: Problem details for a denied launch, with the decision's reason category.
+      allOf:
+        - $ref: '#/components/schemas/Problem'
+        - type: object
+          properties:
+            reason:
+              type: string
+              enum: [policy_denied, pending, no_policy, policy_invalid, application_disabled, context_changed, error, second_factor_required]
+              description: Reason category from `Authorize`. Absent when the 403 is a CSRF failure.
+                `second_factor_required` (FR-IDN-04) is a refinement of `policy_denied`; the portal can offer a
+                fresh login through `/auth/start?prompt=login`. A client that does not know a value treats it
+                as `policy_denied`.
+            retry_after_seconds:
+              type: integer
+              minimum: 1
+              description: Present with reason `pending`.
+    LoginOptions:
+      type: object
+      required: [providers, routed_idp]
+      properties:
+        providers:
+          type: array
+          items:
+            type: object
+            required: [id, display_name]
+            properties:
+              id:
+                $ref: '#/components/schemas/ResourceId'
+              display_name:
+                type: string
+        routed_idp:
+          description: Provider selected by home realm discovery for `login_hint`, if any.
+          oneOf:
+            - $ref: '#/components/schemas/ResourceId'
+            - type: 'null'
+    Me:
+      type: object
+      required: [user, session, csrf_token]
+      properties:
+        user:
+          type: object
+          required: [id, display_name, idp_id]
+          properties:
+            id:
+              $ref: '#/components/schemas/ResourceId'
+            display_name:
+              type: string
+            email:
+              type: [string, 'null']
+              format: email
+            idp_id:
+              $ref: '#/components/schemas/ResourceId'
+        session:
+          type: object
+          required: [id, created_at, idle_expires_at, expires_at]
+          properties:
+            id:
+              allOf:
+                - $ref: '#/components/schemas/ResourceId'
+              description: Session record ID, as in audit events. Never the session secret, which only the cookie carries.
+            created_at:
+              type: string
+              format: date-time
+            idle_expires_at:
+              type: string
+              format: date-time
+            expires_at:
+              type: string
+              format: date-time
+            amr:
+              type: array
+              items:
+                type: string
+        csrf_token:
+          type: string
+          description: Send as `X-Zeroray-CSRF` on every `POST`. Bound to this session.
+    PortalApplication:
+      type: object
+      required: [id, name, kind, url, recording]
+      properties:
+        id:
+          $ref: '#/components/schemas/ResourceId'
+        name:
+          type: string
+        description:
+          type: string
+        kind:
+          type: string
+          enum: [http, remote]
+        protocol:
+          type: string
+          enum: [rdp, vnc, ssh, telnet]
+          description: Present for kind remote.
+        url:
+          type: [string, 'null']
+          format: uri
+          description: Public URL of an HTTP application; null for remote applications.
+        recording:
+          description: Present (not null) when sessions of this application are recorded (FR-REC-02).
+          oneOf:
+            - type: 'null'
+            - type: object
+              required: [mode, notice]
+              properties:
+                mode:
+                  type: string
+                  enum: ['on', required]
+                notice:
+                  type: object
+                  required: [en, de]
+                  properties:
+                    en:
+                      type: string
+                    de:
+                      type: string
+        temporary_access_until:
+          type: string
+          format: date-time
+          description: Present when the user may open the application only because of an approved access request
+            (temporary grant); the time access ends (FR-POL-08, priority L, ADR-0069).
+    ApplicationList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PortalApplication'
+    LaunchRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        recording_notice_acknowledged:
+          type: boolean
+          default: false
+          description: The user acknowledged the recording notice (FR-REC-02).
+    LaunchResult:
+      type: object
+      required: [kind, expires_at]
+      properties:
+        kind:
+          type: string
+          enum: [http, remote]
+        url:
+          type: string
+          format: uri
+          description: For kind http, the application URL on its own host; navigating there starts the bound handoff.
+        remote:
+          type: object
+          description: For kind remote, how to open the IF-7 channel.
+          required: [websocket_url, subprotocol, protocol, clipboard, file_transfer, credentials_prompt, recording, recording_mode, recording_notice]
+          properties:
+            websocket_url:
+              type: string
+              format: uri
+            subprotocol:
+              type: string
+              const: zeroray-remote.v1
+            protocol:
+              type: string
+              enum: [rdp, vnc, ssh, telnet]
+            clipboard:
+              type: boolean
+            file_transfer:
+              type: boolean
+            credentials_prompt:
+              type: boolean
+              description: The remote client must prompt for target credentials (FR-ACC-06).
+            recording:
+              type: boolean
+              description: The session is recorded; show the persistent indicator (FR-REC-02).
+            recording_mode:
+              type: string
+              enum: ['off', 'on', required]
+              description: Recording mode of the application (FR-REC-01).
+            recording_notice:
+              type: [string, 'null']
+              description: Recording notice in the user's language (Accept-Language, English or German), shown before the channel opens; null when not recorded. The data plane enforces the acknowledgement in-band (IF-7, api/spec/remote-channel.md).
+        expires_at:
+          type: string
+          format: date-time
+          description: For kind remote, the WebSocket address must be used before this time. For kind http, the end of the authorization the launch obtained (its grant); navigating later simply authorizes again during the handoff.
+    RequestableApplication:
+      type: object
+      required: [id, name, kind, min_duration_seconds, max_duration_seconds]
+      properties:
+        id:
+          $ref: '#/components/schemas/ResourceId'
+        name:
+          type: string
+        description:
+          type: string
+        kind:
+          type: string
+          enum: [http, remote]
+        protocol:
+          type: string
+          enum: [rdp, vnc, ssh, telnet]
+          description: Present for kind remote.
+        min_duration_seconds:
+          type: integer
+          const: 900
+          description: Shortest duration that may be requested, 15 minutes.
+        max_duration_seconds:
+          type: integer
+          minimum: 3600
+          maximum: 2592000
+          multipleOf: 3600
+          description: Longest duration that may be requested (the policy's `max_hours` relevant for the user, api/spec/policy-evaluation.md section 4.3; default 8 hours, at most 30 days).
+    RequestableApplicationList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RequestableApplication'
+    AccessRequestCreate:
+      type: object
+      additionalProperties: false
+      required: [application_id, duration_seconds, justification]
+      properties:
+        application_id:
+          $ref: '#/components/schemas/ResourceId'
+        duration_seconds:
+          type: integer
+          minimum: 900
+          maximum: 2592000
+          multipleOf: 60
+          description: Requested duration in seconds, whole minutes; at most the application's `max_duration_seconds`.
+        justification:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          pattern: '^[^\x00-\x09\x0B-\x1F\x7F-\x9F]*[^\x00-\x20\x7F-\xA0][^\x00-\x09\x0B-\x1F\x7F-\x9F]*$'
+          description: Why access is needed; shown to approvers and written to the audit log. At least one
+            character that is not a space (U+0020), no-break space (U+00A0) or control character; no control characters except line feed (U+000A). The portal
+            tells the user not to enter secrets, because the text is stored, shown to approvers and exported to
+            SIEM.
+    AccessRequest:
+      type: object
+      required: [id, application_id, application_name, status, duration_seconds, justification, created_at, decision_deadline, decided_at, decision_comment, grant]
+      properties:
+        id:
+          $ref: '#/components/schemas/ResourceId'
+        application_id:
+          $ref: '#/components/schemas/ResourceId'
+        application_name:
+          type: string
+        status:
+          type: string
+          enum: [pending, approved, rejected, cancelled, expired]
+        duration_seconds:
+          type: integer
+          minimum: 900
+          maximum: 2592000
+          multipleOf: 60
+          description: Requested duration.
+        justification:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        decision_deadline:
+          type: string
+          format: date-time
+          description: When the request expires if nobody decides it.
+        decided_at:
+          type: [string, 'null']
+          format: date-time
+        decision_comment:
+          type: [string, 'null']
+          description: Comment of the approver; the approver's identity is not shown.
+        grant:
+          description: The temporary grant of an approved request; null otherwise.
+          oneOf:
+            - type: 'null'
+            - type: object
+              required: [not_before, not_after, status]
+              properties:
+                not_before:
+                  type: string
+                  format: date-time
+                not_after:
+                  type: string
+                  format: date-time
+                status:
+                  type: string
+                  enum: [active, expired, revoked]
+                revoked_at:
+                  type: [string, 'null']
+                  format: date-time
+    AccessRequestList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccessRequest'
+    LogoutResult:
+      type: object
+      required: [redirect_url]
+      properties:
+        redirect_url:
+          type: [string, 'null']
+          format: uri
+          description: Identity provider end-session URL to visit next, or null.

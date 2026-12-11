@@ -84,10 +84,12 @@ func (lb *replicaLB) serve(conn net.Conn, replica string, n int) {
 		TunnelId:        fakeTunnelID(n),
 		ReplicaId:       replica,
 	}}}
-	if err := tunnelframe.Write(control, ack, tunnelframe.MaxControlFrame); err != nil {
-		return
-	}
-	// The initial Revoke, so the ray's tunnel is complete (ADR-0010).
+	// HelloAck and the initial Revoke, so the ray's tunnel is complete
+	// (ADR-0010). Write errors are ignored: a ray that drops this replica
+	// (spreading) closes its session as soon as it has read the HelloAck,
+	// and yamux can then report the delivered write as a session shutdown.
+	// The Close frame the ray sent before that is still read below.
+	_ = tunnelframe.Write(control, ack, tunnelframe.MaxControlFrame)
 	_ = tunnelframe.Write(control, &tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_Revoke{Revoke: &tunnelv1.Revoke{}}}, tunnelframe.MaxControlFrame)
 	for {
 		m := &tunnelv1.ControlMessage{}
@@ -178,7 +180,14 @@ func TestTunnelsSpreadAcrossReplicas(t *testing.T) {
 	if got := lb.dials(); got != 4 {
 		t.Errorf("dials = %d, want 4 (two tunnels, two redials)", got)
 	}
-	closes := lb.closeFrames("r1")
+	// The fake replica records a Close frame after it reads it, which can
+	// be after the client already lists the tunnel that replaced it.
+	var closes []*tunnelv1.Close
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if closes = lb.closeFrames("r1"); len(closes) >= 2 || time.Now().After(deadline) {
+			break
+		}
+	}
 	if len(closes) != 2 {
 		t.Fatalf("Close frames to r1 = %d, want 2 (the redialed tunnels)", len(closes))
 	}

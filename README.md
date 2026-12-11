@@ -107,6 +107,7 @@ your own identity provider).
 | [Specification](docs/spec/zeroray-specification.md) | requirements, architecture, interface contracts |
 | [Architecture decisions](docs/adr/) | why things are the way they are |
 | [Threat model](docs/security/threat-model.md) | trust boundaries and mitigations |
+| [Trust model and limits](docs/security/trust-model.md) | what ZeroRay does not guarantee and how to narrow each limit |
 
 ## Building from source
 

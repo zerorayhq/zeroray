@@ -591,7 +591,7 @@ export const roMD: Record<MessageKey, string> = {
   "policy.allExplain": "Toate condițiile următoare trebuie să fie îndeplinite.",
   "policy.anyExplain": "Cel puțin una dintre condițiile următoare trebuie să fie îndeplinită.",
   "policy.default": "Implicit ({value})",
-  "policy.hygiene": "Browserul și sistemul de operare sunt raportate de dispozitivul utilizatorului și pot fi falsificate. Folosiți-le ca semnale de igienă, nu ca dovadă a stării dispozitivului.",
+  "policy.hygiene": "Browserul și sistemul de operare sunt raportate de dispozitivul utilizatorului și pot fi falsificate. Folosiți-le ca semnale de igienă, nu ca dovadă a stării dispozitivului. ZeroRay nu verifică dacă un dispozitiv este administrat.",
   "policy.type.all": "Toate (ȘI)",
   "policy.type.any": "Oricare (SAU)",
   "policy.type.not": "Nu",
