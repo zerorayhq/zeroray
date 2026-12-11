@@ -31,11 +31,14 @@ what a replica does with a request while a ray moves its tunnel to it.
    binary, not with a preStop `sleep`, because the chart supports Kubernetes 1.29, where that action is alpha,
    and the image has no shell.
 3. **Wait briefly for an expected tunnel.** When neither the local tunnels nor a peer replica (ADR-0039) can
-   take a stream because there is no tunnel or the ray is draining, the edge tries again every 100 ms for up to
-   `TunnelWait` (5 s), but only when a tunnel is expected:
+   take a stream because there is no tunnel or the ray is draining, the edge tries again (after 100 ms, doubling
+   up to 800 ms, failed peers logged at debug level) for up to `TunnelWait` (5 s), but only when a tunnel is
+   expected:
    - a tunnel of the group is open on this replica but still in its handshake, or
    - the group's last tunnel on this replica ended within the last minute, or
-   - the tunnel map still lists a tunnel of the group on some replica, whatever its status.
+   - the tunnel map lists a tunnel of the group on some replica to a ray that is active in the configuration and
+     reports ready, degraded or draining. A disabled or unhealthy ray stays connected but takes no stream, so it
+     is not waited for.
 
    A group with no tunnel anywhere (an offline application), a group the configuration does not have, and
    every group on a stopping replica fail at once, as before. An overloaded ray is not waited for.
@@ -46,7 +49,8 @@ what a replica does with a request while a ray moves its tunnel to it.
   the handover wait up to 5 s instead of failing. Remote sessions and WebSockets on a stopping replica still
   end with it, and the browser reconnects.
 - A replica takes up to 5 s longer to stop, and the chart's termination grace is 5 s longer.
-- When a ray goes offline, requests for its applications can wait up to 5 s for about a minute (the tunnel map
-  and the "recent tunnel" window) before the error page. After that they fail at once.
+- When a ray goes offline, requests for its applications can wait up to 5 s for about a minute (until the
+  tunnel map drops it and the "recent tunnel" window ends) before the error page. After that they fail at once.
+  A disabled or unhealthy ray never causes a wait.
 - From a release before this one, the old replicas stop the old way: during the upgrade from 0.1.0, requests
   in flight on the last old replica can still fail. The upgrade job (`deploy/ci/k3d-upgrade.sh`) measures this.
