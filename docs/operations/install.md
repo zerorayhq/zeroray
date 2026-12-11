@@ -286,8 +286,9 @@ working reference.
   (`acmeCA`, step-ca with SoftHSM2, ADR-0056, see [certificates.md](certificates.md)) and the recording store
   (`controlplane.recordings.objectStorage` for an external S3-compatible store, `objectStorage.bundled` as a
   test dependency) are on `main`.
-- The chart still runs one control plane replica: its token volume is ReadWriteOnce, and a shared PKCS#11 token
-  service for several replicas is not on `main`.
+- The chart still runs one control plane replica: its token volume is ReadWriteOnce, and a key store that
+  several replicas share is not on `main`. The options (network HSM mode, key service, one replica for 1.0) are in
+  ADR-0082, proposed; the owner decides on issue #278.
 - Admin login through the identity provider with role mappings, and the break-glass account with password and
   TOTP, are on `main` (admin guide sections 3, 6 and 18).
 - The demo installation on single-node K3s with one command is [`deploy/single-node`](../../deploy/single-node/README.md)
