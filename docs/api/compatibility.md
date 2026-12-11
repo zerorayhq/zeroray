@@ -17,27 +17,32 @@ Later releases may **add**:
 - endpoints, operations and actions;
 - optional request members, query parameters and headers, and accept values or lengths that were refused before;
 - response members and headers;
-- values of an enum that the description marks as open (`x-extensible-enum`). Enums written as `enum` are
-  closed and do not grow within v1;
+- new values of enums in responses (for example a new state or category);
 - error responses for new failure cases, with new problem `code` values.
 
 Write your client so that these additions do not break it:
 
 - ignore response members you do not know;
 - treat an unknown problem `code` like any other error of its HTTP status;
-- for an open enum, handle values you do not know (for example, show them as they are);
+- accept enum values in responses that you do not know (for example, show them as they are or treat them as
+  "other"); do not reject a response because of one. A tool that reads values back, such as the OpenTofu
+  provider for computed attributes, must not check them against a list of allowed values;
 - send only the members you mean to change in a `PATCH` (JSON merge patch, RFC 7396); `null` clears a member
   only where the description says so.
 
-Within v1 ZeroRay does **not** remove or rename endpoints, parameters or members, change their types, make an
-optional request member required, add a required one, narrow what a request may contain, stop sending a response
-member, add a value to a closed enum, change an `operationId`, or change the roles an operation needs or the
-meaning of a field.
+Within v1 ZeroRay does **not** remove or rename endpoints, parameters or members (not even deprecated ones),
+change their types, make an optional request member required, add a required one, narrow what a request may
+contain, stop accepting an enum value in a request, stop sending a response member, change an `operationId`, or
+change the roles an operation needs or the meaning of a field.
+
+For the webhook API the roles are reversed where your system implements the webhook: ZeroRay keeps sending every
+member it sent before and does not start requiring more in your response.
 
 ## Versions
 
 - The base path carries the major version, `v1`. An incompatible API would get a new base path (`/api/admin/v2`)
-  served next to v1 for at least the deprecation period below. No v2 is planned.
+  served next to v1 for at least six months and two minor releases after the release that introduces v2. No v2
+  is planned.
 - `info.version` in `admin.yaml` is the API's own version (`1.MINOR.PATCH`), independent of the ZeroRay release
   number. The minor version grows with additions. The release notes of each ZeroRay release name the Admin API
   version it serves and list what changed.
@@ -46,16 +51,14 @@ meaning of a field.
 
 ## Deprecation
 
-Before an element goes away it is deprecated:
+When an element has a better replacement it is marked `deprecated: true`, and its description names the
+replacement and the release that deprecated it. The release notes ([`CHANGELOG.md`](../../CHANGELOG.md) and
+`docs/releases/`) announce it. A deprecated element keeps working unchanged and is **not removed within v1**; move
+to the replacement at your own pace. It goes away only with v1 itself, after a v2 has been served next to it for the
+period above.
 
-- the description marks it `deprecated: true` with `x-sunset`, the earliest date it may be removed, and names its
-  replacement;
-- it stays for at least six months and two minor releases after the first release that deprecates it;
-- the release notes ([`CHANGELOG.md`](../../CHANGELOG.md) and `docs/releases/`) announce the deprecation, and
-  again the removal.
-
-Within v1 a deprecated element is removed only in the exceptional case of a security fix that cannot be made
-compatibly; otherwise it stays until a v2.
+Within v1 an element could be removed only in the exceptional case of a security fix that cannot be made
+compatibly, decided in an ADR and announced in the release notes.
 
 ## Before release 1.0
 
@@ -66,6 +69,7 @@ promise above holds without that exception.
 ## How it is checked
 
 Every change to the API descriptions runs an automated comparison with the last release in the project's CI and
-fails on any incompatible change that has not been reviewed and recorded. To compare two versions yourself, use
+fails on any incompatible change, removals of deprecated elements included, that has not been reviewed and
+recorded. To compare two versions yourself, use
 any OpenAPI diff tool on the `admin.yaml` files of the two releases, for example
 `go tool oasdiff breaking old/admin.yaml new/admin.yaml` in a checkout of this repository.

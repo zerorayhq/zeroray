@@ -11,8 +11,8 @@ lint:
     - STANDARD
     - COMMENTS
 breaking:
-  # FILE is the strictest category. Before gate G0 the contracts may still
-  # change freely; after G0, `buf breaking --against '.git#branch=main'` is
-  # mandatory for every pull request that touches api/proto (CONTRACTS.md).
+  # FILE is the strictest category. make lint runs `buf breaking` against the
+  # Protobuf contracts of the last release named in
+  # api/compat/baseline/baseline.yaml (ADR-0083, CONTRACTS.md).
   use:
     - FILE

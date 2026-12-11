@@ -1,13 +1,22 @@
 // Package apicompat is the breaking-change check of the public OpenAPI
 // contracts (ADR-0083, issue #258). It compares each document in api/openapi
 // with its copy from the last release in api/compat/baseline using the
-// oasdiff checker, and adds the rules oasdiff does not know: deprecated
-// elements carry an x-sunset date, x-stability-level is not used, and a
-// document with changes raises its info.version within the same major.
+// oasdiff checker, and adds the rules oasdiff does not know: nothing is
+// removed within a major version (not even after deprecation), x-sunset and
+// x-stability-level are not used, and a document with changes raises its
+// info.version within the same major.
 //
-// Breaking findings (oasdiff level warning or error) fail the check unless an
-// entry in api/compat/accepted-breaking-changes.yaml accepts them; an entry
-// that matches nothing fails as well, so the list cannot go stale.
+// Breaking findings (oasdiff level warning or error, after the adjustments in
+// severity) fail the check unless an entry in
+// api/compat/accepted-breaking-changes.yaml accepts exactly one of them; an
+// entry that matches nothing, or more than one finding, fails as well.
+//
+// Webhooks (the webhooks section of OpenAPI 3.1) run in the opposite
+// direction: ZeroRay sends the request and reads the response. Before the
+// comparison each webhook operation is rewritten into a synthetic path
+// operation with request and response swapped (see swapWebhooks), so that
+// oasdiff's request rules apply to what the external system sends and its
+// response rules to what ZeroRay sends.
 package apicompat
 
 import (
@@ -19,7 +28,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/oasdiff/oasdiff/checker"
@@ -34,23 +42,18 @@ const (
 	BaselineDir  = "api/compat/baseline"
 	BaselineFile = "api/compat/baseline/baseline.yaml"
 	AcceptedFile = "api/compat/accepted-breaking-changes.yaml"
+	ADRDir       = "docs/adr"
 )
 
-// MinNotice is the shortest time between the release a deprecation is
-// first compared against and the deprecated element's x-sunset date.
-const MinNotice = 183 * 24 * time.Hour
-
-// SunsetExtension names the removal date of a deprecated element. oasdiff
-// reads the same extension, so removing an element before that date, or one
-// that was not deprecated in the baseline release, is reported as breaking.
-const SunsetExtension = "x-sunset"
+// WebhookPathPrefix starts the synthetic paths of rewritten webhooks:
+// /webhooks/<name>/<status>.
+const WebhookPathPrefix = "/webhooks/"
 
 // Baseline describes the released copies in api/compat/baseline.
 type Baseline struct {
 	// Release is the tag the copies come from, for example v0.1.0.
 	Release string `yaml:"release"`
-	// Released is the release date (YYYY-MM-DD); new deprecations need an
-	// x-sunset at least MinNotice after it.
+	// Released is the date of the tag's commit (YYYY-MM-DD), for the record.
 	Released string `yaml:"released"`
 	// Documents are the checked documents by name (admin for admin.yaml).
 	Documents []string `yaml:"documents"`
@@ -78,6 +81,16 @@ type Document struct {
 	Revision []byte
 }
 
+// Input is everything Check needs.
+type Input struct {
+	Baseline  Baseline
+	Documents []Document
+	Accepted  []Accepted
+	// ADRs holds the existing ADR numbers ("ADR-0083"); an accepted entry's
+	// adr must be one of them.
+	ADRs map[string]bool
+}
+
 // Finding is one breaking change oasdiff reported.
 type Finding struct {
 	Document  string
@@ -101,10 +114,12 @@ func (f Finding) String() string {
 // Report is the outcome of Check.
 type Report struct {
 	Findings []Finding
-	// Problems are rule violations that are not oasdiff findings: unknown or
-	// stale accepted entries, missing sunset dates, a missing version bump.
+	// Problems are rule violations that are not oasdiff findings: invalid,
+	// ambiguous or stale accepted entries, x-sunset or x-stability-level, a
+	// missing version bump.
 	Problems []string
-	// Changes counts the non-breaking (oasdiff info) changes per document.
+	// Changes counts the changes per document that require a version bump:
+	// every oasdiff finding, breaking (accepted or not) or not.
 	Changes map[string]int
 }
 
@@ -137,82 +152,121 @@ func (r Report) String() string {
 	return b.String()
 }
 
+var adrRe = regexp.MustCompile(`^ADR-\d{4}$`)
+
 // Check compares every document and applies the accepted list.
-func Check(base Baseline, docs []Document, accepted []Accepted) (Report, error) {
+func Check(in Input) (Report, error) {
 	r := Report{Changes: map[string]int{}}
 	known := map[string]bool{}
-	for _, d := range docs {
+	for _, d := range in.Documents {
 		known[d.Name] = true
 	}
-	baseIsV1, err := atLeastV1(base.Release)
+	baseIsV1, err := atLeastV1(in.Baseline.Release)
 	if err != nil {
 		return r, err
 	}
-	for i, a := range accepted {
+	valid := make([]bool, len(in.Accepted))
+	for i, a := range in.Accepted {
+		n := i + 1
 		switch {
 		case !known[a.Document]:
-			r.Problems = append(r.Problems, fmt.Sprintf("accepted entry %d: unknown document %q", i+1, a.Document))
+			r.Problems = append(r.Problems, fmt.Sprintf("accepted entry %d: unknown document %q", n, a.Document))
 		case a.ID == "":
-			r.Problems = append(r.Problems, fmt.Sprintf("accepted entry %d: id is required", i+1))
+			r.Problems = append(r.Problems, fmt.Sprintf("accepted entry %d: id is required", n))
 		case a.Issue <= 0:
-			r.Problems = append(r.Problems, fmt.Sprintf("accepted entry %d: issue (the approving contract-change issue) is required", i+1))
+			r.Problems = append(r.Problems, fmt.Sprintf("accepted entry %d: issue (the approving contract-change issue) is required", n))
 		case strings.TrimSpace(a.Reason) == "":
-			r.Problems = append(r.Problems, fmt.Sprintf("accepted entry %d: reason is required", i+1))
+			r.Problems = append(r.Problems, fmt.Sprintf("accepted entry %d: reason is required", n))
+		case a.ADR != "" && !adrRe.MatchString(a.ADR):
+			r.Problems = append(r.Problems, fmt.Sprintf("accepted entry %d: adr %q is not ADR-NNNN", n, a.ADR))
+		case a.ADR != "" && !in.ADRs[a.ADR]:
+			r.Problems = append(r.Problems, fmt.Sprintf("accepted entry %d: %s does not exist in %s", n, a.ADR, ADRDir))
 		case a.Document == "admin" && baseIsV1 && a.ADR == "":
-			r.Problems = append(r.Problems, fmt.Sprintf("accepted entry %d: a breaking change to Admin API v1 after release %s needs an adr that approves the exception (ADR-0083)", i+1, base.Release))
+			r.Problems = append(r.Problems, fmt.Sprintf("accepted entry %d: a breaking change to Admin API v1 after release %s needs an adr that approves the exception (ADR-0083)", n, in.Baseline.Release))
+		default:
+			valid[i] = true
 		}
 	}
 
-	var released time.Time
-	if base.Released != "" {
-		if released, err = time.Parse(time.DateOnly, base.Released); err != nil {
-			return r, fmt.Errorf("baseline released: %w", err)
-		}
-	}
-
-	for _, d := range docs {
+	for _, d := range in.Documents {
 		findings, infos, err := compare(d)
 		if err != nil {
 			return r, fmt.Errorf("%s: %w", d.Name, err)
 		}
 		r.Findings = append(r.Findings, findings...)
-		r.Changes[d.Name] = infos
-		r.Problems = append(r.Problems, versionProblems(d, infos)...)
-		r.Problems = append(r.Problems, lifecycleProblems(d, released)...)
+		r.Changes[d.Name] = infos + len(findings)
+		r.Problems = append(r.Problems, versionProblems(d, r.Changes[d.Name])...)
+		r.Problems = append(r.Problems, lifecycleProblems(d)...)
 	}
 
-	used := make([]bool, len(accepted))
-	for i := range r.Findings {
-		f := &r.Findings[i]
-		f.AcceptedBy = -1
-		for j, a := range accepted {
+	matches := make([][]int, len(in.Accepted))
+	for i, f := range r.Findings {
+		for j, a := range in.Accepted {
 			if a.Document == f.Document && a.ID == f.ID && a.Operation == f.Operation &&
 				strings.Contains(f.Text, a.Contains) {
-				f.AcceptedBy = j
-				used[j] = true
-				break
+				matches[j] = append(matches[j], i)
 			}
 		}
 	}
-	for j, u := range used {
-		if !u {
-			a := accepted[j]
+	for j, m := range matches {
+		a := in.Accepted[j]
+		switch {
+		case len(m) == 0:
 			r.Problems = append(r.Problems, fmt.Sprintf("accepted entry %d (%s %s %q) matches no breaking change; remove it", j+1, a.Document, a.ID, a.Operation))
+		case len(m) > 1:
+			r.Problems = append(r.Problems, fmt.Sprintf("accepted entry %d (%s %s %q) matches %d breaking changes; add contains with text that names one of them", j+1, a.Document, a.ID, a.Operation, len(m)))
+		case valid[j]:
+			if f := &r.Findings[m[0]]; f.AcceptedBy < 0 {
+				f.AcceptedBy = j
+			} else {
+				r.Problems = append(r.Problems, fmt.Sprintf("accepted entry %d duplicates entry %d; remove it", j+1, f.AcceptedBy+1))
+			}
 		}
 	}
 	return r, nil
 }
 
+// severity adjusts oasdiff's levels to ADR-0083:
+//
+//   - Nothing is removed within a major version, deprecated or not, so the
+//     removals oasdiff accepts after a deprecation are errors, and so is the
+//     removal of an optional response property or header (a client may read
+//     every documented one).
+//   - Generated clients (the admin UI, the OpenTofu provider) name their
+//     methods after operation IDs, so a changed operation ID is an error.
+//   - Clients accept unknown values of response enums, so a new value of a
+//     response enum is information, not an error.
+var severity = map[string]checker.Level{
+	checker.APIPathRemovedWithDeprecationId:                  checker.ERR,
+	checker.APIRemovedWithDeprecationId:                      checker.ERR,
+	checker.RequestParameterRemovedWithDeprecationId:         checker.ERR,
+	checker.RequestPropertyRemovedWithDeprecationId:          checker.ERR,
+	checker.ResponseRequiredPropertyRemovedWithDeprecationId: checker.ERR,
+	checker.ResponseOptionalPropertyRemovedId:                checker.ERR,
+	checker.OptionalResponseHeaderRemovedId:                  checker.ERR,
+	checker.APIOperationIdRemovedId:                          checker.ERR,
+	checker.ResponsePropertyEnumValueAddedId:                 checker.INFO,
+	checker.ResponseMediaTypeEnumValueAddedId:                checker.INFO,
+}
+
 // compare runs oasdiff on one document and returns the breaking findings and
 // the number of non-breaking changes.
 func compare(d Document) ([]Finding, int, error) {
+	base, err := swapWebhooks(d.Base)
+	if err != nil {
+		return nil, 0, fmt.Errorf("baseline webhooks: %w", err)
+	}
+	rev, err := swapWebhooks(d.Revision)
+	if err != nil {
+		return nil, 0, fmt.Errorf("webhooks: %w", err)
+	}
 	// The contracts are self-contained; external references stay disabled so
 	// the check never reads files or the network.
-	s1, err := load.NewSpecInfoFromData(openapi3.NewLoader(), d.Base, "baseline/"+d.Name+".yaml")
+	s1, err := load.NewSpecInfoFromData(openapi3.NewLoader(), base, "baseline/"+d.Name+".yaml")
 	if err != nil {
 		return nil, 0, fmt.Errorf("load baseline: %w", err)
 	}
-	s2, err := load.NewSpecInfoFromData(openapi3.NewLoader(), d.Revision, "openapi/"+d.Name+".yaml")
+	s2, err := load.NewSpecInfoFromData(openapi3.NewLoader(), rev, "openapi/"+d.Name+".yaml")
 	if err != nil {
 		return nil, 0, fmt.Errorf("load current: %w", err)
 	}
@@ -220,10 +274,9 @@ func compare(d Document) ([]Finding, int, error) {
 	if err != nil {
 		return nil, 0, fmt.Errorf("diff: %w", err)
 	}
-	// Deprecation days stay 0: the notice period is checked against the
-	// baseline release date in lifecycleProblems, which does not depend on
-	// the day the check runs.
-	cfg := checker.NewConfig(checker.GetAllChecks(), checker.WithSeverityLevels(stricter))
+	// Deprecation days stay 0 (oasdiff's default): x-sunset is refused by
+	// lifecycleProblems, so no rule depends on the day the check runs.
+	cfg := checker.NewConfig(checker.GetAllChecks(), checker.WithSeverityLevels(severity))
 	changes := checker.CheckBackwardCompatibilityUntilLevel(cfg, report, sources, checker.INFO)
 	l := checker.NewDefaultLocalizer()
 	var out []Finding
@@ -255,16 +308,6 @@ func compare(d Document) ([]Finding, int, error) {
 		return out[i].ID < out[j].ID
 	})
 	return out, infos, nil
-}
-
-// stricter raises oasdiff rules that it reports as information but that
-// ADR-0083 counts as breaking: a client may read every documented response
-// property and header, and generated clients (the admin UI, the OpenTofu
-// provider) name their methods after operation IDs.
-var stricter = map[string]checker.Level{
-	checker.ResponseOptionalPropertyRemovedId: checker.ERR,
-	checker.OptionalResponseHeaderRemovedId:   checker.ERR,
-	checker.APIOperationIdRemovedId:           checker.ERR,
 }
 
 var semverRe = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$`)
@@ -315,8 +358,9 @@ type infoDoc struct {
 }
 
 // versionProblems enforces the info.version rule of ADR-0083: MAJOR.MINOR.PATCH,
-// the major equals the baseline's (it matches the /v<major> base path), and
-// a document with any change since the baseline has a higher version.
+// the major equals the baseline's (it matches the /v<major> base path), the
+// version never goes down, and a document with any change since the baseline
+// has a higher version.
 func versionProblems(d Document, changes int) []string {
 	var b, c infoDoc
 	if err := yaml.Unmarshal(d.Base, &b); err != nil {
@@ -346,50 +390,34 @@ func versionProblems(d Document, changes int) []string {
 	return out
 }
 
-// lifecycleProblems checks the deprecation markers of the current document:
-// every element with deprecated: true carries an x-sunset date, a date that
-// is new since the baseline lies at least MinNotice after the baseline
-// release, and x-stability-level is not used (oasdiff would exempt alpha and
-// draft operations from the check, which the v1 promise does not allow).
-func lifecycleProblems(d Document, released time.Time) []string {
-	var cur, base yaml.Node
+// lifecycleProblems refuses x-sunset (nothing is removed within v1, so there
+// is no removal date to announce; oasdiff would also start failing once a
+// sunset date passes) and x-stability-level (oasdiff would exempt alpha and
+// draft operations from its checks). Example values and other extensions'
+// contents are not contract structure and are skipped.
+func lifecycleProblems(d Document) []string {
+	var cur yaml.Node
 	if err := yaml.Unmarshal(d.Revision, &cur); err != nil {
 		return []string{fmt.Sprintf("%s: %v", d.Name, err)}
 	}
-	_ = yaml.Unmarshal(d.Base, &base)
-	baseDeprecated := map[string]bool{}
-	walk(&base, "", func(path string, m map[string]*yaml.Node) {
-		if v, ok := m["deprecated"]; ok && v.Value == "true" {
-			baseDeprecated[path] = true
-		}
-	})
 	var out []string
 	walk(&cur, "", func(path string, m map[string]*yaml.Node) {
-		if _, ok := m["x-stability-level"]; ok {
-			out = append(out, fmt.Sprintf("%s: %s: x-stability-level is not used in public contracts (ADR-0083)", d.Name, path))
-		}
-		v, ok := m["deprecated"]
-		if !ok || v.Value != "true" {
-			return
-		}
-		s, ok := m[SunsetExtension]
-		if !ok {
-			out = append(out, fmt.Sprintf("%s: %s: deprecated without %s (YYYY-MM-DD, ADR-0083)", d.Name, path, SunsetExtension))
-			return
-		}
-		sunset, err := time.Parse(time.DateOnly, s.Value)
-		if err != nil {
-			out = append(out, fmt.Sprintf("%s: %s: %s %q is not YYYY-MM-DD", d.Name, path, SunsetExtension, s.Value))
-			return
-		}
-		if !baseDeprecated[path] && !released.IsZero() && sunset.Before(released.Add(MinNotice)) {
-			out = append(out, fmt.Sprintf("%s: %s: %s %s is less than six months after the baseline release (%s); deprecated elements stay at least six months and two minor releases (ADR-0083)", d.Name, path, SunsetExtension, s.Value, released.Format(time.DateOnly)))
+		for _, key := range []string{"x-sunset", "x-stability-level"} {
+			if _, ok := m[key]; ok {
+				out = append(out, fmt.Sprintf("%s: %s: %s is not used in public contracts; deprecate with deprecated: true and keep the element until a new major version (ADR-0083)", d.Name, path, key))
+			}
 		}
 	})
 	return out
 }
 
-// walk calls fn for every mapping node with its JSON pointer.
+// skipped names subtrees that hold data rather than contract structure.
+func skipped(key string) bool {
+	return key == "example" || key == "examples" || strings.HasPrefix(key, "x-")
+}
+
+// walk calls fn for every mapping node with its JSON pointer, without
+// descending into example values or extension contents.
 func walk(n *yaml.Node, path string, fn func(path string, m map[string]*yaml.Node)) {
 	switch n.Kind {
 	case yaml.DocumentNode:
@@ -403,6 +431,9 @@ func walk(n *yaml.Node, path string, fn func(path string, m map[string]*yaml.Nod
 		}
 		fn(pointer(path), m)
 		for i := 0; i+1 < len(n.Content); i += 2 {
+			if skipped(n.Content[i].Value) {
+				continue
+			}
 			walk(n.Content[i+1], path+"/"+escape(n.Content[i].Value), fn)
 		}
 	case yaml.SequenceNode:
@@ -423,54 +454,67 @@ func escape(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, "~", "~0"), "/", "~1")
 }
 
-// LoadRepo reads the baseline, the current documents and the accepted list
-// from a repository checkout.
-func LoadRepo(root string) (Baseline, []Document, []Accepted, error) {
-	var base Baseline
+// LoadRepo reads the baseline, the current documents, the accepted list and
+// the ADR numbers from a repository checkout.
+func LoadRepo(root string) (Input, error) {
+	var in Input
 	// os.Root keeps every read inside the checkout, whatever the document
 	// names in baseline.yaml say.
 	repo, err := os.OpenRoot(root)
 	if err != nil {
-		return base, nil, nil, err
+		return in, err
 	}
 	defer func() { _ = repo.Close() }()
 	raw, err := repo.ReadFile(BaselineFile)
 	if err != nil {
-		return base, nil, nil, err
+		return in, err
 	}
-	if err := strictUnmarshal(raw, &base); err != nil {
-		return base, nil, nil, fmt.Errorf("%s: %w", BaselineFile, err)
+	if err := strictUnmarshal(raw, &in.Baseline); err != nil {
+		return in, fmt.Errorf("%s: %w", BaselineFile, err)
 	}
-	if len(base.Documents) == 0 {
-		return base, nil, nil, fmt.Errorf("%s: no documents", BaselineFile)
+	if len(in.Baseline.Documents) == 0 {
+		return in, fmt.Errorf("%s: no documents", BaselineFile)
 	}
-	var docs []Document
-	for _, name := range base.Documents {
+	for _, name := range in.Baseline.Documents {
 		if !docNameRe.MatchString(name) {
-			return base, nil, nil, fmt.Errorf("%s: document name %q", BaselineFile, name)
+			return in, fmt.Errorf("%s: document name %q", BaselineFile, name)
 		}
 		b, err := repo.ReadFile(path.Join(BaselineDir, name+".yaml"))
 		if err != nil {
-			return base, nil, nil, err
+			return in, err
 		}
 		c, err := repo.ReadFile(path.Join(CurrentDir, name+".yaml"))
 		if err != nil {
-			return base, nil, nil, fmt.Errorf("%s was released in %s and must not be removed: %w", name, base.Release, err)
+			return in, fmt.Errorf("%s was released in %s and must not be removed: %w", name, in.Baseline.Release, err)
 		}
-		docs = append(docs, Document{Name: name, Base: b, Revision: c})
+		in.Documents = append(in.Documents, Document{Name: name, Base: b, Revision: c})
 	}
 	raw, err = repo.ReadFile(AcceptedFile)
 	if err != nil {
-		return base, nil, nil, err
+		return in, err
 	}
 	var acc acceptedFile
 	if err := strictUnmarshal(raw, &acc); err != nil {
-		return base, nil, nil, fmt.Errorf("%s: %w", AcceptedFile, err)
+		return in, fmt.Errorf("%s: %w", AcceptedFile, err)
 	}
-	return base, docs, acc.Accepted, nil
+	in.Accepted = acc.Accepted
+	in.ADRs = map[string]bool{}
+	if dir, err := repo.Open(ADRDir); err == nil {
+		names, _ := dir.Readdirnames(-1)
+		_ = dir.Close()
+		for _, n := range names {
+			if m := adrFileRe.FindStringSubmatch(n); m != nil {
+				in.ADRs["ADR-"+m[1]] = true
+			}
+		}
+	}
+	return in, nil
 }
 
-var docNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+var (
+	docNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	adrFileRe = regexp.MustCompile(`^(\d{4})-.+\.md$`)
+)
 
 func strictUnmarshal(raw []byte, v any) error {
 	dec := yaml.NewDecoder(bytes.NewReader(raw))

@@ -8,7 +8,7 @@ in every phase; changes after gate G0 follow [CONTRACTS.md](../CONTRACTS.md).
 | --- | --- | --- |
 | `openapi/` | OpenAPI 3.1, one document per API (`*.yaml`) | `make lint` (OpenAPI 3.1 schema validation) |
 | `openapi/` examples | Inline `examples` in each document | `make test` (validated against their schemas; added with the OpenAPI contracts, #7) |
-| `proto/` | Protobuf, one package per contract version | `make lint` (`buf lint`, `buf build`) |
+| `proto/` | Protobuf, one package per contract version | `make lint` (`buf lint`, `buf build`, `buf breaking` against the release in `compat/baseline/baseline.yaml`) |
 | `schema/` | JSON Schema draft 2020-12 (`*.json`) | `make lint` (meta-schema validation) |
 | `schema/examples/<schema>/` | Example instances (`*.json`); sub-directories such as `temporary-access/` stage the examples of a priority L feature until its consumers read them (ADR-0069 decision 10) | `make test` (validated against `<schema>.json`, sub-directories included) |
 | `spec/` | Prose specifications, test vectors under `spec/testdata/` | `make test` (vector tests next to the specification) |

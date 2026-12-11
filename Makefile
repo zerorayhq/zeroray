@@ -114,12 +114,16 @@ lint: $(GOLANGCI_LINT) $(TS_DEPS) ## Run all linters, contract validation and th
 	cd $(TS_DIR) && npx --no-install tsc --noEmit -p tsconfig.json
 	$(GO) test ./api/ -run 'TestOpenAPIDocumentsAreValid31|TestJSONSchemasAreValid2020|TestValidatorsRejectBrokenContracts|TestProtoExamplesParseAndCoverContracts|TestProtoExampleParserRejectsBrokenExamples'
 	$(GO) test -count=1 ./internal/contracts/apicompat/ -run 'TestPublicContractsCompatibleWithBaseline|TestBaselineMatchesReleaseTag'
+	cd api && $(GO) tool buf breaking --against '../.git#tag=$(API_BASELINE_TAG),subdir=api'
 
-# Breaking-change check of the public OpenAPI contracts (ADR-0083): make lint
-# runs it against the release copies in api/compat/baseline. The two targets
-# below help with release notes and with moving the baseline after a release.
-API_BASELINE := api/compat/baseline
-API_DOCS      = $(shell sed -n 's/^documents: *\[\(.*\)\]/\1/p' $(API_BASELINE)/baseline.yaml | tr ',' ' ')
+# Breaking-change checks against the last release (ADR-0083): make lint runs
+# the OpenAPI check against the release copies in api/compat/baseline and
+# buf breaking against the Protobuf contracts of the same tag (CI fetches the
+# tag). The two targets below help with release notes and with moving the
+# baseline after a release.
+API_BASELINE     := api/compat/baseline
+API_BASELINE_TAG  = $(shell sed -n 's/^release: *//p' $(API_BASELINE)/baseline.yaml)
+API_DOCS          = $(shell sed -n 's/^documents: *\[\(.*\)\]/\1/p' $(API_BASELINE)/baseline.yaml | tr ',' ' ')
 
 .PHONY: api-changelog
 api-changelog: ## List the changes of the public OpenAPI contracts since the baseline release (ADR-0083)
