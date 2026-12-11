@@ -52,3 +52,21 @@ features:
     expect:
       - The sink receives key-value lines that parse and match the audit entries.
     spec: scenarios/siem/kv-delivery.spec.ts
+
+  - id: siem.checkpoint-anchoring
+    title: Signed audit checkpoints have a copy in the SIEM that the chain is compared with
+    requirements: [FR-AUD-03, FR-AUD-04]
+    status: planned
+    level: full
+    roles: [system-admin]
+    needs: [siem-sink]
+    covers: {}
+    given: Signed checkpoints exist and the tour kit's syslog sink over TLS is reachable from the control plane.
+    steps:
+      - With no enabled TLS destination, the System Administrator sees the warning issue audit_anchor on the dashboard.
+      - System Administrator creates a TLS syslog destination in the key-value format pointing at the sink and waits for the next checkpoint.
+      - The operator runs controlplane audit verify-anchors in the control plane container on the checkpoint lines the sink received.
+    expect:
+      - The audit_anchor issue resolves once the sink has the newest checkpoint.
+      - The comparison reports valid with the sink's checkpoints anchored; a copy with a changed hash is reported invalid.
+    note: Needs a way to trigger a checkpoint on demand (checkpoints are hourly) and to run a command in the control plane container from the tour kit; both are covered by Go tests until then (TestVerifyAnchors*_FR_AUD_03, TestObservability/audit_anchor).
