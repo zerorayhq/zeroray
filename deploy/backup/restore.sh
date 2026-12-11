@@ -57,6 +57,14 @@ restore_secrets() {
     kube -n "$DP_NS" apply -f "$dir/join.json" >/dev/null
     bk_log "restored Secret $DP_NS/$JOIN_SECRET"
   fi
+  local f ns
+  for f in "$dir"/self-signed-*.json; do
+    [[ -s "$f" ]] || continue
+    ns=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["metadata"]["namespace"])' "$f")
+    helm_namespace "$ns"
+    kube -n "$ns" apply -f "$f" >/dev/null
+    bk_log "restored self-signed certificate $ns/$(basename "$f" .json | sed "s/^self-signed-$ns-//")"
+  done
 }
 
 # extract_cmd <dir>: shell for a volume pod that replaces the contents of

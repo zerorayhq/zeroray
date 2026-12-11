@@ -18,6 +18,9 @@
 #   <secrets-dir>   generated.json  the chart's generated Secret (database role
 #                                   passwords, token PINs and SO PINs, ...)
 #                   join.json       the data plane join token Secret, when present
+#                   self-signed-<namespace>-<name>.json
+#                                   the chart's self-signed certificates
+#                                   (rays may pin the data plane's)
 # Together they restore the installation; either alone is not enough to read
 # the keys. The script refuses when one directory is inside the other or both
 # are on the same filesystem; --same-place allows it (the CI drill, or an
@@ -150,6 +153,22 @@ kube -n "$CP_NS" get secret "$GENERATED_SECRET" -o json | strip_secret > "$secre
 if kube -n "$DP_NS" get secret "$JOIN_SECRET" >/dev/null 2>&1; then
   kube -n "$DP_NS" get secret "$JOIN_SECRET" -o json | strip_secret > "$secrets/join.json"
 fi
+# The chart's self-signed certificates (annotation zeroray.io/self-signed,
+# for example the data plane's): a new installation would generate new ones,
+# and rays that pinned the old data plane certificate could not reconnect.
+# With them restored first, the chart's lookup keeps them.
+for ns in "$CP_NS" "$DP_NS" "$IDP_NS"; do
+  names=$(kube -n "$ns" get secrets -o json 2>/dev/null | python3 -c '
+import json, sys
+for s in json.load(sys.stdin)["items"]:
+    if "zeroray.io/self-signed" in (s["metadata"].get("annotations") or {}):
+        print(s["metadata"]["name"])') || bk_die "cannot list Secrets in $ns"
+  for name in $names; do
+    bk_log "secrets: self-signed certificate $ns/$name"
+    kube -n "$ns" get secret "$name" -o json | strip_secret > "$secrets/self-signed-$ns-$name.json" \
+      || bk_die "cannot read Secret $ns/$name"
+  done
+done
 
 ( cd "$data" && {
     echo "zeroray backup $(date -u +%Y-%m-%dT%H:%M:%SZ) database=$DB_NAME"

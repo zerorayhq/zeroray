@@ -80,7 +80,10 @@ kubectl -n zeroray-controlplane get secret zeroray-generated -o json | jq "$stri
 kubectl -n zeroray-dataplane get secret zeroray-dataplane-join -o json | jq "$strip" > dataplane-join.json
 ```
 
-Do the same for your TLS Secrets, the registry pull Secret and the external database Secret. Store these files
+Do the same for your TLS Secrets, the registry pull Secret and the external database Secret, and for the
+chart's self-signed certificates (Secrets annotated `zeroray.io/self-signed`, such as `zeroray-dataplane-tls`):
+a new installation would generate new ones, and rays that pinned the old data plane certificate could not
+reconnect. `deploy/backup/backup.sh` saves and restores them. Store these files
 encrypted: they hold the token PIN, the database passwords and the join token.
 
 **Database.** Use `pg_dump` (custom format) with a role that can read every schema, or your PostgreSQL
