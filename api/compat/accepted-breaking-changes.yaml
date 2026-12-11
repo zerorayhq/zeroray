@@ -1,0 +1,18 @@
+# Breaking changes to the public OpenAPI contracts that a reviewer accepted against the
+# baseline release (ADR-0083). Each entry needs the coordinator's approval on a
+# contract-change issue. `make api-baseline` empties this list after a release, because
+# the new baseline already contains the changes.
+#
+# Fields:
+#   document:  admin, enroll, portal or webhook
+#   id:        the oasdiff rule id the check printed, e.g. response-property-removed
+#   operation: "METHOD /path" as printed, or "" for a change outside an operation
+#   contains:  optional text that the printed message must contain, to tell apart
+#              several findings of one rule on one operation
+#   issue:     the contract-change issue number that approved the change
+#   adr:       required for the admin document once the baseline is v1.0.0 or later
+#              (an exception to the v1 promise is an ADR decision)
+#   reason:    why the break is acceptable
+#
+# An entry that matches no finding fails the check, so the list never goes stale.
+accepted: []
