@@ -43,8 +43,9 @@ revocations from the ray: it can keep using a grant it already holds until `exp 
 **10.5 minutes** after the grant was issued. Revoking the user or the session does not reach a ray that such a
 data plane cuts off. An honest data plane that has lost the control plane keeps serving established sessions
 until at most `exp + 5 min` (10 minutes after issue), and cannot pass on revocations it never receives. With an
-honest data plane and a running control plane, a grant ends within about 60 seconds of `exp`, and revocations
-reach the data planes and rays within 10 seconds (FR-POL-07).
+honest data plane and a running control plane, a grant is not used past `exp`, a ray stops accepting its grace
+within about 60 seconds of `exp`, and revocations reach the data planes and rays within 10 seconds
+(FR-POL-07).
 
 How to narrow it:
 
@@ -65,8 +66,9 @@ and the keystrokes, screen updates and clipboard of remote sessions. Session rec
 session before they leave the data plane (IF-10), but the data plane sees the stream it records.
 
 ZeroRay limits what a compromised data plane gains (specification section 8.1): it holds no long-lived
-secrets other than its own identity and its server TLS keys, cannot sign grants, cannot read the identity provider secrets or the stored target credentials
-(sealed to the rays), and cannot reach applications for which it has no live grant. It can, however, read and
+secrets other than its own identity and its server TLS keys, cannot sign grants, cannot read the identity
+provider secrets or the stored target credentials (sealed to the rays), and cannot reach applications for
+which it has no live grant. It can, however, read and
 change the traffic of the sessions that pass through it while it is compromised.
 
 How to narrow it:
