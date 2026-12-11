@@ -195,7 +195,7 @@ func (s *Server) serve(ctx context.Context, conn net.Conn, rayID, certSerial str
 	select {
 	case <-t.done:
 	case <-ctx.Done():
-		t.close(tunnelv1.CloseCode_CLOSE_CODE_SHUTDOWN, "data plane stopping")
+		t.drainAndClose()
 	}
 	s.log.Info("tunnel closed", "tunnel_id", t.id, "ray_id", rayID)
 	return nil
@@ -320,6 +320,54 @@ func (t *tunnel) sendConfig(sm *commonv1.SignedMessage) {
 func (t *tunnel) revokeRay() {
 	_ = t.write(&tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_Revoke{Revoke: &tunnelv1.Revoke{RayRevoked: true}}})
 	t.close(tunnelv1.CloseCode_CLOSE_CODE_REVOKED, "ray revoked")
+}
+
+// drainAndClose ends the tunnel when the data plane stops (IF-3 Drain,
+// "sent by the data plane before it shuts down"): it announces Drain, so
+// the ray opens a replacement tunnel to another replica before this one
+// goes (make-before-break) and this replica opens no new stream on it,
+// waits until the streams this replica holds on it have ended, at most
+// DrainTimeout, and then closes it.
+func (t *tunnel) drainAndClose() {
+	t.s.stopping.Store(true)
+	deadline := t.s.o.Now().Add(t.s.o.DrainTimeout)
+	t.mu.Lock()
+	t.draining = true
+	t.mu.Unlock()
+	t.s.notifyChanged()
+	if !t.lockWriteWithin(100 * time.Millisecond) {
+		// A writer is stuck on a stalled ray: no Drain can go out, so
+		// there is no handover to wait for.
+		t.s.log.Info("tunnel busy, closing without Drain", "tunnel_id", t.id, "ray_id", t.rayID)
+		t.close(tunnelv1.CloseCode_CLOSE_CODE_UNSPECIFIED, "")
+		return
+	}
+	_ = t.control.SetWriteDeadline(time.Now().Add(time.Second))
+	err := tunnelframe.Write(t.control, &tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_Drain{
+		Drain: &tunnelv1.Drain{Deadline: timestamppb.New(deadline)},
+	}}, tunnelframe.MaxControlFrame)
+	_ = t.control.SetWriteDeadline(time.Time{})
+	t.writeMu.Unlock()
+	if err != nil {
+		t.close(tunnelv1.CloseCode_CLOSE_CODE_UNSPECIFIED, "")
+		return
+	}
+	timer := time.NewTimer(t.s.o.DrainTimeout)
+	defer timer.Stop()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for t.localOpen.Load() > 0 {
+		select {
+		case <-t.done:
+			return
+		case <-timer.C:
+			t.s.log.Info("tunnel drain timed out", "tunnel_id", t.id, "ray_id", t.rayID, "open_streams", t.localOpen.Load())
+			t.close(tunnelv1.CloseCode_CLOSE_CODE_SHUTDOWN, "data plane stopping")
+			return
+		case <-tick.C:
+		}
+	}
+	t.close(tunnelv1.CloseCode_CLOSE_CODE_SHUTDOWN, "data plane stopping")
 }
 
 func (t *tunnel) close(code tunnelv1.CloseCode, msg string) {

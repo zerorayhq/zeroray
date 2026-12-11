@@ -53,7 +53,14 @@ What happens:
 - **Data plane.** The Deployment rolls with `maxUnavailable: 0`, so a new replica is ready before an old
   one stops. A rescheduled replica joins again with the data plane join token under its new pod name, so the
   token in `dataplane.edge.joinTokenSecret` must still be valid ([data-plane-join-tokens.md](data-plane-join-tokens.md)).
-  Connections on a replica that stops are dropped and the browser reconnects to another replica.
+  A replica that gets SIGTERM reports not ready at once and keeps serving for 5 seconds
+  (`server.shutdown_delay`) while Kubernetes takes it out of the Service endpoints. Then it stops: it
+  closes idle connections, which the browser reopens on another replica, finishes the requests in flight
+  and sends `Drain` on each ray tunnel. The ray opens a replacement tunnel to another replica before this one goes, and
+  the tunnel is closed once the replica's last stream on it has ended (at most 10 seconds). When no replica
+  can take a request because the ray is just moving its tunnel, the replica holds the request for up to 5
+  seconds until the tunnel arrives instead of answering 502 ([ADR-0084](../adr/0084-data-plane-drain-and-tunnel-wait.md)). Long-lived connections on
+  the stopping replica (remote sessions, WebSockets) end with it and the browser reconnects.
 - **Rays** are not part of the chart. Upgrade them separately ([rays.md](rays.md)). The data plane
   supports the current and the previous tunnel protocol version (section 6.3), so upgrade the cluster first
   and the rays after it.
