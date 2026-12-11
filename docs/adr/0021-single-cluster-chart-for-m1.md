@@ -62,6 +62,18 @@ listener stays on loopback (ADR-0008).
 8. **Images in CI.** `deploy/ci/k3d-install.sh` builds the three images, pulls the third-party images once
    on the host and imports all of them into the k3d nodes, so the nodes pull nothing.
 
+### Amendment (2026-12-11, issue #277)
+
+Decision 1 changes for the Admin API only. After an external review, an empty
+`controlplane.networkPolicy.adminIngressFrom` admits **no** peer (`adminIngressDefault: deny`, the new
+default): administrators, the ingress controller or reverse proxy that publishes `admin.<domain>`, and systems
+that push webhook verdicts (same port) must be listed, and `kubectl port-forward` still works.
+`adminIngressDefault: cluster` keeps the rule of decision 1 (every namespace except the data plane's) for
+development. The single-node profile lists its front namespace. The bundled Keycloak and the private ACME CA
+(ADR-0056) keep their defaults. External egress of the control plane, limited by port so far, can also be
+limited to listed destinations with `controlplane.networkPolicy.externalEgressTo` (empty keeps any
+destination); NetworkPolicies match addresses, not host names, and need a CNI that enforces them.
+
 ## Consequences
 
 - WS1, WS4 and WS5 add configuration through `controlplane.config` and `dataplane.config`, which are merged

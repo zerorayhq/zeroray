@@ -247,13 +247,30 @@ controlplane:
     # precedence over selfSigned. Without either, the listener stays off.
     existingSecret: ""
   networkPolicy:
-    # Peers allowed to reach the Admin API (NetworkPolicy "from" entries).
-    # Empty allows every namespace of the cluster except the data plane
-    # namespace; add ipBlock entries for admin networks outside the cluster.
+    # Peers allowed to reach the Admin API (NetworkPolicy "from" entries):
+    # namespaceSelector/podSelector entries for in-cluster clients (an ingress
+    # controller, a reverse proxy) and ipBlock entries for the administrators'
+    # networks outside the cluster. With the list empty, adminIngressDefault
+    # decides. kubectl port-forward is not subject to NetworkPolicies and
+    # always works for holders of the right RBAC permission.
     adminIngressFrom: []
+    # Used only while adminIngressFrom is empty: "deny" admits no peer (the
+    # Admin API is reachable through kubectl port-forward only), "cluster"
+    # admits every namespace of the cluster except the data plane namespace
+    # (the behaviour up to release 0.1.0; development and evaluation only).
+    adminIngressDefault: deny
     # TCP ports the control plane may open to destinations outside the
     # cluster: identity providers, ACME, SIEM and webhook targets (section 4.1).
     externalEgressPorts: [443]
+    # Destinations of externalEgressPorts as NetworkPolicy "to" entries,
+    # usually ipBlock CIDRs of the identity provider, the webhook and SIEM
+    # targets, the ACME server and the object store, plus namespaceSelector
+    # entries for destinations served through an ingress controller or proxy
+    # inside the cluster (ipBlock does not match ClusterIPs). Empty allows any
+    # destination on those ports. NetworkPolicies match addresses, not host
+    # names, and are enforced only by a CNI that supports them (for egress
+    # too); an egress proxy or the CNI's own policies can limit by name.
+    externalEgressTo: []
     # topology management: CIDRs of the DMZ replica addresses the control
     # plane dials on the edge port (required with dataplane.edge.enabled).
     edgeTo: []

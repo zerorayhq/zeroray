@@ -214,8 +214,19 @@ Values that every installation sets:
 | `controlplane.tls.existingSecret` | Certificate of the Admin API listener. Without one, the Admin API is off. |
 | `dataplane.tls.existingSecret` | Server certificate for `portal`, `tunnel` and `*.<baseDomain>` |
 | `controlplane.pkcs11.keyProvider` | `true` to keep the master key in the PKCS#11 token. The edge link, the break-glass token and the policy engine need it. |
-| `controlplane.networkPolicy.adminIngressFrom` | Who may reach the Admin API, as NetworkPolicy peers (for example the administrators' network as an `ipBlock`) |
+| `controlplane.networkPolicy.adminIngressFrom` | Who may reach the Admin API, as NetworkPolicy peers: the administrators' networks as `ipBlock` CIDRs, an ingress controller or reverse proxy as a `namespaceSelector`, and external systems that push webhook verdicts (the push endpoint shares the port). Empty: no peer at all (`adminIngressDefault: deny`), only `kubectl port-forward` reaches it |
 | `database.*` | Bundled or external PostgreSQL, see above |
+
+Recommended for production: `controlplane.networkPolicy.externalEgressTo`, the destinations the control
+plane may reach on `externalEgressPorts` (443 by default) as NetworkPolicy peers, usually `ipBlock` CIDRs of
+the identity provider, webhook and SIEM targets, the ACME server and the object store. Left empty, any
+destination on those ports is allowed. NetworkPolicies match addresses, not host names, so a destination
+whose addresses change (a cloud identity provider, for example) needs its provider's published ranges or an
+egress proxy. When the issuer or another destination is served through an ingress controller or reverse
+proxy inside the cluster (as in the single-node install and the existing-cluster guide), its name resolves to
+that pod: list it with a `namespaceSelector` (and `podSelector`), because `ipBlock` entries do not match
+ClusterIPs and are not a portable way to match pod addresses. They take effect only with a CNI that enforces NetworkPolicies, including egress rules (K3s'
+embedded controller, Calico and Cilium do; check yours): without one, every policy of the chart is ignored.
 
 Do not install with `--wait`: the data plane replicas become ready only after step 2.
 

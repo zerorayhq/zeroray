@@ -275,7 +275,9 @@ func TestNetworkPolicies_NFR_SEC_05(t *testing.T) {
 	}
 	// Ports open to clients exclude the data plane namespace by default, so
 	// a policy added there later cannot open a path into management.
-	cp := find(t, objs, "NetworkPolicy", cpNS, "zeroray-controlplane")
+	// The k3d profile keeps the Admin API closed (adminIngressDefault deny);
+	// render with "cluster" so the default "from" is checked here too.
+	cp := find(t, renderK3d(t, "--set", "controlplane.networkPolicy.adminIngressDefault=cluster"), "NetworkPolicy", cpNS, "zeroray-controlplane")
 	kc := find(t, objs, "NetworkPolicy", idpNS, "zeroray-keycloak")
 	for _, rules := range [][]any{list(cp, "spec", "ingress"), list(kc, "spec", "ingress")} {
 		if len(rules) == 0 {
@@ -299,6 +301,95 @@ func TestNetworkPolicies_NFR_SEC_05(t *testing.T) {
 	if len(from) != 1 || get(from[0], "namespaceSelector") != nil ||
 		str(from[0], "podSelector", "matchLabels", "app.kubernetes.io/component") != "controlplane" {
 		t.Errorf("PostgreSQL must accept only the control plane: %v", from)
+	}
+}
+
+// adminAPIFrom returns the "from" peers of the control plane policy's rule
+// for the Admin API port, and whether such a rule exists.
+func adminAPIFrom(t *testing.T, objs []object) ([]any, bool) {
+	t.Helper()
+	cp := find(t, objs, "NetworkPolicy", cpNS, "zeroray-controlplane")
+	for _, rule := range list(cp, "spec", "ingress") {
+		for _, p := range list(rule, "ports") {
+			if get(p, "port") == 10443 {
+				return list(rule, "from"), true
+			}
+		}
+	}
+	return nil, false
+}
+
+// externalEgressRule returns the control plane's egress rule for the
+// external ports (the one that opens TCP 443).
+func externalEgressRule(t *testing.T, objs []object) any {
+	t.Helper()
+	cp := find(t, objs, "NetworkPolicy", cpNS, "zeroray-controlplane")
+	for _, rule := range list(cp, "spec", "egress") {
+		for _, p := range list(rule, "ports") {
+			if get(p, "port") == 443 {
+				return rule
+			}
+		}
+	}
+	t.Fatal("no control plane egress rule for TCP 443")
+	return nil
+}
+
+// TestAdminIngressAndEgressDefaults_NFR_SEC_05 checks the production
+// defaults of the control plane policy (issue #277): without listed peers
+// the Admin API admits nobody (only kubectl port-forward reaches it),
+// "cluster" restores the old every-namespace-but-the-DMZ rule, listed peers
+// are used as given, and external egress can be limited to listed
+// destinations.
+func TestAdminIngressAndEgressDefaults_NFR_SEC_05(t *testing.T) {
+	root := repoRoot(t)
+	realm := "keycloak.bundled.realmTemplate=" + filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl")
+	// values-k3d.yaml sets neither adminIngressFrom nor externalEgressTo, so
+	// it shows the chart defaults (and uses kubectl port-forward itself).
+	plain := renderK3d(t)
+	if from, ok := adminAPIFrom(t, plain); ok {
+		t.Errorf("chart defaults admit %v to the Admin API, want no peer (adminIngressDefault deny)", from)
+	}
+	from, ok := adminAPIFrom(t, renderK3d(t, "--set", "controlplane.networkPolicy.adminIngressDefault=cluster"))
+	if !ok || !excludesNamespace(from, dpNS) {
+		t.Errorf("adminIngressDefault=cluster: from = %v, want every namespace except %s", from, dpNS)
+	}
+	from, ok = adminAPIFrom(t, renderK3d(t, "--set", "controlplane.networkPolicy.adminIngressDefault=cluster",
+		"--set-json", `controlplane.networkPolicy.adminIngressFrom=[{"ipBlock":{"cidr":"198.51.100.0/24"}}]`))
+	if !ok || len(from) != 1 || str(from[0], "ipBlock", "cidr") != "198.51.100.0/24" {
+		t.Errorf("listed peers: from = %v, want only the listed ipBlock (the list wins over the default)", from)
+	}
+	from, ok = adminAPIFrom(t, renderK3d(t, "--set-json", `controlplane.networkPolicy.adminIngressFrom=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ingress"}}}]`))
+	if !ok || len(from) != 1 || str(from[0], "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name") != "ingress" {
+		t.Errorf("listed peers with the deny default: from = %v, want only the listed namespace", from)
+	}
+	if _, err := render(t, "-f", filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml"), "--set-file", realm,
+		"--set", "controlplane.networkPolicy.adminIngressDefault=allow"); err == nil {
+		t.Error("adminIngressDefault=allow rendered, want an error")
+	}
+	sn, err := render(t, "-f", filepath.Join(root, "deploy/helm/zeroray/values-single-node.yaml"), "--set", "baseDomain=demo.example.com", "--set-file", realm)
+	if err != nil {
+		t.Fatalf("helm template single-node: %v", err)
+	}
+	from, ok = adminAPIFrom(t, sn)
+	installer, err := os.ReadFile(filepath.Join(root, "deploy/single-node/install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(installer), "\nFRONT_NS=zeroray-front\n") {
+		t.Error("deploy/single-node/install.sh no longer names its front namespace zeroray-front; update values-single-node.yaml")
+	}
+	if !ok || len(from) != 1 || str(from[0], "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name") != "zeroray-front" {
+		t.Errorf("single-node: Admin API from = %v, want the front namespace only", from)
+	}
+
+	if to := list(externalEgressRule(t, plain), "to"); len(to) != 0 {
+		t.Errorf("chart defaults limit external egress to %v, want any destination when externalEgressTo is empty", to)
+	}
+	limited := renderK3d(t, "--set-json", `controlplane.networkPolicy.externalEgressTo=[{"ipBlock":{"cidr":"192.0.2.10/32"}},{"ipBlock":{"cidr":"198.51.100.0/24"}}]`)
+	to := list(externalEgressRule(t, limited), "to")
+	if len(to) != 2 || str(to[0], "ipBlock", "cidr") != "192.0.2.10/32" || str(to[1], "ipBlock", "cidr") != "198.51.100.0/24" {
+		t.Errorf("externalEgressTo: to = %v, want the two listed ipBlocks", to)
 	}
 }
 
