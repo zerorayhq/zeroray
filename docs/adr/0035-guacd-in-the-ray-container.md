@@ -57,3 +57,22 @@ say how the two processes share one container, which base image carries guacd, o
   cannot work without guacd, and HTTP sessions reconnect.
 - If guacd is ever needed without a ray process (for example in a Kubernetes ray pod), it can run
   as a sidecar that shares the pod's loopback with the same command line.
+
+## Amendment of 2026-12-11: own guacd build on a supported base (issue #256, threat model F13)
+
+The upstream guacd 1.6.0 image is based on Alpine 3.18, which is past its end of life, with OpenSSL 1.1. The
+ray image no longer starts from it. `deploy/ray/Dockerfile` now builds guacd itself:
+
+- The base is a current Alpine release pinned by tag and digest (`ALPINE_IMAGE`); a base past its end of life
+  fails the release vulnerability scan (ADR-0078), because the end-of-life exception for `ray` is removed.
+- guacamole-server 1.6.0 is downloaded from the Apache release archive and checked against a pinned SHA-256.
+  Alpine's FreeRDP 2, libssh2, libvncserver, Pango and OpenSSL 3 packages provide the protocol libraries.
+  Alpine does not package libtelnet, so libtelnet 0.23 is built from its release tarball, checked against a
+  pinned SHA-256 and the MD5 that distributions publish.
+- guacd is installed under `/opt/guacamole` with the same command line, user, volume and health check as before
+  (points 2 to 5 above stay valid). The FreeRDP channel plugins that guacamole-server installs are kept.
+- The licence notice (`deploy/ray/LICENSES.md`, `deploy/supply-chain/extra-components.json`) lists the two
+  source builds; the Alpine packages are covered by the image SBOM.
+
+A new guacd release means new version and digest ARGs in the Dockerfile; a new Alpine release means a new
+`ALPINE_IMAGE` digest. Both are re-verified before they are changed.

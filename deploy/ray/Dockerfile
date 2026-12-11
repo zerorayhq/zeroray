@@ -4,9 +4,9 @@
 # WS12 scope "ray image with guacd", FR-CON-01, FR-ACC-03, ADR-0035).
 #
 # The ray binary comes from the static image of cmd/ray/Dockerfile
-# (RAY_BASE); guacd comes from the Apache Guacamole server image
-# (Apache License 2.0), pinned by the digest of its multi-arch index
-# (linux/amd64 and linux/arm64). Both run in one container: guacd listens on
+# (RAY_BASE); guacd is built below from the Apache Guacamole server source
+# release (Apache License 2.0) on Alpine Linux, pinned by the digest of its
+# multi-arch index (linux/amd64 and linux/arm64). Both run in one container: guacd listens on
 # 127.0.0.1:4822 only, so nothing outside the container can reach it, and the
 # ray performs the Guacamole handshake itself (ADR-0029).
 #
@@ -16,18 +16,85 @@
 #     -t zeroray/ray:dev deploy/ray
 
 ARG RAY_BASE=zeroray/ray-static:dev
+# guacd is built here from the Apache Guacamole 1.6.0 source release on a
+# supported Alpine Linux base with OpenSSL 3 and the distribution's FreeRDP 2,
+# libssh2, LibVNCServer and libwebsockets packages (issue #256, threat model
+# F13, ADR-0035 amendment); the upstream guacamole/guacd image is still on
+# Alpine 3.18 with OpenSSL 1.1. Base pinned by tag and index digest
+# (ADR-0048 decision 7); update both together.
 # Bumping guacd: re-verify deploy/ray/hostkey-pref on the new release (the
 # guacd details listed at the top of hostkey_pref.c, ADR-0050 decision 11)
 # and rerun the real-guacd SSH pin test of internal/ray/remote/README.md.
-ARG GUACD_IMAGE=docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
+ARG ALPINE_IMAGE=docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+ARG GUACAMOLE_SERVER_VERSION=1.6.0
+ARG GUACAMOLE_SERVER_SHA256=8bc45675da96d7b6f39728160181e3d4ff3c08f460f6d26de5805b642bf13f2b
+ARG LIBTELNET_VERSION=0.23
+# The libtelnet release archive's MD5 is the one Debian (libtelnet_0.23.orig.tar.gz)
+# and SlackBuilds publish for it; the SHA-256 was taken from the same archive.
+ARG LIBTELNET_MD5=dd84c031f190c11d2db78b6c0c055f8e
+ARG LIBTELNET_SHA256=0000000000000000000000000000000000000000000000000000000000000000
+
+# Build stage: libtelnet (not packaged for Alpine) and guacamole-server into
+# /opt/guacamole, the prefix of the upstream image, so paths stay the same.
+FROM ${ALPINE_IMAGE} AS guacd-build
+ARG GUACAMOLE_SERVER_VERSION
+ARG GUACAMOLE_SERVER_SHA256
+ARG LIBTELNET_VERSION
+ARG LIBTELNET_MD5
+ARG LIBTELNET_SHA256
+RUN apk add --no-cache autoconf automake build-base cairo-dev cunit-dev freerdp2-dev grep \
+      libjpeg-turbo-dev libpng-dev libssh2-dev libtool libvncserver-dev libvorbis-dev libwebp-dev \
+      libwebsockets-dev openssl-dev pango-dev pulseaudio-dev util-linux-dev
+ADD https://archive.apache.org/dist/guacamole/${GUACAMOLE_SERVER_VERSION}/source/guacamole-server-${GUACAMOLE_SERVER_VERSION}.tar.gz /src/guacamole-server.tar.gz
+ADD https://github.com/seanmiddleditch/libtelnet/releases/download/${LIBTELNET_VERSION}/libtelnet-${LIBTELNET_VERSION}.tar.gz /src/libtelnet.tar.gz
+WORKDIR /src
+# Both archives are checked against the pinned SHA-256 before anything is
+# unpacked; a mismatch prints the archive's digest and fails the build.
+RUN set -e; \
+    check() { echo "$2  $1" | sha256sum -c - || { sha256sum "$1"; exit 1; }; }; \
+    check guacamole-server.tar.gz "$GUACAMOLE_SERVER_SHA256"; \
+    echo "$LIBTELNET_MD5  libtelnet.tar.gz" | md5sum -c -; \
+    check libtelnet.tar.gz "$LIBTELNET_SHA256"; \
+    mkdir libtelnet guacamole-server; \
+    tar -xzf libtelnet.tar.gz --strip-components=1 -C libtelnet; \
+    tar -xzf guacamole-server.tar.gz --strip-components=1 -C guacamole-server
+RUN set -e; cd libtelnet; autoreconf -fi; \
+    ./configure --prefix=/opt/guacamole --disable-static --disable-util; \
+    make -j"$(nproc)"; make install
+# -Wno-error as in the Alpine package: newer compilers warn where 1.6.0 was
+# written for older ones. guaclog and guacenc are not used by the ray.
+RUN set -e; cd guacamole-server; \
+    ./configure --prefix=/opt/guacamole --disable-static --disable-guaclog --disable-guacenc \
+      --with-rdp --with-ssh --with-telnet --with-vnc --with-pango --with-terminal --with-webp \
+      --without-kubernetes \
+      CPPFLAGS="-I/opt/guacamole/include" LDFLAGS="-L/opt/guacamole/lib -Wl,-rpath,/opt/guacamole/lib" \
+      CFLAGS="-O2 -Wno-error"; \
+    make -j"$(nproc)"; make install; \
+    test -x /opt/guacamole/sbin/guacd; \
+    for p in rdp ssh telnet vnc; do test -e /opt/guacamole/lib/libguac-client-$p.so.0; done; \
+    mkdir -p /opt/guacamole/freerdp2; cp -a /usr/lib/freerdp2/*guac*.so /opt/guacamole/freerdp2/; \
+    sh src/guacd-docker/bin/list-dependencies.sh /opt/guacamole/sbin/guacd /opt/guacamole/lib/libguac-client-*.so \
+      /opt/guacamole/freerdp2/*guac*.so > /opt/guacamole/DEPENDENCIES; \
+    cat /opt/guacamole/DEPENDENCIES
+
+# guacd runtime: the built tree, its library packages, fonts for the
+# terminal protocols, Ghostscript for RDP printing to PDF, and netcat for
+# the health check.
+FROM ${ALPINE_IMAGE} AS guacd
+COPY --from=guacd-build /opt/guacamole /opt/guacamole
+RUN apk add --no-cache ca-certificates ghostscript netcat-openbsd terminus-font ttf-dejavu ttf-liberation \
+ && xargs apk add --no-cache < /opt/guacamole/DEPENDENCIES \
+ && cp -a /opt/guacamole/freerdp2/. /usr/lib/freerdp2/ \
+ && rm -rf /opt/guacamole/include /opt/guacamole/freerdp2 /opt/guacamole/lib/*.la /opt/guacamole/lib/pkgconfig
+ENV LC_ALL=C.UTF-8 \
+    LD_LIBRARY_PATH=/opt/guacamole/lib
 
 FROM ${RAY_BASE} AS ray
 
 # Licence texts of the guacd components with fixed modes (files 0444,
 # directories 0555), independent of the checkout's umask. COPY --chmod cannot
 # do this: an octal mode applies to the directories it creates as well.
-FROM ${GUACD_IMAGE} AS licences
-USER root
+FROM guacd AS licences
 COPY licenses/ /out/
 RUN find /out -type f -exec chmod 0444 {} + && find /out -type d -exec chmod 0555 {} +
 
@@ -38,20 +105,19 @@ RUN find /out -type f -exec chmod 0444 {} + && find /out -type d -exec chmod 055
 # needs no guacd headers. The build fails when this guacd no longer has the
 # symbols, sonames and argument name the library relies on. The compiler
 # stays in this stage.
-FROM ${GUACD_IMAGE} AS hostkeypref
-USER root
+FROM guacd AS hostkeypref
 RUN apk add --no-cache gcc musl-dev
 COPY hostkey-pref/hostkey_pref.c /src/hostkey_pref.c
 RUN set -e; \
     grep -q guac_user_parse_args_string /opt/guacamole/lib/libguac.so.25; \
-    grep -q libssh2_session_method_pref /opt/guacamole/lib/libssh2.so.1; \
+    grep -q libssh2_session_method_pref /usr/lib/libssh2.so.1; \
     grep -q libssh2_session_handshake /opt/guacamole/lib/libguac-client-ssh.so.0; \
     grep -q host-key /opt/guacamole/lib/libguac-client-ssh.so.0; \
     mkdir -p /out; \
     gcc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared \
       -o /out/zeroray-hostkey-pref.so /src/hostkey_pref.c
 
-FROM ${GUACD_IMAGE}
+FROM guacd
 COPY --from=ray /usr/local/bin/ray /usr/local/bin/ray
 COPY --from=hostkeypref --chmod=0444 /out/zeroray-hostkey-pref.so /opt/zeroray/lib/zeroray-hostkey-pref.so
 # State volume (key, certificate, configuration and the per-grant RDP drives
@@ -60,7 +126,7 @@ COPY --from=ray --chown=65532:65532 --chmod=0700 /var/lib/zeroray/ray /var/lib/z
 COPY --chmod=0555 entrypoint.sh /usr/local/bin/zeroray-ray-entrypoint
 # Licences (issue #40, ADR-0048): ZeroRay and the Go modules of the ray
 # binary from the static image, the licence texts of the components the guacd
-# base builds from source (libssh2's is already in /opt/guacamole/share/doc),
+# image builds from source or takes from Alpine (see LICENSES.md),
 # and the third-party notice; the full package list is the image's SBOM.
 COPY --from=ray /licenses/ /licenses/
 COPY --from=licences /out/ /licenses/guacd/
