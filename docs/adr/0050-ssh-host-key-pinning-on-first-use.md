@@ -155,7 +155,8 @@ the relay must not be trusted with the report's content or its attribution.
 
     The build stage fails when a symbol, a soname or the argument name is missing. Every guacd upgrade still
     re-checks the library against the new source and reruns the real-guacd SSH pin test
-    (`internal/ray/remote/README.md`). The Dockerfile notes this next to `GUACD_IMAGE`.
+    (`internal/ray/remote/README.md`). The Dockerfile notes this next to `GUACAMOLE_SERVER_VERSION` (until the ADR-0035 amendment of 2026-12-11,
+    `GUACD_IMAGE`); the k3d job runs that test against the built ray image (`deploy/ci/guacd-hostkey-check.sh`).
 12. **Report bound to the configuration revision (#60).** The ray dials an SSH target from the
     `RayApplication` entry of its own signed `RayConfig`, so a grant issued after a reset does not prove that
     the stream reached the new target (residual risk below). The report therefore carries the revision the

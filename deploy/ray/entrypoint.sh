@@ -17,8 +17,8 @@ GUACD_ADDR=127.0.0.1
 GUACD_PORT=4822
 
 if [ "${1:-}" = "healthcheck" ]; then
-  # guacd answers a connection on its port; nc is part of the base image's
-  # BusyBox.
+  # guacd answers a connection on its port; nc is netcat-openbsd, installed
+  # in the image.
   nc -z -w 3 "$GUACD_ADDR" "$GUACD_PORT" || { echo "guacd is not listening on $GUACD_ADDR:$GUACD_PORT" >&2; exit 1; }
   exec "$RAY" healthcheck
 fi

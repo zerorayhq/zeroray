@@ -1,13 +1,4 @@
 {
   "_comment": "Reviewed exceptions of the release image vulnerability scan (ADR-0078), applied by vuln_gate.py. A CRITICAL or HIGH vulnerability with a fix, or an end-of-life base, blocks the release unless an entry here covers it. Two kinds. A vulnerability exception: id (the vulnerability ID as the scanner reports it), images (the image names it applies to, such as acme-ca), package (the package name as the scanner reports it), reason (why the finding does not affect ZeroRay and what removes it) and expires (YYYY-MM-DD, at most 180 days ahead). An end-of-life exception: \"eosl\": true, images, reason and expires (at most 90 days ahead); without one, an image whose operating system is past its end of life fails the scan. An expired entry no longer applies, so the finding blocks the release again until it is fixed or the entry is reviewed and renewed in a pull request.",
-  "exceptions": [
-    {
-      "eosl": true,
-      "images": [
-        "ray"
-      ],
-      "reason": "The ray release image is built on the upstream guacd 1.6.0 image (ADR-0035), whose base is Alpine 3.18, past its end of life, with OpenSSL 1.1. Trivy still checks Alpine 3.18's frozen security data but misses vulnerabilities published after the end of life. Accepted as open threat model finding F13 (docs/security/threat-model.md) for release v0.1.0; removed when guacd runs on a supported base (a newer upstream guacd or an own guacd build, WS12 with WS6).",
-      "expires": "2027-03-05"
-    }
-  ]
+  "exceptions": []
 }
