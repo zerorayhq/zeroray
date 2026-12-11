@@ -38,9 +38,11 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq softhsm2
       - name: Generated code is committed
         run: make check-generated
-      # The breaking-change check (ADR-0083) compares api/openapi with the
-      # committed copy of the last release; its test checks that copy against
-      # the release tag, which the shallow checkout does not fetch.
+      # The breaking-change checks of make lint (ADR-0083) need the last
+      # release's tag, which the shallow checkout does not fetch: buf breaking
+      # compares api/proto with it, and a test checks the committed OpenAPI
+      # baseline copy against it. ZERORAY_REQUIRE_BASELINE_TAG makes both fail
+      # instead of skipping when the tag is missing.
       - name: Fetch the compatibility baseline tag
         run: |
           tag="$(sed -n 's/^release: *//p' api/compat/baseline/baseline.yaml)"

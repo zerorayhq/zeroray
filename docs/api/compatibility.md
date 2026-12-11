@@ -36,7 +36,8 @@ contain, stop accepting an enum value in a request, stop sending a response memb
 change the roles an operation needs or the meaning of a field.
 
 For the webhook API the roles are reversed where your system implements the webhook: ZeroRay keeps sending every
-member it sent before and does not start requiring more in your response.
+member it sent before, keeps signing its calls, and does not start requiring more in your response. ZeroRay may
+add members and enum values to its request, so your receiver must accept members and values it does not know.
 
 ## Versions
 
@@ -72,4 +73,6 @@ Every change to the API descriptions runs an automated comparison with the last 
 fails on any incompatible change, removals of deprecated elements included, that has not been reviewed and
 recorded. To compare two versions yourself, use
 any OpenAPI diff tool on the `admin.yaml` files of the two releases, for example
-`go tool oasdiff breaking old/admin.yaml new/admin.yaml` in a checkout of this repository.
+`go tool oasdiff breaking old/admin.yaml new/admin.yaml` in a checkout of this repository. Such a tool reads the
+`webhooks` of `webhook.yaml` as if ZeroRay were the server, the opposite of their real direction, so its verdict
+on webhook changes does not apply; the project's check swaps the direction.

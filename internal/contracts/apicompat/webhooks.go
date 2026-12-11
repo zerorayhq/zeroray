@@ -26,7 +26,9 @@ import (
 //     (what ZeroRay sends) and the webhook's header parameters as response
 //     headers, with their required flags.
 //
-// The operation ID is <operationId>.<status>. Local $refs to components are
+// The operation ID is <operationId>.<status>, and the security requirements
+// are carried over unchanged. One change to the webhook request therefore
+// shows up once per response status. Local $refs to components are
 // kept in schemas and resolved where the swap moves an object between
 // component kinds (responses, request bodies, parameters, headers).
 func swapWebhooks(data []byte) ([]byte, error) {
@@ -103,6 +105,9 @@ func swapOperation(root, paths *yaml.Node, name, method string, op *yaml.Node) e
 		if opID != "" {
 			set(synth, "operationId", str(opID+"."+status))
 		}
+		// How ZeroRay authenticates its call (the signature) stays with the
+		// operation: a receiver that verifies it breaks when it is removed.
+		copyKeys(synth, op, "security")
 		if hs := get(resp, "headers"); hs != nil {
 			params := &yaml.Node{Kind: yaml.SequenceNode}
 			for _, hn := range keys(hs) {

@@ -249,6 +249,14 @@ var severity = map[string]checker.Level{
 	checker.ResponseMediaTypeEnumValueAddedId:                checker.INFO,
 }
 
+// webhookBreaking holds rules that are harmless for a path operation but
+// breaking for a swapped webhook operation: a webhook call that ZeroRay
+// stops authenticating (no security requirement left) breaks a receiver
+// that verifies the signature.
+var webhookBreaking = map[string]bool{
+	checker.APISecurityAnonymousAccessAddedId: true,
+}
+
 // compare runs oasdiff on one document and returns the breaking findings and
 // the number of non-breaking changes.
 func compare(d Document) ([]Finding, int, error) {
@@ -282,7 +290,11 @@ func compare(d Document) ([]Finding, int, error) {
 	var out []Finding
 	infos := 0
 	for _, c := range changes {
-		if c.GetLevel() < checker.WARN {
+		level := c.GetLevel()
+		if webhookBreaking[c.GetId()] && strings.HasPrefix(c.GetPath(), WebhookPathPrefix) {
+			level = checker.ERR
+		}
+		if level < checker.WARN {
 			if c.GetId() != checker.APIVersionChangedId {
 				infos++
 			}
@@ -295,7 +307,7 @@ func compare(d Document) ([]Finding, int, error) {
 		out = append(out, Finding{
 			Document:   d.Name,
 			ID:         c.GetId(),
-			Level:      c.GetLevel().String(),
+			Level:      level.String(),
 			Operation:  op,
 			Text:       c.GetUncolorizedText(l),
 			AcceptedBy: -1,
@@ -520,4 +532,51 @@ func strictUnmarshal(raw []byte, v any) error {
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	return dec.Decode(v)
+}
+
+// BufConfig is the buf configuration whose breaking.ignore_only entries
+// record approved Protobuf breaks against the baseline release.
+const BufConfig = "api/buf.yaml"
+
+var (
+	issueRefRe    = regexp.MustCompile(`#\d+`)
+	bufBaselineRe = regexp.MustCompile(`baseline (v\S+)`)
+)
+
+// BufIgnoreProblems checks the breaking.ignore_only entries of a buf
+// configuration (ADR-0083 decision 5): each rule carries a comment that names
+// the approving contract-change issue (#<n>) and the baseline it was accepted
+// against ("baseline v0.1.0"), and that baseline is the current one, so an
+// entry does not outlive the baseline move.
+func BufIgnoreProblems(bufYAML []byte, release string) []string {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(bufYAML, &doc); err != nil {
+		return []string{fmt.Sprintf("%s: %v", BufConfig, err)}
+	}
+	if len(doc.Content) == 0 {
+		return nil
+	}
+	ignore := get(get(doc.Content[0], "breaking"), "ignore_only")
+	if ignore == nil {
+		return nil
+	}
+	var out []string
+	for i := 0; i+1 < len(ignore.Content); i += 2 {
+		k, v := ignore.Content[i], ignore.Content[i+1]
+		comment := k.HeadComment + " " + k.LineComment + " " + v.HeadComment + " " + v.LineComment
+		for _, c := range v.Content {
+			comment += " " + c.HeadComment + " " + c.LineComment
+		}
+		if !issueRefRe.MatchString(comment) {
+			out = append(out, fmt.Sprintf("%s: breaking.ignore_only.%s needs a comment naming the contract-change issue (#<n>)", BufConfig, k.Value))
+		}
+		m := bufBaselineRe.FindStringSubmatch(comment)
+		switch {
+		case m == nil:
+			out = append(out, fmt.Sprintf("%s: breaking.ignore_only.%s needs a comment naming the baseline it was accepted against (baseline %s)", BufConfig, k.Value, release))
+		case m[1] != release:
+			out = append(out, fmt.Sprintf("%s: breaking.ignore_only.%s was accepted against baseline %s, the baseline is now %s; remove it", BufConfig, k.Value, m[1], release))
+		}
+	}
+	return out
 }

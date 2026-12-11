@@ -114,7 +114,14 @@ lint: $(GOLANGCI_LINT) $(TS_DEPS) ## Run all linters, contract validation and th
 	cd $(TS_DIR) && npx --no-install tsc --noEmit -p tsconfig.json
 	$(GO) test ./api/ -run 'TestOpenAPIDocumentsAreValid31|TestJSONSchemasAreValid2020|TestValidatorsRejectBrokenContracts|TestProtoExamplesParseAndCoverContracts|TestProtoExampleParserRejectsBrokenExamples'
 	$(GO) test -count=1 ./internal/contracts/apicompat/ -run 'TestPublicContractsCompatibleWithBaseline|TestBaselineMatchesReleaseTag'
-	cd api && $(GO) tool buf breaking --against '../.git#tag=$(API_BASELINE_TAG),subdir=api'
+	@if git rev-parse --verify --quiet "$(API_BASELINE_TAG)^{commit}" >/dev/null; then \
+		echo "cd api && $(GO) tool buf breaking --against '../.git#tag=$(API_BASELINE_TAG),subdir=api'"; \
+		cd api && $(GO) tool buf breaking --against '../.git#tag=$(API_BASELINE_TAG),subdir=api'; \
+	elif [ -n "$${ZERORAY_REQUIRE_BASELINE_TAG:-}" ]; then \
+		echo "tag $(API_BASELINE_TAG) missing: git fetch origin tag $(API_BASELINE_TAG)"; exit 1; \
+	else \
+		echo "skipping buf breaking: tag $(API_BASELINE_TAG) missing (git fetch origin tag $(API_BASELINE_TAG))"; \
+	fi
 
 # Breaking-change checks against the last release (ADR-0083): make lint runs
 # the OpenAPI check against the release copies in api/compat/baseline and

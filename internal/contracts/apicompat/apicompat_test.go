@@ -44,6 +44,13 @@ func TestPublicContractsCompatibleWithBaseline_FR_ADM_03_NFR_OPS_01(t *testing.T
 			t.Errorf("%s does not list %s", BaselineFile, want)
 		}
 	}
+	buf, err := os.ReadFile(filepath.Join(repoRoot, BufConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range BufIgnoreProblems(buf, in.Baseline.Release) {
+		t.Error(p)
+	}
 	if !in.ADRs["ADR-0083"] {
 		t.Errorf("ADR list from %s lacks ADR-0083", ADRDir)
 	}
@@ -414,6 +421,8 @@ webhooks:
   verdictRequest:
     post:
       operationId: requestVerdict
+      security:
+        - webhookSignature: []
       parameters:
         - $ref: '#/components/parameters/Signature'
       requestBody:
@@ -432,6 +441,11 @@ webhooks:
         '202':
           description: Later
 components:
+  securitySchemes:
+    webhookSignature:
+      type: apiKey
+      in: header
+      name: Zeroray-Signature
   parameters:
     Signature:
       name: Zeroray-Signature
@@ -468,6 +482,7 @@ func TestWebhookDirection_FR_ADM_03(t *testing.T) {
 		"requires a response field":          bump(t, webhookDoc, "      required: [verdict]\n      properties:\n        verdict: {type: string}\n        ttl:", "      required: [verdict, ttl]\n      properties:\n        verdict: {type: string}\n        ttl:"),
 		"stops sending a required header":    bump(t, webhookDoc, "      required: true\n      schema: {type: string}\n", "      required: false\n      schema: {type: string}\n"),
 		"webhook removed":                    bump(t, webhookDoc, "  verdictRequest:\n", "  verdictAsk:\n"),
+		"stops signing":                      bump(t, webhookDoc, "      security:\n        - webhookSignature: []\n", ""),
 		"narrows what the endpoint may send": bump(t, webhookDoc, "        verdict: {type: string}\n        ttl:", "        verdict: {type: string, enum: [allow, deny]}\n        ttl:"),
 	}
 	for name, rev := range fails {
@@ -521,5 +536,28 @@ func TestLoadRepoRejectsUnknownFields_FR_ADM_03(t *testing.T) {
 	}
 	if _, err := LoadRepo(dir); err == nil || !strings.Contains(err.Error(), "must not be removed") {
 		t.Fatalf("removed document: err %v", err)
+	}
+}
+
+// TestBufIgnoreOnlyEntries_FR_ADM_03: an approved Protobuf break is an
+// ignore_only entry that names its issue and the baseline it belongs to.
+func TestBufIgnoreOnlyEntries_FR_ADM_03(t *testing.T) {
+	head := "version: v2\nmodules:\n  - path: proto\nbreaking:\n  use: [FILE]\n"
+	cases := []struct {
+		name, cfg, want string
+	}{
+		{"none", head, ""},
+		{"documented", head + "  ignore_only:\n    # contract-change #123, baseline v0.1.0\n    FIELD_SAME_TYPE:\n      - proto/zeroray/edge/v1/edge.proto\n", ""},
+		{"no issue", head + "  ignore_only:\n    # baseline v0.1.0\n    FIELD_SAME_TYPE:\n      - proto/zeroray/edge/v1/edge.proto\n", "contract-change issue"},
+		{"no baseline", head + "  ignore_only:\n    FIELD_SAME_TYPE: # #123\n      - proto/zeroray/edge/v1/edge.proto\n", "needs a comment naming the baseline"},
+		{"old baseline", head + "  ignore_only:\n    # #123, baseline v0.0.9\n    FIELD_SAME_TYPE:\n      - proto/zeroray/edge/v1/edge.proto\n", "remove it"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := strings.Join(BufIgnoreProblems([]byte(c.cfg), "v0.1.0"), "\n")
+			if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
+				t.Fatalf("got %q, want %q", got, c.want)
+			}
+		})
 	}
 }

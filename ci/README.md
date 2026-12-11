@@ -58,7 +58,11 @@ Contributor rule: never weaken the check to get a change through. Make the chang
 `api/compat/accepted-breaking-changes.yaml` (document, rule id and operation as the check printed them, text in
 `contains` when one rule reports several findings on the operation, the issue, the reason); from 1.0.0 on an
 Admin API entry also names the existing ADR that approves the exception (`adr: ADR-NNNN`). An entry that matches
-nothing, more than one finding, or another entry's finding fails the check. `make api-changelog` lists the changes since the baseline for the release
+nothing, more than one finding, or another entry's finding fails the check. An approved Protobuf break adds a
+`breaking.ignore_only` entry to `api/buf.yaml` (`{RULE: [file]}`, as narrow as possible) with a comment such as
+`# contract-change #123, baseline v0.1.0`; the check refuses entries without the issue or with an old baseline.
+Locally `make lint` skips `buf breaking` with a message when the baseline tag has not been fetched
+(`git fetch origin tag <tag>`); CI sets `ZERORAY_REQUIRE_BASELINE_TAG`, so there a missing tag fails. `make api-changelog` lists the changes since the baseline for the release
 notes; `go tool oasdiff breaking api/compat/baseline/admin.yaml api/openapi/admin.yaml` shows the raw report.
 
 ## Before merge
@@ -137,6 +141,7 @@ with the label `full-e2e`; plain pull request CI stays as it is.
 8. After the release is published, move the API compatibility baseline to the new tag through a pull request:
    `make api-baseline RELEASE=<tag>` copies the tag's `api/openapi/*.yaml` to `api/compat/baseline/`, records
    the tag and its date in `baseline.yaml` and empties `api/compat/accepted-breaking-changes.yaml` (ADR-0083).
+   Remove any `breaking.ignore_only` entries from `api/buf.yaml` in the same pull request (the check names them).
    Do it for stable releases only; release candidates keep the previous stable baseline.
 
 Release prerequisite (maintainer setting, ADR-0079): a tag ruleset that restricts creating, updating and deleting

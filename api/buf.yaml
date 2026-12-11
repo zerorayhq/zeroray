@@ -13,6 +13,9 @@ lint:
 breaking:
   # FILE is the strictest category. make lint runs `buf breaking` against the
   # Protobuf contracts of the last release named in
-  # api/compat/baseline/baseline.yaml (ADR-0083, CONTRACTS.md).
+  # api/compat/baseline/baseline.yaml (ADR-0083, CONTRACTS.md). An approved
+  # pre-1.0 break adds an ignore_only entry {RULE: [file]} with a comment
+  # "# contract-change #<n>, baseline <tag>" (ADR-0083 decision 5); the
+  # check refuses entries without it or from an older baseline.
   use:
     - FILE

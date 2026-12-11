@@ -38,7 +38,10 @@ rules guard the enrollment API (IF-4) and the portal API (IF-6). `make lint` com
 the copies of the last release in `api/compat/baseline/` (webhooks with request and response swapped) and fails
 on a breaking change, a removal and a missing `info.version` bump. Before release 1.0.0 a breaking change
 approved under step 4 above is recorded in `api/compat/accepted-breaking-changes.yaml` with the approving issue,
-one entry per finding; from 1.0.0 on an Admin API entry also needs an ADR. Semantic changes that the schema does
+one entry per finding; from 1.0.0 on an Admin API entry also needs an ADR. An approved Protobuf break is a
+`breaking.ignore_only` entry in `api/buf.yaml` with a comment naming the issue and the baseline (ADR-0083
+decision 5). Reviewers also check that a new enum value in a response of `portal.yaml` or `enroll.yaml` is
+handled by the released portal pages and rays, which meet it during a rolling upgrade (NFR-OPS-01). Semantic changes that the schema does
 not show (defaults, error codes, roles, merge patch rules of ADR-0075) are breaking too and are the reviewer's
 to catch.
 

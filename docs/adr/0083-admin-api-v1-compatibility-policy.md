@@ -47,7 +47,8 @@ on (which members `null` clears). The pending contract change #223 (an optional 
    - **new values of response enums.** Clients must accept a value of a response enum that they do not know
      (show it, pass it through, or treat it as "other"), and the OpenTofu provider must not validate values it
      reads back (computed attributes) against a list of allowed values. Request enums only grow too: a value
-     that was accepted stays accepted;
+     that was accepted stays accepted. For webhooks the same holds in the other direction: a receiver must accept
+     members and enum values it does not know in ZeroRay's request;
    - new error responses for new failure cases (a problem `code` that a client does not know is handled like
      any other error of its status), new optional media types;
    - a request that failed before (4xx) and now succeeds, for example `null` resetting a defaulted member, which
@@ -64,7 +65,9 @@ on (which members `null` clears). The pending contract change #223 (an optional 
    semantics of an existing member, including the merge patch rules of ADR-0075 (which members `null` clears,
    that arrays are replaced as a whole). For webhooks the directions swap: ZeroRay sends the request and reads
    the response, so ZeroRay sending less, or requiring more in the response, is breaking. The schema-level part
-   of this list is checked by CI (decision 6); semantic changes are the reviewer's to catch.
+   of this list is checked by CI (decision 6); semantic changes are the reviewer's to catch. A plain
+   `oasdiff breaking` run on `webhook.yaml` reads its webhooks in the client-to-server direction, the opposite of
+   the project check; only the project check (`make lint`) is authoritative for webhooks.
 
 3. **Versions.**
    - The base path keeps the major version (`/api/admin/v1`). A change that v1 does not allow after 1.0 means a
@@ -100,6 +103,12 @@ on (which members `null` clears). The pending contract change #223 (an optional 
      for a vulnerability that cannot be fixed compatibly; it needs an ADR that approves the exception, and the
      accepted entry of an `admin` finding must name that ADR (`adr: ADR-NNNN`, an existing file in `docs/adr/`),
      which the check enforces once the baseline is v1.0.0 or later. The other documents keep the pre-1.0 rule.
+   - **Protobuf.** An approved pre-1.0 break of a Protobuf contract (same approval as above) adds a
+     `breaking.ignore_only` entry to `api/buf.yaml`, `{RULE: [file]}` with the narrowest rule and file, and a
+     comment on the entry that names the issue and the baseline (`# contract-change #123, baseline v0.1.0`). The
+     check refuses an entry without them, and one whose baseline is not the current one, so the entries are removed
+     in the pull request that moves the baseline. Rolling upgrades still need the previous protocol version where
+     section 6.3 says so; an ignore entry does not change that.
    - `make api-baseline` empties the accepted list when the baseline moves to a new release, so accepted entries
      never outlive the release that shipped them.
 
@@ -110,8 +119,10 @@ on (which members `null` clears). The pending contract change #223 (an optional 
      (`github.com/oasdiff/oasdiff`, Apache-2.0) as a Go library, pinned in `go.mod` and also available as
      `go tool oasdiff`. It runs offline: it reads two files and never resolves external references.
    - Before the comparison, each webhook operation is rewritten into a synthetic path operation
-     `<method> /webhooks/<name>/<status>` with request and response swapped, so that oasdiff's request rules apply
-     to what the external system sends and its response rules to what ZeroRay sends.
+     `<method> /webhooks/<name>/<status>` with request and response swapped and its security requirements kept, so
+     that oasdiff's request rules apply to what the external system sends and its response rules to what ZeroRay
+     sends. A webhook call that ZeroRay stops authenticating is breaking. One change to a webhook request shows up
+     once per response status.
    - Every oasdiff finding of level warning or error fails, unless exactly one accepted entry covers it. oasdiff's
      levels are adjusted to decision 2: removals that oasdiff allows after a deprecation (paths, operations,
      parameters, request properties, required response properties), a removed optional response property or
@@ -125,7 +136,9 @@ on (which members `null` clears). The pending contract change #223 (an optional 
      release tag and its date) rather than `git show <tag>:...`, so the OpenAPI check needs no git history. A test
      compares the copy with the tag; in CI's `Lint` step it fails when the tag is missing. After each stable
      release a pull request runs `make api-baseline RELEASE=<tag>` (release step in `ci/README.md`).
-   - **Protobuf:** `buf breaking` (category `FILE`, `api/buf.yaml`) against `api/` of the same tag.
+   - **Protobuf:** `buf breaking` (category `FILE`, `api/buf.yaml`) against `api/` of the same tag, with the
+     documented `ignore_only` entries of decision 5. Locally `make lint` skips it with a message when the tag has
+     not been fetched; in CI (`ZERORAY_REQUIRE_BASELINE_TAG`) a missing tag fails.
    - Dependabot does not propose minor or major oasdiff updates, because they can add rules; they are made
      deliberately in their own pull request.
 
@@ -151,7 +164,10 @@ on (which members `null` clears). The pending contract change #223 (an optional 
 - Mistakes in v1 are permanent until a v2: a member added by mistake can only be deprecated. Additions to
   `admin.yaml` deserve the same review as a public API release.
 - Clients, the admin UI and the provider must tolerate unknown response enum values; generated TypeScript unions
-  and Go enum types are not exhaustive.
+  and Go enum types are not exhaustive. The same applies inside ZeroRay during a rolling upgrade (NFR-OPS-01): an
+  older portal page reading `portal.yaml` responses and an older ray reading `enroll.yaml` responses meet values
+  added by a newer data plane or control plane. The reviewer checks that a new enum value in `portal.yaml` or
+  `enroll.yaml` is handled by the released portal and ray (`CONTRACTS.md`).
 - `go.mod` gains `github.com/oasdiff/oasdiff` (Apache-2.0) and its dependencies (MIT, BSD and Apache-2.0
   licensed: `cloud.google.com/go` for its date type, `spf13/viper`, `tidwall/gjson`, `wI2L/jsondiff`,
   `yuin/goldmark` and others); none is linked into a ZeroRay binary. oasdiff is maintained with frequent releases
