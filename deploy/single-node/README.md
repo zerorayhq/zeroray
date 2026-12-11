@@ -553,7 +553,8 @@ sudo DOMAIN=zeroray.example.com ... RESTORE_DATA_DIR=/mnt/backup-a/zeroray-data 
 
 Details, and what the installer does in a restore, are in
 [backup-and-restore.md](../../docs/operations/backup-and-restore.md#single-node-installation). The nightly
-workflow rehearses exactly this. For a demo host a VM snapshot is a simple alternative.
+workflow rehearses this restore with the installer and scripts of the checkout. For a demo host a VM snapshot is
+a simple alternative.
 
 ## Country rules
 

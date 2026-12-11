@@ -181,7 +181,11 @@ The installer applies the saved Secrets, installs the release with the control p
 stopped, loads the database, both tokens, the recordings and the Keycloak data with `restore.sh`, and then goes on
 as usual: it reuses the restored identity provider and ray group, issues a new data plane join token and enrolls a
 new ray in the same group (the old ray stays listed as offline; delete it in the admin UI), and gets new
-certificates for the front. It refuses a host that already has an installation. Users keep their passwords and
+certificates for the front. The old data plane join token from the backup stays valid until it expires: revoke
+it in the admin UI (enrollment tokens) once the new data plane has joined. The installer refuses a host that
+already has an installation. If a restore fails, remove the partial installation with
+`UNINSTALL=1 UNINSTALL_DATA=1` and run the restore again; a rerun after a restore that finished goes on as a
+normal run. Users keep their passwords and
 security keys, because the Keycloak data is restored.
 
 ## Status
@@ -194,9 +198,13 @@ security keys, because the Keycloak data is restored.
   backup to replay with the same bytes and a passed integrity check (issue #261). `deploy/ci/k3d-install.sh` on
   its own (other workflows, local runs) runs the drill during the install, before the live tests
   (`BACKUP_DRILL=1`).
-- The single-node restore (`RESTORE_DATA_DIR`, `RESTORE_SECRETS_DIR`) is covered by a unit test of its steps
-  (`deploy` `TestSingleNodeRestore_FR_REC_03`); the drill above runs the same scripts against the same chart.
-  The Keycloak volume part of the scripts runs only where Keycloak has a volume, which the k3d drill does not.
+  The workflow then runs live flow A (login, open an application through a ray, denial, logout) on the restored
+  installation.
+- The single-node restore (`RESTORE_DATA_DIR`, `RESTORE_SECRETS_DIR`) runs in the nightly workflow
+  (`deploy/ci/nightly/single-node.sh restore-drill`): back up, remove the installation with its data, install
+  again from the backup with the installer of the checkout, require the same internal CA and the same Keycloak
+  user ID (so the Keycloak volume part runs there), then the single-node tour on the restored installation. Its
+  steps also have a unit test (`deploy` `TestSingleNodeRestore_FR_REC_03`).
 - With CloudNativePG (`database.cloudnativepg`), the scripts dump the primary. The operator's base backups and
   WAL archiving are a later option for point-in-time recovery (ADR-0055).
 - Session recordings in the bundled MinIO are in the backup (ADR-0055, amendment of 2026-12-11). Recordings in

@@ -890,8 +890,9 @@ RESTORE_DATA_DIR=/backup/data RESTORE_SECRETS_DIR=/backup/secrets
 // (database, tokens, recordings, Keycloak) before anything starts; it
 // refuses a host that already has an installation.
 func TestSingleNodeRestore_FR_REC_03(t *testing.T) {
-	r, _ := runSourced(t, "", restorePrelude+`restore_backup -f values.yaml && echo "restored=$RESTORED"`)
-	if r.err != nil || !strings.Contains(r.out, "restored=1") {
+	r, _ := runSourced(t, "", restorePrelude+`restore_backup -f values.yaml && echo "restored=$RESTORED"
+ls "$STATE_DIR"`)
+	if r.err != nil || !strings.Contains(r.out, "restored=1") || !strings.Contains(r.out, "restore-done") || strings.Contains(r.out, "restore-incomplete") {
 		t.Fatalf("restore_backup failed: %v\n%s", r.err, r.out)
 	}
 	var order []string
@@ -917,5 +918,18 @@ func TestSingleNodeRestore_FR_REC_03(t *testing.T) {
 	r, _ = runSourced(t, "", restorePrelude+`restore_backup -f values.yaml`, "STUB_RELEASE=1")
 	if r.err == nil || !strings.Contains(r.out, "already has an installation") || strings.Contains(r.calls, "restore.sh") {
 		t.Errorf("restore over an existing installation: err=%v\n%s\n%s", r.err, r.out, r.calls)
+	}
+
+	// A rerun after a finished restore goes on without restoring again.
+	r, _ = runSourced(t, "", restorePrelude+`: > "$STATE_DIR/restore-done"; restore_backup -f values.yaml && echo "restored=$RESTORED"`, "STUB_RELEASE=1")
+	if r.err != nil || !strings.Contains(r.out, "restored=1") || strings.Contains(r.calls, "restore.sh") {
+		t.Errorf("rerun after a finished restore: err=%v\n%s\n%s", r.err, r.out, r.calls)
+	}
+
+	// A failed data restore leaves the marker that stops a plain rerun.
+	r, _ = runSourced(t, "", restorePrelude+`printf '#!/bin/sh\n[ "$1" != data ]\n' > "$BACKUP_DIR/restore.sh"
+(restore_backup -f values.yaml) || true; ls "$STATE_DIR"`)
+	if !strings.Contains(r.out, "restore-incomplete") || !strings.Contains(r.out, "UNINSTALL=1 UNINSTALL_DATA=1") {
+		t.Errorf("failed restore: want the restore-incomplete marker and the removal hint\n%s", r.out)
 	}
 }

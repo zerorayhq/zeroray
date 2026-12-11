@@ -51,13 +51,16 @@ db_target() {
   echo "$pod postgresql"
 }
 
-# volume_pod <pod> <pvc> <mount path> <image> <uid> [namespace]: starts a
-# short-lived pod (restricted Pod Security level) that mounts the volume, and
-# waits until it runs. The caller removes it (volume_pod_delete) on every
-# exit, because it holds a ReadWriteOnce volume. The namespace defaults to
-# the control plane's.
+# volume_pod <pod> <pvc> <mount path> <image> <uid> [namespace [pull secrets]]:
+# starts a short-lived pod (restricted Pod Security level) that mounts the
+# volume, and waits until it runs. The caller removes it (volume_pod_delete)
+# on every exit, because it holds a ReadWriteOnce volume. The namespace
+# defaults to the control plane's; pull secrets are space-separated Secret
+# names in that namespace (the chart gives every pod the same list).
 volume_pod() {
-  local pod=$1 pvc=$2 path=$3 image=$4 uid=$5 ns=${6:-$CP_NS}
+  local pod=$1 pvc=$2 path=$3 image=$4 uid=$5 ns=${6:-$CP_NS} pull="" s
+  for s in ${7:-}; do pull+="    - name: $s"$'\n'; done
+  [[ -z "$pull" ]] || pull="  imagePullSecrets:"$'\n'"${pull%$'\n'}"
   kube -n "$ns" delete pod "$pod" --ignore-not-found --wait >/dev/null
   kube -n "$ns" apply -f - >/dev/null <<YAML
 apiVersion: v1
@@ -69,6 +72,7 @@ metadata:
 spec:
   restartPolicy: Never
   automountServiceAccountToken: false
+$pull
   securityContext:
     runAsNonRoot: true
     runAsUser: $uid
@@ -108,12 +112,28 @@ stop_workload() {
     || bk_die "$2 still has pods after 120 s"
 }
 
+# exists <namespace> <kind/name>: succeeds when the object exists, fails
+# when it does not, and stops the script on any other error (an API error
+# must not make a backup quietly leave out recordings or users).
+exists() {
+  local out
+  out=$(kube -n "$1" get "$2" --ignore-not-found -o name) || bk_die "cannot read $2 in $1"
+  [[ -n "$out" ]]
+}
+
+# pull_secrets <namespace> <kind/name>: the workload's image pull Secrets.
+pull_secrets() {
+  kube -n "$1" get "$2" -o jsonpath='{.spec.template.spec.imagePullSecrets[*].name}' || bk_die "cannot read $2 in $1"
+}
+
 # keycloak_claim: the PersistentVolumeClaim of the bundled Keycloak's data
 # directory, empty when Keycloak is not installed or keeps its data in an
 # emptyDir (no keycloak.bundled.persistence).
 keycloak_claim() {
+  exists "$IDP_NS" "deploy/$KEYCLOAK_DEPLOY" || return 0
   kube -n "$IDP_NS" get "deploy/$KEYCLOAK_DEPLOY" \
-    -o jsonpath='{range .spec.template.spec.volumes[?(@.name=="data")]}{.persistentVolumeClaim.claimName}{end}' 2>/dev/null || true
+    -o jsonpath='{range .spec.template.spec.volumes[?(@.name=="data")]}{.persistentVolumeClaim.claimName}{end}' \
+    || bk_die "cannot read deployment/$KEYCLOAK_DEPLOY in $IDP_NS"
 }
 
 # deploy_image <deployment>: image of the deployment's first container.

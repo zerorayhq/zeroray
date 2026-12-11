@@ -481,6 +481,12 @@ preflight() {
   KEYCLOAK_ACCOUNT_URL=$OIDC_ISSUER/account/
   ADMIN_HOST=admin.$DOMAIN
   mark_state_dir
+  if [[ -f "$STATE_DIR/restore-incomplete" && -z "$RESTORE_DATA_DIR" ]]; then
+    die "an earlier restore did not finish, so the database is empty: remove the installation with UNINSTALL=1 UNINSTALL_DATA=1 and run the restore again (RESTORE_DATA_DIR, RESTORE_SECRETS_DIR)"
+  fi
+  if [[ -f "$STATE_DIR/restore-incomplete" ]]; then
+    die "an earlier restore did not finish: remove the partial installation with UNINSTALL=1 UNINSTALL_DATA=1 first"
+  fi
   # Read the break-glass token fresh in every run.
   rm -f "$STATE_DIR/admin-auth.header"
   log "domain $DOMAIN ($PUBLIC_IP), image tag $TAG"
@@ -920,7 +926,7 @@ reset_install() {
   "$HELM" uninstall "$RELEASE" --namespace "$RELEASE_NS" --wait --timeout "$TIMEOUT" >/dev/null 2>&1 || true
   kubectl delete namespace "${ZERORAY_NAMESPACES[@]}" --ignore-not-found --wait --timeout=10m >/dev/null
   drop_coredns_key
-  rm -f "${STATE_DIR:?}/join-ca-fingerprint" "${STATE_DIR:?}/ray-group"
+  rm -f "${STATE_DIR:?}/join-ca-fingerprint" "${STATE_DIR:?}/ray-group" "${STATE_DIR:?}/restore-done" "${STATE_DIR:?}/restore-incomplete"
 }
 
 # --- GeoIP country database ----------------------------------------------
@@ -1176,17 +1182,26 @@ print(json.dumps(sorted(out, key=lambda c: (ipaddress.ip_network(c).version, ipa
 # restore.sh then loads the database, both tokens, the recordings and the
 # Keycloak data. install_chart's own upgrade afterwards starts everything.
 restore_backup() {
+  # A rerun after a restore that finished goes on as a normal run.
+  if [[ -f "$STATE_DIR/restore-done" ]]; then RESTORED=1; return 0; fi
   "$HELM" status "$RELEASE" --namespace "$RELEASE_NS" >/dev/null 2>&1 \
     && die "RESTORE_DATA_DIR: this host already has an installation; restore only into a new host or after UNINSTALL=1 UNINSTALL_DATA=1"
+  # Marks a restore in progress: a rerun without RESTORE_* must not start
+  # the control plane on the empty database a failed restore leaves.
+  : > "$STATE_DIR/restore-incomplete"
   local env=(RELEASE="$RELEASE" RELEASE_NS="$RELEASE_NS" CP_NS="$CP_NS" DP_NS="$DP_NS" IDP_NS="$IDP_NS" KUBECTL=kubectl)
   log "restore: Secrets from $RESTORE_SECRETS_DIR"
-  env "${env[@]}" "$BACKUP_DIR/restore.sh" secrets "$RESTORE_SECRETS_DIR" || die "restore of the Secrets failed"
+  env "${env[@]}" "$BACKUP_DIR/restore.sh" secrets "$RESTORE_SECRETS_DIR" \
+    || die "restore of the Secrets failed; remove the partial installation with UNINSTALL=1 UNINSTALL_DATA=1 and run the restore again"
   log "restore: installing the release with the control plane and the private ACME CA stopped"
   "$HELM" upgrade --install "$RELEASE" "$CHART" --namespace "$RELEASE_NS" --create-namespace "$@" \
     --set controlplane.replicas=0 --set acmeCA.replicas=0 --timeout "$TIMEOUT" >/dev/null
   kubectl -n "$CP_NS" rollout status statefulset/zeroray-postgresql --timeout "$TIMEOUT" >/dev/null
   log "restore: database, keys, recordings and Keycloak data from $RESTORE_DATA_DIR"
-  env "${env[@]}" "$BACKUP_DIR/restore.sh" data "$RESTORE_DATA_DIR" || die "restore of the data failed"
+  env "${env[@]}" "$BACKUP_DIR/restore.sh" data "$RESTORE_DATA_DIR" \
+    || die "restore of the data failed; remove the partial installation with UNINSTALL=1 UNINSTALL_DATA=1 and run the restore again"
+  : > "$STATE_DIR/restore-done"
+  rm -f "$STATE_DIR/restore-incomplete"
   RESTORED=1
 }
 

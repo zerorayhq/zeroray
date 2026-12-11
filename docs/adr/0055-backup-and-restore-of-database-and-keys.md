@@ -100,8 +100,10 @@ everything a restore needs for both install types.
    instead of during the install. Before the backup it replays a complete recording that the tour made; after the
    restore it requires the same bytes from a new replay, a passed integrity check against the audit chain, and
    every ray that was online to be online again, besides the checks of decision 6. The install-time drill stays
-   the default of `k3d-install.sh` for other callers. The live flows no longer run on a restored system in that
-   workflow; the post-restore checks cover the control plane, the data plane link, the rays and the recordings.
+   the default of `k3d-install.sh` for other callers. After the drill the workflow runs live flow A on the restored
+   installation (a user through the data plane and a ray); the tour and the other flows run before it.
+   The volume pods take the workload's image pull Secrets. An API error while the backup looks for MinIO or
+   Keycloak stops it instead of producing a backup without them.
 5. **Single-node restore.** The installer takes `RESTORE_DATA_DIR` and `RESTORE_SECRETS_DIR`: on a host without an
    installation it applies the saved Secrets, installs the release with the control plane and the private ACME CA
    at 0 replicas, runs `restore.sh data`, and goes on with its usual steps, which reuse the restored identity

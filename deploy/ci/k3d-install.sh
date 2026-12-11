@@ -1279,8 +1279,8 @@ setup_tour_kit() {
 # describes. The account can sign in only while the setting
 # break_glass.enabled is on, which stays off: the tour feature turns it on
 # for its run and off again. apply_tour_break_glass_secret writes the Secret
-# once the control plane namespace exists (after the install, and again
-# after the restore of the backup drill, which deletes the namespace); the
+# once the control plane namespace exists (after the install; the backup
+# drill saves and applies it again around its restore); the
 # control plane container waits for it. The tour secrets get the user name,
 # password and TOTP secret as break_glass (write_e2e_env); nothing of it is
 # printed.
@@ -1416,8 +1416,8 @@ YAML
 # when a pruning checkpoint exists), and with the edge link both data
 # plane replicas ready again (they join with the restored token against the
 # restored CA), and the private ACME CA back with the same root (its keys
-# come from its restored token). The end-to-end flows afterwards run on the
-# restored system. The session recordings in the bundled MinIO are part of
+# come from its restored token). Run from main (BACKUP_DRILL=1), the
+# end-to-end flows afterwards run on the restored system. The session recordings in the bundled MinIO are part of
 # the backup; with DRILL_RECORDING=1 (deploy/ci/k3d-backup-drill.sh, after
 # the feature tour made recordings) the drill also replays a complete
 # recording before the backup and requires the same bytes and a passed
@@ -1435,10 +1435,15 @@ check_backup_restore() {
     start_admin_api
     rec_id=$(admin_api GET '/recordings?limit=100' | python3 -c '
 import json, sys
-print(next((r["id"] for r in json.load(sys.stdin)["items"] if r["state"] == "complete"), ""))')
+items = [r for r in json.load(sys.stdin)["items"] if r["state"] == "complete"]
+# Prefer one whose last integrity check passed, so a recording that a fault
+# injection of the tour damaged does not fail the drill.
+items.sort(key=lambda r: (r.get("integrity") or {}).get("verified") is not True)
+print(items[0]["id"] if items else "")')
     [[ -n "$rec_id" ]] || { stop_admin_api; die "drill: no complete recording to replay (the feature tour's recordings features make one)"; }
     replay_recording "$rec_id" "$WORK/replay-before.bin" || { stop_admin_api; die "drill: replay of recording $rec_id failed before the backup"; }
     rays_before=$(online_rays)
+    [[ -n "$rays_before" ]] || { stop_admin_api; die "drill: no ray is online before the backup (the tour kit ray should be)"; }
     [[ -n "$idp_id" ]] || idp_id=$(admin_api GET /identity-providers | python3 -c '
 import json, sys
 print(next((p["id"] for p in json.load(sys.stdin)["items"]), ""))')
@@ -1534,8 +1539,8 @@ replay_recording() {
 }
 
 # online_rays [since]: IDs of the rays in state online, one per line; with
-# an RFC 3339 UTC time only those seen since then (the restored database
-# still says online for the rays that were online at the backup).
+# an RFC 3339 UTC time only those whose last_seen_at is at or after it, that
+# is, rays that reported a tunnel to the restored installation.
 online_rays() {
   admin_api GET '/rays?limit=200' | python3 -c '
 import datetime, json, sys

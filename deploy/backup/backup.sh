@@ -74,7 +74,7 @@ stopped=()
 on_exit() {
   local w ns wl n
   for ns in "$CP_NS" "$IDP_NS"; do volume_pod_delete zeroray-backup-volume "$ns"; done
-  for w in "${stopped[@]}"; do
+  for w in ${stopped[@]+"${stopped[@]}"}; do
     read -r ns wl n <<<"$w"
     kube -n "$ns" scale "$wl" --replicas="$n" >/dev/null 2>&1 || true
   done
@@ -92,7 +92,7 @@ cold_copy() {
   stopped+=("$ns $wl $replicas")
   bk_log "$wl: stopping for a cold copy of volume $pvc"
   stop_workload "$ns" "$wl" "$sel"
-  volume_pod zeroray-backup-volume "$pvc" "$VOLUME_DIR" "$image" "$uid" "$ns"
+  volume_pod zeroray-backup-volume "$pvc" "$VOLUME_DIR" "$image" "$uid" "$ns" "$(pull_secrets "$ns" "$wl")"
   kube -n "$ns" exec zeroray-backup-volume -- tar -C "$VOLUME_DIR" "$@" -f - . > "$out" \
     || bk_die "cannot archive volume $pvc"
   volume_pod_delete zeroray-backup-volume "$ns"
@@ -104,7 +104,7 @@ cold_copy() {
 # The private ACME CA is stopped for a few seconds for a consistent copy of
 # its database (BadgerDB has no online backup in step-ca); ACME clients retry.
 extra_files=()
-if kube -n "$CP_NS" get "deploy/$ACME_DEPLOY" >/dev/null 2>&1; then
+if exists "$CP_NS" "deploy/$ACME_DEPLOY"; then
   cold_copy "$CP_NS" "deploy/$ACME_DEPLOY" "$ACME_PODS" "$ACME_PVC" 1000 "$(deploy_image "$ACME_DEPLOY")" \
     "$data/acme-ca.tar.gz" -cz
   [[ "$(tar -tzf "$data/acme-ca.tar.gz" | grep -c 'certs/root_ca\.crt$')" != "0" ]] \
@@ -115,7 +115,7 @@ fi
 # Session recordings in the bundled MinIO: its whole data directory (the
 # bucket and MinIO's own configuration). The chunks are encrypted, so the
 # archive is not compressed. The control plane image provides tar.
-if kube -n "$CP_NS" get "statefulset/$MINIO_STS" >/dev/null 2>&1; then
+if exists "$CP_NS" "statefulset/$MINIO_STS"; then
   cold_copy "$CP_NS" "statefulset/$MINIO_STS" "$MINIO_PODS" "$MINIO_PVC" 1000 "$cp_image" "$data/recordings.tar" -c
   extra_files+=(recordings.tar)
 else
@@ -129,6 +129,8 @@ if [[ -n "$kc_claim" ]]; then
   cold_copy "$IDP_NS" "deploy/$KEYCLOAK_DEPLOY" "$KEYCLOAK_PODS" "$kc_claim" 1000 "$cp_image" "$data/keycloak.tar.gz" \
     --exclude=./import -cz
   extra_files+=(keycloak.tar.gz)
+else
+  bk_log "keycloak: no bundled Keycloak with a data volume; nothing to copy"
 fi
 
 # Secrets without the cluster-assigned metadata, so they apply to a new
@@ -151,6 +153,6 @@ fi
 
 ( cd "$data" && {
     echo "zeroray backup $(date -u +%Y-%m-%dT%H:%M:%SZ) database=$DB_NAME"
-    sha256sum database.dump token.tar.gz "${extra_files[@]}"
+    sha256sum database.dump token.tar.gz ${extra_files[@]+"${extra_files[@]}"}
   } > manifest.txt )
 bk_log "wrote $data and $secrets; store them apart (ADR-0055)"

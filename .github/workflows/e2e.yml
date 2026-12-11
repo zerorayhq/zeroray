@@ -169,7 +169,15 @@ jobs:
       # issue #261).
       - name: Backup and restore drill with a recording (ADR-0055)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        id: drill
         run: deploy/ci/k3d-backup-drill.sh || { ci/scripts/k3d-diagnostics.sh backup-drill; exit 1; }
+      # A user through the restored data plane and ray: login, open, deny,
+      # logout (flow A) on the installation the drill restored.
+      - name: Live flow A on the restored installation
+        if: ${{ !cancelled() && steps.drill.outcome == 'success' }}
+        run: |
+          set -a; . "$E2E_ENV_FILE"; set +a
+          go test -count=1 -run 'TestFlowA_LoginOpenDenyLogout' ./test/e2e/ || { ci/scripts/k3d-diagnostics.sh after-restore; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
