@@ -92,12 +92,15 @@ intermediate keys in its own SoftHSM2 token in the CA workload (ADR-0056), with 
   keys. A hardware HSM keeps the keys in separate hardware and does not release them.
 - Key values can also remain in saved CPU registers in process memory after a signing call; the control plane
   disables core dumps and ptrace access, and the residue is accepted (ADR-0071).
-- The token sits on a ReadWriteOnce volume, which limits the control plane to one replica (issue #278).
+- The token sits on a ReadWriteOnce volume, which limits the control plane to one replica: each restart is a
+  short outage for new logins. Two or more replicas need the network HSM mode (ADR-0082,
+  [install.md](../operations/install.md#highly-available-control-plane-network-hsm-mode)).
 
 How to narrow it:
 
-- Use a hardware HSM or a network HSM through its PKCS#11 module for production, for the control plane and
-  for the private ACME CA (chart value `acmeCA.pkcs11.modulePath`). Both use only standard PKCS#11 mechanisms
+- Use a hardware HSM or a network HSM through its PKCS#11 module for production, for the control plane
+  (chart values `controlplane.pkcs11.initSoftHSM=false`, `modulePath` and `moduleVolume`, which also allow
+  several replicas) and for the private ACME CA (chart value `acmeCA.pkcs11.modulePath`). Both use only standard PKCS#11 mechanisms
   (ADR-0006, ADR-0014, ADR-0056); the module is mounted and selected by the operator.
 - Keep the token PIN in a Kubernetes secret readable only by the control plane, encrypt the volume and its
   backups, and restrict who can open a shell in the control plane pod.

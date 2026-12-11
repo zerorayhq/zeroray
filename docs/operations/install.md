@@ -38,6 +38,9 @@ the `restricted` Pod Security Standard.
 - PostgreSQL: either `database.bundled.enabled=true` (single instance, for tests and demos) or an external
   PostgreSQL 16 with two roles, a runtime role and a migration role, given as a Secret with `url` and
   `migrations-url` (`database.external.existingSecret`).
+- For a highly available control plane (two or more replicas): a network HSM that every control plane node
+  reaches, with a partition (token) for ZeroRay and its PKCS#11 client module. See
+  [Highly available control plane](#highly-available-control-plane-network-hsm-mode).
 
 ## Verify the release signatures
 
@@ -242,6 +245,76 @@ lock the PIN. Fix the PIN Secret before the pod restarts again, or scale the con
 fix it. If the token rejects the PIN while the control plane is running, the provider stops logging in until
 the control plane is restarted.
 
+## Highly available control plane (network HSM mode)
+
+By default the control plane keeps its keys in a SoftHSM2 token on a ReadWriteOnce volume. Only one pod can
+use that volume, so the chart runs one control plane replica with the `Recreate` strategy and refuses more:
+every restart or upgrade of the control plane is a short outage, during which established sessions keep
+working on their cached grants and the degraded grace (section 6.5) and new logins fail closed.
+
+Two or more replicas that all serve requests (section 5.1, NFR-HA-02) need a key store that every replica
+reaches: a network HSM, used through its vendor's PKCS#11 client module ([ADR-0082](../adr/0082-control-plane-high-availability-and-the-key-store.md)).
+All replicas then use the same master key, internal CA key and grant signing keys in the HSM, and the HSM
+provides the keys' availability. SoftHSM2 cannot be shared by replicas on different nodes.
+
+Prerequisites:
+
+- A partition (token) on the HSM for ZeroRay, created and initialized with the vendor's tools, and its user
+  PIN. The control plane creates its keys in it at the first start; the first replica creates them and the
+  others use them (ADR-0025). Keep the partition for the installation's lifetime and back it up with the
+  vendor's procedure: `deploy/backup/backup.sh` has no token archive in this mode.
+- The vendor's PKCS#11 module and its client files (configuration, client certificate) in a volume the pods
+  can mount: for example a projected volume of a ConfigMap and a Secret, an image volume, or a `hostPath`
+  prepared on every node. The module must be built for glibc (the control plane image is Debian) and
+  support CKM_AES_KEY_GEN and CKM_AES_GCM, CKM_EC_KEY_PAIR_GEN with P-256 and CKM_ECDSA, CKM_EC_EDWARDS_KEY_PAIR_GEN and CKM_EDDSA
+  (Ed25519). A PKCS#11 proxy such as p11-kit's RPC does not carry the Ed25519 mechanisms and does not work.
+- A Secret in the control plane namespace with the PIN under the key `pin`.
+- Network access from the control plane nodes to the HSM.
+
+Values:
+
+```yaml
+controlplane:
+  replicas: 2
+  pkcs11:
+    enabled: true
+    keyProvider: true
+    initSoftHSM: false              # network HSM mode
+    existingSecret: zeroray-hsm-pin # key "pin"
+    tokenLabel: zeroray             # the partition's label
+    modulePath: /opt/pkcs11/lib/libvendor-pkcs11.so
+    moduleMountPath: /opt/pkcs11
+    moduleVolume:
+      projected:
+        sources:
+          - configMap:
+              name: hsm-client          # module configuration
+          - secret:
+              name: hsm-client-cert     # client certificate and key
+    moduleEnv:
+      - name: VENDOR_PKCS11_CONF        # whatever the vendor's module reads
+        value: /opt/pkcs11/client.conf
+    networkEgress:                      # opens the HSM in the control plane NetworkPolicy
+      ports: [1792]
+      to:
+        - ipBlock:
+            cidr: 10.20.30.0/28
+```
+
+The module itself (a shared library) is usually too large for a ConfigMap; bring it in an image volume or a
+`hostPath`, or in a projected volume next to the configuration where it fits. In this mode the chart:
+
+- mounts no token volume and runs no token-init container; `moduleVolume` is mounted read-only at
+  `moduleMountPath` (set `moduleReadOnly: false` only for a client that writes into its directory);
+- requires `controlplane.pkcs11.existingSecret` (a generated PIN cannot match an existing partition);
+- uses `RollingUpdate` with `maxSurge: 1` and `maxUnavailable: 0`: a new pod is ready before an old one stops;
+- with more than one replica, prefers to place the replicas on different nodes (unless `controlplane.affinity`
+  is set) and adds a PodDisruptionBudget (`controlplane.podDisruptionBudget.minAvailable`, default 1).
+
+The nightly CI job `controlplane-ha` (`deploy/ci/k3d-ha.sh`) installs two replicas this way, with a shared
+SoftHSM2 token standing in for the HSM, and requires that a rolling restart of the control plane under login
+load fails no new login.
+
 ## Step 2: join the data plane
 
 The data plane replicas join the control plane with a reusable data plane join token, on connections that
@@ -286,9 +359,9 @@ working reference.
   (`acmeCA`, step-ca with SoftHSM2, ADR-0056, see [certificates.md](certificates.md)) and the recording store
   (`controlplane.recordings.objectStorage` for an external S3-compatible store, `objectStorage.bundled` as a
   test dependency) are on `main`.
-- The chart still runs one control plane replica: its token volume is ReadWriteOnce, and a key store that
-  several replicas share is not on `main` yet. ADR-0082 (accepted) chose a network HSM mode: with a network PKCS#11
-  module the control plane will run two or more replicas; with SoftHSM2 it stays at one (issue #278).
+- Two or more control plane replicas need the network HSM mode
+  ([above](#highly-available-control-plane-network-hsm-mode), ADR-0082). With the default SoftHSM2 token the
+  chart runs one replica, because its token volume is ReadWriteOnce.
 - Admin login through the identity provider with role mappings, and the break-glass account with password and
   TOTP, are on `main` (admin guide sections 3, 6 and 18).
 - The demo installation on single-node K3s with one command is [`deploy/single-node`](../../deploy/single-node/README.md)
