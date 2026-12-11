@@ -545,6 +545,9 @@ func TestRayImageGuacd_FR_CON_01(t *testing.T) {
 		!strings.Contains(d, "sha256sum -c") {
 		t.Error("the guacd source archives are not checked against pinned SHA-256 digests")
 	}
+	if strings.Contains(d, strings.Repeat("0", 64)) {
+		t.Error("a guacd source digest is a placeholder")
+	}
 	if strings.Contains(d, "guacamole/guacd:") || strings.Contains(d, "openssl1.1") {
 		t.Error("the ray image still uses the upstream guacd image or OpenSSL 1.1")
 	}

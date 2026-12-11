@@ -68,7 +68,7 @@ ray image no longer starts from it. `deploy/ray/Dockerfile` now builds guacd its
 - guacamole-server 1.6.0 is downloaded from the Apache release archive and checked against a pinned SHA-256.
   Alpine's FreeRDP 2, libssh2, libvncserver, Pango and OpenSSL 3 packages provide the protocol libraries.
   Alpine does not package libtelnet, so libtelnet 0.23 is built from its release tarball, checked against a
-  pinned SHA-256 and the MD5 that distributions publish.
+  pinned SHA-256 of the GitHub release asset.
 - guacd is installed under `/opt/guacamole` with the same command line, user, volume and health check as before
   (points 2 to 5 above stay valid). The FreeRDP channel plugins that guacamole-server installs are kept.
 - The licence notice (`deploy/ray/LICENSES.md`, `deploy/supply-chain/extra-components.json`) lists the two

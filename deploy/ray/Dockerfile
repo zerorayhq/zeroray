@@ -29,10 +29,10 @@ ARG ALPINE_IMAGE=docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be344
 ARG GUACAMOLE_SERVER_VERSION=1.6.0
 ARG GUACAMOLE_SERVER_SHA256=8bc45675da96d7b6f39728160181e3d4ff3c08f460f6d26de5805b642bf13f2b
 ARG LIBTELNET_VERSION=0.23
-# The libtelnet release archive's MD5 is the one Debian (libtelnet_0.23.orig.tar.gz)
-# and SlackBuilds publish for it; the SHA-256 was taken from the same archive.
-ARG LIBTELNET_MD5=dd84c031f190c11d2db78b6c0c055f8e
-ARG LIBTELNET_SHA256=0000000000000000000000000000000000000000000000000000000000000000
+# The SHA-256 of the libtelnet 0.23 release asset (the "make dist" archive of
+# the GitHub release, 589940 bytes); distributions that package libtelnet pin
+# the tag archive instead, which is a different file.
+ARG LIBTELNET_SHA256=d2f01a9dc0cc01777844b6d27f0f836dad9a4b9a32a31c7bbde0762480262f25
 
 # Build stage: libtelnet (not packaged for Alpine) and guacamole-server into
 # /opt/guacamole, the prefix of the upstream image, so paths stay the same.
@@ -40,7 +40,6 @@ FROM ${ALPINE_IMAGE} AS guacd-build
 ARG GUACAMOLE_SERVER_VERSION
 ARG GUACAMOLE_SERVER_SHA256
 ARG LIBTELNET_VERSION
-ARG LIBTELNET_MD5
 ARG LIBTELNET_SHA256
 RUN apk add --no-cache autoconf automake build-base cairo-dev cunit-dev freerdp2-dev grep \
       libjpeg-turbo-dev libpng-dev libssh2-dev libtool libvncserver-dev libvorbis-dev libwebp-dev \
@@ -53,7 +52,6 @@ WORKDIR /src
 RUN set -e; \
     check() { echo "$2  $1" | sha256sum -c - || { sha256sum "$1"; exit 1; }; }; \
     check guacamole-server.tar.gz "$GUACAMOLE_SERVER_SHA256"; \
-    echo "$LIBTELNET_MD5  libtelnet.tar.gz" | md5sum -c -; \
     check libtelnet.tar.gz "$LIBTELNET_SHA256"; \
     mkdir libtelnet guacamole-server; \
     tar -xzf libtelnet.tar.gz --strip-components=1 -C libtelnet; \
