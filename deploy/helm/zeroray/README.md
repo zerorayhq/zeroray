@@ -21,7 +21,7 @@ helm upgrade --install zeroray deploy/helm/zeroray \
 
 | Namespace | Objects |
 | --- | --- |
-| `zeroray-controlplane` | Control plane (1 replica), SoftHSM2 token volume and its init container, bundled PostgreSQL 16 and MinIO object store for recordings (test dependencies), generated Secrets |
+| `zeroray-controlplane` | Control plane (1 replica with the SoftHSM2 token volume and its init container; 2 or more, spread over nodes, with a PodDisruptionBudget, in the network HSM mode), bundled PostgreSQL 16 and MinIO object store for recordings (test dependencies), generated Secrets |
 | `zeroray-dataplane` | Data plane (2 replicas, spread over nodes, PodDisruptionBudget), public Service (443), headless Service `zeroray-dataplane-edge` for edge link discovery (8443, 8444) |
 | `zeroray-idp` | Bundled Keycloak with the test realm, a second factor enforced (security key by default, TOTP as the alternative; k3d: the test realm's own flow, TOTP by default and a security key for users with the realm role `zeroray-security-key`) (test dependency) |
 
@@ -94,7 +94,11 @@ deployment/zeroray-controlplane` after the upgrade, then export the CA again.
 | `controlplane.pkcs11.enabled` | `true` | SoftHSM2 token on a volume, initialized on first start |
 | `controlplane.pkcs11.keyProvider` | `false` (k3d: `true`) | Use the token's master key (`key_provider.type: pkcs11`); the key is created at the first start and lives on the kept token volume, so a later start without it refuses to run |
 | `controlplane.breakGlassToken.generate`, `.existingSecret` | `false` (k3d: `true`), `""` | Bootstrap bearer token with the System Administrator role (WS2), passed as `ZERORAY_IDENTITY_BREAK_GLASS_TOKEN_FILE`; for CI and the first setup. Needs `controlplane.pkcs11.keyProvider`. See [Break-glass token](#break-glass-token) |
-| `controlplane.pkcs11.existingSecret` | `""` | Secret with `pin` and `so-pin` instead of generated PINs |
+| `controlplane.pkcs11.existingSecret` | `""` | Secret with `pin` and `so-pin` instead of generated PINs (only `pin` in the network HSM mode, which requires it) |
+| `controlplane.pkcs11.initSoftHSM` | `true` | `false` is the network HSM mode ([ADR-0082](../../../docs/adr/0082-control-plane-high-availability-and-the-key-store.md)): the token is a partition of an HSM reached over the network; no token volume and no init container, `RollingUpdate` (`maxSurge` 1, `maxUnavailable` 0), and `controlplane.replicas` of 2 or more allowed. With SoftHSM2 the chart refuses more than one replica |
+| `controlplane.pkcs11.moduleVolume`, `.moduleMountPath`, `.moduleReadOnly`, `.moduleEnv` | `{}`, `/opt/pkcs11`, `true`, `[]` | Network HSM mode: any volume source with the HSM's PKCS#11 module and client files, mounted in the control plane container, and the module's environment; set `modulePath` inside the mount |
+| `controlplane.pkcs11.networkEgress.ports`, `.to` | `[]`, `[]` | Network HSM mode: the HSM's TCP ports and NetworkPolicy `to` entries (usually `ipBlock` CIDRs of the appliances) the control plane may reach |
+| `controlplane.podDisruptionBudget.minAvailable` | `1` | With more than one control plane replica: pods kept during voluntary disruptions. With `controlplane.affinity` empty, the replicas prefer different nodes |
 | `controlplane.geoip.volume`, `.file` | `{}`, `GeoLite2-Country.mmdb` | Any volume source (for example a PVC) holding a MaxMind DB country database; mounted read-only and set as `policy.geoip_database` for country rules (section 5.3). Off by default; no database ships with ZeroRay. Used only when the policy engine runs, which needs the database and `controlplane.pkcs11.keyProvider`; otherwise the control plane logs that it ignores the file |
 | `controlplane.upstreamTrust.privateCA.configMap`, `.secret`, `.key` | `""`, `""`, `ca.crt` | ConfigMap or Secret (one of them) in the control plane namespace with the root of an external private CA; mounted read-only and set as `upstream_trust.private_ca_file` (FR-CRT-03). Left empty with `acmeCA.enabled`, the chart's own CA root (`zeroray-acme-ca-root`) is used. Unset, the control plane logs a warning; set but unreadable, it refuses to start |
 | `controlplane.extraRootCAs.pem`, `.configMap`, `.key` | `""`, `""`, `ca.crt` | Root certificates the control plane trusts in addition to the image's system roots, inline PEM or a ConfigMap in the control plane namespace (one of them), for example the private CA of an identity provider's issuer certificate. Mounted at `/etc/zeroray/extra-roots` and added through `SSL_CERT_DIR`; applies to every connection that uses the system roots (ADR-0058, amendment of 2026-12-05). A change of `pem` rolls the control plane; after changing your own ConfigMap, restart the control plane (`kubectl rollout restart deployment/zeroray-controlplane`), since the roots are read at start. A value containing a private key is refused |
@@ -238,7 +242,8 @@ network test.
 
 ## Limits in M1
 
-- One control plane replica (the token volume is ReadWriteOnce). The bundled PostgreSQL is a single
+- One control plane replica with the SoftHSM2 token (the token volume is ReadWriteOnce); two or more need a network
+  HSM (`controlplane.pkcs11.initSoftHSM=false`, ADR-0082). The bundled PostgreSQL is a single
   instance; use `database.cloudnativepg` for a highly available database. The private ACME CA is `acmeCA` (above).
 - No liveness probes: `healthcheck` reads `/readyz` only (ADR-0021, decision 6).
 - Schema migrations run in the control plane's `migrate` init container (`controlplane migrate`, ADR-0073)

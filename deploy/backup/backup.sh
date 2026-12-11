@@ -7,7 +7,9 @@
 # Writes two directories that must be stored apart (ADR-0055):
 #   <data-dir>      database.dump   pg_dump of the zeroray database (custom format)
 #                   token.tar.gz    the SoftHSM2 token directory (master key, CA and
-#                                   signer keys, encrypted under the token PIN)
+#                                   signer keys, encrypted under the token PIN); not
+#                                   in the network HSM mode, whose keys the HSM's own
+#                                   backup covers (ADR-0082)
 #                   acme-ca.tar.gz  the private ACME CA's volume (its SoftHSM2 token,
 #                                   CA certificates and database), when it is installed
 #                   manifest.txt    what was saved, with SHA-256 sums
@@ -51,10 +53,19 @@ kube -n "$CP_NS" exec "$dbpod" -c "$dbctr" -- pg_dump -U postgres -Fc -d "$DB_NA
   || bk_die "pg_dump failed"
 [[ -s "$data/database.dump" ]] || bk_die "empty database dump"
 
-bk_log "keys: SoftHSM2 token directory from deployment/$CP_DEPLOY"
-kube -n "$CP_NS" exec "deploy/$CP_DEPLOY" -c controlplane -- tar -C "$TOKEN_DIR" -czf - . > "$data/token.tar.gz" \
-  || bk_die "cannot archive the token directory (controlplane.pkcs11.enabled?)"
-[[ "$(tar -tzf "$data/token.tar.gz" | grep -c '\.object$')" != "0" ]] || bk_die "the token archive holds no token objects"
+# In the network HSM mode (controlplane.pkcs11.initSoftHSM=false, ADR-0082)
+# the pod has no token volume: the keys live in the HSM, whose own backup
+# procedure (the vendor's tools) covers them.
+token_file=""
+if [[ -z "$(kube -n "$CP_NS" get "deploy/$CP_DEPLOY" -o jsonpath='{.spec.template.spec.volumes[?(@.name=="token")].name}')" ]]; then
+  bk_log "keys: no SoftHSM2 token volume (network HSM mode); back up the HSM partition with the vendor's tools"
+else
+  bk_log "keys: SoftHSM2 token directory from deployment/$CP_DEPLOY"
+  kube -n "$CP_NS" exec "deploy/$CP_DEPLOY" -c controlplane -- tar -C "$TOKEN_DIR" -czf - . > "$data/token.tar.gz" \
+    || bk_die "cannot archive the token directory (controlplane.pkcs11.enabled?)"
+  [[ "$(tar -tzf "$data/token.tar.gz" | grep -c '\.object$')" != "0" ]] || bk_die "the token archive holds no token objects"
+  token_file=token.tar.gz
+fi
 
 # The private ACME CA is stopped for a few seconds for a consistent copy of
 # its database (BadgerDB has no online backup in step-ca); ACME clients retry.
@@ -99,7 +110,7 @@ fi
 
 ( cd "$data" && {
     echo "zeroray backup $(date -u +%Y-%m-%dT%H:%M:%SZ) database=$DB_NAME"
-    # shellcheck disable=SC2086 # acme_files is empty or one file name
-    sha256sum database.dump token.tar.gz $acme_files
+    # shellcheck disable=SC2086 # token_file and acme_files are empty or one file name
+    sha256sum database.dump $token_file $acme_files
   } > manifest.txt )
 bk_log "wrote $data and $secrets; store them apart (ADR-0055)"

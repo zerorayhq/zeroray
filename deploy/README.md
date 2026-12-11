@@ -202,7 +202,9 @@ writes `<data-dir>` (the `pg_dump` of the `zeroray` database, the SoftHSM2 token
 token Secret). Store the two apart: the token archive is encrypted under the PIN in the secrets part. The script refuses two
 directories on the same filesystem unless `--same-place` is given; then move one part away before it is copied
 anywhere. Do not run a backup while keys are created or rotated (master key or CA rotation); take it afterwards,
-or scale the control plane to 0 for a cold copy. The private ACME CA is stopped for a few seconds during the backup
+or scale the control plane to 0 for a cold copy. In the network HSM mode (`controlplane.pkcs11.initSoftHSM=false`,
+ADR-0082) there is no token volume: the script skips the token archive, and the HSM partition is backed up with the
+vendor's tools. The private ACME CA is stopped for a few seconds during the backup
 for a consistent copy of its database; ACME clients retry. To restore into a new cluster, or after deleting the installation:
 
 ```sh

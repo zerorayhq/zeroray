@@ -412,8 +412,22 @@ spec:
 {{- if and .Values.controlplane.pkcs11.keyProvider (not .Values.controlplane.pkcs11.enabled) -}}
 {{- fail "controlplane.pkcs11.keyProvider needs controlplane.pkcs11.enabled" -}}
 {{- end -}}
-{{- if and .Values.controlplane.pkcs11.enabled (gt (int .Values.controlplane.replicas) 1) -}}
-{{- fail "controlplane.replicas must be 1 while the SoftHSM2 token is on a ReadWriteOnce volume (controlplane.pkcs11.enabled)" -}}
+{{- $p11 := .Values.controlplane.pkcs11 -}}
+{{- if and $p11.enabled $p11.initSoftHSM (gt (int .Values.controlplane.replicas) 1) -}}
+{{- fail "controlplane.replicas must be 1 while the SoftHSM2 token is on a ReadWriteOnce volume (controlplane.pkcs11.initSoftHSM); a highly available control plane needs a network HSM (controlplane.pkcs11.initSoftHSM=false, ADR-0082)" -}}
+{{- end -}}
+{{- if and $p11.enabled (not $p11.initSoftHSM) -}}
+{{- if not $p11.existingSecret -}}
+{{- fail "controlplane.pkcs11.initSoftHSM=false (network HSM mode) needs controlplane.pkcs11.existingSecret with the PIN of the HSM partition (key pin): a generated PIN cannot match an existing token" -}}
+{{- end -}}
+{{- if not (regexMatch "^/[^:]*$" ($p11.moduleMountPath | default "")) -}}
+{{- fail "controlplane.pkcs11.moduleMountPath must be an absolute path" -}}
+{{- end -}}
+{{- range ($p11.networkEgress | default dict).ports -}}
+{{- if not (and (ge (int .) 1) (le (int .) 65535)) -}}
+{{- fail (printf "controlplane.pkcs11.networkEgress.ports: %v is not a TCP port" .) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- if ne (int .Values.dataplane.ports.peer) 8444 -}}
 {{- fail "dataplane.ports.peer must be 8444: the control plane's edge link announces peers on that fixed port (section 5.4, ADR-0039)" -}}
