@@ -204,7 +204,10 @@ period; the release notes name such migrations.
 
 - The WS12 acceptance criterion "rolling upgrade from the previous release tag passes with zero failed new
   requests in the load test" is checked by the nightly job `upgrade` (see Tested upgrade path), which also runs
-  in the release gate. Its load is the requests of established sessions; the separate load harness
-  (`test/e2e/cmd/loadtest`) is not used there.
-- Two control plane replicas (section 5.1) need a shared PKCS#11 token service, which is not on `main` (the
+  in the release gate, for an upgrade from a release that already has the drain of ADR-0084. From 0.1.0, which
+  has no drain, the job allows up to 1% lost connections or 502 answers while the 0.1.0 replicas stop, and none
+  in the rolling restart of the upgraded data plane. Its load is the requests of established sessions; the
+  separate load harness (`test/e2e/cmd/loadtest`) is not used there.
+- Two control plane replicas (section 5.1) need a key store that the replicas share (a network HSM, ADR-0082,
+  issue #278), which is not on `main` (the
   split topology is). Until then every control plane upgrade is a short control plane outage.

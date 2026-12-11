@@ -228,7 +228,9 @@ jobs:
     # The previous release (PREV_VERSION) installed on k3d with its own
     # install script and published images, then this commit's chart and
     # images rolled out while established sessions send requests through a
-    # ray; no request may fail, and a new login works afterwards
+    # ray; from 0.1.0 (no drain) up to 1% lost connections or 502 while its
+    # replicas stop, then a rolling restart of the upgraded data plane where
+    # no request may fail, and a new login works afterwards
     # (deploy/ci/k3d-upgrade.sh, TestUpgradeUnderLoad_NFR_OPS_01, issue #259).
     if: >-
       github.event_name != 'pull_request' ||

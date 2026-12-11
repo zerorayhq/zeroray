@@ -81,7 +81,7 @@ func TestUpgradeUnderLoad_NFR_OPS_01(t *testing.T) {
 	}
 	up := load("upgrade", cmd, upgradeSettle)
 	t.Run("NFR-OPS-01 no request of an established session fails during the rolling upgrade", func(t *testing.T) {
-		up.check(t, upgradeTransportTolerance())
+		up.check(t, upgradeHandoverTolerance())
 	})
 
 	// A rolling restart of the candidate's data plane under the same load:
@@ -119,14 +119,13 @@ func TestUpgradeUnderLoad_NFR_OPS_01(t *testing.T) {
 	})
 }
 
-// upgradeTransportTolerance is how many requests may fail at the
-// connection level (no HTTP answer: EOF, reset) during the upgrade itself,
-// as a share of all requests. ZERORAY_E2E_UPGRADE_PREV_DRAINS=0 says the
-// previous release stops its data plane replicas without the drain of
-// ADR-0084 (0.1.0): a replica of that release closes its connections at
-// SIGTERM, while Kubernetes may still send it new ones. HTTP errors (a 502
-// from a replica without a tunnel) are never tolerated.
-func upgradeTransportTolerance() float64 {
+// upgradeHandoverTolerance is how many requests may fail the way a
+// replica of a previous release without the drain of ADR-0084 (0.1.0)
+// fails while it stops, as a share of all requests: no HTTP answer (EOF,
+// reset), or a 502 from the other old replica, which does not wait for the
+// ray to move its tunnel. Only with ZERORAY_E2E_UPGRADE_PREV_DRAINS=0; any
+// other wrong answer always fails.
+func upgradeHandoverTolerance() float64 {
 	if os.Getenv("ZERORAY_E2E_UPGRADE_PREV_DRAINS") == "0" {
 		return 0.01
 	}
