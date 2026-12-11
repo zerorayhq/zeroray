@@ -2,6 +2,11 @@
 {{- $ns := include "zeroray.cpNamespace" . }}
 {{- $labels := dict "root" . "component" "controlplane" }}
 {{- $cp := .Values.controlplane }}
+{{- /* SoftHSM2 token on a ReadWriteOnce volume, or a network HSM whose
+     module comes from a volume (ADR-0082). */}}
+{{- $softhsm := and $cp.pkcs11.enabled $cp.pkcs11.initSoftHSM }}
+{{- $netHSM := and $cp.pkcs11.enabled (not $cp.pkcs11.initSoftHSM) }}
+{{- $ha := gt (int $cp.replicas) 1 }}
 {{- $tlsSecret := include "zeroray.cp.tlsSecretName" . }}
 {{- $dbEnabled := include "zeroray.database.enabled" . }}
 {{- $bgSecret := include "zeroray.breakGlass.secretName" . }}
@@ -129,7 +134,7 @@ data:
   # mounted Secret files through ZERORAY_*_FILE variables.
   config.yaml: |
     {{- toYaml $cfg | nindent 4 }}
-  {{- if $cp.pkcs11.enabled }}
+  {{- if $softhsm }}
   softhsm2.conf: |
     directories.tokendir = /var/lib/zeroray/softhsm/tokens
     objectstore.backend = file
@@ -140,7 +145,7 @@ data:
   extra-roots.crt: |
     {{- . | trim | nindent 4 }}
   {{- end }}
-{{- if $cp.pkcs11.enabled }}
+{{- if $softhsm }}
 ---
 # The SoftHSM2 token directory. It holds the wrapped key material of the
 # installation, so it is kept when the release is uninstalled.
@@ -192,10 +197,18 @@ metadata:
     {{- include "zeroray.labels" $labels | nindent 4 }}
 spec:
   replicas: {{ $cp.replicas }}
-  {{- if $cp.pkcs11.enabled }}
+  {{- if $softhsm }}
   # The token volume is ReadWriteOnce: stop the old pod before the new one.
   strategy:
     type: Recreate
+  {{- else }}
+  # A new pod is ready before an old one stops, so new logins and first
+  # decisions keep a ready replica during upgrades (ADR-0082).
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   {{- end }}
   selector:
     matchLabels:
@@ -213,9 +226,9 @@ spec:
       terminationGracePeriodSeconds: 30
       securityContext:
         {{- include "zeroray.podSecurityContext" dict | nindent 8 }}
-      {{- if or $cp.pkcs11.enabled (include "zeroray.database.managed" .) $migrate }}
+      {{- if or $softhsm (include "zeroray.database.managed" .) $migrate }}
       initContainers:
-        {{- if $cp.pkcs11.enabled }}
+        {{- if $softhsm }}
         # Initializes the SoftHSM2 token on first start; a no-op afterwards.
         - name: token-init
           image: {{ include "zeroray.image" (dict "root" . "image" .Values.images.controlplane) }}
@@ -339,9 +352,14 @@ spec:
             - name: ZERORAY_DATABASE_MIGRATIONS_URL_FILE
               value: /etc/zeroray/secrets/database-migrations-url
             {{- end }}
-            {{- if $cp.pkcs11.enabled }}
+            {{- if $softhsm }}
             - name: SOFTHSM2_CONF
               value: /etc/zeroray/softhsm/softhsm2.conf
+            {{- end }}
+            {{- if $netHSM }}
+            {{- with $cp.pkcs11.moduleEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
             {{- end }}
             {{- if $cp.pkcs11.keyProvider }}
             - name: ZERORAY_KEY_PROVIDER_PKCS11_PIN_FILE
@@ -442,13 +460,18 @@ spec:
               mountPath: /etc/zeroray/tls/api
               readOnly: true
             {{- end }}
-            {{- if $cp.pkcs11.enabled }}
+            {{- if $softhsm }}
             - name: config
               mountPath: /etc/zeroray/softhsm/softhsm2.conf
               subPath: softhsm2.conf
               readOnly: true
             - name: token
               mountPath: /var/lib/zeroray/softhsm/tokens
+            {{- end }}
+            {{- if and $netHSM $cp.pkcs11.moduleVolume }}
+            - name: pkcs11-module
+              mountPath: {{ $cp.pkcs11.moduleMountPath }}
+              readOnly: {{ ne (toString $cp.pkcs11.moduleReadOnly) "false" }}
             {{- end }}
       volumes:
         - name: config
@@ -563,7 +586,7 @@ spec:
               - key: ca.crt
                 path: ca.crt
         {{- end }}
-        {{- if $cp.pkcs11.enabled }}
+        {{- if $softhsm }}
         # Only the token-init container sees the security officer PIN.
         - name: token-init-secrets
           projected:
@@ -595,10 +618,17 @@ spec:
             secretName: {{ $tlsSecret }}
             defaultMode: 0440
         {{- end }}
-        {{- if $cp.pkcs11.enabled }}
+        {{- if $softhsm }}
         - name: token
           persistentVolumeClaim:
             claimName: {{ include "zeroray.cp.name" . }}-token
+        {{- end }}
+        {{- if $netHSM }}
+        {{- with $cp.pkcs11.moduleVolume }}
+        # The network HSM's PKCS#11 module and client files (ADR-0082).
+        - name: pkcs11-module
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
         {{- end }}
       {{- with $cp.nodeSelector }}
       nodeSelector:
@@ -608,8 +638,38 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with $cp.affinity }}
+      {{- if $cp.affinity }}
       affinity:
-        {{- toYaml . | nindent 8 }}
+        {{- toYaml $cp.affinity | nindent 8 }}
+      {{- else if $ha }}
+      # Replicas on different nodes, so one node failure leaves a ready
+      # control plane (ADR-0082). Preferred only: a small cluster still
+      # schedules them.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "zeroray.selectorLabels" $labels | nindent 20 }}
       {{- end }}
+{{- if $ha }}
+---
+# Keeps a ready control plane during node drains and other voluntary
+# disruptions (network HSM mode with two or more replicas, ADR-0082).
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "zeroray.cp.name" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+spec:
+  minAvailable: {{ $cp.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "zeroray.selectorLabels" $labels | nindent 6 }}
+{{- end }}
 {{- end }}

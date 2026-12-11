@@ -66,3 +66,25 @@ tracked on issue #278 and follows this ADR.
 - With option 1, the nightly upgrade job (#259) gets a variant with two control plane replicas behind the
   stand-in network HSM, where new logins must not fail during the upgrade either.
 - Option 1 makes an HSM a prerequisite of a highly available control plane; the commercial terms should say so.
+
+## Implementation notes (2026-12-11)
+
+- **Chart.** `controlplane.pkcs11.initSoftHSM=false` selects the network HSM mode, with the value shape of
+  `acmeCA.pkcs11` (`moduleVolume`, `moduleMountPath`, `moduleEnv`) plus `moduleReadOnly` and `networkEgress`
+  (the HSM's ports in the control plane NetworkPolicy). The mode requires `controlplane.pkcs11.existingSecret`,
+  because a generated PIN cannot match an existing partition. `RollingUpdate` uses `maxSurge: 1` and
+  `maxUnavailable: 0`; with more than one replica the chart adds a preferred anti-affinity by hostname and a
+  PodDisruptionBudget (`controlplane.podDisruptionBudget.minAvailable`, default 1).
+- **Concurrent first starts.** No code change was needed: the master key is created under the advisory lock
+  `pkcs11-master-key` and found in the token by the replicas after the first (ADR-0025), and the component CA
+  and the signer key are created under transaction advisory locks with a re-check (ADR-0014, ADR-0047). Tests
+  with requirement ID NFR-HA-02 in `cmd/controlplane` and `internal/controlplane/pki` keep it so.
+- **CI stand-in.** The suggested PKCS#11 network proxy in front of SoftHSM2 does not work: p11-kit's RPC
+  (`p11-kit server` with `p11-kit-client.so`, versions 0.25.3, 0.25.5 and 0.26.2) does not carry
+  `CKM_EC_EDWARDS_KEY_PAIR_GEN`, so the Ed25519 signer key cannot be created through it
+  (`CKR_MECHANISM_INVALID`), while the master key (AES-GCM) works. pkcs11-proxy is not packaged in Debian and
+  derives from the same RPC design. The nightly job `controlplane-ha` (`deploy/ci/k3d-ha.sh`) therefore shares
+  one SoftHSM2 token between the replicas through a host directory mounted into every k3d node: the nodes
+  share the host's kernel, so SoftHSM2's file locks hold. It exercises the chart's network HSM mode, two
+  processes on different nodes using one token, and a rolling restart under login load, but not a network
+  transport to the HSM. Operators must not copy that setup; a real network HSM is the prerequisite.

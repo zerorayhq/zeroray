@@ -40,8 +40,15 @@ next upgrade (see [Interrupted migrations](#interrupted-migrations)), but the ti
 
 What happens:
 
-- **Control plane.** With the PKCS#11 token on a ReadWriteOnce volume, the Deployment uses `Recreate`: the
-  old pod stops before the new one starts. The new pod's `migrate` init container applies the pending
+- **Control plane in the network HSM mode** (`controlplane.pkcs11.initSoftHSM=false`, two or more replicas,
+  ADR-0082). The Deployment rolls with `maxUnavailable: 0`: a new pod runs its `migrate` init container and
+  becomes ready before an old one stops. While the new pod migrates, the old replicas keep serving on the new
+  schema, so a migration must stay readable by the previous version's replicas (ADR-0006 tolerates a newer
+  schema version; ADR-0073 is to be revisited for more than one replica). The
+  nightly job `controlplane-ha` (`deploy/ci/k3d-ha.sh`) checks that a rolling restart of two replicas fails no
+  new login.
+- **Control plane with the SoftHSM2 token** (the default). The token is on a ReadWriteOnce volume, so the
+  Deployment uses `Recreate`: the old pod stops before the new one starts. The new pod's `migrate` init container applies the pending
   database migrations with the migration role, then the control plane starts and serves. The init container
   has no time limit, so a long migration keeps the pod in `Init` instead of being killed by the startup probe
   (see [Interrupted migrations](#interrupted-migrations)). While it is away, the data planes keep
@@ -184,10 +191,11 @@ admit only the chart's pods to PostgreSQL, so give the Job the control plane's l
 The command prints JSON logs and exits non-zero on failure. Interrupted index builds resume the same way as
 described above.
 
-While the migrations run, the new control plane does not serve yet. With the `Recreate` strategy (PKCS#11
+While the migrations run, the new control plane does not serve yet. With the `Recreate` strategy (SoftHSM2
 token volume) the old pod is already gone, so new logins fail closed for as long as the migrations take,
 beyond the degraded grace of the data planes. Plan upgrades that add an index to `audit_events` for a quiet
-period; the release notes name such migrations.
+period; the release notes name such migrations. In the network HSM mode the old replicas keep serving until
+the new pod is ready.
 
 ## Rollback
 
@@ -208,6 +216,5 @@ period; the release notes name such migrations.
   has no drain, the job allows up to 1% lost connections or 502 answers while the 0.1.0 replicas stop, and none
   in the rolling restart of the upgraded data plane. Its load is the requests of established sessions; the
   separate load harness (`test/e2e/cmd/loadtest`) is not used there.
-- Two control plane replicas (section 5.1) need a key store that the replicas share (a network HSM, ADR-0082,
-  issue #278), which is not on `main` (the
-  split topology is). Until then every control plane upgrade is a short control plane outage.
+- Two control plane replicas (section 5.1) need the network HSM mode ([install.md](install.md#highly-available-control-plane-network-hsm-mode),
+  ADR-0082). With the default SoftHSM2 token every control plane upgrade is a short control plane outage.

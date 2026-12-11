@@ -135,11 +135,16 @@ restore_data() {
   local image=${IMAGE:-}
   [[ -n "$image" ]] || image=$(deploy_image "$CP_DEPLOY")
   trap 'volume_pod_delete zeroray-token-restore; volume_pod_delete zeroray-acme-ca-restore; volume_pod_delete zeroray-restore-volume; volume_pod_delete zeroray-restore-volume "$IDP_NS"' EXIT
-  volume_pod zeroray-token-restore "$TOKEN_PVC" "$TOKEN_DIR" "$image" 65532 "$CP_NS" "$(pull_secrets "$CP_NS" "deploy/$CP_DEPLOY")"
-  bk_log "keys: token directory into $TOKEN_PVC"
-  kube -n "$CP_NS" exec -i zeroray-token-restore -- /bin/sh -ec "$(extract_cmd "$TOKEN_DIR")" \
-    < "$dir/token.tar.gz" || bk_die "token restore failed"
-  volume_pod_delete zeroray-token-restore
+  if [[ -s "$dir/token.tar.gz" ]]; then
+    volume_pod zeroray-token-restore "$TOKEN_PVC" "$TOKEN_DIR" "$image" 65532 "$CP_NS" "$(pull_secrets "$CP_NS" "deploy/$CP_DEPLOY")"
+    bk_log "keys: token directory into $TOKEN_PVC"
+    kube -n "$CP_NS" exec -i zeroray-token-restore -- /bin/sh -ec "$(extract_cmd "$TOKEN_DIR")" \
+      < "$dir/token.tar.gz" || bk_die "token restore failed"
+    volume_pod_delete zeroray-token-restore
+  else
+    # A backup of the network HSM mode (ADR-0082): the keys stay in the HSM.
+    bk_log "keys: the backup has no token archive (network HSM mode); the control plane uses the keys in the HSM"
+  fi
 
   if [[ -s "$dir/acme-ca.tar.gz" ]]; then
     local acme

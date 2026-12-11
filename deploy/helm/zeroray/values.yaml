@@ -87,8 +87,11 @@ images:
 
 controlplane:
   # One replica while the SoftHSM2 token lives on a ReadWriteOnce volume
-  # (the chart refuses more). Highly available control planes need a key
-  # store that several replicas share, a network HSM (ADR-0082, issue #278).
+  # (controlplane.pkcs11.initSoftHSM, the default; the chart refuses more).
+  # A highly available control plane needs a network HSM that every replica
+  # reaches (ADR-0082): with controlplane.pkcs11.initSoftHSM=false, set 2 or
+  # more. The replicas then roll one at a time (RollingUpdate), prefer
+  # different nodes and are covered by a PodDisruptionBudget.
   replicas: 1
   logLevel: info
   # Extra configuration merged over the chart's config.yaml for the control
@@ -184,10 +187,44 @@ controlplane:
       memory: 512Mi
   pkcs11:
     # SoftHSM2 token on a persistent volume, initialized by an init
-    # container on first start (section 5.14). A hardware HSM replaces it by
-    # changing modulePath and mounting its module.
+    # container on first start (section 5.14). A hardware or network HSM
+    # replaces it: initSoftHSM false, its module in moduleVolume and
+    # modulePath inside it.
     enabled: true
     modulePath: /usr/lib/softhsm/libsofthsm2.so
+    # true: the SoftHSM2 token on a ReadWriteOnce volume (storage below),
+    # initialized on first start; one replica with the Recreate strategy.
+    # false: network HSM mode (ADR-0082). The token is a partition of an HSM
+    # that the module reaches over the network, set up with the vendor's
+    # tools; the chart mounts no token volume, runs no init container, and
+    # allows controlplane.replicas of 2 or more with a RollingUpdate
+    # strategy. Needs keyProvider true, moduleVolume, and existingSecret
+    # with the partition's PIN (key "pin"). An installation that runs on the
+    # SoftHSM2 token cannot switch to this mode by changing values: its keys
+    # cannot leave the token (see docs/operations/install.md).
+    # Every replica uses the same keys in the HSM; the first start creates
+    # them once (ADR-0025, ADR-0082).
+    initSoftHSM: true
+    # Network HSM mode: volume with the HSM's PKCS#11 module and its client
+    # files (configuration, client certificate), mounted at moduleMountPath
+    # in the control plane container (for example a projected volume of a
+    # ConfigMap and a Secret, a hostPath or an image volume); set modulePath
+    # inside it.
+    moduleVolume: {}
+    moduleMountPath: /opt/pkcs11
+    # Mount moduleVolume read-only. Set false only for a client that writes
+    # into its own directory (logs, session state).
+    moduleReadOnly: true
+    # Extra environment of the control plane container for the module (for
+    # example the path of its configuration file).
+    moduleEnv: []
+    # Network HSM mode: the HSM's TCP ports (ports) and addresses
+    # (NetworkPolicy "to" entries, usually ipBlock CIDRs of the HSM
+    # appliances) that the control plane may reach. Empty ports opens no
+    # extra flow; empty "to" with ports allows any destination on them.
+    networkEgress:
+      ports: []
+      to: []
     tokenLabel: zeroray
     # Label of the master key the envelope encryption uses.
     keyLabel: zeroray-master-1
@@ -197,8 +234,10 @@ controlplane:
     # without it refuses to run.
     keyProvider: false
     # Existing Secret in the control plane namespace with the keys "pin" and
-    # "so-pin". Empty means the chart generates them once and keeps them.
+    # (with initSoftHSM) "so-pin". Empty means the chart generates them once
+    # and keeps them; network HSM mode needs it.
     existingSecret: ""
+    # The SoftHSM2 token volume (initSoftHSM only).
     storage:
       size: 64Mi
       # Empty uses the cluster's default storage class.
@@ -280,8 +319,15 @@ controlplane:
   # the same hosts on port 8444 (ADR-0039).
   edgeLink:
     targets: []
+  # With more than one replica (network HSM mode): the PodDisruptionBudget
+  # keeps this many control plane pods during voluntary disruptions such as
+  # node drains.
+  podDisruptionBudget:
+    minAvailable: 1
   nodeSelector: {}
   tolerations: []
+  # Empty: with more than one replica, prefer spreading the replicas over
+  # nodes (kubernetes.io/hostname). Any value replaces that default.
   affinity: {}
 
 # Private ACME CA for the published internal applications (FR-CRT-03,

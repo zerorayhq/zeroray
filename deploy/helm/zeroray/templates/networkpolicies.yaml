@@ -255,6 +255,19 @@ spec:
             matchLabels:
               {{- $acmeSel | nindent 14 }}
     {{- end }}
+    {{- $hsm := .Values.controlplane.pkcs11 }}
+    {{- if and $hsm.enabled (not $hsm.initSoftHSM) ($hsm.networkEgress | default dict).ports }}
+    # The network HSM (controlplane.pkcs11.networkEgress, ADR-0082).
+    - ports:
+        {{- range $hsm.networkEgress.ports }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+      {{- with $hsm.networkEgress.to }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- end }}
     {{- with .Values.controlplane.networkPolicy.externalEgressPorts }}
     - ports:
         {{- range . }}
