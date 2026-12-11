@@ -22,3 +22,9 @@ Check readiness:
 {{- if include "zeroray.hasDP" . }}
   kubectl -n {{ include "zeroray.dpNamespace" . }} rollout status {{ if eq .Values.topology "dmz" }}statefulset{{ else }}deployment{{ end }}/{{ include "zeroray.dp.name" . }}
 {{- end }}
+{{- if and (include "zeroray.hasCP" .) (include "zeroray.cp.tlsSecretName" .) (not .Values.controlplane.networkPolicy.adminIngressFrom) (ne (.Values.controlplane.networkPolicy.adminIngressDefault | default "deny") "cluster") }}
+
+Admin API: no NetworkPolicy peer may reach it (controlplane.networkPolicy.adminIngressFrom is empty).
+  Use it through a port-forward, or list your administrators' networks and front end in adminIngressFrom:
+  kubectl -n {{ include "zeroray.cpNamespace" . }} port-forward svc/{{ include "zeroray.cp.name" . }} 8443:443
+{{- end }}
