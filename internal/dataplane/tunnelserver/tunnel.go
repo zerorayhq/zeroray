@@ -335,17 +335,22 @@ func (t *tunnel) drainAndClose() {
 	t.draining = true
 	t.mu.Unlock()
 	t.s.notifyChanged()
-	if t.lockWriteWithin(100 * time.Millisecond) {
-		_ = t.control.SetWriteDeadline(time.Now().Add(time.Second))
-		err := tunnelframe.Write(t.control, &tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_Drain{
-			Drain: &tunnelv1.Drain{Deadline: timestamppb.New(deadline)},
-		}}, tunnelframe.MaxControlFrame)
-		_ = t.control.SetWriteDeadline(time.Time{})
-		t.writeMu.Unlock()
-		if err != nil {
-			t.close(tunnelv1.CloseCode_CLOSE_CODE_UNSPECIFIED, "")
-			return
-		}
+	if !t.lockWriteWithin(100 * time.Millisecond) {
+		// A writer is stuck on a stalled ray: no Drain can go out, so
+		// there is no handover to wait for.
+		t.s.log.Info("tunnel busy, closing without Drain", "tunnel_id", t.id, "ray_id", t.rayID)
+		t.close(tunnelv1.CloseCode_CLOSE_CODE_UNSPECIFIED, "")
+		return
+	}
+	_ = t.control.SetWriteDeadline(time.Now().Add(time.Second))
+	err := tunnelframe.Write(t.control, &tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_Drain{
+		Drain: &tunnelv1.Drain{Deadline: timestamppb.New(deadline)},
+	}}, tunnelframe.MaxControlFrame)
+	_ = t.control.SetWriteDeadline(time.Time{})
+	t.writeMu.Unlock()
+	if err != nil {
+		t.close(tunnelv1.CloseCode_CLOSE_CODE_UNSPECIFIED, "")
+		return
 	}
 	timer := time.NewTimer(t.s.o.DrainTimeout)
 	defer timer.Stop()

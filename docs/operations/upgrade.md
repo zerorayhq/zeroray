@@ -57,9 +57,9 @@ What happens:
   (`server.shutdown_delay`) while Kubernetes takes it out of the Service endpoints. Then it stops: it
   closes idle connections, which the browser reopens on another replica, finishes the requests in flight
   and sends `Drain` on each ray tunnel. The ray opens a replacement tunnel to another replica before this one goes, and
-  the tunnel is closed once the replica's last stream on it has ended (at most 10 seconds). A replica that has
-  no tunnel to a ray group yet, because it has just started or the ray is moving its tunnel to it, holds a
-  request for up to 5 seconds until the tunnel arrives instead of answering 502. Long-lived connections on
+  the tunnel is closed once the replica's last stream on it has ended (at most 10 seconds). When no replica
+  can take a request because the ray is just moving its tunnel, the replica holds the request for up to 5
+  seconds until the tunnel arrives instead of answering 502 ([ADR-0083](../adr/0083-data-plane-drain-and-tunnel-wait.md)). Long-lived connections on
   the stopping replica (remote sessions, WebSockets) end with it and the browser reconnects.
 - **Rays** are not part of the chart. Upgrade them separately ([rays.md](rays.md)). The data plane
   supports the current and the previous tunnel protocol version (section 6.3), so upgrade the cluster first

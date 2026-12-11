@@ -83,10 +83,10 @@ type Options struct {
 	// it, at the latest after DrainTimeout; 0 means 10 s, the remote
 	// channel drain of the edge.
 	DrainTimeout time.Duration
-	// TunnelWait is how long OpenStream waits for a usable tunnel of a
-	// group that recently had one on this replica, or on a replica that
-	// started recently: the gap while a ray moves its tunnel during a
-	// rolling update (NFR-OPS-01). 0 means 5 s; negative turns it off.
+	// TunnelWait is how long the edge waits for a tunnel that
+	// TunnelExpected expects, after the local tunnels and the peer relay
+	// failed: the gap while a ray moves its tunnel during a rolling
+	// update (NFR-OPS-01). 0 means 5 s; negative turns it off.
 	TunnelWait time.Duration
 	// Now returns the time; nil uses time.Now.
 	Now func() time.Time
@@ -104,7 +104,6 @@ type Server struct {
 	revSerials map[string]bool    // revoked certificate serials from the trust bundle
 	tunnels    map[string]*tunnel // by tunnel ID
 	closed     []*edgev1.TunnelStatus
-	started    time.Time            // New
 	lastTunnel map[string]time.Time // per ray group: when its last tunnel here ended
 	stopping   atomic.Bool          // a tunnel drain for shutdown has started
 
@@ -159,7 +158,6 @@ func New(o Options) *Server {
 		groups:       map[string]*edgev1.RayGroup{},
 		rays:         map[string]rayInfo{},
 		tunnels:      map[string]*tunnel{},
-		started:      o.Now(),
 		lastTunnel:   map[string]time.Time{},
 		replayCh:     make(chan struct{}),
 		grants:       map[string]*tunnelv1.RevokedGrant{},
@@ -494,7 +492,13 @@ func (s *Server) removeTunnel(t *tunnel) {
 	st.State = edgev1.TunnelState_TUNNEL_STATE_CLOSED
 	s.mu.Lock()
 	delete(s.tunnels, t.id)
-	s.lastTunnel[t.groupID] = s.o.Now()
+	now := s.o.Now()
+	s.lastTunnel[t.groupID] = now
+	for g, at := range s.lastTunnel {
+		if now.Sub(at) >= tunnelRecentWindow {
+			delete(s.lastTunnel, g)
+		}
+	}
 	if s.o.EdgeAPI != nil { // nothing reports closed tunnels without it
 		s.closed = append(s.closed, st)
 		if len(s.closed) > maxClosedReports {

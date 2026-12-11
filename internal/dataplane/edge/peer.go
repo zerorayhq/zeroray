@@ -113,17 +113,93 @@ func (e *Edge) peersFor(group, self string) []peerCandidate {
 }
 
 // relayTunnels is the TunnelServer the edge uses when peer relay is on: the
-// local tunnel server first, then peers (ADR-0039 decision 5).
+// local tunnel server first, then peers (ADR-0039 decision 5). With a tunnel
+// server that can say when a tunnel is on its way (tunnelWaiter) it is
+// also used without peer relay (id nil), for the wait after a failed open.
 type relayTunnels struct {
 	TunnelServer
 	e  *Edge
-	id *Identity
+	id *Identity // nil: no peer relay
 }
 
-// OpenStream implements TunnelServer.
+// tunnelWaiter is implemented by the WS5 tunnel server: whether a tunnel
+// of a group may appear on this replica soon, how long to wait for one,
+// and whether the replica is stopping (NFR-OPS-01).
+type tunnelWaiter interface {
+	TunnelExpected(group string) bool
+	TunnelWait() time.Duration
+	Stopping() bool
+}
+
+// tunnelRetryInterval is how often OpenStream tries again while it waits
+// for a tunnel.
+const tunnelRetryInterval = 100 * time.Millisecond
+
+// OpenStream implements TunnelServer. When neither the local tunnels nor
+// a peer can take the stream (no tunnel, or the ray is draining) and a
+// tunnel of the group is expected, it tries again for up to the tunnel
+// server's TunnelWait: during a rolling update a ray moves its tunnels off
+// a stopping replica (Drain, make-before-break), and for a moment no
+// replica may have a usable one (NFR-OPS-01). A group no replica had a
+// tunnel to recently fails at once.
 func (r *relayTunnels) OpenStream(ctx context.Context, group string, open *tunnelv1.StreamOpen) (net.Conn, *tunnelv1.StreamOpenResult, error) {
+	conn, res, err := r.attempt(ctx, group, open)
+	w, ok := r.TunnelServer.(tunnelWaiter)
+	if !ok || !waitable(res, err) || ctx.Err() != nil || w.TunnelWait() <= 0 || w.Stopping() || !r.e.tunnelExpected(w, group) {
+		return conn, res, err
+	}
+	start := time.Now()
+	deadline := start.Add(w.TunnelWait())
+	for time.Now().Before(deadline) && !w.Stopping() {
+		t := time.NewTimer(tunnelRetryInterval)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return nil, nil, ctx.Err()
+		case <-t.C:
+		}
+		c, cres, cerr := r.attempt(ctx, group, open)
+		if !waitable(cres, cerr) || ctx.Err() != nil {
+			if cerr == nil && cres.GetAccept() != nil {
+				r.e.logger.Info("tunnel to the ray group available after a wait", "ray_group_id", group, "request_id", open.GetRequestId(), "waited", time.Since(start).String())
+			}
+			return c, cres, cerr
+		}
+		res, err = cres, cerr
+	}
+	return nil, res, err
+}
+
+// waitable reports whether an open failed in a way a tunnel that is on its
+// way can fix: no tunnel, or the ray is draining. An overloaded ray is not
+// waited for.
+func waitable(res *tunnelv1.StreamOpenResult, err error) bool {
+	return err != nil || res.GetReject().GetCode() == tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_DRAINING
+}
+
+// tunnelExpected reports whether a tunnel of the group may be usable soon:
+// the local tunnel server expects one, or a replica (this one included)
+// still has a tunnel of the group in the tunnel map, whatever its status.
+func (e *Edge) tunnelExpected(w tunnelWaiter, group string) bool {
+	if w.TunnelExpected(group) {
+		return true
+	}
+	cfg := e.store.Load()
+	if cfg == nil {
+		return false
+	}
+	for _, en := range cfg.Snapshot.GetTunnelMap().GetEntries() {
+		if en.GetRayGroupId() == group && en.GetTunnelCount() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// attempt tries the local tunnel server, then the peers.
+func (r *relayTunnels) attempt(ctx context.Context, group string, open *tunnelv1.StreamOpen) (net.Conn, *tunnelv1.StreamOpenResult, error) {
 	conn, res, err := r.TunnelServer.OpenStream(ctx, group, open)
-	if (err == nil && !retryableReject(res)) || ctx.Err() != nil {
+	if (err == nil && !retryableReject(res)) || ctx.Err() != nil || r.id == nil {
 		return conn, res, err
 	}
 	// Keep the first answer to return when no peer does better: the local
