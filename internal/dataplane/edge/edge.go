@@ -170,6 +170,8 @@ func New(o Options) *Edge {
 	}
 	if o.PeerIdentity != nil {
 		e.tunnels = &relayTunnels{TunnelServer: o.Tunnels, e: e, id: o.PeerIdentity}
+	} else if _, ok := o.Tunnels.(tunnelWaiter); ok {
+		e.tunnels = &relayTunnels{TunnelServer: o.Tunnels, e: e} // the wait for a tunnel, no peers
 	}
 	if o.Metrics != nil {
 		e.dm = metrics.NewDataPlane(o.Metrics)

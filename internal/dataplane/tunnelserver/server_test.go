@@ -149,7 +149,7 @@ func TestHandshakeOrder_FR_CON_04(t *testing.T) {
 // replay completed (ADR-0010).
 func TestInitialRevokeWaitsForReplay_FR_CON_04(t *testing.T) {
 	id := newID(t)
-	s := New(Options{ReplicaID: "r", TunnelWait: -1}) // fail at once while the tunnel waits for its Revoke
+	s := New(Options{ReplicaID: "r"})
 	g := &edgev1.RayGroup{RayGroupId: newID(t), Rays: []*edgev1.Ray{{RayId: id, State: edgev1.RayState_RAY_STATE_ACTIVE}}}
 	s.ApplyConfig(&edgev1.ConfigSnapshot{RayGroups: []*edgev1.RayGroup{g}})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1104,55 +1104,55 @@ func TestDrainTimeout_NFR_OPS_01(t *testing.T) {
 	}
 }
 
-// TestOpenStreamWaitsForTunnel_NFR_OPS_01 checks that a request that
-// arrives while the group's ray is moving its tunnel to this replica
-// (rolling update) waits for the tunnel instead of failing, and that a
-// group without any recent tunnel still fails at once.
-func TestOpenStreamWaitsForTunnel_NFR_OPS_01(t *testing.T) {
+// TestTunnelExpected_NFR_OPS_01 checks when the replica tells the edge
+// that a tunnel of a group may appear soon: while a tunnel is in its
+// handshake and for a minute after the group's last tunnel here ended, not
+// for a group that never had one (an offline application fails at once),
+// not for a group the configuration does not have, and not on a stopping
+// replica. OpenStream itself never waits.
+func TestTunnelExpected_NFR_OPS_01(t *testing.T) {
 	id := newID(t)
 	f := newFixture(t, id)
-	type result struct {
-		err error
-		d   time.Duration
+	if f.s.TunnelExpected(f.group) {
+		t.Error("group that never had a tunnel here: expected")
 	}
-	done := make(chan result, 1)
 	start := time.Now()
-	go func() {
-		c, _, err := f.s.OpenStream(t.Context(), f.group, tcpOpen())
-		if c != nil {
-			_ = c.Close()
+	if _, _, err := f.s.OpenStream(t.Context(), f.group, tcpOpen()); !errors.Is(err, ErrNoTunnel) || time.Since(start) > time.Second {
+		t.Errorf("OpenStream without a tunnel: %v after %s, want ErrNoTunnel at once", err, time.Since(start))
+	}
+	if f.s.TunnelExpected(newID(t)) {
+		t.Error("unknown group: expected")
+	}
+	ctx, cancel := context.WithCancel(f.ctx)
+	f.ctx = ctx
+	c := f.connect(t, id)
+	if f.s.TunnelExpected(f.group) {
+		t.Error("usable tunnel open: TunnelExpected should be false (nothing to wait for)")
+	}
+	c.Close(tunnelv1.CloseCode_CLOSE_CODE_SHUTDOWN, "ray moving")
+	deadline := time.Now().Add(wait)
+	for !f.s.TunnelExpected(f.group) {
+		if time.Now().After(deadline) {
+			t.Fatal("tunnel of the group ended a moment ago: not expected")
 		}
-		done <- result{err, time.Since(start)}
-	}()
-	time.Sleep(300 * time.Millisecond)
-	f.connect(t, id)
-	r := <-done
-	if r.err != nil || r.d < 250*time.Millisecond {
-		t.Fatalf("OpenStream while the tunnel connects: %v after %s, want a stream after the ray connected", r.err, r.d)
+		time.Sleep(5 * time.Millisecond)
 	}
-
-	// Long after the replica started and the group's last tunnel here
-	// ended: no wait.
-	g := newID(t)
-	f2 := newFixture(t, g)
-	f2.s.started = time.Now().Add(-2 * tunnelWaitWindow)
-	start = time.Now()
-	if _, _, err := f2.s.OpenStream(t.Context(), f2.group, tcpOpen()); !errors.Is(err, ErrNoTunnel) {
-		t.Fatalf("group without a tunnel: %v, want ErrNoTunnel", err)
+	f.s.mu.Lock()
+	f.s.lastTunnel[f.group] = time.Now().Add(-2 * tunnelRecentWindow)
+	f.s.mu.Unlock()
+	if f.s.TunnelExpected(f.group) {
+		t.Error("last tunnel ended long ago: expected")
 	}
-	if d := time.Since(start); d > time.Second {
-		t.Errorf("group without a recent tunnel waited %s, want no wait", d)
-	}
-	// A tunnel of the group ended a moment ago: wait up to TunnelWait.
-	f2.s.o.TunnelWait = 200 * time.Millisecond
-	f2.s.mu.Lock()
-	f2.s.lastTunnel[f2.group] = time.Now()
-	f2.s.mu.Unlock()
-	start = time.Now()
-	if _, _, err := f2.s.OpenStream(t.Context(), f2.group, tcpOpen()); !errors.Is(err, ErrNoTunnel) {
-		t.Fatalf("group whose tunnel just ended, no ray coming back: %v, want ErrNoTunnel", err)
-	}
-	if d := time.Since(start); d < 150*time.Millisecond || d > 2*time.Second {
-		t.Errorf("waited %s, want about the 200 ms TunnelWait", d)
+	f.s.mu.Lock()
+	f.s.lastTunnel[f.group] = time.Now()
+	f.s.mu.Unlock()
+	runCtx, stopRun := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = f.s.Run(runCtx) }()
+	stopRun()
+	<-done
+	cancel()
+	if !f.s.Stopping() || f.s.TunnelExpected(f.group) {
+		t.Errorf("stopping replica: Stopping %v, TunnelExpected %v; want true, false", f.s.Stopping(), f.s.TunnelExpected(f.group))
 	}
 }

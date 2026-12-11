@@ -221,7 +221,8 @@ func delayStop(ctx context.Context, delay time.Duration, draining func(), log *s
 // SIGTERM before the control plane links are closed to unblock them: the
 // remote channel drain (10 s) plus the audit reporter's final flush
 // (3 s), with the public listener's shutdown (10 s) running in parallel.
-// It counts from the signal, in parallel with the observability server's
+// It counts from the start of the shutdown (the signal, or the end of
+// server.shutdown_delay after it), in parallel with the observability server's
 // shutdown (server.shutdown_timeout, 20 s by default), so both end about
 // 20 s after the shutdown starts. server.shutdown_delay comes before it,
 // so delay + 20 s stays below the pod's terminationGracePeriodSeconds
