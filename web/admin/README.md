@@ -31,7 +31,8 @@ go test ./web/admin    # handler, headers, role table matches the contract
   tool manages (`managed_by`, [ADR-0085](../../docs/adr/0085-kubernetes-operator-and-ingress-adapter.md)
   decision 8) show "Managed by <tool>" with the tool's reference on list and detail pages, and every change
   (form save, policy save, policy assignment) or delete of one waits for a warning and an explicit confirmation
-  (`src/components/Managed.tsx`). No form field writes the marker, so no merge patch carries it, whole or in
+  (`src/components/Managed.tsx`); the keep-mine re-save after a `412` checks the marker of the latest item, so a
+  tool that claims the resource during the edit is noticed. No form field writes the marker, so no merge patch carries it, whole or in
   part (`src/resources/managed.test.ts`). List filters live in the URL query
   (`src/resources/listQuery.ts`), so filtered lists can be linked to
   ([ADR-0068](../../docs/adr/0068-recording-usability-in-the-admin-ui.md)).

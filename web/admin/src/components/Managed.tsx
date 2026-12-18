@@ -51,14 +51,18 @@ export function ManagedDeleteWarning({ marker }: { marker: ManagedBy }) {
 /**
  * Wraps a write to a resource: with a marker, `guard(run)` first asks for
  * confirmation and runs `run` only after it; without one it runs at once.
+ * `guard(run, current)` checks the marker of `current` instead of the
+ * rendered item: a re-save after a 412 conflict passes the latest item,
+ * because a tool may have claimed the resource while the admin was editing.
  * Render `dialog` once in the page.
  */
-export function useManagedConfirm(item: unknown): { guard: (run: () => void) => void; dialog: ReactNode } {
+export function useManagedConfirm(item: unknown): { guard: (run: () => void, current?: unknown) => void; dialog: ReactNode } {
   const { t } = useI18n();
-  const marker = managedBy(item);
-  const [pending, setPending] = useState<(() => void) | null>(null);
-  const guard = (run: () => void) => {
-    if (marker) setPending(() => run);
+  const rendered = managedBy(item);
+  const [pending, setPending] = useState<{ run: () => void; marker: ManagedBy } | null>(null);
+  const guard = (run: () => void, ...current: unknown[]) => {
+    const marker = current.length > 0 ? managedBy(current[0]) : rendered;
+    if (marker) setPending({ run, marker });
     else run();
   };
   const dialog = (
@@ -72,9 +76,9 @@ export function useManagedConfirm(item: unknown): { guard: (run: () => void) => 
           <Button
             variant="danger"
             onClick={() => {
-              const run = pending;
+              const p = pending;
               setPending(null);
-              run?.();
+              p?.run();
             }}
             data-testid="managed-confirm"
           >
@@ -86,7 +90,7 @@ export function useManagedConfirm(item: unknown): { guard: (run: () => void) => 
         </>
       }
     >
-      <p>{t("managed.confirmChange", { tool: marker?.tool ?? "" })}</p>
+      <p>{t("managed.confirmChange", { tool: pending?.marker.tool ?? "" })}</p>
     </Dialog>
   );
   return { guard, dialog };

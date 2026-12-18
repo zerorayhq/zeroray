@@ -4,7 +4,7 @@
 // and a change or a delete waits for a warning and an explicit
 // confirmation. The UI never sends the marker in a merge patch.
 import type { Page, Request } from "@playwright/test";
-import { expect, expectAccessible, fill, ready, settled, store, test } from "./fixtures.ts";
+import { changeBehindTheScenes, expect, expectAccessible, fill, ready, settled, store, test } from "./fixtures.ts";
 
 const tool = "kubernetes-operator";
 const refs = {
@@ -80,8 +80,61 @@ for (const collection of ["applications", "ray-groups"] as const) {
   });
 }
 
+test("FR-ADM-03: a tool that claims a ray group while the admin edits it makes the keep-mine re-save ask first (412)", async ({ page }) => {
+  const [group] = await store(page, "ray-groups");
+  const writes = recordWrites(page);
+  await page.goto(`/ray-groups/${group!.id}`);
+  await ready(page);
+  await expect(page.getByTestId("managed-notice")).toHaveCount(0);
+  await fill(page, "name", "Mine");
+  await changeBehindTheScenes(page, `ray-groups/${group!.id}`, { managed_by: { tool, id: refs["ray-groups"] } });
+  await page.getByTestId("save").click();
+  await expect(page.getByTestId("conflict-dialog")).toBeVisible();
+  writes.length = 0;
+  await page.getByTestId("conflict-keep-mine").click();
+  // The marker of the latest item, not of the stale one, decides.
+  const dialog = page.getByTestId("confirm-clear-dialog");
+  await expect(dialog).toContainText(`managed by ${tool}`);
+  await page.getByTestId("confirm-clear-cancel").click();
+  expect(writes).toHaveLength(0);
+  await page.getByTestId("save").click();
+  await dialog.getByTestId("confirm-clear").click();
+  await expect(page.getByTestId("action-result")).toBeVisible();
+  expect(writes).toEqual([{ name: "Mine" }]);
+  const saved = (await store(page, "ray-groups")).find((i) => i.id === group!.id)!;
+  expect(saved.name).toBe("Mine");
+  expect(saved.managed_by).toEqual({ tool, id: refs["ray-groups"] });
+});
+
 test.describe("policies", () => {
   test.use({ role: "Policy Administrator" });
+
+  test("FR-ADM-03: a tool that claims a policy while the admin edits it makes the keep-mine re-save ask first (412)", async ({ page }) => {
+    const [policy] = await store(page, "policies");
+    const writes = recordWrites(page);
+    await page.goto(`/policies/${policy!.id}`);
+    await ready(page);
+    await expect(page.getByTestId("managed-notice")).toHaveCount(0);
+    await page.getByTestId("field-description").fill("Mine");
+    await changeBehindTheScenes(page, `policies/${policy!.id}`, { managed_by: { tool, id: refs.policies } });
+    await page.getByTestId("save").click();
+    await expect(page.getByTestId("conflict-dialog")).toBeVisible();
+    writes.length = 0;
+    await page.getByTestId("conflict-keep-mine").click();
+    const dialog = page.getByTestId("managed-confirm-dialog");
+    await expect(dialog).toContainText(`managed by ${tool}`);
+    await page.getByTestId("managed-cancel").click();
+    await expect(dialog).toBeHidden();
+    expect(writes).toHaveLength(0);
+    await expect(page.getByTestId("managed-notice")).toContainText(refs.policies);
+    await page.getByTestId("save").click();
+    await dialog.getByTestId("managed-confirm").click();
+    await expect(page.getByTestId("policy-notice")).toBeVisible();
+    expect(writes).toEqual([{ description: "Mine" }]);
+    const saved = (await store(page, "policies")).find((i) => i.id === policy!.id)!;
+    expect(saved.description).toBe("Mine");
+    expect(saved.managed_by).toEqual({ tool, id: refs.policies });
+  });
 
   test("FR-ADM-03: a managed policy shows its tool and asks before a save or a delete", async ({ page }) => {
     const marked = await markManaged(page, "policies");

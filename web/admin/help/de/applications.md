@@ -9,4 +9,4 @@ Eine Anwendung ist ein internes Web- oder Fernzugriffsziel, das Benutzer über d
 
 Eine Änderung des Zielhosts löscht gespeicherte Anmeldedaten der Anwendung.
 
-Ein Eintrag mit der Markierung **Verwaltet von** *Werkzeug* wird von diesem Werkzeug abgeglichen, zum Beispiel vom Kubernetes-Operator; die Referenz des Werkzeugs steht daneben. Nehmen Sie dauerhafte Änderungen im Werkzeug vor: Seine nächste Synchronisierung überschreibt Änderungen von hier, deshalb fragt die Admin-Oberfläche nach, bevor sie einen solchen Eintrag speichert oder löscht.
+Ein Eintrag mit der Markierung **Verwaltet von** *Werkzeug* wird von diesem Werkzeug abgeglichen, zum Beispiel vom Kubernetes-Operator; die Referenz des Werkzeugs steht daneben. Nehmen Sie dauerhafte Änderungen im Werkzeug vor: Seine nächste Synchronisierung überschreibt Änderungen von hier, deshalb fragt die Admin-Oberfläche nach, bevor sie einen solchen Eintrag speichert oder löscht. Eine Markierung, deren Werkzeug nicht mehr existiert, lässt sich nur über die Admin-API entfernen oder an ein anderes Werkzeug übergeben, nicht in der Admin-Oberfläche.

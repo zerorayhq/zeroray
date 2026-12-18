@@ -50,7 +50,7 @@ export function ResourceForm<T extends Record<string, unknown>>({ fields, mode, 
   // An update that clears a field with side effects, or that changes a
   // resource an external tool manages (ADR-0085 decision 8), waits for
   // confirmation.
-  const [pendingClear, setPendingClear] = useState<{ title: string; messages: string[]; confirmLabel: string; vals: Values; orig: Values; ifMatch: string | undefined } | null>(null);
+  const [pendingClear, setPendingClear] = useState<{ title: string; messages: string[]; confirmLabel: string; vals: Values; orig: Values; ifMatch: string | undefined; current: T | undefined } | null>(null);
 
   const visible = activeFields(fields, mode, values);
 
@@ -75,7 +75,11 @@ export function ResourceForm<T extends Record<string, unknown>>({ fields, mode, 
     setFailure(e);
   };
 
-  const submit = async (vals: Values, orig: Values, ifMatch: string | undefined, confirmed = false) => {
+  // `current` is the item that `orig` was projected from. keepMine passes the
+  // latest item of a 412 conflict, because setBase has not re-rendered yet
+  // when it calls submit, so base.item would still be the stale one and miss
+  // a marker that a tool set while the admin was editing.
+  const submit = async (vals: Values, orig: Values, ifMatch: string | undefined, current: T | undefined, confirmed = false) => {
     setFailure(null);
     setOther([]);
     setNotice(null);
@@ -97,14 +101,14 @@ export function ResourceForm<T extends Record<string, unknown>>({ fields, mode, 
           const active = activeFields(fields, mode, orig);
           const cleared = active.find((f) => f.confirmClear && clears(patch, f.path));
           const replaced = cleared ? undefined : active.find((f) => f.confirmReplace && replaces(patch, f.path, orig[f.path]));
-          const marker = managedBy(base.item);
+          const marker = managedBy(current);
           const messages: string[] = [];
           if (marker) messages.push(t("managed.confirmChange", { tool: marker.tool }));
           if (cleared?.confirmClear) messages.push(t(cleared.confirmClear));
           else if (replaced?.confirmReplace) messages.push(t(replaced.confirmReplace));
           if (messages.length > 0) {
             const title = marker ? t("managed.confirmTitle") : cleared ? t("form.confirmClearTitle") : t("form.confirmChangeTitle");
-            setPendingClear({ title, messages, confirmLabel: marker ? t("managed.saveAnyway") : t("common.save"), vals, orig, ifMatch });
+            setPendingClear({ title, messages, confirmLabel: marker ? t("managed.saveAnyway") : t("common.save"), vals, orig, ifMatch, current });
             return;
           }
         }
@@ -122,7 +126,7 @@ export function ResourceForm<T extends Record<string, unknown>>({ fields, mode, 
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    void submit(values, original, base.etag);
+    void submit(values, original, base.etag, base.item);
   };
 
   const keepMine = () => {
@@ -133,7 +137,7 @@ export function ResourceForm<T extends Record<string, unknown>>({ fields, mode, 
     setBase({ item: conflict.latest, etag: conflict.etag });
     setValues(merged);
     setConflict(null);
-    void submit(merged, latestValues, conflict.etag);
+    void submit(merged, latestValues, conflict.etag, conflict.latest);
   };
 
   const discardMine = () => {
@@ -202,7 +206,7 @@ export function ResourceForm<T extends Record<string, unknown>>({ fields, mode, 
               onClick={() => {
                 const p = pendingClear;
                 setPendingClear(null);
-                if (p) void submit(p.vals, p.orig, p.ifMatch, true);
+                if (p) void submit(p.vals, p.orig, p.ifMatch, p.current, true);
               }}
               data-testid="confirm-clear"
             >

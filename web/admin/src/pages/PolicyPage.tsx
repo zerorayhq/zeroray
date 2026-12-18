@@ -168,7 +168,10 @@ function PolicyEditorView({ policy, etag }: { policy?: Policy; etag?: string | u
     setDoc(mergedDoc);
     setMeta(mergedMeta);
     setConflict(null);
-    void save(latest, conflict.etag, mergedMeta, mergedDoc);
+    // The re-save goes through the managed guard with the latest policy: a
+    // tool may have claimed it while the admin was editing (ADR-0085).
+    const etag = conflict.etag;
+    managed.guard(() => void save(latest, etag, mergedMeta, mergedDoc), latest);
   };
 
   const discardMine = () => {

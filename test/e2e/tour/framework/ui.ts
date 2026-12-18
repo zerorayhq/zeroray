@@ -116,11 +116,43 @@ export class AdminUi {
     await expect(this.page.getByTestId('action-result')).toBeVisible({ timeout: 30_000 });
   }
 
-  async deleteCurrent(resource: string): Promise<void> {
+  /** Deletes the open resource after the dialog; returns the dialog's text (a warning for a managed resource, ADR-0085). */
+  async deleteCurrent(resource: string): Promise<string> {
     await this.page.getByTestId('delete').click();
-    await expect(this.page.getByTestId('delete-dialog')).toBeVisible();
+    const dialog = this.page.getByTestId('delete-dialog');
+    await expect(dialog).toBeVisible();
+    const text = await dialog.innerText();
     await this.page.getByTestId('delete-confirm').click();
     await expect(this.page.getByTestId(`list-${resource}`)).toBeVisible({ timeout: 30_000 });
+    return text;
+  }
+
+  /**
+   * The open warning a write waits for: the resource form's confirmation
+   * (confirm-clear-dialog) or the managed-resource confirmation of the policy
+   * editor and the policy assignment (managed-confirm-dialog).
+   */
+  warning(): Locator {
+    return this.page.locator('dialog[open][data-testid="confirm-clear-dialog"], dialog[open][data-testid="managed-confirm-dialog"]');
+  }
+
+  /** Clicks save and waits for the warning instead of a write; returns the warning's text. */
+  async saveToWarning(): Promise<string> {
+    await this.page.getByTestId('save').click();
+    await expect(this.warning()).toBeVisible({ timeout: 30_000 });
+    return this.warning().innerText();
+  }
+
+  /** Cancels the open warning; nothing is written. */
+  async cancelWarning(): Promise<void> {
+    await this.warning().locator('[data-testid="confirm-clear-cancel"], [data-testid="managed-cancel"]').click();
+    await expect(this.warning()).toHaveCount(0);
+  }
+
+  /** Confirms the open warning and waits for the result (testid done: action-result on resource forms, policy-notice in the policy editor). */
+  async confirmWarning(done = 'action-result'): Promise<void> {
+    await this.warning().locator('[data-testid="confirm-clear"], [data-testid="managed-confirm"]').click();
+    await expect(this.page.getByTestId(done)).toBeVisible({ timeout: 30_000 });
   }
 
   /** The list row link that shows text. */
