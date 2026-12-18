@@ -13,7 +13,8 @@ info:
     - **Transport.** Served by the control plane on port 443 in the management network only. JSON bodies;
       `PATCH` bodies are JSON merge patches (`application/merge-patch+json`, RFC 7396).
     - **Merge patch semantics** (ADR-0075). An absent member keeps its value and nested objects merge member by
-      member; arrays and the policy `document` are replaced as a whole. `null` clears an optional member that has
+      member; arrays, the policy `document` and the ownership marker `managed_by` (ADR-0085) are replaced as a
+      whole. `null` clears an optional member that has
       no default; these members are typed as nullable in the `*Update` schemas and say so in their descriptions.
       `null` for a required member, for a member with a server default or for an object that the resource always
       has (for example `ApplicationUpdate.http`) fails with 422 `validation_failed` and a pointer to the member.
@@ -5276,7 +5277,8 @@ components:
     FilterManagedByTool:
       name: managed_by_tool
       in: query
-      description: Only resources whose `managed_by.tool` equals this value (ADR-0085).
+      description: Only resources whose `managed_by.tool` equals this value (ADR-0085). Filters combine with AND.
+        Clients must not rely on server-side filtering alone and check the marker of every returned item.
       schema:
         type: string
         minLength: 1
@@ -5286,7 +5288,9 @@ components:
       in: query
       description: Only resources whose `managed_by.id` equals this value (ADR-0085). A tool that lost track of a
         resource it created, for example after a crash between the create and the bookkeeping of its ID, finds it
-        with this filter instead of creating it again.
+        with this filter instead of creating it again. It may be used without `managed_by_tool`; filters combine
+        with AND, and a tool sends both because `id` values are opaque and only unique within one tool. Clients must
+        not rely on server-side filtering alone and check the marker of every returned item.
       schema:
         type: string
         minLength: 1
@@ -6545,8 +6549,9 @@ components:
             path: github.com/oapi-codegen/nullable
           x-go-type-skip-optional-pointer: true
           x-omitempty: true
-          description: Ownership marker (ADR-0085). Absent keeps it; an object replaces it (another tool takes the
-            resource over); `null` clears it, so the resource is no longer marked as managed by a tool. Go clients use
+          description: Ownership marker (ADR-0085). Absent keeps it; an object replaces it as a whole, with no
+            member-by-member merge, so a client sends the whole marker and an `id` it leaves out is cleared (another
+            tool takes the resource over); `null` clears it, so the resource is no longer marked as managed by a tool. Go clients use
             `nullable.Nullable`, so leaving the field unset never sends `null` by accident.
           required:
           - tool
@@ -7216,8 +7221,9 @@ components:
             path: github.com/oapi-codegen/nullable
           x-go-type-skip-optional-pointer: true
           x-omitempty: true
-          description: Ownership marker (ADR-0085). Absent keeps it; an object replaces it (another tool takes the
-            resource over); `null` clears it, so the resource is no longer marked as managed by a tool. Go clients use
+          description: Ownership marker (ADR-0085). Absent keeps it; an object replaces it as a whole, with no
+            member-by-member merge, so a client sends the whole marker and an `id` it leaves out is cleared (another
+            tool takes the resource over); `null` clears it, so the resource is no longer marked as managed by a tool. Go clients use
             `nullable.Nullable`, so leaving the field unset never sends `null` by accident.
           required:
           - tool
@@ -8465,9 +8471,11 @@ components:
             path: github.com/oapi-codegen/nullable
           x-go-type-skip-optional-pointer: true
           x-omitempty: true
-          description: Ownership marker (ADR-0085). Absent keeps it; an object replaces it (another tool takes the
-            resource over); `null` clears it, so the resource is no longer marked as managed by a tool. Go clients use
-            `nullable.Nullable`, so leaving the field unset never sends `null` by accident.
+          description: Ownership marker (ADR-0085). Absent keeps it; an object replaces it as a whole, with no
+            member-by-member merge, so a client sends the whole marker and an `id` it leaves out is cleared (another
+            tool takes the resource over); `null` clears it, so the resource is no longer marked as managed by a tool. Go clients use
+            `nullable.Nullable`, so leaving the field unset never sends `null` by accident. A change of the marker alone does not create a
+            new policy version; only a changed `document` does.
           required:
           - tool
           properties:

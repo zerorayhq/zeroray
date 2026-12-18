@@ -1593,7 +1593,7 @@ export type components = {
                 /** @description Verify the upstream certificate for protocol https (FR-ACC-07). Disabling it writes an audit entry. */
                 tls_verify?: boolean;
             };
-            /** @description Ownership marker (ADR-0085). Absent keeps it; an object replaces it (another tool takes the resource over); `null` clears it, so the resource is no longer marked as managed by a tool. Go clients use `nullable.Nullable`, so leaving the field unset never sends `null` by accident. */
+            /** @description Ownership marker (ADR-0085). Absent keeps it; an object replaces it as a whole, with no member-by-member merge, so a client sends the whole marker and an `id` it leaves out is cleared (another tool takes the resource over); `null` clears it, so the resource is no longer marked as managed by a tool. Go clients use `nullable.Nullable`, so leaving the field unset never sends `null` by accident. */
             managed_by?: {
                 id?: components["schemas"]["ManagedBy"]["id"];
                 tool: components["schemas"]["ManagedBy"]["tool"];
@@ -2346,7 +2346,7 @@ export type components = {
             document?: components["schemas"]["PolicyDocument"];
             /** @description A disabled policy denies (section 7.4). */
             enabled?: boolean;
-            /** @description Ownership marker (ADR-0085). Absent keeps it; an object replaces it (another tool takes the resource over); `null` clears it, so the resource is no longer marked as managed by a tool. Go clients use `nullable.Nullable`, so leaving the field unset never sends `null` by accident. */
+            /** @description Ownership marker (ADR-0085). Absent keeps it; an object replaces it as a whole, with no member-by-member merge, so a client sends the whole marker and an `id` it leaves out is cleared (another tool takes the resource over); `null` clears it, so the resource is no longer marked as managed by a tool. Go clients use `nullable.Nullable`, so leaving the field unset never sends `null` by accident. A change of the marker alone does not create a new policy version; only a changed `document` does. */
             managed_by?: {
                 id?: components["schemas"]["ManagedBy"]["id"];
                 tool: components["schemas"]["ManagedBy"]["tool"];
@@ -2480,7 +2480,7 @@ export type components = {
         RayGroupUpdate: {
             /** @description Absent keeps the value; `null` clears it. */
             description?: string | null;
-            /** @description Ownership marker (ADR-0085). Absent keeps it; an object replaces it (another tool takes the resource over); `null` clears it, so the resource is no longer marked as managed by a tool. Go clients use `nullable.Nullable`, so leaving the field unset never sends `null` by accident. */
+            /** @description Ownership marker (ADR-0085). Absent keeps it; an object replaces it as a whole, with no member-by-member merge, so a client sends the whole marker and an `id` it leaves out is cleared (another tool takes the resource over); `null` clears it, so the resource is no longer marked as managed by a tool. Go clients use `nullable.Nullable`, so leaving the field unset never sends `null` by accident. */
             managed_by?: {
                 id?: components["schemas"]["ManagedBy"]["id"];
                 tool: components["schemas"]["ManagedBy"]["tool"];
@@ -3204,9 +3204,9 @@ export type components = {
         FilterIdp: components["schemas"]["ResourceId"];
         FilterIssueSeverity: "critical" | "warning" | "info";
         FilterIssueState: "open" | "resolved";
-        /** @description Only resources whose `managed_by.id` equals this value (ADR-0085). A tool that lost track of a resource it created, for example after a crash between the create and the bookkeeping of its ID, finds it with this filter instead of creating it again. */
+        /** @description Only resources whose `managed_by.id` equals this value (ADR-0085). A tool that lost track of a resource it created, for example after a crash between the create and the bookkeeping of its ID, finds it with this filter instead of creating it again. It may be used without `managed_by_tool`; filters combine with AND, and a tool sends both because `id` values are opaque and only unique within one tool. Clients must not rely on server-side filtering alone and check the marker of every returned item. */
         FilterManagedById: string;
-        /** @description Only resources whose `managed_by.tool` equals this value (ADR-0085). */
+        /** @description Only resources whose `managed_by.tool` equals this value (ADR-0085). Filters combine with AND. Clients must not rely on server-side filtering alone and check the marker of every returned item. */
         FilterManagedByTool: string;
         FilterPolicy: components["schemas"]["ResourceId"];
         FilterPolicyKind: "policy" | "sub_policy";
@@ -4084,9 +4084,9 @@ export interface operations {
                 cursor?: components["parameters"]["Cursor"];
                 /** @description Maximum number of items in the page. */
                 limit?: components["parameters"]["Limit"];
-                /** @description Only resources whose `managed_by.id` equals this value (ADR-0085). A tool that lost track of a resource it created, for example after a crash between the create and the bookkeeping of its ID, finds it with this filter instead of creating it again. */
+                /** @description Only resources whose `managed_by.id` equals this value (ADR-0085). A tool that lost track of a resource it created, for example after a crash between the create and the bookkeeping of its ID, finds it with this filter instead of creating it again. It may be used without `managed_by_tool`; filters combine with AND, and a tool sends both because `id` values are opaque and only unique within one tool. Clients must not rely on server-side filtering alone and check the marker of every returned item. */
                 managed_by_id?: components["parameters"]["FilterManagedById"];
-                /** @description Only resources whose `managed_by.tool` equals this value (ADR-0085). */
+                /** @description Only resources whose `managed_by.tool` equals this value (ADR-0085). Filters combine with AND. Clients must not rely on server-side filtering alone and check the marker of every returned item. */
                 managed_by_tool?: components["parameters"]["FilterManagedByTool"];
                 policy_id?: components["parameters"]["FilterPolicy"];
                 protocol?: components["parameters"]["FilterProtocol"];
@@ -5996,9 +5996,9 @@ export interface operations {
                 kind?: components["parameters"]["FilterPolicyKind"];
                 /** @description Maximum number of items in the page. */
                 limit?: components["parameters"]["Limit"];
-                /** @description Only resources whose `managed_by.id` equals this value (ADR-0085). A tool that lost track of a resource it created, for example after a crash between the create and the bookkeeping of its ID, finds it with this filter instead of creating it again. */
+                /** @description Only resources whose `managed_by.id` equals this value (ADR-0085). A tool that lost track of a resource it created, for example after a crash between the create and the bookkeeping of its ID, finds it with this filter instead of creating it again. It may be used without `managed_by_tool`; filters combine with AND, and a tool sends both because `id` values are opaque and only unique within one tool. Clients must not rely on server-side filtering alone and check the marker of every returned item. */
                 managed_by_id?: components["parameters"]["FilterManagedById"];
-                /** @description Only resources whose `managed_by.tool` equals this value (ADR-0085). */
+                /** @description Only resources whose `managed_by.tool` equals this value (ADR-0085). Filters combine with AND. Clients must not rely on server-side filtering alone and check the marker of every returned item. */
                 managed_by_tool?: components["parameters"]["FilterManagedByTool"];
                 /** @description Case-insensitive substring match on name. */
                 q?: components["parameters"]["FilterQuery"];
@@ -6636,9 +6636,9 @@ export interface operations {
                 cursor?: components["parameters"]["Cursor"];
                 /** @description Maximum number of items in the page. */
                 limit?: components["parameters"]["Limit"];
-                /** @description Only resources whose `managed_by.id` equals this value (ADR-0085). A tool that lost track of a resource it created, for example after a crash between the create and the bookkeeping of its ID, finds it with this filter instead of creating it again. */
+                /** @description Only resources whose `managed_by.id` equals this value (ADR-0085). A tool that lost track of a resource it created, for example after a crash between the create and the bookkeeping of its ID, finds it with this filter instead of creating it again. It may be used without `managed_by_tool`; filters combine with AND, and a tool sends both because `id` values are opaque and only unique within one tool. Clients must not rely on server-side filtering alone and check the marker of every returned item. */
                 managed_by_id?: components["parameters"]["FilterManagedById"];
-                /** @description Only resources whose `managed_by.tool` equals this value (ADR-0085). */
+                /** @description Only resources whose `managed_by.tool` equals this value (ADR-0085). Filters combine with AND. Clients must not rely on server-side filtering alone and check the marker of every returned item. */
                 managed_by_tool?: components["parameters"]["FilterManagedByTool"];
             };
             header?: never;

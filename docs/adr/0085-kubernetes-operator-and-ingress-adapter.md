@@ -52,7 +52,14 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
    lacks.
    1. **`Application`** (namespaced) maps to `applications`. The spec is `ApplicationCreate` without its write-only
       members and ID references (decision 4). Two operator members replace the references. `rayGroupRef` names a
-      `RayGroup` in the same namespace, or holds `id` for a ray group that no custom resource manages.
+      `RayGroup` in the same namespace, or holds `id` for an external ray group (one that no custom resource
+      manages). An external ray group can be used only from the namespaces its entry in the operator
+      configuration admits: the cluster administrator lists external ray group IDs, each with
+      `allowedNamespaces` (a namespace selector, default: none). An ID that is not listed, or whose entry does not
+      admit the namespace, is refused with `Synced=False`, reason `RayGroupNotAllowed`, and nothing is written.
+      That is the same consent model as for a `ClusterAccessPolicy` (decision 3.2): an application editor can
+      publish only through ray groups made usable in their namespace, never through any ray group of the
+      estate.
       `policyRef` names an `AccessPolicy` in the same namespace or a `ClusterAccessPolicy`. With `policyRef` the
       operator also assigns the policy (`PUT /applications/{id}/policy`). Without it the application stays
       unassigned and therefore denied.
@@ -75,8 +82,13 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
       creates one ray enrollment token (`POST /enrollment-tokens`, kind `ray`, the group's ID, lifetime 1 hour,
       at most 24 hours by section 4.5). It writes the token to the key `<pod name>` of the Secret
       `<name>-ray-enrollment` in that namespace. The pod reads it with `ZERORAY_ENROLLMENT_TOKEN_FILE=/etc/zeroray/enrollment/$(POD_NAME)`,
-      so the ray image needs no change. When the token reports `used` with `used_by`, the operator records the
-      ray ID per ordinal in `.status.rays` and removes the key. When an unused token expires, it is replaced.
+      so the ray image needs no change. The key name is only a delivery address, not proof of identity: every
+      pod that can read the Secret could read every key. The operator therefore records the token ID it issued
+      per ordinal in `.status.rays`. When that token reports `used`, it takes the ray from `used_by` and accepts
+      it for the ordinal only if the ray's `ray_group_id` is the group's and its reported `hostname` is the pod
+      name of that ordinal. Then it records the ray ID per ordinal and removes the key. A ray that does not match
+      (for example a pod that used another ordinal's token) is revoked and deleted, a warning Event is emitted, and
+      a new token is issued for the ordinal. When an unused token expires, it is replaced.
       Scaling down revokes and deletes the ray of each removed ordinal (`POST /rays/{id}:revoke`, then
       `DELETE`). If an ordinal's identity volume is lost, the operator revokes the old ray before it issues a
       new token, so one ordinal never has two live rays. Tokens appear only in that Secret, never in logs,
@@ -126,15 +138,34 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
    - **Identity and adoption.** Every resource the operator writes carries
      `managed_by: {tool: kubernetes-operator, id: <instance>/<namespace>/<Kind>/<name>}`. `<instance>` is the
      operator's configured instance name, unique per installation (open question 3), and `<namespace>` is empty
-     for cluster-scoped kinds. Before a create, the operator lists the collection with `managed_by_id`. If it
-     finds exactly one match, it adopts it: the operator crashed after the create and before it wrote the ID.
-     More than one match is a conflict. The annotation `zeroray.io/adopt-id: <id>` takes over an existing
-     resource, but only if no tool manages it or the same `id` does.
+     for cluster-scoped kinds. Before a create, the operator lists the collection with `managed_by_tool` and
+     `managed_by_id`. If it finds exactly one match, it adopts it: the operator crashed after the create and
+     before it wrote the ID. More than one match is a conflict.
+   - **Adoption of existing resources is off by default.** A namespace user must not be able to take over a
+     resource that someone else created, because the operator would then rewrite, for example, its
+     `target.host` or policy `document` with its own Admin API token. The annotation
+     `zeroray.io/adopt-id: <id>` is honoured only in one of two cases, and otherwise ignored with
+     `Synced=False`, reason `OwnershipConflict`, and nothing is written:
+     1. the resource already carries `managed_by` with `tool: kubernetes-operator` and exactly the `id` of this
+        custom resource (this operator's instance, the CR's namespace, kind and name). A ZeroRay administrator
+        places that marker through the Admin API (or the admin UI) as the hand-over; or
+     2. the resource's ID is listed for adoption in the operator configuration, which only the cluster
+        administrator sets (with the namespace and name of the CR that may adopt it).
+
+     A resource without a marker, or with any other marker, is never adopted through the annotation alone.
+   - **No trust in server-side filtering.** The operator checks every item of a list result itself and ignores
+     each one whose `managed_by.tool` is not `kubernetes-operator` or whose `managed_by.id` is not exactly the
+     expected one. A server that ignores the filters (older than `admin.yaml` 1.1.0, or before #312 lands)
+     therefore cannot make it adopt a foreign resource. If a write response does not carry the `managed_by` the
+     operator sent, the server does not support the marker: the operator sets `Synced=False`, reason
+     `ServerUnsupported`, and stops writing that object. It tries again only at the next spec change or
+     periodic resync, and the condition stays until a write response carries the marker.
    - **Status.** `.status.id`, `.status.etag`, `.status.observedGeneration`, `.status.lastSyncTime` and the
      conditions `Synced` and `Ready`, each with `observedGeneration`. `Synced` is true when the last reconcile
      of this generation wrote the spec to ZeroRay. Otherwise its reason is one of `ApiError` (with the problem
      `code` and `detail`, never a secret), `DependencyNotReady`, `OwnershipConflict`, `PolicyNotAllowed`,
-     `SecretNotFound`, `Unauthorized` or `Forbidden`. `Ready` is true when the object is usable:
+     `RayGroupNotAllowed`, `SecretNotFound`, `ServerUnsupported`, `Unauthorized` or
+     `Forbidden`. `Ready` is true when the object is usable:
      - Application: synced, and its ray group and policy are ready.
      - Policy kinds: synced and enabled.
      - RayGroup: synced, and with in-cluster rays at least one of them online.
@@ -154,12 +185,22 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
      anywhere.
    - **Ownership conflict.** If the resource's `managed_by` names another tool or another `id`, the operator
      stops writing it (`Synced=False`, reason `OwnershipConflict`) and never takes it back silently. If someone
-     cleared the marker, that counts as drift and the marker is restored.
-   - **Delete.** When the CR is deleted, the operator sends `DELETE` with a fresh `If-Match`. A `404` counts as
-     done. A refusal (`409`, for example a ray group that applications still use) keeps the finalizer and
-     retries with backoff. The annotation `zeroray.io/deletion-policy: Retain` makes it clear `managed_by`
-     (`null`) instead, so the resource stays in ZeroRay unmanaged. For a RayGroup with in-cluster rays, the rays
-     are revoked first.
+     cleared the marker of a resource whose ID is in this CR's `.status.id`, that counts as drift and the
+     marker is restored (except while deleting, see below).
+   - **Delete.** When the CR is deleted, the operator reads the resource again and sends `DELETE` with that
+     read's `If-Match`. A `404` counts as done. A refusal (`409`, for example a ray group that applications
+     still use) keeps the finalizer and retries with backoff. The annotation
+     `zeroray.io/deletion-policy: Retain` makes it clear `managed_by` (`null`) instead, so the resource stays in
+     ZeroRay unmanaged. Before the `DELETE` and before the Retain clear, the operator checks the marker of that
+     fresh read: if it no longer names `kubernetes-operator` and exactly this CR's `id` (someone took the
+     resource over or cleared the marker), it neither deletes nor clears, sets `OwnershipConflict`, emits a
+     warning Event and removes the finalizer, so a resource that another owner now holds is never deleted. For
+     a RayGroup with in-cluster rays, the rays are revoked first.
+   - **Manual escape.** If the operator cannot finish (Admin API unreachable, token revoked, operator
+     uninstalled), a cluster administrator removes the finalizer by hand
+     (`kubectl patch ... --type=merge -p '{"metadata":{"finalizers":null}}'`). The effect is that of `Retain`
+     without the clear: the resource stays in ZeroRay and keeps its marker until an administrator clears it in
+     the admin UI or the Admin API. The guide (#316) documents this procedure.
    - **Order.** References are resolved through the referenced CR's `.status.id`. Until it exists the reason is
      `DependencyNotReady`. Application → RayGroup and policy, and policy assignment after both exist.
    - `429` and `503` honour `Retry-After`. Errors back off per object (controller-runtime's rate limiter).
@@ -175,8 +216,11 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
    RayGroup), `zeroray-policy-editor` (AccessPolicy, ClusterAccessPolicy) and `zeroray-viewer`. Inside the
    cluster, the policy author's consent of decision 3.2 (namespace scope, `allowedNamespaces`) takes the place
    of a Policy Administrator assigning each policy by hand. An application editor can assign only policies made
-   usable in their namespace (open question 6). Tokens expire within 365 days. The operator reads them again
+   usable in their namespace (open question 6) and publish only through ray groups of their namespace or
+   external ray groups listed for it (decision 3.1). Tokens expire within 365 days. The operator reads them again
    when the Secret changes, exposes the expiry as a metric, and emits a warning Event 30 days before expiry.
+   Both token Secrets live in the operator's own namespace, and the chart's RBAC lets only the operator's
+   ServiceAccount read them (no Role of the operator namespace grants Secret access to anyone else).
 
 8. **Ownership marker (contract change #311).** `admin.yaml` 1.0.0 → 1.1.0, additive (ADR-0083):
    - schema `ManagedBy` `{tool, id}`: `tool` is required and is a lowercase DNS label (`kubernetes-operator`,
@@ -184,7 +228,17 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
      characters;
    - optional `managed_by` on `Application`, `Policy`, `RayGroup` and their create schemas; clearable with `null`
      on their update schemas (ADR-0075 list extended);
-   - exact-match filters `managed_by_tool` and `managed_by_id` on the three list operations.
+   - **merge patch exception.** Unlike other nested objects, which merge member by member (ADR-0075 decision 3),
+     a `managed_by` object in a merge patch replaces the stored marker as a whole, like arrays and the policy
+     `document`. A marker is one claim; merging `{tool}` into another tool's `{tool, id}` would produce a claim
+     that no tool made. The top-level conventions of `admin.yaml` list it with the members replaced as a whole.
+     Every client sends the marker whole: the operator, the provider, and the admin UI (WS7, #312) when an
+     administrator edits or hands over a marker;
+   - exact-match filters `managed_by_tool` and `managed_by_id` on the three list operations. Filters combine
+     with AND. `managed_by_id` may be used alone, but `id` values are opaque and unique only within one tool, so
+     a tool sends both. Clients check every returned item anyway (decision 6);
+   - a `PolicyUpdate` that changes only `managed_by` does not create a new immutable policy version. Only a
+     changed `document` does, as before.
 
    The marker is data. The Admin API stores, returns and audits it and does not restrict writes to managed
    resources. **The admin UI warns and asks for confirmation** before it changes or deletes a managed resource,
@@ -224,7 +278,11 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
       `zeroray.io/v1alpha1` with no Admin API counterpart, because it configures the adapter) with:
       - `allowedNamespaces` (a namespace selector, default: none): Ingresses in other namespaces are ignored
         with an Event;
-      - `defaultRayGroupRef` (namespace and name);
+      - `defaultRayGroupRef`: a `RayGroup` (namespace and name) or an external ray group ID. The generated
+        `Application` goes through the same consent check as any other: a `RayGroup` of another namespace is not
+        allowed (a `rayGroupRef` names only a RayGroup of its own namespace), and an external ID must admit the
+        Ingress's namespace in the operator configuration (decision 3.1), otherwise `RayGroupNotAllowed`. Setting
+        the parameters is a cluster administrator's act, but it does not bypass the ray group consent;
       - `clusterAccessPolicies`: the `ClusterAccessPolicy` names that Ingresses of this class may use. Each
         policy's own `allowedNamespaces` must admit the namespace too.
     - **Mapping.** Each host rule of an Ingress becomes one `Application` CR, owned by the Ingress through an
@@ -247,6 +305,7 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
       - another path or path type, or several backends;
       - `defaultBackend`;
       - no policy annotation, a policy that does not exist, or a policy that is not allowed in the namespace;
+      - a ray group (annotation or default) that is not allowed in the namespace;
       - a namespace that the class does not allow;
       - remote protocols (RDP, SSH, VNC, telnet), which stay `Application`-only.
 
@@ -276,8 +335,14 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
       2. Check them in the Admin API, with `managed_by` set.
       3. Run flow A through both applications.
       4. Change one application through the Admin API and wait until the operator corrects the drift.
-      5. Run the guard cases (other host, other path, no policy, namespace not allowed).
-      6. Delete everything, and require that nothing is left in the API and that the in-cluster ray is revoked.
+      5. Run the guard cases (other host, other path, no policy, namespace not allowed, ray group not allowed).
+      6. Run the ownership guards: an `adopt-id` annotation on an unmarked resource and on a resource marked by
+         another tool or another `id` is refused with `OwnershipConflict` and the resource is unchanged; an
+         `adopt-id` for a resource that an administrator marked for this CR, and one listed in the operator
+         configuration, is adopted; an external `rayGroupRef.id` that is not listed for the namespace reports
+         `RayGroupNotAllowed`; a resource whose marker was handed to another tool is neither deleted nor cleared
+         when its CR is deleted.
+      7. Delete everything, and require that nothing is left in the API and that the in-cluster ray is revoked.
     - **Feature tour** (ADR-0061): a new area `kubernetes` (`test/e2e/tour/catalogue/kubernetes.yaml`,
       `scenarios/kubernetes/`) with operator application, in-cluster ray group, Ingress and the managed-resource
       warning in the admin UI. Each feature is `status: planned` until its phase lands.
@@ -300,19 +365,34 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
       guards of decision 11.
 
     It also adds the operator's paths to section 10 (WS1: `cmd/operator/`, `internal/operator/`; WS12:
-    `deploy/helm/zeroray-operator/`; WS0: `api/crd/`, `internal/contracts/crdgen/`).
+    `deploy/helm/zeroray-operator/`; WS0: `api/crd/`, `internal/contracts/crdgen/`). No pull request of phase 2
+    or later (#313 onwards) merges operator, generator or chart code before the specification carries these
+    section 10 paths and FR-ADM-08 and FR-ADM-09, so path ownership and requirement traceability cover it from
+    the first line.
 
 ## Consequences
 
 - One contract, three clients. The admin UI, the OpenTofu provider and the operator all use Admin API v1, and the
   CRDs cannot drift from it, because they are generated from it and the coverage test notices new resources. A
   new Admin API member appears in the CRDs with the next `make generate`.
-- `admin.yaml` gains `managed_by` (1.1.0). Handlers ignore the member until #312 lands. ADR-0083 makes it
+- `admin.yaml` gains `managed_by` (1.1.0). Handlers ignore the member until #312 lands; the operator detects
+  that (decision 6, `ServerUnsupported`) instead of trusting the filters. ADR-0083 makes it
   permanent within v1: it can be deprecated, never removed.
 - Separation of duties inside a cluster rests on Kubernetes RBAC and on the policy author's consent rules
   (decisions 3.2, 7 and 11). A cluster administrator can grant themselves every role there. That is inherent in
   delegating to a cluster and is stated in the guide. ZeroRay's audit log still attributes every change to the
   operator's token.
+- **Token custody.** One operator pod holds both the System Administrator and the Policy Administrator token.
+  Someone who compromises that pod, or who can read Secrets in the operator namespace, holds both roles, so
+  inside the operator the split of section 5.9 is a split of authority by kind, not of custody. The residual
+  risk is accepted for v1.0 and stated in the guide: run the operator in a dedicated namespace, restrict
+  Secret access there to the cluster administrator, and leave the Policy Administrator token out where
+  policies are managed elsewhere (decision 7).
+- **Shared enrollment Secret.** All enrollment tokens of a RayGroup are keys of one Secret in its namespace.
+  Whoever can read Secrets in that namespace can enrol a ray into that group, so such readers are trusted at
+  ray level for that group. Tokens live at most an hour and are consumed once, and the operator matches each
+  enrolled ray to its ordinal by `used_by` and the pod's reported hostname, not by key name, and revokes any
+  ray that does not match (decision 3.4). The guide says so.
 - The operator needs network access to the Admin API, which is reachable from the management network only
   (FR-ADM-01). A cluster that runs the operator must be on that network or reach it through an approved path.
   The guide says so.
