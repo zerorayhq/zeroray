@@ -137,28 +137,38 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
    - **Finalizer** `zeroray.io/finalizer` is added before the first create.
    - **Identity and adoption.** Every resource the operator writes carries
      `managed_by: {tool: kubernetes-operator, id: <instance>/<namespace>/<Kind>/<name>}`. `<instance>` is the
-     operator's configured instance name, unique per installation (open question 3), and `<namespace>` is empty
-     for cluster-scoped kinds. Before a create, the operator lists the collection with `managed_by_tool` and
-     `managed_by_id`. If it finds exactly one match, it adopts it: the operator crashed after the create and
-     before it wrote the ID. More than one match is a conflict.
+     operator's configured instance name, unique per installation (open question 3, which also covers why a
+     collision is a security risk), and `<namespace>` is empty for cluster-scoped kinds. Before a create, the
+     operator lists the collection with `managed_by_tool` and `managed_by_id`. If it finds exactly one match
+     that passes the client-side check below, it adopts it: either the operator crashed after the create and
+     before it wrote the ID, or an administrator handed the resource over (case 1 below). More than one match
+     is a conflict.
    - **Adoption of existing resources is off by default.** A namespace user must not be able to take over a
      resource that someone else created, because the operator would then rewrite, for example, its
-     `target.host` or policy `document` with its own Admin API token. The annotation
-     `zeroray.io/adopt-id: <id>` is honoured only in one of two cases, and otherwise ignored with
-     `Synced=False`, reason `OwnershipConflict`, and nothing is written:
+     `target.host` or policy `document` with its own Admin API token. An existing resource is adopted only in
+     one of two cases:
      1. the resource already carries `managed_by` with `tool: kubernetes-operator` and exactly the `id` of this
         custom resource (this operator's instance, the CR's namespace, kind and name). A ZeroRay administrator
-        places that marker through the Admin API (or the admin UI) as the hand-over; or
+        places that marker through the Admin API (or the admin UI) as the hand-over. No annotation is needed:
+        placing the marker is the consent, and the ordinary pre-create lookup above finds the resource; or
      2. the resource's ID is listed for adoption in the operator configuration, which only the cluster
-        administrator sets (with the namespace and name of the CR that may adopt it).
+        administrator sets (with the namespace and name of the CR that may adopt it), and the CR carries the
+        annotation `zeroray.io/adopt-id: <id>` naming that ID. This case adopts only a resource without a
+        marker or one already marked for this CR. A resource that another tool or another `id` claims is not
+        taken over through the allowlist: that needs a marker change through the Admin API first (case 1).
 
-     A resource without a marker, or with any other marker, is never adopted through the annotation alone.
+     Any other `adopt-id` annotation is ignored with `Synced=False`, reason `OwnershipConflict`, and nothing is
+     written. A resource without a marker, or with any other marker, is never adopted through the annotation
+     alone.
    - **No trust in server-side filtering.** The operator checks every item of a list result itself and ignores
      each one whose `managed_by.tool` is not `kubernetes-operator` or whose `managed_by.id` is not exactly the
      expected one. A server that ignores the filters (older than `admin.yaml` 1.1.0, or before #312 lands)
-     therefore cannot make it adopt a foreign resource. If a write response does not carry the `managed_by` the
-     operator sent, the server does not support the marker: the operator sets `Synced=False`, reason
-     `ServerUnsupported`, and stops writing that object. It tries again only at the next spec change or
+     therefore cannot make it adopt a foreign resource. Before the first create of an object, a filtered list
+     result that contains an item failing this check proves that the server ignores the filters: the operator
+     sets `Synced=False`, reason `ServerUnsupported`, before it writes anything. If a write response does not
+     carry the `managed_by` the operator sent, the server does not support the marker either: the operator sets
+     the same reason and stops writing that object. It still records `.status.id` from a successful create, so
+     the resource is never orphaned and never created twice. It tries again only at the next spec change or
      periodic resync, and the condition stays until a write response carries the marker.
    - **Status.** `.status.id`, `.status.etag`, `.status.observedGeneration`, `.status.lastSyncTime` and the
      conditions `Synced` and `Ready`, each with `observedGeneration`. `Synced` is true when the last reconcile
@@ -175,7 +185,8 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
      10 minutes by default, because the Admin API has no watch), the operator reads the resource (`GET`, which
      also gives the `ETag`). It compares the members the CRD exposes with the desired state and sends one merge
      patch with that `ETag` in `If-Match`. An absent clearable member is sent as `null` (ADR-0075), and an absent
-     defaulted member as its default. A `412` means a concurrent change and is retried at once with a new read.
+     defaulted member as its default. A `412` means a concurrent change and is retried at once with a new read,
+     which runs the ownership check again.
      The operator never writes without `If-Match`. Every correction of a change made elsewhere emits the Event
      `DriftCorrected` with the member paths (no values). ZeroRay's audit log records it as a change by the
      operator's API token (FR-AUD-02).
@@ -194,13 +205,22 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
      ZeroRay unmanaged. Before the `DELETE` and before the Retain clear, the operator checks the marker of that
      fresh read: if it no longer names `kubernetes-operator` and exactly this CR's `id` (someone took the
      resource over or cleared the marker), it neither deletes nor clears, sets `OwnershipConflict`, emits a
-     warning Event and removes the finalizer, so a resource that another owner now holds is never deleted. For
-     a RayGroup with in-cluster rays, the rays are revoked first.
+     warning Event, logs at `warn` with the resource ID and the marker's `tool` and `id`, counts
+     `zeroray_operator_released_resources_total{kind,reason}`, and removes the finalizer, so a resource that
+     another owner now holds is never deleted. The guide (#316) states that clearing the marker while its CR is
+     being deleted leaves the resource live in ZeroRay. A `412` on the `DELETE` or on the Retain clear is never
+     retried blindly: the operator reads the resource again and runs the marker check again before the next
+     attempt. If `.status.id` is empty (the operator crashed before it recorded the ID, or the CR was created
+     again after a manual escape), the operator looks the resource up with the same checked marker list as
+     before a create, and deletes or clears what it finds before it removes the finalizer. For a RayGroup with
+     in-cluster rays, the rays are revoked first.
    - **Manual escape.** If the operator cannot finish (Admin API unreachable, token revoked, operator
      uninstalled), a cluster administrator removes the finalizer by hand
      (`kubectl patch ... --type=merge -p '{"metadata":{"finalizers":null}}'`). The effect is that of `Retain`
      without the clear: the resource stays in ZeroRay and keeps its marker until an administrator clears it in
-     the admin UI or the Admin API. The guide (#316) documents this procedure.
+     the admin UI or the Admin API. Because the marker still carries the CR's `id`, a new CR with the same
+     namespace, kind and name would adopt the resource (case 1 of adoption). The guide (#316) documents this
+     procedure and recommends clearing the marker after a manual escape unless that re-adoption is wanted.
    - **Order.** References are resolved through the referenced CR's `.status.id`. Until it exists the reason is
      `DependencyNotReady`. Application → RayGroup and policy, and policy assignment after both exist.
    - `429` and `503` honour `Retry-After`. Errors back off per object (controller-runtime's rate limiter).
@@ -241,9 +261,10 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
      changed `document` does, as before.
 
    The marker is data. The Admin API stores, returns and audits it and does not restrict writes to managed
-   resources. **The admin UI warns and asks for confirmation** before it changes or deletes a managed resource,
-   and names the tool and the `id` (proposal; open question 1). Further kinds get the marker through further
-   additive changes when they get a CRD.
+   resources. **The admin UI shows a managed resource as managed**, naming the tool and the `id`, and allows
+   edits and deletion only after an explicit warning and confirmation that the next sync of that tool will
+   overwrite the change (owner decision 2026-12-18, open question 1). Further kinds get the marker through
+   further additive changes when they get a CRD.
 
 9. **Coexistence with the OpenTofu provider.** One tool owns a resource. Both are thin clients of Admin API v1
    and share its compatibility promise. The provider suits infrastructure as code outside the cluster, and the
@@ -337,9 +358,10 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
       4. Change one application through the Admin API and wait until the operator corrects the drift.
       5. Run the guard cases (other host, other path, no policy, namespace not allowed, ray group not allowed).
       6. Run the ownership guards: an `adopt-id` annotation on an unmarked resource and on a resource marked by
-         another tool or another `id` is refused with `OwnershipConflict` and the resource is unchanged; an
-         `adopt-id` for a resource that an administrator marked for this CR, and one listed in the operator
-         configuration, is adopted; an external `rayGroupRef.id` that is not listed for the namespace reports
+         another tool or another `id` is refused with `OwnershipConflict` and the resource is unchanged; a
+         resource that an administrator marked for this CR is adopted without an annotation; an unmarked
+         resource listed in the operator configuration is adopted through `adopt-id`, and a listed resource
+         that another tool claims is not; an external `rayGroupRef.id` that is not listed for the namespace reports
          `RayGroupNotAllowed`; a resource whose marker was handed to another tool is neither deleted nor cleared
          when its CR is deleted.
       7. Delete everything, and require that nothing is left in the API and that the in-cluster ray is revoked.
@@ -352,7 +374,7 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
     | Phase | Issue | Owner (primary, others) | Content |
     | --- | --- | --- | --- |
     | 0 | #311 | WS0 | This ADR and the contract change of decision 8 |
-    | 1 | #312 | WS1, WS3, WS7 | `managed_by` stored, filtered and audited; admin UI warning |
+    | 1 | #312 | WS1, WS3, WS7 | `managed_by` stored, filtered and audited; replaced as a whole in a merge patch, and a `PolicyUpdate` that changes only `managed_by` creates no new policy version (tests name FR-ADM-03); admin UI shows managed resources with tool and `id`, and edits and deletes them only after a warning and confirmation that the next sync overwrites the change (open question 1) |
     | 2 | #313 | WS1, WS0, WS12 | CRD generator and CRDs; operator core for Application, AccessPolicy, ClusterAccessPolicy, RayGroup (no in-cluster rays); chart; k3d job |
     | 3 | #314 | WS1, WS5, WS12 | RayGroup in-cluster rays with automatic enrollment, NetworkPolicy |
     | 4 | #315 | WS1, WS0, WS12 | Ingress adapter |
@@ -408,15 +430,19 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
 
 ## Open questions for the owner
 
-1. **Managed resources in the admin UI: warn or block?** Proposal: warn and ask for confirmation (decision 8),
-   because an administrator must be able to act in an incident even when the cluster is unavailable. Blocking
-   in the admin UI alone is possible later without a contract change. Enforcing it in the Admin API would be a
-   semantic change: it would have to land before the 1.0.0 baseline (ADR-0083 decision 5), or be opt-in, for
-   example a header that a tool sends.
+1. **Managed resources in the admin UI: warn or block?** *Decided by the owner on 2026-12-18:* warn. The admin
+   UI shows a resource with a `managed_by` marker as managed, naming the tool, and allows edits only after an
+   explicit warning and confirmation that the next sync will overwrite them. The Admin API does not block
+   writes. An administrator can thus act in an incident even when the cluster is unavailable. Implemented in
+   phase 1 (#312, WS7).
 2. **API group domain.** `zeroray.io` assumes the project controls that domain. If it does not, which domain?
 3. **Instance name.** Should the operator's `<instance>` in `managed_by.id` default to the UID of the
    `kube-system` namespace (unique, but opaque in the admin UI) or be required in the chart values (readable,
-   but can collide)? Proposal: required, with a chart check that it is set.
+   but can collide)? Uniqueness is security-relevant: two operators with the same instance name, for example
+   in two clusters, produce the same `id` for CRs with the same namespace, kind and name, so each would adopt,
+   rewrite and delete the other's resources. Proposal: a required chart value, to which the chart appends a
+   UID suffix (the `kube-system` namespace UID) by default; the chart checks that the value is set, and the
+   guide warns against disabling the suffix or reusing a name across clusters.
 4. **Custom hostnames** (#308 gap 1): a separate feature request (per-host ACME certificates and DNS guidance),
    or out of scope for v1.x?
 5. **Sub-policy references by name.** Policy documents reference sub-policies by ID. Is a later, additive

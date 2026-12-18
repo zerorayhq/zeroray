@@ -59,7 +59,7 @@ The specification names the media type and is silent on which members can be cle
    type entra and absent otherwise. Resetting a defaulted member to its default with `null` is a possible later
    additive change.
 3. **Arrays and the policy `document` are replaced as a whole**, as RFC 7396 does for arrays; nested objects merge
-   member by member.
+   member by member. See ADR-0085 for the `managed_by` exception (replaced as a whole).
 4. **Go clients can send null.** Every clearable member is generated as `nullable.Nullable[T]` with `omitempty`
    (`x-go-type`, `x-go-type-skip-optional-pointer`, `x-omitempty`), the pattern of ADR-0050 and ADR-0069, so a Go
    client that leaves a member unset never sends it, and `SetNull` sends `null`. The two clearable objects get
