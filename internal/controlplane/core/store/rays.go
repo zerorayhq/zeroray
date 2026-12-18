@@ -12,16 +12,21 @@ type RayGroup struct {
 	ID          string
 	Name        string
 	Description *string
-	Version     int64
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	// ManagedBy is the ownership marker (ADR-0085); nil when no tool
+	// manages the group.
+	ManagedBy *ManagedBy
+	Version   int64
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
-const groupColumns = `id::text, name, description, row_version, created_at, updated_at`
+const groupColumns = `id::text, name, description, managed_by_tool, managed_by_id, row_version, created_at, updated_at`
 
 func scanGroup(row pgx.Row) (RayGroup, error) {
 	var g RayGroup
-	err := row.Scan(&g.ID, &g.Name, &g.Description, &g.Version, &g.CreatedAt, &g.UpdatedAt)
+	var mbTool, mbID *string
+	err := row.Scan(&g.ID, &g.Name, &g.Description, &mbTool, &mbID, &g.Version, &g.CreatedAt, &g.UpdatedAt)
+	g.ManagedBy = scanManagedBy(mbTool, mbID)
 	return g, mapErr(err)
 }
 
@@ -37,9 +42,13 @@ func GetRayGroup(ctx context.Context, q Querier, id string, forUpdate bool) (Ray
 	return scanGroup(q.QueryRow(ctx, sql, id))
 }
 
-// ListRayGroups returns one page of groups ordered by ID.
-func ListRayGroups(ctx context.Context, q Querier, p Page) ([]RayGroup, error) {
-	rows, err := q.Query(ctx, `SELECT `+groupColumns+` FROM ray_groups WHERE id > $1 ORDER BY id LIMIT $2`, afterID(p), p.Limit)
+// ListRayGroups returns one page of groups ordered by ID, narrowed by the
+// ownership marker filter f.
+func ListRayGroups(ctx context.Context, q Querier, p Page, f ManagedByFilter) ([]RayGroup, error) {
+	rows, err := q.Query(ctx, `SELECT `+groupColumns+` FROM ray_groups WHERE id > $1
+		AND ($3::text IS NULL OR managed_by_tool = $3)
+		AND ($4::text IS NULL OR managed_by_id = $4)
+		ORDER BY id LIMIT $2`, afterID(p), p.Limit, f.Tool, f.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -57,15 +66,18 @@ func AllRayGroups(ctx context.Context, q Querier) ([]RayGroup, error) {
 
 // InsertRayGroup inserts a group.
 func InsertRayGroup(ctx context.Context, q Querier, g RayGroup) (RayGroup, error) {
-	return scanGroup(q.QueryRow(ctx, `INSERT INTO ray_groups (id, name, description) VALUES ($1, $2, $3)
-		RETURNING `+groupColumns, g.ID, g.Name, g.Description))
+	return scanGroup(q.QueryRow(ctx, `INSERT INTO ray_groups (id, name, description, managed_by_tool, managed_by_id)
+		VALUES ($1, $2, $3, $4, $5)
+		RETURNING `+groupColumns, g.ID, g.Name, g.Description, g.ManagedBy.tool(), g.ManagedBy.id()))
 }
 
-// UpdateRayGroup writes name and description and increments the
-// version.
+// UpdateRayGroup writes name, description and the ownership marker and
+// increments the version.
 func UpdateRayGroup(ctx context.Context, q Querier, g RayGroup) (RayGroup, error) {
 	return scanGroup(q.QueryRow(ctx, `UPDATE ray_groups SET name = $2, description = $3,
-		row_version = row_version + 1, updated_at = now() WHERE id = $1 RETURNING `+groupColumns, g.ID, g.Name, g.Description))
+		managed_by_tool = $4, managed_by_id = $5,
+		row_version = row_version + 1, updated_at = now() WHERE id = $1 RETURNING `+groupColumns,
+		g.ID, g.Name, g.Description, g.ManagedBy.tool(), g.ManagedBy.id()))
 }
 
 // DeleteRayGroup deletes a group; ErrInUse while rays or

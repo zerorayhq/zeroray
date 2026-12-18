@@ -115,7 +115,7 @@ func (s *Service) loadUsage(ctx context.Context) (usage, error) {
 	}
 	after := ""
 	for {
-		recs, err := s.store.ListPolicies(ctx, "", "", after, 500)
+		recs, err := s.store.ListPolicies(ctx, PolicyFilter{}, after, 500)
 		if err != nil {
 			return u, err
 		}
@@ -141,6 +141,7 @@ func toAPI(r PolicyRecord, u *usage) (adminapi.Policy, error) {
 		Id: ptr(apiID(r.ID)), Name: r.Name, Kind: adminapi.PolicyKind(r.Kind), Enabled: r.Enabled, Document: doc,
 		Version: ptr(r.Version), Etag: ptr(etagOf(r.Revision)),
 		CreatedAt: ptr(r.CreatedAt.UTC()), UpdatedAt: ptr(r.UpdatedAt.UTC()),
+		ManagedBy: managedByToAPI(r.ManagedBy),
 	}
 	if r.Description != "" {
 		p.Description = ptr(r.Description)
@@ -195,14 +196,14 @@ func (s *Service) ListPolicies(ctx context.Context, req adminapi.ListPoliciesReq
 			prob(400, "bad-request", "Bad request", "invalid_parameter", "Invalid cursor.", nil))}, nil
 	}
 	limit := pageLimit(req.Params.Limit)
-	kind, q := "", ""
+	f := PolicyFilter{ManagedByTool: req.Params.ManagedByTool, ManagedByID: req.Params.ManagedById}
 	if req.Params.Kind != nil {
-		kind = string(*req.Params.Kind)
+		f.Kind = string(*req.Params.Kind)
 	}
 	if req.Params.Q != nil {
-		q = *req.Params.Q
+		f.Query = *req.Params.Q
 	}
-	recs, err := s.store.ListPolicies(ctx, kind, q, after, limit+1)
+	recs, err := s.store.ListPolicies(ctx, f, after, limit+1)
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +249,7 @@ func (s *Service) CreatePolicy(ctx context.Context, req adminapi.CreatePolicyReq
 	now := s.now().UTC().Truncate(time.Millisecond)
 	rec := PolicyRecord{
 		ID: id, Name: b.Name, Kind: string(b.Kind), Enabled: enabled, Version: 1, Revision: 1, Document: raw,
-		CreatedAt: now, UpdatedAt: now, UpdatedBy: s.actor(ctx),
+		CreatedAt: now, UpdatedAt: now, UpdatedBy: s.actor(ctx), ManagedBy: managedByFromAPI(b.ManagedBy),
 	}
 	if b.Description != nil {
 		rec.Description = *b.Description
@@ -379,6 +380,9 @@ func (s *Service) UpdatePolicy(ctx context.Context, req adminapi.UpdatePolicyReq
 	if b.Enabled != nil {
 		next.Enabled = *b.Enabled
 	}
+	// The marker is replaced as a whole and never creates a new version
+	// (ADR-0085 decision 8); only a changed document does.
+	patchManagedBy(&next.ManagedBy, b.ManagedBy)
 	newVersion := false
 	if b.Document != nil {
 		raw, err := marshalDocument(b.Document)

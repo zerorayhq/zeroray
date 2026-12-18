@@ -81,7 +81,7 @@ func (r Reader) ListRayGroups(ctx context.Context, opts contracts.ListOptions) (
 	if err != nil {
 		return out, err
 	}
-	rows, err := store.ListRayGroups(ctx, r.S.Store.Pool, page)
+	rows, err := store.ListRayGroups(ctx, r.S.Store.Pool, page, store.ManagedByFilter{})
 	if err != nil {
 		return out, err
 	}
