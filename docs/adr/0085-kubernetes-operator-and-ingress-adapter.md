@@ -1,0 +1,349 @@
+# ADR-0085: Kubernetes operator and Ingress adapter
+
+- **Status:** proposed (review on the pull request; the open questions at the end need an owner decision)
+- **Date:** 2026-12-18
+- **Workstream:** WS0 (design, contract IF-1, CRD generator), implemented by WS1 (operator), WS3 (policies), WS7
+  (admin UI), WS12 (chart, images, k3d jobs) and WS13 (guide, feature tour)
+- **Issues:** #272 (epic: Kubernetes CRDs and operator), #308 (Ingress adapter), contract change #311; phases
+  #312 to #316
+- **Requirements:** FR-ADM-03 (versioned REST API), FR-ADM-06 (OpenTofu provider, coexistence), FR-ACC-02
+  (one hostname per application), section 5.9 (roles), section 7.4 rule 5 (no policy means denied); proposes
+  FR-ADM-08 and FR-ADM-09 (decision 14)
+
+## Context
+
+The owner wants ZeroRay to be manageable declaratively from Kubernetes, with `kubectl` and GitOps tools (#272,
+idea of 2026-12-10). On 2026-12-16 the owner chose to build the operator of #272 together with the Ingress adapter
+proposed in #308 for v1.0, to leave a Gateway API adapter for later, and left custom hostnames undecided.
+
+What exists:
+
+- **Admin API v1** (IF-1, `api/openapi/admin.yaml`) is the only management interface (FR-ADM-03). ADR-0083 freezes
+  it as v1: it only grows, response enums are open, and the merge patch rules of ADR-0075 are part of the promise.
+  Every mutable resource has an `ETag` and requires `If-Match`.
+- **The OpenTofu provider** (ADR-0070, FR-ADM-06) is a thin client of the same API in its own repository. Its
+  `api/admin-api-coverage.yaml` and `TestAdminAPICoverage` account for every Admin API operation, as used or
+  excluded with a reason, so that a new resource is noticed. It keeps secrets write-only and never stores them.
+- **Rays in a cluster** are deployed by hand from `deploy/kubernetes/ray.yaml`: one Deployment and volume per
+  ray, and an enrollment token pasted into a Secret.
+- **Applications** are published only at `<slug>.<base-domain>` (FR-ACC-02, `hostname` is read-only). An
+  application without a policy is denied (section 7.4 rule 5).
+- **Roles** (section 5.9) separate who points an application somewhere (System Administrator) from who grants
+  access to it (Policy Administrator). API tokens carry exactly one role.
+
+The specification is silent on Kubernetes-native management, on how a resource records which tool owns it, and
+on how two tools avoid fighting over one resource. The Admin API has no ownership marker.
+
+## Decision
+
+1. **One operator, two front doors in v1.0.** A single operator (`zeroray-operator`) reconciles ZeroRay custom
+   resources through Admin API v1. The Ingress adapter (decision 11) is a thin front door that turns an `Ingress`
+   into one of those custom resources. A Gateway API adapter (`HTTPRoute`) is a later, separate decision (v1.1 or
+   later, on demand). It would also map onto `Application`. Custom hostnames are not part of this ADR (open
+   question 4).
+
+2. **API group and version.** Group `zeroray.io`, version `v1alpha1`, served and stored. Annotations and labels
+   use the same prefix (`zeroray.io/...`). `v1alpha1` tells users that the kinds may still change between
+   ZeroRay minor releases. Because the spec mirrors Admin API v1, which only grows, the expected changes are
+   additive. Promotion to `v1` is a later owner decision after pilot feedback, with conversion only if a schema
+   actually changes. (Open question 2: confirm that the project controls the `zeroray.io` domain.)
+
+3. **First resource set.** Each kind maps to exactly one Admin API resource. It adds no feature that the API
+   lacks.
+   1. **`Application`** (namespaced) maps to `applications`. The spec is `ApplicationCreate` without its write-only
+      members and ID references (decision 4). Two operator members replace the references. `rayGroupRef` names a
+      `RayGroup` in the same namespace, or holds `id` for a ray group that no custom resource manages.
+      `policyRef` names an `AccessPolicy` in the same namespace or a `ClusterAccessPolicy`. With `policyRef` the
+      operator also assigns the policy (`PUT /applications/{id}/policy`). Without it the application stays
+      unassigned and therefore denied.
+   2. **`AccessPolicy`** (namespaced) and **`ClusterAccessPolicy`** (cluster-scoped) map to `policies`. The spec
+      is `PolicyCreate`: `name`, `description`, `kind` (`policy` or `sub_policy`), `enabled` and the `document`
+      (`zeroray.policy/v1`, verbatim, validated by the API). There are no rule shortcuts, so there is only one
+      policy language. The API `name` defaults to `<namespace>/<name>` (namespaced) or `<name>` (cluster). An
+      `AccessPolicy` can be referenced only from its own namespace. A `ClusterAccessPolicy` can be referenced only
+      from the namespaces its `spec.allowedNamespaces` (a namespace selector, default: none) admits. That is the
+      policy author's consent to its use. `ref` nodes, identity providers and webhook endpoints in the document
+      stay resource IDs (section 7.2). A custom resource's ID is in its `.status.id` (open question 5).
+   3. **`RayGroup`** (namespaced) maps to `ray-groups`. The spec is `RayGroupCreate` (`name`, `description`)
+      plus the optional `rays` block of decision 3.4.
+   4. **In-cluster rays with automatic enrollment.** With `spec.rays.replicas` > 0 the operator runs that many
+      rays for the group in the RayGroup's namespace, which replaces `deploy/kubernetes/ray.yaml`. The rays run
+      as a StatefulSet. Each pod has its own identity volume (`volumeClaimTemplates`, with
+      `persistentVolumeClaimRetentionPolicy` `Delete` on scale-down and delete). The pod security settings are
+      those of `ray.yaml`. The image defaults to the ray image of the operator's own version. The data plane URL
+      defaults to the operator's configuration. For every ordinal that has no enrolled ray yet, the operator
+      creates one ray enrollment token (`POST /enrollment-tokens`, kind `ray`, the group's ID, lifetime 1 hour,
+      at most 24 hours by section 4.5). It writes the token to the key `<pod name>` of the Secret
+      `<name>-ray-enrollment` in that namespace. The pod reads it with `ZERORAY_ENROLLMENT_TOKEN_FILE=/etc/zeroray/enrollment/$(POD_NAME)`,
+      so the ray image needs no change. When the token reports `used` with `used_by`, the operator records the
+      ray ID per ordinal in `.status.rays` and removes the key. When an unused token expires, it is replaced.
+      Scaling down revokes and deletes the ray of each removed ordinal (`POST /rays/{id}:revoke`, then
+      `DELETE`). If an ordinal's identity volume is lost, the operator revokes the old ray before it issues a
+      new token, so one ordinal never has two live rays. Tokens appear only in that Secret, never in logs,
+      events or status. A NetworkPolicy limits ray egress to DNS, the data plane tunnel endpoint and the
+      namespaces that publish applications through the group (#308 gap 4). The ray itself still opens connections only
+      to targets of applications of its group (FR-CON-04).
+
+   Identity providers, webhook endpoints, SIEM destinations, certificates, role mappings and settings, listed in
+   the sketch of #272, come later. Each gets its kind when there is demand, through the same generator
+   (decision 4) and the same marker (decision 8).
+
+4. **CRD schemas are generated from `admin.yaml`.** The Admin API stays the single contract. A generator owned by
+   WS0 (`internal/contracts/crdgen`, run by `make generate`) writes the CRD manifests to `api/crd/` and the Go
+   types of the custom resources. `make check-generated` fails when they are stale. The rules are mechanical,
+   and golden tests cover them:
+   - **Spec** = the `<Resource>Create` schema with `$ref`s inlined, converted from OpenAPI 3.1 to a structural
+     OpenAPI v3.0 schema: `type: [T, 'null']` and `oneOf` with `null` become `nullable: true`, and `const`
+     becomes a one-value `enum`. Constraints (`minLength`, `maxLength`, `pattern`, `minimum`, `maximum`,
+     `format`, `enum`) and descriptions are copied. `additionalProperties: false` is dropped, because structural
+     schemas prune unknown members and `kubectl --validate=strict` reports them.
+   - **Member names stay as in the API** (`snake_case`), so the API reference, the provider and the CRDs use
+     the same names. Members that the operator resolves itself are `camelCase` and end in `Ref` or are named
+     `valuesFrom`, so they are easy to tell apart from members that go to the API.
+   - **`default` is not copied.** An absent member means "the API's default". The operator sends that default
+     explicitly when it corrects drift (decision 6). The generator takes the defaults from `admin.yaml`.
+   - **Write-only members** (secrets) are removed from the spec. Their values come only from Secrets through
+     `spec.valuesFrom`, a map from the member's path in the create body (for example
+     `remote.credentials.password`) to a `secretKeyRef`. The allowed paths are generated as an enum. A
+     non-secret string member may use `valuesFrom` too, for example `http.ca_bundle_pem` from a Secret or a
+     ConfigMap (`configMapKeyRef`).
+   - **ID references** (`ray_group_id`) are replaced by `*Ref` members (decision 3). `managed_by` is not in the
+     spec, because the operator sets it.
+   - **Status** has the Kubernetes shape of decision 6. It also carries a short, generated list of read-only API
+     members per kind: `hostname` and `policy_id` for Application; `version` and `used_by` for the policy
+     kinds; `ray_count`, `online_count` and `application_count` for RayGroup.
+   - The policy `document` is an object with `x-kubernetes-preserve-unknown-fields: true`. The API validates it
+     against `zeroray.policy/v1`, and the operator reports errors in the status (decision 6).
+
+5. **Coverage, the same approach as the provider.** `api/crd/coverage.yaml` accounts for every mutable Admin API
+   resource (an operation with a required `If-Match`). Each one either has a kind or an exclusion with a reason.
+   A test in `make test` fails on a new mutable resource that is neither, on a kind without a resource, on a
+   create schema member that is neither in the spec nor excluded by the rules of decision 4, and on an exclusion
+   without a reason. This is the CRD counterpart of the provider's `TestAdminAPICoverage` (ADR-0070 decision 6).
+
+6. **Reconcile model.**
+   - **Finalizer** `zeroray.io/finalizer` is added before the first create.
+   - **Identity and adoption.** Every resource the operator writes carries
+     `managed_by: {tool: kubernetes-operator, id: <instance>/<namespace>/<Kind>/<name>}`. `<instance>` is the
+     operator's configured instance name, unique per installation (open question 3), and `<namespace>` is empty
+     for cluster-scoped kinds. Before a create, the operator lists the collection with `managed_by_id`. If it
+     finds exactly one match, it adopts it: the operator crashed after the create and before it wrote the ID.
+     More than one match is a conflict. The annotation `zeroray.io/adopt-id: <id>` takes over an existing
+     resource, but only if no tool manages it or the same `id` does.
+   - **Status.** `.status.id`, `.status.etag`, `.status.observedGeneration`, `.status.lastSyncTime` and the
+     conditions `Synced` and `Ready`, each with `observedGeneration`. `Synced` is true when the last reconcile
+     of this generation wrote the spec to ZeroRay. Otherwise its reason is one of `ApiError` (with the problem
+     `code` and `detail`, never a secret), `DependencyNotReady`, `OwnershipConflict`, `PolicyNotAllowed`,
+     `SecretNotFound`, `Unauthorized` or `Forbidden`. `Ready` is true when the object is usable:
+     - Application: synced, and its ray group and policy are ready.
+     - Policy kinds: synced and enabled.
+     - RayGroup: synced, and with in-cluster rays at least one of them online.
+
+     Every condition change also emits a Kubernetes Event.
+   - **Updates and drift correction.** On every reconcile (CR or referenced Secret changed, and a periodic resync,
+     10 minutes by default, because the Admin API has no watch), the operator reads the resource (`GET`, which
+     also gives the `ETag`). It compares the members the CRD exposes with the desired state and sends one merge
+     patch with that `ETag` in `If-Match`. An absent clearable member is sent as `null` (ADR-0075), and an absent
+     defaulted member as its default. A `412` means a concurrent change and is retried at once with a new read.
+     The operator never writes without `If-Match`. Every correction of a change made elsewhere emits the Event
+     `DriftCorrected` with the member paths (no values). ZeroRay's audit log records it as a change by the
+     operator's API token (FR-AUD-02).
+   - **Secrets.** Write-only values cannot be compared, because the API returns `*_set` booleans. The operator
+     sends a value again when the referenced Secret's `uid` or `resourceVersion` changed, which is kept per path
+     in `.status.valuesFromVersions`, or when the matching `*_set` is false. No hash of a secret is stored
+     anywhere.
+   - **Ownership conflict.** If the resource's `managed_by` names another tool or another `id`, the operator
+     stops writing it (`Synced=False`, reason `OwnershipConflict`) and never takes it back silently. If someone
+     cleared the marker, that counts as drift and the marker is restored.
+   - **Delete.** When the CR is deleted, the operator sends `DELETE` with a fresh `If-Match`. A `404` counts as
+     done. A refusal (`409`, for example a ray group that applications still use) keeps the finalizer and
+     retries with backoff. The annotation `zeroray.io/deletion-policy: Retain` makes it clear `managed_by`
+     (`null`) instead, so the resource stays in ZeroRay unmanaged. For a RayGroup with in-cluster rays, the rays
+     are revoked first.
+   - **Order.** References are resolved through the referenced CR's `.status.id`. Until it exists the reason is
+     `DependencyNotReady`. Application → RayGroup and policy, and policy assignment after both exist.
+   - `429` and `503` honour `Retry-After`. Errors back off per object (controller-runtime's rate limiter).
+
+7. **Authentication and separation of duties.** The operator calls the Admin API with API tokens from Secrets
+   (`Authorization: Bearer`), never with a session cookie. It uses two tokens to keep the split of section 5.9:
+   - a **System Administrator** token for applications (except the policy assignment), ray groups, enrollment
+     tokens and rays;
+   - a **Policy Administrator** token for the policy kinds and the policy assignment.
+
+   Either token can be left out. The kinds it serves then report `Forbidden` and are not written. The chart
+   ships aggregated ClusterRoles that mirror the split for people: `zeroray-application-editor` (Application,
+   RayGroup), `zeroray-policy-editor` (AccessPolicy, ClusterAccessPolicy) and `zeroray-viewer`. Inside the
+   cluster, the policy author's consent of decision 3.2 (namespace scope, `allowedNamespaces`) takes the place
+   of a Policy Administrator assigning each policy by hand. An application editor can assign only policies made
+   usable in their namespace (open question 6). Tokens expire within 365 days. The operator reads them again
+   when the Secret changes, exposes the expiry as a metric, and emits a warning Event 30 days before expiry.
+
+8. **Ownership marker (contract change #311).** `admin.yaml` 1.0.0 → 1.1.0, additive (ADR-0083):
+   - schema `ManagedBy` `{tool, id}`: `tool` is required and is a lowercase DNS label (`kubernetes-operator`,
+     `opentofu` or another tool's own name, open set). `id` is the tool's opaque reference, at most 512
+     characters;
+   - optional `managed_by` on `Application`, `Policy`, `RayGroup` and their create schemas; clearable with `null`
+     on their update schemas (ADR-0075 list extended);
+   - exact-match filters `managed_by_tool` and `managed_by_id` on the three list operations.
+
+   The marker is data. The Admin API stores, returns and audits it and does not restrict writes to managed
+   resources. **The admin UI warns and asks for confirmation** before it changes or deletes a managed resource,
+   and names the tool and the `id` (proposal; open question 1). Further kinds get the marker through further
+   additive changes when they get a CRD.
+
+9. **Coexistence with the OpenTofu provider.** One tool owns a resource. Both are thin clients of Admin API v1
+   and share its compatibility promise. The provider suits infrastructure as code outside the cluster, and the
+   operator suits GitOps inside it. The operator never writes a resource that another tool's marker claims
+   (decision 6). **Provider follow-up** (WS1, provider repository, not part of this change): the provider sets
+   `managed_by {tool: opentofu, id: <resource address>}` on the resources it creates, shows `managed_by` as a
+   computed attribute, and warns in the plan when it would change a resource that another tool manages. Its
+   coverage file and `TestAdminAPICoverage` pick up the two new list filters when it moves to `admin.yaml`
+   1.1.0. The coordinator creates that issue.
+
+10. **Packaging.**
+    - A new chart, `deploy/helm/zeroray-operator`, installs the operator into any cluster that can reach the
+      Admin API, including application clusters of the split topology (ADR-0051). The `zeroray` chart has it as
+      a dependency behind `operator.enabled` (default `false`). Whether the single-node installer turns it on is
+      open question 7.
+    - The CRDs are in the chart's `templates/` (not `crds/`), so `helm upgrade` updates them with the chart's
+      version. They carry `helm.sh/resource-policy: keep`, so uninstalling never deletes users' custom
+      resources. `crds.install: false` leaves CRD management to the cluster administrator.
+    - RBAC: by default the operator watches the namespaces listed in `operator.watchNamespaces` with a Role in
+      each. Cluster-wide watching is opt-in. It may read Secrets only in watched namespaces, and it may create
+      only the StatefulSets, Secrets, Services and NetworkPolicies of decision 3.4. It reads Ingresses and
+      IngressClasses, writes Ingress status and creates Events. Two replicas with leader election; the operator
+      exposes `/healthz` and `/metrics` like every component (`api/spec/observability.md`) and logs JSON.
+    - Configuration: the Admin API URL and its CA bundle (Secret or ConfigMap), the two token Secrets, the
+      instance name, the default data plane URL for rays and the resync period.
+    - Image `ghcr.io/zerorayhq/zeroray/operator`, built, scanned (ADR-0078) and signed (ADR-0079) like the
+      other release images, cgo-free.
+
+11. **Ingress adapter** (#308; mapping and guards as proposed there).
+    - **Class.** An `IngressClass` with controller `zeroray.io/ingress-controller`, which the chart installs
+      only on request. Its `parameters` point to a cluster-scoped `ZeroRayIngressParameters` (a CRD of
+      `zeroray.io/v1alpha1` with no Admin API counterpart, because it configures the adapter) with:
+      - `allowedNamespaces` (a namespace selector, default: none): Ingresses in other namespaces are ignored
+        with an Event;
+      - `defaultRayGroupRef` (namespace and name);
+      - `clusterAccessPolicies`: the `ClusterAccessPolicy` names that Ingresses of this class may use. Each
+        policy's own `allowedNamespaces` must admit the namespace too.
+    - **Mapping.** Each host rule of an Ingress becomes one `Application` CR, owned by the Ingress through an
+      owner reference, so Kubernetes garbage collection removes it with the Ingress. Ingress fields map as
+      follows:
+
+      | Ingress | Application |
+      | --- | --- |
+      | `spec.rules[].host` | must be `<slug>.<base-domain>` (the base domain is read from `GET /settings`); the first label becomes `slug` |
+      | `paths` | only `/` with path type `Prefix`, one backend per host |
+      | `backend.service` | `target.host` = `<service>.<namespace>.svc.<cluster domain>`, `target.port` = the port (a named port is resolved from the Service) |
+      | `zeroray.io/policy` (required) | `policyRef`: an `AccessPolicy` of the namespace, or an allowed `ClusterAccessPolicy` (`cluster/<name>`) |
+      | `zeroray.io/ray-group` | `rayGroupRef`; default from the parameters |
+      | `zeroray.io/backend-protocol: https` | `protocol: https` (default `http`) |
+      | `zeroray.io/tls-verify` | `http.tls_verify` |
+      | `zeroray.io/ca-bundle-secret` | `valuesFrom["http.ca_bundle_pem"]` |
+      | `zeroray.io/name`, `zeroray.io/description` | `name` (default: the slug), `description` |
+    - **Guards.** Anything else is rejected with an Event that names the rule, and nothing is created:
+      - another host, a wildcard host or no host;
+      - another path or path type, or several backends;
+      - `defaultBackend`;
+      - no policy annotation, a policy that does not exist, or a policy that is not allowed in the namespace;
+      - a namespace that the class does not allow;
+      - remote protocols (RDP, SSH, VNC, telnet), which stay `Application`-only.
+
+      So a forgotten annotation never publishes an open application, and rule 5 of section 7.4 would deny it
+      anyway. `spec.tls` is ignored with a warning Event, because the data plane terminates TLS with the
+      installation's certificate. A slug that is already taken fails with the API's `409` in the generated
+      Application's `Synced` condition, and an Event on the Ingress. No per-rule policy annotations exist.
+    - **Ingress status.** `status.loadBalancer.ingress[].hostname` is set only when the parameters name a
+      `statusHostname` (the public data plane address). The adapter never writes the application's own hostname
+      there, so DNS automation does not point a name at itself.
+
+12. **Implementation and tests.**
+    - **Language and framework.** Go, in the main module (`cmd/operator`, `internal/operator`), with
+      `sigs.k8s.io/controller-runtime` **v0.25.3** (Apache-2.0, released 2026-11-15; it requires the `k8s.io/*`
+      modules v0.37.0, all Apache-2.0, and Go 1.26, while the module uses 1.27). It is the maintained Kubernetes
+      SIG library for controllers, and a version at least two weeks old is pinned under the dependency rules.
+      No controller-tools or kubebuilder markers are used, because the CRDs come from `admin.yaml` (decision 4).
+      The Admin API client is the generated `api/gen/go/openapi/admin` client. The operator imports no server
+      package, so it has the same boundary as the provider (ADR-0070 decision 2).
+    - **Unit tests** run against the REST fake of `admin.yaml` (`internal/contracts/fakes`), which validates
+      every request and response against the contract, and against envtest (a real API server and etcd, pinned
+      versions) for finalizers, conditions, owner references and RBAC. Generator golden tests and the coverage
+      test of decision 5 are part of `make test`.
+    - **k3d job** (`End-to-end on k3d`, `deploy/ci/k3d-install.sh` with `operator.enabled`):
+      1. Apply a RayGroup with one in-cluster ray, an AccessPolicy and an Application for the tour kit's echo
+         target, and an Ingress for a second echo Service.
+      2. Check them in the Admin API, with `managed_by` set.
+      3. Run flow A through both applications.
+      4. Change one application through the Admin API and wait until the operator corrects the drift.
+      5. Run the guard cases (other host, other path, no policy, namespace not allowed).
+      6. Delete everything, and require that nothing is left in the API and that the in-cluster ray is revoked.
+    - **Feature tour** (ADR-0061): a new area `kubernetes` (`test/e2e/tour/catalogue/kubernetes.yaml`,
+      `scenarios/kubernetes/`) with operator application, in-cluster ray group, Ingress and the managed-resource
+      warning in the admin UI. Each feature is `status: planned` until its phase lands.
+
+13. **Phased delivery.** Each phase is one or more pull requests with its own issue (milestone v1.0):
+
+    | Phase | Issue | Owner (primary, others) | Content |
+    | --- | --- | --- | --- |
+    | 0 | #311 | WS0 | This ADR and the contract change of decision 8 |
+    | 1 | #312 | WS1, WS3, WS7 | `managed_by` stored, filtered and audited; admin UI warning |
+    | 2 | #313 | WS1, WS0, WS12 | CRD generator and CRDs; operator core for Application, AccessPolicy, ClusterAccessPolicy, RayGroup (no in-cluster rays); chart; k3d job |
+    | 3 | #314 | WS1, WS5, WS12 | RayGroup in-cluster rays with automatic enrollment, NetworkPolicy |
+    | 4 | #315 | WS1, WS0, WS12 | Ingress adapter |
+    | 5 | #316 | WS13, WS7 | Guide with examples and the feature tour scenarios |
+
+14. **Specification.** When this ADR is accepted, WS0 adds to section 3.8 or a new section:
+    - **FR-ADM-08:** ZeroRay applications, policies and ray groups can be managed as Kubernetes custom
+      resources through an operator that uses only Admin API v1.
+    - **FR-ADM-09:** An Ingress of class `zeroray` publishes a Service as a ZeroRay application under the
+      guards of decision 11.
+
+    It also adds the operator's paths to section 10 (WS1: `cmd/operator/`, `internal/operator/`; WS12:
+    `deploy/helm/zeroray-operator/`; WS0: `api/crd/`, `internal/contracts/crdgen/`).
+
+## Consequences
+
+- One contract, three clients. The admin UI, the OpenTofu provider and the operator all use Admin API v1, and the
+  CRDs cannot drift from it, because they are generated from it and the coverage test notices new resources. A
+  new Admin API member appears in the CRDs with the next `make generate`.
+- `admin.yaml` gains `managed_by` (1.1.0). Handlers ignore the member until #312 lands. ADR-0083 makes it
+  permanent within v1: it can be deprecated, never removed.
+- Separation of duties inside a cluster rests on Kubernetes RBAC and on the policy author's consent rules
+  (decisions 3.2, 7 and 11). A cluster administrator can grant themselves every role there. That is inherent in
+  delegating to a cluster and is stated in the guide. ZeroRay's audit log still attributes every change to the
+  operator's token.
+- The operator needs network access to the Admin API, which is reachable from the management network only
+  (FR-ADM-01). A cluster that runs the operator must be on that network or reach it through an approved path.
+  The guide says so.
+- `go.mod` gains controller-runtime and the `k8s.io` modules. They are linked only into the operator binary.
+  Their licences are recorded in the supply-chain notice (ADR-0048, ADR-0066). Dependabot updates them like any
+  module. Minor updates of controller-runtime are reviewed by hand, because they track Kubernetes minor
+  versions.
+- Free hostnames are not supported. An Ingress for `app.customer.com` is rejected until custom hostnames exist
+  (open question 4).
+- `v1alpha1` means the kinds are not yet covered by a compatibility promise like ADR-0083's. The guide says so.
+- Revisit when a Gateway API adapter is wanted, when custom hostnames are decided, or when the kinds are promoted
+  to `v1`.
+
+## Open questions for the owner
+
+1. **Managed resources in the admin UI: warn or block?** Proposal: warn and ask for confirmation (decision 8),
+   because an administrator must be able to act in an incident even when the cluster is unavailable. Blocking
+   in the admin UI alone is possible later without a contract change. Enforcing it in the Admin API would be a
+   semantic change: it would have to land before the 1.0.0 baseline (ADR-0083 decision 5), or be opt-in, for
+   example a header that a tool sends.
+2. **API group domain.** `zeroray.io` assumes the project controls that domain. If it does not, which domain?
+3. **Instance name.** Should the operator's `<instance>` in `managed_by.id` default to the UID of the
+   `kube-system` namespace (unique, but opaque in the admin UI) or be required in the chart values (readable,
+   but can collide)? Proposal: required, with a chart check that it is set.
+4. **Custom hostnames** (#308 gap 1): a separate feature request (per-host ACME certificates and DNS guidance),
+   or out of scope for v1.x?
+5. **Sub-policy references by name.** Policy documents reference sub-policies by ID. Is a later, additive
+   `spec.documentRefs` map (placeholder → `AccessPolicy` name, substituted by the operator) wanted, or do IDs
+   from `.status.id` suffice for v1.0?
+6. **Policy assignment by application editors.** Is it acceptable that, in a cluster, whoever may edit an
+   `Application` may assign any policy that the policy author made usable in that namespace (decisions 3.2 and
+   7), instead of a Policy Administrator assigning each one?
+7. **Single-node installer.** Should it enable the operator by default (#272 open question)? Proposal: off by
+   default, with an installer switch.
