@@ -58,4 +58,5 @@ Rules:
 | 0033 | ws1 | 0033_acme_challenges.sql | Pending ACME TLS-ALPN-01 challenges, the WatchConfig streams with data plane capabilities and the reported configuration revision of tunnel reports, with runtime GRANTs (ADR-0053, ADR-0076) |
 | 0034 | ws9 | 0034_recording_integrity_result.sql | Result and time of the last recording integrity check on recordings, returned as integrity.verified (FR-REC-03, #218) |
 | 0035 | ws3 | 0035_webhook_verdict_inputs.sql | Webhook verdict cache keyed by a digest of the request inputs, single-use ttl 0 verdicts; cached rows dropped (FR-POL-05, #273, #274) |
+| 0036 | ws1 | 0036_managed_by.sql | Ownership marker managed_by (tool, id) on applications and ray groups with partial indexes for the list filters (ADR-0085, FR-ADM-03, #312) |
 <!-- migrations:end -->

@@ -116,6 +116,7 @@ func (s *Server) applicationToAPI(a store.Application) (adminapi.Application, er
 		CreatedAt:   ptr(a.CreatedAt.UTC()),
 		UpdatedAt:   ptr(a.UpdatedAt.UTC()),
 		Etag:        ptr(ETag(a.Version)),
+		ManagedBy:   managedByToAPI(a.ManagedBy),
 	}
 	if s.BaseDomain != "" {
 		out.Hostname = ptr(a.Slug + "." + s.BaseDomain)
@@ -351,6 +352,7 @@ func (s *Server) ListApplications(ctx context.Context, req adminapi.ListApplicat
 	if p := req.Params.Q; p != nil {
 		f.Query = *p
 	}
+	f.ManagedBy = store.ManagedByFilter{Tool: req.Params.ManagedByTool, ID: req.Params.ManagedById}
 	rows, err := store.ListApplications(ctx, s.Store.Pool, page, f)
 	if err != nil {
 		return nil, err
@@ -399,6 +401,7 @@ func (s *Server) CreateApplication(ctx context.Context, req adminapi.CreateAppli
 		TargetPort:  b.Target.Port,
 		RayGroupID:  b.RayGroupId.String(),
 		Enabled:     true,
+		ManagedBy:   managedByFromAPI(b.ManagedBy),
 	}
 	if b.Enabled != nil {
 		row.Enabled = *b.Enabled
@@ -531,6 +534,7 @@ func (s *Server) UpdateApplication(ctx context.Context, req adminapi.UpdateAppli
 		if b.Enabled != nil {
 			next.Enabled = *b.Enabled
 		}
+		patchManagedBy(&next.ManagedBy, b.ManagedBy)
 		if err := validateOptions(next, b.Http != nil, b.Remote != nil); err != nil {
 			return err
 		}

@@ -34,6 +34,7 @@ func (s *Server) groupToAPI(ctx context.Context, q store.Querier, g store.RayGro
 		CreatedAt:        ptr(g.CreatedAt.UTC()),
 		UpdatedAt:        ptr(g.UpdatedAt.UTC()),
 		Etag:             ptr(ETag(g.Version)),
+		ManagedBy:        managedByToAPI(g.ManagedBy),
 	}, nil
 }
 
@@ -75,7 +76,8 @@ func (s *Server) ListRayGroups(ctx context.Context, req adminapi.ListRayGroupsRe
 	if err != nil {
 		return nil, badRequest(err)
 	}
-	rows, err := store.ListRayGroups(ctx, s.Store.Pool, page)
+	rows, err := store.ListRayGroups(ctx, s.Store.Pool, page,
+		store.ManagedByFilter{Tool: req.Params.ManagedByTool, ID: req.Params.ManagedById})
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +118,8 @@ func (s *Server) GetRayGroup(ctx context.Context, req adminapi.GetRayGroupReques
 func (s *Server) CreateRayGroup(ctx context.Context, req adminapi.CreateRayGroupRequestObject) (adminapi.CreateRayGroupResponseObject, error) {
 	var out adminapi.RayGroup
 	err := s.Store.Tx(ctx, func(tx pgx.Tx) error {
-		row, err := store.InsertRayGroup(ctx, tx, store.RayGroup{ID: store.NewID(), Name: req.Body.Name, Description: req.Body.Description})
+		row, err := store.InsertRayGroup(ctx, tx, store.RayGroup{ID: store.NewID(), Name: req.Body.Name, Description: req.Body.Description,
+			ManagedBy: managedByFromAPI(req.Body.ManagedBy)})
 		if err != nil {
 			return err
 		}
@@ -159,6 +162,7 @@ func (s *Server) UpdateRayGroup(ctx context.Context, req adminapi.UpdateRayGroup
 			next.Name = *req.Body.Name
 		}
 		mergepatch.Ptr(&next.Description, req.Body.Description)
+		patchManagedBy(&next.ManagedBy, req.Body.ManagedBy)
 		row, err := store.UpdateRayGroup(ctx, tx, next)
 		if err != nil {
 			return err
