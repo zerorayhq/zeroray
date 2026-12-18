@@ -2,7 +2,7 @@
 openapi: 3.1.0
 info:
   title: ZeroRay Admin API
-  version: 1.0.0
+  version: 1.1.0
   summary: IF-1 Admin API of the ZeroRay control plane.
   description: |
     IF-1, the Admin API of the ZeroRay control plane (section 6.1 of the specification), including the
@@ -13,7 +13,8 @@ info:
     - **Transport.** Served by the control plane on port 443 in the management network only. JSON bodies;
       `PATCH` bodies are JSON merge patches (`application/merge-patch+json`, RFC 7396).
     - **Merge patch semantics** (ADR-0075). An absent member keeps its value and nested objects merge member by
-      member; arrays and the policy `document` are replaced as a whole. `null` clears an optional member that has
+      member; arrays, the policy `document` and the ownership marker `managed_by` (ADR-0085) are replaced as a
+      whole. `null` clears an optional member that has
       no default; these members are typed as nullable in the `*Update` schemas and say so in their descriptions.
       `null` for a required member, for a member with a server default or for an object that the resource always
       has (for example `ApplicationUpdate.http`) fails with 422 `validation_failed` and a pointer to the member.
@@ -436,6 +437,8 @@ paths:
       - $ref: '#/components/parameters/FilterRayGroup'
       - $ref: '#/components/parameters/FilterPolicy'
       - $ref: '#/components/parameters/FilterQuery'
+      - $ref: '#/components/parameters/FilterManagedByTool'
+      - $ref: '#/components/parameters/FilterManagedById'
       responses:
         '200':
           description: A page of applications.
@@ -831,6 +834,8 @@ paths:
       - $ref: '#/components/parameters/Limit'
       - $ref: '#/components/parameters/FilterPolicyKind'
       - $ref: '#/components/parameters/FilterQuery'
+      - $ref: '#/components/parameters/FilterManagedByTool'
+      - $ref: '#/components/parameters/FilterManagedById'
       responses:
         '200':
           description: A page of policies.
@@ -1362,6 +1367,8 @@ paths:
       parameters:
       - $ref: '#/components/parameters/Cursor'
       - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/FilterManagedByTool'
+      - $ref: '#/components/parameters/FilterManagedById'
       responses:
         '200':
           description: A page of ray groups.
@@ -1406,6 +1413,9 @@ paths:
               $ref: '#/components/schemas/RayGroupCreate'
             example:
               name: Prague data center
+              managed_by:
+                tool: kubernetes-operator
+                id: prod-cluster/zeroray-rays/RayGroup/prague
       responses:
         '201':
           description: The ray group was created.
@@ -1420,6 +1430,9 @@ paths:
                 ray_count: 2
                 online_count: 2
                 application_count: 5
+                managed_by:
+                  tool: kubernetes-operator
+                  id: prod-cluster/zeroray-rays/RayGroup/prague
                 created_at: '2026-11-19T08:00:00Z'
                 updated_at: '2026-11-19T08:00:00Z'
                 etag: '"11aa22"'
@@ -5261,6 +5274,27 @@ components:
         enum:
         - policy
         - sub_policy
+    FilterManagedByTool:
+      name: managed_by_tool
+      in: query
+      description: Only resources whose `managed_by.tool` equals this value (ADR-0085). Filters combine with AND.
+        Clients must not rely on server-side filtering alone and check the marker of every returned item.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 63
+    FilterManagedById:
+      name: managed_by_id
+      in: query
+      description: Only resources whose `managed_by.id` equals this value (ADR-0085). A tool that lost track of a
+        resource it created, for example after a crash between the create and the bookkeeping of its ID, finds it
+        with this filter instead of creating it again. It may be used without `managed_by_tool`; filters combine
+        with AND, and a tool sends both because `id` values are opaque and only unique within one tool. Clients must
+        not rely on server-side filtering alone and check the marker of every returned item.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 512
     FilterRole:
       name: role
       in: query
@@ -5999,6 +6033,8 @@ components:
               description: Send the public hostname as Host instead of the target host.
         remote:
           $ref: '#/components/schemas/ApplicationRemote'
+        managed_by:
+          $ref: '#/components/schemas/ManagedBy'
         created_at:
           type: string
           format: date-time
@@ -6275,6 +6311,8 @@ components:
                   maximum: 3650
                   description: Retention for this application's recordings; null uses the settings default (90 days,
                     FR-REC-03).
+        managed_by:
+          $ref: '#/components/schemas/ManagedBy'
       required:
       - name
       - slug
@@ -6502,6 +6540,27 @@ components:
                   maximum: 3650
                   description: Retention for this application's recordings; null uses the settings default (90 days,
                     FR-REC-03). Absent keeps the value; `null` clears it.
+        managed_by:
+          type:
+          - object
+          - 'null'
+          x-go-type: nullable.Nullable[ManagedBy]
+          x-go-type-import:
+            path: github.com/oapi-codegen/nullable
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
+          description: Ownership marker (ADR-0085). Absent keeps it; an object replaces it as a whole, with no
+            member-by-member merge, so a client sends the whole marker and an `id` it leaves out is cleared (another
+            tool takes the resource over); `null` clears it, so the resource is no longer marked as managed by a tool. Go clients use
+            `nullable.Nullable`, so leaving the field unset never sends `null` by accident.
+          required:
+          - tool
+          properties:
+            tool:
+              $ref: '#/components/schemas/ManagedBy/properties/tool'
+            id:
+              $ref: '#/components/schemas/ManagedBy/properties/id'
+          additionalProperties: false
       additionalProperties: false
       minProperties: 1
       description: JSON merge patch (RFC 7396) for an Application. Omitted properties keep their value; write-only
@@ -7078,6 +7137,8 @@ components:
           type: integer
           minimum: 0
           readOnly: true
+        managed_by:
+          $ref: '#/components/schemas/ManagedBy'
         created_at:
           type: string
           format: date-time
@@ -7111,6 +7172,8 @@ components:
         description:
           type: string
           maxLength: 500
+        managed_by:
+          $ref: '#/components/schemas/ManagedBy'
       required:
       - name
       additionalProperties: false
@@ -7149,6 +7212,27 @@ components:
           x-omitempty: true
           description: Absent keeps the value; `null` clears it.
           maxLength: 500
+        managed_by:
+          type:
+          - object
+          - 'null'
+          x-go-type: nullable.Nullable[ManagedBy]
+          x-go-type-import:
+            path: github.com/oapi-codegen/nullable
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
+          description: Ownership marker (ADR-0085). Absent keeps it; an object replaces it as a whole, with no
+            member-by-member merge, so a client sends the whole marker and an `id` it leaves out is cleared (another
+            tool takes the resource over); `null` clears it, so the resource is no longer marked as managed by a tool. Go clients use
+            `nullable.Nullable`, so leaving the field unset never sends `null` by accident.
+          required:
+          - tool
+          properties:
+            tool:
+              $ref: '#/components/schemas/ManagedBy/properties/tool'
+            id:
+              $ref: '#/components/schemas/ManagedBy/properties/id'
+          additionalProperties: false
       additionalProperties: false
       minProperties: 1
       description: JSON merge patch (RFC 7396) for a RayGroup. Omitted properties keep their value; write-only
@@ -8175,6 +8259,35 @@ components:
           - string
           - 'null'
           description: Cursor for the next page; null on the last page.
+    ManagedBy:
+      type: object
+      description: |-
+        Marks a resource as owned by an external management tool, such as the Kubernetes operator (ADR-0085) or the
+        OpenTofu provider (ADR-0070), so that people and other tools can see that changes made elsewhere will be
+        overwritten by that tool, which corrects drift on its next run. One tool owns a resource. It is set on create
+        or update by whoever may write the resource, audited like any other member, and absent on a resource that no
+        tool claims. The Admin API does not restrict changes to a managed resource and treats the marker as data;
+        clients decide how to present it (the admin UI warns and asks for confirmation before it changes or deletes
+        a managed resource, ADR-0085).
+      required:
+      - tool
+      properties:
+        tool:
+          type: string
+          minLength: 1
+          maxLength: 63
+          pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+          description: The managing tool. Values used by ZeroRay's own tools are `kubernetes-operator` (ADR-0085)
+            and `opentofu` (ADR-0070); other tools choose their own lowercase name. Clients must accept values they
+            do not know and show them as they are.
+        id:
+          type: string
+          minLength: 1
+          maxLength: 512
+          description: The tool's own reference to the object that owns the resource, opaque to ZeroRay, for
+            example `<instance>/<namespace>/<kind>/<name>` for a Kubernetes custom resource (ADR-0085). Shown to
+            administrators and used by the tool to find the resources it created (filter `managed_by_id`).
+      additionalProperties: false
     Policy:
       type: object
       properties:
@@ -8223,6 +8336,8 @@ components:
               items:
                 $ref: '#/components/schemas/ResourceId'
           readOnly: true
+        managed_by:
+          $ref: '#/components/schemas/ManagedBy'
         created_at:
           type: string
           format: date-time
@@ -8283,6 +8398,8 @@ components:
           description: A disabled policy denies (section 7.4).
         document:
           $ref: '#/components/schemas/PolicyDocument'
+        managed_by:
+          $ref: '#/components/schemas/ManagedBy'
       required:
       - name
       - kind
@@ -8345,6 +8462,28 @@ components:
           description: A disabled policy denies (section 7.4).
         document:
           $ref: '#/components/schemas/PolicyDocument'
+        managed_by:
+          type:
+          - object
+          - 'null'
+          x-go-type: nullable.Nullable[ManagedBy]
+          x-go-type-import:
+            path: github.com/oapi-codegen/nullable
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
+          description: Ownership marker (ADR-0085). Absent keeps it; an object replaces it as a whole, with no
+            member-by-member merge, so a client sends the whole marker and an `id` it leaves out is cleared (another
+            tool takes the resource over); `null` clears it, so the resource is no longer marked as managed by a tool. Go clients use
+            `nullable.Nullable`, so leaving the field unset never sends `null` by accident. A change of the marker alone does not create a
+            new policy version; only a changed `document` does.
+          required:
+          - tool
+          properties:
+            tool:
+              $ref: '#/components/schemas/ManagedBy/properties/tool'
+            id:
+              $ref: '#/components/schemas/ManagedBy/properties/id'
+          additionalProperties: false
       additionalProperties: false
       minProperties: 1
       description: JSON merge patch (RFC 7396) for a Policy. Omitted properties keep their value; write-only secrets
