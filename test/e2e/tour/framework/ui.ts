@@ -159,6 +159,23 @@ export class AdminUi {
   row(text: string): Locator {
     return this.page.getByTestId('row-link').filter({ hasText: text });
   }
+
+  /**
+   * The table row whose link shows text, loading further list pages with
+   * "load more" until it appears. Lists without a search filter return the
+   * oldest objects first, so an object this run created can sit on a later page.
+   */
+  async findRow(text: string, maxPages = 50): Promise<Locator> {
+    const row = this.page.locator('tr', { has: this.row(text) });
+    const more = this.page.getByTestId('load-more');
+    for (let i = 0; i < maxPages; i++) {
+      if ((await row.count()) > 0 || (await more.count()) === 0) break;
+      await more.click();
+      await this.settled();
+    }
+    await expect(row).toBeVisible({ timeout: 30_000 });
+    return row;
+  }
 }
 
 export class PortalUi {

@@ -18,7 +18,7 @@ interface Target {
   id: string;
   name: string;
   owner: AdminActor;
-  /** List page that shows the object on its first page. */
+  /** List page to look for the object on (narrowed by search where the list has one). */
   list: string;
   /** data-testid that a confirmed save shows. */
   done: string;
@@ -31,7 +31,7 @@ feature('admin-roles.managed-marker', async ({ admin, profile, name, step, clean
 
   const targets = await step(1, async () => {
     const group = await sys.api.create<Marked>('/ray-groups', { name: name('mm-group'), managed_by: marker });
-    cleanup('delete ray group', () => sys.api.remove(`/ray-groups/${group.id}`).catch(() => undefined));
+    cleanup('delete ray group', () => sys.api.remove(`/ray-groups/${group.id}`));
     const app = await sys.api.create<Marked>('/applications', {
       name: name('mm-app'),
       slug: name('mm-app'),
@@ -42,14 +42,14 @@ feature('admin-roles.managed-marker', async ({ admin, profile, name, step, clean
       http: { identity_headers: false },
       managed_by: marker,
     });
-    cleanup('delete application', () => sys.api.remove(`/applications/${app.id}`).catch(() => undefined));
+    cleanup('delete application', () => sys.api.remove(`/applications/${app.id}`));
     const policy = await pa.api.create<Marked>('/policies', {
       name: name('mm-policy'),
       kind: 'policy',
       document: doc({ rule: 'user', idp: await testIdp(pa.api, profile), in: [name('nobody')] }),
       managed_by: marker,
     });
-    cleanup('delete policy', () => pa.api.remove(`/policies/${policy.id}`).catch(() => undefined));
+    cleanup('delete policy', () => pa.api.remove(`/policies/${policy.id}`));
     const q = (n: string) => `?q=${encodeURIComponent(n)}`;
     const list: Target[] = [
       { resource: 'ray-groups', id: group.id, name: group.name, owner: sys, list: '/ray-groups', done: 'action-result' },
@@ -64,8 +64,7 @@ feature('admin-roles.managed-marker', async ({ admin, profile, name, step, clean
     for (const t of targets) {
       const ui = t.owner.ui;
       await ui.goto(t.list);
-      const row = ui.page.locator('tr', { has: ui.row(t.name) });
-      await expect(row).toBeVisible({ timeout: 30_000 });
+      const row = await ui.findRow(t.name);
       const listCell = await row.getByTestId('managed-by').innerText();
       await ui.goto(`/${t.resource}/${t.id}`);
       const notice = await ui.page.getByTestId('managed-notice').innerText();

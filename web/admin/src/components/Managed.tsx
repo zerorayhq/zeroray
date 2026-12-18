@@ -52,7 +52,8 @@ export function ManagedDeleteWarning({ marker }: { marker: ManagedBy }) {
  * Wraps a write to a resource: with a marker, `guard(run)` first asks for
  * confirmation and runs `run` only after it; without one it runs at once.
  * `guard(run, current)` checks the marker of `current` instead of the
- * rendered item: a re-save after a 412 conflict passes the latest item,
+ * rendered item (an undefined `current` falls back to it): a re-save after
+ * a 412 conflict passes the latest item,
  * because a tool may have claimed the resource while the admin was editing.
  * Render `dialog` once in the page.
  */
@@ -61,7 +62,7 @@ export function useManagedConfirm(item: unknown): { guard: (run: () => void, cur
   const rendered = managedBy(item);
   const [pending, setPending] = useState<{ run: () => void; marker: ManagedBy } | null>(null);
   const guard = (run: () => void, ...current: unknown[]) => {
-    const marker = current.length > 0 ? managedBy(current[0]) : rendered;
+    const marker = current[0] === undefined ? rendered : managedBy(current[0]);
     if (marker) setPending({ run, marker });
     else run();
   };
