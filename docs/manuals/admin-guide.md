@@ -44,6 +44,13 @@ changes an existing resource needs `If-Match` with the resource's `etag`. Every 
 (RFC 7396) and must be sent with `Content-Type: application/merge-patch+json`; the API refuses
 `application/json` on `PATCH`. The contract is [`api/openapi/admin.yaml`](../../api/openapi/admin.yaml).
 
+Applications, policies and ray groups can carry an ownership marker `managed_by` `{tool, id}` that says which
+external tool (for example the Kubernetes operator or the OpenTofu provider) manages them (ADR-0085). The API
+stores, returns and audits it, and lists find marked resources with the exact filters `managed_by_tool` and
+`managed_by_id`. A `PATCH` replaces the marker as a whole (an `id` left out is cleared) and `null` clears it;
+a marker change alone creates no new policy version. The API does not block changes to a managed resource,
+but the tool overwrites them on its next run, so change the tool's own configuration instead.
+
 ## 1. How ZeroRay works
 
 ZeroRay publishes internal applications to browsers without a VPN client. It has three parts:

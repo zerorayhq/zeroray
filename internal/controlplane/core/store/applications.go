@@ -37,21 +37,26 @@ type Application struct {
 	// ResetSSHHostKey makes UpdateApplication record a pin reset at
 	// clock_timestamp(); never read back.
 	ResetSSHHostKey bool
-	Version         int64
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	// ManagedBy is the ownership marker (ADR-0085); nil when no tool
+	// manages the application.
+	ManagedBy *ManagedBy
+	Version   int64
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 const applicationColumns = `id::text, name, description, slug, protocol, target_host, target_port,
 	ray_group_id::text, policy_id::text, enabled, http_options::text, remote_options::text,
-	credentials_sealed, password_set, private_key_set, ssh_host_key_reset_at, ssh_host_key_reset_revision, row_version, created_at, updated_at`
+	credentials_sealed, password_set, private_key_set, ssh_host_key_reset_at, ssh_host_key_reset_revision, managed_by_tool, managed_by_id, row_version, created_at, updated_at`
 
 func scanApplication(row pgx.Row) (Application, error) {
 	var a Application
-	var httpOpts, remoteOpts *string
+	var httpOpts, remoteOpts, mbTool, mbID *string
 	err := row.Scan(&a.ID, &a.Name, &a.Description, &a.Slug, &a.Protocol, &a.TargetHost, &a.TargetPort,
 		&a.RayGroupID, &a.PolicyID, &a.Enabled, &httpOpts, &remoteOpts,
-		&a.CredentialsSealed, &a.PasswordSet, &a.PrivateKeySet, &a.SSHHostKeyResetAt, &a.SSHHostKeyResetRevision, &a.Version, &a.CreatedAt, &a.UpdatedAt)
+		&a.CredentialsSealed, &a.PasswordSet, &a.PrivateKeySet, &a.SSHHostKeyResetAt, &a.SSHHostKeyResetRevision,
+		&mbTool, &mbID, &a.Version, &a.CreatedAt, &a.UpdatedAt)
+	a.ManagedBy = scanManagedBy(mbTool, mbID)
 	if httpOpts != nil {
 		a.HTTPOptions = []byte(*httpOpts)
 	}
@@ -86,6 +91,7 @@ type ApplicationFilter struct {
 	RayGroupID string
 	PolicyID   string
 	Query      string
+	ManagedBy  ManagedByFilter
 }
 
 // ListApplications returns one page of applications ordered by ID.
@@ -96,8 +102,10 @@ func ListApplications(ctx context.Context, q Querier, p Page, f ApplicationFilte
 		  AND ($3 = '' OR ray_group_id::text = $3)
 		  AND ($4 = '' OR policy_id::text = $4)
 		  AND ($5 = '' OR strpos(lower(name), lower($5)) > 0)
+		  AND ($7::text IS NULL OR managed_by_tool = $7)
+		  AND ($8::text IS NULL OR managed_by_id = $8)
 		ORDER BY id LIMIT $6`,
-		afterID(p), f.Protocol, f.RayGroupID, f.PolicyID, f.Query, p.Limit)
+		afterID(p), f.Protocol, f.RayGroupID, f.PolicyID, f.Query, p.Limit, f.ManagedBy.Tool, f.ManagedBy.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -119,11 +127,12 @@ func AllApplications(ctx context.Context, q Querier) ([]Application, error) {
 func InsertApplication(ctx context.Context, q Querier, a Application) (Application, error) {
 	return scanApplication(q.QueryRow(ctx, `INSERT INTO applications
 		(id, name, description, slug, protocol, target_host, target_port, ray_group_id, policy_id, enabled,
-		 http_options, remote_options, credentials_sealed, password_set, private_key_set)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13, $14, $15)
+		 http_options, remote_options, credentials_sealed, password_set, private_key_set, managed_by_tool, managed_by_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13, $14, $15, $16, $17)
 		RETURNING `+applicationColumns,
 		a.ID, a.Name, a.Description, a.Slug, a.Protocol, a.TargetHost, a.TargetPort, a.RayGroupID, a.PolicyID,
-		a.Enabled, jsonArg(a.HTTPOptions), jsonArg(a.RemoteOptions), a.CredentialsSealed, a.PasswordSet, a.PrivateKeySet))
+		a.Enabled, jsonArg(a.HTTPOptions), jsonArg(a.RemoteOptions), a.CredentialsSealed, a.PasswordSet, a.PrivateKeySet,
+		a.ManagedBy.tool(), a.ManagedBy.id()))
 }
 
 // UpdateApplication writes every mutable column of a, increments the row
@@ -137,12 +146,13 @@ func UpdateApplication(ctx context.Context, q Querier, a Application) (Applicati
 		ray_group_id = $8, policy_id = $9, enabled = $10, http_options = $11::jsonb, remote_options = $12::jsonb,
 		credentials_sealed = $13, password_set = $14, private_key_set = $15,
 		ssh_host_key_reset_at = CASE WHEN $16 THEN clock_timestamp() ELSE ssh_host_key_reset_at END,
+		managed_by_tool = $17, managed_by_id = $18,
 		row_version = row_version + 1, updated_at = now()
 		WHERE id = $1
 		RETURNING `+applicationColumns,
 		a.ID, a.Name, a.Description, a.Slug, a.Protocol, a.TargetHost, a.TargetPort, a.RayGroupID, a.PolicyID,
 		a.Enabled, jsonArg(a.HTTPOptions), jsonArg(a.RemoteOptions), a.CredentialsSealed, a.PasswordSet, a.PrivateKeySet,
-		a.ResetSSHHostKey))
+		a.ResetSSHHostKey, a.ManagedBy.tool(), a.ManagedBy.id()))
 }
 
 // DeleteApplication deletes an application.

@@ -139,19 +139,19 @@ func TestStore(t *testing.T) {
 		if _, err := s.GetPolicy(ctx, "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e1aff"); !errors.Is(err, contracts.ErrNotFound) {
 			t.Fatalf("missing: %v", err)
 		}
-		list, _ := s.ListPolicies(ctx, "", "", "", 10)
+		list, _ := s.ListPolicies(ctx, PolicyFilter{}, "", 10)
 		if len(list) != 2 || list[0].ID != pA {
 			t.Fatalf("list %v", list)
 		}
-		list, _ = s.ListPolicies(ctx, KindPolicy, "", "", 10)
+		list, _ = s.ListPolicies(ctx, PolicyFilter{Kind: KindPolicy}, "", 10)
 		if len(list) != 1 || list[0].ID != pB {
 			t.Fatalf("kind filter %v", list)
 		}
-		list, _ = s.ListPolicies(ctx, "", "et", "", 10)
+		list, _ = s.ListPolicies(ctx, PolicyFilter{Query: "et"}, "", 10)
 		if len(list) != 1 || list[0].ID != pB {
 			t.Fatalf("query filter %v", list)
 		}
-		list, _ = s.ListPolicies(ctx, "", "", pA, 10)
+		list, _ = s.ListPolicies(ctx, PolicyFilter{}, pA, 10)
 		if len(list) != 1 || list[0].ID != pB {
 			t.Fatalf("cursor %v", list)
 		}

@@ -88,6 +88,26 @@ features:
       - Listing works, creating is refused with 403, and after the deletion the token is refused with 401.
     spec: scenarios/admin-roles/api-token-lifecycle.spec.ts
 
+  - id: admin-roles.managed-by-marker
+    title: Resources that an external tool manages carry an ownership marker that can be found, handed over and cleared
+    requirements: [FR-ADM-03]
+    owner: { ws: 1, agent: controlplane-engineer }
+    status: active
+    level: full
+    roles: [system-admin, policy-admin]
+    covers: {}
+    given: The marker managed_by names the tool and its own reference (ADR-0085). Tools such as the Kubernetes operator and the OpenTofu provider set it; here the tour sets it through the Admin API as such a tool would.
+    steps:
+      - System Administrator creates a run-scoped ray group and Policy Administrator a run-scoped policy, both marked as managed by a tool.
+      - Both look the resources up by the marker with the filters managed_by_tool and managed_by_id.
+      - Both hand the resources over to another tool by sending a new marker without an id.
+      - Both clear the marker; the System Administrator also edits the ray group's description in the same change.
+    expect:
+      - The marker is returned as sent, and the filters find exactly the marked resources and nothing for another id.
+      - A new marker replaces the old one as a whole, so the old id is gone; a marker change creates no new policy version.
+      - Clearing works on a managed resource without any restriction, and every marker change is audited with its value before and after.
+    spec: scenarios/admin-roles/managed-by-marker.spec.ts
+
   - id: admin-roles.role-mappings
     title: A System Administrator maps an identity provider group to an admin role
     requirements: [FR-ADM-02, FR-AUD-02]
