@@ -44,15 +44,28 @@ func isUnique(err error) bool {
 }
 
 const policySelect = `SELECT p.id::text, p.name, p.description, p.kind, p.enabled, p.current_version, p.revision,
-	v.document::text, p.created_at, p.updated_at, p.updated_by
+	v.document::text, p.created_at, p.updated_at, p.updated_by, p.managed_by_tool, p.managed_by_id
 	FROM policies p JOIN policy_versions v ON v.policy_id = p.id AND v.version = p.current_version`
 
 func scanPolicy(row pgx.Row) (PolicyRecord, error) {
 	var p PolicyRecord
 	var doc string
-	err := row.Scan(&p.ID, &p.Name, &p.Description, &p.Kind, &p.Enabled, &p.Version, &p.Revision, &doc, &p.CreatedAt, &p.UpdatedAt, &p.UpdatedBy)
+	var mbTool, mbID *string
+	err := row.Scan(&p.ID, &p.Name, &p.Description, &p.Kind, &p.Enabled, &p.Version, &p.Revision, &doc, &p.CreatedAt, &p.UpdatedAt, &p.UpdatedBy,
+		&mbTool, &mbID)
 	p.Document = []byte(doc)
+	if mbTool != nil {
+		p.ManagedBy = &ManagedBy{Tool: *mbTool, ID: mbID}
+	}
 	return p, err
+}
+
+// managedByColumns returns the values of managed_by_tool and managed_by_id.
+func managedByColumns(m *ManagedBy) (tool, id *string) {
+	if m == nil {
+		return nil, nil
+	}
+	return &m.Tool, m.ID
 }
 
 // GetPolicy implements Store.
@@ -65,11 +78,13 @@ func (s *PGStore) GetPolicy(ctx context.Context, id string) (PolicyRecord, error
 }
 
 // ListPolicies implements Store.
-func (s *PGStore) ListPolicies(ctx context.Context, kind, query, after string, limit int) ([]PolicyRecord, error) {
+func (s *PGStore) ListPolicies(ctx context.Context, f PolicyFilter, after string, limit int) ([]PolicyRecord, error) {
 	rows, err := s.Pool.Query(ctx, policySelect+`
 		WHERE ($1 = '' OR p.id::text > $1) AND ($2 = '' OR p.kind = $2)
 		  AND ($3 = '' OR strpos(lower(p.name), lower($3)) > 0)
-		ORDER BY p.id LIMIT $4`, after, kind, query, limit)
+		  AND ($5::text IS NULL OR p.managed_by_tool = $5)
+		  AND ($6::text IS NULL OR p.managed_by_id = $6)
+		ORDER BY p.id LIMIT $4`, after, f.Kind, f.Query, limit, f.ManagedByTool, f.ManagedByID)
 	if err != nil {
 		return nil, err
 	}
@@ -87,10 +102,12 @@ func (s *PGStore) ListPolicies(ctx context.Context, kind, query, after string, l
 
 // CreatePolicy implements Store.
 func (s *PGStore) CreatePolicy(ctx context.Context, p PolicyRecord) error {
+	mbTool, mbID := managedByColumns(p.ManagedBy)
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO policies (id, name, description, kind, enabled, current_version, revision, created_at, updated_at, updated_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-			p.ID, p.Name, p.Description, p.Kind, p.Enabled, p.Version, p.Revision, p.CreatedAt, p.UpdatedAt, p.UpdatedBy); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO policies (id, name, description, kind, enabled, current_version, revision, created_at, updated_at, updated_by,
+			managed_by_tool, managed_by_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			p.ID, p.Name, p.Description, p.Kind, p.Enabled, p.Version, p.Revision, p.CreatedAt, p.UpdatedAt, p.UpdatedBy, mbTool, mbID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO policy_versions (policy_id, version, document, created_at, created_by) VALUES ($1, $2, $3::jsonb, $4, $5)`,
@@ -107,6 +124,7 @@ func (s *PGStore) CreatePolicy(ctx context.Context, p PolicyRecord) error {
 
 // UpdatePolicy implements Store.
 func (s *PGStore) UpdatePolicy(ctx context.Context, p PolicyRecord, newVersion bool, revs []RevocationRecord) error {
+	mbTool, mbID := managedByColumns(p.ManagedBy)
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if newVersion {
 			if _, err := tx.Exec(ctx, `INSERT INTO policy_versions (policy_id, version, document, created_at, created_by) VALUES ($1, $2, $3::jsonb, $4, $5)`,
@@ -122,8 +140,8 @@ func (s *PGStore) UpdatePolicy(ctx context.Context, p PolicyRecord, newVersion b
 			}
 		}
 		tag, err := tx.Exec(ctx, `UPDATE policies SET name = $2, description = $3, enabled = $4, current_version = $5, revision = $6,
-			updated_at = $7, updated_by = $8 WHERE id = $1 AND revision = $6 - 1`,
-			p.ID, p.Name, p.Description, p.Enabled, p.Version, p.Revision, p.UpdatedAt, p.UpdatedBy)
+			updated_at = $7, updated_by = $8, managed_by_tool = $9, managed_by_id = $10 WHERE id = $1 AND revision = $6 - 1`,
+			p.ID, p.Name, p.Description, p.Enabled, p.Version, p.Revision, p.UpdatedAt, p.UpdatedBy, mbTool, mbID)
 		if err != nil {
 			return err
 		}

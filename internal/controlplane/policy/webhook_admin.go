@@ -342,7 +342,7 @@ func (s *Service) policiesUsingEndpoint(ctx context.Context, endpointID string) 
 	var out []string
 	after := ""
 	for {
-		recs, err := s.store.ListPolicies(ctx, "", "", after, 500)
+		recs, err := s.store.ListPolicies(ctx, PolicyFilter{}, after, 500)
 		if err != nil {
 			return nil, err
 		}

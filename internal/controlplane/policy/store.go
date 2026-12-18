@@ -32,6 +32,45 @@ type PolicyRecord struct {
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 	UpdatedBy   string
+	// ManagedBy is the ownership marker (ADR-0085 decision 8); nil when
+	// no tool manages the policy. It is kept on the policy, not on its
+	// immutable versions, so a change of the marker alone creates no new
+	// version.
+	ManagedBy *ManagedBy
+}
+
+// ManagedBy is the ownership marker of a policy (columns managed_by_tool
+// and managed_by_id). It is data only; nothing restricts writes to a
+// marked policy.
+type ManagedBy struct {
+	Tool string
+	// ID is the tool's opaque reference; nil when the marker has none.
+	ID *string
+}
+
+// PolicyFilter narrows ListPolicies. Kind and Query are ignored when
+// empty; ManagedByTool and ManagedByID match exactly and are ignored when
+// nil. All set members combine with AND.
+type PolicyFilter struct {
+	Kind, Query                string
+	ManagedByTool, ManagedByID *string
+}
+
+// match reports whether p passes the filter.
+func (f PolicyFilter) match(p PolicyRecord) bool {
+	if f.Kind != "" && p.Kind != f.Kind {
+		return false
+	}
+	if f.Query != "" && !strings.Contains(strings.ToLower(p.Name), strings.ToLower(f.Query)) {
+		return false
+	}
+	if f.ManagedByTool != nil && (p.ManagedBy == nil || p.ManagedBy.Tool != *f.ManagedByTool) {
+		return false
+	}
+	if f.ManagedByID != nil && (p.ManagedBy == nil || p.ManagedBy.ID == nil || *p.ManagedBy.ID != *f.ManagedByID) {
+		return false
+	}
+	return true
 }
 
 // PolicyVersionRecord is one immutable row of policy_versions.
@@ -103,8 +142,9 @@ var (
 type Store interface {
 	GetPolicy(ctx context.Context, id string) (PolicyRecord, error)
 	// ListPolicies returns up to limit policies with ID greater than after,
-	// in ID order, filtered by kind and a case-insensitive name substring.
-	ListPolicies(ctx context.Context, kind, query, after string, limit int) ([]PolicyRecord, error)
+	// in ID order, filtered by f (kind, a case-insensitive name substring
+	// and the exact ownership marker members).
+	ListPolicies(ctx context.Context, f PolicyFilter, after string, limit int) ([]PolicyRecord, error)
 	CreatePolicy(ctx context.Context, p PolicyRecord) error
 	// UpdatePolicy replaces the row when its revision is p.Revision-1. When
 	// newVersion is true it also appends version p.Version. The scope
@@ -172,13 +212,12 @@ func (m *MemoryStore) GetPolicy(_ context.Context, id string) (PolicyRecord, err
 }
 
 // ListPolicies implements Store.
-func (m *MemoryStore) ListPolicies(_ context.Context, kind, query, after string, limit int) ([]PolicyRecord, error) {
+func (m *MemoryStore) ListPolicies(_ context.Context, f PolicyFilter, after string, limit int) ([]PolicyRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []PolicyRecord
 	for _, p := range m.policies {
-		if p.ID <= after || (kind != "" && p.Kind != kind) ||
-			(query != "" && !strings.Contains(strings.ToLower(p.Name), strings.ToLower(query))) {
+		if p.ID <= after || !f.match(p) {
 			continue
 		}
 		out = append(out, p)
