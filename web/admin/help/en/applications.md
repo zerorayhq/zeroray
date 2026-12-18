@@ -8,3 +8,5 @@ An application is an internal web or remote-desktop target that users reach thro
 - For RDP, VNC, SSH and telnet you can set the recording mode: off, on or required. In mode *required* a session that cannot be recorded does not start.
 
 Changing the target host clears stored application credentials.
+
+An entry marked **Managed by** *tool* is kept in step by that tool, for example the Kubernetes operator; the tool's reference is shown next to it. Make lasting changes in the tool: its next sync overwrites changes made here, so the admin UI asks for confirmation before it saves or deletes such an entry. A marker whose tool no longer exists can be cleared or handed over to another tool only through the Admin API, not in the admin UI.

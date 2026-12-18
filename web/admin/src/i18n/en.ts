@@ -111,6 +111,16 @@ export const en = {
   "form.error.url": "Enter an http:// or https:// URL.",
   "form.error.slug": "Lowercase letters, digits and hyphens; it must start and end with a letter or digit.",
 
+  // Ownership marker of an external management tool (ADR-0085 decision 8, FR-ADM-03).
+  "managed.by": "Managed by {tool}",
+  "managed.reference": "Reference:",
+  "managed.notice": "Changes made here are overwritten the next time {tool} synchronizes this resource. Make lasting changes in {tool}.",
+  "managed.confirmTitle": "Change a managed resource?",
+  "managed.confirmChange": "This resource is managed by {tool}. The next sync of {tool} will overwrite your change.",
+  "managed.confirmDelete": "This resource is managed by {tool}. The next sync of {tool} will undo the deletion, for example by creating the resource again.",
+  "managed.saveAnyway": "Save anyway",
+  "managed.deleteAnyway": "Delete anyway",
+
   "conflict.title": "Someone else changed this in the meantime",
   "conflict.intro": "Your changes were not saved, because another administrator saved a newer version while you were editing.",
   "conflict.field": "Field",
@@ -307,6 +317,7 @@ export const en = {
   "field.transport": "Transport",
   "field.tunnels": "Tunnels",
   "field.updatedAt": "Last changed",
+  "field.managedBy": "Managed by",
   "field.upstreamTrust": "Default trust for HTTPS targets (PEM)",
   "field.url": "URL",
   "field.useCount": "Times used",

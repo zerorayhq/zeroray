@@ -5,6 +5,7 @@
 import { api, resourcePath } from "@zeroray/ui-kit";
 import type { MessageKey } from "../i18n/catalog.ts";
 import { RefLabel } from "../components/refs.tsx";
+import { ManagedCell } from "../components/Managed.tsx";
 import { StateBadge } from "./display.tsx";
 import { entraScopesOk, personIdClaimApplies } from "./idpRules.ts";
 import type { Option, RefSource, ResourceDef, Values } from "./types.ts";
@@ -69,6 +70,8 @@ const isRemote = (v: Values) => ["rdp", "vnc", "ssh", "telnet"].includes(String(
 const storedCreds = (v: Values) => isRemote(v) && v["remote.credentials.mode"] === "stored";
 
 const created = { label: "field.createdAt", render: (i: Item, c: { dt: (v: string) => string }) => c.dt(s(i.created_at)) } as const;
+/** "Managed by <tool>" with the tool's reference (ADR-0085 decision 8, FR-ADM-03). */
+const managedColumn = { key: "managed", header: "field.managedBy", render: (i: Item) => <ManagedCell item={i} /> } as const;
 const updated = { label: "field.updatedAt", render: (i: Item, c: { dt: (v: string) => string }) => c.dt(s(i.updated_at)) } as const;
 
 export const identityProviders: ResourceDef<Item> = {
@@ -138,6 +141,7 @@ export const applications: ResourceDef<Item> = {
     { key: "group", header: "field.rayGroup", render: (i) => <RefLabel source={refs.rayGroups} id={s(i.ray_group_id)} /> },
     { key: "policy", header: "field.policy", render: (i, c) => (i.policy_id ? <RefLabel source={refs.allPolicies} id={s(i.policy_id)} /> : c.t("application.noPolicy")) },
     { key: "enabled", header: "field.enabled", render: (i, c) => (i.enabled ? c.t("common.yes") : c.t("common.no")) },
+    managedColumn,
   ],
   filters: [
     { param: "q", label: "field.search", kind: "text" },
@@ -194,6 +198,7 @@ export const rayGroups: ResourceDef<Item> = {
     { key: "name", header: "field.name", render: (i) => s(i.name), primary: true },
     { key: "rays", header: "field.rays", render: (i, c) => c.t("group.online", { online: s(i.online_count), total: s(i.ray_count) }) },
     { key: "apps", header: "field.applicationCount", render: (i) => s(i.application_count) },
+    managedColumn,
   ],
   fields: [
     { path: "name", label: "field.name", kind: "text", required: true, maxLength: 100 },
@@ -588,6 +593,7 @@ export const policies: ResourceDef<Item> = {
     { key: "enabled", header: "field.enabled", render: (i, c) => (i.enabled ? c.t("common.yes") : c.t("common.no")) },
     { key: "version", header: "field.version", render: (i) => s(i.version) },
     { key: "updated", header: "field.updatedAt", render: (i, c) => c.dt(s(i.updated_at)) },
+    managedColumn,
   ],
   filters: [
     { param: "q", label: "field.search", kind: "text" },

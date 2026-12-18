@@ -113,6 +113,15 @@ export const roMD: Record<MessageKey, string> = {
   "form.error.url": "Introduceți un URL http:// sau https://.",
   "form.error.slug": "Litere mici, cifre și cratime; trebuie să înceapă și să se termine cu o literă sau o cifră.",
 
+  "managed.by": "Gestionat de {tool}",
+  "managed.reference": "Identificator:",
+  "managed.notice": "Modificările făcute aici sunt suprascrise la următoarea sincronizare efectuată de {tool}. Faceți modificările permanente în {tool}.",
+  "managed.confirmTitle": "Modificați o resursă gestionată?",
+  "managed.confirmChange": "Această resursă este gestionată de {tool}. Următoarea sincronizare efectuată de {tool} vă va suprascrie modificarea.",
+  "managed.confirmDelete": "Această resursă este gestionată de {tool}. Următoarea sincronizare efectuată de {tool} va anula ștergerea, de exemplu creând din nou resursa.",
+  "managed.saveAnyway": "Salvați oricum",
+  "managed.deleteAnyway": "Ștergeți oricum",
+
   "conflict.title": "Între timp altcineva a făcut modificări",
   "conflict.intro": "Modificările dumneavoastră nu au fost salvate, deoarece un alt administrator a salvat o versiune mai nouă în timp ce editați.",
   "conflict.field": "Câmp",
@@ -309,6 +318,7 @@ export const roMD: Record<MessageKey, string> = {
   "field.transport": "Transport",
   "field.tunnels": "Tuneluri",
   "field.updatedAt": "Ultima modificare",
+  "field.managedBy": "Gestionat de",
   "field.upstreamTrust": "Încredere implicită pentru ținte HTTPS (PEM)",
   "field.url": "URL",
   "field.useCount": "Număr de utilizări",

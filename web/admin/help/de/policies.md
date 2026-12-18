@@ -11,3 +11,5 @@ Eine Richtlinie ist ein Baum aus Regeln, verknüpft mit **alle** (UND), **eine v
 Hat jemand anderes die Richtlinie während Ihrer Bearbeitung gespeichert, werden Sie gefragt, wie die beiden Fassungen zusammengeführt werden sollen.
 
 - Die Regel **Befristeter Zugriff** ist wahr, solange der Benutzer eine genehmigte befristete Freigabe hat, und lässt berechtigte Benutzer im Portal Zugriff anfragen. **Höchstdauer** begrenzt die Anfrage (Standard 8 Stunden, höchstens 720). Der Probelauf kann eine aktive Freigabe annehmen und zeigt, ob der Benutzer Zugriff anfragen könnte.
+
+Ein Eintrag mit der Markierung **Verwaltet von** *Werkzeug* wird von diesem Werkzeug abgeglichen, zum Beispiel vom Kubernetes-Operator; die Referenz des Werkzeugs steht daneben. Nehmen Sie dauerhafte Änderungen im Werkzeug vor: Seine nächste Synchronisierung überschreibt Änderungen von hier, deshalb fragt die Admin-Oberfläche nach, bevor sie einen solchen Eintrag speichert oder löscht. Eine Markierung, deren Werkzeug nicht mehr existiert, lässt sich nur über die Admin-API entfernen oder an ein anderes Werkzeug übergeben, nicht in der Admin-Oberfläche.

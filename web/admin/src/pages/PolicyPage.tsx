@@ -15,6 +15,8 @@ import { ErrorView } from "../components/ErrorView.tsx";
 import { Link } from "../components/Link.tsx";
 import { RefLabel } from "../components/refs.tsx";
 import { Flash, setFlash } from "../components/flash.tsx";
+import { ManagedDeleteWarning, ManagedNotice, useManagedConfirm } from "../components/Managed.tsx";
+import { managedBy } from "../resources/managed.ts";
 import { NodeEditor, useIssueMessage, type TraceOutcome } from "../policy/PolicyTree.tsx";
 import { DryRun } from "../policy/DryRun.tsx";
 import { emptyDocument, validateDocument, type PolicyDocument, type PolicyNode } from "../policy/model.ts";
@@ -166,7 +168,10 @@ function PolicyEditorView({ policy, etag }: { policy?: Policy; etag?: string | u
     setDoc(mergedDoc);
     setMeta(mergedMeta);
     setConflict(null);
-    void save(latest, conflict.etag, mergedMeta, mergedDoc);
+    // The re-save goes through the managed guard with the latest policy: a
+    // tool may have claimed it while the admin was editing (ADR-0085).
+    const etag = conflict.etag;
+    managed.guard(() => void save(latest, etag, mergedMeta, mergedDoc), latest);
   };
 
   const discardMine = () => {
@@ -192,6 +197,15 @@ function PolicyEditorView({ policy, etag }: { policy?: Policy; etag?: string | u
   };
 
   const p = base.policy;
+  const marker = managedBy(p);
+  // A change of a policy that an external tool manages waits for an explicit
+  // confirmation (ADR-0085 decision 8); a save without changes does not ask.
+  const managed = useManagedConfirm(p);
+  const dirty = !!p && (Object.keys(metaPatch(metaOf(p), meta)).length > 0 || mergePatch.diff(p.document, doc) !== undefined);
+  const onSave = () => {
+    if (dirty) managed.guard(() => void save(p, base.etag, meta, doc));
+    else void save(p, base.etag, meta, doc);
+  };
   return (
     <section data-testid={isNew ? "create-policies" : "detail-policies"}>
       <p className="breadcrumb">
@@ -210,6 +224,7 @@ function PolicyEditorView({ policy, etag }: { policy?: Policy; etag?: string | u
         {p ? <p className="muted">{t("policy.versionInfo", { version: p.version, by: p.updated_by ?? "" })}</p> : null}
       </PageHeader>
       <Flash />
+      <ManagedNotice item={p} />
       {failure ? <ErrorView error={failure} /> : null}
       {notice ? (
         <Alert tone="info" testId="policy-notice">
@@ -273,7 +288,7 @@ function PolicyEditorView({ policy, etag }: { policy?: Policy; etag?: string | u
       )}
       {writable ? (
         <div className="form-actions">
-          <Button variant="primary" busy={busy} disabled={blocked} onClick={() => void save(p, base.etag, meta, doc)} data-testid="save">
+          <Button variant="primary" busy={busy} disabled={blocked} onClick={onSave} data-testid="save">
             {isNew ? t("common.create") : t("common.save")}
           </Button>
           {blocked ? <span className="muted" data-testid="save-blocked">{t("policy.saveBlocked")}</span> : null}
@@ -417,14 +432,22 @@ function PolicyEditorView({ policy, etag }: { policy?: Policy; etag?: string | u
         actions={
           <>
             <Button variant="danger" onClick={() => void doDelete()} data-testid="delete-confirm">
-              {t("common.delete")}
+              {marker ? t("managed.deleteAnyway") : t("common.delete")}
             </Button>
             <Button onClick={() => setConfirmDelete(false)}>{t("common.cancel")}</Button>
           </>
         }
       >
-        {deleteError ? <ErrorView error={deleteError} /> : <p>{t("delete.text")}</p>}
+        {deleteError ? (
+          <ErrorView error={deleteError} />
+        ) : (
+          <>
+            {marker ? <ManagedDeleteWarning marker={marker} /> : null}
+            <p>{t("delete.text")}</p>
+          </>
+        )}
       </Dialog>
+      {managed.dialog}
     </section>
   );
 }

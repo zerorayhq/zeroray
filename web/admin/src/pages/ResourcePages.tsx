@@ -16,6 +16,8 @@ import { Link } from "../components/Link.tsx";
 import { Flash, setFlash } from "../components/flash.tsx";
 import { useRefItems } from "../components/refs.tsx";
 import { displayValue } from "../resources/display.tsx";
+import { managedBy } from "../resources/managed.ts";
+import { ManagedDeleteWarning, ManagedNotice } from "../components/Managed.tsx";
 
 type Item = Record<string, unknown>;
 type AnyDef = ResourceDef<Item>;
@@ -320,6 +322,7 @@ export function ResourceDetailPage({ def, id }: { def: AnyDef; id: string }) {
   const canUpdate = !!def.ops.update && can(def.ops.update);
   const canDelete = !!def.ops.remove && can(def.ops.remove);
   const actions = (def.actions ?? []).filter((a) => can(a.op) && (!a.when || a.when(item)));
+  const marker = managedBy(item);
   const doDelete = async () => {
     setDeleting(true);
     setDeleteError(null);
@@ -370,6 +373,7 @@ export function ResourceDetailPage({ def, id }: { def: AnyDef; id: string }) {
         }
       />
       <Flash />
+      <ManagedNotice item={item} />
       {message ? (
         <Alert tone="success" testId="action-result">
           <p>{message}</p>
@@ -440,7 +444,7 @@ export function ResourceDetailPage({ def, id }: { def: AnyDef; id: string }) {
               </Button>
             ) : (
               <Button variant="danger" busy={deleting} onClick={() => void doDelete()} data-testid="delete-confirm">
-                {t(def.deleteLabel ?? "common.delete")}
+                {marker ? t("managed.deleteAnyway") : t(def.deleteLabel ?? "common.delete")}
               </Button>
             )}
             <Button onClick={() => setConfirmDelete(false)}>{t("common.cancel")}</Button>
@@ -454,7 +458,10 @@ export function ResourceDetailPage({ def, id }: { def: AnyDef; id: string }) {
         ) : deleteError ? (
           <ErrorView error={deleteError} />
         ) : (
-          <p>{t("delete.text")}</p>
+          <>
+            {marker ? <ManagedDeleteWarning marker={marker} /> : null}
+            <p>{t("delete.text")}</p>
+          </>
         )}
       </Dialog>
     </section>

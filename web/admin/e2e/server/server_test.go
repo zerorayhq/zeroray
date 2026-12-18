@@ -320,6 +320,35 @@ func TestServeAdminE2E(t *testing.T) {
 		s.seedIdentityProvider(wd, b.ID, b.DisplayName, b.Enabled, b.AdminClient)
 		w.WriteHeader(http.StatusNoContent)
 	})
+	// Marks an application, policy or ray group of this world as managed by
+	// an external tool (ADR-0085 decision 8), the first of the collection
+	// when id is empty; answers {"id":"...","name":"..."}:
+	// POST /__e2e/seed/managed-by {"collection":"applications","id":"","managed_by":{"tool":"...","id":"..."}}.
+	mux.HandleFunc("/__e2e/seed/managed-by", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Collection string `json:"collection"`
+			ID         string `json:"id"`
+			ManagedBy  item   `json:"managed_by"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&b); err != nil || !slices.Contains([]string{"applications", "policies", "ray-groups"}, b.Collection) || str(b.ManagedBy["tool"]) == "" {
+			http.Error(w, "collection (applications, policies or ray-groups) and managed_by.tool are required", http.StatusBadRequest)
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		c := s.world(cookie(r, worldCookie)).colls[b.Collection]
+		i := 0
+		if b.ID != "" {
+			i = find(c, b.ID)
+		}
+		if i < 0 || i >= len(c.items) {
+			http.Error(w, "no such item", http.StatusNotFound)
+			return
+		}
+		c.items[i]["managed_by"] = b.ManagedBy
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(item{"id": c.items[i]["id"], "name": c.items[i]["name"]})
+	})
 	// The principals of this world sign in without a person identifier
 	// (ADR-0069 decision 5): POST /__e2e/person-key-missing.
 	mux.HandleFunc("/__e2e/person-key-missing", func(w http.ResponseWriter, r *http.Request) {
@@ -893,6 +922,10 @@ func (s *server) patched(wd *world, name string, it item, patch item) item {
 	if doc, ok := patch["document"]; ok && name == "policies" {
 		// A policy document is replaced as a whole, as the control plane does.
 		next["document"] = clone(doc)
+	}
+	if m, ok := patch["managed_by"]; ok && m != nil {
+		// The ownership marker is replaced as a whole too (ADR-0085 decision 8).
+		next["managed_by"] = clone(m)
 	}
 	next = s.conform(name, next)
 	for _, k := range []string{"id", "created_at", "version", "etag"} {

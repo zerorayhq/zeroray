@@ -9,6 +9,7 @@ import { useSession } from "../session.tsx";
 import { applications, refs } from "../resources/defs.tsx";
 import { RefLabel, useRefItems } from "../components/refs.tsx";
 import { ErrorView } from "../components/ErrorView.tsx";
+import { useManagedConfirm } from "../components/Managed.tsx";
 
 type Item = Record<string, unknown>;
 
@@ -29,6 +30,9 @@ function PolicyAssignment({ item, reload }: { item: Item; reload: () => void }) 
   const [error, setError] = useState<unknown>(null);
   const [done, setDone] = useState(false);
   const allowed = can("assignApplicationPolicy");
+  // The Kubernetes operator also assigns the policy of an application it
+  // manages, so a change here asks first (ADR-0085 decisions 3.1 and 8).
+  const managed = useManagedConfirm(item);
 
   const save = async () => {
     setBusy(true);
@@ -82,9 +86,10 @@ function PolicyAssignment({ item, reload }: { item: Item; reload: () => void }) 
             emptyLabel={t("application.noPolicy")}
             testId="assignment-select"
           />
-          <Button variant="primary" busy={busy} disabled={value === current} onClick={() => void save()} data-testid="assignment-save">
+          <Button variant="primary" busy={busy} disabled={value === current} onClick={() => managed.guard(() => void save())} data-testid="assignment-save">
             {t("application.assign")}
           </Button>
+          {managed.dialog}
         </>
       ) : null}
     </section>
