@@ -1390,6 +1390,7 @@ export type components = {
                 tls_verify: boolean;
             };
             readonly id: components["schemas"]["ResourceId"];
+            managed_by?: components["schemas"]["ManagedBy"];
             name: string;
             /** @description Assigned policy. Changed only through `PUT /applications/{id}/policy` by a Policy Administrator (section 5.9). Null means unreachable (FR-POL-01). */
             readonly policy_id: components["schemas"]["ResourceId"] | null;
@@ -1439,6 +1440,7 @@ export type components = {
                  */
                 tls_verify: boolean;
             };
+            managed_by?: components["schemas"]["ManagedBy"];
             name: string;
             /** @enum {string} */
             protocol: "http" | "https" | "rdp" | "vnc" | "ssh" | "telnet";
@@ -1591,6 +1593,11 @@ export type components = {
                 /** @description Verify the upstream certificate for protocol https (FR-ACC-07). Disabling it writes an audit entry. */
                 tls_verify?: boolean;
             };
+            /** @description Ownership marker (ADR-0085). Absent keeps it; an object replaces it (another tool takes the resource over); `null` clears it, so the resource is no longer marked as managed by a tool. Go clients use `nullable.Nullable`, so leaving the field unset never sends `null` by accident. */
+            managed_by?: {
+                id?: components["schemas"]["ManagedBy"]["id"];
+                tool: components["schemas"]["ManagedBy"]["tool"];
+            } | null;
             name?: string;
             /** @enum {string} */
             protocol?: "http" | "https" | "rdp" | "vnc" | "ssh" | "telnet";
@@ -2250,6 +2257,21 @@ export type components = {
             /** @description Cursor for the next page; null on the last page. */
             next_cursor: string | null;
         };
+        /**
+         * @description Marks a resource as owned by an external management tool, such as the Kubernetes operator (ADR-0085) or the
+         *     OpenTofu provider (ADR-0070), so that people and other tools can see that changes made elsewhere will be
+         *     overwritten by that tool, which corrects drift on its next run. One tool owns a resource. It is set on create
+         *     or update by whoever may write the resource, audited like any other member, and absent on a resource that no
+         *     tool claims. The Admin API does not restrict changes to a managed resource and treats the marker as data;
+         *     clients decide how to present it (the admin UI warns and asks for confirmation before it changes or deletes
+         *     a managed resource, ADR-0085).
+         */
+        ManagedBy: {
+            /** @description The tool's own reference to the object that owns the resource, opaque to ZeroRay, for example `<instance>/<namespace>/<kind>/<name>` for a Kubernetes custom resource (ADR-0085). Shown to administrators and used by the tool to find the resources it created (filter `managed_by_id`). */
+            id?: string;
+            /** @description The managing tool. Values used by ZeroRay's own tools are `kubernetes-operator` (ADR-0085) and `opentofu` (ADR-0070); other tools choose their own lowercase name. Clients must accept values they do not know and show them as they are. */
+            tool: string;
+        };
         /** @description Policy as returned by the API. */
         Policy: {
             /** Format: date-time */
@@ -2269,6 +2291,7 @@ export type components = {
              * @enum {string}
              */
             kind: "policy" | "sub_policy";
+            managed_by?: components["schemas"]["ManagedBy"];
             name: string;
             /** Format: date-time */
             readonly updated_at: string;
@@ -2300,6 +2323,7 @@ export type components = {
              * @enum {string}
              */
             kind: "policy" | "sub_policy";
+            managed_by?: components["schemas"]["ManagedBy"];
             name: string;
         };
         /** @description IF-9 policy document (section 7.2). The authoritative schema is `../schema/policy.json` (`zeroray.policy/v1`); it is not referenced here because the code generators cannot resolve JSON Schema `$defs` (ADR-0007), and a contract test checks that every valid example of it also validates here. Saving validates the document against it and rejects reference cycles and depth above 8. */
@@ -2322,6 +2346,11 @@ export type components = {
             document?: components["schemas"]["PolicyDocument"];
             /** @description A disabled policy denies (section 7.4). */
             enabled?: boolean;
+            /** @description Ownership marker (ADR-0085). Absent keeps it; an object replaces it (another tool takes the resource over); `null` clears it, so the resource is no longer marked as managed by a tool. Go clients use `nullable.Nullable`, so leaving the field unset never sends `null` by accident. */
+            managed_by?: {
+                id?: components["schemas"]["ManagedBy"]["id"];
+                tool: components["schemas"]["ManagedBy"]["tool"];
+            } | null;
             name?: string;
         };
         /** @description Immutable policy version. */
@@ -2428,6 +2457,7 @@ export type components = {
             /** @description Current entity tag; the same value as the `ETag` header. Send it in `If-Match` to change or delete the resource. */
             readonly etag: string;
             readonly id: components["schemas"]["ResourceId"];
+            managed_by?: components["schemas"]["ManagedBy"];
             name: string;
             readonly online_count: number;
             readonly ray_count: number;
@@ -2437,6 +2467,7 @@ export type components = {
         /** @description Request body for creating a RayGroup. */
         RayGroupCreate: {
             description?: string;
+            managed_by?: components["schemas"]["ManagedBy"];
             name: string;
         };
         /** @description One page of RayGroup resources. */
@@ -2449,6 +2480,11 @@ export type components = {
         RayGroupUpdate: {
             /** @description Absent keeps the value; `null` clears it. */
             description?: string | null;
+            /** @description Ownership marker (ADR-0085). Absent keeps it; an object replaces it (another tool takes the resource over); `null` clears it, so the resource is no longer marked as managed by a tool. Go clients use `nullable.Nullable`, so leaving the field unset never sends `null` by accident. */
+            managed_by?: {
+                id?: components["schemas"]["ManagedBy"]["id"];
+                tool: components["schemas"]["ManagedBy"]["tool"];
+            } | null;
             name?: string;
         };
         /** @description One page of Ray resources. */
@@ -3168,6 +3204,10 @@ export type components = {
         FilterIdp: components["schemas"]["ResourceId"];
         FilterIssueSeverity: "critical" | "warning" | "info";
         FilterIssueState: "open" | "resolved";
+        /** @description Only resources whose `managed_by.id` equals this value (ADR-0085). A tool that lost track of a resource it created, for example after a crash between the create and the bookkeeping of its ID, finds it with this filter instead of creating it again. */
+        FilterManagedById: string;
+        /** @description Only resources whose `managed_by.tool` equals this value (ADR-0085). */
+        FilterManagedByTool: string;
         FilterPolicy: components["schemas"]["ResourceId"];
         FilterPolicyKind: "policy" | "sub_policy";
         FilterProtocol: "http" | "https" | "rdp" | "vnc" | "ssh" | "telnet";
@@ -3252,6 +3292,7 @@ export type SchemaIdentityProviderList = components['schemas']['IdentityProvider
 export type SchemaIdentityProviderUpdate = components['schemas']['IdentityProviderUpdate'];
 export type SchemaIssue = components['schemas']['Issue'];
 export type SchemaIssueList = components['schemas']['IssueList'];
+export type SchemaManagedBy = components['schemas']['ManagedBy'];
 export type SchemaPolicy = components['schemas']['Policy'];
 export type SchemaPolicyAssignment = components['schemas']['PolicyAssignment'];
 export type SchemaPolicyCreate = components['schemas']['PolicyCreate'];
@@ -3318,6 +3359,8 @@ export type ParameterFilterFrom = components['parameters']['FilterFrom'];
 export type ParameterFilterIdp = components['parameters']['FilterIdp'];
 export type ParameterFilterIssueSeverity = components['parameters']['FilterIssueSeverity'];
 export type ParameterFilterIssueState = components['parameters']['FilterIssueState'];
+export type ParameterFilterManagedById = components['parameters']['FilterManagedById'];
+export type ParameterFilterManagedByTool = components['parameters']['FilterManagedByTool'];
 export type ParameterFilterPolicy = components['parameters']['FilterPolicy'];
 export type ParameterFilterPolicyKind = components['parameters']['FilterPolicyKind'];
 export type ParameterFilterProtocol = components['parameters']['FilterProtocol'];
@@ -4041,6 +4084,10 @@ export interface operations {
                 cursor?: components["parameters"]["Cursor"];
                 /** @description Maximum number of items in the page. */
                 limit?: components["parameters"]["Limit"];
+                /** @description Only resources whose `managed_by.id` equals this value (ADR-0085). A tool that lost track of a resource it created, for example after a crash between the create and the bookkeeping of its ID, finds it with this filter instead of creating it again. */
+                managed_by_id?: components["parameters"]["FilterManagedById"];
+                /** @description Only resources whose `managed_by.tool` equals this value (ADR-0085). */
+                managed_by_tool?: components["parameters"]["FilterManagedByTool"];
                 policy_id?: components["parameters"]["FilterPolicy"];
                 protocol?: components["parameters"]["FilterProtocol"];
                 /** @description Case-insensitive substring match on name. */
@@ -5949,6 +5996,10 @@ export interface operations {
                 kind?: components["parameters"]["FilterPolicyKind"];
                 /** @description Maximum number of items in the page. */
                 limit?: components["parameters"]["Limit"];
+                /** @description Only resources whose `managed_by.id` equals this value (ADR-0085). A tool that lost track of a resource it created, for example after a crash between the create and the bookkeeping of its ID, finds it with this filter instead of creating it again. */
+                managed_by_id?: components["parameters"]["FilterManagedById"];
+                /** @description Only resources whose `managed_by.tool` equals this value (ADR-0085). */
+                managed_by_tool?: components["parameters"]["FilterManagedByTool"];
                 /** @description Case-insensitive substring match on name. */
                 q?: components["parameters"]["FilterQuery"];
             };
@@ -6585,6 +6636,10 @@ export interface operations {
                 cursor?: components["parameters"]["Cursor"];
                 /** @description Maximum number of items in the page. */
                 limit?: components["parameters"]["Limit"];
+                /** @description Only resources whose `managed_by.id` equals this value (ADR-0085). A tool that lost track of a resource it created, for example after a crash between the create and the bookkeeping of its ID, finds it with this filter instead of creating it again. */
+                managed_by_id?: components["parameters"]["FilterManagedById"];
+                /** @description Only resources whose `managed_by.tool` equals this value (ADR-0085). */
+                managed_by_tool?: components["parameters"]["FilterManagedByTool"];
             };
             header?: never;
             path?: never;
@@ -6635,7 +6690,11 @@ export interface operations {
             content: {
                 /**
                  * @example {
-                 *       "name": "Prague data center"
+                 *       "name": "Prague data center",
+                 *       "managed_by": {
+                 *         "tool": "kubernetes-operator",
+                 *         "id": "prod-cluster/zeroray-rays/RayGroup/prague"
+                 *       }
                  *     }
                  */
                 "application/json": components["schemas"]["RayGroupCreate"];
@@ -6658,6 +6717,10 @@ export interface operations {
                      *       "ray_count": 2,
                      *       "online_count": 2,
                      *       "application_count": 5,
+                     *       "managed_by": {
+                     *         "tool": "kubernetes-operator",
+                     *         "id": "prod-cluster/zeroray-rays/RayGroup/prague"
+                     *       },
                      *       "created_at": "2026-11-19T08:00:00Z",
                      *       "updated_at": "2026-11-19T08:00:00Z",
                      *       "etag": "\"11aa22\""

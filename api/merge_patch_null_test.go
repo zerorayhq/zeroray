@@ -25,12 +25,12 @@ import (
 // it equal to admin.yaml.
 var clearable = map[string][]string{
 	"AdminRoleMappingUpdate": {"group_display_name"},
-	"ApplicationUpdate": {"description", "http.ca_bundle_pem", "http.tls_server_name", "remote.credentials.username",
-		"remote.rdp.domain", "remote.recording.retention_days", "remote.ssh_host_key"},
+	"ApplicationUpdate": {"description", "http.ca_bundle_pem", "http.tls_server_name", "managed_by",
+		"remote.credentials.username", "remote.rdp.domain", "remote.recording.retention_days", "remote.ssh_host_key"},
 	"CertificateUpdate":      {"acme.account_email", "acme.dns_provider"},
 	"IdentityProviderUpdate": {"admin_client", "email_domains", "person_id_claim"},
-	"PolicyUpdate":           {"description"},
-	"RayGroupUpdate":         {"description"},
+	"PolicyUpdate":           {"description", "managed_by"},
+	"RayGroupUpdate":         {"description", "managed_by"},
 	"RayUpdate":              {"description"},
 	"SettingsUpdate":         {"policy.access_approver_idp_id", "upstream_trust.ca_bundle_pem"},
 	"SiemDestinationUpdate":  {"classes", "tls", "tls.ca_bundle_pem", "tls.server_name"},
