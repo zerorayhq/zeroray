@@ -8,3 +8,5 @@ Eine Anwendung ist ein internes Web- oder Fernzugriffsziel, das Benutzer über d
 - Für RDP, VNC, SSH und Telnet legen Sie den Aufzeichnungsmodus fest: aus, ein oder erforderlich. Im Modus *erforderlich* startet eine Sitzung nicht, wenn sie nicht aufgezeichnet werden kann.
 
 Eine Änderung des Zielhosts löscht gespeicherte Anmeldedaten der Anwendung.
+
+Ein Eintrag mit der Markierung **Verwaltet von** *Werkzeug* wird von diesem Werkzeug abgeglichen, zum Beispiel vom Kubernetes-Operator; die Referenz des Werkzeugs steht daneben. Nehmen Sie dauerhafte Änderungen im Werkzeug vor: Seine nächste Synchronisierung überschreibt Änderungen von hier, deshalb fragt die Admin-Oberfläche nach, bevor sie einen solchen Eintrag speichert oder löscht.

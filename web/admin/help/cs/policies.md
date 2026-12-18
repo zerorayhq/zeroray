@@ -11,3 +11,5 @@ Pravidlo je strom podmínek spojených pomocí **všechny** (A), **kterákoli** 
 Pokud pravidlo mezitím uložil někdo jiný, budete dotázáni, jak obě verze sloučit.
 
 - Podmínka **Dočasný přístup** platí, dokud má uživatel schválené dočasné oprávnění, a umožní oprávněným uživatelům požádat o přístup v portálu. **Nejdelší doba** omezuje žádost (výchozí 8 hodin, nejvýše 720). Zkušební vyhodnocení může předpokládat aktivní oprávnění a ukáže, zda by uživatel mohl o přístup požádat.
+
+Položku označenou **Spravuje** *nástroj* udržuje v souladu tento nástroj, například operátor pro Kubernetes; vedle je zobrazen identifikátor nástroje. Trvalé změny provádějte v nástroji: jeho příští synchronizace přepíše změny provedené zde, proto se administrační rozhraní před uložením nebo smazáním takové položky zeptá na potvrzení.

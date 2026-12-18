@@ -112,6 +112,15 @@ export const cs: Record<MessageKey, string> = {
   "form.error.url": "Zadejte URL začínající http:// nebo https://.",
   "form.error.slug": "Malá písmena, číslice a pomlčky; musí začínat i končit písmenem nebo číslicí.",
 
+  "managed.by": "Spravuje {tool}",
+  "managed.reference": "Identifikátor:",
+  "managed.notice": "Změny provedené zde přepíše příští synchronizace nástroje {tool}. Trvalé změny provádějte v nástroji {tool}.",
+  "managed.confirmTitle": "Změnit spravovaný prostředek?",
+  "managed.confirmChange": "Tento prostředek spravuje {tool}. Příští synchronizace nástroje {tool} vaši změnu přepíše.",
+  "managed.confirmDelete": "Tento prostředek spravuje {tool}. Příští synchronizace nástroje {tool} smazání vrátí, například tím, že prostředek vytvoří znovu.",
+  "managed.saveAnyway": "Přesto uložit",
+  "managed.deleteAnyway": "Přesto smazat",
+
   "conflict.title": "Mezitím to změnil někdo jiný",
   "conflict.intro": "Vaše změny nebyly uloženy, protože jiný správce mezitím uložil novější verzi.",
   "conflict.field": "Pole",
@@ -308,6 +317,7 @@ export const cs: Record<MessageKey, string> = {
   "field.transport": "Přenos",
   "field.tunnels": "Tunely",
   "field.updatedAt": "Naposledy změněno",
+  "field.managedBy": "Spravuje",
   "field.upstreamTrust": "Výchozí důvěra pro cíle HTTPS (PEM)",
   "field.url": "URL",
   "field.useCount": "Počet použití",

@@ -105,3 +105,22 @@ features:
       - The mapping is stored with the role, renamed, and gone at the end.
       - The three changes are audited, the update with before and after values.
     spec: scenarios/admin-roles/role-mappings.spec.ts
+
+  - id: admin-roles.managed-marker
+    title: Resources an external tool manages are marked and changed only after a warning
+    requirements: [FR-ADM-03]
+    status: planned
+    level: full
+    roles: [system-admin, policy-admin, auditor]
+    covers: {}
+    note: Planned until the Admin API stores managed_by (server side of issue #312, WS1 and WS3); the admin UI part is covered by web/admin/e2e/managed.spec.ts against the fake Admin API (ADR-0085 decision 8).
+    given: The tour can set the ownership marker managed_by (ADR-0085) through the Admin API on run-scoped objects, so the Kubernetes operator itself is not needed.
+    steps:
+      - System Administrator creates a run-scoped ray group and application, and Policy Administrator a run-scoped policy, each through the Admin API with managed_by of a run-scoped tool reference.
+      - Each opens the list and the detail page of their object and changes its name in the admin UI, first cancelling and then confirming the warning.
+      - The Auditor opens the same detail pages.
+      - System Administrator and Policy Administrator delete their objects in the admin UI after the warning.
+    expect:
+      - Lists and detail pages show "Managed by" with the tool and its reference, for the Auditor too.
+      - Nothing is written after a cancel; after the confirmation the name changes and managed_by is unchanged in the Admin API.
+      - The delete dialog warns that the tool's next sync undoes the deletion, and the objects are gone after it.

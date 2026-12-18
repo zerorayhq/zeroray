@@ -112,6 +112,15 @@ export const bg: Record<MessageKey, string> = {
   "form.error.url": "Въведете URL адрес, започващ с http:// или https://.",
   "form.error.slug": "Малки букви, цифри и тирета; трябва да започва и завършва с буква или цифра.",
 
+  "managed.by": "Управляван от {tool}",
+  "managed.reference": "Идентификатор:",
+  "managed.notice": "Промените, направени тук, се презаписват при следващата синхронизация на {tool}. Трайните промени правете в {tool}.",
+  "managed.confirmTitle": "Промяна на управляван ресурс?",
+  "managed.confirmChange": "Този ресурс се управлява от {tool}. Следващата синхронизация на {tool} ще презапише промяната ви.",
+  "managed.confirmDelete": "Този ресурс се управлява от {tool}. Следващата синхронизация на {tool} ще отмени изтриването, например като създаде ресурса отново.",
+  "managed.saveAnyway": "Запазване въпреки това",
+  "managed.deleteAnyway": "Изтриване въпреки това",
+
   "conflict.title": "Междувременно някой друг е направил промени",
   "conflict.intro": "Промените ви не са запазени, защото друг администратор е запазил по-нова версия, докато редактирахте.",
   "conflict.field": "Поле",
@@ -308,6 +317,7 @@ export const bg: Record<MessageKey, string> = {
   "field.transport": "Транспорт",
   "field.tunnels": "Тунели",
   "field.updatedAt": "Последна промяна",
+  "field.managedBy": "Управляван от",
   "field.upstreamTrust": "Доверие по подразбиране за HTTPS цели (PEM)",
   "field.url": "URL",
   "field.useCount": "Брой използвания",

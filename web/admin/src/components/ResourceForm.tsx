@@ -7,6 +7,7 @@ import { useI18n } from "../i18n/I18nProvider.tsx";
 import type { FieldDef, Values } from "../resources/types.ts";
 import { activeFields, changedPaths, createBody, initialValues, project, serverErrors, updatePatch, validate, type FieldErrors } from "../resources/form.ts";
 import { clears, replaces } from "../resources/clears.ts";
+import { managedBy } from "../resources/managed.ts";
 import { FieldInput } from "./FieldInput.tsx";
 import { ErrorView } from "./ErrorView.tsx";
 
@@ -46,8 +47,10 @@ export function ResourceForm<T extends Record<string, unknown>>({ fields, mode, 
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [conflict, setConflict] = useState<Conflict<T> | null>(null);
-  // An update that clears a field with side effects waits for confirmation.
-  const [pendingClear, setPendingClear] = useState<{ title: string; message: string; vals: Values; orig: Values; ifMatch: string | undefined } | null>(null);
+  // An update that clears a field with side effects, or that changes a
+  // resource an external tool manages (ADR-0085 decision 8), waits for
+  // confirmation.
+  const [pendingClear, setPendingClear] = useState<{ title: string; messages: string[]; confirmLabel: string; vals: Values; orig: Values; ifMatch: string | undefined } | null>(null);
 
   const visible = activeFields(fields, mode, values);
 
@@ -93,13 +96,15 @@ export function ResourceForm<T extends Record<string, unknown>>({ fields, mode, 
         if (!confirmed) {
           const active = activeFields(fields, mode, orig);
           const cleared = active.find((f) => f.confirmClear && clears(patch, f.path));
-          if (cleared?.confirmClear) {
-            setPendingClear({ title: t("form.confirmClearTitle"), message: t(cleared.confirmClear), vals, orig, ifMatch });
-            return;
-          }
-          const replaced = active.find((f) => f.confirmReplace && replaces(patch, f.path, orig[f.path]));
-          if (replaced?.confirmReplace) {
-            setPendingClear({ title: t("form.confirmChangeTitle"), message: t(replaced.confirmReplace), vals, orig, ifMatch });
+          const replaced = cleared ? undefined : active.find((f) => f.confirmReplace && replaces(patch, f.path, orig[f.path]));
+          const marker = managedBy(base.item);
+          const messages: string[] = [];
+          if (marker) messages.push(t("managed.confirmChange", { tool: marker.tool }));
+          if (cleared?.confirmClear) messages.push(t(cleared.confirmClear));
+          else if (replaced?.confirmReplace) messages.push(t(replaced.confirmReplace));
+          if (messages.length > 0) {
+            const title = marker ? t("managed.confirmTitle") : cleared ? t("form.confirmClearTitle") : t("form.confirmChangeTitle");
+            setPendingClear({ title, messages, confirmLabel: marker ? t("managed.saveAnyway") : t("common.save"), vals, orig, ifMatch });
             return;
           }
         }
@@ -201,7 +206,7 @@ export function ResourceForm<T extends Record<string, unknown>>({ fields, mode, 
               }}
               data-testid="confirm-clear"
             >
-              {t("common.save")}
+              {pendingClear?.confirmLabel ?? t("common.save")}
             </Button>
             <Button onClick={() => setPendingClear(null)} data-testid="confirm-clear-cancel">
               {t("common.cancel")}
@@ -209,7 +214,9 @@ export function ResourceForm<T extends Record<string, unknown>>({ fields, mode, 
           </>
         }
       >
-        <p>{pendingClear?.message}</p>
+        {pendingClear?.messages.map((m) => (
+          <p key={m}>{m}</p>
+        ))}
       </Dialog>
       <Dialog
         open={conflict !== null}

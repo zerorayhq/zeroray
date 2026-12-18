@@ -27,7 +27,12 @@ go test ./web/admin    # handler, headers, role table matches the contract
   it which controls a role sees (section 5.9).
 - `src/resources/`: one declarative definition per Admin API resource (columns, filters, form fields,
   actions); `src/pages/ResourcePages.tsx` renders list, create and detail pages from it, with the `412`
-  merge prompt in `src/components/ResourceForm.tsx`. List filters live in the URL query
+  merge prompt in `src/components/ResourceForm.tsx`. Applications, policies and ray groups that an external
+  tool manages (`managed_by`, [ADR-0085](../../docs/adr/0085-kubernetes-operator-and-ingress-adapter.md)
+  decision 8) show "Managed by <tool>" with the tool's reference on list and detail pages, and every change
+  (form save, policy save, policy assignment) or delete of one waits for a warning and an explicit confirmation
+  (`src/components/Managed.tsx`). No form field writes the marker, so no merge patch carries it, whole or in
+  part (`src/resources/managed.test.ts`). List filters live in the URL query
   (`src/resources/listQuery.ts`), so filtered lists can be linked to
   ([ADR-0068](../../docs/adr/0068-recording-usability-in-the-admin-ui.md)).
 - `src/policy/`: the policy model and validator (mirrors `api/schema/policy.json`), the tree editor and the
@@ -54,7 +59,8 @@ go test ./web/admin    # handler, headers, role table matches the contract
   `POST /__e2e/fail/<operationId>` makes the next call of an operation answer with a given problem (for refusals
   such as `self_decision_forbidden` under another login that the store cannot reach). The store applies the approver
   identity provider rule like `contracts.EffectiveApproverIdp` (every e2e principal signs in through the seeded
-  provider); `POST /__e2e/seed/identity-provider` adds a provider and `POST /__e2e/person-key-missing` takes the
+  provider); `POST /__e2e/seed/managed-by` marks an application, policy or ray group as managed by a tool (the
+  store replaces a `managed_by` in a merge patch as a whole, ADR-0085), `POST /__e2e/seed/identity-provider` adds a provider and `POST /__e2e/person-key-missing` takes the
   principals' person identifier away. Every response the store produces is validated against the
   contract, and every test fails on a contract violation, a CSP violation or a request to another origin.
 

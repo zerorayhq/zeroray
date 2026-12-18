@@ -112,6 +112,15 @@ export const ru: Record<MessageKey, string> = {
   "form.error.url": "Введите URL, начинающийся с http:// или https://.",
   "form.error.slug": "Строчные буквы, цифры и дефисы; должно начинаться и заканчиваться буквой или цифрой.",
 
+  "managed.by": "Под управлением {tool}",
+  "managed.reference": "Идентификатор:",
+  "managed.notice": "Изменения, внесённые здесь, будут перезаписаны при следующей синхронизации {tool}. Постоянные изменения вносите в {tool}.",
+  "managed.confirmTitle": "Изменить управляемый ресурс?",
+  "managed.confirmChange": "Этим ресурсом управляет {tool}. Следующая синхронизация {tool} перезапишет ваше изменение.",
+  "managed.confirmDelete": "Этим ресурсом управляет {tool}. Следующая синхронизация {tool} отменит удаление, например создав ресурс заново.",
+  "managed.saveAnyway": "Всё равно сохранить",
+  "managed.deleteAnyway": "Всё равно удалить",
+
   "conflict.title": "Тем временем это изменил кто-то другой",
   "conflict.intro": "Ваши изменения не сохранены, так как другой администратор сохранил более новую версию, пока вы редактировали.",
   "conflict.field": "Поле",
@@ -308,6 +317,7 @@ export const ru: Record<MessageKey, string> = {
   "field.transport": "Транспорт",
   "field.tunnels": "Туннели",
   "field.updatedAt": "Последнее изменение",
+  "field.managedBy": "Под управлением",
   "field.upstreamTrust": "Доверие по умолчанию для целей HTTPS (PEM)",
   "field.url": "URL",
   "field.useCount": "Число использований",

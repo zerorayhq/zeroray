@@ -112,6 +112,15 @@ export const de: Record<MessageKey, string> = {
   "form.error.url": "Geben Sie eine http://- oder https://-URL ein.",
   "form.error.slug": "Kleinbuchstaben, Ziffern und Bindestriche; Anfang und Ende müssen Buchstaben oder Ziffern sein.",
 
+  "managed.by": "Verwaltet von {tool}",
+  "managed.reference": "Referenz:",
+  "managed.notice": "Änderungen hier werden bei der nächsten Synchronisierung durch {tool} überschrieben. Dauerhafte Änderungen nehmen Sie in {tool} vor.",
+  "managed.confirmTitle": "Verwaltete Ressource ändern?",
+  "managed.confirmChange": "Diese Ressource wird von {tool} verwaltet. Die nächste Synchronisierung durch {tool} überschreibt Ihre Änderung.",
+  "managed.confirmDelete": "Diese Ressource wird von {tool} verwaltet. Die nächste Synchronisierung durch {tool} macht das Löschen rückgängig, zum Beispiel indem sie die Ressource neu anlegt.",
+  "managed.saveAnyway": "Trotzdem speichern",
+  "managed.deleteAnyway": "Trotzdem löschen",
+
   "conflict.title": "Inzwischen hat jemand anderes Änderungen gespeichert",
   "conflict.intro": "Ihre Änderungen wurden nicht gespeichert, weil eine andere Person während Ihrer Bearbeitung eine neuere Version gespeichert hat.",
   "conflict.field": "Feld",
@@ -308,6 +317,7 @@ export const de: Record<MessageKey, string> = {
   "field.transport": "Transport",
   "field.tunnels": "Tunnel",
   "field.updatedAt": "Zuletzt geändert",
+  "field.managedBy": "Verwaltet von",
   "field.upstreamTrust": "Standard-Vertrauen für HTTPS-Ziele (PEM)",
   "field.url": "URL",
   "field.useCount": "Anzahl Verwendungen",

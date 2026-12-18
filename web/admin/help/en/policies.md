@@ -11,3 +11,5 @@ A policy is a tree of rules combined with **all of** (AND), **any of** (OR) and 
 If someone else saved the policy while you were editing, you are asked how to merge the two versions.
 
 - The **Temporary access** rule is true while the user holds an approved temporary grant and lets eligible users request access in the portal. **Maximum duration** limits the request (default 8 hours, at most 720). The dry-run can assume an active grant and shows whether the user could request access.
+
+An entry marked **Managed by** *tool* is kept in step by that tool, for example the Kubernetes operator; the tool's reference is shown next to it. Make lasting changes in the tool: its next sync overwrites changes made here, so the admin UI asks for confirmation before it saves or deletes such an entry.
