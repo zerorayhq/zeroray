@@ -1,0 +1,9 @@
+# A ray group for the applications of namespace team-a (ADR-0085 decision 3.3).
+apiVersion: zeroray.io/v1alpha1
+kind: RayGroup
+metadata:
+  name: team-a
+  namespace: team-a
+spec:
+  name: Team A
+  description: Rays in the team-a namespace.

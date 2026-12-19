@@ -1,0 +1,31 @@
+# An SSH application through an external ray group, with stored credentials whose private key comes from a
+# Secret, assigned a ClusterAccessPolicy that admits this namespace (ADR-0085 decisions 3.1 and 4).
+apiVersion: zeroray.io/v1alpha1
+kind: Application
+metadata:
+  name: bastion
+  namespace: team-a
+spec:
+  name: Bastion
+  slug: bastion
+  protocol: ssh
+  target:
+    host: 10.20.0.5
+    port: 22
+  rayGroupRef:
+    id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a80
+  policyRef:
+    kind: ClusterAccessPolicy
+    name: operations
+  remote:
+    credentials:
+      mode: stored
+      username: ops
+    recording:
+      mode: required
+      retention_days: 365
+  valuesFrom:
+    remote.credentials.private_key_pem:
+      secretKeyRef:
+        name: bastion-ssh
+        key: id_ed25519

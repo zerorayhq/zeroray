@@ -1,0 +1,150 @@
+# Test input of the crdgen golden test: one resource that exercises every
+# conversion rule of ADR-0085 decision 4.
+openapi: 3.1.0
+info:
+  title: crdgen rules
+  version: 9.9.9
+paths:
+  /widgets:
+    post:
+      operationId: createWidget
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WidgetCreate'
+  /widgets/{id}:
+    patch:
+      operationId: updateWidget
+      parameters:
+      - $ref: '#/components/parameters/IfMatch'
+components:
+  parameters:
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      schema:
+        type: string
+  schemas:
+    ResourceId:
+      type: string
+      format: uuid
+      pattern: ^[0-9a-f-]{36}$
+      description: A resource ID.
+    ManagedBy:
+      type: object
+      required: [tool]
+      properties:
+        tool:
+          type: string
+      additionalProperties: false
+    Label:
+      type: string
+      description: A shared label schema, inlined where referenced.
+      maxLength: 63
+    WidgetCreate:
+      type: object
+      description: Rules under test.
+      additionalProperties: false
+      required: [name, owner_id, kind]
+      properties:
+        name:
+          $ref: '#/components/schemas/Label'
+        label:
+          $ref: '#/components/schemas/Label'
+          description: A sibling description replaces the referenced one.
+        kind:
+          type: string
+          const: widget/v1
+        size:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 10
+          default: 3
+        mode:
+          type: string
+          enum: ['on', 'off', 'yes']
+          default: 'off'
+        ratio:
+          type: number
+          default: 0.5
+        tags:
+          type: array
+          minItems: 1
+          maxItems: 4
+          items:
+            $ref: '#/components/schemas/Label'
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        settings:
+          type: object
+          description: Has no declared members, so it keeps whatever it holds.
+        parent:
+          oneOf:
+          - $ref: '#/components/schemas/Label'
+          - type: 'null'
+          description: Nullable through oneOf.
+        owner_id:
+          $ref: '#/components/schemas/ResourceId'
+        secret:
+          type: string
+          writeOnly: true
+        auth:
+          type: object
+          additionalProperties: false
+          properties:
+            user:
+              type: string
+            token:
+              type: string
+              writeOnly: true
+            enabled:
+              type: boolean
+              default: true
+        document:
+          type: object
+          description: Kept as it is and validated by the API.
+          required: [schema]
+          properties:
+            schema:
+              type: string
+              const: doc/v1
+        note:
+          type: string
+          x-go-type: string
+          example: anything
+        managed_by:
+          $ref: '#/components/schemas/ManagedBy'
+    WidgetUpdate:
+      type: object
+      properties:
+        label:
+          type: [string, 'null']
+        parent:
+          oneOf:
+          - $ref: '#/components/schemas/Label'
+          - type: 'null'
+        managed_by:
+          type: [object, 'null']
+        auth:
+          type: object
+          properties:
+            user:
+              type: [string, 'null']
+    Widget:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/ResourceId'
+        serial:
+          type: integer
+          readOnly: true
+          description: Read-only member copied into the status.
+        owner_id:
+          oneOf:
+          - $ref: '#/components/schemas/ResourceId'
+          - type: 'null'
+          readOnly: true

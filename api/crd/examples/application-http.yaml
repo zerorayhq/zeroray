@@ -1,0 +1,26 @@
+# An HTTPS application published at wiki.<base-domain> through the RayGroup team-a, assigned the AccessPolicy
+# engineers of the same namespace, with its upstream trust bundle from a ConfigMap (ADR-0085 decisions 3.1 and 4).
+apiVersion: zeroray.io/v1alpha1
+kind: Application
+metadata:
+  name: wiki
+  namespace: team-a
+spec:
+  name: Team wiki
+  slug: wiki
+  protocol: https
+  target:
+    host: wiki.team-a.svc.cluster.local
+    port: 8443
+  rayGroupRef:
+    name: team-a
+  policyRef:
+    name: engineers
+  http:
+    tls_verify: true
+    identity_headers: true
+  valuesFrom:
+    http.ca_bundle_pem:
+      configMapKeyRef:
+        name: wiki-ca
+        key: ca.crt
