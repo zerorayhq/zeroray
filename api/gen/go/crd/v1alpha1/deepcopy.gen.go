@@ -3,6 +3,8 @@
 package v1alpha1
 
 import (
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -584,6 +586,138 @@ func (in *ClusterAccessPolicySpec) DeepCopy() *ClusterAccessPolicySpec {
 }
 
 // DeepCopyInto copies the receiver into out.
+func (in *InClusterRayDataPlaneCA) DeepCopyInto(out *InClusterRayDataPlaneCA) {
+	*out = *in
+	in.ConfigMapKeyRef.DeepCopyInto(&out.ConfigMapKeyRef)
+}
+
+// DeepCopy returns a deep copy of the receiver.
+func (in *InClusterRayDataPlaneCA) DeepCopy() *InClusterRayDataPlaneCA {
+	if in == nil {
+		return nil
+	}
+	out := new(InClusterRayDataPlaneCA)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver into out.
+func (in *InClusterRayScheduling) DeepCopyInto(out *InClusterRayScheduling) {
+	*out = *in
+	if in.NodeSelector != nil {
+		in, out := &in.NodeSelector, &out.NodeSelector
+		*out = make(map[string]string, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
+	if in.Tolerations != nil {
+		in, out := &in.Tolerations, &out.Tolerations
+		*out = make([]corev1.Toleration, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
+	if in.Affinity != nil {
+		in, out := &in.Affinity, &out.Affinity
+		*out = new(corev1.Affinity)
+		(*in).DeepCopyInto(*out)
+	}
+}
+
+// DeepCopy returns a deep copy of the receiver.
+func (in *InClusterRayScheduling) DeepCopy() *InClusterRayScheduling {
+	if in == nil {
+		return nil
+	}
+	out := new(InClusterRayScheduling)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver into out.
+func (in *InClusterRayStatus) DeepCopyInto(out *InClusterRayStatus) {
+	*out = *in
+	if in.TokenExpiresAt != nil {
+		in, out := &in.TokenExpiresAt, &out.TokenExpiresAt
+		*out = new(metav1.Time)
+		(*in).DeepCopyInto(*out)
+	}
+}
+
+// DeepCopy returns a deep copy of the receiver.
+func (in *InClusterRayStatus) DeepCopy() *InClusterRayStatus {
+	if in == nil {
+		return nil
+	}
+	out := new(InClusterRayStatus)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver into out.
+func (in *InClusterRayStorage) DeepCopyInto(out *InClusterRayStorage) {
+	*out = *in
+	if in.Size != nil {
+		in, out := &in.Size, &out.Size
+		*out = new(resource.Quantity)
+		(*in).DeepCopyInto(*out)
+	}
+}
+
+// DeepCopy returns a deep copy of the receiver.
+func (in *InClusterRayStorage) DeepCopy() *InClusterRayStorage {
+	if in == nil {
+		return nil
+	}
+	out := new(InClusterRayStorage)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver into out.
+func (in *InClusterRays) DeepCopyInto(out *InClusterRays) {
+	*out = *in
+	if in.ImagePullSecrets != nil {
+		in, out := &in.ImagePullSecrets, &out.ImagePullSecrets
+		*out = make([]corev1.LocalObjectReference, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
+	if in.DataPlaneCA != nil {
+		in, out := &in.DataPlaneCA, &out.DataPlaneCA
+		*out = new(InClusterRayDataPlaneCA)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.Resources != nil {
+		in, out := &in.Resources, &out.Resources
+		*out = new(corev1.ResourceRequirements)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.Storage != nil {
+		in, out := &in.Storage, &out.Storage
+		*out = new(InClusterRayStorage)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.Scheduling != nil {
+		in, out := &in.Scheduling, &out.Scheduling
+		*out = new(InClusterRayScheduling)
+		(*in).DeepCopyInto(*out)
+	}
+}
+
+// DeepCopy returns a deep copy of the receiver.
+func (in *InClusterRays) DeepCopy() *InClusterRays {
+	if in == nil {
+		return nil
+	}
+	out := new(InClusterRays)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver into out.
 func (in *KeySelector) DeepCopyInto(out *KeySelector) {
 	*out = *in
 }
@@ -703,6 +837,11 @@ func (in *RayGroupSpec) DeepCopyInto(out *RayGroupSpec) {
 		*out = new(string)
 		**out = **in
 	}
+	if in.Rays != nil {
+		in, out := &in.Rays, &out.Rays
+		*out = new(InClusterRays)
+		(*in).DeepCopyInto(*out)
+	}
 }
 
 // DeepCopy returns a deep copy of the receiver.
@@ -744,6 +883,13 @@ func (in *RayGroupStatus) DeepCopyInto(out *RayGroupStatus) {
 		in, out := &in.ApplicationCount, &out.ApplicationCount
 		*out = new(int64)
 		**out = **in
+	}
+	if in.Rays != nil {
+		in, out := &in.Rays, &out.Rays
+		*out = make([]InClusterRayStatus, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
 	}
 }
 

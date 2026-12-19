@@ -33,6 +33,9 @@ type Schema struct {
 	// AdditionalProperties makes the object a map.
 	AdditionalProperties *Schema
 	PreserveUnknown      bool
+	// IntOrString is x-kubernetes-int-or-string (a resource quantity); the
+	// schema then has no type.
+	IntOrString bool
 	// OneOf holds required-only alternatives (structural value validation).
 	OneOf       [][]string
 	MapType     string
@@ -152,6 +155,9 @@ func (s *Schema) node() *yaml.Node {
 	}
 	if s.PreserveUnknown {
 		m.add("x-kubernetes-preserve-unknown-fields", boolNode(true))
+	}
+	if s.IntOrString {
+		m.add("x-kubernetes-int-or-string", boolNode(true))
 	}
 	if s.MapType != "" {
 		m.add("x-kubernetes-map-type", str(s.MapType))

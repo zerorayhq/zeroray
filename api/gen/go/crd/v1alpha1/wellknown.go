@@ -46,6 +46,9 @@ const (
 	// policyRef, so it is denied (section 7.4 rule 5). ReasonDependencyNotReady
 	// is the Ready reason for a referenced object that is not ready.
 	ReasonNoPolicy = "NoPolicy"
+	// ReasonNoRayOnline: Ready is false because a RayGroup with in-cluster
+	// rays (spec.rays) has none of them online yet (ADR-0085 decision 6).
+	ReasonNoRayOnline = "NoRayOnline"
 )
 
 // Reasons of a Synced condition that is not true (ADR-0085 decisions 3 and 6
@@ -77,6 +80,32 @@ const (
 	EventResourceReleased = "ResourceReleased"
 	// EventTokenExpiring warns that an API token of the operator expires soon.
 	EventTokenExpiring = "TokenExpiring"
+	// EventRayEnrolled: an in-cluster ray enrolled with the token of its
+	// ordinal and was accepted for it (ADR-0085 decision 3.4).
+	EventRayEnrolled = "RayEnrolled"
+	// EventRayRejected (warning): a ray used an ordinal's enrollment token
+	// but does not match that ordinal (another group or another pod's host
+	// name); it was revoked and deleted and a new token was issued.
+	EventRayRejected = "RayRejected"
+	// EventRayRevoked: the operator revoked and deleted an in-cluster ray
+	// (scale-down, lost identity volume, revoked or deleted elsewhere, or
+	// the RayGroup's deletion).
+	EventRayRevoked = "RayRevoked"
+)
+
+// Names of the objects that the operator runs for a RayGroup with spec.rays
+// (ADR-0085 decision 3.4), all in the RayGroup's namespace and owned by it.
+const (
+	// RayStatefulSetSuffix: the StatefulSet <name>-ray; its pods are
+	// <name>-ray-<ordinal>.
+	RayStatefulSetSuffix = "-ray"
+	// RayEnrollmentSecretSuffix: the Secret <name>-ray-enrollment, whose key
+	// <pod name> holds the pod's enrollment token until it is used (then
+	// the empty string).
+	RayEnrollmentSecretSuffix = "-ray-enrollment"
+	// LabelRayGroup on the StatefulSet, its pods, the Secret and the
+	// NetworkPolicy names the RayGroup.
+	LabelRayGroup = Group + "/ray-group"
 )
 
 // EventNamespaceClusterScoped is the namespace of Events about cluster-scoped

@@ -1,0 +1,23 @@
+# A ray group whose two rays the operator runs in namespace team-a and enrolls itself (ADR-0085 decision 3.4):
+# a StatefulSet with one identity volume per ray, single-use enrollment tokens in the Secret
+# web-rays-ray-enrollment, and a NetworkPolicy that limits the rays' egress. Name and image default; the data
+# plane URL defaults to the operator configuration.
+apiVersion: zeroray.io/v1alpha1
+kind: RayGroup
+metadata:
+  name: web-rays
+  namespace: team-a
+spec:
+  description: Rays of team-a, run by the operator.
+  rays:
+    replicas: 2
+    dataPlaneURL: https://tunnel.access.example.com
+    resources:
+      requests: {cpu: 50m, memory: 64Mi}
+      limits: {memory: 256Mi}
+    storage:
+      size: 64Mi
+    scheduling:
+      nodeSelector: {kubernetes.io/os: linux}
+      tolerations:
+        - {key: dedicated, operator: Equal, value: zeroray, effect: NoSchedule}

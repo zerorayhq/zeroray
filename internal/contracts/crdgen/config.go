@@ -22,23 +22,26 @@ type Config struct {
 
 // Kind maps one custom resource kind to one Admin API resource.
 type Kind struct {
-	Kind              string            `yaml:"kind"`
-	Plural            string            `yaml:"plural"`
-	Scope             string            `yaml:"scope"`
-	Description       string            `yaml:"description"`
-	Resource          string            `yaml:"resource"`
-	CreateSchema      string            `yaml:"create_schema"`
-	UpdateSchema      string            `yaml:"update_schema"`
-	ReadSchema        string            `yaml:"read_schema"`
-	Operations        []string          `yaml:"operations"`
-	References        []Reference       `yaml:"references"`
-	OperatorMembers   []OperatorMember  `yaml:"operator_members"`
-	OperatorDefaulted []DefaultedMember `yaml:"operator_defaulted"`
-	ValuesFrom        []string          `yaml:"values_from"`
-	PreserveUnknown   []string          `yaml:"preserve_unknown"`
-	StatusMembers     []string          `yaml:"status_members"`
-	MemberExclusions  []MemberExclusion `yaml:"member_exclusions"`
-	Columns           []Column          `yaml:"columns"`
+	Kind            string           `yaml:"kind"`
+	Plural          string           `yaml:"plural"`
+	Scope           string           `yaml:"scope"`
+	Description     string           `yaml:"description"`
+	Resource        string           `yaml:"resource"`
+	CreateSchema    string           `yaml:"create_schema"`
+	UpdateSchema    string           `yaml:"update_schema"`
+	ReadSchema      string           `yaml:"read_schema"`
+	Operations      []string         `yaml:"operations"`
+	References      []Reference      `yaml:"references"`
+	OperatorMembers []OperatorMember `yaml:"operator_members"`
+	// OperatorStatusMembers are status members that the operator writes
+	// itself, not copied from the read schema.
+	OperatorStatusMembers []OperatorMember  `yaml:"operator_status_members"`
+	OperatorDefaulted     []DefaultedMember `yaml:"operator_defaulted"`
+	ValuesFrom            []string          `yaml:"values_from"`
+	PreserveUnknown       []string          `yaml:"preserve_unknown"`
+	StatusMembers         []string          `yaml:"status_members"`
+	MemberExclusions      []MemberExclusion `yaml:"member_exclusions"`
+	Columns               []Column          `yaml:"columns"`
 }
 
 // Reference replaces an ID reference member of the create schema with an
@@ -86,6 +89,10 @@ var (
 	kindPattern   = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
 	pluralPattern = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
 	fieldPattern  = regexp.MustCompile(`^[a-z][A-Za-z0-9]*(Ref|Namespaces)$`)
+	// blockFields are operator members that hold a whole block the operator
+	// runs itself, not one API member (spec.rays of RayGroup, ADR-0085
+	// decision 3.4).
+	blockFields = map[string]bool{"rays": true}
 )
 
 // ParseConfig reads and checks coverage.yaml.
@@ -123,8 +130,13 @@ func ParseConfig(data []byte) (*Config, error) {
 			}
 		}
 		for _, m := range k.OperatorMembers {
-			if !fieldPattern.MatchString(m.Field) {
+			if !fieldPattern.MatchString(m.Field) && !blockFields[m.Field] {
 				return nil, fmt.Errorf("coverage.yaml: kind %s: operator member %q must be camelCase", k.Kind, m.Field)
+			}
+		}
+		for _, m := range k.OperatorStatusMembers {
+			if !blockFields[m.Field] {
+				return nil, fmt.Errorf("coverage.yaml: kind %s: operator status member %q is not a known block", k.Kind, m.Field)
 			}
 		}
 		for _, e := range k.MemberExclusions {
