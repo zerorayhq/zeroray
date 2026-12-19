@@ -1,0 +1,26 @@
+group: example.test
+version: v1alpha1
+kinds:
+- kind: Widget
+  plural: widgets
+  scope: Namespaced
+  description: A widget.
+  resource: /widgets
+  create_schema: WidgetCreate
+  update_schema: WidgetUpdate
+  read_schema: Widget
+  operations: [updateWidget]
+  references:
+  - member: owner_id
+    field: ownerRef
+    type: RayGroupReference
+  operator_defaulted:
+  - member: name
+    description: 'Absent: the name of the custom resource.'
+  values_from: [label]
+  preserve_unknown: [document]
+  status_members: [serial, owner_id]
+  member_exclusions:
+  - member: note
+    reason: Not wanted in the spec.
+exclusions: []

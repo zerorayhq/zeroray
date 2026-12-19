@@ -1,0 +1,167 @@
+# CRD coverage of Admin API v1 (IF-1, ADR-0085 decisions 3 to 5, FR-ADM-08). Contract owned by WS0
+# (contracts-architect); see CONTRACTS.md for changes.
+#
+# This file is the input of the CRD generator internal/contracts/crdgen (make generate) and the account that
+# TestCoverage checks: every mutable Admin API resource (an operation with a required If-Match) either has a kind
+# below, whose `operations` list every such operation of the resource, or an entry in `exclusions` with a reason.
+#
+# Per kind:
+#   resource           Admin API collection path the kind maps to (one resource per kind).
+#   create_schema      spec source: the create schema with the conversion rules of ADR-0085 decision 4.
+#   update_schema      source of the generated list of clearable members (nullable in the update schema).
+#   read_schema        source of `status_members`, the read-only API members copied into the status.
+#   operations         mutable operations of the resource that the kind's reconciler uses.
+#   references         ID reference members of the create schema replaced by operator-resolved `*Ref` members;
+#                      `type` is a reference shape built into the generator.
+#   operator_members   further members that the operator resolves itself (not sent to the API as they are).
+#   operator_defaulted create schema members that are required by the API but optional in the spec, because
+#                      the operator supplies a default.
+#   values_from        non-secret string members that may also come from a Secret or a ConfigMap through
+#                      `spec.valuesFrom`. Write-only members always come from `spec.valuesFrom` (Secrets only).
+#   preserve_unknown   object members kept as they are (x-kubernetes-preserve-unknown-fields) and validated by
+#                      the API.
+#   member_exclusions  create schema members left out of the spec, each with a reason.
+#   columns            extra printer columns (Synced, Ready and Age are always added).
+group: zeroray.io
+version: v1alpha1
+kinds:
+- kind: Application
+  plural: applications
+  scope: Namespaced
+  description: A ZeroRay application (Admin API resource `applications`), reconciled by the ZeroRay operator
+    through Admin API v1 (ADR-0085).
+  resource: /applications
+  create_schema: ApplicationCreate
+  update_schema: ApplicationUpdate
+  read_schema: Application
+  operations:
+  - updateApplication
+  - deleteApplication
+  - assignApplicationPolicy
+  references:
+  - member: ray_group_id
+    field: rayGroupRef
+    type: RayGroupReference
+  operator_members:
+  - field: policyRef
+    type: PolicyReference
+    operation: assignApplicationPolicy
+  values_from:
+  - http.ca_bundle_pem
+  status_members:
+  - hostname
+  - policy_id
+  columns:
+  - name: Hostname
+    type: string
+    json_path: .status.hostname
+- kind: AccessPolicy
+  plural: accesspolicies
+  scope: Namespaced
+  description: A ZeroRay policy (Admin API resource `policies`) that applications of its own namespace can use,
+    reconciled by the ZeroRay operator through Admin API v1 (ADR-0085).
+  resource: /policies
+  create_schema: PolicyCreate
+  update_schema: PolicyUpdate
+  read_schema: Policy
+  operations:
+  - updatePolicy
+  - deletePolicy
+  operator_defaulted:
+  - member: name
+    description: 'Absent: `<namespace>/<name>` of this custom resource (ADR-0085 decision 3.2). A default longer
+      than 100 characters is not truncated: the operator reports `Synced=False`, reason `InvalidSpec`, and an
+      explicit name is needed.'
+  preserve_unknown:
+  - document
+  status_members:
+  - version
+  - used_by
+  columns:
+  - name: Kind
+    type: string
+    json_path: .spec.kind
+  - name: Version
+    type: integer
+    json_path: .status.version
+- kind: ClusterAccessPolicy
+  plural: clusteraccesspolicies
+  scope: Cluster
+  description: A ZeroRay policy (Admin API resource `policies`) that applications of the namespaces admitted by
+    `spec.allowedNamespaces` can use, reconciled by the ZeroRay operator through Admin API v1 (ADR-0085).
+  resource: /policies
+  create_schema: PolicyCreate
+  update_schema: PolicyUpdate
+  read_schema: Policy
+  operations:
+  - updatePolicy
+  - deletePolicy
+  operator_members:
+  - field: allowedNamespaces
+    type: NamespaceSelector
+  operator_defaulted:
+  - member: name
+    description: 'Absent: the name of this custom resource (ADR-0085 decision 3.2). A default longer than 100
+      characters is not truncated: the operator reports `Synced=False`, reason `InvalidSpec`, and an explicit name
+      is needed.'
+  preserve_unknown:
+  - document
+  status_members:
+  - version
+  - used_by
+  columns:
+  - name: Kind
+    type: string
+    json_path: .spec.kind
+  - name: Version
+    type: integer
+    json_path: .status.version
+- kind: RayGroup
+  plural: raygroups
+  scope: Namespaced
+  description: A ZeroRay ray group (Admin API resource `ray-groups`), reconciled by the ZeroRay operator through
+    Admin API v1 (ADR-0085).
+  resource: /ray-groups
+  create_schema: RayGroupCreate
+  update_schema: RayGroupUpdate
+  read_schema: RayGroup
+  operations:
+  - updateRayGroup
+  - deleteRayGroup
+  operator_defaulted:
+  - member: name
+    description: 'Absent: `<namespace>/<name>` of this custom resource, because ray group names are unique across
+      the installation (ADR-0085, amendments of 2026-12-19). A default longer than 100 characters is not
+      truncated: the operator reports `Synced=False`, reason `InvalidSpec`, and an explicit name is needed.'
+  status_members:
+  - ray_count
+  - online_count
+  - application_count
+  columns:
+  - name: Rays
+    type: integer
+    json_path: .status.ray_count
+  - name: Online
+    type: integer
+    json_path: .status.online_count
+exclusions:
+- resource: /identity-providers
+  reason: Later, on demand (ADR-0085 decision 3). Identity providers carry client secrets and are set up once per
+    installation; they get a kind through this generator when there is demand.
+- resource: /rays
+  reason: Rays are enrolled with an enrollment token, never created through the API. In-cluster rays are run by
+    the RayGroup kind (`spec.rays`, ADR-0085 decision 3.4, issue 314), which revokes and deletes them itself.
+- resource: /dataplanes
+  reason: Data plane instances join with a join token and are infrastructure of the installation, not resources
+    that a cluster declares (section 5.13).
+- resource: /certificates
+  reason: Later, on demand (ADR-0085 decision 3). Certificates are issued by the installation's ACME client.
+- resource: /siem-destinations
+  reason: Later, on demand (ADR-0085 decision 3).
+- resource: /webhook-endpoints
+  reason: Later, on demand (ADR-0085 decision 3).
+- resource: /settings
+  reason: Later, on demand (ADR-0085 decision 3). Settings are a singleton of the installation, not a collection.
+- resource: /admin-role-mappings
+  reason: Later, on demand (ADR-0085 decision 3). Admin role mappings grant administrator roles and stay with
+    the installation's administrators.

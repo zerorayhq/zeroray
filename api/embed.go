@@ -20,3 +20,11 @@ var Schemas embed.FS
 //
 //go:embed proto/examples/*.json
 var ProtoExamples embed.FS
+
+// CRDs holds the CustomResourceDefinitions of the Kubernetes operator as
+// crd/zeroray.io_<plural>.yaml, generated from openapi/admin.yaml by
+// internal/contracts/crdgen (ADR-0085), for envtest and the operator chart's
+// tests.
+//
+//go:embed crd/zeroray.io_*.yaml
+var CRDs embed.FS

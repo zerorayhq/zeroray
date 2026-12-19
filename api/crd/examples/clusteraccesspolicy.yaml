@@ -1,0 +1,24 @@
+# A policy for every namespace labelled zeroray.io/tenant=true (ADR-0085 decision 3.2). Without
+# allowedNamespaces no namespace may use it.
+apiVersion: zeroray.io/v1alpha1
+kind: ClusterAccessPolicy
+metadata:
+  name: operations
+spec:
+  name: Operations staff
+  kind: policy
+  enabled: true
+  allowedNamespaces:
+    matchLabels:
+      zeroray.io/tenant: "true"
+  document:
+    schema: zeroray.policy/v1
+    root:
+      all:
+      - rule: group
+        idp: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f
+        in:
+        - grp-ops
+      - rule: mfa
+        methods:
+        - otp

@@ -1,0 +1,18 @@
+# A policy that applications of namespace team-a can use (ADR-0085 decision 3.2). The API name defaults to
+# team-a/engineers. The document is a zeroray.policy/v1 document (section 7.2); `idp` is the ID of an identity
+# provider.
+apiVersion: zeroray.io/v1alpha1
+kind: AccessPolicy
+metadata:
+  name: engineers
+  namespace: team-a
+spec:
+  kind: policy
+  description: Engineers of team A.
+  document:
+    schema: zeroray.policy/v1
+    root:
+      rule: group
+      idp: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f
+      in:
+      - grp-team-a

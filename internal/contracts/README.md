@@ -13,10 +13,11 @@ Owned by WS0 (`contracts-architect`); changes after gate G0 follow [CONTRACTS.md
 | `oas` | The embedded OpenAPI documents: operations, examples, validation. |
 | `tunnelframe` | IF-3 frame reading and writing with the size limits. |
 | `apicompat` | Breaking-change check of the public OpenAPI contracts against the last release (ADR-0083), run by `make lint`. |
+| `crdgen` | Generator of the operator's CRDs in `api/crd/` and their Go types in `api/gen/go/crd/v1alpha1` from `admin.yaml` and `api/crd/coverage.yaml` (ADR-0085 decisions 4 and 5), run by `make generate`; its tests run the API server's CRD validation, the coverage check and the golden tests of the conversion rules. |
 | `hostkey` | SSH host key format, fingerprint and report signing input of ADR-0050 (`Parse`, `Fingerprint`, `SigningInput`, `Verify`). |
 
 Generated code from the contracts is in [`api/gen/`](../../api/gen): Go packages `edgev1`, `tunnelv1`, `commonv1`
-(Protobuf) and `adminapi`, `enrollapi`, `portalapi`, `webhookapi` (OpenAPI), and the TypeScript package
+(Protobuf), `adminapi`, `enrollapi`, `portalapi`, `webhookapi` (OpenAPI) and `v1alpha1` (custom resources of the operator, `api/gen/go/crd/v1alpha1`), and the TypeScript package
 `@zeroray/api` in `api/gen/ts`. Regenerate everything with `make generate`.
 
 ## Fakes
