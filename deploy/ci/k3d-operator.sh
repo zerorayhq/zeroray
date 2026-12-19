@@ -129,12 +129,12 @@ for i in json.load(sys.stdin)["items"]:
     if (i.get("managed_by") or {}).get("id", "").startswith(sys.argv[1] + "/"):
         print(i["id"])' "$INSTANCE" 2>/dev/null); do
         log "deleting $coll/$id left by the operator"
-        admin_api DELETE "/$coll/$id" >/dev/null 2>&1
+        admin_delete "/$coll/$id" >/dev/null 2>&1
       done
     done
   fi
   for id in "${DIRECT_RG_IDS[@]}"; do
-    admin_api DELETE "/ray-groups/$id" >/dev/null 2>&1
+    admin_delete "/ray-groups/$id" >/dev/null 2>&1
   done
   ( uninstall_operator ) || log "switching the operator off failed"
   revoke_tokens lenient
@@ -485,6 +485,18 @@ check_unchanged_rg() {
     || die "ray group $1: marker is $(json "$WORK/res.json" 'd.get("managed_by")'), want tool \"$3\""
 }
 
+# admin_delete <path>: DELETE with If-Match from a fresh GET, as the Admin API
+# requires for applications, policies and ray groups (428 without it).
+admin_delete() {
+  local etag
+  etag=$(admin_api GET "$1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["etag"])') || return 1
+  [[ -n "$etag" ]] || return 1
+  # No body: admin_api adds If-Match only together with a body.
+  curl -sS --fail-with-body --max-time "${ADMIN_API_MAX_TIME:-30}" --cacert "$WORK/controlplane-ca.crt" \
+    -H "@$WORK/admin-auth.header" -H "If-Match: $etag" -X DELETE \
+    "https://localhost:$ADMIN_LOCAL_PORT/api/admin/v1$1"
+}
+
 check_ownership() {
   log "ownership: zeroray.io/adopt-id naming an unmarked resource that the configuration does not list"
   local direct handover
@@ -506,7 +518,7 @@ EOF
   check_unchanged_rg "$direct" "Created directly (k3d operator check)." ""
   "$KUBECTL" -n "$TEAM_B" delete raygroup.zeroray.io/adopt-unlisted --wait=true --timeout=60s >/dev/null
   check_unchanged_rg "$direct" "Created directly (k3d operator check)." ""
-  admin_api DELETE "/ray-groups/$direct" >/dev/null || die "cannot remove the unmarked ray group $direct"
+  admin_delete "/ray-groups/$direct" >/dev/null || die "cannot remove the unmarked ray group $direct"
 
   log "ownership: a resource that another tool's marker took over"
   "$KUBECTL" apply -f - >/dev/null <<EOF
@@ -528,7 +540,7 @@ EOF
   # Deleting the custom resource releases the resource instead of deleting it.
   "$KUBECTL" -n "$TEAM_B" delete raygroup.zeroray.io/handover --wait=true --timeout=60s >/dev/null
   check_unchanged_rg "$handover" "Handed over (k3d operator check)." k3d-check
-  admin_api DELETE "/ray-groups/$handover" >/dev/null || die "cannot remove the handed-over ray group $handover"
+  admin_delete "/ray-groups/$handover" >/dev/null || die "cannot remove the handed-over ray group $handover"
   DIRECT_RG_IDS=()
   log "ownership conflicts reported; nothing written, marked or deleted"
 }
@@ -559,7 +571,7 @@ if any(a["slug"] == "op-e2e-ops-b" for a in json.load(sys.stdin)["items"]):
     sys.exit(1)' || die "an application op-e2e-ops-b is left in the Admin API"
   admin_api GET "/ray-groups/$RG_RETAINED" > "$WORK/res.json" || die "the ray group with deletion policy Retain was deleted"
   [[ -z "$(json "$WORK/res.json" 'd.get("managed_by")')" ]] || die "the retained ray group still carries a marker"
-  admin_api DELETE "/ray-groups/$RG_RETAINED" >/dev/null || die "cannot remove the retained ray group"
+  admin_delete "/ray-groups/$RG_RETAINED" >/dev/null || die "cannot remove the retained ray group"
   log "deleted: nothing of the operator's resources is left; the retained ray group stayed without a marker"
 }
 
