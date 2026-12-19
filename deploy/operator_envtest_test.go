@@ -46,7 +46,7 @@ func TestOperatorChartOnAPIServer_FR_ADM_08(t *testing.T) {
 			if (pass == 0) != (first && p == 0) {
 				continue
 			}
-			u := &unstructured.Unstructured{Object: map[string]any(normalize(t, map[string]any(o)).(map[string]any))}
+			u := &unstructured.Unstructured{Object: normalize(t, map[string]any(o)).(map[string]any)}
 			if err := c.Create(ctx, u, client.FieldOwner("helm")); err != nil {
 				t.Errorf("create %s %s/%s: %v", o.kind(), o.ns(), o.name(), err)
 			}

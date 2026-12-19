@@ -51,8 +51,8 @@ TOKEN_IDS=()
 
 operator_diagnostics() {
   log "diagnostics"
-  "$KUBECTL" get applications,accesspolicies,raygroups -A -o yaml 2>&1 | tail -n 400 || true
-  "$KUBECTL" get clusteraccesspolicies -o yaml 2>&1 | tail -n 200 || true
+  "$KUBECTL" get applications.zeroray.io,accesspolicies.zeroray.io,raygroups.zeroray.io -A -o yaml 2>&1 | tail -n 400 || true
+  "$KUBECTL" get clusteraccesspolicies.zeroray.io -o yaml 2>&1 | tail -n 200 || true
   "$KUBECTL" -n "$OP_NS" get pods -o wide || true
   "$KUBECTL" -n "$OP_NS" logs -l app.kubernetes.io/name=zeroray-operator --all-containers --prefix --tail=200 || true
   "$KUBECTL" get events -A --field-selector reportingComponent=zeroray-operator 2>/dev/null | tail -n 60 || true
@@ -224,14 +224,14 @@ spec:
   rayGroupRef: {name: web}
   policyRef: {kind: ClusterAccessPolicy, name: operator-e2e-operations}
 EOF
-  wait_cond raygroup/web "$TEAM_A" Ready True Ready
-  wait_cond raygroup/web "$TEAM_B" Ready True Ready
-  wait_cond raygroup/retained "$TEAM_B" Ready True Ready
-  wait_cond accesspolicy/engineers "$TEAM_A" Ready True Ready
-  wait_cond clusteraccesspolicy/operator-e2e-operations "" Ready True Ready
-  wait_cond application/web "$TEAM_A" Synced True Synced
-  wait_cond application/web "$TEAM_A" Ready True Ready
-  wait_cond application/ops "$TEAM_A" Ready True Ready
+  wait_cond raygroup.zeroray.io/web "$TEAM_A" Ready True Ready
+  wait_cond raygroup.zeroray.io/web "$TEAM_B" Ready True Ready
+  wait_cond raygroup.zeroray.io/retained "$TEAM_B" Ready True Ready
+  wait_cond accesspolicy.zeroray.io/engineers "$TEAM_A" Ready True Ready
+  wait_cond clusteraccesspolicy.zeroray.io/operator-e2e-operations "" Ready True Ready
+  wait_cond application.zeroray.io/web "$TEAM_A" Synced True Synced
+  wait_cond application.zeroray.io/web "$TEAM_A" Ready True Ready
+  wait_cond application.zeroray.io/ops "$TEAM_A" Ready True Ready
 }
 
 # check_api <collection> <id> <namespace|""> <Kind> <name>: the resource
@@ -248,10 +248,10 @@ check_api() {
 
 check_resources() {
   log "checking the resources in the Admin API"
-  RG_A=$(status_id raygroup/web "$TEAM_A"); RG_B=$(status_id raygroup/web "$TEAM_B")
-  RG_RETAINED=$(status_id raygroup/retained "$TEAM_B")
-  POL=$(status_id accesspolicy/engineers "$TEAM_A"); CPOL=$(status_id clusteraccesspolicy/operator-e2e-operations "")
-  APP_WEB=$(status_id application/web "$TEAM_A"); APP_OPS=$(status_id application/ops "$TEAM_A")
+  RG_A=$(status_id raygroup.zeroray.io/web "$TEAM_A"); RG_B=$(status_id raygroup.zeroray.io/web "$TEAM_B")
+  RG_RETAINED=$(status_id raygroup.zeroray.io/retained "$TEAM_B")
+  POL=$(status_id accesspolicy.zeroray.io/engineers "$TEAM_A"); CPOL=$(status_id clusteraccesspolicy.zeroray.io/operator-e2e-operations "")
+  APP_WEB=$(status_id application.zeroray.io/web "$TEAM_A"); APP_OPS=$(status_id application.zeroray.io/ops "$TEAM_A")
   check_api ray-groups "$RG_A" "$TEAM_A" RayGroup web
   [[ "$(json "$WORK/res.json" 'd["name"]')" == "$TEAM_A/web" ]] || die "ray group $RG_A: name $(json "$WORK/res.json" 'd["name"]'), want the default $TEAM_A/web"
   check_api ray-groups "$RG_B" "$TEAM_B" RayGroup web
@@ -319,10 +319,10 @@ spec:
   rayGroupRef: {name: web}
   policyRef: {kind: ClusterAccessPolicy, name: operator-e2e-operations}
 EOF
-  wait_cond accesspolicy/squat-other-namespace "$TEAM_A" Synced False InvalidSpec
-  wait_cond accesspolicy/squat-cluster-name "$TEAM_A" Synced False InvalidSpec
-  wait_cond application/ops "$TEAM_B" Synced False PolicyNotAllowed
-  [[ -z "$(status_id accesspolicy/squat-other-namespace "$TEAM_A")$(status_id accesspolicy/squat-cluster-name "$TEAM_A")" ]] \
+  wait_cond accesspolicy.zeroray.io/squat-other-namespace "$TEAM_A" Synced False InvalidSpec
+  wait_cond accesspolicy.zeroray.io/squat-cluster-name "$TEAM_A" Synced False InvalidSpec
+  wait_cond application.zeroray.io/ops "$TEAM_B" Synced False PolicyNotAllowed
+  [[ -z "$(status_id accesspolicy.zeroray.io/squat-other-namespace "$TEAM_A")$(status_id accesspolicy.zeroray.io/squat-cluster-name "$TEAM_A")" ]] \
     || die "a squatting AccessPolicy got a resource ID"
   [[ "$(admin_api GET '/policies?limit=200' | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["items"]))')" == "$before" ]] \
     || die "the squatting AccessPolicies wrote a policy"
@@ -333,10 +333,10 @@ if any(a["slug"] == "op-e2e-ops-b" and a.get("policy_id") for a in json.load(sys
 
   log "guards: withdrawn consent clears the existing assignment"
   "$KUBECTL" label namespace "$TEAM_A" zeroray.io/tenant- >/dev/null
-  wait_cond application/ops "$TEAM_A" Synced False PolicyNotAllowed
+  wait_cond application.zeroray.io/ops "$TEAM_A" Synced False PolicyNotAllowed
   admin_api GET "/applications/$APP_OPS" > "$WORK/res.json"
   [[ -z "$(json "$WORK/res.json" 'd.get("policy_id")')" ]] || die "application ops keeps the ClusterAccessPolicy after team-a lost its consent"
-  "$KUBECTL" delete -n "$TEAM_A" accesspolicy squat-other-namespace squat-cluster-name --wait=true --timeout=60s >/dev/null
+  "$KUBECTL" delete -n "$TEAM_A" accesspolicies.zeroray.io squat-other-namespace squat-cluster-name --wait=true --timeout=60s >/dev/null
 }
 
 # gone <collection> <id>: the Admin API answers 404.
@@ -349,11 +349,11 @@ gone() {
 
 check_delete() {
   log "deleting the custom resources"
-  "$KUBECTL" delete applications --all -n "$TEAM_A" --wait=true --timeout=180s >/dev/null
-  "$KUBECTL" delete applications --all -n "$TEAM_B" --wait=true --timeout=180s >/dev/null
-  "$KUBECTL" delete accesspolicies,raygroups --all -n "$TEAM_A" --wait=true --timeout=180s >/dev/null
-  "$KUBECTL" delete accesspolicies,raygroups --all -n "$TEAM_B" --wait=true --timeout=180s >/dev/null
-  "$KUBECTL" delete clusteraccesspolicy operator-e2e-operations --wait=true --timeout=180s >/dev/null
+  "$KUBECTL" delete applications.zeroray.io --all -n "$TEAM_A" --wait=true --timeout=180s >/dev/null
+  "$KUBECTL" delete applications.zeroray.io --all -n "$TEAM_B" --wait=true --timeout=180s >/dev/null
+  "$KUBECTL" delete accesspolicies.zeroray.io,raygroups.zeroray.io --all -n "$TEAM_A" --wait=true --timeout=180s >/dev/null
+  "$KUBECTL" delete accesspolicies.zeroray.io,raygroups.zeroray.io --all -n "$TEAM_B" --wait=true --timeout=180s >/dev/null
+  "$KUBECTL" delete clusteraccesspolicies.zeroray.io operator-e2e-operations --wait=true --timeout=180s >/dev/null
   local pair
   for pair in "applications $APP_WEB" "applications $APP_OPS" "ray-groups $RG_A" "ray-groups $RG_B" "policies $POL" "policies $CPOL"; do
     # shellcheck disable=SC2086 # two words on purpose
