@@ -69,6 +69,10 @@ type WidgetAuth struct {
 	Enabled *bool   `json:"enabled,omitempty"`
 }
 
+// WidgetCreds: All members are write-only, so nothing set inline is kept.
+type WidgetCreds struct {
+}
+
 // WidgetSpec: Desired state: the Admin API `WidgetCreate` body (ADR-0085 decision 4). API members keep their
 // snake_case names; members the operator resolves itself are camelCase. An absent member means the API's
 // default.
@@ -96,6 +100,12 @@ type WidgetSpec struct {
 	Parent *string     `json:"parent,omitempty"`
 	Auth   *WidgetAuth `json:"auth,omitempty"`
 
+	// All members are write-only, so nothing set inline is kept.
+	Creds *WidgetCreds `json:"creds,omitempty"`
+
+	// All members of the referenced object are write-only.
+	Vault *WidgetVault `json:"vault,omitempty"`
+
 	// Kept as it is and validated by the API.
 	Document *runtime.RawExtension `json:"document,omitempty"`
 
@@ -104,9 +114,10 @@ type WidgetSpec struct {
 	OwnerRef RayGroupReference `json:"ownerRef"`
 
 	// Values of members of the create body read from Secrets or ConfigMaps, by the member's path in the create
-	// body (ADR-0085 decision 4). Allowed paths: `label`, `secret`, `pin`, `passcode`, `auth.token`. Write-only
-	// members (`secret`, `pin`, `passcode`, `auth.token`) come only from a Secret; their values are never stored
-	// in the custom resource, logged or returned.
+	// body (ADR-0085 decision 4). Allowed paths: `label`, `secret`, `pin`, `passcode`, `auth.token`,
+	// `creds.key`, `vault.key`. Write-only members (`secret`, `pin`, `passcode`, `auth.token`, `creds.key`,
+	// `vault.key`) come only from a Secret; their values are never stored in the custom resource, logged or
+	// returned.
 	ValuesFrom map[string]ValueSource `json:"valuesFrom,omitempty"`
 }
 
@@ -137,4 +148,8 @@ type WidgetStatus struct {
 
 	// A resource ID.
 	OwnerID *string `json:"owner_id,omitempty"`
+}
+
+// WidgetVault: All members of the referenced object are write-only.
+type WidgetVault struct {
 }

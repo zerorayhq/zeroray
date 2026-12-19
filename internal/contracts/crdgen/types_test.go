@@ -3,6 +3,7 @@ package crdgen_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -133,6 +134,10 @@ func fill(v reflect.Value) {
 		v.SetFloat(1.5)
 	case reflect.Bool:
 		v.SetBool(true)
+	default:
+		// A new kind in the generated types must be filled too, or the
+		// deep-copy and round-trip tests would pass without covering it.
+		panic(fmt.Sprintf("fill: unhandled kind %s of %s", v.Kind(), v.Type()))
 	}
 }
 
@@ -183,6 +188,8 @@ func mutate(v reflect.Value) {
 		v.SetFloat(v.Float() + 1)
 	case reflect.Bool:
 		v.SetBool(!v.Bool())
+	default:
+		panic(fmt.Sprintf("mutate: unhandled kind %s of %s", v.Kind(), v.Type()))
 	}
 }
 

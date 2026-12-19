@@ -162,6 +162,21 @@ func (in *WidgetAuth) DeepCopy() *WidgetAuth {
 }
 
 // DeepCopyInto copies the receiver into out.
+func (in *WidgetCreds) DeepCopyInto(out *WidgetCreds) {
+	*out = *in
+}
+
+// DeepCopy returns a deep copy of the receiver.
+func (in *WidgetCreds) DeepCopy() *WidgetCreds {
+	if in == nil {
+		return nil
+	}
+	out := new(WidgetCreds)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver into out.
 func (in *WidgetSpec) DeepCopyInto(out *WidgetSpec) {
 	*out = *in
 	if in.Name != nil {
@@ -224,6 +239,16 @@ func (in *WidgetSpec) DeepCopyInto(out *WidgetSpec) {
 	if in.Auth != nil {
 		in, out := &in.Auth, &out.Auth
 		*out = new(WidgetAuth)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.Creds != nil {
+		in, out := &in.Creds, &out.Creds
+		*out = new(WidgetCreds)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.Vault != nil {
+		in, out := &in.Vault, &out.Vault
+		*out = new(WidgetVault)
 		(*in).DeepCopyInto(*out)
 	}
 	if in.Document != nil {
@@ -291,6 +316,21 @@ func (in *WidgetStatus) DeepCopy() *WidgetStatus {
 		return nil
 	}
 	out := new(WidgetStatus)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver into out.
+func (in *WidgetVault) DeepCopyInto(out *WidgetVault) {
+	*out = *in
+}
+
+// DeepCopy returns a deep copy of the receiver.
+func (in *WidgetVault) DeepCopy() *WidgetVault {
+	if in == nil {
+		return nil
+	}
+	out := new(WidgetVault)
 	in.DeepCopyInto(out)
 	return out
 }

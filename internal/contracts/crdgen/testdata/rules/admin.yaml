@@ -46,6 +46,13 @@ components:
     Secret:
       type: string
       writeOnly: true
+    Credential:
+      type: object
+      additionalProperties: false
+      properties:
+        key:
+          type: string
+          writeOnly: True
     WidgetCreate:
       type: object
       description: Rules under test.
@@ -124,6 +131,18 @@ components:
             enabled:
               type: boolean
               default: true
+        creds:
+          type: [object, 'null']
+          description: All members are write-only, so nothing set inline is kept.
+          properties:
+            key:
+              type: string
+              writeOnly: true
+        vault:
+          description: All members of the referenced object are write-only.
+          oneOf:
+          - $ref: '#/components/schemas/Credential'
+          - type: 'null'
         document:
           type: object
           description: Kept as it is and validated by the API.

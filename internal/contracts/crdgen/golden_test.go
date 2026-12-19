@@ -115,9 +115,11 @@ func TestGoldenRules(t *testing.T) {
 		{"excluded members are left out", crd, "note:", true},
 		{"preserve_unknown members keep unknown fields", crd, "document:\n                  description: Kept as it is and validated by the API.\n                  type: object", false},
 		{"objects without members keep unknown fields", crd, "settings:\n                  description: Has no declared members, so it keeps whatever it holds.\n                  type: object\n                  x-kubernetes-preserve-unknown-fields: true", false},
+		{"objects whose members are all write-only are pruned (nullable type)", crd, "creds:\n                  description: All members are write-only, so nothing set inline is kept.\n                  type: object\n                  nullable: true\n                  x-kubernetes-validations:", false},
+		{"objects whose members are all write-only are pruned (nullable oneOf $ref)", crd, "vault:\n                  description: All members of the referenced object are write-only.\n                  type: object\n                  nullable: true\n                  x-kubernetes-validations:", false},
 		{"maps keep their value schema", crd, "labels:\n                  type: object\n                  additionalProperties:\n                    type: string", false},
-		{"valuesFrom lists the allowed paths", cel, "self.all(k, k in ['label', 'secret', 'pin', 'passcode', 'auth.token'])", false},
-		{"write-only paths come only from Secrets", cel, "self.all(k, !(k in ['secret', 'pin', 'passcode', 'auth.token']) || has(self[k].secretKeyRef))", false},
+		{"valuesFrom lists the allowed paths", cel, "self.all(k, k in ['label', 'secret', 'pin', 'passcode', 'auth.token', 'creds.key', 'vault.key'])", false},
+		{"write-only paths come only from Secrets", cel, "self.all(k, !(k in ['secret', 'pin', 'passcode', 'auth.token', 'creds.key', 'vault.key']) || has(self[k].secretKeyRef))", false},
 		{"a non-secret valuesFrom member is exclusive", cel, "!(has(self.valuesFrom) && 'label' in self.valuesFrom && has(self.label))", false},
 		{"operator-defaulted members are optional", crd, "required:\n                - kind\n                - ownerRef", false},
 		{"status members come from the read schema", full, "serial:\n                  description: Read-only member copied into the status.", false},
@@ -136,6 +138,14 @@ func TestGoldenRules(t *testing.T) {
 		{"nested members absent from the update schema are immutable", crd, "enabled:\n                      type: boolean\n                      x-kubernetes-validations:\n                        - rule: self == oldSelf", false},
 		{"members of the update schema stay mutable", crd, "label:\n                  description: A sibling description replaces the referenced one.\n                  type: string\n                  maxLength: 63\n                  x-kubernetes-validations", true},
 		{"write-only valuesFrom paths need their parent object", cel, "!has(self.valuesFrom) || !self.valuesFrom.exists(k, k in ['auth.token']) || (has(self.auth))", false},
+	}
+	// An object whose declared members were all removed must not keep
+	// unknown fields, or an inline secret would be stored (ADR-0085 decision 4).
+	for _, m := range []string{"creds", "vault"} {
+		p := res.Models[0].Spec.Property(m)
+		if p == nil || p.PreserveUnknown || len(p.Properties) != 0 {
+			t.Errorf("%s: want an object without properties that prunes unknown fields, got %+v", m, p)
+		}
 	}
 	for _, c := range checks {
 		if strings.Contains(c.in, c.want) == c.absent {
@@ -207,6 +217,18 @@ func TestGeneratorRejects(t *testing.T) {
 		{name: "write-only member of map values",
 			adminOld: "        ratio:\n", adminNew: "        hdrs:\n          type: object\n          additionalProperties:\n            type: object\n            properties:\n              pw:\n                oneOf: [{$ref: '#/components/schemas/Secret'}, {type: 'null'}]\n        ratio:\n",
 			wantErr: "hdrs{}.pw: a write-only member inside an array or a map"},
+		{name: "write-only member that is not a string",
+			adminOld: "        key:\n          type: string\n          writeOnly: True", adminNew: "        key:\n          type: integer\n          writeOnly: True",
+			wantErr: "vault.key: a write-only member that is not a string"},
+		{name: "nested write-only member that is not a string",
+			adminOld: "            token:\n              type: string", adminNew: "            token:\n              type: object",
+			wantErr: "auth.token: a write-only member that is not a string"},
+		{name: "writeOnly that is not a boolean",
+			adminOld: "        secret:\n          type: string\n          writeOnly: true", adminNew: "        secret:\n          type: string\n          writeOnly: 'true'",
+			wantErr: "secret: writeOnly: not a boolean"},
+		{name: "write-only member of an object open to unknown fields",
+			adminOld: "        auth:\n          type: object\n          additionalProperties: false", adminNew: "        auth:\n          type: object\n          additionalProperties: true",
+			wantErr: "auth: an object with additionalProperties true cannot have write-only or excluded members"},
 		{name: "nullable member with a default",
 			adminOld: "          minimum: 1\n          maximum: 10\n", adminNew: "          minimum: 1\n          maximum: 10\n          default: 3\n",
 			wantErr: "size: a nullable member with a default"},

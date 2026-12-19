@@ -1,6 +1,7 @@
 package v1alpha1
 
-// Names fixed by ADR-0085 decisions 6 and 11 for the operator and its users.
+// Names fixed by ADR-0085 (decisions 6 and 11 and the amendments of
+// 2026-12-19) for the operator and its users.
 const (
 	// Finalizer is added to every custom resource before the first create.
 	Finalizer = Group + "/finalizer"
@@ -30,7 +31,25 @@ const (
 	ConditionReady = "Ready"
 )
 
-// Reasons of a Synced condition that is not true (ADR-0085 decisions 3 and 6).
+// Reasons of a true condition and of a Ready condition that is not true
+// (ADR-0085, amendments of 2026-12-19, item 9).
+const (
+	// ReasonSynced is the reason of a true Synced condition.
+	ReasonSynced = "Synced"
+	// ReasonReady is the reason of a true Ready condition.
+	ReasonReady = "Ready"
+	// ReasonNotSynced: Ready is false because Synced is not true.
+	ReasonNotSynced = "NotSynced"
+	// ReasonDisabled: Ready is false because a policy kind is disabled.
+	ReasonDisabled = "Disabled"
+	// ReasonNoPolicy: Ready is false because an Application has no
+	// policyRef, so it is denied (section 7.4 rule 5). ReasonDependencyNotReady
+	// is the Ready reason for a referenced object that is not ready.
+	ReasonNoPolicy = "NoPolicy"
+)
+
+// Reasons of a Synced condition that is not true (ADR-0085 decisions 3 and 6
+// and the amendments of 2026-12-19, items 5 and 6).
 const (
 	ReasonAPIError           = "ApiError"
 	ReasonDependencyNotReady = "DependencyNotReady"
@@ -42,14 +61,25 @@ const (
 	ReasonUnauthorized       = "Unauthorized"
 	ReasonForbidden          = "Forbidden"
 	// ReasonInvalidSpec: the spec cannot be sent as it is, for example an
-	// operator-defaulted name longer than the API allows (ADR-0085, amendments
-	// of 2026-12-19). The message names the member; nothing is written.
+	// operator-defaulted name longer than the API allows, or an explicit name
+	// outside the object's own namespace (ADR-0085, amendments of 2026-12-19,
+	// items 5 and 6). The message names the member; nothing is written.
 	ReasonInvalidSpec = "InvalidSpec"
 )
 
-// Event reasons named by ADR-0085 decision 6.
+// Event reasons besides the condition reasons (ADR-0085 decision 6).
 const (
 	// EventDriftCorrected is emitted with the member paths (never values)
 	// when the operator corrects a change made elsewhere.
 	EventDriftCorrected = "DriftCorrected"
+	// EventResourceReleased is emitted when a deleted custom resource leaves
+	// its resource in ZeroRay (Retain, or a marker that no longer names it).
+	EventResourceReleased = "ResourceReleased"
+	// EventTokenExpiring warns that an API token of the operator expires soon.
+	EventTokenExpiring = "TokenExpiring"
 )
+
+// EventNamespaceClusterScoped is the namespace of Events about cluster-scoped
+// objects such as ClusterAccessPolicy (ADR-0085, amendments of 2026-12-19,
+// item 9).
+const EventNamespaceClusterScoped = "default"
