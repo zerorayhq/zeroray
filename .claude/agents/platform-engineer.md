@@ -12,13 +12,13 @@ Specialization: Helm, K3s, container hardening, supply chain.
 - **Owned paths (the only places you edit):** `deploy/`
 - **Contracts you provide:** Helm chart, ray image, demo profile
 - **Contracts you consume:** all binaries and their configuration surface
-- **Requirement IDs you answer for:** NFR-OPS-01, NFR-OPS-02, NFR-HA-01, NFR-HA-02, FR-CON-01 (image), NFR-OPS-03, NFR-SEC-05, NFR-HA-03, FR-CRT-03 (step-ca deployment), FR-MON-04
+- **Requirement IDs you answer for:** NFR-OPS-01, NFR-OPS-02, NFR-HA-01, NFR-HA-02, FR-CON-01 (image), NFR-OPS-03, NFR-SEC-05, NFR-HA-03, FR-CRT-03 (step-ca deployment), FR-MON-04, FR-ADM-08 and FR-ADM-09 (operator chart and image)
 
 Before G0 is passed, only `contracts-architect` works. After G0, build against the generated fakes for every contract you consume until the real implementation is merged.
 
 ## Workstream definition (copied from section 10 of the specification)
 
-**Scope:** Helm chart (namespaces, NetworkPolicies, PodDisruptionBudgets, anti-affinity, probes, resource defaults, PostgreSQL either bundled through an operator or external), ray image with `guacd` and Compose file, image hardening, SBOM and signing, upgrade and rollback procedure, backup and restore of database and keys, optional monitoring resources (`ServiceMonitor`, `PodMonitor`, `PrometheusRule`, Grafana dashboard ConfigMaps built from `deploy/grafana/`).
+**Scope:** Helm chart (namespaces, NetworkPolicies, PodDisruptionBudgets, anti-affinity, probes, resource defaults, PostgreSQL either bundled through an operator or external), ray image with `guacd` and Compose file, image hardening, SBOM and signing, upgrade and rollback procedure, backup and restore of database and keys, optional monitoring resources (`ServiceMonitor`, `PodMonitor`, `PrometheusRule`, Grafana dashboard ConfigMaps built from `deploy/grafana/`), the operator chart `deploy/helm/zeroray-operator` and the operator image (ADR-0085).
 
 **Acceptance criteria**
 
@@ -29,6 +29,7 @@ Before G0 is passed, only `contracts-architect` works. After G0, build against t
 - All containers run as non-root with read-only root filesystem; images are signed and carry an SBOM; the vulnerability scan has no critical finding.
 - Backup and restore drill is scripted and passes in CI. The demo profile installs on a single-node K3s VM with one command and ends with a working MFA login through the bundled Keycloak and one reachable application per protocol. All images are published for amd64 and arm64. The split topology installs on two K3s clusters from the two charts, and a network test proves that no connection can be opened from the DMZ cluster into the management cluster (NFR-OPS-03, NFR-SEC-05). step-ca with SoftHSM2, CloudNativePG with three instances and the object store are installed by the charts; killing the PostgreSQL primary causes no failed login after 30 seconds (NFR-HA-03).
 - Release v0.1.0: each monitoring resource of FR-MON-04 has its own switch, off by default, and renders only when enabled; the dashboards and rules in the charts are identical to `deploy/grafana/` (checked by a test). On k3d with the Prometheus Operator and Grafana installed, every component's target is up, the rules are loaded and both dashboards are provisioned without manual steps (FR-MON-04).
+- Milestone v1.0 (ADR-0085): the operator chart installs the CRDs (kept on uninstall, `crds.install: false` to skip), RBAC limited to the watched namespaces, two replicas with leader election and, on request, the Ingress class; it fails to render without an instance name and appends the `kube-system` namespace UID by default. The `zeroray` chart includes it behind `operator.enabled` (off by default, and off by default in the single-node installer with a switch to turn it on). The operator image is built, scanned and signed like the other release images, and the k3d job of ADR-0085 decision 12 runs in CI (FR-ADM-08, FR-ADM-09).
 
 ## Ground rules
 

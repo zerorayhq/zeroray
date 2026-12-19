@@ -69,6 +69,8 @@ Time-limited access with an approval workflow (FR-POL-08 to FR-POL-10, FR-ADM-05
 
 The OpenTofu provider, the observability deliverables of the Helm charts and the feature tour release gate (FR-ADM-06, FR-ADM-07, FR-MON-04, FR-MON-05, NFR-QA-02, section 3.8) were added by owner decision on 4 Dec 2026 (#155, #156) with priority R; they are exit criteria of release v0.1.0 (section 11).
 
+Kubernetes-native management (FR-ADM-08, FR-ADM-09, section 3.9) was added by owner decision on 19 Dec 2026 (#272, #308) with priority R: it is designed in [ADR-0085](../adr/0085-kubernetes-operator-and-ingress-adapter.md) and delivered for release 1.0 (milestone v1.0), and it stays outside the strict V1 traceability gate until the operator's tests produce evidence.
+
 ### 3.1 Access and protocols
 
 | ID | Requirement | Prio |
@@ -184,6 +186,15 @@ All are priority R (release v0.1.0). They are exit criteria of release v0.1.0 (s
 | FR-MON-04 | The Helm charts can install, each switched on separately and off by default: a `ServiceMonitor` or `PodMonitor` for every component's observability listener, a `PrometheusRule` with the shipped alert rules, and the shipped Grafana dashboards as ConfigMaps for Grafana's dashboard provisioning. With the Prometheus Operator and Grafana in the cluster, scraping, alerts and dashboards work without manual steps. |
 | FR-MON-05 | Two Grafana dashboards are shipped: the overview dashboard and a security-and-access dashboard (proposed by the release lead in #159; sign-ins and failures by reason, second-factor denials, access allows and denials with the denials by deny reason, access requests and temporary grants, grant revocations, stream rejects at data plane and ray, webhook rule failures and verdicts, admin changes, audit and SIEM export health). Both use only metrics documented in `api/spec/observability.md`. Metric labels carry no application IDs or names (`observability.md` section 3.2: bounded cardinality and data minimisation), so Grafana shows no per-application breakdown: the recent denials per application are on the admin UI dashboard (IF-1 `dashboard`), and allows, denials and sessions per application are in the audit log (filter by target) (release lead decision on #189, ADR-0077). |
 | NFR-QA-02 | Release gate: the feature tour (ADR-0061) runs in CI on k3d at level `full`, on `main` and for every release, and a release needs 100% pass: every catalogue feature ends `pass` (none fails, is not run, not implemented or not applicable) in the run of the k3d profile or, for a feature that profile hands to a scoped profile (`runs_elsewhere`), in the run of that profile in the nightly workflow, which the release also runs (a scoped profile runs on its own installation at the level its features need). No catalogue feature is `planned` or `quarantined`; requirements that no tour feature can walk are listed in `catalogue/excluded.yaml` with the reason and where they are tested instead. |
+
+### 3.9 Requirements added by owner decision on 19 Dec 2026 (Kubernetes operator)
+
+All are priority R (milestone v1.0, ADR-0085). They are delivered in the phases of ADR-0085 decision 13 (#313 to #316) and join the strict V1 traceability gate once their tests run in CI. Until then their tour features are `status: planned`.
+
+| ID | Requirement |
+| --- | --- |
+| FR-ADM-08 | ZeroRay applications, policies and ray groups can be managed as Kubernetes custom resources (`zeroray.io/v1alpha1`: `Application`, `AccessPolicy`, `ClusterAccessPolicy`, `RayGroup`) through an operator that uses only Admin API v1 with API tokens. The CRD schemas are generated from `admin.yaml`, and a coverage test accounts for every mutable Admin API resource. Every resource the operator writes carries the `managed_by` marker of its custom resource; the operator never adopts, rewrites or deletes a resource that another tool or another custom resource claims, and adopts an existing resource only after an administrator hands it over (ADR-0085 decision 6). It corrects drift with `If-Match`, reports `Synced` and `Ready` conditions with Events, reads write-only values only from Secrets and never logs or stores them, keeps the System Administrator and Policy Administrator split with two tokens, and lets an application use a policy or an external ray group only in the namespaces their owners admitted. A `RayGroup` can run its rays in the cluster with automatic enrollment, and deleting a custom resource deletes its resource in ZeroRay or, with `Retain`, releases it. Verified on k3d by the operator job of ADR-0085 decision 12. |
+| FR-ADM-09 | An Ingress of the operator's Ingress class publishes a Kubernetes Service as a ZeroRay application at `<slug>.<base-domain>`, through a generated `Application` custom resource that the Ingress owns. It requires a policy annotation that names a policy allowed in the Ingress's namespace, and it is rejected with an Event that names the rule, with nothing created, for another host, a wildcard host or no host, another path, path type or several backends, a default backend, a missing or not allowed policy, a ray group not allowed in the namespace, a namespace the class does not allow, or a remote protocol (ADR-0085 decision 11). Deleting the Ingress removes the application. Verified on k3d by the operator job of ADR-0085 decision 12. |
 
 ## 4. System architecture
 
@@ -656,20 +667,26 @@ One monorepo at github.com/zerorayhq/zeroray holds three Go binaries, two React 
 - **OpenTofu provider:** a separate repository, `zerorayhq/terraform-provider-zeroray`, because the OpenTofu and Terraform registries require one repository per provider named `terraform-provider-<name>`. Go with `terraform-plugin-framework` and `terraform-plugin-go` (MPL-2.0, the licence exception of ADR-0070); it talks to ZeroRay only over the Admin API (FR-ADM-06, FR-ADM-07).
 - **Monitoring with the Prometheus Operator and Grafana:** optional `ServiceMonitor`, `PodMonitor` and `PrometheusRule` resources and Grafana dashboard ConfigMaps in the charts (FR-MON-04).
 
+**Added by owner decision on 19 Dec 2026**
+
+- **Kubernetes operator and Ingress adapter:** a fourth Go binary, `cmd/operator`, in the main module, built with `sigs.k8s.io/controller-runtime` (Apache-2.0) and the generated Admin API client; it imports no server package and talks to ZeroRay only over the Admin API. Its CRDs (`zeroray.io/v1alpha1`) are generated from `admin.yaml` into `api/crd/` by `internal/contracts/crdgen` (`make generate`), and it ships as its own chart, `deploy/helm/zeroray-operator`, which the `zeroray` chart includes behind `operator.enabled` (off by default, also in the single-node installer) (FR-ADM-08, FR-ADM-09, ADR-0085).
+
 ```text
 zeroray/
-  api/                 contracts: proto/, openapi/, schema/, spec/   (frozen after phase 0)
+  api/                 contracts: proto/, openapi/, schema/, spec/, crd/ (generated)   (frozen after phase 0)
   cmd/
     controlplane/      main package
     dataplane/
     ray/
+    operator/          Kubernetes operator and Ingress adapter (ADR-0085)
   internal/
-    contracts/         Go interfaces shared between workstreams
+    contracts/         Go interfaces shared between workstreams; crdgen/ (CRD generator)
     platform/          config, logging, metrics, mTLS, crypto, errors
     controlplane/      core/, identity/, policy/, pki/, audit/, observability/
     dataplane/         edge/, httpproxy/, remote/, tunnelserver/
     ray/         agent/, tunnelclient/, remote/
     policy/            pure evaluation library
+    operator/          reconcilers of the operator and the Ingress adapter
   web/
     ui-kit/            shared components and API clients
     admin/
@@ -678,6 +695,7 @@ zeroray/
   db/migrations/       per-workstream folders plus SEQUENCE.md
   deploy/
     helm/zeroray/
+    helm/zeroray-operator/
     ray/         Dockerfile, compose.yaml
     zabbix/            template
   test/
@@ -703,8 +721,8 @@ The work is split into 14 workstreams. WS0 runs first and alone; WS1 to WS12 the
 
 | WS | Name | Owns (paths) | Provides | Needs |
 | --- | --- | --- | --- | --- |
-| WS0 | Foundation and contracts | `api/`, `internal/contracts/`, `internal/platform/`, `Makefile`, CI, `test/fixtures/` | All IF contracts, generated code and fakes, dev environment | none |
-| WS1 | Control plane core and Admin API | `cmd/controlplane/`, `internal/controlplane/core/`; the external repository `zerorayhq/terraform-provider-zeroray` | IF-1, IF-2 server, config distribution, RBAC, OpenTofu provider | WS0 |
+| WS0 | Foundation and contracts | `api/` (including the generated CRDs in `api/crd/`), `internal/contracts/` (including the CRD generator `internal/contracts/crdgen/`), `internal/platform/`, `Makefile`, CI, `test/fixtures/` | All IF contracts, generated code and fakes, CRDs generated from IF-1, dev environment | none |
+| WS1 | Control plane core and Admin API | `cmd/controlplane/`, `internal/controlplane/core/`, `cmd/operator/`, `internal/operator/`; the external repository `zerorayhq/terraform-provider-zeroray` | IF-1, IF-2 server, config distribution, RBAC, OpenTofu provider, Kubernetes operator and Ingress adapter | WS0 |
 | WS2 | Identity and sessions | `internal/controlplane/identity/` | `AuthService`, session store, admin login | WS0 |
 | WS3 | Policy engine | `internal/policy/`, `internal/controlplane/policy/` | `AccessService`, IF-5, IF-9, webhook worker | WS0 |
 | WS4 | Data plane edge and HTTP proxy | `cmd/dataplane/`, `internal/dataplane/edge/`, `httpproxy/` | IF-6 server, PEP, HTTP publishing | WS0 |
@@ -715,7 +733,7 @@ The work is split into 14 workstreams. WS0 runs first and alone; WS1 to WS12 the
 | WS9 | Audit and SIEM export | `internal/controlplane/audit/` | Audit store, chain verification, syslog export | WS0 |
 | WS10 | Observability | `internal/controlplane/observability/`, `internal/platform/metrics/`, `deploy/zabbix/`, `deploy/grafana/` | Metrics, health, dashboard data, Zabbix template, Grafana dashboards and alert rules | WS0 |
 | WS11 | PKI and certificates | `internal/controlplane/pki/` | Internal CA, IF-4, server certificates, ACME | WS0 |
-| WS12 | Deployment and packaging | `deploy/` | Helm chart, ray image, HA setup, supply-chain checks, monitoring resources in the chart | WS0 |
+| WS12 | Deployment and packaging | `deploy/` (including the operator chart `deploy/helm/zeroray-operator/`) | Helm chart, ray image, HA setup, supply-chain checks, monitoring resources in the chart, operator chart and image | WS0 |
 | WS13 | Quality, security and documentation | `test/e2e/`, `docs/` | End-to-end suite, security review, operator and admin guides, release gate checks | WS0 |
 
 Feature tour scenarios are shared: `test/e2e/tour/catalogue/` and `test/e2e/tour/scenarios/` may be changed by any workstream, and the workstream that owns a feature writes its catalogue entry and scenario there. WS13 owns the rest of `test/e2e/tour/` (the framework, the catalogue schema and the `tour-coverage` check) and reviews scenario changes.
@@ -734,10 +752,11 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - `make dev` brings up PostgreSQL, Keycloak with a seeded realm (3 users, 3 groups, a second factor required: security key by default, TOTP as the alternative) and four sample targets in under 5 minutes on the remote Linux development VM with Docker.
 - Three skeleton binaries start, expose `/healthz` and `/metrics`, and log JSON.
 - `CONTRACTS.md` documents the change process from section 12.
+- Milestone v1.0 (ADR-0085): `make generate` writes the CRD manifests of `zeroray.io/v1alpha1` to `api/crd/` and their Go types from `admin.yaml` with `internal/contracts/crdgen`, golden tests cover the conversion rules, `make check-generated` fails when they are stale, and the coverage test of `api/crd/coverage.yaml` fails on a mutable Admin API resource that has neither a kind nor an exclusion with a reason (FR-ADM-08).
 
 ### WS1 Control plane core and Admin API
 
-**Scope:** Admin API server with all non-identity, non-policy resources (applications, ray groups, settings), RBAC middleware with the declarative role matrix, optimistic concurrency, configuration revisions and the `WatchConfig` stream, component registry endpoints, leader-safe job runner. Hosts the services implemented by WS2, WS3, WS9, WS10 and WS11 through `internal/contracts` interfaces. Also owns the OpenTofu provider in the external repository `zerorayhq/terraform-provider-zeroray` (ADR-0070), which uses only the public Admin API with API tokens and imports no Go package from this repository.
+**Scope:** Admin API server with all non-identity, non-policy resources (applications, ray groups, settings), RBAC middleware with the declarative role matrix, optimistic concurrency, configuration revisions and the `WatchConfig` stream, component registry endpoints, leader-safe job runner. Hosts the services implemented by WS2, WS3, WS9, WS10 and WS11 through `internal/contracts` interfaces. Also owns the OpenTofu provider in the external repository `zerorayhq/terraform-provider-zeroray` (ADR-0070), which uses only the public Admin API with API tokens and imports no Go package from this repository. Owns the Kubernetes operator and its Ingress adapter (`cmd/operator/`, `internal/operator/`, ADR-0085), which use only Admin API v1 through the generated client and import no server package.
 
 **Acceptance criteria**
 
@@ -748,6 +767,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - Every mutating request writes its audit event in the same transaction (FR-AUD-02), verified by a failure-injection test.
 - Priority L (ADR-0069, outside gates M1 to M3): the role matrix includes Access Approver with exactly the permissions of section 5.9, the access request and temporary grant areas of WS3 are served, and `AccessRequestService` is registered on the edge link (FR-ADM-05).
 - Release v0.1.0 (ADR-0070): the OpenTofu provider has a resource and a data source for every mutable Admin API resource, imports existing objects, sends `If-Match` on every update and delete and fails on `412`, and never reads back or stores a secret value (FR-ADM-06); its acceptance tests pass against a k3d installation of the release candidate, and the release is signed and published to the OpenTofu and Terraform registries (FR-ADM-07). A check in the provider repository fails when `admin.yaml` of the supported ZeroRay version has a mutable resource without a provider resource.
+- Milestone v1.0 (ADR-0085): the operator reconciles `Application`, `AccessPolicy`, `ClusterAccessPolicy` and `RayGroup` (with in-cluster rays and automatic enrollment) through Admin API v1 as ADR-0085 decisions 3, 6 and 7 state, tested against the IF-1 fake and envtest; on k3d it creates, corrects drift on and deletes those resources, refuses every ownership guard case, and leaves nothing behind (FR-ADM-08). The Ingress adapter maps an Ingress as ADR-0085 decision 11 states and rejects every guard case with an Event and nothing created (FR-ADM-09).
 
 ### WS2 Identity and sessions
 
@@ -881,7 +901,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 
 ### WS12 Deployment and packaging
 
-**Scope:** Helm chart (namespaces, NetworkPolicies, PodDisruptionBudgets, anti-affinity, probes, resource defaults, PostgreSQL either bundled through an operator or external), ray image with `guacd` and Compose file, image hardening, SBOM and signing, upgrade and rollback procedure, backup and restore of database and keys, optional monitoring resources (`ServiceMonitor`, `PodMonitor`, `PrometheusRule`, Grafana dashboard ConfigMaps built from `deploy/grafana/`).
+**Scope:** Helm chart (namespaces, NetworkPolicies, PodDisruptionBudgets, anti-affinity, probes, resource defaults, PostgreSQL either bundled through an operator or external), ray image with `guacd` and Compose file, image hardening, SBOM and signing, upgrade and rollback procedure, backup and restore of database and keys, optional monitoring resources (`ServiceMonitor`, `PodMonitor`, `PrometheusRule`, Grafana dashboard ConfigMaps built from `deploy/grafana/`), the operator chart `deploy/helm/zeroray-operator` and the operator image (ADR-0085).
 
 **Acceptance criteria**
 
@@ -892,6 +912,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - All containers run as non-root with read-only root filesystem; images are signed and carry an SBOM; the vulnerability scan has no critical finding.
 - Backup and restore drill is scripted and passes in CI. The demo profile installs on a single-node K3s VM with one command and ends with a working MFA login through the bundled Keycloak and one reachable application per protocol. All images are published for amd64 and arm64. The split topology installs on two K3s clusters from the two charts, and a network test proves that no connection can be opened from the DMZ cluster into the management cluster (NFR-OPS-03, NFR-SEC-05). step-ca with SoftHSM2, CloudNativePG with three instances and the object store are installed by the charts; killing the PostgreSQL primary causes no failed login after 30 seconds (NFR-HA-03).
 - Release v0.1.0: each monitoring resource of FR-MON-04 has its own switch, off by default, and renders only when enabled; the dashboards and rules in the charts are identical to `deploy/grafana/` (checked by a test). On k3d with the Prometheus Operator and Grafana installed, every component's target is up, the rules are loaded and both dashboards are provisioned without manual steps (FR-MON-04).
+- Milestone v1.0 (ADR-0085): the operator chart installs the CRDs (kept on uninstall, `crds.install: false` to skip), RBAC limited to the watched namespaces, two replicas with leader election and, on request, the Ingress class; it fails to render without an instance name and appends the `kube-system` namespace UID by default. The `zeroray` chart includes it behind `operator.enabled` (off by default, and off by default in the single-node installer with a switch to turn it on). The operator image is built, scanned and signed like the other release images, and the k3d job of ADR-0085 decision 12 runs in CI (FR-ADM-08, FR-ADM-09).
 
 ### WS13 Quality, security and documentation
 
@@ -907,6 +928,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - The feature tour (ADR-0061) runs against any installation: WS13 owns its framework, catalogue schema and the `tour-coverage` CI check, and reviews the scenarios that other workstreams add.
 - Priority L (ADR-0069, outside gates M1 to M3): the access request tour scenarios are active and an end-to-end flow requests, approves, uses and revokes access on k3d; the threat model has rows for self-approval under a second login, self-approval across two identity providers (mitigated by the single approver identity provider, with the residual case recorded), approver escalation, the revocation race, and a user who edits their email or username to block an approver from deciding their requests.
 - Release v0.1.0: the feature tour runs in CI on k3d at level `full` against a profile that provides every capability the catalogue needs, on `main` and in the release workflow, together with the nightly workflow's scoped profiles for the features the k3d install cannot provide (the Prometheus Operator, the single-node installer); a release is blocked unless every feature passes in one of those runs, no feature is `planned` or `quarantined`, and every entry of `catalogue/excluded.yaml` names its reason and where it is tested (NFR-QA-02). The traceability report counts the provider repository's acceptance test results for FR-ADM-06 and FR-ADM-07.
+- Milestone v1.0 (ADR-0085): the operator guide covers installing the operator, the custom resources and the Ingress adapter with examples, the ownership marker and hand-over, the manual escape, and the residual risks of ADR-0085 (token custody, shared enrollment Secret, network access to the Admin API); the feature tour area `kubernetes` has a feature for each of FR-ADM-08 and FR-ADM-09, `status: planned` until its phase lands.
 
 ## 11. Phases, milestones and integration
 
@@ -995,6 +1017,7 @@ The owner answered every open question on 23 Nov 2026, so nothing in this sectio
 
 - **Release v0.1.0 (#155).** Decided on 4 Dec 2026: the exit criteria of section 11; an OpenTofu provider over the Admin API in a separate repository, owned by WS1, licensed MPL-2.0, with the Admin API description in `api/openapi/` also licensed Apache-2.0 (ADR-0070); opt-in Prometheus Operator and Grafana resources in the charts (WS12); the feature tour as release gate (WS13). Requirements FR-ADM-06, FR-ADM-07, FR-MON-04, FR-MON-05 and NFR-QA-02. The security-and-access dashboard of FR-MON-05 (WS10) was proposed by the release lead in #159. Application IDs and names stay out of metric labels: the recent denials per application are on the admin UI dashboard (IF-1 `dashboard`), and allows, denials and sessions per application are in the audit log (filter by target) (release lead decision on #189, ADR-0077).
 - **Tour features outside the k3d install (#155, #158).** Decided on 5 Dec 2026 (owner): the tour features the k3d install cannot provide run in nightly CI jobs with scoped profiles (Prometheus Operator, single-node installer; ADR-0061 amendment), which the release workflow runs as well; ray target restriction (FR-CON-04) is excluded from the tour because only a crafted IF-3 stream can exercise it (WS5 component tests in `internal/ray/agent`).
+- **Kubernetes operator and Ingress adapter (#272, #308).** Decided on 19 Dec 2026 (owner, ADR-0085 accepted): one operator over Admin API v1 for `Application`, `AccessPolicy`, `ClusterAccessPolicy` and `RayGroup` with an Ingress adapter, for milestone v1.0 (FR-ADM-08, FR-ADM-09, priority R); API group `zeroray.io`; a required operator instance name with the `kube-system` namespace UID appended by default; custom hostnames out of scope for 1.0; sub-policies referenced by ID; operator off by default in the single-node installer. The admin UI warns and asks for confirmation before it changes a managed resource, and the Admin API never blocks such writes (decided on 18 Dec 2026). A Gateway API adapter is a later decision.
 - **Time-limited access with approval (#54).** Decided on 3 Dec 2026: built after release 1.0 as priority L requirements FR-POL-08 to FR-POL-10, FR-ADM-05 and FR-AUD-05; design, contract changes and the open follow-up questions in ADR-0069.
 - **Technology stack.** Go backends, React and TypeScript frontends, PostgreSQL, as in section 9.
 - **Repository.** Monorepo at [github.com/zerorayhq/zeroray](https://github.com/zerorayhq/zeroray). The OpenTofu provider is the one exception: it lives in `zerorayhq/terraform-provider-zeroray` (decided on 4 Dec 2026, ADR-0070).

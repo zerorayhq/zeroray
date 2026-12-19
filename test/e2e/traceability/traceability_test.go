@@ -85,8 +85,9 @@ All are priority R (release v0.1.0).
 }
 
 // TestSpecificationReleaseRequirementsArePriorityR pins the requirements of
-// section 3.8 to priority R and keeps them out of the strict V1 gate until
-// the specification moves them (issue #157).
+// sections 3.8 and 3.9 to priority R and keeps them out of the strict V1 gate
+// until the specification moves them (issue #157; FR-ADM-08 and FR-ADM-09
+// from ADR-0085).
 //
 //reqtrace:ignore
 func TestSpecificationReleaseRequirementsArePriorityR(t *testing.T) {
@@ -104,7 +105,7 @@ func TestSpecificationReleaseRequirementsArePriorityR(t *testing.T) {
 		}
 	}
 	sort.Strings(got)
-	want := []string{"FR-ADM-06", "FR-ADM-07", "FR-MON-04", "FR-MON-05", "NFR-QA-02"}
+	want := []string{"FR-ADM-06", "FR-ADM-07", "FR-ADM-08", "FR-ADM-09", "FR-MON-04", "FR-MON-05", "NFR-QA-02"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("priority R requirements\n got %v\nwant %v", got, want)
 	}
