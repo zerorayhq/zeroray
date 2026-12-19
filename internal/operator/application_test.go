@@ -1,11 +1,14 @@
 package operator
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/zerorayhq/zeroray/api/gen/go/crd/v1alpha1"
 )
@@ -29,8 +32,8 @@ func TestApplicationWithPolicy_FR_ADM_08(t *testing.T) {
 	h.mustReconcile(rg)
 	h.mustReconcile(pol)
 	h.mustReconcile(app)
-	wantCond(t, app, v1alpha1.ConditionSynced, metav1.ConditionTrue, ReasonSynced)
-	wantCond(t, app, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonReady)
+	wantCond(t, app, v1alpha1.ConditionSynced, metav1.ConditionTrue, v1alpha1.ReasonSynced)
+	wantCond(t, app, v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
 	cur := h.api.obj(collApplications, app.Status.ID)
 	if cur["ray_group_id"] != rg.Status.ID || cur["policy_id"] != pol.Status.ID {
 		t.Fatalf("application %v", cur)
@@ -76,7 +79,7 @@ func TestApplicationWithPolicy_FR_ADM_08(t *testing.T) {
 	pol.Generation++
 	h.update(pol)
 	h.mustReconcile(pol)
-	wantCond(t, pol, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonDisabled)
+	wantCond(t, pol, v1alpha1.ConditionReady, metav1.ConditionFalse, v1alpha1.ReasonDisabled)
 	h.mustReconcile(app)
 	wantCond(t, app, v1alpha1.ConditionReady, metav1.ConditionFalse, v1alpha1.ReasonDependencyNotReady)
 
@@ -84,7 +87,7 @@ func TestApplicationWithPolicy_FR_ADM_08(t *testing.T) {
 	plain := application("team-a", "plain", "edge")
 	h.create(plain)
 	h.mustReconcile(plain)
-	wantCond(t, plain, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonNoPolicy)
+	wantCond(t, plain, v1alpha1.ConditionReady, metav1.ConditionFalse, v1alpha1.ReasonNoPolicy)
 	if got := h.api.obj(collApplications, plain.Status.ID)["policy_id"]; got != nil {
 		t.Fatalf("policy_id %v without policyRef", got)
 	}
@@ -141,7 +144,7 @@ func TestExternalRayGroupAllowlist_FR_ADM_08(t *testing.T) {
 
 	h.set.ExternalRayGroups = []ExternalRayGroup{{ID: ext, AllowedNamespaces: &NamespaceSelector{MatchLabels: map[string]string{"team": "a"}}}}
 	h.mustReconcile(app)
-	wantCond(t, app, v1alpha1.ConditionSynced, metav1.ConditionTrue, ReasonSynced)
+	wantCond(t, app, v1alpha1.ConditionSynced, metav1.ConditionTrue, v1alpha1.ReasonSynced)
 	if h.api.obj(collApplications, app.Status.ID)["ray_group_id"] != ext {
 		t.Fatal("wrong ray group")
 	}
@@ -164,8 +167,8 @@ func TestClusterPolicyConsent_FR_ADM_08(t *testing.T) {
 		reason string
 	}{
 		{"none", v1alpha1.ReasonPolicyNotAllowed},
-		{"team-a-only", ReasonSynced},
-		{"everyone", ReasonSynced},
+		{"team-a-only", v1alpha1.ReasonSynced},
+		{"everyone", v1alpha1.ReasonSynced},
 	} {
 		app := application("team-a", "app-"+tc.policy, "edge")
 		app.Spec.PolicyRef = &v1alpha1.PolicyReference{Kind: KindClusterAccessPolicy, Name: tc.policy}
@@ -220,7 +223,7 @@ func TestValuesFromSecrets_FR_ADM_08(t *testing.T) {
 	h := newHarness(t, rg, sec, cm, app, web)
 	h.mustReconcile(rg)
 	h.mustReconcile(app)
-	wantCond(t, app, v1alpha1.ConditionSynced, metav1.ConditionTrue, ReasonSynced)
+	wantCond(t, app, v1alpha1.ConditionSynced, metav1.ConditionTrue, v1alpha1.ReasonSynced)
 	creates := h.api.CallsTo("createApplication")
 	if len(creates) != 1 || !strings.Contains(string(creates[0].Request.Body), password) {
 		t.Fatal("password not sent on create")
@@ -254,7 +257,7 @@ func TestValuesFromSecrets_FR_ADM_08(t *testing.T) {
 	}
 
 	h.mustReconcile(web)
-	wantCond(t, web, v1alpha1.ConditionSynced, metav1.ConditionTrue, ReasonSynced)
+	wantCond(t, web, v1alpha1.ConditionSynced, metav1.ConditionTrue, v1alpha1.ReasonSynced)
 	if got, _ := getPath(h.api.obj(collApplications, web.Status.ID), "http.ca_bundle_pem"); got != caPEM {
 		t.Fatalf("ca_bundle_pem %v", got)
 	}
@@ -300,5 +303,152 @@ func TestValuesFromErrors_FR_ADM_08(t *testing.T) {
 	}
 	if h.api.writes() != w {
 		t.Fatal("wrote despite a valuesFrom error")
+	}
+}
+
+// TestPolicyRefRemovedClearsAssignment_FR_ADM_08: without policyRef the
+// operator clears the assignment with the Policy Administrator token and
+// If-Match, so the application is denied and reports NoPolicy; without
+// that token it reports Forbidden (ADR-0085, amendments of 2026-12-19,
+// item 9.1).
+func TestPolicyRefRemovedClearsAssignment_FR_ADM_08(t *testing.T) {
+	rg := rayGroup("team-a", "edge")
+	pol := accessPolicy("team-a", "sales")
+	app := application("team-a", "crm", "edge")
+	app.Spec.PolicyRef = &v1alpha1.PolicyReference{Name: "sales"}
+	h := newHarness(t, rg, pol, app)
+	h.mustReconcile(rg)
+	h.mustReconcile(pol)
+	h.mustReconcile(app)
+	wantCond(t, app, v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
+
+	app.Spec.PolicyRef = nil
+	app.Generation++
+	h.update(app)
+	h.mustReconcile(app)
+	wantCond(t, app, v1alpha1.ConditionSynced, metav1.ConditionTrue, v1alpha1.ReasonSynced)
+	wantCond(t, app, v1alpha1.ConditionReady, metav1.ConditionFalse, v1alpha1.ReasonNoPolicy)
+	if got := h.api.obj(collApplications, app.Status.ID)["policy_id"]; got != nil {
+		t.Fatalf("policy_id %v not cleared", got)
+	}
+	if app.Status.PolicyID != nil {
+		t.Fatalf("status.policyID %v", *app.Status.PolicyID)
+	}
+	assigns := h.api.CallsTo("assignApplicationPolicy")
+	last := assigns[len(assigns)-1]
+	if last.Request.Header.Get("If-Match") == "" || strings.TrimPrefix(last.Request.Header.Get("Authorization"), "Bearer ") != policyToken {
+		t.Fatal("assignment cleared without If-Match or with the wrong token")
+	}
+
+	// An assignment made elsewhere is cleared again; without the Policy
+	// Administrator token the operator cannot and reports Forbidden.
+	h.api.edit(collApplications, app.Status.ID, func(o object) { o["policy_id"] = pol.Status.ID })
+	delete(h.tokens.tokens, RolePolicyAdministrator)
+	res := h.mustReconcile(app)
+	wantCond(t, app, v1alpha1.ConditionSynced, metav1.ConditionFalse, v1alpha1.ReasonForbidden)
+	if res.RequeueAfter != h.set.Tokens.RefreshInterval {
+		t.Fatalf("requeue after %v, want the token refresh interval", res.RequeueAfter)
+	}
+	if got := h.api.obj(collApplications, app.Status.ID)["policy_id"]; got != pol.Status.ID {
+		t.Fatalf("policy_id %v changed without the token", got)
+	}
+	h.tokens.tokens[RolePolicyAdministrator] = policyToken
+	h.mustReconcile(app)
+	if got := h.api.obj(collApplications, app.Status.ID)["policy_id"]; got != nil {
+		t.Fatalf("policy_id %v not cleared", got)
+	}
+}
+
+// TestConsentWithdrawn_FR_ADM_08: when a ClusterAccessPolicy no longer
+// admits the application's namespace (its allowedNamespaces or the
+// namespace's labels change), the assignment is cleared and the
+// application reports PolicyNotAllowed; nothing else is written (ADR-0085,
+// amendments of 2026-12-19, item 9.1).
+func TestConsentWithdrawn_FR_ADM_08(t *testing.T) {
+	for _, via := range []string{"namespace labels", "allowedNamespaces"} {
+		t.Run(via, func(t *testing.T) {
+			rg := rayGroup("team-a", "edge")
+			cp := clusterPolicy("shared", &metav1.LabelSelector{MatchLabels: map[string]string{"team": "a"}})
+			app := application("team-a", "crm", "edge")
+			app.Spec.PolicyRef = &v1alpha1.PolicyReference{Kind: KindClusterAccessPolicy, Name: "shared"}
+			h := newHarness(t, rg, cp, app)
+			h.mustReconcile(rg)
+			h.mustReconcile(cp)
+			h.mustReconcile(app)
+			wantCond(t, app, v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
+
+			if via == "namespace labels" {
+				var ns corev1.Namespace
+				if err := h.k8s.Get(t.Context(), client.ObjectKey{Name: "team-a"}, &ns); err != nil {
+					t.Fatal(err)
+				}
+				ns.Labels = map[string]string{"team": "x"}
+				h.update(&ns)
+			} else {
+				cp.Spec.AllowedNamespaces = &metav1.LabelSelector{MatchLabels: map[string]string{"team": "b"}}
+				cp.Generation++
+				h.update(cp)
+			}
+			app.Spec.Target.Port = 9090 // not written while consent is missing
+			app.Generation++
+			h.update(app)
+			h.mustReconcile(app)
+			wantCond(t, app, v1alpha1.ConditionSynced, metav1.ConditionFalse, v1alpha1.ReasonPolicyNotAllowed)
+			cur := h.api.obj(collApplications, app.Status.ID)
+			if cur["policy_id"] != nil {
+				t.Fatalf("policy_id %v not cleared after consent was withdrawn", cur["policy_id"])
+			}
+			if port, _ := getPath(cur, "target.port"); port != json.Number("8080") {
+				t.Fatalf("target.port %v written while the policy is not allowed", port)
+			}
+			if len(h.api.CallsTo("updateApplication")) != 0 {
+				t.Fatal("application patched while the policy is not allowed")
+			}
+		})
+	}
+}
+
+// TestForgedStatusIDRefused_FR_ADM_08: a referenced RayGroup's or policy's
+// .status.id is used only when that resource carries the referenced
+// custom resource's marker (ADR-0085, amendments of 2026-12-19, item 9.1a).
+func TestForgedStatusIDRefused_FR_ADM_08(t *testing.T) {
+	h := newHarness(t)
+	foreignRG := h.api.put(collRayGroups, object{"name": "datacenter"})
+	foreignPol := h.api.put(collPolicies, object{"name": "admins", "kind": "policy", "enabled": true, "document": decodeObj([]byte(testDocument)),
+		"managed_by": object{"tool": v1alpha1.ManagedByTool, "id": markerFor(KindAccessPolicy, "team-b", "admins")}})
+	ready := []metav1.Condition{{Type: v1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonReady, LastTransitionTime: metav1.Now()}}
+
+	rg := rayGroup("team-a", "edge")
+	h.create(rg)
+	rg.Status.ID, rg.Status.Conditions = foreignRG, ready
+	if err := h.k8s.Status().Update(t.Context(), rg); err != nil {
+		t.Fatal(err)
+	}
+	app := application("team-a", "crm", "edge")
+	h.create(app)
+	h.mustReconcile(app)
+	wantCond(t, app, v1alpha1.ConditionSynced, metav1.ConditionFalse, v1alpha1.ReasonDependencyNotReady)
+	if !strings.Contains(meta.FindStatusCondition(app.Status.Conditions, v1alpha1.ConditionSynced).Message, "not marked for it") {
+		t.Fatal("message does not name the marker")
+	}
+
+	// The ray group is genuine; the policy's status.id points elsewhere.
+	genuine := rayGroup("team-a", "real")
+	h.create(genuine)
+	h.mustReconcile(genuine)
+	pol := accessPolicy("team-a", "sales")
+	h.create(pol)
+	pol.Status.ID, pol.Status.Conditions = foreignPol, ready
+	if err := h.k8s.Status().Update(t.Context(), pol); err != nil {
+		t.Fatal(err)
+	}
+	app2 := application("team-a", "erp", "real")
+	app2.Spec.PolicyRef = &v1alpha1.PolicyReference{Name: "sales"}
+	h.create(app2)
+	w := h.api.writes()
+	h.mustReconcile(app2)
+	wantCond(t, app2, v1alpha1.ConditionSynced, metav1.ConditionFalse, v1alpha1.ReasonDependencyNotReady)
+	if h.api.writes() != w {
+		t.Fatal("wrote through a forged status.id")
 	}
 }

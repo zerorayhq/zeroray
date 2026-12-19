@@ -42,7 +42,10 @@ win. Every scalar also accepts `<NAME>_FILE`.
 | `ZERORAY_OPERATOR_ADOPTION` | `operator.adoption` | none | File only. Existing resources that a named custom resource may adopt with `zeroray.io/adopt-id`. |
 
 At least one token Secret is required. A kind whose token is missing reports `Synced=False`, reason
-`Forbidden`, and is not written (ADR-0085 decision 7). The common `log.*` and `observability.*` settings are
+`Forbidden`, and is not written (ADR-0085 decision 7). Such an object gets no finalizer, so it can always be
+deleted, and it is tried again after each token refresh interval. An object that still carries the
+finalizer from an earlier run without a recorded `.status.id` loses it with a warning Event; one with a
+recorded ID keeps it until the token is back or an administrator removes the finalizer by hand. The common `log.*` and `observability.*` settings are
 those of every binary (`internal/platform/config`); the observability listener serves `/healthz`, `/readyz`
 and `/metrics` and binds `127.0.0.1:9090` unless TLS is configured.
 
@@ -77,11 +80,37 @@ operator:
 | `zeroray.io` | `clusteraccesspolicies`, `clusteraccesspolicies/status` | as above | cluster |
 | core | `secrets`, `configmaps` | get, list, watch | watched namespaces (`valuesFrom`) |
 | core | `secrets` | get (resourceNames: the two token Secrets) | operator namespace |
-| core | `namespaces` | get | cluster (`allowedNamespaces` selectors, `kube-system` UID) |
+| core | `namespaces` | get, list, watch | cluster (`allowedNamespaces` selectors and their label changes, `kube-system` UID) |
 | `events.k8s.io` | `events` | create, patch | watched namespaces (and `default` for cluster-scoped objects) |
 | `coordination.k8s.io` | `leases` | get, create, update | operator namespace |
 
 `update` on the custom resources adds and removes the finalizer `zeroray.io/finalizer`.
+
+**The `status` subresource is the operator's alone.** The operator trusts `.status.id` of its own custom
+resources, so no user role may be granted `*/status` (or `applications/status`, `accesspolicies/status`,
+`clusteraccesspolicies/status`, `raygroups/status`) on `zeroray.io` kinds; the chart's aggregated
+ClusterRoles grant it to none (ADR-0085, amendments of 2026-12-19, item 9.1a). As defence in depth, before
+an Application uses a referenced RayGroup's or policy's `.status.id`, the operator reads that resource and
+requires its `managed_by` to be the referenced custom resource's marker; otherwise the Application reports
+`DependencyNotReady` and nothing is written. External ray group IDs are checked against
+`operator.external_ray_groups`.
+
+## Policy assignment
+
+The declared state is authoritative for the assignment of an Application (ADR-0085, amendments of
+2026-12-19, item 9.1). Without `policyRef` the operator clears the assignment with the Policy Administrator
+token and `If-Match`, so the application is denied and reports `Ready=False`, reason `NoPolicy`. When a
+referenced ClusterAccessPolicy no longer admits the namespace (its `allowedNamespaces` or the namespace's
+labels changed), the operator clears the assignment of the existing application, writes nothing else and
+reports `Synced=False`, reason `PolicyNotAllowed`. Without the Policy Administrator token it cannot clear an
+assignment and reports `Forbidden`.
+
+## Names
+
+Explicit `spec.name` values follow ADR-0085, amendments of 2026-12-19, item 6: on AccessPolicy and RayGroup
+the name must start with `<own-namespace>/` (compared case-insensitively); on ClusterAccessPolicy it must
+not contain `/`. Anything else reports `Synced=False`, reason `InvalidSpec`, and nothing is written. Leaving
+`name` out gives the default `<namespace>/<name>` (`<name>` for ClusterAccessPolicy).
 
 ## Metrics
 
@@ -93,5 +122,9 @@ Besides the platform metrics (`zeroray_operator_build_info`, `zeroray_operator_r
 | `zeroray_operator_drift_corrections_total` | counter | `kind` |
 | `zeroray_operator_released_resources_total` | counter | `kind`, `reason` (`retained`, `claimed_elsewhere`, `marker_cleared`) |
 | `zeroray_operator_api_token_expiry_timestamp_seconds` | gauge | `role` |
+
+The table matches `api/spec/observability.md` section 3.5, which a test checks. The `TokenExpiring` warning
+Event is emitted at most once a day per token, from 30 days before its expiry; the expiry gauge is reset
+when a token Secret changes. `Retry-After` of a `429` or `503` is honoured up to the resync period.
 
 The readiness check `cache` reports whether the informers have synced.

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/zerorayhq/zeroray/api/gen/go/crd/v1alpha1"
@@ -19,18 +18,24 @@ const maxNameLength = 100
 // resolveName returns the API name of a policy or ray group: spec.name, or
 // the default <namespace>/<name> (<name> for cluster-scoped kinds). A
 // default over 100 characters is not truncated, and an explicit name that
-// claims another namespace's default is refused (ADR-0085, amendments of
-// 2026-12-19, items 4 to 6).
+// could take another custom resource's default is refused (ADR-0085,
+// amendments of 2026-12-19, items 4 to 6). The API compares these names
+// case-insensitively, so the namespace prefix is compared that way too.
 func resolveName(obj client.Object, explicit *string) (string, *condError) {
 	ns := obj.GetNamespace()
 	if explicit != nil && *explicit != "" {
 		name := *explicit
-		if i := strings.Index(name, "/"); i > 0 {
-			prefix := name[:i]
-			if len(validation.IsDNS1123Label(prefix)) == 0 && prefix != ns {
-				return "", condf(v1alpha1.ReasonInvalidSpec,
-					"spec.name %q has the form <namespace>/... for namespace %q, which is not this object's namespace; it would take another custom resource's default name", name, prefix)
-			}
+		prefix, _, hasSlash := strings.Cut(name, "/")
+		switch {
+		case ns == "" && hasSlash:
+			return "", condf(v1alpha1.ReasonInvalidSpec,
+				"spec.name %q contains /; a cluster-scoped object's name must not have the form <namespace>/..., which is another custom resource's default name", name)
+		case ns != "" && !hasSlash:
+			return "", condf(v1alpha1.ReasonInvalidSpec,
+				"spec.name %q must start with %s/; a name without / could take a ClusterAccessPolicy's default name", name, ns)
+		case ns != "" && !strings.EqualFold(prefix, ns):
+			return "", condf(v1alpha1.ReasonInvalidSpec,
+				"spec.name %q must start with %s/, this object's namespace; it would take another custom resource's default name", name, ns)
 		}
 		if utf8.RuneCountInString(name) > maxNameLength {
 			return "", condf(v1alpha1.ReasonInvalidSpec, "spec.name is longer than %d characters", maxNameLength)
@@ -89,7 +94,7 @@ func (rayGroupKind) Observe(o client.Object, cur object, _ *plan) {
 
 // Ready: synced. In-cluster rays (#314) will add "at least one online".
 func (rayGroupKind) Ready(client.Object, object, *plan) (bool, string, string) {
-	return true, ReasonReady, "The ray group exists in ZeroRay."
+	return true, v1alpha1.ReasonReady, "The ray group exists in ZeroRay."
 }
 
 func intMember(o object, k string) *int64 {
@@ -202,7 +207,7 @@ func stringList(v any) []string {
 // Ready: synced and enabled.
 func (policyKind) Ready(_ client.Object, cur object, _ *plan) (bool, string, string) {
 	if en, ok := cur["enabled"].(bool); ok && !en {
-		return false, ReasonDisabled, "The policy is disabled; it denies every request (section 7.4)."
+		return false, v1alpha1.ReasonDisabled, "The policy is disabled; it denies every request (section 7.4)."
 	}
-	return true, ReasonReady, "The policy is enabled in ZeroRay."
+	return true, v1alpha1.ReasonReady, "The policy is enabled in ZeroRay."
 }

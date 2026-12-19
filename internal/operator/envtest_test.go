@@ -151,27 +151,57 @@ func TestOperatorEnvtest_FR_ADM_08(t *testing.T) {
 		return h == "echo.team-a.svc.cluster.local"
 	})
 
+	// Withdrawn consent: relabelling the namespace clears the assignment
+	// of an application that uses a ClusterAccessPolicy (ADR-0085,
+	// amendments of 2026-12-19, item 9.1).
+	cp := clusterPolicy("shared", &metav1.LabelSelector{MatchLabels: map[string]string{"team": "a"}})
+	erp := application("team-a", "erp", "edge")
+	erp.Spec.PolicyRef = &v1alpha1.PolicyReference{Kind: KindClusterAccessPolicy, Name: "shared"}
+	for _, o := range []client.Object{cp, erp} {
+		if err := c.Create(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eventually(t, "second Application Ready", func() bool {
+		return meta.IsStatusConditionTrue(get(erp).(*v1alpha1.Application).Status.Conditions, v1alpha1.ConditionReady)
+	})
+	var ns corev1.Namespace
+	if err := c.Get(ctx, client.ObjectKey{Name: "team-a"}, &ns); err != nil {
+		t.Fatal(err)
+	}
+	ns.Labels["team"] = "x"
+	if err := c.Update(ctx, &ns); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "assignment cleared after the namespace lost its label", func() bool {
+		cond := meta.FindStatusCondition(get(erp).(*v1alpha1.Application).Status.Conditions, v1alpha1.ConditionSynced)
+		return cond != nil && cond.Reason == v1alpha1.ReasonPolicyNotAllowed && fa.obj(collApplications, erp.Status.ID)["policy_id"] == nil
+	})
+
 	// Deleting removes the resources and the finalizers.
-	ids := map[string]string{collApplications: app.Status.ID}
+	ids := map[string]string{collApplications: app.Status.ID, collApplications + "/erp": erp.Status.ID}
 	pol := get(accessPolicy("team-a", "sales")).(*v1alpha1.AccessPolicy)
 	rg := get(rayGroup("team-a", "edge")).(*v1alpha1.RayGroup)
-	ids[collPolicies], ids[collRayGroups] = pol.Status.ID, rg.Status.ID
-	for _, o := range []client.Object{app, pol, rg} {
+	cp = get(cp).(*v1alpha1.ClusterAccessPolicy)
+	ids[collPolicies], ids[collRayGroups], ids[collPolicies+"/shared"] = pol.Status.ID, rg.Status.ID, cp.Status.ID
+	for _, o := range []client.Object{app, erp, pol, cp, rg} {
 		if err := c.Delete(ctx, o); err != nil {
 			t.Fatal(err)
 		}
 	}
 	eventually(t, "custom resources gone", func() bool {
-		for _, o := range []client.Object{application("team-a", "crm", ""), accessPolicy("team-a", "sales"), rayGroup("team-a", "edge")} {
+		for _, o := range []client.Object{application("team-a", "crm", ""), application("team-a", "erp", ""), accessPolicy("team-a", "sales"),
+			clusterPolicy("shared", nil), rayGroup("team-a", "edge")} {
 			if err := c.Get(ctx, client.ObjectKeyFromObject(o), o); err == nil {
 				return false
 			}
 		}
 		return true
 	})
-	for coll, id := range ids {
+	for key, id := range ids {
+		coll, _, _ := strings.Cut(key, "/")
 		if fa.obj(coll, id) != nil {
-			t.Errorf("%s %s left in the Admin API", coll, id)
+			t.Errorf("%s %s left in the Admin API", key, id)
 		}
 	}
 }

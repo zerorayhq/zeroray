@@ -12,6 +12,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/zerorayhq/zeroray/api/gen/go/crd/v1alpha1"
 )
 
 func validConfig() *Config {
@@ -134,10 +136,59 @@ func TestTokenStore_FR_ADM_08(t *testing.T) {
 	h.mustReconcile(rg)
 	found := false
 	for _, e := range h.events() {
-		found = found || strings.HasPrefix(e, "Warning "+EventTokenExpiring)
+		found = found || strings.HasPrefix(e, "Warning "+v1alpha1.EventTokenExpiring)
 	}
 	if !found {
 		t.Fatal("no TokenExpiring event")
+	}
+	// Once per token and day, not on every reconcile.
+	rg2 := rayGroup("team-a", "other")
+	h.create(rg2)
+	h.mustReconcile(rg)
+	h.mustReconcile(rg2)
+	for _, e := range h.events() {
+		if strings.HasPrefix(e, "Warning "+v1alpha1.EventTokenExpiring) {
+			t.Fatalf("TokenExpiring repeated: %s", e)
+		}
+	}
+	h.now = h.now.Add(TokenExpiryReminder)
+	h.mustReconcile(rg)
+	found = false
+	for _, e := range h.events() {
+		found = found || strings.HasPrefix(e, "Warning "+v1alpha1.EventTokenExpiring)
+	}
+	if !found {
+		t.Fatal("no reminder a day later")
+	}
+
+	// A new token without a known expiry: the old expiry is gone from the
+	// gauge, and no warning is due.
+	h.api.expires = nil
+	sec.Data["token"] = []byte(sysToken + " ")
+	h.update(sec)
+	ts.tokens[RoleSystemAdministrator] = "previous"
+	ts.Refresh(context.Background())
+	if n := testutil.CollectAndCount(h.metrics.TokenExpiry); n != 0 {
+		t.Fatalf("expiry gauge has %d series after the token changed", n)
+	}
+	if _, due := ts.ExpiryWarning(RoleSystemAdministrator, h.now.Add(48*time.Hour)); due {
+		t.Fatal("warning due for a token without a known expiry")
+	}
+}
+
+// TestAssignPolicyNeedsIfMatch_FR_ADM_08: the operator never assigns or
+// clears a policy without If-Match (ADR-0085 decision 6).
+func TestAssignPolicyNeedsIfMatch_FR_ADM_08(t *testing.T) {
+	h := newHarness(t)
+	api, err := NewAdminAPI(h.api.URL, h.api.Client, h.tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := api.AssignPolicy(context.Background(), newID(), "", nil); err == nil || !strings.Contains(err.Error(), "If-Match") {
+		t.Fatalf("err %v, want a refusal without If-Match", err)
+	}
+	if len(h.api.Calls()) != 0 {
+		t.Fatal("request sent without If-Match")
 	}
 }
 

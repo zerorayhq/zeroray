@@ -35,6 +35,9 @@ type harness struct {
 	logs    *bytes.Buffer
 	set     Settings
 	now     time.Time
+	// recs keeps one reconciler per kind, as the manager does, so their
+	// in-memory state survives between reconciles.
+	recs map[string]*Reconciler
 }
 
 func newHarness(t *testing.T, objs ...client.Object) *harness {
@@ -65,13 +68,22 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 }
 
 func (h *harness) reconciler(k kindHandler) *Reconciler {
+	if r, ok := h.recs[k.Kind()]; ok && r.Tokens == h.tokens {
+		r.Settings = h.set
+		return r
+	}
 	api, err := NewAdminAPI(h.api.URL, h.api.Client, h.tokens)
 	if err != nil {
 		h.t.Fatal(err)
 	}
 	log := slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	return &Reconciler{Client: h.k8s, Reader: h.k8s, Recorder: h.rec, API: api, Tokens: h.tokens,
+	r := &Reconciler{Client: h.k8s, Reader: h.k8s, Recorder: h.rec, API: api, Tokens: h.tokens,
 		Settings: h.set, Instance: testInstance, Metrics: h.metrics, Log: log, Now: func() time.Time { return h.now }, kind: k}
+	if h.recs == nil {
+		h.recs = map[string]*Reconciler{}
+	}
+	h.recs[k.Kind()] = r
+	return r
 }
 
 func handlerFor(o client.Object) kindHandler {

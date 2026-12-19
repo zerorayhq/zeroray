@@ -18,6 +18,10 @@ import (
 // Event (ADR-0085 decision 7).
 const TokenExpiryWarning = 30 * 24 * time.Hour
 
+// TokenExpiryReminder is the least time between two TokenExpiring Events for
+// the same token, so the warning is not repeated on every reconcile.
+const TokenExpiryReminder = 24 * time.Hour
+
 // TokenStore holds the two API tokens, read from Secrets in the operator
 // namespace and read again every refresh interval, so a rotated Secret is
 // used without a restart (ADR-0085 decision 7). Token values are never
@@ -34,13 +38,16 @@ type TokenStore struct {
 	mu      sync.RWMutex
 	tokens  map[Role]string
 	expires map[Role]time.Time
+	// warned is when the TokenExpiring Event was last emitted for the
+	// current token of a role; reset when the token changes.
+	warned map[Role]time.Time
 }
 
 // NewTokenStore returns a store that reads the configured Secrets with
 // reader (uncached, so the operator needs only get on the two Secrets).
 func NewTokenStore(reader client.Reader, namespace string, cfg Tokens, log *slog.Logger, m *Metrics) *TokenStore {
 	return &TokenStore{reader: reader, namespace: namespace, cfg: cfg, log: log, metrics: m,
-		tokens: map[Role]string{}, expires: map[Role]time.Time{}}
+		tokens: map[Role]string{}, expires: map[Role]time.Time{}, warned: map[Role]time.Time{}}
 }
 
 // Token implements TokenSource.
@@ -64,6 +71,24 @@ func (s *TokenStore) ExpiringSoon(role Role, now time.Time) (time.Time, bool) {
 	defer s.mu.RUnlock()
 	t, ok := s.expires[role]
 	return t, ok && t.Sub(now) < TokenExpiryWarning
+}
+
+// ExpiryWarning reports whether a TokenExpiring Event is due for the role's
+// token: it expires within TokenExpiryWarning, and no Event was emitted for
+// this token within TokenExpiryReminder. A true result records now, so the
+// Event goes out once per token and day, not on every reconcile.
+func (s *TokenStore) ExpiryWarning(role Role, now time.Time) (time.Time, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.expires[role]
+	if !ok || t.Sub(now) >= TokenExpiryWarning {
+		return time.Time{}, false
+	}
+	if last, ok := s.warned[role]; ok && now.Sub(last) < TokenExpiryReminder {
+		return time.Time{}, false
+	}
+	s.warned[role] = now
+	return t, true
 }
 
 // Refresh reads both Secrets once.
@@ -94,9 +119,14 @@ func (s *TokenStore) Refresh(ctx context.Context) {
 		changed := s.tokens[role] != tok
 		s.tokens[role] = tok
 		if changed {
+			// The expiry and the warning belong to the old token.
 			delete(s.expires, role)
+			delete(s.warned, role)
 		}
 		s.mu.Unlock()
+		if changed && s.metrics != nil {
+			s.metrics.TokenExpiry.DeleteLabelValues(roleLabel(role))
+		}
 		if changed && tok != "" {
 			s.log.Info("API token loaded", "role", string(role), "source_name", sk.Secret)
 			s.check(ctx, role)

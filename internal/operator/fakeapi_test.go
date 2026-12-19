@@ -40,6 +40,8 @@ type fakeAdmin struct {
 	dropMarker bool
 	// beforeUpdate runs before an update or assignment is applied.
 	beforeUpdate func(coll, id string)
+	// beforeDelete runs before a delete is applied.
+	beforeDelete func(coll, id string)
 	// deleteConflict answers DELETE with 409.
 	deleteConflict bool
 	// patches records the merge patch bodies by collection.
@@ -311,9 +313,12 @@ func (f *fakeAdmin) del(coll string) fakes.RESTHandler {
 		if p := f.authorize(r, writer(coll)); p != nil {
 			return *p
 		}
+		id := r.PathParams["id"]
+		if f.beforeDelete != nil {
+			f.beforeDelete(coll, id)
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		id := r.PathParams["id"]
 		o, ok := f.store[coll][id]
 		if !ok {
 			return problemResp(404, "not-found")

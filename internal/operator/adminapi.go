@@ -326,6 +326,9 @@ func (a *AdminAPI) AssignPolicy(ctx context.Context, appID, etag string, policyI
 	if err != nil {
 		return nil, "", err
 	}
+	if etag == "" {
+		return nil, "", errors.New("refusing to assign a policy without If-Match")
+	}
 	var v any
 	if policyID != nil {
 		v = *policyID

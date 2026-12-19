@@ -7,12 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"time"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -38,6 +41,10 @@ const (
 	indexRayGroup = "zeroray.io/rayGroupRef"
 	indexPolicy   = "zeroray.io/policyRef"
 	indexSource   = "zeroray.io/valuesFrom"
+	// indexConsent marks Applications whose consent depends on their
+	// namespace's labels: a ClusterAccessPolicy reference or an external
+	// ray group (ADR-0085 decisions 3.1 and 3.2).
+	indexConsent = "zeroray.io/namespaceConsent"
 )
 
 // NewScheme returns the scheme with the core kinds and the ZeroRay kinds.
@@ -206,6 +213,16 @@ func Register(ctx context.Context, mgr manager.Manager, rec events.EventRecorder
 		return err
 	}
 
+	if err := idx.IndexField(ctx, &v1alpha1.Application{}, indexConsent, func(o client.Object) []string {
+		a := o.(*v1alpha1.Application)
+		if a.Spec.RayGroupRef.ID != "" || (a.Spec.PolicyRef != nil && a.Spec.PolicyRef.Kind == KindClusterAccessPolicy) {
+			return []string{"true"}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+
 	newRec := func(k kindHandler) *Reconciler {
 		return &Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Recorder: rec, API: api, Tokens: tokens,
 			Settings: s, Instance: instance, Metrics: m, Log: log, kind: k}
@@ -243,24 +260,87 @@ func Register(ctx context.Context, mgr manager.Manager, rec events.EventRecorder
 			return reqs
 		})
 	}
+	dep := builder.WithPredicates(dependencyPredicate())
+	changed := builder.WithPredicates(predicate.ResourceVersionChangedPredicate{})
 	return ctrl.NewControllerManagedBy(mgr).Named("application").
 		For(&v1alpha1.Application{}, own).
 		Watches(&v1alpha1.RayGroup{}, byIndex(indexRayGroup, func(o client.Object) (string, string) {
 			return o.GetNamespace(), o.GetName()
-		})).
+		}), dep).
 		Watches(&v1alpha1.AccessPolicy{}, byIndex(indexPolicy, func(o client.Object) (string, string) {
 			return o.GetNamespace(), policyKey(KindAccessPolicy, o.GetName())
-		})).
+		}), dep).
 		Watches(&v1alpha1.ClusterAccessPolicy{}, byIndex(indexPolicy, func(o client.Object) (string, string) {
 			return "", policyKey(KindClusterAccessPolicy, o.GetName())
-		})).
+		}), dep).
+		// Only Applications that reference a Secret or ConfigMap are
+		// enqueued (the index), and only when it really changed.
 		Watches(&corev1.Secret{}, byIndex(indexSource, func(o client.Object) (string, string) {
 			return o.GetNamespace(), "Secret/" + o.GetName()
-		})).
+		}), changed).
 		Watches(&corev1.ConfigMap{}, byIndex(indexSource, func(o client.Object) (string, string) {
 			return o.GetNamespace(), "ConfigMap/" + o.GetName()
-		})).
+		}), changed).
+		// A namespace's labels decide the consent of ClusterAccessPolicies
+		// and external ray groups, so a label change applies at once
+		// (ADR-0085, amendments of 2026-12-19, item 9.1).
+		Watches(&corev1.Namespace{}, byIndex(indexConsent, func(o client.Object) (string, string) {
+			return o.GetName(), "true"
+		}), builder.WithPredicates(namespaceLabelsPredicate())).
 		Complete(newRec(applicationKind{}))
+}
+
+// dependencyPredicate passes the changes of a RayGroup or policy that an
+// Application depends on: its spec (generation), its .status.id, or the
+// status of its Ready or Synced condition; and its creation and deletion.
+func dependencyPredicate() predicate.Predicate {
+	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		if e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() {
+			return true
+		}
+		oldID, oldConds := dependencyStatus(e.ObjectOld)
+		newID, newConds := dependencyStatus(e.ObjectNew)
+		if oldID != newID {
+			return true
+		}
+		for _, t := range []string{v1alpha1.ConditionReady, v1alpha1.ConditionSynced} {
+			if conditionStatus(oldConds, t) != conditionStatus(newConds, t) {
+				return true
+			}
+		}
+		return false
+	}}
+}
+
+func dependencyStatus(o client.Object) (string, []metav1.Condition) {
+	switch d := o.(type) {
+	case *v1alpha1.RayGroup:
+		return d.Status.ID, d.Status.Conditions
+	case *v1alpha1.AccessPolicy:
+		return d.Status.ID, d.Status.Conditions
+	case *v1alpha1.ClusterAccessPolicy:
+		return d.Status.ID, d.Status.Conditions
+	}
+	return "", nil
+}
+
+func conditionStatus(conds []metav1.Condition, typ string) metav1.ConditionStatus {
+	if c := meta.FindStatusCondition(conds, typ); c != nil {
+		return c.Status
+	}
+	return ""
+}
+
+// namespaceLabelsPredicate passes label changes of a namespace only.
+func namespaceLabelsPredicate() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			return !maps.Equal(e.ObjectOld.GetLabels(), e.ObjectNew.GetLabels())
+		},
+	}
 }
 
 func policyKey(kind, name string) string {

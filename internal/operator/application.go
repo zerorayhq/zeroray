@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"sort"
@@ -90,6 +91,63 @@ func (applicationKind) Plan(ctx context.Context, r *Reconciler, o client.Object)
 		}
 	}
 
+	// Policy first: withdrawn consent clears the assignment whatever the
+	// state of the ray group (ADR-0085, amendments of 2026-12-19, item
+	// 9.1). An AccessPolicy of this namespace or a ClusterAccessPolicy that
+	// admits it (decision 3.2, owner decision 6).
+	if pr := app.Spec.PolicyRef; pr != nil {
+		if !r.Tokens.Has(RolePolicyAdministrator) {
+			return nil, &condError{Reason: v1alpha1.ReasonForbidden, NoToken: true,
+				Message: "spec.policyRef needs the operator's Policy Administrator API token; nothing is written"}
+		}
+		var st v1alpha1.PolicyStatus
+		var pkind, refKind, refNS string
+		switch pr.Kind {
+		case "", KindAccessPolicy:
+			var ap v1alpha1.AccessPolicy
+			if err := r.Client.Get(ctx, types.NamespacedName{Namespace: ns, Name: pr.Name}, &ap); err != nil {
+				if apierrors.IsNotFound(err) {
+					return nil, condf(v1alpha1.ReasonDependencyNotReady, "AccessPolicy %s does not exist", pr.Name)
+				}
+				return nil, &condError{Reason: v1alpha1.ReasonAPIError, Message: err.Error(), Retry: true}
+			}
+			st, pkind, refKind, refNS = ap.Status, ap.Spec.Kind, KindAccessPolicy, ns
+		case KindClusterAccessPolicy:
+			var cp v1alpha1.ClusterAccessPolicy
+			if err := r.Client.Get(ctx, types.NamespacedName{Name: pr.Name}, &cp); err != nil {
+				if apierrors.IsNotFound(err) {
+					return nil, condf(v1alpha1.ReasonDependencyNotReady, "ClusterAccessPolicy %s does not exist", pr.Name)
+				}
+				return nil, &condError{Reason: v1alpha1.ReasonAPIError, Message: err.Error(), Retry: true}
+			}
+			lbls, c := r.namespaceLabels(ctx, ns)
+			if c != nil {
+				return nil, c
+			}
+			if ok, err := selectorMatches(cp.Spec.AllowedNamespaces, lbls); err != nil || !ok {
+				return &plan{Withdrawn: condf(v1alpha1.ReasonPolicyNotAllowed,
+					"ClusterAccessPolicy %s does not admit namespace %s in spec.allowedNamespaces; the policy is not assigned, and an existing assignment is cleared", pr.Name, ns)}, nil
+			}
+			st, pkind, refKind, refNS = cp.Status, cp.Spec.Kind, KindClusterAccessPolicy, ""
+		default:
+			return nil, condf(v1alpha1.ReasonInvalidSpec, "spec.policyRef.kind must be AccessPolicy or ClusterAccessPolicy")
+		}
+		if pkind != "policy" {
+			return nil, condf(v1alpha1.ReasonInvalidSpec, "%s %s has kind %q; only kind policy can be assigned", refKind, pr.Name, pkind)
+		}
+		if st.ID == "" {
+			return nil, condf(v1alpha1.ReasonDependencyNotReady, "policy %s has no ID yet", pr.Name)
+		}
+		if c := r.verifyReference(ctx, RolePolicyAdministrator, collPolicies, st.ID, refKind, refNS, pr.Name); c != nil {
+			return nil, c
+		}
+		id := st.ID
+		p.AssignPolicy = &id
+		if !isReady(st.Conditions) {
+			notReady("policy " + pr.Name + " is not ready")
+		}
+	}
+
 	// Ray group: a RayGroup of this namespace or an admitted external ID.
 	ref := app.Spec.RayGroupRef
 	switch {
@@ -106,6 +164,9 @@ func (applicationKind) Plan(ctx context.Context, r *Reconciler, o client.Object)
 		if rg.Status.ID == "" {
 			return nil, condf(v1alpha1.ReasonDependencyNotReady, "RayGroup %s has no ID yet", ref.Name)
 		}
+		if c := r.verifyReference(ctx, RoleSystemAdministrator, collRayGroups, rg.Status.ID, KindRayGroup, ns, ref.Name); c != nil {
+			return nil, c
+		}
 		body["ray_group_id"] = rg.Status.ID
 		if !isReady(rg.Status.Conditions) {
 			notReady("RayGroup " + ref.Name + " is not ready")
@@ -115,57 +176,6 @@ func (applicationKind) Plan(ctx context.Context, r *Reconciler, o client.Object)
 			return nil, c
 		}
 		body["ray_group_id"] = strings.ToLower(ref.ID)
-	}
-
-	// Policy: an AccessPolicy of this namespace or a ClusterAccessPolicy
-	// that admits it (ADR-0085 decision 3.2, owner decision 6).
-	if pr := app.Spec.PolicyRef; pr != nil {
-		if !r.Tokens.Has(RolePolicyAdministrator) {
-			return nil, condf(v1alpha1.ReasonForbidden, "spec.policyRef needs the operator's Policy Administrator API token; nothing is written")
-		}
-		var st v1alpha1.PolicyStatus
-		var pkind string
-		switch pr.Kind {
-		case "", KindAccessPolicy:
-			var ap v1alpha1.AccessPolicy
-			if err := r.Client.Get(ctx, types.NamespacedName{Namespace: ns, Name: pr.Name}, &ap); err != nil {
-				if apierrors.IsNotFound(err) {
-					return nil, condf(v1alpha1.ReasonDependencyNotReady, "AccessPolicy %s does not exist", pr.Name)
-				}
-				return nil, &condError{Reason: v1alpha1.ReasonAPIError, Message: err.Error(), Retry: true}
-			}
-			st, pkind = ap.Status, ap.Spec.Kind
-		case KindClusterAccessPolicy:
-			var cp v1alpha1.ClusterAccessPolicy
-			if err := r.Client.Get(ctx, types.NamespacedName{Name: pr.Name}, &cp); err != nil {
-				if apierrors.IsNotFound(err) {
-					return nil, condf(v1alpha1.ReasonDependencyNotReady, "ClusterAccessPolicy %s does not exist", pr.Name)
-				}
-				return nil, &condError{Reason: v1alpha1.ReasonAPIError, Message: err.Error(), Retry: true}
-			}
-			lbls, c := r.namespaceLabels(ctx, ns)
-			if c != nil {
-				return nil, c
-			}
-			if ok, err := selectorMatches(cp.Spec.AllowedNamespaces, lbls); err != nil || !ok {
-				return nil, condf(v1alpha1.ReasonPolicyNotAllowed,
-					"ClusterAccessPolicy %s does not admit namespace %s in spec.allowedNamespaces; nothing is written", pr.Name, ns)
-			}
-			st, pkind = cp.Status, cp.Spec.Kind
-		default:
-			return nil, condf(v1alpha1.ReasonInvalidSpec, "spec.policyRef.kind must be AccessPolicy or ClusterAccessPolicy")
-		}
-		if pkind != "policy" {
-			return nil, condf(v1alpha1.ReasonInvalidSpec, "%s %s has kind %q; only kind policy can be assigned", pr.Kind, pr.Name, pkind)
-		}
-		if st.ID == "" {
-			return nil, condf(v1alpha1.ReasonDependencyNotReady, "policy %s has no ID yet", pr.Name)
-		}
-		id := st.ID
-		p.AssignPolicy = &id
-		if !isReady(st.Conditions) {
-			notReady("policy " + pr.Name + " is not ready")
-		}
 	}
 
 	// valuesFrom: Secrets and ConfigMaps of this namespace (ADR-0085
@@ -233,24 +243,31 @@ func (applicationKind) Plan(ctx context.Context, r *Reconciler, o client.Object)
 	return p, nil
 }
 
-// AfterSync assigns the policy with the Policy Administrator token, with
-// If-Match and the same re-read and ownership check after 412.
+// AfterSync makes the assignment match the plan: the referenced policy, or
+// none without policyRef (ADR-0085, amendments of 2026-12-19, item 9.1).
 func (applicationKind) AfterSync(ctx context.Context, r *Reconciler, o client.Object, p *plan, cur object, etag string) (object, string, *condError) {
-	if p.AssignPolicy == nil {
-		// Without policyRef the operator does not touch the assignment;
-		// a new application stays unassigned and denied (section 7.4).
-		return cur, etag, nil
-	}
+	return r.assignPolicy(ctx, o, p.AssignPolicy, cur, etag, p.WasSynced)
+}
+
+// assignPolicy sets the application's policy to want (nil: none) with the
+// Policy Administrator token, If-Match, and the same re-read and ownership
+// check after 412 as every other write (ADR-0085 decision 6).
+func (r *Reconciler) assignPolicy(ctx context.Context, o client.Object, want *string, cur object, etag string, wasSynced bool) (object, string, *condError) {
 	id, _ := cur["id"].(string)
 	for range maxWriteAttempts {
-		if have, _ := cur["policy_id"].(string); strings.EqualFold(have, *p.AssignPolicy) {
+		have, _ := cur["policy_id"].(string)
+		if (want == nil && have == "") || (want != nil && strings.EqualFold(have, *want)) {
 			return cur, etag, nil
 		}
-		if r.ownershipOf(o, cur) != ownedByUs {
+		if r.ownershipOf(o, cur) == claimedElsewhere {
 			tool, mid, _ := markerOf(cur)
 			return nil, "", condf(v1alpha1.ReasonOwnershipConflict, "resource %s is managed by %q with id %q", id, tool, mid)
 		}
-		resp, newETag, err := r.API.AssignPolicy(ctx, id, etag, p.AssignPolicy)
+		if !r.Tokens.Has(RolePolicyAdministrator) {
+			return nil, "", &condError{Reason: v1alpha1.ReasonForbidden, NoToken: true,
+				Message: fmt.Sprintf("application %s has policy %s assigned, which must be cleared; that needs the operator's Policy Administrator API token", id, have)}
+		}
+		resp, newETag, err := r.API.AssignPolicy(ctx, id, etag, want)
 		if statusOf(err) == http.StatusPreconditionFailed {
 			cur, etag, err = r.API.Get(ctx, RoleSystemAdministrator, collApplications, id)
 			if err != nil {
@@ -261,7 +278,7 @@ func (applicationKind) AfterSync(ctx context.Context, r *Reconciler, o client.Ob
 		if err != nil {
 			return nil, "", apiCond(err, "assign policy")
 		}
-		if p.WasSynced {
+		if wasSynced {
 			r.Recorder.Eventf(o, nil, "Normal", v1alpha1.EventDriftCorrected, "Update",
 				"Corrected changes made outside the operator: policy_id")
 			r.Metrics.DriftCorrections.WithLabelValues(KindApplication).Inc()
@@ -269,6 +286,55 @@ func (applicationKind) AfterSync(ctx context.Context, r *Reconciler, o client.Ob
 		return resp, newETag, nil
 	}
 	return nil, "", &condError{Reason: v1alpha1.ReasonAPIError, Message: "the resource kept changing concurrently (412)", Retry: true}
+}
+
+// withdrawAssignment handles withdrawn consent: the referenced policy is no
+// longer allowed in the namespace, so the assignment of an existing
+// application is cleared and nothing else is written; the result is the
+// PolicyNotAllowed condition (ADR-0085, amendments of 2026-12-19, item
+// 9.1).
+func (r *Reconciler) withdrawAssignment(ctx context.Context, obj client.Object, st commonStatus, p *plan) *condError {
+	if *st.ID == "" {
+		return p.Withdrawn
+	}
+	cur, etag, err := r.API.Get(ctx, RoleSystemAdministrator, collApplications, *st.ID)
+	if statusOf(err) == http.StatusNotFound {
+		return p.Withdrawn
+	}
+	if err != nil {
+		return apiCond(err, "read")
+	}
+	cur, etag, c := r.assignPolicy(ctx, obj, nil, cur, etag, false)
+	if c != nil {
+		return c
+	}
+	*st.ETag = etag
+	if a, ok := obj.(*v1alpha1.Application); ok {
+		a.Status.PolicyID = nil
+		if pid, ok := cur["policy_id"].(string); ok {
+			a.Status.PolicyID = &pid
+		}
+	}
+	return p.Withdrawn
+}
+
+// verifyReference checks that the resource named by a referenced custom
+// resource's .status.id carries that custom resource's marker, so a forged
+// status cannot point an application at another resource (ADR-0085,
+// amendments of 2026-12-19, item 9.1a).
+func (r *Reconciler) verifyReference(ctx context.Context, role Role, coll, id, kind, ns, name string) *condError {
+	cur, _, err := r.API.Get(ctx, role, coll, id)
+	if statusOf(err) == http.StatusNotFound {
+		return condf(v1alpha1.ReasonDependencyNotReady, "%s %s: resource %s does not exist in ZeroRay", kind, name, id)
+	}
+	if err != nil {
+		return apiCond(err, "read "+kind+" "+name)
+	}
+	if tool, mid, _ := markerOf(cur); tool != v1alpha1.ManagedByTool || mid != r.markerIDOf(kind, ns, name) {
+		return condf(v1alpha1.ReasonDependencyNotReady,
+			"%s %s: resource %s in its status.id is not marked for it (managed_by tool %q, id %q); it is not used", kind, name, id, tool, mid)
+	}
+	return nil
 }
 
 func (applicationKind) Observe(o client.Object, cur object, p *plan) {
@@ -290,10 +356,10 @@ func (applicationKind) Observe(o client.Object, cur object, p *plan) {
 // Ready: synced, and its ray group and policy are ready (ADR-0085 decision 6).
 func (applicationKind) Ready(_ client.Object, _ object, p *plan) (bool, string, string) {
 	if p.AssignPolicy == nil {
-		return false, ReasonNoPolicy, "No policyRef: the application is denied until a policy is assigned (section 7.4 rule 5)."
+		return false, v1alpha1.ReasonNoPolicy, "No policyRef: the application is denied until a policy is assigned (section 7.4 rule 5)."
 	}
 	if !p.DepsReady {
 		return false, v1alpha1.ReasonDependencyNotReady, p.DepsMessage
 	}
-	return true, ReasonReady, "The application, its ray group and its policy are ready."
+	return true, v1alpha1.ReasonReady, "The application, its ray group and its policy are ready."
 }

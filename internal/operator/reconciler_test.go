@@ -1,9 +1,12 @@
 package operator
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
@@ -27,8 +30,8 @@ func TestRayGroupLifecycle_FR_ADM_08(t *testing.T) {
 	if !controllerutil.ContainsFinalizer(rg, v1alpha1.Finalizer) {
 		t.Fatal("no finalizer")
 	}
-	wantCond(t, rg, v1alpha1.ConditionSynced, metav1.ConditionTrue, ReasonSynced)
-	wantCond(t, rg, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonReady)
+	wantCond(t, rg, v1alpha1.ConditionSynced, metav1.ConditionTrue, v1alpha1.ReasonSynced)
+	wantCond(t, rg, v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
 	if rg.Status.ObservedGeneration != rg.Generation || rg.Status.LastSyncTime == nil || rg.Status.ETag == "" {
 		t.Fatalf("status %+v", rg.Status)
 	}
@@ -92,7 +95,7 @@ func TestDriftCorrection_FR_ADM_08(t *testing.T) {
 	h := newHarness(t, rg, app)
 	h.mustReconcile(rg)
 	h.mustReconcile(app)
-	wantCond(t, app, v1alpha1.ConditionSynced, metav1.ConditionTrue, ReasonSynced)
+	wantCond(t, app, v1alpha1.ConditionSynced, metav1.ConditionTrue, v1alpha1.ReasonSynced)
 	h.mustReconcile(app) // second pass: synced for this generation
 
 	h.api.edit(collApplications, app.Status.ID, func(o object) {
@@ -243,7 +246,7 @@ func TestServerIgnoresFilters_FR_ADM_08(t *testing.T) {
 	h.api.ignoreFilters = true
 	h.mustReconcile(rg)
 	wantCond(t, rg, v1alpha1.ConditionSynced, metav1.ConditionFalse, v1alpha1.ReasonServerUnsupported)
-	wantCond(t, rg, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonNotSynced)
+	wantCond(t, rg, v1alpha1.ConditionReady, metav1.ConditionFalse, v1alpha1.ReasonNotSynced)
 	if h.api.writes() != 0 || rg.Status.ID != "" {
 		t.Fatal("wrote to a server that ignores the filters")
 	}
@@ -279,7 +282,7 @@ func TestServerDropsMarker_FR_ADM_08(t *testing.T) {
 	h.api.dropMarker = false
 	h.now = h.now.Add(DefaultResyncPeriod + 1)
 	h.mustReconcile(rg)
-	wantCond(t, rg, v1alpha1.ConditionSynced, metav1.ConditionTrue, ReasonSynced)
+	wantCond(t, rg, v1alpha1.ConditionSynced, metav1.ConditionTrue, v1alpha1.ReasonSynced)
 }
 
 // TestOwnershipConflict_FR_ADM_08: a resource that another tool's marker
@@ -341,7 +344,7 @@ func TestAdoptIDAnnotation_FR_ADM_08(t *testing.T) {
 	listed.Annotations = map[string]string{v1alpha1.AnnotationAdoptID: unmarked}
 	h.create(listed)
 	h.mustReconcile(listed)
-	wantCond(t, listed, v1alpha1.ConditionSynced, metav1.ConditionTrue, ReasonSynced)
+	wantCond(t, listed, v1alpha1.ConditionSynced, metav1.ConditionTrue, v1alpha1.ReasonSynced)
 	if listed.Status.ID != unmarked {
 		t.Fatalf("adopted %q, want %q", listed.Status.ID, unmarked)
 	}
@@ -467,7 +470,8 @@ func TestDeleteWithoutRecordedID_FR_ADM_08(t *testing.T) {
 }
 
 // TestNameRules_FR_ADM_08: defaulted names, names over 100 characters and
-// names that claim another namespace's default (ADR-0085 amendments 4-6).
+// explicit names that could take another custom resource's default name
+// (ADR-0085, amendments of 2026-12-19, items 4 to 6).
 func TestNameRules_FR_ADM_08(t *testing.T) {
 	long := strings.Repeat("a", 63)
 	h := newHarness(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: long}})
@@ -476,23 +480,47 @@ func TestNameRules_FR_ADM_08(t *testing.T) {
 	h.mustReconcile(tooLong)
 	wantCond(t, tooLong, v1alpha1.ConditionSynced, metav1.ConditionFalse, v1alpha1.ReasonInvalidSpec)
 
-	squat := accessPolicy("team-a", "web")
-	squat.Spec.Name = ptr("team-b/web")
-	h.create(squat)
-	h.mustReconcile(squat)
-	wantCond(t, squat, v1alpha1.ConditionSynced, metav1.ConditionFalse, v1alpha1.ReasonInvalidSpec)
+	for i, tc := range []struct {
+		explicit string
+		reason   string
+	}{
+		{"team-b/web", v1alpha1.ReasonInvalidSpec},   // another namespace's default
+		{"Team-B/web", v1alpha1.ReasonInvalidSpec},   // the same, in another case
+		{"Sales access", v1alpha1.ReasonInvalidSpec}, // could take a ClusterAccessPolicy's default
+		{"/web", v1alpha1.ReasonInvalidSpec},
+		{"team-a/custom", v1alpha1.ReasonSynced},
+		{"TEAM-A/Custom 2", v1alpha1.ReasonSynced},
+	} {
+		pol := accessPolicy("team-a", fmt.Sprintf("p%d", i))
+		pol.Spec.Name = ptr(tc.explicit)
+		h.create(pol)
+		h.mustReconcile(pol)
+		status := metav1.ConditionFalse
+		if tc.reason == v1alpha1.ReasonSynced {
+			status = metav1.ConditionTrue
+		}
+		wantCond(t, pol, v1alpha1.ConditionSynced, status, tc.reason)
+		if status == metav1.ConditionFalse && controllerutil.ContainsFinalizer(pol, v1alpha1.Finalizer) {
+			t.Errorf("%q: finalizer added although nothing is written", tc.explicit)
+		}
+	}
+	squatRG := rayGroup("team-a", "edge")
+	squatRG.Spec.Name = ptr("team-b/edge")
+	h.create(squatRG)
+	h.mustReconcile(squatRG)
+	wantCond(t, squatRG, v1alpha1.ConditionSynced, metav1.ConditionFalse, v1alpha1.ReasonInvalidSpec)
 
-	own := accessPolicy("team-a", "own")
-	own.Spec.Name = ptr("team-a/custom")
-	h.create(own)
-	h.mustReconcile(own)
-	wantCond(t, own, v1alpha1.ConditionSynced, metav1.ConditionTrue, ReasonSynced)
-
-	plain := accessPolicy("team-a", "plain")
-	plain.Spec.Name = ptr("Sales access")
-	h.create(plain)
-	h.mustReconcile(plain)
-	wantCond(t, plain, v1alpha1.ConditionSynced, metav1.ConditionTrue, ReasonSynced)
+	// Cluster-scoped: no explicit name with a /.
+	slashed := clusterPolicy("slashed", nil)
+	slashed.Spec.Name = ptr("team-a/web")
+	h.create(slashed)
+	h.mustReconcile(slashed)
+	wantCond(t, slashed, v1alpha1.ConditionSynced, metav1.ConditionFalse, v1alpha1.ReasonInvalidSpec)
+	named := clusterPolicy("named", nil)
+	named.Spec.Name = ptr("Global access")
+	h.create(named)
+	h.mustReconcile(named)
+	wantCond(t, named, v1alpha1.ConditionSynced, metav1.ConditionTrue, v1alpha1.ReasonSynced)
 
 	cp := clusterPolicy("global", nil)
 	h.create(cp)
@@ -503,7 +531,168 @@ func TestNameRules_FR_ADM_08(t *testing.T) {
 	if _, id, _ := markerOf(h.api.obj(collPolicies, cp.Status.ID)); id != testInstance+"//ClusterAccessPolicy/global" {
 		t.Fatalf("cluster marker %q", id)
 	}
-	if h.api.writes() != 3 {
-		t.Fatalf("writes %d, want 3 creates", h.api.writes())
+	if h.api.writes() != 4 {
+		t.Fatalf("writes %d, want 4 creates", h.api.writes())
+	}
+}
+
+// TestKindWithoutTokenDeletable_FR_ADM_08: a kind whose token is missing
+// gets no finalizer, is retried after the token refresh interval, and can
+// be deleted; an object that has a finalizer but no recorded ID is released
+// with a warning Event; one with a recorded ID keeps its finalizer.
+func TestKindWithoutTokenDeletable_FR_ADM_08(t *testing.T) {
+	h := newHarness(t)
+	delete(h.tokens.tokens, RolePolicyAdministrator)
+	pol := accessPolicy("team-a", "sales")
+	h.create(pol)
+	res := h.mustReconcile(pol)
+	wantCond(t, pol, v1alpha1.ConditionSynced, metav1.ConditionFalse, v1alpha1.ReasonForbidden)
+	if res.RequeueAfter != h.set.Tokens.RefreshInterval {
+		t.Fatalf("requeue after %v, want the token refresh interval %v", res.RequeueAfter, h.set.Tokens.RefreshInterval)
+	}
+	if controllerutil.ContainsFinalizer(pol, v1alpha1.Finalizer) {
+		t.Fatal("finalizer added without a token")
+	}
+	h.delete(pol)
+	if !h.gone(pol) {
+		t.Fatal("object without its token cannot be deleted")
+	}
+
+	// A finalizer from an earlier run, no recorded ID: released with an Event.
+	old := accessPolicy("team-a", "old")
+	old.Finalizers = []string{v1alpha1.Finalizer}
+	h.create(old)
+	h.delete(old)
+	h.events()
+	h.mustReconcile(old)
+	if !h.gone(old) {
+		t.Fatal("finalizer kept without a token and without an ID")
+	}
+	found := false
+	for _, e := range h.events() {
+		found = found || strings.HasPrefix(e, "Warning "+v1alpha1.ReasonForbidden)
+	}
+	if !found {
+		t.Fatal("no warning Event")
+	}
+
+	// A recorded ID: the finalizer stays (manual escape), retried after
+	// the refresh interval.
+	kept := accessPolicy("team-a", "kept")
+	kept.Finalizers = []string{v1alpha1.Finalizer}
+	kept.Status.ID = h.api.put(collPolicies, object{"name": "team-a/kept", "kind": "policy", "enabled": true, "document": decodeObj([]byte(testDocument)),
+		"managed_by": object{"tool": v1alpha1.ManagedByTool, "id": markerFor(KindAccessPolicy, "team-a", "kept")}})
+	h.create(kept)
+	h.delete(kept)
+	res, err := h.reconcile(kept)
+	if err != nil || res.RequeueAfter != h.set.Tokens.RefreshInterval {
+		t.Fatalf("result %v %v, want a requeue after the refresh interval", res, err)
+	}
+	if h.gone(kept) || h.api.obj(collPolicies, kept.Status.ID) == nil {
+		t.Fatal("finalizer removed although a resource is recorded")
+	}
+	wantCond(t, kept, v1alpha1.ConditionSynced, metav1.ConditionFalse, v1alpha1.ReasonForbidden)
+	if h.api.writes() != 0 {
+		t.Fatal("wrote without a token")
+	}
+}
+
+// TestDeleteMarkerChangesBeforeWrite_FR_ADM_08: when the marker changes
+// between the read and the DELETE, or between the read and the Retain
+// clear, the 412 leads to a new read and marker check, and the resource is
+// neither deleted nor cleared. The object reports OwnershipConflict before
+// its finalizer goes.
+func TestDeleteMarkerChangesBeforeWrite_FR_ADM_08(t *testing.T) {
+	for _, retain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retain=%v", retain), func(t *testing.T) {
+			rg := rayGroup("team-a", "edge")
+			if retain {
+				rg.Annotations = map[string]string{v1alpha1.AnnotationDeletionPolicy: v1alpha1.DeletionPolicyRetain}
+			}
+			h := newHarness(t, rg)
+			h.mustReconcile(rg)
+			id := rg.Status.ID
+			takeOver := func(coll, rid string) {
+				h.api.edit(coll, rid, func(o object) { o["managed_by"] = object{"tool": "opentofu", "id": "prod"} })
+			}
+			h.api.beforeDelete, h.api.beforeUpdate = takeOver, takeOver
+			h.delete(rg)
+			h.events()
+			h.mustReconcile(rg)
+			o := h.api.obj(collRayGroups, id)
+			if o == nil {
+				t.Fatal("deleted a resource that another tool took over")
+			}
+			if tool, _, _ := markerOf(o); tool != "opentofu" {
+				t.Fatalf("marker %v cleared", o["managed_by"])
+			}
+			if !h.gone(rg) {
+				t.Fatal("finalizer kept")
+			}
+			if v := testutil.ToFloat64(h.metrics.Released.WithLabelValues(KindRayGroup, releaseClaimedElsewhere)); v != 1 {
+				t.Fatalf("released metric %v", v)
+			}
+			evs := h.events()
+			synced := false
+			for _, e := range evs {
+				synced = synced || strings.HasPrefix(e, "Warning "+v1alpha1.ReasonOwnershipConflict+" Synced: deleting:")
+			}
+			if !synced {
+				t.Fatalf("no Synced=False OwnershipConflict before the finalizer was removed: %q", evs)
+			}
+		})
+	}
+}
+
+// TestRequeue_FR_ADM_08: Retry-After is capped at the resync period, a
+// missing token waits for the token refresh, other errors back off.
+func TestRequeue_FR_ADM_08(t *testing.T) {
+	h := newHarness(t)
+	r := h.reconciler(rayGroupKind{})
+	for _, tc := range []struct {
+		c    *condError
+		want time.Duration
+		err  bool
+	}{
+		{&condError{Reason: v1alpha1.ReasonAPIError, RetryAfter: 30 * time.Second, Retry: true}, 30 * time.Second, false},
+		{&condError{Reason: v1alpha1.ReasonAPIError, RetryAfter: 48 * time.Hour, Retry: true}, DefaultResyncPeriod, false},
+		{&condError{Reason: v1alpha1.ReasonForbidden, NoToken: true}, h.set.Tokens.RefreshInterval, false},
+		{&condError{Reason: v1alpha1.ReasonAPIError, Retry: true}, 0, true},
+		{&condError{Reason: v1alpha1.ReasonInvalidSpec}, DefaultResyncPeriod, false},
+		{nil, DefaultResyncPeriod, false},
+	} {
+		res, err := r.result(tc.c)
+		if res.RequeueAfter != tc.want || (err != nil) != tc.err {
+			t.Errorf("%+v: %v %v, want %v (error %v)", tc.c, res.RequeueAfter, err, tc.want, tc.err)
+		}
+	}
+}
+
+// TestServerUnsupportedThrottle_FR_ADM_08: the next attempt after
+// ServerUnsupported waits for the resync period since that attempt, not
+// since the condition's last transition.
+func TestServerUnsupportedThrottle_FR_ADM_08(t *testing.T) {
+	rg := rayGroup("team-a", "edge")
+	h := newHarness(t, rg)
+	h.api.dropMarker = true
+	// An older ServerUnsupported transition must not shorten the wait.
+	rg.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionSynced, Status: metav1.ConditionFalse,
+		Reason: v1alpha1.ReasonAPIError, Message: "x", LastTransitionTime: metav1.NewTime(h.now.Add(-time.Hour))}}
+	if err := h.k8s.Status().Update(context.Background(), rg); err != nil {
+		t.Fatal(err)
+	}
+	h.mustReconcile(rg)
+	wantCond(t, rg, v1alpha1.ConditionSynced, metav1.ConditionFalse, v1alpha1.ReasonServerUnsupported)
+	calls := len(h.api.Calls())
+	h.now = h.now.Add(DefaultResyncPeriod / 2)
+	h.mustReconcile(rg)
+	if len(h.api.Calls()) != calls {
+		t.Fatal("retried before the resync period since the last attempt")
+	}
+	wantCond(t, rg, v1alpha1.ConditionSynced, metav1.ConditionFalse, v1alpha1.ReasonServerUnsupported)
+	h.now = h.now.Add(DefaultResyncPeriod/2 + time.Second)
+	h.mustReconcile(rg)
+	if len(h.api.Calls()) == calls {
+		t.Fatal("not retried after the resync period")
 	}
 }
