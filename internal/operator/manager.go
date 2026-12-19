@@ -1,0 +1,300 @@
+package operator
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	"github.com/zerorayhq/zeroray/api/gen/go/crd/v1alpha1"
+)
+
+// Field indexes of Application by what it references.
+const (
+	indexRayGroup = "zeroray.io/rayGroupRef"
+	indexPolicy   = "zeroray.io/policyRef"
+	indexSource   = "zeroray.io/valuesFrom"
+)
+
+// NewScheme returns the scheme with the core kinds and the ZeroRay kinds.
+func NewScheme() (*runtime.Scheme, error) {
+	s := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(s); err != nil {
+		return nil, err
+	}
+	if err := v1alpha1.AddToScheme(s); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// ResolveInstance returns the instance name with its suffix (ADR-0085
+// owner decision 3): by default "-<UID of the kube-system namespace>", so
+// the name is unique per cluster.
+func ResolveInstance(ctx context.Context, reader client.Reader, s Settings) (string, error) {
+	switch s.InstanceSuffix {
+	case SuffixNone:
+		return s.Instance, nil
+	case SuffixKubeSystemUID:
+		var ns corev1.Namespace
+		if err := reader.Get(ctx, types.NamespacedName{Name: "kube-system"}, &ns); err != nil {
+			return "", fmt.Errorf("read the kube-system namespace for the instance suffix: %w", err)
+		}
+		if ns.UID == "" {
+			return "", errors.New("the kube-system namespace has no UID")
+		}
+		return s.Instance + "-" + string(ns.UID), nil
+	default:
+		return s.Instance + "-" + s.InstanceSuffix, nil
+	}
+}
+
+// AdminHTTPClient returns the HTTP client for the Admin API: TLS 1.3
+// (NFR-SEC-01) with the system roots plus the configured CA file.
+func AdminHTTPClient(c AdminAPIConfig) (*http.Client, error) {
+	roots, err := x509.SystemCertPool()
+	if err != nil || roots == nil {
+		roots = x509.NewCertPool()
+	}
+	if c.CAFile != "" {
+		raw, err := os.ReadFile(c.CAFile)
+		if err != nil {
+			return nil, fmt.Errorf("operator.admin_api.ca_file: %w", err)
+		}
+		if !roots.AppendCertsFromPEM(raw) {
+			return nil, errors.New("operator.admin_api.ca_file holds no certificate")
+		}
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots}
+	return &http.Client{Transport: tr, Timeout: c.Timeout}, nil
+}
+
+// Options are the inputs of NewManager.
+type Options struct {
+	Settings   Settings
+	RestConfig *rest.Config
+	Logger     *slog.Logger
+	Metrics    *Metrics
+	// HTTPClient talks to the Admin API; nil builds one from the settings.
+	HTTPClient *http.Client
+	// Instance is the resolved instance name; empty resolves it.
+	Instance string
+	// SkipNameValidation allows several managers in one test process.
+	SkipNameValidation bool
+}
+
+// NewManager builds the controller manager with the four reconcilers,
+// leader election, the token store and no metrics or probe listener of its
+// own: /metrics, /healthz and /readyz are served by the platform's
+// observability listener (api/spec/observability.md).
+func NewManager(ctx context.Context, o Options) (manager.Manager, *TokenStore, error) {
+	ctrl.SetLogger(logr.FromSlogHandler(o.Logger.Handler()))
+	scheme, err := NewScheme()
+	if err != nil {
+		return nil, nil, err
+	}
+	s := o.Settings
+	cacheOpts := cache.Options{}
+	if len(s.WatchNamespaces) > 0 {
+		cacheOpts.DefaultNamespaces = map[string]cache.Config{}
+		for _, ns := range s.WatchNamespaces {
+			cacheOpts.DefaultNamespaces[ns] = cache.Config{}
+		}
+	}
+	mgr, err := ctrl.NewManager(o.RestConfig, ctrl.Options{
+		Scheme:                        scheme,
+		Cache:                         cacheOpts,
+		Metrics:                       metricsserver.Options{BindAddress: "0"},
+		HealthProbeBindAddress:        "0",
+		LeaderElection:                s.LeaderElection.Enabled,
+		LeaderElectionID:              s.LeaderElection.LeaseName,
+		LeaderElectionNamespace:       s.Namespace,
+		LeaderElectionReleaseOnCancel: true,
+		Controller:                    ctrlConfig(o.SkipNameValidation),
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	instance := o.Instance
+	if instance == "" {
+		if instance, err = ResolveInstance(ctx, mgr.GetAPIReader(), s); err != nil {
+			return nil, nil, err
+		}
+	}
+	tokens := NewTokenStore(mgr.GetAPIReader(), s.Namespace, s.Tokens, o.Logger, o.Metrics)
+	hc := o.HTTPClient
+	if hc == nil {
+		if hc, err = AdminHTTPClient(s.AdminAPI); err != nil {
+			return nil, nil, err
+		}
+	}
+	api, err := NewAdminAPI(s.AdminAPI.URL, hc, tokens)
+	if err != nil {
+		return nil, nil, err
+	}
+	tokens.API = api
+	if err := mgr.Add(tokens); err != nil {
+		return nil, nil, err
+	}
+	if err := Register(ctx, mgr, mgr.GetEventRecorder("zeroray-operator"), api, tokens, s, instance, o.Metrics, o.Logger); err != nil {
+		return nil, nil, err
+	}
+	o.Logger.Info("operator configured", "instance", instance, "watch_namespaces", fmt.Sprint(s.WatchNamespaces),
+		"resync_period", s.ResyncPeriod.String(),
+		"system_administrator_configured", s.Tokens.SystemAdministrator.Configured(),
+		"policy_administrator_configured", s.Tokens.PolicyAdministrator.Configured())
+	return mgr, tokens, nil
+}
+
+// Register adds the four reconcilers and the Application indexes to mgr.
+func Register(ctx context.Context, mgr manager.Manager, rec events.EventRecorder, api *AdminAPI, tokens *TokenStore,
+	s Settings, instance string, m *Metrics, log *slog.Logger) error {
+	idx := mgr.GetFieldIndexer()
+	if err := idx.IndexField(ctx, &v1alpha1.Application{}, indexRayGroup, func(o client.Object) []string {
+		if n := o.(*v1alpha1.Application).Spec.RayGroupRef.Name; n != "" {
+			return []string{n}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := idx.IndexField(ctx, &v1alpha1.Application{}, indexPolicy, func(o client.Object) []string {
+		if pr := o.(*v1alpha1.Application).Spec.PolicyRef; pr != nil {
+			return []string{policyKey(pr.Kind, pr.Name)}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := idx.IndexField(ctx, &v1alpha1.Application{}, indexSource, func(o client.Object) []string {
+		var out []string
+		for _, src := range o.(*v1alpha1.Application).Spec.ValuesFrom {
+			if src.SecretKeyRef != nil {
+				out = append(out, "Secret/"+src.SecretKeyRef.Name)
+			}
+			if src.ConfigMapKeyRef != nil {
+				out = append(out, "ConfigMap/"+src.ConfigMapKeyRef.Name)
+			}
+		}
+		return out
+	}); err != nil {
+		return err
+	}
+
+	newRec := func(k kindHandler) *Reconciler {
+		return &Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Recorder: rec, API: api, Tokens: tokens,
+			Settings: s, Instance: instance, Metrics: m, Log: log, kind: k}
+	}
+	own := builder.WithPredicates(ownPredicate())
+	if err := ctrl.NewControllerManagedBy(mgr).Named("raygroup").
+		For(&v1alpha1.RayGroup{}, own).Complete(newRec(rayGroupKind{})); err != nil {
+		return err
+	}
+	if err := ctrl.NewControllerManagedBy(mgr).Named("accesspolicy").
+		For(&v1alpha1.AccessPolicy{}, own).Complete(newRec(policyKind{})); err != nil {
+		return err
+	}
+	if err := ctrl.NewControllerManagedBy(mgr).Named("clusteraccesspolicy").
+		For(&v1alpha1.ClusterAccessPolicy{}, own).Complete(newRec(policyKind{cluster: true})); err != nil {
+		return err
+	}
+	c := mgr.GetClient()
+	byIndex := func(field string, key func(client.Object) (string, string)) handler.EventHandler {
+		return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, o client.Object) []reconcile.Request {
+			ns, v := key(o)
+			var apps v1alpha1.ApplicationList
+			opts := []client.ListOption{client.MatchingFields{field: v}}
+			if ns != "" {
+				opts = append(opts, client.InNamespace(ns))
+			}
+			if err := c.List(ctx, &apps, opts...); err != nil {
+				log.Warn("list applications for a dependency", "error", err)
+				return nil
+			}
+			reqs := make([]reconcile.Request, 0, len(apps.Items))
+			for _, a := range apps.Items {
+				reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: a.Namespace, Name: a.Name}})
+			}
+			return reqs
+		})
+	}
+	return ctrl.NewControllerManagedBy(mgr).Named("application").
+		For(&v1alpha1.Application{}, own).
+		Watches(&v1alpha1.RayGroup{}, byIndex(indexRayGroup, func(o client.Object) (string, string) {
+			return o.GetNamespace(), o.GetName()
+		})).
+		Watches(&v1alpha1.AccessPolicy{}, byIndex(indexPolicy, func(o client.Object) (string, string) {
+			return o.GetNamespace(), policyKey(KindAccessPolicy, o.GetName())
+		})).
+		Watches(&v1alpha1.ClusterAccessPolicy{}, byIndex(indexPolicy, func(o client.Object) (string, string) {
+			return "", policyKey(KindClusterAccessPolicy, o.GetName())
+		})).
+		Watches(&corev1.Secret{}, byIndex(indexSource, func(o client.Object) (string, string) {
+			return o.GetNamespace(), "Secret/" + o.GetName()
+		})).
+		Watches(&corev1.ConfigMap{}, byIndex(indexSource, func(o client.Object) (string, string) {
+			return o.GetNamespace(), "ConfigMap/" + o.GetName()
+		})).
+		Complete(newRec(applicationKind{}))
+}
+
+func policyKey(kind, name string) string {
+	if kind == "" {
+		kind = KindAccessPolicy
+	}
+	return kind + "/" + name
+}
+
+// ownPredicate passes spec changes, annotation changes (adopt-id and
+// deletion-policy) and the start of a deletion, but not the operator's own
+// status writes.
+func ownPredicate() predicate.Predicate {
+	return predicate.Or[client.Object](
+		predicate.GenerationChangedPredicate{},
+		predicate.AnnotationChangedPredicate{},
+		predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+			return !e.ObjectNew.GetDeletionTimestamp().IsZero()
+		}},
+	)
+}
+
+// CacheSynced is a readiness check: the informers have synced.
+func CacheSynced(mgr manager.Manager) func(context.Context) error {
+	return func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		if !mgr.GetCache().WaitForCacheSync(ctx) {
+			return errors.New("informer caches not synced")
+		}
+		return nil
+	}
+}
+
+func ctrlConfig(skipNameValidation bool) config.Controller {
+	return config.Controller{SkipNameValidation: &skipNameValidation}
+}
