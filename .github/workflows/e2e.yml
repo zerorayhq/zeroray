@@ -73,6 +73,12 @@ jobs:
         run: |
           mkdir -p /tmp/e2e
           deploy/ci/k3d-install.sh || { ci/scripts/k3d-diagnostics.sh install; exit 1; }
+      # The Kubernetes operator (ADR-0085 decision 12, FR-ADM-08): installed
+      # with the chart (operator.enabled) on the same cluster, custom
+      # resources checked in the Admin API with their managed_by marker,
+      # drift correction, the name and policy guards, deletion and Retain.
+      - name: Kubernetes operator on k3d (FR-ADM-08)
+        run: deploy/ci/k3d-operator.sh || { ci/scripts/k3d-diagnostics.sh operator; exit 1; }
       # The ray image's guacd with Ed25519, ECDSA and RSA host key pins and a
       # wrong pin against the sample SSH target (ADR-0050 decision 11,
       # issue #256): the host key preference library still works with the
@@ -234,6 +240,14 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - name: Install SoftHSM2
         run: sudo apt-get update -qq && sudo apt-get install -y -qq softhsm2
+      # Pinned envtest binaries (kube-apiserver, etcd) of Kubernetes 1.37.0,
+      # SHA-512 checked, so the operator's envtest runs instead of skipping
+      # (TestOperatorEnvtest_FR_ADM_08, ADR-0085 decision 12).
+      - name: Envtest binaries
+        run: |
+          assets=$(deploy/ci/envtest-assets.sh)
+          echo "KUBEBUILDER_ASSETS=$assets" >> "$GITHUB_ENV"
+          echo "ZERORAY_REQUIRE_ENVTEST=1" >> "$GITHUB_ENV"
       # Both steps always run, so a failure in one still leaves the events of
       # the other for the report; the job fails if either failed.
       - name: Unit and contract tests

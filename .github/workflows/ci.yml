@@ -51,6 +51,14 @@ jobs:
         run: make lint
         env:
           ZERORAY_REQUIRE_BASELINE_TAG: '1'
+      # Pinned envtest binaries (kube-apiserver, etcd) of Kubernetes 1.37.0,
+      # SHA-512 checked, so the operator's envtest runs instead of skipping
+      # (TestOperatorEnvtest_FR_ADM_08, ADR-0085 decision 12).
+      - name: Envtest binaries
+        run: |
+          assets=$(deploy/ci/envtest-assets.sh)
+          echo "KUBEBUILDER_ASSETS=$assets" >> "$GITHUB_ENV"
+          echo "ZERORAY_REQUIRE_ENVTEST=1" >> "$GITHUB_ENV"
       # Testcontainers starts PostgreSQL on the runner's Docker daemon; with
       # CI set, the PostgreSQL tests fail instead of skipping without Docker.
       - name: Unit and contract tests

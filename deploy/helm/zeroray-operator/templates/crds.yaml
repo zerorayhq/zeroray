@@ -1,0 +1,18 @@
+{{- /*
+The CRDs of api/crd, copied verbatim to files/crds by "make generate"
+(Makefile; TestOperatorChartCRDs_FR_ADM_08 checks the copy). They
+are templates, not crds/, so helm upgrade updates them with the chart
+(ADR-0085 decision 10), and they are kept on uninstall so that deleting the
+release never deletes users' custom resources.
+*/ -}}
+{{- if .Values.crds.install }}
+{{- include "zeroray-operator.validate" . }}
+{{- range $path, $_ := .Files.Glob "files/crds/*.yaml" }}
+{{- $crd := $.Files.Get $path | fromYaml }}
+{{- $meta := $crd.metadata }}
+{{- $_ := set $meta "annotations" (merge (dict "helm.sh/resource-policy" "keep") ($meta.annotations | default dict)) }}
+{{- $_ := set $meta "labels" (merge (include "zeroray-operator.labels" $ | fromYaml) ($meta.labels | default dict)) }}
+---
+{{ toYaml $crd }}
+{{- end }}
+{{- end }}

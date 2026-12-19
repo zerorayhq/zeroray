@@ -1625,7 +1625,9 @@ func TestSeededMFARulesAcceptKeys_FR_IDN_04(t *testing.T) {
 	root := repoRoot(t)
 	rule := regexp.MustCompile(`"rule"\s*:\s*"mfa"[^}]*`)
 	err := filepath.WalkDir(filepath.Join(root, "deploy"), func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || strings.HasSuffix(p, "_test.go") || strings.HasSuffix(p, ".md") {
+		// Symbolic links (the operator subchart in deploy/helm/zeroray/charts)
+		// point at files the walk visits anyway.
+		if err != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 || strings.HasSuffix(p, "_test.go") || strings.HasSuffix(p, ".md") {
 			return err
 		}
 		raw, err := os.ReadFile(p)
@@ -2755,7 +2757,8 @@ func TestWrapperCharts_NFR_OPS_03(t *testing.T) {
 	// The wrappers depend on file://../zeroray; build the dependency in
 	// a copy so the test leaves no charts/ directory in the source tree.
 	dir := t.TempDir()
-	for _, c := range []string{"zeroray", "zeroray-controlplane", "zeroray-dataplane"} {
+	// zeroray/charts/zeroray-operator links to ../../zeroray-operator.
+	for _, c := range []string{"zeroray", "zeroray-operator", "zeroray-controlplane", "zeroray-dataplane"} {
 		if err := os.CopyFS(filepath.Join(dir, c), os.DirFS(filepath.Join(root, "deploy/helm", c))); err != nil {
 			t.Fatal(err)
 		}

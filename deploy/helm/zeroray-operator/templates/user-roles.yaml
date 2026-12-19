@@ -1,0 +1,54 @@
+{{- /*
+Aggregated ClusterRoles for people (ADR-0085 decision 7). They mirror the
+split of section 5.9: application editors (Application, RayGroup), policy
+editors (AccessPolicy, ClusterAccessPolicy) and viewers. No rule names a
+status subresource or "*": .status is the operator's alone, because it
+trusts .status.id of its own objects (amendments of 2026-12-19, item 9.1a;
+TestOperatorChartUserRolesNoStatus_FR_ADM_08 checks this).
+*/ -}}
+{{- if .Values.rbac.userRoles.enabled }}
+{{- include "zeroray-operator.validate" . }}
+{{- $write := list "get" "list" "watch" "create" "update" "patch" "delete" "deletecollection" }}
+{{- $read := list "get" "list" "watch" }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: zeroray-application-editor
+  labels:
+    {{- include "zeroray-operator.labels" . | nindent 4 }}
+    {{- if .Values.rbac.userRoles.aggregate }}
+    rbac.authorization.k8s.io/aggregate-to-admin: "true"
+    rbac.authorization.k8s.io/aggregate-to-edit: "true"
+    {{- end }}
+rules:
+  - apiGroups: ["zeroray.io"]
+    resources: ["applications", "raygroups"]
+    verbs: {{ toJson $write }}
+---
+# Policy authoring is the Policy Administrator's duty (section 5.9): this
+# role is never aggregated into the built-in roles; bind it explicitly.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: zeroray-policy-editor
+  labels:
+    {{- include "zeroray-operator.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["zeroray.io"]
+    resources: ["accesspolicies", "clusteraccesspolicies"]
+    verbs: {{ toJson $write }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: zeroray-viewer
+  labels:
+    {{- include "zeroray-operator.labels" . | nindent 4 }}
+    {{- if .Values.rbac.userRoles.aggregate }}
+    rbac.authorization.k8s.io/aggregate-to-view: "true"
+    {{- end }}
+rules:
+  - apiGroups: ["zeroray.io"]
+    resources: ["applications", "accesspolicies", "clusteraccesspolicies", "raygroups"]
+    verbs: {{ toJson $read }}
+{{- end }}

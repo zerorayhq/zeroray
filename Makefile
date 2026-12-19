@@ -3,7 +3,7 @@
 #   make generate   regenerate Go and TypeScript code from the contracts in api/
 #   make lint       formatting, vet, golangci-lint, buf lint, contract validation, tsc
 #   make test       unit and contract tests
-#   make build      the three binaries into ./bin
+#   make build      the binaries into ./bin
 #   make images     container images for the host platform
 #   make dev        local development environment (make dev-check, dev-logs, dev-down)
 #
@@ -30,9 +30,10 @@ TS_DIR  := api/gen/ts
 TS_DEPS := $(TS_DIR)/node_modules/.package-lock.json
 
 # Binaries (section 9). The control plane links the PKCS#11 binding with cgo;
-# the data plane and ray are pure Go and must build with CGO_ENABLED=0.
-BINARIES      := controlplane dataplane ray
-PURE_BINARIES := dataplane ray
+# the data plane, the ray and the Kubernetes operator (ADR-0085) are pure Go
+# and must build with CGO_ENABLED=0.
+BINARIES      := controlplane dataplane ray operator
+PURE_BINARIES := dataplane ray operator
 VERSION       ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 REVISION      ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
 LDFLAGS       := -s -w -X main.version=$(VERSION) -X main.revision=$(REVISION)
@@ -93,6 +94,10 @@ generate: $(TS_DEPS) ## Generate Go and TypeScript code from the contracts
 	cd api && $(GO) tool buf generate
 	$(GO) generate ./...
 	cd $(TS_DIR) && node generate.mjs
+	# The operator chart cannot read files outside its directory: it carries a
+	# copy of the CRDs (ADR-0085 decision 10, TestOperatorChartCRDs_FR_ADM_08).
+	rm -f deploy/helm/zeroray-operator/files/crds/*.yaml
+	cp api/crd/zeroray.io_*.yaml deploy/helm/zeroray-operator/files/crds/
 
 .PHONY: check-generated
 check-generated: generate ## Fail when generated files are not committed
@@ -178,7 +183,7 @@ test-pkcs11: ## Run the PKCS#11 tests against a throwaway SoftHSM2 token
 		$(GO) test -count=1 -timeout $(TEST_TIMEOUT) -tags pkcs11 ./internal/platform/... ./internal/controlplane/pki/... ./cmd/controlplane/...
 
 .PHONY: build
-build: ## Build the three binaries into ./bin (data plane and ray without cgo)
+build: ## Build the binaries into ./bin (data plane, ray and operator without cgo)
 	@mkdir -p $(BIN)
 	CGO_ENABLED=1 $(GO) build -trimpath -tags pkcs11 -ldflags '$(LDFLAGS)' -o $(BIN)/controlplane ./cmd/controlplane
 	$(foreach b,$(PURE_BINARIES),CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN)/$(b) ./cmd/$(b) &&) true

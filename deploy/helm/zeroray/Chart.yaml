@@ -17,3 +17,12 @@ keywords:
 home: https://github.com/zerorayhq/zeroray
 sources:
   - https://github.com/zerorayhq/zeroray
+# The Kubernetes operator (ADR-0085 decision 10), off by default. charts/
+# holds a symbolic link to ../zeroray-operator, which Helm follows when it
+# renders and packages the chart, so no "helm dependency build" is needed.
+dependencies:
+  - name: zeroray-operator
+    version: 0.1.0
+    repository: file://../zeroray-operator
+    alias: operator
+    condition: operator.enabled

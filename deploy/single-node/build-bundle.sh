@@ -132,13 +132,16 @@ B=$STAGE/$NAME
 mkdir -p "$B/images" "$B/realm" "$B/bin" "$B/licenses" "$STAGE/src"
 
 log "files from $(git -C "$ROOT" rev-parse --short=12 HEAD)"
-[[ -z "$(git -C "$ROOT" status --porcelain -- deploy/single-node deploy/kubernetes deploy/backup deploy/helm/zeroray test/fixtures/keycloak)" ]] \
+[[ -z "$(git -C "$ROOT" status --porcelain -- deploy/single-node deploy/kubernetes deploy/backup deploy/helm/zeroray deploy/helm/zeroray-operator test/fixtures/keycloak)" ]] \
   || log "note: uncommitted changes are not in the bundle (it uses HEAD)"
-git -C "$ROOT" archive HEAD deploy/single-node/install.sh deploy/single-node/README.md deploy/helm/zeroray deploy/kubernetes \
+# deploy/helm/zeroray/charts/zeroray-operator is a symbolic link to
+# ../../zeroray-operator (the operator subchart, ADR-0085); cp -L resolves it.
+git -C "$ROOT" archive HEAD deploy/single-node/install.sh deploy/single-node/README.md deploy/helm/zeroray \
+  deploy/helm/zeroray-operator deploy/kubernetes \
   deploy/backup test/fixtures/keycloak/realm-zeroray-dev.json.tmpl | tar -x -C "$STAGE/src"
 cp "$STAGE/src/deploy/single-node/install.sh" "$B/install.sh"
 cp "$STAGE/src/deploy/single-node/README.md" "$B/README.md"
-cp -R "$STAGE/src/deploy/helm/zeroray" "$B/chart"
+cp -RL "$STAGE/src/deploy/helm/zeroray" "$B/chart"
 cp -R "$STAGE/src/deploy/kubernetes" "$B/kubernetes"
 cp -R "$STAGE/src/deploy/backup" "$B/backup"
 cp "$STAGE/src/test/fixtures/keycloak/realm-zeroray-dev.json.tmpl" "$B/realm/"

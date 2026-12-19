@@ -1,0 +1,173 @@
+{{- /*
+RBAC of the operator's ServiceAccount (ADR-0085 decision 10,
+cmd/operator/README.md "Kubernetes permissions"). By default a Role in each
+watched namespace; clusterWide=true puts the same rules into the
+ClusterRole instead. Cluster-wide in any case: ClusterAccessPolicy and
+reading namespaces (allowedNamespaces selectors, the kube-system UID of the
+instance suffix). In the operator namespace: get on exactly the two token
+Secrets, the leader election Lease and Events.
+*/ -}}
+{{- include "zeroray-operator.validate" . }}
+{{- $name := include "zeroray-operator.fullname" . }}
+{{- $ns := include "zeroray-operator.namespace" . }}
+{{- $watch := include "zeroray-operator.watchNamespaces" . | fromJsonArray }}
+{{- define "zeroray-operator.namespacedRules" -}}
+- apiGroups: ["zeroray.io"]
+  resources: ["applications", "accesspolicies", "raygroups"]
+  verbs: ["get", "list", "watch", "update", "patch"]
+- apiGroups: ["zeroray.io"]
+  resources: ["applications/status", "accesspolicies/status", "raygroups/status"]
+  verbs: ["get", "update", "patch"]
+# spec.valuesFrom of Applications.
+- apiGroups: [""]
+  resources: ["secrets", "configmaps"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["events.k8s.io"]
+  resources: ["events"]
+  verbs: ["create", "patch"]
+- apiGroups: [""]
+  resources: ["events"]
+  verbs: ["create", "patch"]
+{{- end }}
+{{- define "zeroray-operator.eventRules" -}}
+- apiGroups: ["events.k8s.io"]
+  resources: ["events"]
+  verbs: ["create", "patch"]
+- apiGroups: [""]
+  resources: ["events"]
+  verbs: ["create", "patch"]
+{{- end }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "zeroray-operator.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["zeroray.io"]
+    resources: ["clusteraccesspolicies"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+  - apiGroups: ["zeroray.io"]
+    resources: ["clusteraccesspolicies/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch"]
+  {{- if .Values.clusterWide }}
+  {{- include "zeroray-operator.namespacedRules" . | nindent 2 }}
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "zeroray-operator.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $ns }}
+{{- range $watch }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ . }}
+  labels:
+    {{- include "zeroray-operator.labels" $ | nindent 4 }}
+rules:
+  {{- include "zeroray-operator.namespacedRules" $ | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ . }}
+  labels:
+    {{- include "zeroray-operator.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $ns }}
+{{- end }}
+{{- /* Events about cluster-scoped objects go to the default namespace. */}}
+{{- if and (not .Values.clusterWide) (not (has "default" $watch)) }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-events
+  namespace: default
+  labels:
+    {{- include "zeroray-operator.labels" . | nindent 4 }}
+rules:
+  {{- include "zeroray-operator.eventRules" . | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-events
+  namespace: default
+  labels:
+    {{- include "zeroray-operator.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}-events
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $ns }}
+{{- end }}
+---
+# The operator's own namespace. No Role of this chart grants Secret access
+# to anyone else (ADR-0085 decision 7); the operator reads the token Secrets
+# with get only, by name (amendments of 2026-12-19, item 9.5).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-self
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray-operator.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: {{ include "zeroray-operator.tokenSecrets" . }}
+    verbs: ["get"]
+  {{- if .Values.leaderElection.enabled }}
+  # create cannot be limited by name; get and update can.
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: [{{ $name | quote }}]
+    verbs: ["get", "update"]
+  {{- end }}
+  {{- include "zeroray-operator.eventRules" . | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-self
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray-operator.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}-self
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $ns }}
