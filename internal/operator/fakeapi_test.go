@@ -48,13 +48,20 @@ type fakeAdmin struct {
 	patches map[string][]object
 	// expires is the token expiry reported by GET /me.
 	expires *time.Time
+	// tokenValues are the issued enrollment tokens by token ID.
+	tokenValues map[string]string
+	// revoked lists the revoked ray IDs in order.
+	revoked []string
+	// now is the fake's clock for enrollment tokens; nil is time.Now.
+	now func() time.Time
 }
 
 func startFakeAdmin(t *testing.T) *fakeAdmin {
 	t.Helper()
 	f := &fakeAdmin{REST: fakes.StartAdminAPI(t), t: t, store: map[string]map[string]object{
-		collApplications: {}, collPolicies: {}, collRayGroups: {},
-	}, patches: map[string][]object{}}
+		collApplications: {}, collPolicies: {}, collRayGroups: {}, collTokens: {}, collRays: {},
+	}, patches: map[string][]object{}, tokenValues: map[string]string{}}
+	f.registerRays()
 	for coll, ops := range map[string][5]string{
 		collApplications: {"listApplications", "getApplication", "createApplication", "updateApplication", "deleteApplication"},
 		collPolicies:     {"listPolicies", "getPolicy", "createPolicy", "updatePolicy", "deletePolicy"},
@@ -329,6 +336,13 @@ func (f *fakeAdmin) del(coll string) fakes.RESTHandler {
 		if f.deleteConflict {
 			return problemResp(409, "conflict")
 		}
+		if coll == collRayGroups {
+			for _, ray := range f.store[collRays] {
+				if ray["ray_group_id"] == id {
+					return problemResp(409, "conflict")
+				}
+			}
+		}
 		delete(f.store[coll], id)
 		return fakes.RESTResponse{Status: 204}
 	}
@@ -423,7 +437,9 @@ func (f *fakeAdmin) checkCalls(t *testing.T) {
 		if len(c.Invalid) > 0 {
 			t.Errorf("invalid request %s %s: %v", c.Request.Method, c.Request.Path, c.Invalid)
 		}
-		if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodPost && c.Request.Header.Get("If-Match") == "" {
+		// DELETE /enrollment-tokens/{id} has no If-Match in admin.yaml.
+		if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodPost && c.Request.Header.Get("If-Match") == "" &&
+			c.Operation != "deleteEnrollmentToken" {
 			t.Errorf("%s %s without If-Match", c.Request.Method, c.Request.Path)
 		}
 		if c.Request.Header.Get("Cookie") != "" {

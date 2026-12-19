@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -203,5 +205,105 @@ func TestOperatorEnvtest_FR_ADM_08(t *testing.T) {
 		if fa.obj(coll, id) != nil {
 			t.Errorf("%s %s left in the Admin API", key, id)
 		}
+	}
+}
+
+// TestInClusterRaysEnvtest_FR_ADM_08_FR_CON_01 runs a RayGroup with an
+// in-cluster ray against a real API server, which validates the
+// StatefulSet, Secret and NetworkPolicy the operator writes, its owner
+// references and the status.rays schema (ADR-0085 decision 3.4).
+func TestInClusterRaysEnvtest_FR_ADM_08_FR_CON_01(t *testing.T) {
+	c, cfg := startEnvtest(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for _, o := range []client.Object{
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "zeroray-operator"}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "zeroray-operator", Name: "sys"}, Data: map[string][]byte{"token": []byte(sysToken)}},
+	} {
+		if err := c.Create(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fa := startFakeAdmin(t)
+	t.Cleanup(func() { fa.checkCalls(t) })
+	s := Defaults().Operator
+	s.Instance, s.Namespace = "envtest", "zeroray-operator"
+	s.AdminAPI.URL = fa.URL
+	s.Tokens.SystemAdministrator.Secret = "sys"
+	s.LeaderElection.Enabled = false
+	s.Rays.Image, s.Rays.DataPlaneURL, s.Rays.PollInterval = "ghcr.io/zerorayhq/zeroray/ray:1.0.0", "https://tunnel.access.example.com", time.Second
+	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	mgr, tokens, err := NewManager(ctx, Options{Settings: s, RestConfig: cfg, Logger: log,
+		Metrics: NewMetrics(prometheus.NewRegistry()), HTTPClient: fa.Client, SkipNameValidation: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens.Refresh(ctx)
+	done := make(chan error, 1)
+	go func() { done <- mgr.Start(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Log(err)
+		}
+	}()
+
+	rg := rayGroup("team-a", "edge")
+	rg.Spec.Rays = &v1alpha1.InClusterRays{Replicas: 1,
+		DataPlaneCA: &v1alpha1.InClusterRayDataPlaneCA{ConfigMapKeyRef: v1alpha1.KeySelector{Name: "dp-ca", Key: "ca.crt"}}}
+	if err := c.Create(ctx, rg); err != nil {
+		t.Fatal(err)
+	}
+	var sec corev1.Secret
+	eventually(t, "enrollment token in the Secret", func() bool {
+		err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "edge-ray-enrollment"}, &sec)
+		return err == nil && len(sec.Data["edge-ray-0"]) > 0
+	})
+	var sts appsv1.StatefulSet
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "edge-ray"}, &sts); err != nil {
+		t.Fatalf("StatefulSet: %v", err)
+	}
+	var np networkingv1.NetworkPolicy
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "edge-ray"}, &np); err != nil {
+		t.Fatalf("NetworkPolicy: %v", err)
+	}
+	if metav1.GetControllerOf(&sts) == nil || metav1.GetControllerOf(&sec) == nil || metav1.GetControllerOf(&np) == nil {
+		t.Fatal("objects without the RayGroup as controller")
+	}
+	fa.enroll(string(sec.Data["edge-ray-0"]), "edge-ray-0")
+	get := func() *v1alpha1.RayGroup {
+		var o v1alpha1.RayGroup
+		_ = c.Get(ctx, client.ObjectKeyFromObject(rg), &o)
+		return &o
+	}
+	eventually(t, "RayGroup Ready with its ray online", func() bool {
+		o := get()
+		return meta.IsStatusConditionTrue(o.Status.Conditions, v1alpha1.ConditionReady) && len(o.Status.Rays) == 1 &&
+			o.Status.Rays[0].State == rayStateOnline
+	})
+	eventually(t, "used token removed from the Secret", func() bool {
+		err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "edge-ray-enrollment"}, &sec)
+		v, ok := sec.Data["edge-ray-0"]
+		return err == nil && ok && len(v) == 0
+	})
+	// A StatefulSet deleted elsewhere is put back.
+	if err := c.Delete(ctx, &sts); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "StatefulSet recreated", func() bool {
+		var again appsv1.StatefulSet
+		return c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "edge-ray"}, &again) == nil && again.UID != sts.UID
+	})
+	groupID := get().Status.ID
+	if err := c.Delete(ctx, rg); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "RayGroup gone", func() bool { return c.Get(ctx, client.ObjectKeyFromObject(rg), &v1alpha1.RayGroup{}) != nil })
+	if fa.obj(collRayGroups, groupID) != nil || fa.count(collRays) != 0 || len(fa.revoked) != 1 {
+		t.Fatalf("after delete: group %v, rays %d, revoked %v", fa.obj(collRayGroups, groupID), fa.count(collRays), fa.revoked)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "edge-ray-enrollment"}, &sec); err == nil {
+		t.Fatal("the enrollment Secret is left")
 	}
 }

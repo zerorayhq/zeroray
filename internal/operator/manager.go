@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -228,8 +230,15 @@ func Register(ctx context.Context, mgr manager.Manager, rec events.EventRecorder
 			Settings: s, Instance: instance, Metrics: m, Log: log, kind: k}
 	}
 	own := builder.WithPredicates(ownPredicate())
+	// The StatefulSet and NetworkPolicy of in-cluster rays (ADR-0085
+	// decision 3.4): a change made elsewhere to their spec, or their
+	// deletion, is put back at once.
+	owned := builder.WithPredicates(predicate.GenerationChangedPredicate{})
 	if err := ctrl.NewControllerManagedBy(mgr).Named("raygroup").
-		For(&v1alpha1.RayGroup{}, own).Complete(newRec(rayGroupKind{})); err != nil {
+		For(&v1alpha1.RayGroup{}, own).
+		Owns(&appsv1.StatefulSet{}, owned).
+		Owns(&networkingv1.NetworkPolicy{}, owned).
+		Complete(newRec(rayGroupKind{})); err != nil {
 		return err
 	}
 	if err := ctrl.NewControllerManagedBy(mgr).Named("accesspolicy").
