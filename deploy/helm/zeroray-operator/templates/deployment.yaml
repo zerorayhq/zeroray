@@ -1,0 +1,165 @@
+{{- include "zeroray-operator.validate" . }}
+{{- $name := include "zeroray-operator.fullname" . }}
+{{- $ns := include "zeroray-operator.namespace" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray-operator.labels" . | nindent 4 }}
+spec:
+  # Two replicas with leader election (ADR-0085 decision 10): one
+  # reconciles, the other takes over when its Lease expires.
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      {{- include "zeroray-operator.selectorLabels" . | nindent 6 }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        {{- include "zeroray-operator.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/part-of: zeroray
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      affinity:
+        {{- if .Values.affinity }}
+        {{- toYaml .Values.affinity | nindent 8 }}
+        {{- else }}
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "zeroray-operator.selectorLabels" . | nindent 20 }}
+        {{- end }}
+      containers:
+        - name: operator
+          image: {{ include "zeroray-operator.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: ZERORAY_CONFIG
+              value: /etc/zeroray/config/operator.yaml
+            - name: ZERORAY_OPERATOR_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          {{- if .Values.metrics.enabled }}
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+              protocol: TCP
+          {{- end }}
+          # The image has no HTTP client: the probes run the binary's own
+          # healthcheck against its observability listener (ADR-0008).
+          readinessProbe:
+            exec:
+              command: ["/usr/local/bin/operator", "healthcheck"]
+            periodSeconds: 10
+            timeoutSeconds: 8
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command: ["/usr/local/bin/operator", "healthcheck", "-live"]
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 8
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: config
+              mountPath: /etc/zeroray/config
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            {{- if or .Values.adminApi.ca.configMap .Values.adminApi.ca.secret }}
+            - name: admin-ca
+              mountPath: /etc/zeroray/admin-ca
+              readOnly: true
+            {{- end }}
+            {{- if .Values.metrics.enabled }}
+            - name: metrics-tls
+              mountPath: /etc/zeroray/tls/metrics
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $name }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+        {{- if .Values.adminApi.ca.configMap }}
+        - name: admin-ca
+          configMap:
+            name: {{ .Values.adminApi.ca.configMap }}
+            items:
+              - key: {{ .Values.adminApi.ca.key }}
+                path: {{ .Values.adminApi.ca.key }}
+        {{- else if .Values.adminApi.ca.secret }}
+        - name: admin-ca
+          secret:
+            secretName: {{ .Values.adminApi.ca.secret }}
+            items:
+              - key: {{ .Values.adminApi.ca.key }}
+                path: {{ .Values.adminApi.ca.key }}
+        {{- end }}
+        {{- if .Values.metrics.enabled }}
+        - name: metrics-tls
+          secret:
+            secretName: {{ .Values.metrics.tlsSecret }}
+        {{- end }}
+{{- if gt (int .Values.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray-operator.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "zeroray-operator.selectorLabels" . | nindent 6 }}
+{{- end }}

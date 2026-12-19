@@ -1,0 +1,182 @@
+# Default values of the ZeroRay operator chart (ADR-0085 decision 10,
+# FR-ADM-08). The operator reconciles the custom resources of zeroray.io
+# through Admin API v1 with two API tokens; it imports nothing else of
+# ZeroRay. Configuration reference: cmd/operator/README.md.
+
+# Instance name of this operator (required, a lowercase DNS label). It is
+# the first part of the managed_by.id of every resource the operator writes
+# (<instance>-<suffix>/<namespace>/<Kind>/<name>), so it must be unique per
+# cluster and installation: two operators with the same instance name adopt,
+# rewrite and delete each other's resources (ADR-0085 owner decision 3).
+# The chart refuses to render without it.
+instance: ""
+# Suffix the operator appends to the instance name: kube-system-uid
+# (default, "-<UID of the kube-system namespace>", read by the operator at
+# start), none, or an explicit DNS label, for example the old UID after the
+# cluster was rebuilt. Do not use none unless the instance name alone is
+# unique across every cluster that manages this installation.
+instanceSuffix: kube-system-uid
+
+# Name of the namespaced objects of this release and of the cluster-scoped
+# RBAC objects. Change it for a second operator in the same cluster (with
+# crds.install=false and rbac.userRoles.enabled=false on one of the two).
+fullnameOverride: zeroray-operator
+
+# Namespace of the operator (Deployment, token Secrets, leader election
+# Lease). Empty means the release namespace. createNamespace creates it with
+# the Pod Security labels below and keeps it on uninstall.
+namespace: ""
+createNamespace: false
+podSecurity: restricted
+
+# Namespaces whose Application, AccessPolicy and RayGroup objects the
+# operator manages, each with its own Role (ADR-0085 decision 10: watching
+# the whole cluster is opt-in). ClusterAccessPolicy objects are always
+# watched. Either list namespaces here or set clusterWide=true.
+watchNamespaces: []
+# Watch every namespace with one ClusterRole instead of a Role per
+# namespace. The operator may then read Secrets and ConfigMaps in every
+# namespace (spec.valuesFrom).
+clusterWide: false
+
+# Periodic drift check of every custom resource (at least 1m).
+resyncPeriod: 10m
+
+adminApi:
+  # Base URL of Admin API v1, https only (NFR-SEC-01), for example
+  # https://admin.example.com/api/admin/v1. Required.
+  url: ""
+  # Timeout of one request.
+  timeout: 30s
+  # PEM bundle trusted for the Admin API in addition to the system roots,
+  # from a ConfigMap or a Secret in the operator namespace (key below).
+  # Set at most one of the two names.
+  ca:
+    configMap: ""
+    secret: ""
+    key: ca.crt
+
+# The two API tokens (ADR-0085 decision 7, separation of duties of section
+# 5.9): Secrets in the operator namespace, created by the administrator
+# (Admin API createApiToken, expiry at most 365 days). The operator's
+# ServiceAccount may read exactly these two Secrets there and nothing else.
+# Either may be empty; the kinds it serves then report Synced=False, reason
+# Forbidden. At least one is required.
+tokens:
+  # Applications (except the policy assignment) and ray groups.
+  systemAdministrator:
+    secret: zeroray-operator-system-administrator
+    key: token
+  # AccessPolicy, ClusterAccessPolicy and the policy assignment of
+  # applications.
+  policyAdministrator:
+    secret: zeroray-operator-policy-administrator
+    key: token
+  # How often the Secrets are read again (rotation without a restart).
+  refreshInterval: 30s
+
+# External ray groups (not managed by a custom resource) that Applications
+# may use through rayGroupRef.id, each with the namespaces it admits
+# (ADR-0085 decision 3.1). allowedNamespaces absent admits no namespace, {}
+# admits every namespace, otherwise a label selector on namespaces:
+#   - id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a74
+#     allowedNamespaces:
+#       matchLabels: {zeroray.io/datacenter-access: "true"}
+externalRayGroups: []
+
+# Existing Admin API resources that a named custom resource may adopt with
+# the annotation zeroray.io/adopt-id (ADR-0085 decision 6, case 2). Only the
+# cluster administrator sets this list:
+#   - id: 0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a72
+#     kind: Application         # Application, AccessPolicy, ClusterAccessPolicy or RayGroup
+#     namespace: team-a         # empty for ClusterAccessPolicy
+#     name: crm
+adoption: []
+
+leaderElection:
+  enabled: true
+
+# Two replicas with leader election: one reconciles, the other takes over.
+replicas: 2
+podDisruptionBudget:
+  minAvailable: 1
+
+image:
+  repository: ghcr.io/zerorayhq/zeroray/operator
+  # Empty means the chart's appVersion.
+  tag: ""
+  # sha256:<64 hex> pins the image by digest (ADR-0048).
+  digest: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+logLevel: info
+# Extra configuration merged over the rendered operator.yaml (keys as in the
+# binary's YAML configuration, cmd/operator/README.md).
+config: {}
+
+crds:
+  # Install and upgrade the CRDs with the chart (templates, not crds/, so
+  # that helm upgrade updates them). They carry helm.sh/resource-policy:
+  # keep, so uninstalling never deletes custom resources. false leaves the
+  # CRDs to the cluster administrator (api/crd in the repository).
+  install: true
+
+rbac:
+  # Aggregated ClusterRoles for people (ADR-0085 decision 7):
+  # zeroray-application-editor (Application, RayGroup; aggregated into the
+  # built-in admin and edit roles), zeroray-viewer (every zeroray.io kind,
+  # read only; aggregated into view) and zeroray-policy-editor (AccessPolicy,
+  # ClusterAccessPolicy; never aggregated, bind it explicitly, because policy
+  # authoring is the Policy Administrator's duty). None of them grants the
+  # status subresource: the operator trusts .status.id of its own objects
+  # (ADR-0085, amendments of 2026-12-19, item 9.1a).
+  userRoles:
+    enabled: true
+    aggregate: true
+
+networkPolicy:
+  enabled: true
+  # Egress to the Admin API: the ports (the Service port and, because
+  # NetworkPolicies see the pod port after the Service translation, the
+  # control plane's pod port) and the destinations as NetworkPolicy "to"
+  # entries. Empty "to" allows any destination on these ports.
+  adminApi:
+    ports: [443, 10443]
+    to: []
+  # Egress to the Kubernetes API server (443 for kubernetes.default.svc,
+  # 6443 on K3s after the Service translation).
+  apiServer:
+    ports: [443, 6443]
+    to: []
+
+# Observability listener (/metrics, /healthz, /readyz; api/spec/
+# observability.md). By default it binds 127.0.0.1:9090 and only the exec
+# probes reach it. enabled serves it on :9090 with TLS for scrapers.
+metrics:
+  enabled: false
+  port: 9090
+  # kubernetes.io/tls Secret in the operator namespace with the listener
+  # certificate; required when enabled.
+  tlsSecret: ""
+  # NetworkPolicy "from" entries for the scrapers; required when enabled.
+  scrapeFrom: []
+  # A ServiceMonitor for the Prometheus Operator (FR-MON-04), off by
+  # default and rendered only when switched on. tlsConfig is passed as is
+  # (for example ca, serverName).
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}
+    tlsConfig: {}
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+nodeSelector: {}
+tolerations: []
+# Empty prefers spreading the replicas over nodes.
+affinity: {}

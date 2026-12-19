@@ -1,0 +1,61 @@
+{{- /*
+The operator only dials out: DNS, the Kubernetes API server and the Admin
+API. Nothing reaches it, except scrapers with metrics.enabled.
+*/ -}}
+{{- if .Values.networkPolicy.enabled }}
+{{- include "zeroray-operator.validate" . }}
+{{- $np := .Values.networkPolicy }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "zeroray-operator.fullname" . }}
+  namespace: {{ include "zeroray-operator.namespace" . }}
+  labels:
+    {{- include "zeroray-operator.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "zeroray-operator.selectorLabels" . | nindent 6 }}
+  policyTypes: ["Ingress", "Egress"]
+  {{- if not .Values.metrics.enabled }}
+  ingress: []
+  {{- else }}
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.metrics.port }}
+      from:
+        {{- toYaml .Values.metrics.scrapeFrom | nindent 8 }}
+  {{- end }}
+  egress:
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+    - ports:
+        {{- range $np.apiServer.ports }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+      {{- with $np.apiServer.to }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    - ports:
+        {{- range $np.adminApi.ports }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+      {{- with $np.adminApi.to }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}
