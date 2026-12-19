@@ -527,9 +527,19 @@ leave open; none changes a decision.
    `{}`; it does not keep unknown fields, so nothing set inline in it is stored. Write-only members must be
    strings, because their values come from Secret keys.
 9. **Operator details** settled with the operator core (#313, WS1):
-   1. **No `policyRef`.** Without `policyRef` the operator never touches the application's policy assignment
-      (it neither assigns nor clears one). Such an application is denied (section 7.4 rule 5), so it reports
-      `Ready=False`, reason `NoPolicy`.
+   1. **No `policyRef`, and withdrawn consent.** The declared state is authoritative for the assignment of an
+      application this operator manages. Without `policyRef` the operator clears the assignment (with the
+      Policy Administrator token, `If-Match` and the ownership check of decision 6), so the application is
+      denied (section 7.4 rule 5) and reports `Ready=False`, reason `NoPolicy`. When a referenced policy is no
+      longer allowed in the application's namespace (a ClusterAccessPolicy's `allowedNamespaces` or the
+      namespace's labels change), the operator likewise clears the assignment and reports `PolicyNotAllowed`:
+      consent can be withdrawn. Without the Policy Administrator token it cannot clear and reports
+      `Forbidden`. This narrows decision 6's "nothing is written" for `PolicyNotAllowed` to the policy itself.
+   1a. **Status is operator-only.** The operator trusts `.status.id` of its own custom resources, so only the
+      operator's service account may write the `status` subresource of `zeroray.io` kinds; the chart grants
+      `*/status` to no user role, and the guide says so. As defence in depth, before using a referenced
+      policy's or ray group's `.status.id` the operator reads that object and requires its `managed_by` to be
+      the referenced custom resource's marker; an external ray group ID is checked against the allowlist.
    2. **Condition reasons besides those of decision 6.** A true `Synced` has reason `Synced`. `Ready` has
       reason `Ready` when true, otherwise `NotSynced` (`Synced` is not true), `Disabled` (a disabled policy
       kind), `NoPolicy` (item 1) or `DependencyNotReady` (a referenced ray group or policy is not ready). The
