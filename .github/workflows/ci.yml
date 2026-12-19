@@ -58,6 +58,7 @@ jobs:
         run: |
           assets=$(deploy/ci/envtest-assets.sh)
           echo "KUBEBUILDER_ASSETS=$assets" >> "$GITHUB_ENV"
+          echo "ZERORAY_REQUIRE_ENVTEST=1" >> "$GITHUB_ENV"
       # Testcontainers starts PostgreSQL on the runner's Docker daemon; with
       # CI set, the PostgreSQL tests fail instead of skipping without Docker.
       - name: Unit and contract tests

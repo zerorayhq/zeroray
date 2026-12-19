@@ -247,6 +247,7 @@ jobs:
         run: |
           assets=$(deploy/ci/envtest-assets.sh)
           echo "KUBEBUILDER_ASSETS=$assets" >> "$GITHUB_ENV"
+          echo "ZERORAY_REQUIRE_ENVTEST=1" >> "$GITHUB_ENV"
       # Both steps always run, so a failure in one still leaves the events of
       # the other for the report; the job fails if either failed.
       - name: Unit and contract tests

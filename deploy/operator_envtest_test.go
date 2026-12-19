@@ -18,8 +18,8 @@ import (
 // amendments of 2026-12-19, items 9.1a and 9.5).
 func TestOperatorChartOnAPIServer_FR_ADM_08(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		if os.Getenv("CI") == "true" {
-			t.Fatal("KUBEBUILDER_ASSETS is not set in CI; the workflow must export KUBEBUILDER_ASSETS=$(deploy/ci/envtest-assets.sh)")
+		if os.Getenv("ZERORAY_REQUIRE_ENVTEST") == "1" {
+			t.Fatal("KUBEBUILDER_ASSETS is not set but ZERORAY_REQUIRE_ENVTEST=1; export KUBEBUILDER_ASSETS=$(deploy/ci/envtest-assets.sh)")
 		}
 		t.Skip("KUBEBUILDER_ASSETS is not set; export KUBEBUILDER_ASSETS=$(deploy/ci/envtest-assets.sh)")
 	}
