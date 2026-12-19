@@ -66,6 +66,10 @@ and without a watch scope.
 | `crds.install` | `true` | CRDs in `templates/` with `helm.sh/resource-policy: keep`. `false` leaves them to the cluster administrator. |
 | `rbac.userRoles.enabled`, `rbac.userRoles.aggregate` | `true`, `true` | The ClusterRoles for people (below). |
 | `networkPolicy.*` | on | Egress only: DNS, the API server (`apiServer.ports`, `apiServer.to`) and the Admin API (`adminApi.ports`, `adminApi.to`). See [Hardening the egress](#hardening-the-egress). |
+| `rays.image.*` | `ghcr.io/zerorayhq/zeroray/ray`, the chart's `appVersion` | Default image of in-cluster rays (`spec.rays` of a RayGroup); `digest` pins it. |
+| `rays.dataPlaneURL` | empty | Default data plane URL of in-cluster rays (`https://host[:port]`); `spec.rays.dataPlaneURL` overrides it. Without either, a RayGroup with `spec.rays` reports `InvalidSpec`. |
+| `rays.enrollmentTokenLifetime`, `rays.pollInterval` | `1h`, `10s` | Lifetime of each single-use enrollment token (5m to 24h) and how often a group whose rays are not all online is checked. |
+| `rays.networkPolicy.*` | on | NetworkPolicy of the rays: no ingress, egress to DNS (`dns.ports`, `dns.to`, default the `kube-dns` pods), the data plane (`dataPlane.ports`, `dataPlane.to`) and the RayGroup's own namespace. An in-cluster data plane needs its pod port in `dataPlane.ports` too. |
 | `metrics.*` | off | Serve `/metrics` on `:9090` with TLS (`metrics.tlsSecret`) for the scrapers in `metrics.scrapeFrom`, with a Service and, switched on separately, a `ServiceMonitor`. Off, the listener binds `127.0.0.1` and only the exec probes reach it. |
 | `fullnameOverride` | `zeroray-operator` | Name of the objects; change it for a second operator in the same cluster (and set `crds.install=false` and `rbac.userRoles.enabled=false` on one of them). |
 | `namespace`, `createNamespace` | release namespace, `false` | The operator's namespace; `createNamespace` renders it as a `Namespace` with the Pod Security labels, kept on uninstall. Turn it on only when the namespace does not exist yet: for the release namespace itself, use `helm --create-namespace` instead and label it yourself. |
@@ -100,7 +104,7 @@ does the same for the Admin API (the `zeroray` chart sets it to the control plan
 
   | Where | Rules |
   | --- | --- |
-  | each namespace of `watchNamespaces` (Role) | `applications`, `accesspolicies`, `raygroups`: get, list, watch, update, patch; their `status`: get, update, patch; `secrets`, `configmaps`: get, list, watch (`valuesFrom`); events: create, patch |
+  | each namespace of `watchNamespaces` (Role) | `applications`, `accesspolicies`, `raygroups`: get, list, watch, update, patch; their `status`: get, update, patch; `secrets`, `configmaps`: get, list, watch (`valuesFrom`); events: create, patch; in-cluster rays: `statefulsets`, `networkpolicies`: get, list, watch, create, update, delete; `secrets`: create, update, delete (the enrollment Secret `<raygroup>-ray-enrollment`); `persistentvolumeclaims`: get; `raygroups/finalizers`: update |
   | cluster (ClusterRole) | `clusteraccesspolicies` and their `status`; `namespaces`: get, list, watch (`allowedNamespaces` selectors, the `kube-system` UID) |
   | `default` (Role) | events of cluster-scoped objects |
   | operator namespace (Role) | `secrets`: get, only the two token Secrets by name; `leases`: create, and get and update of the operator's Lease; events |

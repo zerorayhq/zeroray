@@ -18,10 +18,29 @@ Secrets, the leader election Lease and Events.
 - apiGroups: ["zeroray.io"]
   resources: ["applications/status", "accesspolicies/status", "raygroups/status"]
   verbs: ["get", "update", "patch"]
+# Owner references with blockOwnerDeletion on the objects of in-cluster rays.
+- apiGroups: ["zeroray.io"]
+  resources: ["raygroups/finalizers"]
+  verbs: ["update"]
 # spec.valuesFrom of Applications.
 - apiGroups: [""]
   resources: ["secrets", "configmaps"]
   verbs: ["get", "list", "watch"]
+# In-cluster rays of a RayGroup (ADR-0085 decisions 3.4 and 10): the
+# StatefulSet, the enrollment Secret <raygroup>-ray-enrollment, the
+# NetworkPolicy, and reading the identity volume claims (lost volume).
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["create", "update", "delete"]
+- apiGroups: ["apps"]
+  resources: ["statefulsets"]
+  verbs: ["get", "list", "watch", "create", "update", "delete"]
+- apiGroups: ["networking.k8s.io"]
+  resources: ["networkpolicies"]
+  verbs: ["get", "list", "watch", "create", "update", "delete"]
+- apiGroups: [""]
+  resources: ["persistentvolumeclaims"]
+  verbs: ["get"]
 - apiGroups: ["events.k8s.io"]
   resources: ["events"]
   verbs: ["create", "patch"]
