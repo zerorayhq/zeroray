@@ -139,8 +139,8 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
    - **Finalizer** `zeroray.io/finalizer` is added before the first create.
    - **Identity and adoption.** Every resource the operator writes carries
      `managed_by: {tool: kubernetes-operator, id: <instance>/<namespace>/<Kind>/<name>}`. `<instance>` is the
-     operator's configured instance name, unique per installation (owner decision 3, which also covers why a
-     collision is a security risk), and `<namespace>` is empty for cluster-scoped kinds. Before a create, the
+     operator's configured instance name, unique per cluster and installation (owner decision 3, which also
+     covers why a collision is a security risk and what happens when a cluster is rebuilt), and `<namespace>` is empty for cluster-scoped kinds. Before a create, the
      operator lists the collection with `managed_by_tool` and `managed_by_id`. If it finds exactly one match
      that passes the client-side check below, it adopts it: either the operator crashed after the create and
      before it wrote the ID, or an administrator handed the resource over (case 1 below). More than one match
@@ -272,14 +272,14 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
    implementation of #320). One tool owns a resource. Both are thin clients of Admin API v1 and share its
    compatibility promise. The provider suits infrastructure as code outside the cluster, and the operator suits
    GitOps inside it. The operator never writes a resource that another tool's marker claims (decision 6).
-   **Provider follow-up** (WS1, provider repository, #320, not part of this change): the provider sets
-   `managed_by {tool: opentofu, id: <managed_by_id>}` on the resources it creates. `managed_by_id` is one value
+   **Provider side** (WS1, provider repository, implemented in #320 and merged to the provider's `main`): the
+   provider sets `managed_by {tool: opentofu, id: <managed_by_id>}` on the resources it creates. `managed_by_id` is one value
    per provider configuration (a provider-level attribute), because a provider cannot see the resource
    addresses of the configuration that uses it. The provider shows `managed_by` as a computed attribute and
    warns in the plan when it would change a resource whose marker names another tool, or `opentofu` with
    another configuration's `managed_by_id`. Two OpenTofu configurations that manage the same ZeroRay
-   installation therefore need different `managed_by_id` values. Its coverage file and `TestAdminAPICoverage`
-   pick up the two new list filters when it moves to `admin.yaml` 1.1.0.
+   installation therefore need different `managed_by_id` values. Its coverage file was updated for `admin.yaml`
+   1.1.0, and its acceptance test covers the marker on k3d.
 
 10. **Packaging.**
     - A new chart, `deploy/helm/zeroray-operator`, installs the operator into any cluster that can reach the
@@ -373,7 +373,10 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
       7. Delete everything, and require that nothing is left in the API and that the in-cluster ray is revoked.
     - **Feature tour** (ADR-0061): a new area `kubernetes` (`test/e2e/tour/catalogue/kubernetes.yaml`,
       `scenarios/kubernetes/`) with operator application, in-cluster ray group, Ingress and the managed-resource
-      warning in the admin UI. Each feature is `status: planned` until its phase lands.
+      warning in the admin UI. Each feature is added to the catalogue as an active feature when its phase
+      lands, not earlier as a `status: planned` placeholder, so the feature tour release gate (NFR-QA-02,
+      `--require-all-pass`) does not block releases made before v1.0. The milestone v1.0 release gate
+      (specification section 11) requires the features for FR-ADM-08 and FR-ADM-09 to be active and to pass.
 
 13. **Phased delivery.** Each phase is one or more pull requests with its own issue (milestone v1.0):
 
@@ -386,13 +389,14 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
     | 4 | #315 | WS1, WS0, WS12 | Ingress adapter |
     | 5 | #316 | WS13, WS7 | Guide with examples and the feature tour scenarios |
 
-14. **Specification.** When this ADR is accepted, WS0 adds to section 3.8 or a new section:
+14. **Specification.** On acceptance, WS0 added these as section 3.9 of the specification, with the
+    milestone v1.0 release gate in section 11:
     - **FR-ADM-08:** ZeroRay applications, policies and ray groups can be managed as Kubernetes custom
       resources through an operator that uses only Admin API v1.
-    - **FR-ADM-09:** An Ingress of class `zeroray` publishes a Service as a ZeroRay application under the
-      guards of decision 11.
+    - **FR-ADM-09:** An Ingress of the operator's Ingress class (decision 11) publishes a Service as a ZeroRay
+      application under the guards of decision 11.
 
-    It also adds the operator's paths to section 10 (WS1: `cmd/operator/`, `internal/operator/`; WS12:
+    It also added the operator's paths to section 10 (WS1: `cmd/operator/`, `internal/operator/`; WS12:
     `deploy/helm/zeroray-operator/`; WS0: `api/crd/`, `internal/contracts/crdgen/`). No pull request of phase 2
     or later (#313 onwards) merges operator, generator or chart code before the specification carries these
     section 10 paths and FR-ADM-08 and FR-ADM-09, so path ownership and requirement traceability cover it from
@@ -452,7 +456,12 @@ ADR with the proposed answers to the others on 2026-12-19 (decision cards in the
    fails to render when the value is not set, and the guide warns against disabling the suffix or reusing a
    name across clusters. Uniqueness is security-relevant: two operators with the same instance name, for
    example in two clusters, produce the same `id` for CRs with the same namespace, kind and name, so each
-   would adopt, rewrite and delete the other's resources.
+   would adopt, rewrite and delete the other's resources. The name must therefore be unique per cluster and
+   installation: the suffix separates clusters, but two operators in the same cluster still need different
+   instance names. The suffix changes when a cluster is rebuilt or its custom resources are restored into a new
+   cluster, so the new operator no longer finds the resources of the old one. The guide covers this case: set
+   the suffix explicitly to the old value, or hand the resources over to the new instance through the marker
+   (decision 6, case 1).
 4. **Custom hostnames: out of scope for 1.0** (#308 gap 1). Applications keep `<slug>.<base-domain>`
    (FR-ACC-02). Custom hostnames, with per-host ACME certificates and DNS guidance, are a separate feature
    request later.

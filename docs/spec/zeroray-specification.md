@@ -63,7 +63,7 @@ ZeroRay was specified and implemented by AI agents (see section 12) under the di
 
 ## 3. Requirements
 
-Each requirement has a stable ID that workstreams, tests and commits reference. Priority: **M** = walking skeleton (milestone M1), **V1** = required for version 1, **L** = later, designed for but not built in version 1, **R** = exit criterion of a release gate such as v0.1.0 (section 11): built now and checked by that gate's release checklist, outside the strict V1 traceability gate until its evidence can be collected automatically.
+Each requirement has a stable ID that workstreams, tests and commits reference. Priority: **M** = walking skeleton (milestone M1), **V1** = required for version 1, **L** = later, designed for but not built in version 1, **R** = exit criterion of a release gate, release v0.1.0 or milestone v1.0 (section 11): built now and checked by that gate's release checklist, outside the strict V1 traceability gate until its evidence can be collected automatically.
 
 Time-limited access with an approval workflow (FR-POL-08 to FR-POL-10, FR-ADM-05, FR-AUD-05) was added by owner decision on 3 Dec 2026 (#54) with priority L: it is designed in [ADR-0069](../adr/0069-time-limited-access-requests.md) and its contracts are in `api/`, and it is built after release 1.0, outside gates M1 to M3.
 
@@ -189,12 +189,12 @@ All are priority R (release v0.1.0). They are exit criteria of release v0.1.0 (s
 
 ### 3.9 Requirements added by owner decision on 19 Dec 2026 (Kubernetes operator)
 
-All are priority R (milestone v1.0, ADR-0085). They are delivered in the phases of ADR-0085 decision 13 (#313 to #316) and join the strict V1 traceability gate once their tests run in CI. Until then their tour features are `status: planned`.
+All are priority R: exit criteria of the milestone v1.0 release gate (section 11, ADR-0085). They are delivered in the phases of ADR-0085 decision 13 (#313 to #316) and join the strict V1 traceability gate once their tests run in CI. Their feature tour entries in the `kubernetes` area are added to the catalogue as active features when the phase that delivers them lands, not earlier as `status: planned` placeholders, so the NFR-QA-02 release gate (`--require-all-pass`) does not block releases made before v1.0.
 
 | ID | Requirement |
 | --- | --- |
 | FR-ADM-08 | ZeroRay applications, policies and ray groups can be managed as Kubernetes custom resources (`zeroray.io/v1alpha1`: `Application`, `AccessPolicy`, `ClusterAccessPolicy`, `RayGroup`) through an operator that uses only Admin API v1 with API tokens. The CRD schemas are generated from `admin.yaml`, and a coverage test accounts for every mutable Admin API resource. Every resource the operator writes carries the `managed_by` marker of its custom resource; the operator never adopts, rewrites or deletes a resource that another tool or another custom resource claims, and adopts an existing resource only after an administrator hands it over (ADR-0085 decision 6). It corrects drift with `If-Match`, reports `Synced` and `Ready` conditions with Events, reads write-only values only from Secrets and never logs or stores them, keeps the System Administrator and Policy Administrator split with two tokens, and lets an application use a policy or an external ray group only in the namespaces their owners admitted. A `RayGroup` can run its rays in the cluster with automatic enrollment, and deleting a custom resource deletes its resource in ZeroRay or, with `Retain`, releases it. Verified on k3d by the operator job of ADR-0085 decision 12. |
-| FR-ADM-09 | An Ingress of the operator's Ingress class publishes a Kubernetes Service as a ZeroRay application at `<slug>.<base-domain>`, through a generated `Application` custom resource that the Ingress owns. It requires a policy annotation that names a policy allowed in the Ingress's namespace, and it is rejected with an Event that names the rule, with nothing created, for another host, a wildcard host or no host, another path, path type or several backends, a default backend, a missing or not allowed policy, a ray group not allowed in the namespace, a namespace the class does not allow, or a remote protocol (ADR-0085 decision 11). Deleting the Ingress removes the application. Verified on k3d by the operator job of ADR-0085 decision 12. |
+| FR-ADM-09 | An Ingress of the operator's Ingress class publishes a Kubernetes Service as a ZeroRay application at `<slug>.<base-domain>`, through a generated `Application` custom resource that the Ingress owns. It requires a policy annotation that names a policy allowed in the Ingress's namespace, and it is rejected with an Event that names the rule, with nothing created, for another host, a wildcard host or no host; another path, path type or several backends; a default backend; no policy annotation, a policy that does not exist, or a policy not allowed in the namespace; a ray group not allowed in the namespace; a namespace the class does not allow; or a remote protocol (ADR-0085 decision 11). Deleting the Ingress removes the application. Verified on k3d by the operator job of ADR-0085 decision 12. |
 
 ## 4. System architecture
 
@@ -928,7 +928,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - The feature tour (ADR-0061) runs against any installation: WS13 owns its framework, catalogue schema and the `tour-coverage` CI check, and reviews the scenarios that other workstreams add.
 - Priority L (ADR-0069, outside gates M1 to M3): the access request tour scenarios are active and an end-to-end flow requests, approves, uses and revokes access on k3d; the threat model has rows for self-approval under a second login, self-approval across two identity providers (mitigated by the single approver identity provider, with the residual case recorded), approver escalation, the revocation race, and a user who edits their email or username to block an approver from deciding their requests.
 - Release v0.1.0: the feature tour runs in CI on k3d at level `full` against a profile that provides every capability the catalogue needs, on `main` and in the release workflow, together with the nightly workflow's scoped profiles for the features the k3d install cannot provide (the Prometheus Operator, the single-node installer); a release is blocked unless every feature passes in one of those runs, no feature is `planned` or `quarantined`, and every entry of `catalogue/excluded.yaml` names its reason and where it is tested (NFR-QA-02). The traceability report counts the provider repository's acceptance test results for FR-ADM-06 and FR-ADM-07.
-- Milestone v1.0 (ADR-0085): the operator guide covers installing the operator, the custom resources and the Ingress adapter with examples, the ownership marker and hand-over, the manual escape, and the residual risks of ADR-0085 (token custody, shared enrollment Secret, network access to the Admin API); the feature tour area `kubernetes` has a feature for each of FR-ADM-08 and FR-ADM-09, `status: planned` until its phase lands.
+- Milestone v1.0 (ADR-0085): the operator guide covers installing the operator, the custom resources and the Ingress adapter with examples, the ownership marker and hand-over, the manual escape, and the residual risks of ADR-0085 (token custody, shared enrollment Secret, network access to the Admin API); the feature tour area `kubernetes` has an active feature for each of FR-ADM-08 and FR-ADM-09, each added to the catalogue when its phase lands rather than as a `status: planned` placeholder, so that the NFR-QA-02 release gate does not block releases made before v1.0 (section 3.9).
 
 ## 11. Phases, milestones and integration
 
@@ -939,7 +939,7 @@ Delivery runs in four phases, each closed by a gate that is a set of automated c
 | 0. Contracts | WS0 only, serial | Repository, CI, all contracts, fakes, dev environment | **G0:** WS0 acceptance criteria; owner approves the contracts and section 13 decisions |
 | 1. Walking skeleton | WS1, WS2, WS3, WS4, WS5, WS8, WS11, WS12, WS13 in parallel | The thinnest slice of flow A and flow C on real components: Keycloak login, user and group rules, one HTTP application through one ray, token enrollment, Helm install on k3d, audit of access events | **M1:** end-to-end test of flows A and C passes on k3d; all requirements marked M have a passing test |
 | 2. Feature complete | All of WS1 to WS13 in parallel | Remaining rule types and webhook, multi-IdP and Entra ID, remote protocols, admin UI, audit chain and SIEM, certificates and ACME, observability, ray groups, role separation | **M2:** every workstream's acceptance criteria pass; all V1 requirements have a passing test; threat-model review done |
-| 3. Hardening and release | WS12 and WS13 lead; others fix findings | HA and upgrade drills, load test, security test pass, documentation, release packaging | **M3:** load and failover tests pass; no open high security finding; guides complete; release 1.0 tagged |
+| 3. Hardening and release | WS12 and WS13 lead; others fix findings | HA and upgrade drills, load test, security test pass, documentation, release packaging | **M3:** load and failover tests pass; no open high security finding; guides complete; milestone v1.0 criteria below pass; release 1.0 tagged |
 
 **Release gate v0.1.0** (owner decision of 4 Dec 2026, #155). Release v0.1.0 is the first stable release. It is tagged only when all of the following pass; WS13 checks the gate and the release workflow enforces the automated parts. It does not replace gate M3, which still tags release 1.0.
 
@@ -949,6 +949,11 @@ Delivery runs in four phases, each closed by a gate that is a set of automated c
 4. Prometheus metrics, alert rules and the Grafana dashboards work out of the box with the Helm charts (FR-MON-04, FR-MON-05).
 5. CI and the k3d end-to-end workflow are green on `main` for the release commit; no test is skipped or quarantined because it is flaky.
 6. The release images pass the vulnerability scan (owner decision of 5 Dec 2026, ADR-0078): no image the release publishes, for linux/amd64 or linux/arm64, has a known vulnerability of severity CRITICAL with a fix available that a reviewed, unexpired exception does not cover; the scan report is attached to the release.
+
+**Milestone v1.0** (owner decision of 19 Dec 2026, #272, ADR-0085). Release 1.0 is tagged only when gate M3 and all of the following pass; WS13 checks them with the gate:
+
+1. FR-ADM-08 and FR-ADM-09 pass in the operator k3d job of ADR-0085 decision 12, in CI on the release commit.
+2. The feature tour area `kubernetes` has active features for FR-ADM-08 and FR-ADM-09, and they pass in the release run of the feature tour (NFR-QA-02).
 
 **Integration rules**
 
