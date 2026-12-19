@@ -814,7 +814,9 @@ print(",".join(t["id"] for t in json.load(sys.stdin)["items"]))')" ]] \
   log "in-cluster rays: flow A through application rays-echo (deploy/ci/operatorflow)"
   # shellcheck disable=SC1090 # the settings file k3d-install.sh wrote
   ( set -a; . "$E2E_ENV_FILE"; set +a
-    cd "$ROOT" && go run ./deploy/ci/operatorflow -app "$app" -slug "$RAYS_SLUG" ) \
+    # The application does not inject identity headers, so the default
+    # expectation (X-Zeroray-User) cannot appear: look for the echo title.
+    cd "$ROOT" && go run ./deploy/ci/operatorflow -app "$app" -slug "$RAYS_SLUG" -expect "ZeroRay tour kit echo" ) \
     || die "flow A through the in-cluster rays failed"
 
   log "in-cluster rays: scaling to 1"
