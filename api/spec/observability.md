@@ -85,8 +85,9 @@ because `/readyz` and every scrape of `zeroray_<component>_ready` run the checks
 zeroray_<component>_<name>_<unit>[_total]
 ```
 
-- `<component>` is `controlplane`, `dataplane` or `ray`. Code shared by several binaries registers its
-  metrics under the component of the binary it runs in.
+- `<component>` is `controlplane`, `dataplane`, `ray` or `operator` (the Kubernetes operator, ADR-0085,
+  section 3.5). Code shared by several binaries registers its metrics under the component of the binary it
+  runs in.
 - `<name>` is lowercase `snake_case` describing what is measured, subsystem first (for example
   `http_request_duration`, `tunnel_streams_open`).
 - `<unit>` is a base unit, plural: `seconds`, `bytes`, `ratio` (0 to 1), or omitted for counts of things.
@@ -116,6 +117,9 @@ zeroray_<component>_<name>_<unit>[_total]
   | `ray_group` | Ray group ID |
   | `endpoint` | Webhook endpoint ID or SIEM destination ID |
   | `check` | Readiness check name |
+  | `kind` | Operator only: custom resource kind, `Application`, `AccessPolicy`, `ClusterAccessPolicy`, `RayGroup` |
+  | `result` | Operator only: `synced` or a reason of a `Synced` condition that is not true (ADR-0085 decision 6) |
+  | `role` | Operator only: API token role, `system_administrator` or `policy_administrator` (ADR-0085 decision 7) |
   | `version`, `revision`, `goversion` | Only on `*_build_info` |
 
 - Labels MUST NOT contain user names or IDs, session IDs, request IDs, IP addresses, client hostnames, raw
@@ -211,6 +215,22 @@ change, additive).
 | `zeroray_ray_target_dial_failures_total` | counter | `protocol` | Failed target connections |
 | `zeroray_ray_stream_bytes_total` | counter | `stream_type` | Bytes copied in both directions |
 | `zeroray_ray_config_revision` | gauge | none | Revision number of the loaded signed configuration |
+
+### 3.5 Operator metrics
+
+The Kubernetes operator (ADR-0085, amendments of 2026-12-19, item 9) runs inside the user's cluster as its
+own binary. It exposes `zeroray_operator_build_info` and `zeroray_operator_ready{check}` as in section 3.4,
+the Go and process collectors, and the metrics below. It has no mTLS certificate of its own, so it does not
+expose `zeroray_operator_certificate_expiry_timestamp_seconds`. The conformance check of section 3.4 covers
+the three binaries of `internal/platform/metrics`; the operator's own tests check this table. Adding an
+operator metric means adding it here first (contract change, additive).
+
+| Metric | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `zeroray_operator_reconciles_total` | counter | `kind`, `result` | Reconciles by result |
+| `zeroray_operator_drift_corrections_total` | counter | `kind` | Merge patches that corrected a change made outside the operator |
+| `zeroray_operator_released_resources_total` | counter | `kind`, `reason` | Resources left in ZeroRay when their custom resource was deleted: `retained` (the Retain deletion policy cleared the marker), `claimed_elsewhere` (the marker named another tool or id), `marker_cleared` (the marker had been cleared) |
+| `zeroray_operator_api_token_expiry_timestamp_seconds` | gauge | `role` | Unix time when the operator's API token expires; absent while unknown |
 
 ## 4. Logging
 

@@ -190,11 +190,17 @@ func (c *converter) convert(n *yaml.Node, path string) (*Schema, error) {
 			// A write-only member is consumed by its parent object, which leaves
 			// it out of the spec. Reaching it here means it sits where valuesFrom
 			// cannot address it (array items, map values, the root).
-			if v.Value == "true" {
+			wo, err := yamlBool(v)
+			if err != nil {
+				return nil, fmt.Errorf("%s: writeOnly: %w", displayPath(path), err)
+			}
+			if wo {
 				return nil, fmt.Errorf("%s: a write-only schema is supported only as a member of an object outside arrays and maps", displayPath(path))
 			}
 		case "deprecated":
-			deprecated = v.Value == "true"
+			if deprecated, err = yamlBool(v); err != nil {
+				return nil, fmt.Errorf("%s: deprecated: %w", displayPath(path), err)
+			}
 		case "readOnly", "example", "examples", "title":
 			// No CRD meaning.
 		default:
@@ -242,6 +248,7 @@ func (c *converter) convert(n *yaml.Node, path string) (*Schema, error) {
 }
 
 func (c *converter) convertObject(s *Schema, n *yaml.Node, path string) error {
+	consumed := false // a declared member was removed from the spec
 	required := []string{}
 	if r := lookup(n, "required"); r != nil {
 		for _, it := range r.Content {
@@ -252,6 +259,7 @@ func (c *converter) convertObject(s *Schema, n *yaml.Node, path string) error {
 		name := kv[0].Value
 		child := join(path, name)
 		if c.skip[child] {
+			consumed = true
 			continue
 		}
 		wo, err := c.isWriteOnly(kv[1])
@@ -267,7 +275,16 @@ func (c *converter) convertObject(s *Schema, n *yaml.Node, path string) error {
 			case strings.ContainsAny(child, "[]{}"):
 				return fmt.Errorf("%s: a write-only member inside an array or a map has no valuesFrom path", displayPath(child))
 			}
+			// The value comes from a Secret key, which is a string.
+			target, err := c.derefMember(kv[1])
+			if err != nil {
+				return fmt.Errorf("%s: %w", displayPath(child), err)
+			}
+			if !hasType(target, "string") {
+				return fmt.Errorf("%s: a write-only member that is not a string is not supported (its value comes from a Secret key)", displayPath(child))
+			}
 			c.writeOnly = append(c.writeOnly, child)
+			consumed = true
 			continue
 		}
 		cs, err := c.convert(kv[1], child)
@@ -285,12 +302,23 @@ func (c *converter) convertObject(s *Schema, n *yaml.Node, path string) error {
 		}
 	}
 	if ap := lookup(n, "additionalProperties"); ap != nil {
-		switch {
-		case ap.Kind == yaml.ScalarNode && ap.Value == "false":
-			// Dropped: structural schemas prune unknown members (ADR-0085 decision 4).
-		case ap.Kind == yaml.ScalarNode && ap.Value == "true":
+		switch ap.Kind {
+		case yaml.ScalarNode:
+			open, err := yamlBool(ap)
+			if err != nil {
+				return fmt.Errorf("%s: additionalProperties: %w", displayPath(path), err)
+			}
+			if !open {
+				// Dropped: structural schemas prune unknown members (ADR-0085 decision 4).
+				break
+			}
+			if consumed {
+				// The removed write-only or excluded members would be kept as
+				// unknown fields and stored.
+				return fmt.Errorf("%s: an object with additionalProperties true cannot have write-only or excluded members", displayPath(path))
+			}
 			s.PreserveUnknown = true
-		case ap.Kind == yaml.MappingNode:
+		case yaml.MappingNode:
 			if len(s.Properties) > 0 {
 				return fmt.Errorf("%s: properties together with an additionalProperties schema", displayPath(path))
 			}
@@ -301,9 +329,12 @@ func (c *converter) convertObject(s *Schema, n *yaml.Node, path string) error {
 			s.AdditionalProperties = v
 		}
 	}
-	if len(s.Properties) == 0 && s.AdditionalProperties == nil {
-		// An object with no declared members keeps whatever it holds; a
-		// structural schema would prune it to {} otherwise.
+	if lookup(n, "properties") == nil && s.AdditionalProperties == nil {
+		// An object that declares no members keeps whatever it holds; a
+		// structural schema would prune it to {} otherwise. An object whose
+		// declared members were all removed (write-only or excluded) stays
+		// an object without properties, so the API server prunes anything
+		// set in it and no inline secret is stored.
 		s.PreserveUnknown = true
 	}
 	return nil
@@ -317,23 +348,41 @@ func (c *converter) isWriteOnly(n *yaml.Node) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if isTrue(lookup(resolved, "writeOnly")) {
-		return true, nil
+	if wo, err := writeOnlyFlag(lookup(resolved, "writeOnly")); err != nil || wo {
+		return wo, err
 	}
 	for _, alt := range lookupSeq(resolved, "oneOf") {
 		a, _, err := c.mergedRef(alt)
 		if err != nil {
 			return false, err
 		}
-		if isTrue(lookup(a, "writeOnly")) {
-			return true, nil
+		if wo, err := writeOnlyFlag(lookup(a, "writeOnly")); err != nil || wo {
+			return wo, err
 		}
 	}
 	return false, nil
 }
 
-func isTrue(n *yaml.Node) bool {
-	return n != nil && n.Kind == yaml.ScalarNode && n.Value == "true"
+// yamlBool decodes a scalar as a YAML boolean, so that every spelling YAML
+// accepts (true, True, TRUE) counts and anything else is an error.
+func yamlBool(n *yaml.Node) (bool, error) {
+	var b bool
+	if n.Kind != yaml.ScalarNode || n.Decode(&b) != nil {
+		return false, fmt.Errorf("not a boolean: %q", n.Value)
+	}
+	return b, nil
+}
+
+// writeOnlyFlag decodes an optional writeOnly keyword: absent is false.
+func writeOnlyFlag(n *yaml.Node) (bool, error) {
+	if n == nil {
+		return false, nil
+	}
+	b, err := yamlBool(n)
+	if err != nil {
+		return false, fmt.Errorf("writeOnly: %w", err)
+	}
+	return b, nil
 }
 
 // derefMember resolves $refs and, for a nullable oneOf, returns the non-null

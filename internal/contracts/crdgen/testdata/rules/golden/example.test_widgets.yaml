@@ -137,6 +137,20 @@ spec:
                   x-kubernetes-validations:
                     - rule: has(self.enabled) == has(oldSelf.enabled)
                       message: 'auth.enabled is immutable (not in WidgetUpdate): it cannot be added or removed after the create'
+                creds:
+                  description: All members are write-only, so nothing set inline is kept.
+                  type: object
+                  nullable: true
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: immutable (not in WidgetUpdate)
+                vault:
+                  description: All members of the referenced object are write-only.
+                  type: object
+                  nullable: true
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: immutable (not in WidgetUpdate)
                 document:
                   description: Kept as it is and validated by the API.
                   type: object
@@ -171,9 +185,9 @@ spec:
                     - required:
                         - id
                 valuesFrom:
-                  description: 'Values of members of the create body read from Secrets or ConfigMaps, by the member''s path in the create body (ADR-0085 decision 4). Allowed paths: `label`, `secret`, `pin`, `passcode`, `auth.token`. Write-only members (`secret`, `pin`, `passcode`, `auth.token`) come only from a Secret; their values are never stored in the custom resource, logged or returned.'
+                  description: 'Values of members of the create body read from Secrets or ConfigMaps, by the member''s path in the create body (ADR-0085 decision 4). Allowed paths: `label`, `secret`, `pin`, `passcode`, `auth.token`, `creds.key`, `vault.key`. Write-only members (`secret`, `pin`, `passcode`, `auth.token`, `creds.key`, `vault.key`) come only from a Secret; their values are never stored in the custom resource, logged or returned.'
                   type: object
-                  maxProperties: 5
+                  maxProperties: 7
                   additionalProperties:
                     description: 'Where the value comes from: exactly one of secretKeyRef and configMapKeyRef.'
                     type: object
@@ -220,10 +234,10 @@ spec:
                       - required:
                           - configMapKeyRef
                   x-kubernetes-validations:
-                    - rule: self.all(k, k in ['label', 'secret', 'pin', 'passcode', 'auth.token'])
-                      message: valuesFrom keys must be one of label, secret, pin, passcode, auth.token
-                    - rule: self.all(k, !(k in ['secret', 'pin', 'passcode', 'auth.token']) || has(self[k].secretKeyRef))
-                      message: 'write-only members come only from a Secret (secretKeyRef): secret, pin, passcode, auth.token'
+                    - rule: self.all(k, k in ['label', 'secret', 'pin', 'passcode', 'auth.token', 'creds.key', 'vault.key'])
+                      message: valuesFrom keys must be one of label, secret, pin, passcode, auth.token, creds.key, vault.key
+                    - rule: self.all(k, !(k in ['secret', 'pin', 'passcode', 'auth.token', 'creds.key', 'vault.key']) || has(self[k].secretKeyRef))
+                      message: 'write-only members come only from a Secret (secretKeyRef): secret, pin, passcode, auth.token, creds.key, vault.key'
               required:
                 - kind
                 - ownerRef
@@ -238,12 +252,20 @@ spec:
                   message: 'labels is immutable (not in WidgetUpdate): it cannot be added or removed after the create'
                 - rule: has(self.settings) == has(oldSelf.settings)
                   message: 'settings is immutable (not in WidgetUpdate): it cannot be added or removed after the create'
+                - rule: has(self.creds) == has(oldSelf.creds)
+                  message: 'creds is immutable (not in WidgetUpdate): it cannot be added or removed after the create'
+                - rule: has(self.vault) == has(oldSelf.vault)
+                  message: 'vault is immutable (not in WidgetUpdate): it cannot be added or removed after the create'
                 - rule: has(self.document) == has(oldSelf.document)
                   message: 'document is immutable (not in WidgetUpdate): it cannot be added or removed after the create'
                 - rule: '!(has(self.valuesFrom) && ''label'' in self.valuesFrom && has(self.label))'
                   message: label is set both in the spec and in valuesFrom
                 - rule: '!has(self.valuesFrom) || !self.valuesFrom.exists(k, k in [''auth.token'']) || (has(self.auth))'
                   message: valuesFrom keys auth.token need spec.auth
+                - rule: '!has(self.valuesFrom) || !self.valuesFrom.exists(k, k in [''creds.key'']) || (has(self.creds))'
+                  message: valuesFrom keys creds.key need spec.creds
+                - rule: '!has(self.valuesFrom) || !self.valuesFrom.exists(k, k in [''vault.key'']) || (has(self.vault))'
+                  message: valuesFrom keys vault.key need spec.vault
             status:
               description: Observed state, written by the operator (ADR-0085 decision 6).
               type: object

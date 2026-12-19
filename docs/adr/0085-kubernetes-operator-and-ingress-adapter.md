@@ -176,8 +176,8 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
      conditions `Synced` and `Ready`, each with `observedGeneration`. `Synced` is true when the last reconcile
      of this generation wrote the spec to ZeroRay. Otherwise its reason is one of `ApiError` (with the problem
      `code` and `detail`, never a secret), `DependencyNotReady`, `OwnershipConflict`, `PolicyNotAllowed`,
-     `RayGroupNotAllowed`, `SecretNotFound`, `ServerUnsupported`, `Unauthorized` or
-     `Forbidden`. `Ready` is true when the object is usable:
+     `RayGroupNotAllowed`, `SecretNotFound`, `ServerUnsupported`, `Unauthorized`,
+     `Forbidden` or `InvalidSpec` (added by the amendments of 2026-12-19, items 5 and 6). `Ready` is true when the object is usable:
      - Application: synced, and its ray group and policy are ready.
      - Policy kinds: synced and enabled.
      - RayGroup: synced, and with in-cluster rays at least one of them online.
@@ -505,13 +505,47 @@ leave open; none changes a decision.
    `spec.name` can take the name that another custom resource's default would produce, for example
    `team-b/web` set in namespace `team-a`. The other custom resource then fails with `ApiError` (a conflict),
    and nothing is overwritten, because the operator adopts only resources marked for that custom resource
-   (decision 6). To keep such failures local, the operator refuses an explicit name that has the form
-   `<namespace>/<anything>` for a namespace other than the custom resource's own, with `Synced=False`, reason
-   `InvalidSpec`. The guide (#316) recommends leaving `name` to the default.
+   (decision 6). To keep such failures local, the operator refuses, with `Synced=False`, reason `InvalidSpec`
+   and nothing written:
+   - any explicit `spec.name` that contains `/` and whose part before the first `/`, compared
+     case-insensitively (the API compares these names case-insensitively), is not the custom resource's own
+     namespace. A cluster-scoped kind (ClusterAccessPolicy) has no namespace, so every explicit name with a
+     `/` is refused there;
+   - on namespaced kinds (AccessPolicy, RayGroup), every explicit `spec.name` without a `/`: such a name
+     could take the default name of a ClusterAccessPolicy. An explicit name on a namespaced kind must
+     therefore start with `<own-namespace>/` (case-insensitive).
+
+   The guide (#316) recommends leaving `name` to the default.
 7. **Immutable members.** A spec member that the update schema lacks (today a policy's `kind`) is immutable in
    the CRD too (CEL `self == oldSelf`), so a change is refused at admission instead of failing in the
    reconciler.
 8. **Inline secrets.** A write-only member written inline in the spec is pruned by the API server before CEL
    rules run, so no CEL rule can reject it; strict field validation in `kubectl` rejects it as an unknown field.
    With client-side `kubectl apply` and validation turned off, the inline value still lands in the
-   `kubectl.kubernetes.io/last-applied-configuration` annotation. The guide (#316) warns against it.
+   `kubectl.kubernetes.io/last-applied-configuration` annotation. The guide (#316) warns against it. An object
+   whose declared members are all write-only (or excluded) stays an object without properties and is pruned to
+   `{}`; it does not keep unknown fields, so nothing set inline in it is stored. Write-only members must be
+   strings, because their values come from Secret keys.
+9. **Operator details** settled with the operator core (#313, WS1):
+   1. **No `policyRef`.** Without `policyRef` the operator never touches the application's policy assignment
+      (it neither assigns nor clears one). Such an application is denied (section 7.4 rule 5), so it reports
+      `Ready=False`, reason `NoPolicy`.
+   2. **Condition reasons besides those of decision 6.** A true `Synced` has reason `Synced`. `Ready` has
+      reason `Ready` when true, otherwise `NotSynced` (`Synced` is not true), `Disabled` (a disabled policy
+      kind), `NoPolicy` (item 1) or `DependencyNotReady` (a referenced ray group or policy is not ready). The
+      names are constants in the Go package of item 1 (`wellknown.go`).
+   3. **Instance suffix.** The operator, not the chart, completes its instance name: the configuration
+      `operator.instance_suffix` is `kube-system-uid` (the default: `-<UID of the kube-system namespace>` is
+      appended), `none` (nothing is appended) or an explicit DNS label (appended as `-<suffix>`, for example
+      the old UID after a cluster rebuild; owner decision 3).
+   4. **`adopt-id` on a managed object.** An `adopt-id` annotation that names an ID other than the existing
+      `.status.id` sets `Synced=False`, reason `OwnershipConflict`, and nothing is written.
+   5. **Token rotation.** The operator reads its API token Secrets again every 30 seconds (configurable) with
+      `get`; it has no `list` or `watch` permission on Secrets in its own namespace.
+   6. **Metrics.** `zeroray_operator_reconciles_total{kind,result}`,
+      `zeroray_operator_drift_corrections_total{kind}`,
+      `zeroray_operator_released_resources_total{kind,reason}` and
+      `zeroray_operator_api_token_expiry_timestamp_seconds{role}`, documented in `api/spec/observability.md`
+      section 3.5.
+   7. **Events of cluster-scoped objects.** Events about a ClusterAccessPolicy are recorded in the `default`
+      namespace, because a cluster-scoped object has no namespace of its own.

@@ -50,7 +50,10 @@ ADR-0085 decision 4, covered by the golden test `TestGoldenRules`:
   (#316) must say: never put a secret inline, always use `valuesFrom`.
 - **Immutable members.** A spec member that the update schema lacks (for example a policy's `kind`) gets the
   transition rule `self == oldSelf`; an optional one also may not be added or removed later. Members of
-  arrays are not covered: a merge patch replaces an array as a whole.
+  arrays are not covered: a merge patch replaces an array as a whole. A rule on a nested member holds only
+  while its parent object is present in both the old and the new object: removing the parent in one update
+  and adding it back with a different value in the next is admitted by the CRD, and the API decides whether
+  it accepts the change.
 - **Nullable members with a default** are refused: a Go pointer cannot tell an explicit `null` (clear) from an
   absent member (the default), so the two must mean the same.
 - **`deprecated: true`** is kept as "Deprecated." at the end of the description.

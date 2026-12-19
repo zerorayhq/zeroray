@@ -45,32 +45,49 @@ func loadCRDs(t *testing.T) map[string]*crd {
 	}
 	out := map[string]*crd{}
 	for _, f := range files {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		v1 := &apiextensionsv1.CustomResourceDefinition{}
-		if err := yaml.UnmarshalStrict(data, v1); err != nil {
-			t.Fatalf("%s: %v", f, err)
-		}
-		// The API server defaults a v1 object before it converts and validates it.
-		apiextensionsv1.SetObjectDefaults_CustomResourceDefinition(v1)
-		internal := &apiextensions.CustomResourceDefinition{}
-		if err := apiextensionsv1.Convert_v1_CustomResourceDefinition_To_apiextensions_CustomResourceDefinition(v1, internal, nil); err != nil {
-			t.Fatalf("%s: convert: %v", f, err)
-		}
-		// The internal form moves a schema that all versions share to
-		// spec.validation.
-		if len(internal.Spec.Versions) != 1 || internal.Spec.Validation == nil {
-			t.Fatalf("%s: want exactly one version with a schema", f)
-		}
-		s, err := structuralschema.NewStructural(internal.Spec.Validation.OpenAPIV3Schema)
-		if err != nil {
-			t.Fatalf("%s: structural: %v", f, err)
-		}
-		out[v1.Spec.Names.Kind] = &crd{file: f, v1: v1, internal: internal, structural: s}
+		c := loadCRD(t, f)
+		out[c.v1.Spec.Names.Kind] = c
 	}
 	return out
+}
+
+func loadCRD(t *testing.T, f string) *crd {
+	t.Helper()
+	data, err := os.ReadFile(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1 := &apiextensionsv1.CustomResourceDefinition{}
+	if err := yaml.UnmarshalStrict(data, v1); err != nil {
+		t.Fatalf("%s: %v", f, err)
+	}
+	// The API server defaults a v1 object before it converts and validates it.
+	apiextensionsv1.SetObjectDefaults_CustomResourceDefinition(v1)
+	internal := &apiextensions.CustomResourceDefinition{}
+	if err := apiextensionsv1.Convert_v1_CustomResourceDefinition_To_apiextensions_CustomResourceDefinition(v1, internal, nil); err != nil {
+		t.Fatalf("%s: convert: %v", f, err)
+	}
+	// The internal form moves a schema that all versions share to
+	// spec.validation.
+	if len(internal.Spec.Versions) != 1 || internal.Spec.Validation == nil {
+		t.Fatalf("%s: want exactly one version with a schema", f)
+	}
+	s, err := structuralschema.NewStructural(internal.Spec.Validation.OpenAPIV3Schema)
+	if err != nil {
+		t.Fatalf("%s: structural: %v", f, err)
+	}
+	return &crd{file: f, v1: v1, internal: internal, structural: s}
+}
+
+// validateCRD runs the API server's validation of a CustomResourceDefinition.
+func validateCRD(t *testing.T, c *crd) {
+	t.Helper()
+	if errs := crdvalidation.ValidateCustomResourceDefinition(context.Background(), c.internal); len(errs) > 0 {
+		t.Fatalf("%s is not a valid CRD:\n%v", c.file, errs.ToAggregate())
+	}
+	if errs := structuralschema.ValidateStructural(nil, c.structural); len(errs) > 0 {
+		t.Fatalf("%s is not structural:\n%v", c.file, errs.ToAggregate())
+	}
 }
 
 // TestCRDsPassAPIServerValidation runs the API server's own validation of
@@ -81,12 +98,7 @@ func TestCRDsPassAPIServerValidation(t *testing.T) {
 	crds := loadCRDs(t)
 	for kind, c := range crds {
 		t.Run(kind, func(t *testing.T) {
-			if errs := crdvalidation.ValidateCustomResourceDefinition(context.Background(), c.internal); len(errs) > 0 {
-				t.Fatalf("%s is not a valid CRD:\n%v", c.file, errs.ToAggregate())
-			}
-			if errs := structuralschema.ValidateStructural(nil, c.structural); len(errs) > 0 {
-				t.Fatalf("%s is not structural:\n%v", c.file, errs.ToAggregate())
-			}
+			validateCRD(t, c)
 			v := c.v1.Spec.Versions[0]
 			if c.v1.Spec.Group != v1alpha1.Group || v.Name != v1alpha1.Version || !v.Served || !v.Storage {
 				t.Errorf("%s: want served and stored %s/%s", c.file, v1alpha1.Group, v1alpha1.Version)
@@ -110,6 +122,34 @@ func TestCRDsPassAPIServerValidation(t *testing.T) {
 	if s := crds["ClusterAccessPolicy"]; s != nil && s.v1.Spec.Scope != apiextensionsv1.ClusterScoped {
 		t.Errorf("ClusterAccessPolicy must be cluster-scoped")
 	}
+	// The golden CRD of testdata/rules exercises every conversion rule, so
+	// the API server must accept it too.
+	t.Run("golden", func(t *testing.T) {
+		c := loadCRD(t, filepath.Join(rulesDir, "golden", "example.test_widgets.yaml"))
+		validateCRD(t, c)
+		// An object whose members are all write-only prunes what is set
+		// inline, so no secret is stored (ADR-0085 decision 4).
+		obj := map[string]any{
+			"apiVersion": "example.test/v1alpha1", "kind": "Widget",
+			"metadata": map[string]any{"name": "w", "namespace": "ns"},
+			"spec": map[string]any{
+				"kind":     "widget/v1",
+				"ownerRef": map[string]any{"name": "g"},
+				"creds":    map[string]any{"key": "inline-secret"},
+				"vault":    map[string]any{"key": "inline-secret"},
+			},
+		}
+		errs, stored := admit(t, c, obj)
+		if len(errs) > 0 {
+			t.Fatalf("not admitted: %v", errs)
+		}
+		spec := stored["spec"].(map[string]any)
+		for _, m := range []string{"creds", "vault"} {
+			if v, _ := spec[m].(map[string]any); len(v) != 0 {
+				t.Errorf("spec.%s keeps %v after pruning, want {}", m, v)
+			}
+		}
+	})
 }
 
 // admit runs what the API server does with a custom resource on create:
