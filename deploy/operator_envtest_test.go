@@ -18,6 +18,9 @@ import (
 // amendments of 2026-12-19, items 9.1a and 9.5).
 func TestOperatorChartOnAPIServer_FR_ADM_08(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		if os.Getenv("CI") == "true" {
+			t.Fatal("KUBEBUILDER_ASSETS is not set in CI; the workflow must export KUBEBUILDER_ASSETS=$(deploy/ci/envtest-assets.sh)")
+		}
 		t.Skip("KUBEBUILDER_ASSETS is not set; export KUBEBUILDER_ASSETS=$(deploy/ci/envtest-assets.sh)")
 	}
 	objs := mustRenderOperator(t, "--set", "createNamespace=true", "--set", "adminApi.ca.configMap=admin-ca")

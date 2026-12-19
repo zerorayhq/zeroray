@@ -7,11 +7,13 @@
 #   SKIP_BUILD=1 deploy/ci/k3d-operator.sh reuse zeroray/operator:$IMAGE_TAG
 #
 # Steps:
-#   1. Builds zeroray/operator:$IMAGE_TAG and imports it, creates two API
-#      tokens through the Admin API (System Administrator and Policy
-#      Administrator, one day) into the token Secrets, the Admin API CA into
-#      a ConfigMap, and upgrades the release with operator.enabled (the
-#      subchart zeroray-operator), watching team-a and team-b, resync 1m.
+#   1. Builds zeroray/operator:$IMAGE_TAG and imports it, then, in the order
+#      the chart READMEs document: upgrades the release with
+#      operator.enabled (the subchart zeroray-operator creates the namespace
+#      zeroray-operator), watching team-a and team-b, resync 1m; then puts
+#      the Admin API CA into a ConfigMap and creates two API tokens through
+#      the Admin API (System Administrator and Policy Administrator, one
+#      day) into the token Secrets, which the waiting pods pick up.
 #      Requires two ready replicas and a held leader election Lease.
 #   2. Applies RayGroups, an AccessPolicy, a ClusterAccessPolicy and two
 #      Applications with policyRef, waits for Ready, and checks each in the
@@ -20,16 +22,27 @@
 #      and policy IDs of the references.
 #   3. Changes an application through the Admin API and waits until the
 #      operator writes the declared state back (drift correction).
-#   4. Guards: explicit names that squat on another namespace's or a
+#   4. Updates: changes the description of Application web, the document of
+#      AccessPolicy engineers and the description of RayGroup web, requires
+#      Synced and Ready True with the new observedGeneration and checks each
+#      change in the Admin API (issue #313).
+#   5. Guards: explicit names that squat on another namespace's or a
 #      cluster policy's name (InvalidSpec, nothing written); a
 #      ClusterAccessPolicy the namespace is not admitted to (PolicyNotAllowed,
 #      nothing written), and withdrawn consent (label removed: the existing
-#      application's policy assignment is cleared).
-#   5. Deletes the custom resources and requires every resource to be gone
+#      application's policy assignment is cleared). Ownership (ADR-0085
+#      decision 6, decision 12 item 6): zeroray.io/adopt-id naming an
+#      unmarked resource the configuration does not list, and a resource
+#      another tool's marker took over (OwnershipConflict; the resource is
+#      not written, not marked and not deleted with the custom resource).
+#   6. Deletes the custom resources and requires every resource to be gone
 #      from the Admin API, except a RayGroup with the deletion policy Retain,
 #      which stays without the operator's marker (then removed by the script).
-#   6. Switches operator.enabled off again (the CRDs stay) and revokes the
-#      two tokens, so the later steps of the job are not affected.
+#   7. Switches operator.enabled off again (the CRDs stay) and revokes the
+#      two tokens, so the later steps of the job are not affected. After a
+#      failure the exit trap does the same best-effort: it deletes the
+#      custom resources (and their finalizers if the operator cannot), the
+#      operator's resources left in the Admin API and the script's own.
 #
 # Needs docker, k3d, helm, kubectl, python3 and curl, and the release and
 # cluster of k3d-install.sh.
@@ -48,6 +61,12 @@ TEAM_B=team-b
 # corrected at the next resync (1m here), so it needs more than that.
 OP_WAIT=${OP_WAIT:-240}
 TOKEN_IDS=()
+# Resources the script created directly in the Admin API (removed by the
+# exit trap after a failure).
+DIRECT_RG_IDS=()
+# Set once install_operator starts; the exit trap cleans up only then.
+OP_STARTED=0
+INSTANCE=""
 
 operator_diagnostics() {
   log "diagnostics"
@@ -58,8 +77,71 @@ operator_diagnostics() {
   "$KUBECTL" get events -A --field-selector reportingComponent=zeroray-operator 2>/dev/null | tail -n 60 || true
 }
 
+# revoke_tokens [lenient]: revokes the operator's API tokens; with lenient
+# a failure is logged instead of fatal.
+revoke_tokens() {
+  local id left=()
+  for id in "${TOKEN_IDS[@]}"; do
+    if ! admin_api DELETE "/api-tokens/$id" >/dev/null; then
+      [[ "${1:-}" == lenient ]] || die "cannot revoke API token $id"
+      log "cannot revoke API token $id"
+      left+=("$id")
+    fi
+  done
+  TOKEN_IDS=("${left[@]}")
+}
+
+# cleanup_operator: after a failure, leaves the installation as
+# k3d-install.sh left it as far as possible, so the later steps of the job
+# (feature tour, backup and restore drill) run on a clean install. Every
+# step is best-effort.
+cleanup_operator() {
+  (( OP_STARTED )) || return 0
+  set +e
+  log "cleanup after the failure (best effort)"
+  local kinds=(applications.zeroray.io accesspolicies.zeroray.io raygroups.zeroray.io) ns k r id coll
+  # With the operator running, deleting the objects deletes their resources.
+  for ns in "$TEAM_A" "$TEAM_B"; do
+    for k in "${kinds[@]}"; do
+      "$KUBECTL" -n "$ns" delete "$k" --all --wait=true --timeout=45s >/dev/null 2>&1
+    done
+  done
+  "$KUBECTL" delete clusteraccesspolicies.zeroray.io operator-e2e-operations --ignore-not-found --wait=true --timeout=45s >/dev/null 2>&1
+  # Objects still there: the operator is gone or stuck; drop the finalizer.
+  for ns in "$TEAM_A" "$TEAM_B"; do
+    for k in "${kinds[@]}"; do
+      for r in $("$KUBECTL" -n "$ns" get "$k" -o name 2>/dev/null); do
+        log "removing the finalizer of $r in $ns"
+        "$KUBECTL" -n "$ns" patch "$r" --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1
+      done
+    done
+  done
+  if "$KUBECTL" get clusteraccesspolicies.zeroray.io operator-e2e-operations >/dev/null 2>&1; then
+    "$KUBECTL" patch clusteraccesspolicies.zeroray.io operator-e2e-operations --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1
+  fi
+  "$KUBECTL" label namespace "$TEAM_A" zeroray.io/tenant- >/dev/null 2>&1
+  # Resources the operator left behind (its marker with this instance).
+  if [[ -n "$INSTANCE" ]]; then
+    for coll in applications policies ray-groups; do
+      for id in $(admin_api GET "/$coll?managed_by_tool=kubernetes-operator&limit=200" 2>/dev/null | python3 -c '
+import json, sys
+for i in json.load(sys.stdin)["items"]:
+    if (i.get("managed_by") or {}).get("id", "").startswith(sys.argv[1] + "/"):
+        print(i["id"])' "$INSTANCE" 2>/dev/null); do
+        log "deleting $coll/$id left by the operator"
+        admin_api DELETE "/$coll/$id" >/dev/null 2>&1
+      done
+    done
+  fi
+  for id in "${DIRECT_RG_IDS[@]}"; do
+    admin_api DELETE "/ray-groups/$id" >/dev/null 2>&1
+  done
+  ( uninstall_operator ) || log "switching the operator off failed"
+  revoke_tokens lenient
+}
+
 WORK=$(mktemp -d)
-trap 'rc=$?; if (( rc != 0 )); then operator_diagnostics; fi; stop_admin_api; rm -rf -- "$WORK"; exit "$rc"' EXIT
+trap 'rc=$?; if (( rc != 0 )); then operator_diagnostics; cleanup_operator; fi; stop_admin_api; rm -rf -- "$WORK"; exit "$rc"' EXIT
 
 "$HELM" status "$RELEASE" --namespace "$RELEASE_NS" >/dev/null 2>&1 \
   || die "no release $RELEASE in $RELEASE_NS; run deploy/ci/k3d-install.sh with KEEP_CLUSTER=1 first"
@@ -93,6 +175,28 @@ status_id() {
   "$KUBECTL" "${ns[@]}" get "$1" -o jsonpath='{.status.id}'
 }
 
+# generation <kind/name> <namespace>
+generation() { "$KUBECTL" -n "$2" get "$1" -o jsonpath='{.metadata.generation}'; }
+
+# wait_generation <kind/name> <namespace>: Synced and Ready True for the
+# object's current metadata.generation (.status.observedGeneration and both
+# conditions' observedGeneration).
+wait_generation() {
+  local gen i t ok
+  gen=$(generation "$1" "$2")
+  for (( i = 0; i < OP_WAIT; i += 3 )); do
+    if [[ "$("$KUBECTL" -n "$2" get "$1" -o jsonpath='{.status.observedGeneration}')" == "$gen" ]]; then
+      ok=1
+      for t in Synced Ready; do
+        [[ "$(cond "$1" "$2" "$t" status)" == True && "$(cond "$1" "$2" "$t" observedGeneration)" == "$gen" ]] || ok=0
+      done
+      (( ok )) && return 0
+    fi
+    sleep 3
+  done
+  die "$1 in $2: not Synced and Ready for generation $gen (Synced $(cond "$1" "$2" Synced status)/$(cond "$1" "$2" Synced reason) at generation $(cond "$1" "$2" Synced observedGeneration): $(cond "$1" "$2" Synced message))"
+}
+
 build_operator_image() {
   if [[ "${SKIP_BUILD:-0}" != "1" ]]; then
     log "building zeroray/operator:$IMAGE_TAG"
@@ -116,6 +220,7 @@ create_token() {
 
 install_operator() {
   log "installing the operator (operator.enabled)"
+  OP_STARTED=1
   ( umask 077; "$HELM" get values "$RELEASE" --namespace "$RELEASE_NS" -o yaml > "$WORK/values.yaml" )
   local ns
   for ns in "$TEAM_A" "$TEAM_B"; do
@@ -339,6 +444,95 @@ if any(a["slug"] == "op-e2e-ops-b" and a.get("policy_id") for a in json.load(sys
   "$KUBECTL" delete -n "$TEAM_A" accesspolicies.zeroray.io squat-other-namespace squat-cluster-name --wait=true --timeout=60s >/dev/null
 }
 
+check_updates() {
+  log "updates: application web, policy engineers and ray group web of $TEAM_A"
+  local g_app g_pol g_rg
+  g_app=$(generation application.zeroray.io/web "$TEAM_A")
+  g_pol=$(generation accesspolicy.zeroray.io/engineers "$TEAM_A")
+  g_rg=$(generation raygroup.zeroray.io/web "$TEAM_A")
+  "$KUBECTL" -n "$TEAM_A" patch application.zeroray.io/web --type merge \
+    -p '{"spec":{"description":"updated in the cluster"}}' >/dev/null
+  "$KUBECTL" -n "$TEAM_A" patch accesspolicy.zeroray.io/engineers --type merge \
+    -p '{"spec":{"document":{"root":{"in":["grp-team-a","grp-team-a-leads"]}}}}' >/dev/null
+  "$KUBECTL" -n "$TEAM_A" patch raygroup.zeroray.io/web --type merge \
+    -p '{"spec":{"description":"Rays of team-a, updated (k3d operator check)."}}' >/dev/null
+  (( $(generation application.zeroray.io/web "$TEAM_A") > g_app )) || die "application web: the patch did not change the generation"
+  (( $(generation accesspolicy.zeroray.io/engineers "$TEAM_A") > g_pol )) || die "policy engineers: the patch did not change the generation"
+  (( $(generation raygroup.zeroray.io/web "$TEAM_A") > g_rg )) || die "ray group web: the patch did not change the generation"
+  wait_generation application.zeroray.io/web "$TEAM_A"
+  wait_generation accesspolicy.zeroray.io/engineers "$TEAM_A"
+  wait_generation raygroup.zeroray.io/web "$TEAM_A"
+  check_api applications "$APP_WEB" "$TEAM_A" Application web
+  [[ "$(json "$WORK/res.json" 'd["description"]')" == "updated in the cluster" ]] \
+    || die "application web: description is \"$(json "$WORK/res.json" 'd["description"]')\", not the updated one"
+  [[ "$(json "$WORK/res.json" 'd["policy_id"]')" == "$POL" ]] || die "application web lost its policy $POL with the update"
+  check_api policies "$POL" "$TEAM_A" AccessPolicy engineers
+  [[ "$(json "$WORK/res.json" '",".join(sorted(d["document"]["root"]["in"]))')" == "grp-team-a,grp-team-a-leads" ]] \
+    || die "policy engineers: document groups are $(json "$WORK/res.json" 'd["document"]["root"]["in"]'), not the updated ones"
+  check_api ray-groups "$RG_A" "$TEAM_A" RayGroup web
+  [[ "$(json "$WORK/res.json" 'd["description"]')" == "Rays of team-a, updated (k3d operator check)." ]] \
+    || die "ray group web: description is not the updated one"
+  log "updates written, observedGeneration current"
+}
+
+# check_unchanged_rg <id> <description> <marker tool|"">: the ray group
+# exists with this description and marker tool (empty: no marker).
+check_unchanged_rg() {
+  admin_api GET "/ray-groups/$1" > "$WORK/res.json" || die "ray group $1 is gone"
+  [[ "$(json "$WORK/res.json" 'd.get("description")')" == "$2" ]] \
+    || die "ray group $1: description is \"$(json "$WORK/res.json" 'd.get("description")')\", want \"$2\" (written despite the conflict)"
+  [[ "$(json "$WORK/res.json" '(d.get("managed_by") or {}).get("tool")')" == "$3" ]] \
+    || die "ray group $1: marker is $(json "$WORK/res.json" 'd.get("managed_by")'), want tool \"$3\""
+}
+
+check_ownership() {
+  log "ownership: zeroray.io/adopt-id naming an unmarked resource that the configuration does not list"
+  local direct handover
+  admin_api POST /ray-groups '{"name":"k3d-operator-unmarked","description":"Created directly (k3d operator check)."}' > "$WORK/res.json" \
+    || die "Admin API refused the unmarked ray group: $(head -c 300 "$WORK/res.json")"
+  direct=$(json "$WORK/res.json" 'd["id"]')
+  DIRECT_RG_IDS+=("$direct")
+  "$KUBECTL" apply -f - >/dev/null <<EOF
+apiVersion: zeroray.io/v1alpha1
+kind: RayGroup
+metadata:
+  name: adopt-unlisted
+  namespace: $TEAM_B
+  annotations: {zeroray.io/adopt-id: "$direct"}
+spec: {description: Must not be written.}
+EOF
+  wait_cond raygroup.zeroray.io/adopt-unlisted "$TEAM_B" Synced False OwnershipConflict
+  [[ -z "$(status_id raygroup.zeroray.io/adopt-unlisted "$TEAM_B")" ]] || die "ray group adopt-unlisted recorded a resource ID"
+  check_unchanged_rg "$direct" "Created directly (k3d operator check)." ""
+  "$KUBECTL" -n "$TEAM_B" delete raygroup.zeroray.io/adopt-unlisted --wait=true --timeout=60s >/dev/null
+  check_unchanged_rg "$direct" "Created directly (k3d operator check)." ""
+  admin_api DELETE "/ray-groups/$direct" >/dev/null || die "cannot remove the unmarked ray group $direct"
+
+  log "ownership: a resource that another tool's marker took over"
+  "$KUBECTL" apply -f - >/dev/null <<EOF
+apiVersion: zeroray.io/v1alpha1
+kind: RayGroup
+metadata: {name: handover, namespace: $TEAM_B}
+spec: {description: Handed over (k3d operator check).}
+EOF
+  wait_cond raygroup.zeroray.io/handover "$TEAM_B" Ready True Ready
+  handover=$(status_id raygroup.zeroray.io/handover "$TEAM_B")
+  check_api ray-groups "$handover" "$TEAM_B" RayGroup handover
+  admin_api PATCH "/ray-groups/$handover" '{"managed_by":{"tool":"k3d-check","id":"elsewhere/handover"}}' \
+    application/merge-patch+json "$(json "$WORK/res.json" 'd["etag"]')" >/dev/null || die "Admin API refused the marker change"
+  DIRECT_RG_IDS+=("$handover")
+  "$KUBECTL" -n "$TEAM_B" patch raygroup.zeroray.io/handover --type merge \
+    -p '{"spec":{"description":"Must not be written."}}' >/dev/null
+  wait_cond raygroup.zeroray.io/handover "$TEAM_B" Synced False OwnershipConflict
+  check_unchanged_rg "$handover" "Handed over (k3d operator check)." k3d-check
+  # Deleting the custom resource releases the resource instead of deleting it.
+  "$KUBECTL" -n "$TEAM_B" delete raygroup.zeroray.io/handover --wait=true --timeout=60s >/dev/null
+  check_unchanged_rg "$handover" "Handed over (k3d operator check)." k3d-check
+  admin_api DELETE "/ray-groups/$handover" >/dev/null || die "cannot remove the handed-over ray group $handover"
+  DIRECT_RG_IDS=()
+  log "ownership conflicts reported; nothing written, marked or deleted"
+}
+
 # gone <collection> <id>: the Admin API answers 404.
 gone() {
   local code
@@ -369,22 +563,19 @@ if any(a["slug"] == "op-e2e-ops-b" for a in json.load(sys.stdin)["items"]):
   log "deleted: nothing of the operator's resources is left; the retained ray group stayed without a marker"
 }
 
-# uninstall_operator: switches the subchart off again and revokes the two
-# API tokens, so that the later steps of the job (feature tour, backup and
-# restore drill) see the installation as k3d-install.sh left it. The CRDs
-# and the operator namespace stay (helm.sh/resource-policy: keep).
+# uninstall_operator: switches the subchart off again (main_operator then
+# revokes the two API tokens with revoke_tokens), so that the later steps of
+# the job (feature tour, backup and restore drill) see the installation as
+# k3d-install.sh left it. The CRDs and the operator namespace stay
+# (helm.sh/resource-policy: keep).
 uninstall_operator() {
-  log "switching the operator off and revoking its API tokens"
+  log "switching the operator off"
   ( umask 077; "$HELM" get values "$RELEASE" --namespace "$RELEASE_NS" -o yaml > "$WORK/values.yaml" )
   "$HELM" upgrade "$RELEASE" "$CHART" --namespace "$RELEASE_NS" -f "$WORK/values.yaml" \
     --set operator.enabled=false --timeout "$TIMEOUT" >/dev/null
   rm -f "$WORK/values.yaml"
   "$KUBECTL" -n "$OP_NS" wait pod -l app.kubernetes.io/name=zeroray-operator --for=delete --timeout=120s >/dev/null 2>&1 || true
   "$KUBECTL" get crd applications.zeroray.io >/dev/null || die "the CRDs were deleted with the operator (helm.sh/resource-policy: keep)"
-  local id
-  for id in "${TOKEN_IDS[@]}"; do
-    admin_api DELETE "/api-tokens/$id" >/dev/null || die "cannot revoke API token $id"
-  done
 }
 
 main_operator() {
@@ -394,9 +585,13 @@ main_operator() {
   apply_resources
   check_resources
   check_drift
+  check_updates
   check_guards
+  check_ownership
   check_delete
   uninstall_operator
+  revoke_tokens
+  OP_STARTED=0
   stop_admin_api
   log "PASS"
 }

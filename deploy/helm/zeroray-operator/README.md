@@ -12,28 +12,40 @@ below then goes under `operator:`.
 
 ## Install
 
+The namespace either exists before the install or the chart creates it, never both: with `createNamespace=true`
+Helm creates it, and a namespace created beforehand makes the install fail. The token Secrets and the CA bundle
+may come after the chart in either case; the pods wait for them (they stay in `ContainerCreating` until the CA
+ConfigMap or Secret exists, and re-read the token Secrets every `tokens.refreshInterval`, reporting
+`Synced=False`, reason `Forbidden`, until then).
+
 1. Create two API tokens in the admin UI or with the Admin API (`POST /api-tokens`, expiry at most 365 days): one
    with the role System Administrator (applications and ray groups) and one with the role Policy Administrator
    (policies and the policy assignment of applications). Either may be left out; the kinds it serves then report
    `Synced=False`, reason `Forbidden`.
-2. Put them into Secrets in the operator's namespace (the names are `tokens.*.secret`):
+2. Install into the operator's namespace. Standalone, into a namespace you create:
 
    ```sh
    kubectl create namespace zeroray-operator
+   helm upgrade --install zeroray-operator deploy/helm/zeroray-operator --namespace zeroray-operator \
+     --set instance=prod \
+     --set adminApi.url=https://admin.example.com/api/admin/v1 \
+     --set-json 'watchNamespaces=["team-a","team-b"]'
+   ```
+
+   As the subchart of `zeroray` (`operator.createNamespace` is on there), enable it with `operator.enabled=true`
+   and do not create the namespace first ([`zeroray` chart README](../zeroray/README.md#kubernetes-operator)).
+3. Then put the tokens into Secrets in the operator's namespace (the names are `tokens.*.secret`):
+
+   ```sh
    kubectl -n zeroray-operator create secret generic zeroray-operator-system-administrator --from-file=token=system-token
    kubectl -n zeroray-operator create secret generic zeroray-operator-policy-administrator --from-file=token=policy-token
    ```
 
    With an Admin API certificate from a private CA, add its bundle as a ConfigMap (or Secret) with the key
    `ca.crt` and name it in `adminApi.ca.configMap` (or `adminApi.ca.secret`).
-3. Install:
 
-   ```sh
-   helm upgrade --install zeroray-operator deploy/helm/zeroray-operator --namespace zeroray-operator \
-     --set instance=prod \
-     --set adminApi.url=https://admin.example.com/api/admin/v1 \
-     --set-json 'watchNamespaces=["team-a","team-b"]'
-   ```
+`deploy/ci/k3d-operator.sh` follows this order on k3d: it enables the subchart, then creates the CA ConfigMap and
+the token Secrets.
 
 The chart refuses to render without `instance`, with an Admin API URL that is not `https`, without a token Secret,
 and without a watch scope.
@@ -53,10 +65,30 @@ and without a watch scope.
 | `replicas`, `leaderElection.enabled` | `2`, `true` | Two replicas with Lease based leader election and a PodDisruptionBudget. |
 | `crds.install` | `true` | CRDs in `templates/` with `helm.sh/resource-policy: keep`. `false` leaves them to the cluster administrator. |
 | `rbac.userRoles.enabled`, `rbac.userRoles.aggregate` | `true`, `true` | The ClusterRoles for people (below). |
-| `networkPolicy.*` | on | Egress only: DNS, the API server (`apiServer.ports`) and the Admin API (`adminApi.ports`, `adminApi.to`). |
+| `networkPolicy.*` | on | Egress only: DNS, the API server (`apiServer.ports`, `apiServer.to`) and the Admin API (`adminApi.ports`, `adminApi.to`). See [Hardening the egress](#hardening-the-egress). |
 | `metrics.*` | off | Serve `/metrics` on `:9090` with TLS (`metrics.tlsSecret`) for the scrapers in `metrics.scrapeFrom`, with a Service and, switched on separately, a `ServiceMonitor`. Off, the listener binds `127.0.0.1` and only the exec probes reach it. |
 | `fullnameOverride` | `zeroray-operator` | Name of the objects; change it for a second operator in the same cluster (and set `crds.install=false` and `rbac.userRoles.enabled=false` on one of them). |
-| `namespace`, `createNamespace` | release namespace, `false` | The operator's namespace; `createNamespace` creates it with the Pod Security labels (only when it is not the release namespace). |
+| `namespace`, `createNamespace` | release namespace, `false` | The operator's namespace; `createNamespace` renders it as a `Namespace` with the Pod Security labels, kept on uninstall. Turn it on only when the namespace does not exist yet: for the release namespace itself, use `helm --create-namespace` instead and label it yourself. |
+
+## Hardening the egress
+
+By default the NetworkPolicy lets the operator open connections to TCP 443 and 6443 (`networkPolicy.apiServer.ports`)
+on any destination, because the address of the Kubernetes API server differs between clusters and a pod selector
+cannot match it. Restrict it with `networkPolicy.apiServer.to`, an `ipBlock` per API server endpoint (the addresses
+of `kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes`):
+
+```yaml
+networkPolicy:
+  apiServer:
+    ports: [6443]
+    to:
+      - ipBlock: {cidr: 10.0.0.10/32}
+      - ipBlock: {cidr: 10.0.0.11/32}
+```
+
+Some network plugins apply policies to the API server's service address (`kubernetes.default.svc`) rather than to
+the endpoints; add that address as well if the operator cannot reach the API server. `networkPolicy.adminApi.to`
+does the same for the Admin API (the `zeroray` chart sets it to the control plane pods).
 
 ## What gets installed
 

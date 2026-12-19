@@ -197,10 +197,20 @@ subchart `operator`, chart [`zeroray-operator`](../zeroray-operator/README.md), 
 is a symbolic link to `../zeroray-operator`, which Helm follows when it renders and packages the chart, so no
 `helm dependency build` is needed. With `operator.enabled=true` it installs into the namespace `zeroray-operator`,
 calls the Admin API at `https://zeroray-controlplane.zeroray-controlplane.svc/api/admin/v1`, and the control plane's
-NetworkPolicy admits its pods. Set at least `operator.instance` and `operator.watchNamespaces`, create the two API
-token Secrets in `zeroray-operator`, and with `controlplane.tls.selfSigned` put the Admin API certificate into a
-ConfigMap there named in `operator.adminApi.ca.configMap` (`deploy/ci/k3d-operator.sh` does all of this on k3d).
+NetworkPolicy admits its pods. Set at least `operator.instance` and `operator.watchNamespaces`, and with
+`controlplane.tls.selfSigned` name a ConfigMap for the Admin API certificate in `operator.adminApi.ca.configMap`.
 Every value of the operator chart goes under `operator:`.
+
+The order matters, because `operator.createNamespace` is on: Helm creates the namespace `zeroray-operator`, and a
+namespace created beforehand makes the upgrade fail.
+
+1. Enable the operator (`helm upgrade` with `operator.enabled=true` and the values above).
+2. Create the two API token Secrets (chart README, [Install](../zeroray-operator/README.md#install)) and the CA
+   ConfigMap with the key `ca.crt` in `zeroray-operator`.
+
+The pods wait for them: they stay in `ContainerCreating` until the ConfigMap exists, and they re-read the token
+Secrets every `operator.tokens.refreshInterval` (30s), reporting `Synced=False`, reason `Forbidden`, until then.
+`deploy/ci/k3d-operator.sh` does all of this on k3d in the same order.
 
 ## Private ACME CA
 
