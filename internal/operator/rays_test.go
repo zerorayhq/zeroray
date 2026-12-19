@@ -122,7 +122,7 @@ func TestInClusterRays_Lifecycle_FR_ADM_08_FR_CON_01(t *testing.T) {
 			t.Fatalf("token lifetime %v, want 1h (section 4.5)", got)
 		}
 		tok := h.api.obj(collTokens, rec.TokenID)
-		if tok["ray_group_id"] != rg.Status.ID || tok["description"] != "kubernetes-operator: in-cluster ray team-a/web-ray-"+string(rune('0'+i)) {
+		if tok["ray_group_id"] != rg.Status.ID || tok["description"] != "kubernetes-operator: in-cluster ray team-a/web-ray-"+string(rune('0'+i))+" (RayGroup uid-web)" {
 			t.Fatalf("token %v", tok)
 		}
 	}
@@ -148,6 +148,14 @@ func TestInClusterRays_Lifecycle_FR_ADM_08_FR_CON_01(t *testing.T) {
 	if err := h.k8s.Get(context.Background(), types.NamespacedName{Namespace: "team-a", Name: "web-ray"}, &np); err != nil {
 		t.Fatal(err)
 	}
+	var svc corev1.Service
+	if err := h.k8s.Get(context.Background(), types.NamespacedName{Namespace: "team-a", Name: "web-ray"}, &svc); err != nil {
+		t.Fatal(err)
+	}
+	if sts.Spec.ServiceName != "web-ray" || svc.Spec.ClusterIP != corev1.ClusterIPNone || len(svc.Spec.Ports) != 0 ||
+		metav1.GetControllerOf(&svc) == nil {
+		t.Fatalf("headless Service %+v, serviceName %q", svc.Spec, sts.Spec.ServiceName)
+	}
 	if len(np.Spec.Egress) != 3 || len(np.Spec.Ingress) != 0 || len(np.Spec.PolicyTypes) != 2 {
 		t.Fatalf("NetworkPolicy %+v", np.Spec)
 	}
@@ -172,9 +180,16 @@ func TestInClusterRays_Lifecycle_FR_ADM_08_FR_CON_01(t *testing.T) {
 		t.Fatalf("no RayEnrolled event: %v", evs)
 	}
 	h.noTokenLeak(rg, evs)
-	if res := h.mustReconcile(rg); res.RequeueAfter != h.set.ResyncPeriod {
-		t.Fatalf("requeue %v with every ray online, want the resync period", res.RequeueAfter)
+	if res := h.mustReconcile(rg); res.RequeueAfter != onlinePollInterval {
+		t.Fatalf("requeue %v with every ray online, want the slower poll %v", res.RequeueAfter, onlinePollInterval)
 	}
+	// A ray that goes offline shows at the next poll.
+	h.api.setRayState(ray1, "offline")
+	if res := h.mustReconcile(rg); record(t, rg, 1).State != "offline" || res.RequeueAfter != h.set.Rays.PollInterval {
+		t.Fatalf("offline ray: %+v, requeue %v", record(t, rg, 1), res.RequeueAfter)
+	}
+	h.api.setRayState(ray1, rayStateOnline)
+	h.mustReconcile(rg)
 
 	// Scale-down revokes and deletes the ray of the removed ordinal.
 	rg.Spec.Rays.Replicas = 1
@@ -346,4 +361,130 @@ func TestInClusterRays_InvalidSpec_FR_ADM_08(t *testing.T) {
 	h.mustReconcile(rg)
 	wantCond(t, rg, v1alpha1.ConditionSynced, metav1.ConditionTrue, v1alpha1.ReasonSynced)
 	var _ client.Object = rg
+}
+
+// TestInClusterRays_StaleTokenAdopted_FR_ADM_08_FR_CON_01: a pod that
+// enrolls with an older token whose record was lost (the status write was
+// lost and a second token issued) is adopted, the recorded token revoked,
+// and scale-down and deletion revoke its ray, so the RayGroup's deletion
+// completes (review of PR 328).
+func TestInClusterRays_StaleTokenAdopted_FR_ADM_08_FR_CON_01(t *testing.T) {
+	h := rayHarness(t)
+	rg := inClusterGroup("web", 1)
+	h.create(rg)
+	h.mustReconcile(rg)
+	stale := string(h.secretKeys(rg)["web-ray-0"])
+	staleID := record(t, rg, 0).TokenID
+	rg.Status.Rays = nil
+	if err := h.k8s.Status().Update(context.Background(), rg); err != nil {
+		t.Fatal(err)
+	}
+	h.mustReconcile(rg)
+	second := record(t, rg, 0).TokenID
+	if second == "" || second == staleID {
+		t.Fatalf("no second token issued: %+v", record(t, rg, 0))
+	}
+	h.pvc(rg, 0, "pvc-0")
+	ray := h.api.enroll(stale, "web-ray-0")
+	h.api.setRayState(ray, rayStateOnline)
+	for range 3 {
+		h.mustReconcile(rg)
+	}
+	rec := record(t, rg, 0)
+	if rec.RayID != ray || rec.State != rayStateOnline || rec.TokenID != "" || rec.VolumeUID != "pvc-0" {
+		t.Fatalf("the ray of the stale token was not adopted: %+v", rec)
+	}
+	wantCond(t, rg, v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
+	if st := h.api.obj(collTokens, second)["state"]; st != "revoked" {
+		t.Fatalf("the recorded token is %v, want revoked", st)
+	}
+	if len(h.secretKeys(rg)["web-ray-0"]) != 0 {
+		t.Fatal("the replaced token is still in the enrollment Secret")
+	}
+
+	// replicas 0 revokes and deletes the adopted ray.
+	rg.Spec.Rays.Replicas = 0
+	h.update(rg)
+	h.mustReconcile(rg)
+	if h.api.obj(collRays, ray) != nil || len(h.api.revoked) != 1 || h.api.revoked[0] != ray {
+		t.Fatalf("replicas 0 left the ray: revoked %v", h.api.revoked)
+	}
+
+	// The same ray enrolled again under a lost record: deletion still
+	// revokes it, and the finalizer completes.
+	rg.Spec.Rays.Replicas = 1
+	h.update(rg)
+	h.mustReconcile(rg)
+	stale = string(h.secretKeys(rg)["web-ray-0"])
+	rg.Status.Rays = nil
+	if err := h.k8s.Status().Update(context.Background(), rg); err != nil {
+		t.Fatal(err)
+	}
+	h.mustReconcile(rg)
+	ray2 := h.api.enroll(stale, "web-ray-0")
+	groupID := rg.Status.ID
+	h.delete(rg)
+	h.mustReconcile(rg)
+	if !h.gone(rg) || h.api.obj(collRayGroups, groupID) != nil || h.api.obj(collRays, ray2) != nil {
+		t.Fatalf("after delete: CR gone %v, group %v, ray %v", h.gone(rg), h.api.obj(collRayGroups, groupID), h.api.obj(collRays, ray2))
+	}
+	h.noTokenLeak(rg, h.events())
+}
+
+// TestInClusterRays_UnrecordedRayRevokedOnDelete_FR_ADM_08_FR_CON_01: a ray
+// that enrolled with an unrecorded token while no status.rays entry exists
+// (the RayGroup is deleted before the operator recorded anything) is
+// revoked before the ray group is deleted.
+func TestInClusterRays_UnrecordedRayRevokedOnDelete_FR_ADM_08_FR_CON_01(t *testing.T) {
+	h := rayHarness(t)
+	rg := inClusterGroup("web", 1)
+	h.create(rg)
+	h.mustReconcile(rg)
+	ray := h.api.enroll(string(h.secretKeys(rg)["web-ray-0"]), "web-ray-0")
+	rg.Spec.Rays = nil
+	rg.Status.Rays = nil
+	h.update(rg)
+	if err := h.k8s.Status().Update(context.Background(), rg); err != nil {
+		t.Fatal(err)
+	}
+	groupID := rg.Status.ID
+	h.delete(rg)
+	h.mustReconcile(rg)
+	if !h.gone(rg) || h.api.obj(collRayGroups, groupID) != nil || h.api.obj(collRays, ray) != nil {
+		t.Fatalf("after delete: CR gone %v, group %v, ray %v", h.gone(rg), h.api.obj(collRayGroups, groupID), h.api.obj(collRays, ray))
+	}
+}
+
+// TestInClusterRays_OwnershipCheckedFirst_FR_ADM_08: a NetworkPolicy or a
+// Service <name>-ray that the RayGroup does not own stops the rays before
+// any token is issued.
+func TestInClusterRays_OwnershipCheckedFirst_FR_ADM_08(t *testing.T) {
+	for _, o := range []client.Object{
+		&networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "web-ray"}},
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "web-ray"}},
+	} {
+		h := rayHarness(t)
+		h.create(o)
+		rg := inClusterGroup("web", 1)
+		h.create(rg)
+		h.mustReconcile(rg)
+		wantCond(t, rg, v1alpha1.ConditionSynced, metav1.ConditionFalse, v1alpha1.ReasonOwnershipConflict)
+		if h.api.count(collTokens) != 0 || h.statefulSet(rg) != nil {
+			t.Fatalf("%T: tokens or StatefulSet written despite the conflict", o)
+		}
+	}
+}
+
+// TestInClusterRays_Disabled_FR_ADM_08: with operator.rays.enabled false a
+// RayGroup with spec.rays reports InvalidSpec and nothing is written.
+func TestInClusterRays_Disabled_FR_ADM_08(t *testing.T) {
+	h := rayHarness(t)
+	h.set.Rays.Enabled = false
+	rg := inClusterGroup("web", 1)
+	h.create(rg)
+	h.mustReconcile(rg)
+	wantCond(t, rg, v1alpha1.ConditionSynced, metav1.ConditionFalse, v1alpha1.ReasonInvalidSpec)
+	if h.api.count(collTokens) != 0 || h.statefulSet(rg) != nil {
+		t.Fatal("tokens or StatefulSet written with in-cluster rays switched off")
+	}
 }

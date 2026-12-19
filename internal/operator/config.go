@@ -77,6 +77,11 @@ type Settings struct {
 
 // RaySettings are the defaults and limits of in-cluster rays.
 type RaySettings struct {
+	// Enabled switches in-cluster rays on (the default). Off, the operator
+	// neither watches nor writes StatefulSets, Services, NetworkPolicies or
+	// enrollment Secrets, and a RayGroup with spec.rays reports
+	// InvalidSpec (the chart then leaves out the RBAC rules for them).
+	Enabled bool `yaml:"enabled"`
 	// Image is the default ray image: the ray image of the operator's
 	// version (the chart sets it).
 	Image string `yaml:"image"`
@@ -232,6 +237,7 @@ func Defaults() *Config {
 			},
 			LeaderElection: LeaderElection{Enabled: true, LeaseName: "zeroray-operator"},
 			Rays: RaySettings{
+				Enabled:                 true,
 				EnrollmentTokenLifetime: time.Hour,
 				PollInterval:            10 * time.Second,
 				NetworkPolicy: RayNetworkPolicy{

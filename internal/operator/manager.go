@@ -230,15 +230,18 @@ func Register(ctx context.Context, mgr manager.Manager, rec events.EventRecorder
 			Settings: s, Instance: instance, Metrics: m, Log: log, kind: k}
 	}
 	own := builder.WithPredicates(ownPredicate())
-	// The StatefulSet and NetworkPolicy of in-cluster rays (ADR-0085
-	// decision 3.4): a change made elsewhere to their spec, or their
-	// deletion, is put back at once.
+	// The StatefulSet, Service and NetworkPolicy of in-cluster rays
+	// (ADR-0085 decision 3.4): a change made elsewhere to their spec, or
+	// their deletion, is put back at once. With in-cluster rays switched
+	// off the operator has no permission to watch them.
 	owned := builder.WithPredicates(predicate.GenerationChangedPredicate{})
-	if err := ctrl.NewControllerManagedBy(mgr).Named("raygroup").
-		For(&v1alpha1.RayGroup{}, own).
-		Owns(&appsv1.StatefulSet{}, owned).
-		Owns(&networkingv1.NetworkPolicy{}, owned).
-		Complete(newRec(rayGroupKind{})); err != nil {
+	rgb := ctrl.NewControllerManagedBy(mgr).Named("raygroup").For(&v1alpha1.RayGroup{}, own)
+	if s.Rays.Enabled {
+		rgb = rgb.Owns(&appsv1.StatefulSet{}, owned).
+			Owns(&corev1.Service{}, owned).
+			Owns(&networkingv1.NetworkPolicy{}, owned)
+	}
+	if err := rgb.Complete(newRec(rayGroupKind{})); err != nil {
 		return err
 	}
 	if err := ctrl.NewControllerManagedBy(mgr).Named("accesspolicy").

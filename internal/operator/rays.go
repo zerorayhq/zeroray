@@ -28,10 +28,10 @@ import (
 )
 
 // In-cluster rays of a RayGroup (spec.rays, ADR-0085 decision 3.4): a
-// StatefulSet with one identity volume per ray, one single-use ray
-// enrollment token per ordinal without an enrolled ray, kept only in the
-// Secret <name>-ray-enrollment under the key <pod name>, and a
-// NetworkPolicy that limits the rays' egress. The operator matches an
+// StatefulSet with one identity volume per ray and its headless Service,
+// one single-use ray enrollment token per ordinal without an enrolled ray,
+// kept only in the Secret <name>-ray-enrollment under the key <pod name>,
+// and a NetworkPolicy that limits the rays' egress. The operator matches an
 // enrolled ray to its ordinal by the token it issued for that ordinal
 // (used_by), the ray's group and its reported host name, never by the key
 // name. Tokens never appear in logs, events or the status.
@@ -57,8 +57,12 @@ const (
 	// revoked once it is this old, which is far beyond any cache delay.
 	orphanTokenAge = 2 * time.Minute
 	// tokenDescriptionPrefix starts the description of every token the
-	// operator issues (no secret: namespace and pod name).
+	// operator issues (no secret: namespace, pod name and RayGroup UID).
 	tokenDescriptionPrefix = "kubernetes-operator: in-cluster ray " //nolint:gosec // a description, not a credential
+	// onlinePollInterval is how often a RayGroup whose rays are all online
+	// is checked again, so that a ray that goes offline shows in
+	// status.rays and Ready (capped at the resync period).
+	onlinePollInterval = 5 * time.Minute
 	// rayTerminationGrace leaves the ray its default drain timeout (30s).
 	rayTerminationGrace = 45
 	rayStateOnline      = "online"
@@ -83,7 +87,29 @@ func rayPVCName(rg *v1alpha1.RayGroup, ordinal int64) string {
 	return rayStateVolume + "-" + rayPodName(rg, ordinal)
 }
 
-func tokenDescription(ns, pod string) string { return tokenDescriptionPrefix + ns + "/" + pod }
+// tokenDescription names the pod and the RayGroup's UID, so the operator
+// finds exactly the tokens it issued for this RayGroup object (a RayGroup
+// deleted and created again under the same name has a new UID).
+func tokenDescription(rg *v1alpha1.RayGroup, pod string) string {
+	return tokenDescriptionPrefix + rg.Namespace + "/" + pod + " (RayGroup " + string(rg.UID) + ")"
+}
+
+// tokenOrdinal returns the ordinal of a token that the operator issued for
+// a pod of this RayGroup object; ok is false for any other token.
+func tokenOrdinal(rg *v1alpha1.RayGroup, tok object) (int64, bool) {
+	d, _ := tok["description"].(string)
+	prefix := tokenDescriptionPrefix + rg.Namespace + "/" + rayStatefulSetName(rg) + "-"
+	suffix := " (RayGroup " + string(rg.UID) + ")"
+	if rg.UID == "" || !strings.HasPrefix(d, prefix) || !strings.HasSuffix(d, suffix) {
+		return 0, false
+	}
+	mid := strings.TrimSuffix(strings.TrimPrefix(d, prefix), suffix)
+	n, err := strconv.ParseInt(mid, 10, 64)
+	if err != nil || n < 0 || strconv.FormatInt(n, 10) != mid {
+		return 0, false
+	}
+	return n, true
+}
 
 func rayLabels(rg *v1alpha1.RayGroup) map[string]string {
 	return map[string]string{
@@ -126,9 +152,21 @@ type rayRun struct {
 
 // reconcileRays makes the in-cluster rays match spec.rays after the ray
 // group itself is synced; want overrides spec.rays.replicas (0 while the
-// RayGroup is deleted). It sets requeue when a ray is not online yet,
-// because the Admin API has no watch.
+// RayGroup is deleted). It sets requeue, because the Admin API has no
+// watch: the poll interval while a ray is not online yet, otherwise
+// onlinePollInterval while rays are wanted.
 func (r *Reconciler) reconcileRays(ctx context.Context, rg *v1alpha1.RayGroup, want int64, requeue *time.Duration) *condError {
+	if !r.Settings.Rays.Enabled {
+		switch {
+		case want > 0:
+			return condf(v1alpha1.ReasonInvalidSpec,
+				"in-cluster rays are switched off in this operator (operator.rays.enabled, chart value rays.enabled); remove spec.rays")
+		case len(rg.Status.Rays) > 0:
+			return condf(v1alpha1.ReasonInvalidSpec,
+				"in-cluster rays are switched off in this operator (operator.rays.enabled), so the rays in status.rays cannot be removed; switch them on again until the rays are gone")
+		}
+		return nil
+	}
 	run := &rayRun{r: r, rg: rg, groupID: rg.Status.ID,
 		log: r.Log.With("kind", KindRayGroup, "namespace", rg.Namespace, "name", rg.Name)}
 	var sts *appsv1.StatefulSet
@@ -137,22 +175,32 @@ func (r *Reconciler) reconcileRays(ctx context.Context, rg *v1alpha1.RayGroup, w
 		if sts, c = r.desiredStatefulSet(rg, want); c != nil {
 			return c
 		}
+		// Every object the rays need must be this RayGroup's before a token
+		// is issued; load checks the enrollment Secret.
 		if c := run.checkStorage(ctx, sts); c != nil {
+			return c
+		}
+		if c := run.checkOwned(ctx); c != nil {
 			return c
 		}
 	}
 	if want == 0 && len(rg.Status.Rays) == 0 {
-		// No rays wanted and none recorded: only remove what is left; the
-		// tokens are checked only when there was something to remove.
-		existed, c := run.deleteObjects(ctx)
+		// No rays wanted and none recorded: only remove what is left. The
+		// tokens and rays are checked when there was something to remove,
+		// and always while the RayGroup is deleted (a ray whose record was
+		// lost must not outlive it).
+		existed, waiting, c := run.deleteObjects(ctx)
 		if c != nil {
 			return c
 		}
+		if waiting {
+			*requeue = r.Settings.Rays.PollInterval
+		}
 		hadSecret, c := run.deleteSecret(ctx)
-		if c != nil || (!existed && !hadSecret) {
+		if c != nil || (!existed && !hadSecret && rg.DeletionTimestamp.IsZero()) {
 			return c
 		}
-		return run.revokeOrphanTokens(ctx, nil)
+		return run.sweep(ctx, nil, 0)
 	}
 	if run.groupID == "" {
 		return condf(v1alpha1.ReasonAPIError, "the ray group has no resource ID yet")
@@ -195,16 +243,26 @@ func (r *Reconciler) reconcileRays(ctx context.Context, rg *v1alpha1.RayGroup, w
 	if c != nil {
 		return c
 	}
-	// 2. The StatefulSet and the NetworkPolicy (scale up or down).
+	// 2. The NetworkPolicy, the headless Service and the StatefulSet (scale
+	// up or down).
 	if want > 0 {
 		if c := run.applyNetworkPolicy(ctx); c != nil {
+			return c
+		}
+		if c := run.applyService(ctx); c != nil {
 			return c
 		}
 		if c := run.applyStatefulSet(ctx, sts); c != nil {
 			return c
 		}
-	} else if _, c := run.deleteObjects(ctx); c != nil {
-		return c
+	} else {
+		_, waiting, c := run.deleteObjects(ctx)
+		if c != nil {
+			return c
+		}
+		if waiting {
+			*requeue = r.Settings.Rays.PollInterval
+		}
 	}
 	// 3. Removed ordinals: revoke and delete their rays and tokens.
 	for ord, rec := range records {
@@ -218,17 +276,21 @@ func (r *Reconciler) reconcileRays(ctx context.Context, rg *v1alpha1.RayGroup, w
 		delete(records, ord)
 	}
 	rg.Status.Rays = sortedRecords(records)
-	if c := run.revokeOrphanTokens(ctx, records); c != nil {
+	if c := run.sweep(ctx, records, want); c != nil {
 		return c
 	}
 	if want == 0 {
 		_, c := run.deleteSecret(ctx)
 		return c
 	}
+	poll := onlinePollInterval
 	for _, rec := range records {
 		if rec.State != rayStateOnline {
-			*requeue = r.Settings.Rays.PollInterval
+			poll = r.Settings.Rays.PollInterval
 		}
+	}
+	if *requeue <= 0 || poll < *requeue {
+		*requeue = poll
 	}
 	return nil
 }
@@ -354,13 +416,15 @@ func (run *rayRun) ordinal(ctx context.Context, rec *v1alpha1.InClusterRayStatus
 		run.log.Info("in-cluster ray replaced", "ray_id", rec.RayID, "pod", pod, "reason", reason)
 		rec.RayID, rec.VolumeUID, rec.State = "", "", ""
 	}
-	if rec.TokenID == "" {
-		// The operator may have stopped after the token was used but before
-		// it recorded it: a used token it issued for this pod whose ray is
-		// still live is checked like a recorded one.
-		if id := run.unrecordedUsedToken(pod, records); id != "" {
-			rec.TokenID = id
-		}
+	// A used token that the operator issued for this pod but no ordinal
+	// records, whose ray is live, is checked like a recorded one, even when
+	// another token is recorded: the status write that recorded it may have
+	// been lost (a crash, a stale cache) and a second token issued, or the
+	// token may have been used just as it was replaced. The pod holds only
+	// one identity, so its live ray is accepted or rejected here and never
+	// left unmanaged.
+	if accepted, c := run.adoptUnrecorded(ctx, rec, records, volume); c != nil || accepted {
+		return c
 	}
 	if rec.TokenID != "" {
 		tok := run.tokens[rec.TokenID]
@@ -399,6 +463,56 @@ func tokenExpiry(tok object) time.Time {
 	return t
 }
 
+// adoptUnrecorded checks the live rays that enrolled with unrecorded tokens
+// of this ordinal's pod, newest first: the first that matches is accepted
+// and the ordinal's recorded token (or the ray it brought) is revoked; one
+// that does not match is revoked and deleted by accept.
+func (run *rayRun) adoptUnrecorded(ctx context.Context, rec *v1alpha1.InClusterRayStatus,
+	records map[int64]*v1alpha1.InClusterRayStatus, volume string,
+) (bool, *condError) {
+	for {
+		id := run.unrecordedUsedToken(rec.Pod, records)
+		if id == "" {
+			return false, nil
+		}
+		tok := run.tokens[id]
+		by, _ := tok["used_by"].(string)
+		prevToken, prevExpiry := rec.TokenID, rec.TokenExpiresAt
+		rec.TokenID = id
+		accepted, c := run.accept(ctx, rec, tok, volume)
+		if c != nil {
+			rec.TokenID, rec.TokenExpiresAt = prevToken, prevExpiry
+			return false, c
+		}
+		if !accepted {
+			rec.TokenID, rec.TokenExpiresAt = prevToken, prevExpiry
+			delete(run.rays, by)
+			continue
+		}
+		run.log.Info("in-cluster ray adopted from an unrecorded enrollment token", "token_id", id, "ray_id", by, "pod", rec.Pod)
+		if prevToken == "" {
+			return true, nil
+		}
+		// The recorded token is not needed any more: revoked while unused;
+		// a ray that used it as well (a second identity of the same pod) is
+		// revoked and deleted.
+		prev := run.tokens[prevToken]
+		state, _ := prev["state"].(string)
+		prevBy, _ := prev["used_by"].(string)
+		switch {
+		case state == "active":
+			if c := run.deleteToken(ctx, prevToken); c != nil {
+				return true, c
+			}
+		case state == "used" && prevBy != "" && prevBy != by && run.rays[prevBy] != nil:
+			if c := run.retireRay(ctx, prevBy, "a second ray enrolled for pod "+rec.Pod); c != nil {
+				return true, c
+			}
+		}
+		return true, nil
+	}
+}
+
 // unrecordedUsedToken returns a used token that the operator issued for pod
 // and that no ordinal records, whose ray is live.
 func (run *rayRun) unrecordedUsedToken(pod string, records map[int64]*v1alpha1.InClusterRayStatus) string {
@@ -406,7 +520,7 @@ func (run *rayRun) unrecordedUsedToken(pod string, records map[int64]*v1alpha1.I
 	for _, rec := range records {
 		recorded[rec.TokenID], recorded[rec.RayID] = true, true
 	}
-	desc := tokenDescription(run.rg.Namespace, pod)
+	desc := tokenDescription(run.rg, pod)
 	best, bestAt := "", ""
 	for id, tok := range run.tokens {
 		d, _ := tok["description"].(string)
@@ -484,7 +598,7 @@ func (run *rayRun) issue(ctx context.Context, rec *v1alpha1.InClusterRayStatus) 
 	if lifetime <= 0 {
 		lifetime = time.Hour
 	}
-	tok, err := run.r.API.CreateRayToken(ctx, run.groupID, tokenDescription(run.rg.Namespace, rec.Pod), lifetime)
+	tok, err := run.r.API.CreateRayToken(ctx, run.groupID, tokenDescription(run.rg, rec.Pod), lifetime)
 	if err != nil {
 		rec.State = rayStatePending
 		return apiCond(err, "create an enrollment token")
@@ -650,13 +764,18 @@ func (run *rayRun) deleteToken(ctx context.Context, id string) *condError {
 	return nil
 }
 
-// revokeOrphanTokens revokes unused tokens that the operator issued for
-// this RayGroup's pods but that no ordinal records.
-func (run *rayRun) revokeOrphanTokens(ctx context.Context, records map[int64]*v1alpha1.InClusterRayStatus) *condError {
+// sweep cleans up after tokens that the operator issued for this RayGroup
+// object but that no ordinal records (the operator stopped, or a status
+// write was lost, between issuing a token and recording it): an unused one
+// is revoked once it is orphanTokenAge old, and a live ray that enrolled
+// with one for an ordinal that must not run (want == 0 removes all) is
+// revoked and deleted, so neither scale-down nor deletion leaves a ray
+// behind.
+func (run *rayRun) sweep(ctx context.Context, records map[int64]*v1alpha1.InClusterRayStatus, want int64) *condError {
 	if run.groupID == "" {
 		return nil
 	}
-	if run.tokens == nil {
+	if run.tokens == nil || run.rays == nil {
 		toks, err := run.r.API.ListRayTokens(ctx, run.groupID)
 		if err != nil {
 			return apiCond(err, "list the ray group's enrollment tokens")
@@ -667,26 +786,57 @@ func (run *rayRun) revokeOrphanTokens(ctx context.Context, records map[int64]*v1
 				run.tokens[id] = t
 			}
 		}
+		rays, err := run.r.API.ListRays(ctx, run.groupID)
+		if err != nil {
+			return apiCond(err, "list the ray group's rays")
+		}
+		run.rays = map[string]object{}
+		for _, ray := range rays {
+			if id, _ := ray["id"].(string); id != "" {
+				run.rays[id] = ray
+			}
+		}
 	}
 	recorded := map[string]bool{}
 	for _, rec := range records {
-		recorded[rec.TokenID] = true
+		recorded[rec.TokenID], recorded[rec.RayID] = true, true
 	}
-	prefix := tokenDescription(run.rg.Namespace, rayStatefulSetName(run.rg)+"-")
-	for id, tok := range run.tokens {
-		d, _ := tok["description"].(string)
+	ids := make([]string, 0, len(run.tokens))
+	for id := range run.tokens {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		tok := run.tokens[id]
+		ord, ours := tokenOrdinal(run.rg, tok)
+		if !ours || recorded[id] {
+			continue
+		}
 		st, _ := tok["state"].(string)
-		if recorded[id] || st != "active" || !strings.HasPrefix(d, prefix) {
-			continue
+		switch st {
+		case "active":
+			created, err := time.Parse(time.RFC3339, fmt.Sprint(tok["created_at"]))
+			if err != nil || run.r.now().Sub(created) < orphanTokenAge {
+				continue
+			}
+			if c := run.deleteToken(ctx, id); c != nil {
+				return c
+			}
+			run.log.Info("unrecorded enrollment token revoked", "token_id", id)
+		case "used":
+			by, _ := tok["used_by"].(string)
+			ray := run.rays[by]
+			if ord < want || by == "" || recorded[by] || ray == nil {
+				continue
+			}
+			pod := rayPodName(run.rg, ord)
+			if c := run.retireRay(ctx, by, "in-cluster ray removed by the Kubernetes operator (pod "+pod+" is not wanted)"); c != nil {
+				return c
+			}
+			run.r.Recorder.Eventf(run.rg, nil, "Normal", v1alpha1.EventRayRevoked, "Reconcile",
+				"Ray %s of pod %s, enrolled with an unrecorded token, was revoked and deleted.", by, pod)
+			run.log.Info("in-cluster ray of an unrecorded token revoked and deleted", "ray_id", by, "token_id", id, "pod", pod)
 		}
-		created, err := time.Parse(time.RFC3339, fmt.Sprint(tok["created_at"]))
-		if err != nil || run.r.now().Sub(created) < orphanTokenAge {
-			continue
-		}
-		if c := run.deleteToken(ctx, id); c != nil {
-			return c
-		}
-		run.log.Info("unrecorded enrollment token revoked", "token_id", id)
 	}
 	return nil
 }
@@ -816,7 +966,9 @@ func (r *Reconciler) desiredStatefulSet(rg *v1alpha1.RayGroup, replicas int64) (
 		ObjectMeta: metav1.ObjectMeta{Namespace: rg.Namespace, Name: rayStatefulSetName(rg), Labels: labels},
 		Spec: appsv1.StatefulSetSpec{
 			Replicas: &n,
-			Selector: &metav1.LabelSelector{MatchLabels: raySelector(rg)},
+			// The headless Service that governs the set (applyService).
+			ServiceName: rayStatefulSetName(rg),
+			Selector:    &metav1.LabelSelector{MatchLabels: raySelector(rg)},
 			// Every ray starts at once: a ray waiting for its token must not
 			// hold back the others.
 			PodManagementPolicy: appsv1.ParallelPodManagement,
@@ -875,6 +1027,11 @@ func (run *rayRun) applyStatefulSet(ctx context.Context, desired *appsv1.Statefu
 	}
 	if err != nil {
 		return &condError{Reason: v1alpha1.ReasonAPIError, Message: "read the StatefulSet: " + err.Error(), Retry: true}
+	}
+	if !cur.DeletionTimestamp.IsZero() {
+		// Scaled to 0 and back before the old StatefulSet's pods stopped.
+		return &condError{Reason: v1alpha1.ReasonDependencyNotReady, RetryAfter: run.r.Settings.Rays.PollInterval,
+			Message: "the previous StatefulSet " + cur.Name + " is still being deleted; it is created again once its pods have stopped"}
 	}
 	if cur.Annotations[annotationSpecHash] == desired.Annotations[annotationSpecHash] &&
 		cur.Spec.Replicas != nil && *cur.Spec.Replicas == *desired.Spec.Replicas {
@@ -986,30 +1143,122 @@ func (run *rayRun) applyNetworkPolicy(ctx context.Context) *condError {
 	return nil
 }
 
-// deleteObjects deletes the StatefulSet and the NetworkPolicy that this
-// RayGroup owns (no in-cluster rays wanted); existed reports whether one
-// was there.
-func (run *rayRun) deleteObjects(ctx context.Context) (bool, *condError) {
+// checkOwned refuses to issue tokens while the NetworkPolicy or the
+// headless Service <name>-ray exists and belongs to something else, like
+// checkStorage does for the StatefulSet: no ray may start without them.
+func (run *rayRun) checkOwned(ctx context.Context) *condError {
 	key := types.NamespacedName{Namespace: run.rg.Namespace, Name: rayStatefulSetName(run.rg)}
-	existed := false
-	for _, o := range []client.Object{&appsv1.StatefulSet{}, &networkingv1.NetworkPolicy{}} {
+	for _, o := range []client.Object{&networkingv1.NetworkPolicy{}, &corev1.Service{}} {
+		err := run.r.Client.Get(ctx, key, o)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		kind := strings.TrimPrefix(fmt.Sprintf("%T", o), "*v1.")
+		if err != nil {
+			return &condError{Reason: v1alpha1.ReasonAPIError, Message: "read the " + kind + ": " + err.Error(), Retry: true}
+		}
+		if !ownedBy(o, run.rg) {
+			return condf(v1alpha1.ReasonOwnershipConflict, "%s %s exists and is not owned by this RayGroup", kind, key.Name)
+		}
+	}
+	return nil
+}
+
+// desiredService is the headless Service that governs the StatefulSet
+// (spec.serviceName). It publishes no port: a ray accepts no connection,
+// and the NetworkPolicy refuses all ingress.
+func desiredService(rg *v1alpha1.RayGroup) *corev1.Service {
+	return &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: rg.Namespace, Name: rayStatefulSetName(rg), Labels: rayLabels(rg)},
+		Spec: corev1.ServiceSpec{
+			ClusterIP: corev1.ClusterIPNone,
+			Selector:  raySelector(rg),
+		},
+	}
+}
+
+func (run *rayRun) applyService(ctx context.Context) *condError {
+	c := run.r.Client
+	desired := desiredService(run.rg)
+	var cur corev1.Service
+	err := c.Get(ctx, client.ObjectKeyFromObject(desired), &cur)
+	if apierrors.IsNotFound(err) {
+		if err := controllerutil.SetControllerReference(run.rg, desired, c.Scheme()); err != nil {
+			return &condError{Reason: v1alpha1.ReasonAPIError, Message: err.Error(), Retry: true}
+		}
+		if err := c.Create(ctx, desired); err != nil {
+			return &condError{Reason: v1alpha1.ReasonAPIError, Message: "create the Service: " + err.Error(), Retry: true}
+		}
+		return nil
+	}
+	if err != nil {
+		return &condError{Reason: v1alpha1.ReasonAPIError, Message: "read the Service: " + err.Error(), Retry: true}
+	}
+	if !ownedBy(&cur, run.rg) {
+		return condf(v1alpha1.ReasonOwnershipConflict, "Service %s exists and is not owned by this RayGroup", cur.Name)
+	}
+	if cur.Spec.ClusterIP != corev1.ClusterIPNone {
+		// clusterIP cannot change: a Service that is not headless is
+		// replaced (it is recreated on the next reconcile).
+		if err := c.Delete(ctx, &cur); err != nil && !apierrors.IsNotFound(err) {
+			return &condError{Reason: v1alpha1.ReasonAPIError, Message: "delete the Service: " + err.Error(), Retry: true}
+		}
+		return &condError{Reason: v1alpha1.ReasonAPIError, Message: "the Service " + cur.Name + " was not headless and is replaced", Retry: true}
+	}
+	if hashOf(cur.Spec.Selector) == hashOf(desired.Spec.Selector) && len(cur.Spec.Ports) == 0 {
+		return nil
+	}
+	cur.Spec.Selector, cur.Spec.Ports = desired.Spec.Selector, nil
+	cur.Labels = desired.Labels
+	if err := c.Update(ctx, &cur); err != nil {
+		return &condError{Reason: v1alpha1.ReasonAPIError, Message: "update the Service: " + err.Error(), Retry: true}
+	}
+	return nil
+}
+
+// deleteObjects removes the in-cluster ray objects that this RayGroup owns
+// (no rays wanted). The StatefulSet goes first, with foreground
+// propagation, so it stays until its pods have stopped; the NetworkPolicy
+// and the Service are deleted only once it is gone, so no ray pod runs
+// without its egress limits. existed reports whether an object was there,
+// waiting that the StatefulSet still exists (the caller polls again).
+// While the RayGroup itself is deleted, whatever is left then goes with it
+// through the owner references.
+func (run *rayRun) deleteObjects(ctx context.Context) (existed, waiting bool, _ *condError) {
+	key := types.NamespacedName{Namespace: run.rg.Namespace, Name: rayStatefulSetName(run.rg)}
+	var sts appsv1.StatefulSet
+	err := run.r.Client.Get(ctx, key, &sts)
+	switch {
+	case err != nil && !apierrors.IsNotFound(err):
+		return false, false, &condError{Reason: v1alpha1.ReasonAPIError, Message: "read the StatefulSet: " + err.Error(), Retry: true}
+	case err == nil && ownedBy(&sts, run.rg):
+		if sts.DeletionTimestamp.IsZero() {
+			err := run.r.Client.Delete(ctx, &sts, client.PropagationPolicy(metav1.DeletePropagationForeground))
+			if err != nil && !apierrors.IsNotFound(err) {
+				return true, true, &condError{Reason: v1alpha1.ReasonAPIError, Message: "delete the StatefulSet: " + err.Error(), Retry: true}
+			}
+			run.log.Info("ray StatefulSet deleted", "statefulset", key.Name)
+		}
+		return true, true, nil
+	}
+	for _, o := range []client.Object{&networkingv1.NetworkPolicy{}, &corev1.Service{}} {
 		err := run.r.Client.Get(ctx, key, o)
 		if apierrors.IsNotFound(err) {
 			continue
 		}
 		if err != nil {
-			return existed, &condError{Reason: v1alpha1.ReasonAPIError, Message: "read " + key.Name + ": " + err.Error(), Retry: true}
+			return existed, false, &condError{Reason: v1alpha1.ReasonAPIError, Message: "read " + key.Name + ": " + err.Error(), Retry: true}
 		}
 		if !ownedBy(o, run.rg) {
 			continue
 		}
 		existed = true
-		if err := run.r.Client.Delete(ctx, o, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil && !apierrors.IsNotFound(err) {
-			return existed, &condError{Reason: v1alpha1.ReasonAPIError, Message: "delete " + key.Name + ": " + err.Error(), Retry: true}
+		if err := run.r.Client.Delete(ctx, o); err != nil && !apierrors.IsNotFound(err) {
+			return existed, false, &condError{Reason: v1alpha1.ReasonAPIError, Message: "delete " + key.Name + ": " + err.Error(), Retry: true}
 		}
 		run.log.Info("in-cluster ray object deleted", "object", fmt.Sprintf("%T", o), "name", key.Name)
 	}
-	return existed, nil
+	return existed, false, nil
 }
 
 // deleteSecret deletes the enrollment Secret that this RayGroup owns.

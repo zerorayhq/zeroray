@@ -268,7 +268,15 @@ func TestInClusterRaysEnvtest_FR_ADM_08_FR_CON_01(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "edge-ray"}, &np); err != nil {
 		t.Fatalf("NetworkPolicy: %v", err)
 	}
-	if metav1.GetControllerOf(&sts) == nil || metav1.GetControllerOf(&sec) == nil || metav1.GetControllerOf(&np) == nil {
+	var svc corev1.Service
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "edge-ray"}, &svc); err != nil {
+		t.Fatalf("headless Service: %v", err)
+	}
+	if svc.Spec.ClusterIP != corev1.ClusterIPNone || sts.Spec.ServiceName != "edge-ray" {
+		t.Fatalf("Service clusterIP %q, StatefulSet serviceName %q", svc.Spec.ClusterIP, sts.Spec.ServiceName)
+	}
+	if metav1.GetControllerOf(&sts) == nil || metav1.GetControllerOf(&sec) == nil || metav1.GetControllerOf(&np) == nil ||
+		metav1.GetControllerOf(&svc) == nil {
 		t.Fatal("objects without the RayGroup as controller")
 	}
 	fa.enroll(string(sec.Data["edge-ray-0"]), "edge-ray-0")
