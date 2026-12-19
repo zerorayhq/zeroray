@@ -28,6 +28,7 @@ Before G0 is passed, only `contracts-architect` works. After G0, build against t
 - `make dev` brings up PostgreSQL, Keycloak with a seeded realm (3 users, 3 groups, a second factor required: security key by default, TOTP as the alternative) and four sample targets in under 5 minutes on the remote Linux development VM with Docker.
 - Three skeleton binaries start, expose `/healthz` and `/metrics`, and log JSON.
 - `CONTRACTS.md` documents the change process from section 12.
+- Milestone v1.0 (ADR-0085): `make generate` writes the CRD manifests of `zeroray.io/v1alpha1` to `api/crd/` and their Go types from `admin.yaml` with `internal/contracts/crdgen`, golden tests cover the conversion rules, `make check-generated` fails when they are stale, and the coverage test of `api/crd/coverage.yaml` fails on a mutable Admin API resource that has neither a kind nor an exclusion with a reason (FR-ADM-08).
 
 ## Ground rules
 

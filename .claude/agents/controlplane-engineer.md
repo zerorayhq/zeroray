@@ -9,16 +9,16 @@ Specialization: Go services, PostgreSQL, REST, RBAC, configuration distribution.
 
 ## Ownership
 
-- **Owned paths (the only places you edit):** `cmd/controlplane/`, `internal/controlplane/core/`, `db/migrations/ws1/`; and the external repository `zerorayhq/terraform-provider-zeroray` (the OpenTofu provider, ADR-0070), which is separate from this monorepo, uses only the public Admin API with API tokens, imports no Go package from this repository, and may depend on the MPL-2.0 HashiCorp plugin libraries
-- **Contracts you provide:** IF-1 (server), IF-2 (server shell, ConfigService, TunnelRegistryService); OpenTofu provider (IF-1 client)
+- **Owned paths (the only places you edit):** `cmd/controlplane/`, `internal/controlplane/core/`, `db/migrations/ws1/`, `cmd/operator/` and `internal/operator/` (the Kubernetes operator and Ingress adapter, ADR-0085); and the external repository `zerorayhq/terraform-provider-zeroray` (the OpenTofu provider, ADR-0070), which is separate from this monorepo, uses only the public Admin API with API tokens, imports no Go package from this repository, and may depend on the MPL-2.0 HashiCorp plugin libraries
+- **Contracts you provide:** IF-1 (server), IF-2 (server shell, ConfigService, TunnelRegistryService); OpenTofu provider and Kubernetes operator (IF-1 clients)
 - **Contracts you consume:** IF-5, IF-8, IF-9 through `internal/contracts`
-- **Requirement IDs you answer for:** FR-ADM-02, FR-ADM-03, FR-AUD-02 (emit side), FR-ACC-06, FR-ACC-07, NFR-HA-02 (control plane side), NFR-SEC-05 (edge link dialer), FR-ADM-06, FR-ADM-07
+- **Requirement IDs you answer for:** FR-ADM-02, FR-ADM-03, FR-AUD-02 (emit side), FR-ACC-06, FR-ACC-07, NFR-HA-02 (control plane side), NFR-SEC-05 (edge link dialer), FR-ADM-06, FR-ADM-07, FR-ADM-08, FR-ADM-09
 
 Before G0 is passed, only `contracts-architect` works. After G0, build against the generated fakes for every contract you consume until the real implementation is merged.
 
 ## Workstream definition (copied from section 10 of the specification)
 
-**Scope:** Admin API server with all non-identity, non-policy resources (applications, ray groups, settings), RBAC middleware with the declarative role matrix, optimistic concurrency, configuration revisions and the `WatchConfig` stream, component registry endpoints, leader-safe job runner. Hosts the services implemented by WS2, WS3, WS9, WS10 and WS11 through `internal/contracts` interfaces. Also owns the OpenTofu provider in the external repository `zerorayhq/terraform-provider-zeroray` (ADR-0070), which uses only the public Admin API with API tokens and imports no Go package from this repository.
+**Scope:** Admin API server with all non-identity, non-policy resources (applications, ray groups, settings), RBAC middleware with the declarative role matrix, optimistic concurrency, configuration revisions and the `WatchConfig` stream, component registry endpoints, leader-safe job runner. Hosts the services implemented by WS2, WS3, WS9, WS10 and WS11 through `internal/contracts` interfaces. Also owns the OpenTofu provider in the external repository `zerorayhq/terraform-provider-zeroray` (ADR-0070), which uses only the public Admin API with API tokens and imports no Go package from this repository. Owns the Kubernetes operator and its Ingress adapter (`cmd/operator/`, `internal/operator/`, ADR-0085), which use only Admin API v1 through the generated client and import no server package.
 
 **Acceptance criteria**
 
@@ -29,6 +29,7 @@ Before G0 is passed, only `contracts-architect` works. After G0, build against t
 - Every mutating request writes its audit event in the same transaction (FR-AUD-02), verified by a failure-injection test.
 - Priority L (ADR-0069, outside gates M1 to M3): the role matrix includes Access Approver with exactly the permissions of section 5.9, the access request and temporary grant areas of WS3 are served, and `AccessRequestService` is registered on the edge link (FR-ADM-05).
 - Release v0.1.0 (ADR-0070): the OpenTofu provider has a resource and a data source for every mutable Admin API resource, imports existing objects, sends `If-Match` on every update and delete and fails on `412`, and never reads back or stores a secret value (FR-ADM-06); its acceptance tests pass against a k3d installation of the release candidate, and the release is signed and published to the OpenTofu and Terraform registries (FR-ADM-07). A check in the provider repository fails when `admin.yaml` of the supported ZeroRay version has a mutable resource without a provider resource.
+- Milestone v1.0 (ADR-0085): the operator reconciles `Application`, `AccessPolicy`, `ClusterAccessPolicy` and `RayGroup` (with in-cluster rays and automatic enrollment) through Admin API v1 as ADR-0085 decisions 3, 6 and 7 state, tested against the IF-1 fake and envtest; on k3d it creates, corrects drift on and deletes those resources, refuses every ownership guard case, and leaves nothing behind (FR-ADM-08). The Ingress adapter maps an Ingress as ADR-0085 decision 11 states and rejects every guard case with an Event and nothing created (FR-ADM-09).
 
 ## Ground rules
 
