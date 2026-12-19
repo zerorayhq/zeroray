@@ -38,19 +38,23 @@ const (
 
 // WidgetAPIDefaults are the defaults of WidgetCreate (admin.yaml) by member path. The CRD does not copy
 // them: an absent member means the API's default, which the operator sends explicitly when it corrects drift
-// (ADR-0085 decisions 4 and 6).
+// (ADR-0085 decisions 4 and 6). A nested default (a path with a dot) applies only when its parent object
+// is present in the spec.
 var WidgetAPIDefaults = map[string]any{
-	"size":         int64(3),
+	"count":        int64(3),
 	"mode":         "off",
 	"ratio":        float64(0.5),
 	"auth.enabled": true,
 }
 
 // WidgetClearableMembers are the member paths that WidgetUpdate clears with null; the operator sends
-// null for an absent one when it corrects drift (ADR-0075, ADR-0085 decision 6).
+// null for an absent one when it corrects drift (ADR-0075, ADR-0085 decision 6). A nested member is cleared
+// only when its parent object is present in the spec.
 var WidgetClearableMembers = []string{
 	"label",
 	"parent",
+	"size",
+	"auth",
 	"auth.user",
 }
 
@@ -58,11 +62,15 @@ var WidgetClearableMembers = []string{
 var WidgetValuesFromPaths = []string{
 	"label",
 	"secret",
+	"pin",
+	"passcode",
 	"auth.token",
 }
 
 // WidgetSecretValuesFromPaths are the write-only members, which come only from a Secret.
 var WidgetSecretValuesFromPaths = []string{
 	"secret",
+	"pin",
+	"passcode",
 	"auth.token",
 }

@@ -43,6 +43,9 @@ components:
       type: string
       description: A shared label schema, inlined where referenced.
       maxLength: 63
+    Secret:
+      type: string
+      writeOnly: true
     WidgetCreate:
       type: object
       description: Rules under test.
@@ -61,7 +64,13 @@ components:
           type: [integer, 'null']
           minimum: 1
           maximum: 10
+        count:
+          type: integer
           default: 3
+        legacy:
+          type: string
+          description: An old member.
+          deprecated: true
         mode:
           type: string
           enum: ['on', 'off', 'yes']
@@ -92,6 +101,17 @@ components:
         secret:
           type: string
           writeOnly: true
+        pin:
+          description: Write-only in the non-null alternative of a nullable oneOf.
+          oneOf:
+          - type: string
+            writeOnly: true
+          - type: 'null'
+        passcode:
+          description: Write-only through the $ref of a nullable oneOf.
+          oneOf:
+          - $ref: '#/components/schemas/Secret'
+          - type: 'null'
         auth:
           type: object
           additionalProperties: false
@@ -129,8 +149,14 @@ components:
           - type: 'null'
         managed_by:
           type: [object, 'null']
+        size:
+          type: [integer, 'null']
+        count:
+          type: integer
+        legacy:
+          type: string
         auth:
-          type: object
+          type: [object, 'null']
           properties:
             user:
               type: [string, 'null']

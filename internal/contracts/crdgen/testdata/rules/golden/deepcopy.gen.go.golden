@@ -179,6 +179,16 @@ func (in *WidgetSpec) DeepCopyInto(out *WidgetSpec) {
 		*out = new(int64)
 		**out = **in
 	}
+	if in.Count != nil {
+		in, out := &in.Count, &out.Count
+		*out = new(int64)
+		**out = **in
+	}
+	if in.Legacy != nil {
+		in, out := &in.Legacy, &out.Legacy
+		*out = new(string)
+		**out = **in
+	}
 	if in.Mode != nil {
 		in, out := &in.Mode, &out.Mode
 		*out = new(string)

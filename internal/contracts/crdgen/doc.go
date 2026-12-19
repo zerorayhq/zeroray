@@ -26,6 +26,11 @@
 //     <Kind>APIDefaults table instead.
 //   - Write-only members are removed from the spec; their values come from
 //     Secrets through spec.valuesFrom, whose allowed paths are generated.
+//     Write-only schemas under arrays or maps, and valuesFrom on
+//     cluster-scoped kinds, are refused.
+//   - Members that the update schema lacks are immutable (self == oldSelf).
+//   - A nullable create member with a default is refused; deprecated: true
+//     appends "Deprecated." to the description.
 //   - ID references are replaced by *Ref members; managed_by is left out,
 //     because the operator sets it.
 //   - The status has the shape of ADR-0085 decision 6 plus the read-only API

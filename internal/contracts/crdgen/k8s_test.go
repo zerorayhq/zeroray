@@ -117,6 +117,13 @@ func TestCRDsPassAPIServerValidation(t *testing.T) {
 // errors and the object as stored.
 func admit(t *testing.T, c *crd, obj map[string]any) ([]string, map[string]any) {
 	t.Helper()
+	return admitUpdate(t, c, obj, nil)
+}
+
+// admitUpdate is admit for an update from old (nil for a create), so that
+// transition rules (oldSelf) run.
+func admitUpdate(t *testing.T, c *crd, obj, old map[string]any) ([]string, map[string]any) {
+	t.Helper()
 	pruning.Prune(obj, c.structural, true)
 	defaulting.Default(obj, c.structural)
 	validator, _, err := validation.NewSchemaValidator(c.internal.Spec.Validation.OpenAPIV3Schema)
@@ -128,11 +135,20 @@ func admit(t *testing.T, c *crd, obj map[string]any) ([]string, map[string]any) 
 		out = append(out, e.Error())
 	}
 	celErrs, _ := cel.NewValidator(c.structural, true, celconfig.PerCallLimit).
-		Validate(context.Background(), nil, c.structural, obj, nil, celconfig.RuntimeCELCostBudget)
+		Validate(context.Background(), nil, c.structural, obj, oldObject(old), celconfig.RuntimeCELCostBudget)
 	for _, e := range celErrs {
 		out = append(out, e.Error())
 	}
 	return out, obj
+}
+
+// oldObject keeps a nil map a nil interface, which the CEL validator treats
+// as a create.
+func oldObject(old map[string]any) any {
+	if old == nil {
+		return nil
+	}
+	return old
 }
 
 func readExample(t *testing.T, name string) map[string]any {
@@ -396,6 +412,41 @@ func TestSchemaRules(t *testing.T) {
 			if errs, _ := admit(t, crds[obj["kind"].(string)], obj); len(errs) > 0 {
 				t.Errorf("%s without name rejected: %v", f, errs)
 			}
+		}
+	})
+	t.Run("write-only valuesFrom paths need remote.credentials", func(t *testing.T) {
+		obj := readExample(t, "application-ssh.yaml")
+		delete(obj["spec"].(map[string]any)["remote"].(map[string]any), "credentials")
+		errs, _ := admit(t, app, obj)
+		if !strings.Contains(strings.Join(errs, "\n"), "need spec.remote.credentials") {
+			t.Fatalf("want a rejection that names spec.remote.credentials, got %v", errs)
+		}
+	})
+	t.Run("members absent from the update schema are immutable", func(t *testing.T) {
+		for _, f := range []string{"accesspolicy.yaml", "clusteraccesspolicy.yaml"} {
+			c := crds[readExample(t, f)["kind"].(string)]
+			old := readExample(t, f)
+			if errs, _ := admitUpdate(t, c, readExample(t, f), clone(t, old)); len(errs) > 0 {
+				t.Fatalf("%s: unchanged update rejected: %v", f, errs)
+			}
+			changed := readExample(t, f)
+			changed["spec"].(map[string]any)["description"] = "changed"
+			if errs, _ := admitUpdate(t, c, changed, clone(t, old)); len(errs) > 0 {
+				t.Fatalf("%s: change of a mutable member rejected: %v", f, errs)
+			}
+			changed = readExample(t, f)
+			changed["spec"].(map[string]any)["kind"] = "sub_policy"
+			errs, _ := admitUpdate(t, c, changed, clone(t, old))
+			if !strings.Contains(strings.Join(errs, "\n"), "immutable (not in PolicyUpdate)") {
+				t.Fatalf("%s: want spec.kind immutable, got %v", f, errs)
+			}
+		}
+	})
+	t.Run("ray group name is optional", func(t *testing.T) {
+		obj := readExample(t, "raygroup.yaml")
+		delete(obj["spec"].(map[string]any), "name")
+		if errs, _ := admit(t, crds["RayGroup"], obj); len(errs) > 0 {
+			t.Fatalf("RayGroup without name rejected: %v", errs)
 		}
 	})
 	t.Run("policy document keeps unknown members", func(t *testing.T) {

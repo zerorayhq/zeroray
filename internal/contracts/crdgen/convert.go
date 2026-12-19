@@ -100,6 +100,10 @@ type converter struct {
 	preserve map[string]bool
 	// allowIDRefs is true for status members, which may carry IDs.
 	allowIDRefs bool
+	// spec is true for the create schema, where a nullable member with a
+	// default is refused: a Go pointer cannot tell an explicit null (clear)
+	// from an absent member (the default).
+	spec bool
 
 	writeOnly []string
 	defaults  []Default
@@ -148,6 +152,7 @@ func (c *converter) convert(n *yaml.Node, path string) (*Schema, error) {
 		return c.convertNullableOneOf(n, oneOf, path)
 	}
 	s := &Schema{IDRef: isID}
+	deprecated := false
 	for _, kv := range pairs(n) {
 		key, v := kv[0].Value, kv[1]
 		switch key {
@@ -181,8 +186,17 @@ func (c *converter) convert(n *yaml.Node, path string) (*Schema, error) {
 			s.MaxItems = v
 		case "properties", "required", "items", "additionalProperties":
 			// Handled below, after the type is known.
-		case "writeOnly", "readOnly", "example", "examples", "title":
-			// writeOnly is handled by the parent object; the others have no CRD meaning.
+		case "writeOnly":
+			// A write-only member is consumed by its parent object, which leaves
+			// it out of the spec. Reaching it here means it sits where valuesFrom
+			// cannot address it (array items, map values, the root).
+			if v.Value == "true" {
+				return nil, fmt.Errorf("%s: a write-only schema is supported only as a member of an object outside arrays and maps", displayPath(path))
+			}
+		case "deprecated":
+			deprecated = v.Value == "true"
+		case "readOnly", "example", "examples", "title":
+			// No CRD meaning.
 		default:
 			if strings.HasPrefix(key, "x-") {
 				continue
@@ -190,7 +204,13 @@ func (c *converter) convert(n *yaml.Node, path string) (*Schema, error) {
 			return nil, fmt.Errorf("%s: unsupported schema keyword %q", displayPath(path), key)
 		}
 	}
+	if deprecated {
+		s.Description = strings.TrimSpace(s.Description + " Deprecated.")
+	}
 	if d := lookup(n, "default"); d != nil {
+		if c.spec && s.Nullable {
+			return nil, fmt.Errorf("%s: a nullable member with a default is not supported (null and absent would differ)", displayPath(path))
+		}
 		c.defaults = append(c.defaults, Default{Path: path, Type: s.Type, Value: d})
 	}
 	if c.preserve[path] {
@@ -234,16 +254,18 @@ func (c *converter) convertObject(s *Schema, n *yaml.Node, path string) error {
 		if c.skip[child] {
 			continue
 		}
-		resolved, _, err := c.mergedRef(kv[1])
+		wo, err := c.isWriteOnly(kv[1])
 		if err != nil {
 			return fmt.Errorf("%s: %w", displayPath(child), err)
 		}
-		if wo := lookup(resolved, "writeOnly"); wo != nil && wo.Value == "true" {
-			if slices.Contains(required, name) {
+		if wo {
+			switch {
+			case slices.Contains(required, name):
 				return fmt.Errorf("%s: a required write-only member is not supported", displayPath(child))
-			}
-			if c.underPreserved(child) {
+			case c.underPreserved(child):
 				return fmt.Errorf("%s: a write-only member inside a preserve_unknown member would be stored", displayPath(child))
+			case strings.ContainsAny(child, "[]{}"):
+				return fmt.Errorf("%s: a write-only member inside an array or a map has no valuesFrom path", displayPath(child))
 			}
 			c.writeOnly = append(c.writeOnly, child)
 			continue
@@ -287,6 +309,67 @@ func (c *converter) convertObject(s *Schema, n *yaml.Node, path string) error {
 	return nil
 }
 
+// isWriteOnly reports whether a member schema is write-only: on the member
+// itself, on its $ref target or on the non-null alternative of a nullable
+// oneOf (after its $ref).
+func (c *converter) isWriteOnly(n *yaml.Node) (bool, error) {
+	resolved, _, err := c.mergedRef(n)
+	if err != nil {
+		return false, err
+	}
+	if isTrue(lookup(resolved, "writeOnly")) {
+		return true, nil
+	}
+	for _, alt := range lookupSeq(resolved, "oneOf") {
+		a, _, err := c.mergedRef(alt)
+		if err != nil {
+			return false, err
+		}
+		if isTrue(lookup(a, "writeOnly")) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func isTrue(n *yaml.Node) bool {
+	return n != nil && n.Kind == yaml.ScalarNode && n.Value == "true"
+}
+
+// derefMember resolves $refs and, for a nullable oneOf, returns the non-null
+// alternative with its $refs resolved too.
+func (c *converter) derefMember(n *yaml.Node) (*yaml.Node, error) {
+	resolved, _, err := c.mergedRef(n)
+	if err != nil {
+		return nil, err
+	}
+	for _, alt := range lookupSeq(resolved, "oneOf") {
+		if t := lookup(alt, "type"); t != nil && t.Value == "null" {
+			continue
+		}
+		a, _, err := c.mergedRef(alt)
+		return a, err
+	}
+	return resolved, nil
+}
+
+// hasType reports whether the type of n is t or a list that contains t.
+func hasType(n *yaml.Node, t string) bool {
+	tn := lookup(n, "type")
+	if tn == nil {
+		return false
+	}
+	if tn.Kind == yaml.SequenceNode {
+		for _, it := range tn.Content {
+			if it.Value == t {
+				return true
+			}
+		}
+		return false
+	}
+	return tn.Value == t
+}
+
 func (c *converter) underPreserved(path string) bool {
 	for p := range c.preserve {
 		if strings.HasPrefix(path, p+".") {
@@ -327,6 +410,9 @@ func (c *converter) convertNullableOneOf(n, oneOf *yaml.Node, path string) (*Sch
 		if kv[0].Value != "oneOf" {
 			merged.Content = append(merged.Content, kv[0], kv[1])
 		}
+	}
+	if c.spec && lookup(merged, "default") != nil {
+		return nil, fmt.Errorf("%s: a nullable member with a default is not supported (null and absent would differ)", displayPath(path))
 	}
 	s, err := c.convert(merged, path)
 	if err != nil {

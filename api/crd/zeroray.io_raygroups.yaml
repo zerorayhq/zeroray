@@ -59,14 +59,13 @@ spec:
               type: object
               properties:
                 name:
+                  description: 'Absent: `<namespace>/<name>` of this custom resource, because ray group names are unique across the installation (ADR-0085, amendments of 2026-12-19). A default longer than 100 characters is not truncated: the operator reports `Synced=False`, reason `InvalidSpec`, and an explicit name is needed.'
                   type: string
                   minLength: 1
                   maxLength: 100
                 description:
                   type: string
                   maxLength: 500
-              required:
-                - name
             status:
               description: Observed state, written by the operator (ADR-0085 decision 6).
               type: object

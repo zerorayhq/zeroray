@@ -693,6 +693,11 @@ func (in *RayGroupReference) DeepCopy() *RayGroupReference {
 // DeepCopyInto copies the receiver into out.
 func (in *RayGroupSpec) DeepCopyInto(out *RayGroupSpec) {
 	*out = *in
+	if in.Name != nil {
+		in, out := &in.Name, &out.Name
+		*out = new(string)
+		**out = **in
+	}
 	if in.Description != nil {
 		in, out := &in.Description, &out.Description
 		*out = new(string)

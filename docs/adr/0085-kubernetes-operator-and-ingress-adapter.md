@@ -473,3 +473,45 @@ ADR with the proposed answers to the others on 2026-12-19 (decision cards in the
    or a `ClusterAccessPolicy` whose `allowedNamespaces` admits the namespace (decisions 3.2 and 7). The policy
    author's consent takes the place of a Policy Administrator assigning each policy by hand.
 7. **Single-node installer: operator off by default**, with an installer switch that turns it on.
+
+## Amendments 2026-12-19
+
+Recorded with the CRD generator (#313, phase 2), after review. They settle details that the decisions above
+leave open; none changes a decision.
+
+1. **Go package.** The Go types of the custom resources are generated into `api/gen/go/crd/v1alpha1` (import
+   path `github.com/zerorayhq/zeroray/api/gen/go/crd/v1alpha1`, package `v1alpha1`), next to the other
+   generated Go code (ADR-0007). The package also holds the per-resource tables that the operator needs
+   (`<Resource>APIDefaults`, `<Resource>ClearableMembers`, `<Resource>ValuesFromPaths`,
+   `<Resource>SecretValuesFromPaths`) and the names of decision 6 (`wellknown.go`).
+2. **`policyRef`** is an object `{kind, name}`. `kind` is `AccessPolicy` (the CRD default) or
+   `ClusterAccessPolicy`; `name` is the custom resource's name. The Ingress annotation `zeroray.io/policy` of
+   decision 11 maps to it: `<name>` becomes `{kind: AccessPolicy, name: <name>}` (a policy of the Ingress's
+   namespace) and `cluster/<name>` becomes `{kind: ClusterAccessPolicy, name: <name>}`. Kubernetes names
+   cannot contain `/`, so the two forms never overlap.
+3. **`valuesFrom` keys** are restricted by the CEL rule `self.all(k, k in [<paths>])` on the map, not by an
+   `enum`: a structural schema cannot put an enum on map keys. The paths are generated (decision 4). The parent
+   object of a write-only path must be in the spec (for example `spec.remote.credentials` for
+   `remote.credentials.password`), and cluster-scoped kinds have no `valuesFrom`, because they have no
+   namespace to read a Secret from. Write-only members inside arrays or maps are refused by the generator.
+4. **RayGroup `name` is operator-defaulted** like the policy kinds (decision 3.2): absent, it is
+   `<namespace>/<name>` of the custom resource. Ray group names are unique across the installation
+   (case-insensitive), so a plain `<name>` default would collide between two namespaces.
+5. **Defaulted names longer than 100 characters** (the API's `maxLength` for policy and ray group names) are not
+   truncated, because a truncated name could collide. The operator writes nothing and sets `Synced=False`,
+   reason `InvalidSpec` (added to the reasons of decision 6), with a message that asks for an explicit
+   `spec.name`.
+6. **Name squatting.** Policy and ray group names are unique across the installation, so an explicit
+   `spec.name` can take the name that another custom resource's default would produce, for example
+   `team-b/web` set in namespace `team-a`. The other custom resource then fails with `ApiError` (a conflict),
+   and nothing is overwritten, because the operator adopts only resources marked for that custom resource
+   (decision 6). To keep such failures local, the operator refuses an explicit name that has the form
+   `<namespace>/<anything>` for a namespace other than the custom resource's own, with `Synced=False`, reason
+   `InvalidSpec`. The guide (#316) recommends leaving `name` to the default.
+7. **Immutable members.** A spec member that the update schema lacks (today a policy's `kind`) is immutable in
+   the CRD too (CEL `self == oldSelf`), so a change is refused at admission instead of failing in the
+   reconciler.
+8. **Inline secrets.** A write-only member written inline in the spec is pruned by the API server before CEL
+   rules run, so no CEL rule can reject it; strict field validation in `kubectl` rejects it as an unknown field.
+   With client-side `kubectl apply` and validation turned off, the inline value still lands in the
+   `kubectl.kubernetes.io/last-applied-configuration` annotation. The guide (#316) warns against it.

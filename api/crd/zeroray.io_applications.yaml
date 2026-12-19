@@ -275,6 +275,8 @@ spec:
               x-kubernetes-validations:
                 - rule: '!(has(self.valuesFrom) && ''http.ca_bundle_pem'' in self.valuesFrom && has(self.http) && has(self.http.ca_bundle_pem))'
                   message: http.ca_bundle_pem is set both in the spec and in valuesFrom
+                - rule: '!has(self.valuesFrom) || !self.valuesFrom.exists(k, k in [''remote.credentials.password'', ''remote.credentials.private_key_pem'', ''remote.credentials.private_key_passphrase'']) || (has(self.remote) && has(self.remote.credentials))'
+                  message: valuesFrom keys remote.credentials.password, remote.credentials.private_key_pem, remote.credentials.private_key_passphrase need spec.remote.credentials
             status:
               description: Observed state, written by the operator (ADR-0085 decision 6).
               type: object

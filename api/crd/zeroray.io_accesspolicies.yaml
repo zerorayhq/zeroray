@@ -59,7 +59,7 @@ spec:
               type: object
               properties:
                 name:
-                  description: 'Absent: `<namespace>/<name>` of this custom resource (ADR-0085 decision 3.2).'
+                  description: 'Absent: `<namespace>/<name>` of this custom resource (ADR-0085 decision 3.2). A default longer than 100 characters is not truncated: the operator reports `Synced=False`, reason `InvalidSpec`, and an explicit name is needed.'
                   type: string
                   minLength: 1
                   maxLength: 100
@@ -72,6 +72,9 @@ spec:
                   enum:
                     - policy
                     - sub_policy
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: immutable (not in PolicyUpdate)
                 enabled:
                   description: A disabled policy denies (section 7.4).
                   type: boolean

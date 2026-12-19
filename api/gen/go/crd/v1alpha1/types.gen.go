@@ -85,7 +85,9 @@ type RayGroupList struct {
 // their snake_case names; members the operator resolves itself are camelCase. An absent member means the
 // API's default.
 type AccessPolicySpec struct {
-	// Absent: `<namespace>/<name>` of this custom resource (ADR-0085 decision 3.2).
+	// Absent: `<namespace>/<name>` of this custom resource (ADR-0085 decision 3.2). A default longer than 100
+	// characters is not truncated: the operator reports `Synced=False`, reason `InvalidSpec`, and an explicit
+	// name is needed.
 	Name        *string `json:"name,omitempty"`
 	Description *string `json:"description,omitempty"`
 
@@ -243,7 +245,8 @@ type ApplicationTarget struct {
 // members keep their snake_case names; members the operator resolves itself are camelCase. An absent member
 // means the API's default.
 type ClusterAccessPolicySpec struct {
-	// Absent: the name of this custom resource (ADR-0085 decision 3.2).
+	// Absent: the name of this custom resource (ADR-0085 decision 3.2). A default longer than 100 characters is
+	// not truncated: the operator reports `Synced=False`, reason `InvalidSpec`, and an explicit name is needed.
 	Name        *string `json:"name,omitempty"`
 	Description *string `json:"description,omitempty"`
 
@@ -331,7 +334,10 @@ type RayGroupReference struct {
 // their snake_case names; members the operator resolves itself are camelCase. An absent member means the
 // API's default.
 type RayGroupSpec struct {
-	Name        string  `json:"name"`
+	// Absent: `<namespace>/<name>` of this custom resource, because ray group names are unique across the
+	// installation (ADR-0085, amendments of 2026-12-19). A default longer than 100 characters is not truncated:
+	// the operator reports `Synced=False`, reason `InvalidSpec`, and an explicit name is needed.
+	Name        *string `json:"name,omitempty"`
 	Description *string `json:"description,omitempty"`
 }
 

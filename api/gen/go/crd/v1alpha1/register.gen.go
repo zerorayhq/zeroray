@@ -44,7 +44,8 @@ const (
 
 // ApplicationAPIDefaults are the defaults of ApplicationCreate (admin.yaml) by member path. The CRD does not copy
 // them: an absent member means the API's default, which the operator sends explicitly when it corrects drift
-// (ADR-0085 decisions 4 and 6).
+// (ADR-0085 decisions 4 and 6). A nested default (a path with a dot) applies only when its parent object
+// is present in the spec.
 var ApplicationAPIDefaults = map[string]any{
 	"enabled":                       true,
 	"http.tls_verify":               true,
@@ -61,7 +62,8 @@ var ApplicationAPIDefaults = map[string]any{
 }
 
 // ApplicationClearableMembers are the member paths that ApplicationUpdate clears with null; the operator sends
-// null for an absent one when it corrects drift (ADR-0075, ADR-0085 decision 6).
+// null for an absent one when it corrects drift (ADR-0075, ADR-0085 decision 6). A nested member is cleared
+// only when its parent object is present in the spec.
 var ApplicationClearableMembers = []string{
 	"description",
 	"http.ca_bundle_pem",
@@ -88,24 +90,28 @@ var ApplicationSecretValuesFromPaths = []string{
 
 // PolicyAPIDefaults are the defaults of PolicyCreate (admin.yaml) by member path. The CRD does not copy
 // them: an absent member means the API's default, which the operator sends explicitly when it corrects drift
-// (ADR-0085 decisions 4 and 6).
+// (ADR-0085 decisions 4 and 6). A nested default (a path with a dot) applies only when its parent object
+// is present in the spec.
 var PolicyAPIDefaults = map[string]any{
 	"enabled": true,
 }
 
 // PolicyClearableMembers are the member paths that PolicyUpdate clears with null; the operator sends
-// null for an absent one when it corrects drift (ADR-0075, ADR-0085 decision 6).
+// null for an absent one when it corrects drift (ADR-0075, ADR-0085 decision 6). A nested member is cleared
+// only when its parent object is present in the spec.
 var PolicyClearableMembers = []string{
 	"description",
 }
 
 // RayGroupAPIDefaults are the defaults of RayGroupCreate (admin.yaml) by member path. The CRD does not copy
 // them: an absent member means the API's default, which the operator sends explicitly when it corrects drift
-// (ADR-0085 decisions 4 and 6).
+// (ADR-0085 decisions 4 and 6). A nested default (a path with a dot) applies only when its parent object
+// is present in the spec.
 var RayGroupAPIDefaults = map[string]any{}
 
 // RayGroupClearableMembers are the member paths that RayGroupUpdate clears with null; the operator sends
-// null for an absent one when it corrects drift (ADR-0075, ADR-0085 decision 6).
+// null for an absent one when it corrects drift (ADR-0075, ADR-0085 decision 6). A nested member is cleared
+// only when its parent object is present in the spec.
 var RayGroupClearableMembers = []string{
 	"description",
 }

@@ -337,7 +337,9 @@ func register(cfg *Config, models []*Model) ([]byte, error) {
 func writeTables(b *bytes.Buffer, r string, m *Model) error {
 	fmt.Fprintf(b, "// %sAPIDefaults are the defaults of %s (admin.yaml) by member path. The CRD does not copy\n"+
 		"// them: an absent member means the API's default, which the operator sends explicitly when it corrects drift\n"+
-		"// (ADR-0085 decisions 4 and 6).\nvar %sAPIDefaults = map[string]any{\n", r, m.Kind.CreateSchema, r)
+		"// (ADR-0085 decisions 4 and 6). A nested default (a path with a dot) applies only when its parent object\n"+
+		"// is present in the spec.\n"+
+		"var %sAPIDefaults = map[string]any{\n", r, m.Kind.CreateSchema, r)
 	for _, d := range m.Defaults {
 		lit, err := goLiteral(d)
 		if err != nil {
@@ -347,7 +349,9 @@ func writeTables(b *bytes.Buffer, r string, m *Model) error {
 	}
 	b.WriteString("}\n\n")
 	fmt.Fprintf(b, "// %sClearableMembers are the member paths that %s clears with null; the operator sends\n"+
-		"// null for an absent one when it corrects drift (ADR-0075, ADR-0085 decision 6).\nvar %sClearableMembers = []string{\n", r, m.Kind.UpdateSchema, r)
+		"// null for an absent one when it corrects drift (ADR-0075, ADR-0085 decision 6). A nested member is cleared\n"+
+		"// only when its parent object is present in the spec.\n"+
+		"var %sClearableMembers = []string{\n", r, m.Kind.UpdateSchema, r)
 	for _, c := range m.Clearable {
 		fmt.Fprintf(b, "\t%q,\n", c)
 	}

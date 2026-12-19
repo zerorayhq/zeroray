@@ -41,6 +41,10 @@ const (
 	ReasonServerUnsupported  = "ServerUnsupported"
 	ReasonUnauthorized       = "Unauthorized"
 	ReasonForbidden          = "Forbidden"
+	// ReasonInvalidSpec: the spec cannot be sent as it is, for example an
+	// operator-defaulted name longer than the API allows (ADR-0085, amendments
+	// of 2026-12-19). The message names the member; nothing is written.
+	ReasonInvalidSpec = "InvalidSpec"
 )
 
 // Event reasons named by ADR-0085 decision 6.

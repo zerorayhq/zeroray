@@ -77,9 +77,13 @@ type WidgetSpec struct {
 	Name *string `json:"name,omitempty"`
 
 	// A sibling description replaces the referenced one.
-	Label  *string           `json:"label,omitempty"`
-	Kind   string            `json:"kind"`
-	Size   *int64            `json:"size,omitempty"`
+	Label *string `json:"label,omitempty"`
+	Kind  string  `json:"kind"`
+	Size  *int64  `json:"size,omitempty"`
+	Count *int64  `json:"count,omitempty"`
+
+	// An old member. Deprecated.
+	Legacy *string           `json:"legacy,omitempty"`
 	Mode   *string           `json:"mode,omitempty"`
 	Ratio  *float64          `json:"ratio,omitempty"`
 	Tags   []string          `json:"tags,omitempty"`
@@ -100,9 +104,9 @@ type WidgetSpec struct {
 	OwnerRef RayGroupReference `json:"ownerRef"`
 
 	// Values of members of the create body read from Secrets or ConfigMaps, by the member's path in the create
-	// body (ADR-0085 decision 4). Allowed paths: `label`, `secret`, `auth.token`. Write-only members (`secret`,
-	// `auth.token`) come only from a Secret; their values are never stored in the custom resource, logged or
-	// returned.
+	// body (ADR-0085 decision 4). Allowed paths: `label`, `secret`, `pin`, `passcode`, `auth.token`. Write-only
+	// members (`secret`, `pin`, `passcode`, `auth.token`) come only from a Secret; their values are never stored
+	// in the custom resource, logged or returned.
 	ValuesFrom map[string]ValueSource `json:"valuesFrom,omitempty"`
 }
 

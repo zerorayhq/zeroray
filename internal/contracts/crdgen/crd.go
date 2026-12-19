@@ -80,7 +80,7 @@ func buildModel(k *Kind, doc *Document) (*Model, error) {
 			createRequired[it.Value] = true
 		}
 	}
-	c := &converter{doc: doc, skip: map[string]bool{"managed_by": true}, preserve: map[string]bool{}}
+	c := &converter{doc: doc, spec: true, skip: map[string]bool{"managed_by": true}, preserve: map[string]bool{}}
 	for _, r := range k.References {
 		c.skip[r.Member] = true
 	}
@@ -101,6 +101,13 @@ func buildModel(k *Kind, doc *Document) (*Model, error) {
 	}
 	spec, err := c.convert(create, "")
 	if err != nil {
+		return nil, err
+	}
+	upd, err := doc.Schema(k.UpdateSchema)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.markImmutable(spec, upd, "", k.UpdateSchema); err != nil {
 		return nil, err
 	}
 	for _, p := range k.PreserveUnknown {
@@ -136,6 +143,12 @@ func buildModel(k *Kind, doc *Document) (*Model, error) {
 	m := &Model{Kind: k, Spec: spec, SecretPaths: c.writeOnly}
 	m.ValuesFromPaths = append(m.ValuesFromPaths, k.ValuesFrom...)
 	m.ValuesFromPaths = append(m.ValuesFromPaths, c.writeOnly...)
+	if k.Scope == "Cluster" && len(m.ValuesFromPaths) > 0 {
+		// A cluster-scoped custom resource has no namespace to read a Secret
+		// or ConfigMap from.
+		return nil, fmt.Errorf("a Cluster-scoped kind cannot have values_from or write-only members (%s)",
+			strings.Join(m.ValuesFromPaths, ", "))
+	}
 	for _, p := range k.ValuesFrom {
 		s := schemaAt(spec, p)
 		if s == nil || s.Type != "string" {
@@ -147,6 +160,7 @@ func buildModel(k *Kind, doc *Document) (*Model, error) {
 		spec.Properties = append(spec.Properties, &Property{
 			Name: "valuesFrom", Schema: valuesFrom(m.ValuesFromPaths, m.SecretPaths),
 		})
+		spec.Validations = append(spec.Validations, secretParentRules(spec, m.SecretPaths)...)
 	}
 	spec.Description = fmt.Sprintf("Desired state: the Admin API `%s` body (ADR-0085 decision 4). API members keep "+
 		"their snake_case names; members the operator resolves itself are camelCase. An absent member means the "+
@@ -216,8 +230,14 @@ func clearable(doc *Document, k *Kind, m *Model) ([]string, error) {
 			if isNullable(mem) && (schemaAt(m.Spec, child) != nil || slices.Contains(m.ValuesFromPaths, child)) {
 				out = append(out, child)
 			}
-			if t := lookup(mem, "type"); t != nil && t.Value == "object" {
-				if err := walk(mem, child); err != nil {
+			// Descend into objects, also nullable ones (type [object, null] or
+			// a oneOf with null).
+			d, err := c.derefMember(kv[1])
+			if err != nil {
+				return err
+			}
+			if hasType(d, "object") {
+				if err := walk(d, child); err != nil {
 					return err
 				}
 			}
@@ -228,6 +248,95 @@ func clearable(doc *Document, k *Kind, m *Model) ([]string, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// markImmutable adds a transition rule to every spec member that the update
+// schema lacks: the API cannot change it after the create, so the custom
+// resource must not either. An optional member also may not be added or
+// removed later (the parent object carries that rule). Operator members are
+// added to the spec after this runs.
+func (c *converter) markImmutable(s *Schema, upd *yaml.Node, path, updateName string) error {
+	u, err := c.derefMember(upd)
+	if err != nil {
+		return err
+	}
+	for _, p := range s.Properties {
+		child := join(path, p.Name)
+		um := lookup(lookup(u, "properties"), p.Name)
+		if um == nil {
+			msg := "immutable (not in " + updateName + ")"
+			p.Schema.Validations = append(p.Schema.Validations, Validation{Rule: "self == oldSelf", Message: msg})
+			if !s.isRequired(p.Name) {
+				s.Validations = append(s.Validations, Validation{
+					Rule:    "has(self." + p.Name + ") == has(oldSelf." + p.Name + ")",
+					Message: child + " is immutable (not in " + updateName + "): it cannot be added or removed after the create",
+				})
+			}
+			continue
+		}
+		if err := c.markImmutableNested(p.Schema, um, child, updateName); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *converter) markImmutableNested(s *Schema, upd *yaml.Node, path, updateName string) error {
+	if s.PreserveUnknown || s.GoExternal != "" {
+		return nil
+	}
+	u, err := c.derefMember(upd)
+	if err != nil {
+		return err
+	}
+	switch {
+	case s.Type == "array":
+		// A merge patch replaces an array as a whole, and transition rules
+		// cannot reach into the items of an atomic list.
+		return nil
+	case s.AdditionalProperties != nil:
+		if ap := lookup(u, "additionalProperties"); ap != nil && ap.Kind == yaml.MappingNode {
+			return c.markImmutableNested(s.AdditionalProperties, ap, path+"{}", updateName)
+		}
+	case s.Type == "object" && len(s.Properties) > 0:
+		if lookup(u, "properties") != nil {
+			return c.markImmutable(s, u, path, updateName)
+		}
+	}
+	return nil
+}
+
+// secretParentRules requires the parent object of a write-only valuesFrom
+// path in the spec: the operator places the value into that object, so it must
+// exist (for example remote.credentials with its mode).
+func secretParentRules(spec *Schema, secret []string) []Validation {
+	var parents []string
+	byParent := map[string][]string{}
+	for _, p := range secret {
+		i := strings.LastIndex(p, ".")
+		if i < 0 || schemaAt(spec, p[:i]) == nil {
+			continue
+		}
+		parent := p[:i]
+		if _, ok := byParent[parent]; !ok {
+			parents = append(parents, parent)
+		}
+		byParent[parent] = append(byParent[parent], p)
+	}
+	out := make([]Validation, 0, len(parents))
+	for _, parent := range parents {
+		parts := strings.Split(parent, ".")
+		var has []string
+		for i := range parts {
+			has = append(has, "has(self."+strings.Join(parts[:i+1], ".")+")")
+		}
+		out = append(out, Validation{
+			Rule: "!has(self.valuesFrom) || !self.valuesFrom.exists(k, k in " + celList(byParent[parent]) + ") || (" +
+				strings.Join(has, " && ") + ")",
+			Message: "valuesFrom keys " + strings.Join(byParent[parent], ", ") + " need spec." + parent,
+		})
+	}
+	return out
 }
 
 func isNullable(n *yaml.Node) bool {

@@ -45,22 +45,51 @@ func (d openAPI) ref(ref string) map[string]any {
 }
 
 // deref follows $ref and, for a nullable oneOf, the non-null alternative.
+// Sibling keys of a $ref or a oneOf win over the target's, as in the
+// generator, so a writeOnly next to a $ref is kept.
 func (d openAPI) deref(s map[string]any) map[string]any {
 	for {
 		if r, ok := s["$ref"].(string); ok {
-			s = d.ref(r)
+			s = merged(d.ref(r), s, "$ref")
 			continue
 		}
 		if alts, ok := s["oneOf"].([]any); ok {
+			next := map[string]any{}
 			for _, a := range alts {
 				if asMap(a)["type"] != "null" {
-					s = asMap(a)
+					next = merged(d.deref(asMap(a)), s, "oneOf")
 				}
 			}
+			s = next
 			continue
 		}
 		return s
 	}
+}
+
+// merged returns base with the keys of over except skip on top.
+func merged(base, over map[string]any, skip string) map[string]any {
+	out := map[string]any{}
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range over {
+		if k != skip {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// hasType reports whether a schema's type is t or a list that contains t.
+func hasType(s map[string]any, t string) bool {
+	switch v := s["type"].(type) {
+	case string:
+		return v == t
+	case []any:
+		return slices.Contains(v, any(t))
+	}
+	return false
 }
 
 type mutableOp struct {
@@ -167,6 +196,15 @@ func coverageProblems(t *testing.T, cfg *crdgen.Config, doc openAPI) []string {
 			problems = append(problems, fmt.Sprintf("kind %s: POST %s does not take %s; a kind needs a resource", k.Kind, k.Resource, k.CreateSchema))
 			continue
 		}
+		item := asMap(asMap(doc["paths"])[k.Resource+"/{id}"])
+		patch := asMap(asMap(asMap(asMap(item["patch"])["requestBody"])["content"])["application/merge-patch+json"])["schema"]
+		if asMap(patch)["$ref"] != "#/components/schemas/"+k.UpdateSchema {
+			problems = append(problems, fmt.Sprintf("kind %s: PATCH %s/{id} does not take %s", k.Kind, k.Resource, k.UpdateSchema))
+		}
+		get := asMap(asMap(asMap(asMap(asMap(asMap(item["get"])["responses"])["200"])["content"])["application/json"])["schema"])
+		if get["$ref"] != "#/components/schemas/"+k.ReadSchema {
+			problems = append(problems, fmt.Sprintf("kind %s: GET %s/{id} does not return %s", k.Kind, k.Resource, k.ReadSchema))
+		}
 		problems = append(problems, memberProblems(t, cfg, k, doc)...)
 	}
 	return problems
@@ -194,17 +232,20 @@ func memberProblems(t *testing.T, cfg *crdgen.Config, k crdgen.Kind, doc openAPI
 	}
 	valuesFromRules := strings.Join(rules, "\n")
 
-	var walk func(s map[string]any, path string)
-	walk = func(s map[string]any, path string) {
+	// walk compares the API schema s with the spec schema at the same place.
+	// Array items and map values carry the path suffixes [] and {}, as in the
+	// generator.
+	var walk, walkValue func(s, specAt map[string]any, path string)
+	walk = func(s, specAt map[string]any, path string) {
 		for name, raw := range asMap(s["properties"]) {
 			p := name
 			if path != "" {
 				p = path + "." + name
 			}
 			m := doc.deref(asMap(raw))
-			rawMap := asMap(raw)
-			writeOnly := m["writeOnly"] == true || rawMap["writeOnly"] == true
-			inSpec := schemaPath(spec, p) != nil
+			writeOnly := m["writeOnly"] == true
+			specChild := asMap(asMap(specAt["properties"])[name])
+			inSpec := specChild != nil
 			switch {
 			case excluded[p]:
 				if inSpec {
@@ -214,19 +255,43 @@ func memberProblems(t *testing.T, cfg *crdgen.Config, k crdgen.Kind, doc openAPI
 				if inSpec || schemaPath(spec, refs[p]) == nil {
 					problems = append(problems, fmt.Sprintf("kind %s: %s must be replaced by %s", k.Kind, p, refs[p]))
 				}
+			case writeOnly && strings.ContainsAny(p, "[]{}"):
+				problems = append(problems, fmt.Sprintf("kind %s: write-only %s is inside an array or a map, where valuesFrom cannot address it", k.Kind, p))
 			case writeOnly:
 				if inSpec || !strings.Contains(valuesFromRules, "'"+p+"'") {
 					problems = append(problems, fmt.Sprintf("kind %s: write-only %s must come only from valuesFrom", k.Kind, p))
 				}
 			case !inSpec:
 				problems = append(problems, fmt.Sprintf("kind %s: create member %s is neither in the spec nor excluded by a rule", k.Kind, p))
-			case m["type"] == "object" && !slices.Contains(k.PreserveUnknown, p):
-				walk(m, p)
+			case slices.Contains(k.PreserveUnknown, p):
+			default:
+				walkValue(m, specChild, p)
+			}
+		}
+	}
+	// walkValue descends from a member into its object members, its array
+	// items or its map values.
+	walkValue = func(m, specAt map[string]any, p string) {
+		switch {
+		case hasType(m, "array"):
+			items := doc.deref(asMap(m["items"]))
+			if items["writeOnly"] == true {
+				problems = append(problems, fmt.Sprintf("kind %s: write-only items of %s, where valuesFrom cannot address them", k.Kind, p))
+			}
+			walkValue(items, asMap(specAt["items"]), p+"[]")
+		case hasType(m, "object"):
+			walk(m, specAt, p)
+			if ap := asMap(m["additionalProperties"]); ap != nil {
+				v := doc.deref(ap)
+				if v["writeOnly"] == true {
+					problems = append(problems, fmt.Sprintf("kind %s: write-only values of %s, where valuesFrom cannot address them", k.Kind, p))
+				}
+				walkValue(v, asMap(specAt["additionalProperties"]), p+"{}")
 			}
 		}
 	}
 	create := doc.ref("#/components/schemas/" + k.CreateSchema)
-	walk(create, "")
+	walk(create, spec, "")
 
 	operator := map[string]bool{"valuesFrom": true}
 	for _, r := range k.References {
@@ -272,35 +337,63 @@ func TestCoverage(t *testing.T) {
 // unaccounted operation (FR-ADM-08).
 func TestCoverageDetectsGaps(t *testing.T) {
 	cases := []struct {
-		name   string
-		mutate func(cfg *crdgen.Config)
-		want   string
+		name      string
+		mutate    func(cfg *crdgen.Config)
+		want      string
+		mutateDoc func(doc openAPI)
 	}{
 		{"new mutable resource", func(cfg *crdgen.Config) {
 			cfg.Exclusions = slices.DeleteFunc(cfg.Exclusions, func(e crdgen.Exclusion) bool { return e.Resource == "/webhook-endpoints" })
-		}, "mutable operation updateWebhookEndpoint (PATCH /webhook-endpoints/{id}) has neither a kind nor an exclusion"},
+		}, "mutable operation updateWebhookEndpoint (PATCH /webhook-endpoints/{id}) has neither a kind nor an exclusion", nil},
 		{"operation not used by the kind", func(cfg *crdgen.Config) {
 			cfg.Kinds[0].Operations = slices.DeleteFunc(cfg.Kinds[0].Operations, func(id string) bool { return id == "assignApplicationPolicy" })
-		}, "mutable operation assignApplicationPolicy"},
+		}, "mutable operation assignApplicationPolicy", nil},
 		{"kind without a resource", func(cfg *crdgen.Config) {
 			cfg.Kinds[0].Resource = "/gadgets"
-		}, "kind Application: POST /gadgets does not take ApplicationCreate"},
+		}, "kind Application: POST /gadgets does not take ApplicationCreate", nil},
 		{"operation of another resource", func(cfg *crdgen.Config) {
 			cfg.Kinds[0].Operations = append(cfg.Kinds[0].Operations, "updatePolicy")
-		}, "kind Application: updatePolicy belongs to /policies"},
-		{"exclusion without a reason", func(cfg *crdgen.Config) { cfg.Exclusions[0].Reason = " " }, "has no reason"},
+		}, "kind Application: updatePolicy belongs to /policies", nil},
+		{"exclusion without a reason", func(cfg *crdgen.Config) { cfg.Exclusions[0].Reason = " " }, "has no reason", nil},
 		{"stale exclusion", func(cfg *crdgen.Config) {
 			cfg.Exclusions = append(cfg.Exclusions, crdgen.Exclusion{Resource: "/gadgets", Reason: "x"})
-		}, "exclusion /gadgets names no mutable resource"},
+		}, "exclusion /gadgets names no mutable resource", nil},
 		{"create member missing from the spec", func(cfg *crdgen.Config) {
 			cfg.Kinds[0].MemberExclusions = nil
 			cfg.Kinds[0].References = nil
-		}, "kind Application: create member ray_group_id is neither in the spec nor excluded by a rule"},
+		}, "kind Application: create member ray_group_id is neither in the spec nor excluded by a rule", nil},
+		{name: "update schema that is not the PATCH body", mutate: func(cfg *crdgen.Config) {
+			cfg.Kinds[0].UpdateSchema = "PolicyUpdate"
+		}, want: "kind Application: PATCH /applications/{id} does not take PolicyUpdate"},
+		{name: "read schema that is not the GET response", mutate: func(cfg *crdgen.Config) {
+			cfg.Kinds[0].ReadSchema = "Policy"
+		}, want: "kind Application: GET /applications/{id} does not return Policy"},
+		{name: "member of a nullable oneOf object", mutateDoc: func(doc openAPI) {
+			props := asMap(doc.ref("#/components/schemas/ApplicationCreate")["properties"])
+			http := asMap(props["http"])
+			asMap(http["properties"])["extra"] = map[string]any{"type": "string"}
+			props["http"] = map[string]any{"oneOf": []any{http, map[string]any{"type": "null"}}}
+		}, want: "kind Application: create member http.extra is neither in the spec nor excluded by a rule"},
+		{name: "member of a type [object, null] object", mutateDoc: func(doc openAPI) {
+			http := asMap(asMap(doc.ref("#/components/schemas/ApplicationCreate")["properties"])["http"])
+			http["type"] = []any{"object", "null"}
+			asMap(http["properties"])["extra"] = map[string]any{"type": "string"}
+		}, want: "kind Application: create member http.extra is neither in the spec nor excluded by a rule"},
+		{name: "write-only member through a nullable oneOf", mutateDoc: func(doc openAPI) {
+			http := asMap(asMap(doc.ref("#/components/schemas/ApplicationCreate")["properties"])["http"])
+			asMap(http["properties"])["tls_server_name"] = map[string]any{"oneOf": []any{
+				map[string]any{"type": "string", "writeOnly": true}, map[string]any{"type": "null"}}}
+		}, want: "kind Application: write-only http.tls_server_name must come only from valuesFrom"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, doc := loadCoverage(t), loadOpenAPI(t)
-			tc.mutate(cfg)
+			if tc.mutate != nil {
+				tc.mutate(cfg)
+			}
+			if tc.mutateDoc != nil {
+				tc.mutateDoc(doc)
+			}
 			problems := strings.Join(coverageProblems(t, cfg, doc), "\n")
 			if !strings.Contains(problems, tc.want) {
 				t.Fatalf("want a problem containing %q, got:\n%s", tc.want, problems)
