@@ -181,6 +181,10 @@ jobs:
           # The default shell has no pipefail; a failed helm push must fail here.
           set -o pipefail
           mkdir -p bin/chart
+          # The operator subchart (deploy/helm/zeroray-operator, linked from
+          # the zeroray chart's charts/) takes the release version, so it
+          # defaults to this release's operator image (ADR-0085).
+          deploy/helm/set-operator-chart-version.sh "$RELEASE_VERSION"
           helm lint deploy/helm/zeroray
           helm package deploy/helm/zeroray --version "$RELEASE_VERSION" --app-version "$RELEASE_VERSION" -d bin/chart
           echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login -u "${{ github.actor }}" --password-stdin ghcr.io

@@ -787,3 +787,34 @@ keycloak:
         memory: 512Mi
       limits:
         memory: 1536Mi
+
+# Kubernetes operator (ADR-0085, FR-ADM-08): the subchart zeroray-operator
+# (deploy/helm/zeroray-operator; every value of its values.yaml goes under
+# "operator:"). Off by default. When on, the control plane's NetworkPolicy
+# also admits the operator's pods to the Admin API. Set at least
+# operator.instance and operator.watchNamespaces, and with a self-signed
+# Admin API certificate (controlplane.tls.selfSigned) name a ConfigMap in
+# operator.adminApi.ca.configMap. Order: enable the operator first (with
+# createNamespace the chart creates operator.namespace; a namespace created
+# beforehand makes the upgrade fail), then create the two API token Secrets
+# and the CA ConfigMap there. The pods wait for them: they stay in
+# ContainerCreating until the ConfigMap exists and re-read the token
+# Secrets every operator.tokens.refreshInterval (deploy/ci/k3d-operator.sh).
+operator:
+  enabled: false
+  namespace: zeroray-operator
+  createNamespace: true
+  # The control plane Service of this chart. Change it together with
+  # namespaces.controlplane.
+  adminApi:
+    url: https://zeroray-controlplane.zeroray-controlplane.svc/api/admin/v1
+  networkPolicy:
+    adminApi:
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: zeroray-controlplane
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: zeroray
+              app.kubernetes.io/component: controlplane

@@ -1,0 +1,54 @@
+{{- include "zeroray-operator.validate" . }}
+{{- $name := include "zeroray-operator.fullname" . }}
+{{- /* operator.yaml in the binary's configuration keys (cmd/operator/README.md).
+The namespace comes from the downward API (ZERORAY_OPERATOR_NAMESPACE). */}}
+{{- $tokens := dict "refresh_interval" .Values.tokens.refreshInterval }}
+{{- with .Values.tokens.systemAdministrator }}{{ if .secret }}{{ $_ := set $tokens "system_administrator" (dict "secret" .secret "key" (.key | default "token")) }}{{ end }}{{ end }}
+{{- with .Values.tokens.policyAdministrator }}{{ if .secret }}{{ $_ := set $tokens "policy_administrator" (dict "secret" .secret "key" (.key | default "token")) }}{{ end }}{{ end }}
+{{- $api := dict "url" .Values.adminApi.url "timeout" .Values.adminApi.timeout }}
+{{- if or .Values.adminApi.ca.configMap .Values.adminApi.ca.secret }}
+{{- $_ := set $api "ca_file" (printf "/etc/zeroray/admin-ca/%s" .Values.adminApi.ca.key) }}
+{{- end }}
+{{- $groups := list }}
+{{- range .Values.externalRayGroups }}
+{{- if not .id }}{{ fail "externalRayGroups: every entry needs an id" }}{{ end }}
+{{- $g := dict "id" .id }}
+{{- if hasKey . "allowedNamespaces" }}
+{{- $sel := dict }}
+{{- with .allowedNamespaces }}
+{{- with .matchLabels }}{{ $_ := set $sel "match_labels" . }}{{ end }}
+{{- with .matchExpressions }}{{ $_ := set $sel "match_expressions" . }}{{ end }}
+{{- end }}
+{{- $_ := set $g "allowed_namespaces" $sel }}
+{{- end }}
+{{- $groups = append $groups $g }}
+{{- end }}
+{{- $adopt := list }}
+{{- range .Values.adoption }}
+{{- $adopt = append $adopt (dict "id" .id "kind" .kind "namespace" (.namespace | default "") "name" .name) }}
+{{- end }}
+{{- $op := dict
+  "instance" .Values.instance
+  "instance_suffix" (.Values.instanceSuffix | default "kube-system-uid")
+  "watch_namespaces" (include "zeroray-operator.watchNamespaces" . | fromJsonArray)
+  "resync_period" .Values.resyncPeriod
+  "admin_api" $api
+  "tokens" $tokens
+  "leader_election" (dict "enabled" .Values.leaderElection.enabled "lease_name" $name)
+  "external_ray_groups" $groups
+  "adoption" $adopt }}
+{{- $cfg := dict "log" (dict "level" .Values.logLevel) "operator" $op }}
+{{- if .Values.metrics.enabled }}
+{{- $_ := set $cfg "observability" (dict "listen_addr" (printf ":%d" (int .Values.metrics.port)) "tls" (dict "cert_file" "/etc/zeroray/tls/metrics/tls.crt" "key_file" "/etc/zeroray/tls/metrics/tls.key")) }}
+{{- end }}
+{{- $cfg = mustMergeOverwrite $cfg (.Values.config | default dict) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ include "zeroray-operator.namespace" . }}
+  labels:
+    {{- include "zeroray-operator.labels" . | nindent 4 }}
+data:
+  operator.yaml: |
+    {{- toYaml $cfg | nindent 4 }}

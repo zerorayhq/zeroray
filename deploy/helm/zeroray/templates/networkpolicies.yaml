@@ -179,6 +179,21 @@ spec:
       from:
         {{- toYaml $adminFrom | nindent 8 }}
     {{- end }}
+    {{- if .Values.operator.enabled }}
+    # The Kubernetes operator (subchart zeroray-operator, ADR-0085) calls
+    # the Admin API with its API tokens.
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.controlplane.apiPort }}
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.operator.namespace | default .Release.Namespace }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: zeroray-operator
+              app.kubernetes.io/component: operator
+    {{- end }}
     {{- if .Values.metrics.enabled }}
     - ports:
         - protocol: TCP

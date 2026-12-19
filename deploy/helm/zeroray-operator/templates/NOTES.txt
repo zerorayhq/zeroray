@@ -1,0 +1,17 @@
+ZeroRay operator {{ .Chart.AppVersion }} (instance {{ .Values.instance }}, suffix {{ .Values.instanceSuffix }}) in namespace {{ include "zeroray-operator.namespace" . }}.
+
+{{- if .Values.clusterWide }}
+Watching every namespace.
+{{- else }}
+Watching: {{ join ", " .Values.watchNamespaces }} (plus ClusterAccessPolicy objects).
+{{- end }}
+
+Create the API token Secrets in {{ include "zeroray-operator.namespace" . }} if they do not exist yet:
+{{- with .Values.tokens.systemAdministrator.secret }}
+  kubectl -n {{ include "zeroray-operator.namespace" $ }} create secret generic {{ . }} --from-file={{ $.Values.tokens.systemAdministrator.key }}=<file with a System Administrator API token>
+{{- end }}
+{{- with .Values.tokens.policyAdministrator.secret }}
+  kubectl -n {{ include "zeroray-operator.namespace" $ }} create secret generic {{ . }} --from-file={{ $.Values.tokens.policyAdministrator.key }}=<file with a Policy Administrator API token>
+{{- end }}
+
+Check the custom resources with: kubectl get zeroray -A

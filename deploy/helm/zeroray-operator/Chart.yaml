@@ -1,0 +1,23 @@
+apiVersion: v2
+name: zeroray-operator
+description: >-
+  ZeroRay Kubernetes operator (ADR-0085, FR-ADM-08): the custom resources
+  Application, AccessPolicy, ClusterAccessPolicy and RayGroup
+  (zeroray.io/v1alpha1), reconciled through Admin API v1. Installs into any
+  cluster that reaches the Admin API; the zeroray chart includes it behind
+  operator.enabled.
+type: application
+# Chart version; bumped with every chart change. The release workflow sets
+# version and appVersion to the release version.
+version: 0.1.0
+# Default image tag of the operator image.
+appVersion: "0.1.0"
+# CEL validation rules of the CRDs (x-kubernetes-validations) are GA since
+# Kubernetes 1.29.
+kubeVersion: ">=1.29.0-0"
+keywords:
+  - zero-trust
+  - kubernetes-operator
+home: https://github.com/zerorayhq/zeroray
+sources:
+  - https://github.com/zerorayhq/zeroray
