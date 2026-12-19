@@ -225,7 +225,9 @@ func TestOperatorChartRBAC_FR_ADM_08(t *testing.T) {
 		}
 	}
 	// In-cluster rays (ADR-0085 decision 3.4, FR-CON-01): the per-namespace
-	// Role writes StatefulSets, NetworkPolicies and Secrets, reads claims.
+	// Role writes StatefulSets, Services, NetworkPolicies and Secrets, reads
+	// claims.
+	rayWrites := map[string]bool{}
 	for _, r := range rulesOf(t, find(t, objs, "Role", "team-a", "zeroray-operator")) {
 		if slices.Contains(r.Resources, "persistentvolumeclaims") && !reflect.DeepEqual(r.Verbs, []string{"get"}) {
 			t.Errorf("persistentvolumeclaims verbs = %v, want get only", r.Verbs)
@@ -233,6 +235,33 @@ func TestOperatorChartRBAC_FR_ADM_08(t *testing.T) {
 		if slices.Contains(r.Resources, "pods") {
 			t.Errorf("the Role grants pods: %v", r.Verbs)
 		}
+		for _, res := range r.Resources {
+			rayWrites[res] = rayWrites[res] || slices.Contains(r.Verbs, "create")
+		}
+	}
+	for _, res := range []string{"statefulsets", "services", "networkpolicies", "secrets"} {
+		if !rayWrites[res] {
+			t.Errorf("the Role cannot create %s for in-cluster rays", res)
+		}
+	}
+	// rays.enabled=false drops every rule of in-cluster rays and switches
+	// them off in the operator's configuration.
+	off := mustRenderOperator(t, "--set", "rays.enabled=false")
+	for _, r := range rulesOf(t, find(t, off, "Role", "team-a", "zeroray-operator")) {
+		for _, res := range r.Resources {
+			switch {
+			case slices.Contains([]string{"statefulsets", "services", "networkpolicies", "persistentvolumeclaims", "raygroups/finalizers"}, res):
+				t.Errorf("rays.enabled=false: the Role grants %v on %s", r.Verbs, res)
+			case res == "secrets" && !reflect.DeepEqual(r.Verbs, []string{"get", "list", "watch"}):
+				t.Errorf("rays.enabled=false: Secret verbs = %v, want read only (valuesFrom)", r.Verbs)
+			}
+		}
+	}
+	if operatorConfigOf(t, off).Operator.Rays.Enabled {
+		t.Error("rays.enabled=false: the operator configuration keeps in-cluster rays on")
+	}
+	if !operatorConfigOf(t, objs).Operator.Rays.Enabled {
+		t.Error("in-cluster rays are off by default in the operator configuration")
 	}
 	find(t, objs, "Role", "default", "zeroray-operator-events")
 	self := find(t, objs, "Role", opNS, "zeroray-operator-self")
@@ -341,16 +370,7 @@ func TestOperatorChartDeployment_FR_ADM_08(t *testing.T) {
 	}
 
 	// The operator's own loader and validation accept the rendered file.
-	cm := find(t, objs, "ConfigMap", opNS, "zeroray-operator")
-	path := filepath.Join(t.TempDir(), "operator.yaml")
-	if err := os.WriteFile(path, []byte(str(cm, "data", "operator.yaml")), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	env := map[string]string{"ZERORAY_OPERATOR_NAMESPACE": opNS}
-	cfg := operator.Defaults()
-	if err := config.Load(path, config.EnvPrefix, func(k string) (string, bool) { v, ok := env[k]; return v, ok }, cfg); err != nil {
-		t.Fatalf("the operator refuses the chart's configuration: %v", err)
-	}
+	cfg := operatorConfigOf(t, objs)
 	s := cfg.Operator
 	if s.Instance != "ci" || s.InstanceSuffix != operator.SuffixKubeSystemUID || !slices.Equal(s.WatchNamespaces, []string{"team-a", "team-b"}) {
 		t.Errorf("instance/suffix/namespaces = %q %q %v", s.Instance, s.InstanceSuffix, s.WatchNamespaces)
@@ -550,4 +570,21 @@ func TestOperatorSubchartVersion_FR_ADM_08(t *testing.T) {
 	if err := exec.Command("bash", filepath.Join(dir, "set.sh"), "v1.2.3").Run(); err == nil {
 		t.Error("set-operator-chart-version.sh accepts a version with a leading v")
 	}
+}
+
+// operatorConfigOf loads the rendered operator.yaml with the operator's own
+// loader and validation.
+func operatorConfigOf(t *testing.T, objs []object) *operator.Config {
+	t.Helper()
+	cm := find(t, objs, "ConfigMap", opNS, "zeroray-operator")
+	path := filepath.Join(t.TempDir(), "operator.yaml")
+	if err := os.WriteFile(path, []byte(str(cm, "data", "operator.yaml")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"ZERORAY_OPERATOR_NAMESPACE": opNS}
+	cfg := operator.Defaults()
+	if err := config.Load(path, config.EnvPrefix, func(k string) (string, bool) { v, ok := env[k]; return v, ok }, cfg); err != nil {
+		t.Fatalf("the operator refuses the chart's configuration: %v", err)
+	}
+	return cfg
 }

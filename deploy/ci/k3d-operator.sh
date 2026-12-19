@@ -51,8 +51,8 @@
 #      gets the denied page. Scaling to 1 revokes the ray of ordinal 1 and
 #      removes its pod and enrollment key; deleting the custom resources
 #      revokes and deletes the last ray and the ray group, and the
-#      StatefulSet, its volume claims, the enrollment Secret and the
-#      NetworkPolicy go with them. Needs the tour kit image (TOUR_KIT=1).
+#      StatefulSet, its volume claims, its headless Service, the enrollment
+#      Secret and the NetworkPolicy go with them. Needs the tour kit image (TOUR_KIT=1).
 #   8. Switches operator.enabled off again (the CRDs stay) and revokes the
 #      two tokens, so the later steps of the job are not affected. After a
 #      failure the exit trap does the same best-effort: it deletes the
@@ -97,7 +97,7 @@ operator_diagnostics() {
   "$KUBECTL" -n "$OP_NS" get pods -o wide || true
   "$KUBECTL" -n "$OP_NS" logs -l app.kubernetes.io/name=zeroray-operator --all-containers --prefix --tail=200 || true
   "$KUBECTL" get events -A --field-selector reportingComponent=zeroray-operator 2>/dev/null | tail -n 60 || true
-  "$KUBECTL" -n "$TEAM_A" get statefulsets,pods,pvc,networkpolicies -o wide 2>/dev/null || true
+  "$KUBECTL" -n "$TEAM_A" get statefulsets,services,pods,pvc,networkpolicies -o wide 2>/dev/null || true
   "$KUBECTL" -n "$TEAM_A" logs -l app.kubernetes.io/name=zeroray-ray --all-containers --prefix --tail=80 2>/dev/null || true
 }
 
@@ -788,7 +788,7 @@ EOF
   RAYS_RG_ID=$(status_id "raygroup.zeroray.io/$RAYS_RG" "$TEAM_A")
   check_api ray-groups "$RAYS_RG_ID" "$TEAM_A" RayGroup "$RAYS_RG"
   local obj
-  for obj in "statefulset/$RAYS_RG-ray" "secret/$RAYS_RG-ray-enrollment" "networkpolicy/$RAYS_RG-ray"; do
+  for obj in "statefulset/$RAYS_RG-ray" "service/$RAYS_RG-ray" "secret/$RAYS_RG-ray-enrollment" "networkpolicy/$RAYS_RG-ray"; do
     [[ "$("$KUBECTL" -n "$TEAM_A" get "$obj" -o jsonpath='{.metadata.ownerReferences[0].kind}' 2>/dev/null)" == RayGroup ]] \
       || die "$obj in $TEAM_A is missing or not owned by the RayGroup"
   done
@@ -842,7 +842,7 @@ print(",".join(t["id"] for t in json.load(sys.stdin)["items"]))')" ]] \
   gone applications "$app" || die "application $app is still in the Admin API after its Application was deleted"
   gone ray-groups "$RAYS_RG_ID" || die "ray group $RAYS_RG_ID is still in the Admin API after its RayGroup was deleted"
   gone rays "$last" || die "ray $last is still in the Admin API after its RayGroup was deleted"
-  for obj in "statefulset/$RAYS_RG-ray" "secret/$RAYS_RG-ray-enrollment" "networkpolicy/$RAYS_RG-ray" "pvc/state-$RAYS_RG-ray-0" "pvc/state-$RAYS_RG-ray-1"; do
+  for obj in "statefulset/$RAYS_RG-ray" "service/$RAYS_RG-ray" "secret/$RAYS_RG-ray-enrollment" "networkpolicy/$RAYS_RG-ray" "pvc/state-$RAYS_RG-ray-0" "pvc/state-$RAYS_RG-ray-1"; do
     wait_k8s_gone "$obj" || die "$obj in $TEAM_A is still there after its RayGroup was deleted"
   done
   "$KUBECTL" -n "$TEAM_A" delete deployment,service "$RAYS_ECHO" --wait=true --timeout=120s >/dev/null

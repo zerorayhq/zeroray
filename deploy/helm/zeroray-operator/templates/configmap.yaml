@@ -29,6 +29,7 @@ The namespace comes from the downward API (ZERORAY_OPERATOR_NAMESPACE). */}}
 {{- end }}
 {{- $rays := dict "image" (include "zeroray-operator.rayImage" .) }}
 {{- with .Values.rays }}
+{{- $_ := set $rays "enabled" .enabled }}
 {{- $_ := set $rays "data_plane_url" (.dataPlaneURL | default "") }}
 {{- $_ := set $rays "enrollment_token_lifetime" .enrollmentTokenLifetime }}
 {{- $_ := set $rays "poll_interval" .pollInterval }}

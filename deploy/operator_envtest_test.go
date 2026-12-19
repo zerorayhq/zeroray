@@ -95,6 +95,8 @@ func TestOperatorChartOnAPIServer_FR_ADM_08(t *testing.T) {
 		{user: sa, verb: "delete", ns: "team-b", res: "statefulsets", apiGroup: "apps", want: true},
 		{user: sa, verb: "create", ns: "team-c", res: "statefulsets", apiGroup: "apps", want: false},
 		{user: sa, verb: "create", ns: "team-a", res: "networkpolicies", apiGroup: "networking.k8s.io", want: true},
+		{user: sa, verb: "create", ns: "team-a", res: "services", want: true},
+		{user: sa, verb: "create", ns: opNS, res: "services", want: false},
 		{user: sa, verb: "create", ns: "team-a", res: "secrets", want: true},
 		{user: sa, verb: "delete", ns: "team-a", res: "secrets", want: true},
 		{user: sa, verb: "get", ns: "team-a", res: "persistentvolumeclaims", want: true},
