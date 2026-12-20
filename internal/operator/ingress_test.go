@@ -434,22 +434,179 @@ func TestIngressOtherClass_FR_ADM_09(t *testing.T) {
 	}
 }
 
-// TestIngressServicePortUnresolved_FR_ADM_09: a named port of a Service that
-// does not exist publishes nothing and changes nothing until it resolves.
+// TestIngressServicePortUnresolved_FR_ADM_09: a rule whose named port
+// cannot be resolved (no Service) is not published until it resolves, with a
+// ServicePortUnresolved warning (ADR-0085 amendment 11.5).
 func TestIngressServicePortUnresolved_FR_ADM_09(t *testing.T) {
 	ing := ingress("team-a", "web", "wiki."+testBaseDomain)
 	ing.Spec.Rules[0].HTTP.Paths[0].Backend.Service.Port = networkingv1.ServiceBackendPort{Name: "http"}
 	h := ingressHarness(t, ing)
 	r := h.ingressReconciler()
 	h.reconcileIngress(r, ing)
-	if len(h.apps("team-a")) != 0 || !hasTypedEvent(h.events(), "Warning", v1alpha1.EventIngressServicePortUnresolved) {
+	if len(h.apps("team-a")) != 0 || !hasTypedEvent(h.events(), "Warning", v1alpha1.EventIngressServicePortUnresolved) ||
+		len(ing.Status.LoadBalancer.Ingress) != 0 {
 		t.Fatal("published without the port")
 	}
 	h.create(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "echo"},
 		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "http", Port: 9000}}}})
 	h.reconcileIngress(r, ing)
-	if apps := h.apps("team-a"); len(apps) != 1 || apps[0].Spec.Target.Port != 9000 {
+	if apps := h.apps("team-a"); len(apps) != 1 || apps[0].Spec.Target.Port != 9000 || len(ing.Status.LoadBalancer.Ingress) != 1 {
+		t.Fatalf("apps %v, status %+v", apps, ing.Status.LoadBalancer)
+	}
+}
+
+// TestIngressPortUnresolvedHostReplaced_FR_ADM_09_FR_ACC_02: a rule whose
+// host is replaced while the new backend's named port is unresolved
+// unpublishes the old host at once; an unresolved port never freezes the
+// rest of the Ingress.
+func TestIngressPortUnresolvedHostReplaced_FR_ADM_09_FR_ACC_02(t *testing.T) {
+	ing := ingress("team-a", "web", "wiki."+testBaseDomain)
+	h := ingressHarness(t, ing)
+	r := h.ingressReconciler()
+	h.reconcileIngress(r, ing)
+	if apps := h.apps("team-a"); len(apps) != 1 || apps[0].Name != "web-wiki" {
+		t.Fatalf("not published: %v", apps)
+	}
+	h.events()
+	ing.Spec.Rules[0].Host = "docs." + testBaseDomain
+	ing.Spec.Rules[0].HTTP.Paths[0].Backend.Service = &networkingv1.IngressServiceBackend{
+		Name: "docs", Port: networkingv1.ServiceBackendPort{Name: "http"}}
+	h.update(ing)
+	h.reconcileIngress(r, ing)
+	evs := h.events()
+	if apps := h.apps("team-a"); len(apps) != 0 {
+		t.Fatalf("after replacing the host: %v", apps)
+	}
+	if !hasTypedEvent(evs, "Warning", v1alpha1.EventIngressServicePortUnresolved) ||
+		!hasTypedEvent(evs, "Normal", v1alpha1.EventIngressApplicationRemoved) {
+		t.Fatalf("events %v", evs)
+	}
+	// A later rule's guard still rejects while the first port is unresolved.
+	bad := ing.Spec.Rules[0].DeepCopy()
+	bad.Host = "*." + testBaseDomain
+	ing.Spec.Rules = append(ing.Spec.Rules, *bad)
+	h.update(ing)
+	h.reconcileIngress(r, ing)
+	if !hasTypedEvent(h.events(), "Warning", v1alpha1.EventIngressRejectedHost) {
+		t.Fatal("a later rule's guard is held back by an unresolved port")
+	}
+}
+
+// TestIngressPortUnresolvedPolicyChanged_FR_ADM_09: a policy change made
+// together with a backend change to an unresolved named port is applied, and
+// the generated Application keeps its current port until the new one
+// resolves.
+func TestIngressPortUnresolvedPolicyChanged_FR_ADM_09(t *testing.T) {
+	ing := ingress("team-a", "web", "wiki."+testBaseDomain)
+	h := ingressHarness(t, ing, accessPolicy("team-a", "engineering"))
+	r := h.ingressReconciler()
+	h.reconcileIngress(r, ing)
+	ing.Annotations[v1alpha1.AnnotationPolicy] = "engineering"
+	ing.Spec.Rules[0].HTTP.Paths[0].Backend.Service.Port = networkingv1.ServiceBackendPort{Name: "http"}
+	h.update(ing)
+	h.events()
+	h.reconcileIngress(r, ing)
+	apps := h.apps("team-a")
+	if len(apps) != 1 {
 		t.Fatalf("apps %v", apps)
+	}
+	s := apps[0].Spec
+	if s.PolicyRef == nil || *s.PolicyRef != (v1alpha1.PolicyReference{Kind: KindAccessPolicy, Name: "engineering"}) ||
+		s.Target.Port != 8080 || s.Target.Host != "echo.team-a.svc.cluster.local" {
+		t.Fatalf("spec %+v", s)
+	}
+	if !hasTypedEvent(h.events(), "Warning", v1alpha1.EventIngressServicePortUnresolved) {
+		t.Fatal("no ServicePortUnresolved event")
+	}
+	if len(ing.Status.LoadBalancer.Ingress) != 1 {
+		t.Fatalf("status %+v", ing.Status.LoadBalancer)
+	}
+	h.create(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "echo"},
+		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "http", Port: 9000}}}})
+	h.reconcileIngress(r, ing)
+	if apps := h.apps("team-a"); apps[0].Spec.Target.Port != 9000 {
+		t.Fatalf("port %d after the Service appeared", apps[0].Spec.Target.Port)
+	}
+}
+
+// TestIngressConflictRetriesSoon_FR_ADM_09: RejectedConflict is checked
+// again soon, because removing the other Application raises no event for
+// the Ingress; once it is gone the Ingress publishes.
+func TestIngressConflictRetriesSoon_FR_ADM_09(t *testing.T) {
+	ing := ingress("team-a", "web", "wiki."+testBaseDomain)
+	other := application("team-a", "web-wiki", "edge")
+	h := ingressHarness(t, ing, other)
+	r := h.ingressReconciler()
+	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ing)})
+	if err != nil || res.RequeueAfter != conflictRetry || !hasTypedEvent(h.events(), "Warning", v1alpha1.EventIngressRejectedConflict) {
+		t.Fatalf("result %+v, error %v", res, err)
+	}
+	h.delete(other)
+	h.reconcileIngress(r, ing)
+	if apps := h.apps("team-a"); len(apps) != 1 || !metav1.IsControlledBy(&apps[0], ing) {
+		t.Fatalf("apps %v", apps)
+	}
+}
+
+// TestIngressLeavesClassClearsStatus_FR_ADM_09: an Ingress that leaves the
+// class, or whose IngressClass is deleted, loses the status address that the
+// adapter wrote; entries of other controllers stay.
+func TestIngressLeavesClassClearsStatus_FR_ADM_09(t *testing.T) {
+	ing := ingress("team-a", "web", "wiki."+testBaseDomain)
+	h := ingressHarness(t, ing)
+	r := h.ingressReconciler()
+	h.reconcileIngress(r, ing)
+	if len(ing.Status.LoadBalancer.Ingress) != 1 {
+		t.Fatal("not published")
+	}
+	h.delete(ingressClass("zeroray", "zeroray"))
+	h.reconcileIngress(r, ing)
+	if len(ing.Status.LoadBalancer.Ingress) != 0 || len(h.apps("team-a")) != 0 {
+		t.Fatalf("after deleting the IngressClass: status %+v", ing.Status.LoadBalancer)
+	}
+
+	h.create(ingressClass("zeroray", "zeroray"))
+	h.reconcileIngress(r, ing)
+	ing.Status.LoadBalancer.Ingress = append(ing.Status.LoadBalancer.Ingress, networkingv1.IngressLoadBalancerIngress{IP: "192.0.2.7"})
+	if err := h.k8s.Status().Update(context.Background(), ing); err != nil {
+		t.Fatal(err)
+	}
+	ing.Spec.IngressClassName = ptr("other")
+	h.update(ing)
+	h.reconcileIngress(r, ing)
+	if lb := ing.Status.LoadBalancer.Ingress; len(lb) != 1 || lb[0].IP != "192.0.2.7" {
+		t.Fatalf("after leaving the class: status %+v", ing.Status.LoadBalancer)
+	}
+}
+
+// TestIngressTLSIgnoredOncePerGeneration_FR_ADM_09: TLSIgnored is emitted
+// once per generation of the Ingress, not at every resync.
+func TestIngressTLSIgnoredOncePerGeneration_FR_ADM_09(t *testing.T) {
+	ing := ingress("team-a", "web", "wiki."+testBaseDomain)
+	ing.Spec.TLS = []networkingv1.IngressTLS{{SecretName: "wiki-tls"}}
+	h := ingressHarness(t, ing)
+	r := h.ingressReconciler()
+	count := func() int {
+		n := 0
+		for _, e := range h.events() {
+			if strings.HasPrefix(e, "Warning "+v1alpha1.EventIngressTLSIgnored+" ") {
+				n++
+			}
+		}
+		return n
+	}
+	h.reconcileIngress(r, ing)
+	h.reconcileIngress(r, ing)
+	if n := count(); n != 1 {
+		t.Fatalf("%d TLSIgnored events, want 1", n)
+	}
+	// The fake client does not count generations; the API server does.
+	ing.Generation++
+	ing.Spec.TLS[0].SecretName = "wiki-tls-2"
+	h.update(ing)
+	h.reconcileIngress(r, ing)
+	if n := count(); n != 1 {
+		t.Fatalf("%d TLSIgnored events after a new generation (%d), want 1", n, ing.Generation)
 	}
 }
 

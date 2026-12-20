@@ -56,7 +56,8 @@ var secretKeyPattern = regexp.MustCompile(`^[-._a-zA-Z0-9]+$`)
 // Admin API work; this reconciler only reads base_domain from GET
 // /settings. Every guard rejects the whole Ingress with a warning Event that
 // names the rule; a rejected Ingress publishes nothing, and the
-// Applications it generated before are deleted.
+// Applications it generated before are deleted. All guards run over all
+// rules before any named port is resolved.
 type IngressReconciler struct {
 	Client   client.Client
 	Reader   client.Reader // uncached reads (namespaces, a just-created Application)
@@ -73,6 +74,14 @@ type IngressReconciler struct {
 	// notSynced remembers the last ApplicationNotSynced Event per generated
 	// Application, so that it is emitted once per change.
 	notSynced map[types.UID]string
+	// tlsIgnored remembers the Ingress generation for which TLSIgnored was
+	// emitted, so that it is emitted once per generation.
+	tlsIgnored map[types.NamespacedName]tlsIgnoredAt
+}
+
+type tlsIgnoredAt struct {
+	uid        types.UID
+	generation int64
 }
 
 // rejection is a guard that the Ingress breaks (ADR-0085 decision 11).
@@ -86,8 +95,10 @@ func reject(reason, rule, format string, args ...any) *rejection {
 	return &rejection{reason: reason, rule: rule, detail: fmt.Sprintf(format, args...)}
 }
 
-// errWait: something the Ingress refers to cannot be resolved yet (a named
-// port of a Service that does not exist); nothing is changed until it can.
+// errWait: a named port of a rule cannot be resolved yet (no Service, or no
+// such port). The rule's existing Application keeps its current port; a rule
+// without one is not published until the port resolves (ADR-0085
+// amendment 11.5).
 type errWait struct{ msg string }
 
 func (e *errWait) Error() string { return e.msg }
@@ -103,6 +114,9 @@ func (r *IngressReconciler) now() time.Time {
 func (r *IngressReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var ing networkingv1.Ingress
 	if err := r.Client.Get(ctx, req.NamespacedName, &ing); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.forgetTLSIgnored(req.NamespacedName)
+		}
 		// A deleted Ingress takes its Applications with it (owner reference).
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -116,18 +130,17 @@ func (r *IngressReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 	if class == nil {
 		// Not (or no longer) an Ingress of this controller: it publishes
-		// nothing. Applications it generated earlier go.
-		return ctrl.Result{}, r.removeGenerated(ctx, &ing, nil, "the Ingress is not of a class of "+v1alpha1.IngressController)
+		// nothing. Applications it generated earlier go, and so does the
+		// status address that this adapter wrote.
+		r.forgetTLSIgnored(req.NamespacedName)
+		if err := r.removeGenerated(ctx, &ing, nil, "the Ingress is not of a class of "+v1alpha1.IngressController); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, r.clearOwnStatus(ctx, &ing)
 	}
 	resync := ctrl.Result{RequeueAfter: r.Settings.ResyncPeriod}
-	params, apps, rej, err := r.plan(ctx, &ing, class)
-	var wait *errWait
-	switch {
-	case errors.As(err, &wait):
-		r.Recorder.Eventf(&ing, nil, corev1.EventTypeWarning, v1alpha1.EventIngressServicePortUnresolved, "Publish",
-			"%s; the Ingress's applications are left as they are until it resolves", wait.msg)
-		return resync, nil
-	case err != nil:
+	params, apps, waits, rej, err := r.plan(ctx, &ing, class)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if rej == nil {
@@ -143,14 +156,88 @@ func (r *IngressReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		if err := r.removeGenerated(ctx, &ing, nil, "the Ingress is rejected (rule "+rej.rule+")"); err != nil {
 			return ctrl.Result{}, err
 		}
+		if rej.reason == v1alpha1.EventIngressRejectedConflict {
+			// Deleting the other Application raises no event for this
+			// Ingress (it does not own it), so look again soon.
+			resync = ctrl.Result{RequeueAfter: conflictRetry}
+		}
 		return resync, r.setStatus(ctx, &ing, "")
 	}
-	if len(ing.Spec.TLS) > 0 {
+	for _, msg := range waits {
+		r.Recorder.Eventf(&ing, nil, corev1.EventTypeWarning, v1alpha1.EventIngressServicePortUnresolved, "Publish",
+			"%s; the rule's application keeps its current port, or is not published yet, until it resolves", msg)
+	}
+	if len(ing.Spec.TLS) > 0 && r.firstTLSIgnored(&ing) {
 		r.Recorder.Eventf(&ing, nil, corev1.EventTypeWarning, v1alpha1.EventIngressTLSIgnored, "Publish",
 			"spec.tls is ignored: the data plane terminates TLS with the installation's certificate")
 	}
 	r.reportNotSynced(ctx, &ing)
-	return resync, r.setStatus(ctx, &ing, params.Spec.StatusHostname)
+	hostname := params.Spec.StatusHostname
+	if len(apps) == 0 {
+		// Every rule waits for its port: nothing is published yet.
+		hostname = ""
+	}
+	return resync, r.setStatus(ctx, &ing, hostname)
+}
+
+// conflictRetry is how soon an Ingress rejected with RejectedConflict is
+// checked again.
+const conflictRetry = 30 * time.Second
+
+// firstTLSIgnored reports whether TLSIgnored has not been emitted yet for
+// this generation of the Ingress, and records that it now is.
+func (r *IngressReconciler) firstTLSIgnored(ing *networkingv1.Ingress) bool {
+	key := types.NamespacedName{Namespace: ing.Namespace, Name: ing.Name}
+	want := tlsIgnoredAt{uid: ing.UID, generation: ing.Generation}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.tlsIgnored == nil {
+		r.tlsIgnored = map[types.NamespacedName]tlsIgnoredAt{}
+	}
+	if r.tlsIgnored[key] == want {
+		return false
+	}
+	r.tlsIgnored[key] = want
+	return true
+}
+
+func (r *IngressReconciler) forgetTLSIgnored(key types.NamespacedName) {
+	r.mu.Lock()
+	delete(r.tlsIgnored, key)
+	r.mu.Unlock()
+}
+
+// clearOwnStatus removes from status.loadBalancer.ingress the entries that
+// this adapter wrote (the statusHostname of any ZeroRayIngressParameters) and
+// leaves the entries of other controllers alone.
+func (r *IngressReconciler) clearOwnStatus(ctx context.Context, ing *networkingv1.Ingress) error {
+	if len(ing.Status.LoadBalancer.Ingress) == 0 {
+		return nil
+	}
+	var list v1alpha1.ZeroRayIngressParametersList
+	if err := r.Client.List(ctx, &list); err != nil {
+		return err
+	}
+	ours := map[string]bool{}
+	for _, p := range list.Items {
+		if p.Spec.StatusHostname != "" {
+			ours[p.Spec.StatusHostname] = true
+		}
+	}
+	keep := slices.DeleteFunc(slices.Clone(ing.Status.LoadBalancer.Ingress), func(e networkingv1.IngressLoadBalancerIngress) bool {
+		return e.IP == "" && len(e.Ports) == 0 && ours[e.Hostname]
+	})
+	if len(keep) == len(ing.Status.LoadBalancer.Ingress) {
+		return nil
+	}
+	if len(keep) == 0 {
+		keep = nil
+	}
+	before := ing.DeepCopy()
+	ing.Status.LoadBalancer.Ingress = keep
+	// Another controller may write the list now: the patch replaces the
+	// whole list, so it applies only to the version read.
+	return r.Client.Status().Patch(ctx, ing, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 }
 
 // classOf returns the IngressClass of the Ingress when its controller is
@@ -174,66 +261,97 @@ func (r *IngressReconciler) classOf(ctx context.Context, ing *networkingv1.Ingre
 
 // plan checks every guard and returns the desired Applications.
 func (r *IngressReconciler) plan(ctx context.Context, ing *networkingv1.Ingress, class *networkingv1.IngressClass) (
-	*v1alpha1.ZeroRayIngressParameters, []*v1alpha1.Application, *rejection, error) {
+	*v1alpha1.ZeroRayIngressParameters, []*v1alpha1.Application, []string, *rejection, error) {
 	ns := ing.Namespace
 	params, rej, err := r.parameters(ctx, class)
 	if rej != nil || err != nil {
-		return nil, nil, rej, err
+		return nil, nil, nil, rej, err
 	}
 	var nsObj corev1.Namespace
 	if err := r.Reader.Get(ctx, types.NamespacedName{Name: ns}, &nsObj); err != nil {
-		return nil, nil, nil, fmt.Errorf("read namespace %s: %w", ns, err)
+		return nil, nil, nil, nil, fmt.Errorf("read namespace %s: %w", ns, err)
 	}
 	if ok, err := selectorMatches(params.Spec.AllowedNamespaces, nsObj.Labels); err != nil || !ok {
-		return params, nil, reject(v1alpha1.EventIngressRejectedNamespace, "namespace",
+		return params, nil, nil, reject(v1alpha1.EventIngressRejectedNamespace, "namespace",
 			"ZeroRayIngressParameters %s does not admit namespace %s in spec.allowedNamespaces", params.Name, ns), nil
 	}
 	if ing.Spec.DefaultBackend != nil {
-		return params, nil, reject(v1alpha1.EventIngressRejectedBackend, "backend",
+		return params, nil, nil, reject(v1alpha1.EventIngressRejectedBackend, "backend",
 			"spec.defaultBackend is not supported; every application needs a host rule <slug>.<base domain>"), nil
 	}
 	policy, rej, err := r.policyRef(ctx, ing, params, nsObj.Labels)
 	if rej != nil || err != nil {
-		return params, nil, rej, err
+		return params, nil, nil, rej, err
 	}
 	rayGroup, rej := r.rayGroupRef(ing, params, nsObj.Labels)
 	if rej != nil {
-		return params, nil, rej, nil
+		return params, nil, nil, rej, nil
 	}
 	tmpl, rej := annotationsSpec(ing)
 	if rej != nil {
-		return params, nil, rej, nil
+		return params, nil, nil, rej, nil
 	}
 	if len(ing.Spec.Rules) == 0 {
-		return params, nil, reject(v1alpha1.EventIngressRejectedHost, "host", "the Ingress has no rule"), nil
+		return params, nil, nil, reject(v1alpha1.EventIngressRejectedHost, "host", "the Ingress has no rule"), nil
 	}
 	base, err := r.domain(ctx)
 	if err != nil {
-		return params, nil, nil, err
+		return params, nil, nil, nil, err
+	}
+	// Every guard runs over every rule before any port is resolved, so an
+	// unresolved port never hides a rejection of a later rule.
+	type ruleBackend struct {
+		slug    string
+		backend *networkingv1.IngressServiceBackend
 	}
 	seen := map[string]bool{}
-	apps := make([]*v1alpha1.Application, 0, len(ing.Spec.Rules))
+	rules := make([]ruleBackend, 0, len(ing.Spec.Rules))
 	for i, rule := range ing.Spec.Rules {
 		slug, rej := slugOf(rule.Host, base)
 		if rej != nil {
 			rej.detail = fmt.Sprintf("spec.rules[%d]: %s", i, rej.detail)
-			return params, nil, rej, nil
+			return params, nil, nil, rej, nil
 		}
 		if seen[slug] {
-			return params, nil, reject(v1alpha1.EventIngressRejectedBackend, "backend",
+			return params, nil, nil, reject(v1alpha1.EventIngressRejectedBackend, "backend",
 				"spec.rules[%d]: host %s appears twice; one backend per host", i, rule.Host), nil
 		}
 		seen[slug] = true
 		backend, rej := backendOf(i, rule)
 		if rej != nil {
-			return params, nil, rej, nil
+			return params, nil, nil, rej, nil
 		}
+		rules = append(rules, ruleBackend{slug: slug, backend: backend})
+	}
+	var waits []string
+	apps := make([]*v1alpha1.Application, 0, len(rules))
+	for _, rb := range rules {
+		slug, backend := rb.slug, rb.backend
+		name := generatedName(ing.Name, slug)
 		port, err := r.servicePort(ctx, ns, backend)
-		if err != nil {
-			return params, nil, nil, err
+		var wait *errWait
+		switch {
+		case errors.As(err, &wait):
+			// The rule's Application keeps its current port and gets the
+			// rest of the spec; a rule without one is not published yet.
+			waits = append(waits, wait.msg)
+			var cur v1alpha1.Application
+			err := r.Client.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &cur)
+			switch {
+			case apierrors.IsNotFound(err):
+				continue
+			case err != nil:
+				return params, nil, nil, nil, err
+			case !metav1.IsControlledBy(&cur, ing):
+				return params, nil, nil, reject(v1alpha1.EventIngressRejectedConflict, "conflict",
+					"Application %s exists and is not controlled by this Ingress; it is left alone", name), nil
+			}
+			port = int32(cur.Spec.Target.Port) //nolint:gosec // a target port is at most 65535 (CRD schema)
+		case err != nil:
+			return params, nil, nil, nil, err
 		}
 		app := &v1alpha1.Application{ObjectMeta: metav1.ObjectMeta{
-			Namespace: ns, Name: generatedName(ing.Name, slug), Labels: map[string]string{},
+			Namespace: ns, Name: name, Labels: map[string]string{},
 		}}
 		if len(validation.IsValidLabelValue(ing.Name)) == 0 {
 			app.Labels[v1alpha1.LabelIngress] = ing.Name
@@ -251,7 +369,7 @@ func (r *IngressReconciler) plan(ctx context.Context, ing *networkingv1.Ingress,
 		app.Spec = *spec
 		apps = append(apps, app)
 	}
-	return params, apps, nil, nil
+	return params, apps, waits, nil, nil
 }
 
 // parameters returns the ZeroRayIngressParameters that the IngressClass names.
