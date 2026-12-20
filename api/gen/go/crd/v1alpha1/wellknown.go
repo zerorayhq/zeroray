@@ -178,7 +178,7 @@ const (
 	EventIngressTLSIgnored = "TLSIgnored"
 	// EventIngressServicePortUnresolved (warning): a named service port
 	// cannot be resolved yet; that rule's application keeps its current
-	// port (or is not created yet) while the rest of the Ingress applies.
+	// target Service and port (or is not created yet) while the rest of the Ingress applies.
 	EventIngressServicePortUnresolved = "ServicePortUnresolved"
 	// EventIngressPublished: the Ingress's Applications are created or
 	// updated.

@@ -661,8 +661,9 @@ leave open; none changes a decision.
     5. **Ports and hosts.** Every guard runs over every rule before any named Service port is resolved. A
        named port that cannot be resolved yet (no Service, no such port) affects only its own rule, with a
        `ServicePortUnresolved` warning and a retry: if the rule's generated Application exists, it keeps its
-       current `target.port` and gets the rest of the spec (policy, ray group, protocol, annotations, target
-       host); otherwise the rule is not published until the port resolves. The other rules are applied as
+       current `target.port` and gets the rest of the spec (policy, ray group, protocol, annotations); its
+       target host changes only when the backend Service is the same, so a new Service is never published on
+       the old Service's port number (the whole old target stays until the new port resolves); otherwise the rule is not published until the port resolves. The other rules are applied as
        usual, and Applications of rules that the Ingress no longer has are deleted, so a Service that is
        created after its Ingress does not unpublish anything and an unresolved port never keeps a removed
        host published. The base domain is read with `GET /settings` (System Administrator token, Policy

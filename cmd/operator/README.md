@@ -185,7 +185,7 @@ ClusterAccessPolicies, status host name); the mapping, the annotations and every
 - **Other Events on the Ingress:** `Published` (Applications written), `ApplicationRemoved`, `TLSIgnored`
   (warning, once per generation of the Ingress: `spec.tls` is ignored, the data plane terminates TLS),
   `ServicePortUnresolved` (warning: a named port whose Service or port is missing; that rule's Application
-  keeps its current port, or is not created yet, until it resolves, while the other rules, removed hosts and
+  keeps its current target (Service and port), or is not created yet, until it resolves, while the other rules, removed hosts and
   every other change are applied) and `ApplicationNotSynced`
   (warning, once per change: a generated Application reports `Synced=False`, for example a slug that another
   application has, the API's `409`).

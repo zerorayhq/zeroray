@@ -529,6 +529,41 @@ func TestIngressPortUnresolvedPolicyChanged_FR_ADM_09(t *testing.T) {
 	}
 }
 
+// TestIngressPortUnresolvedBackendSwap_FR_ADM_09: when the backend Service
+// changes to one whose named port does not resolve, the Application keeps
+// its whole old target; the new Service is never published on the old
+// Service's port number. The other changes still apply.
+func TestIngressPortUnresolvedBackendSwap_FR_ADM_09(t *testing.T) {
+	ing := ingress("team-a", "web", "wiki."+testBaseDomain)
+	h := ingressHarness(t, ing, accessPolicy("team-a", "engineering"))
+	r := h.ingressReconciler()
+	h.reconcileIngress(r, ing)
+	h.create(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "admin"},
+		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "debug", Port: 8080}, {Name: "ui", Port: 80}}}})
+	ing.Annotations[v1alpha1.AnnotationPolicy] = "engineering"
+	ing.Spec.Rules[0].HTTP.Paths[0].Backend.Service.Name = "admin"
+	ing.Spec.Rules[0].HTTP.Paths[0].Backend.Service.Port = networkingv1.ServiceBackendPort{Name: "web"}
+	h.update(ing)
+	h.reconcileIngress(r, ing)
+	apps := h.apps("team-a")
+	if len(apps) != 1 {
+		t.Fatalf("apps %v", apps)
+	}
+	s := apps[0].Spec
+	if s.Target.Host != "echo.team-a.svc.cluster.local" || s.Target.Port != 8080 {
+		t.Fatalf("target %+v, want the old target kept whole", s.Target)
+	}
+	if s.PolicyRef == nil || s.PolicyRef.Name != "engineering" {
+		t.Fatalf("policy %+v not applied", s.PolicyRef)
+	}
+	ing.Spec.Rules[0].HTTP.Paths[0].Backend.Service.Port = networkingv1.ServiceBackendPort{Name: "ui"}
+	h.update(ing)
+	h.reconcileIngress(r, ing)
+	if s := h.apps("team-a")[0].Spec; s.Target.Host != "admin.team-a.svc.cluster.local" || s.Target.Port != 80 {
+		t.Fatalf("target %+v once the port resolves", s.Target)
+	}
+}
+
 // TestIngressConflictRetriesSoon_FR_ADM_09: RejectedConflict is checked
 // again soon, because removing the other Application raises no event for
 // the Ingress; once it is gone the Ingress publishes.

@@ -143,7 +143,7 @@ the applications in ZeroRay).
 
 Other Events on the Ingress: `Published` (Applications created or changed), `ApplicationRemoved`,
 `TLSIgnored` (once per generation of the Ingress), `ServicePortUnresolved` (a named port whose Service or
-port is missing: that rule's Application keeps its current port, or is not created yet, until it resolves;
+port is missing: that rule's Application keeps its current target (Service and port), or is not created yet, until it resolves;
 every other rule and change is applied, and removed hosts are unpublished), and
 `ApplicationNotSynced` (a generated Application reports `Synced=False`, for example a slug that is already
 taken, with the API's `409`). The Application reconciler checks the policy and ray group consent again

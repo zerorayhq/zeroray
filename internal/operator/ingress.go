@@ -329,6 +329,9 @@ func (r *IngressReconciler) plan(ctx context.Context, ing *networkingv1.Ingress,
 		slug, backend := rb.slug, rb.backend
 		name := generatedName(ing.Name, slug)
 		port, err := r.servicePort(ctx, ns, backend)
+		target := v1alpha1.ApplicationTarget{
+			Host: backend.Name + "." + ns + ".svc." + r.Settings.Ingress.ClusterDomain,
+		}
 		var wait *errWait
 		switch {
 		case errors.As(err, &wait):
@@ -346,6 +349,13 @@ func (r *IngressReconciler) plan(ctx context.Context, ing *networkingv1.Ingress,
 				return params, nil, nil, reject(v1alpha1.EventIngressRejectedConflict, "conflict",
 					"Application %s exists and is not controlled by this Ingress; it is left alone", name), nil
 			}
+			// The current port belongs to the current target Service: when
+			// the backend Service changed too, the whole target stays as it
+			// is, so the new Service is never published on a port its
+			// Ingress did not name.
+			if !strings.EqualFold(cur.Spec.Target.Host, target.Host) {
+				target.Host = cur.Spec.Target.Host
+			}
 			port = int32(cur.Spec.Target.Port) //nolint:gosec // a target port is at most 65535 (CRD schema)
 		case err != nil:
 			return params, nil, nil, nil, err
@@ -361,9 +371,8 @@ func (r *IngressReconciler) plan(ctx context.Context, ing *networkingv1.Ingress,
 		if spec.Name == "" {
 			spec.Name = slug
 		}
-		spec.Target = v1alpha1.ApplicationTarget{
-			Host: backend.Name + "." + ns + ".svc." + r.Settings.Ingress.ClusterDomain, Port: int64(port),
-		}
+		target.Port = int64(port)
+		spec.Target = target
 		spec.RayGroupRef = rayGroup
 		spec.PolicyRef = policy.DeepCopy()
 		app.Spec = *spec
