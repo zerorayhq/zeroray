@@ -438,3 +438,74 @@ func inClusterRayStatuses(doc *Document) (*Schema, error) {
 		ListMapKeys: []string{"ordinal"},
 	}, nil
 }
+
+// adapterSpec returns the built-in spec of an adapter kind.
+func adapterSpec(doc *Document, typ string) (*Schema, error) {
+	switch typ {
+	case "ZeroRayIngressParametersSpec":
+		return ingressParametersSpec(doc)
+	default:
+		return nil, fmt.Errorf("unknown adapter spec type %q", typ)
+	}
+}
+
+// hostnamePattern is a lowercase DNS name of one or more labels.
+const hostnamePattern = `^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$`
+
+// ingressParametersSpec is the spec of ZeroRayIngressParameters, the
+// parameters of an IngressClass of the controller zeroray.io/ingress-controller
+// (ADR-0085 decision 11). Its members are Kubernetes settings, so they are
+// camelCase.
+func ingressParametersSpec(doc *Document) (*Schema, error) {
+	id, err := resourceID(doc, "ID of an external ray group, one that no custom resource manages. The operator "+
+		"configuration must list it for the Ingress's namespace (external_ray_groups), otherwise the Ingress is "+
+		"rejected.")
+	if err != nil {
+		return nil, err
+	}
+	ref := &Schema{
+		Description: "The ray group of Ingresses without the annotation zeroray.io/ray-group: `name` of a RayGroup, " +
+			"or `id` of an external ray group; exactly one of the two. A RayGroup is used only by Ingresses of its own " +
+			"namespace (`namespace` absent means the Ingress's namespace), and an external ray group only where the " +
+			"operator configuration admits the Ingress's namespace; otherwise the Ingress is rejected.",
+		Type: "object",
+		Properties: []*Property{
+			{Name: "namespace", Schema: kubeName("Namespace of the RayGroup. Absent: the namespace of each Ingress.")},
+			{Name: "name", Schema: kubeName("Name of a RayGroup.")},
+			{Name: "id", Schema: id},
+		},
+		OneOf: [][]string{{"name"}, {"id"}},
+		Validations: []Validation{{
+			Rule:    "!has(self.__namespace__) || has(self.name)",
+			Message: "namespace is used only together with name",
+		}},
+		GoName: "IngressRayGroupReference",
+	}
+	policies := &Schema{
+		Description: "Names of the ClusterAccessPolicies that Ingresses of this class may name in zeroray.io/policy " +
+			"(as cluster/<name>). Each policy's own spec.allowedNamespaces must admit the Ingress's namespace too. " +
+			"AccessPolicies of the Ingress's own namespace need no entry.",
+		Type:     "array",
+		Items:    kubeName(""),
+		ListType: "set",
+		MaxItems: intNode(256),
+	}
+	return &Schema{
+		Description: "Parameters of an IngressClass of the controller zeroray.io/ingress-controller (ADR-0085 " +
+			"decision 11). Set by the cluster administrator.",
+		Type: "object",
+		Properties: []*Property{
+			{Name: "allowedNamespaces", Schema: namespaceSelector("The namespaces whose Ingresses of this class may " +
+				"publish applications. Absent admits no namespace; an empty selector admits every namespace. Ingresses " +
+				"of other namespaces are rejected with an Event.")},
+			{Name: "defaultRayGroupRef", Schema: ref},
+			{Name: "clusterAccessPolicies", Schema: policies},
+			{Name: "statusHostname", Schema: &Schema{
+				Description: "Host name written to status.loadBalancer.ingress[].hostname of every accepted Ingress, " +
+					"normally the public address of the data plane. Absent: the status stays empty. Never the " +
+					"application's own host name, so DNS automation does not point a name at itself.",
+				Type: "string", MaxLength: intNode(kubernetesNameMax), Pattern: hostnamePattern, GoValue: true,
+			}},
+		},
+	}, nil
+}

@@ -23,4 +23,14 @@ kinds:
   member_exclusions:
   - member: note
     reason: Not wanted in the spec.
+adapter_kinds:
+- kind: WidgetParameters
+  plural: widgetparameters
+  scope: Cluster
+  description: Parameters without an Admin API resource.
+  spec: ZeroRayIngressParametersSpec
+  columns:
+  - name: Status-Hostname
+    type: string
+    json_path: .spec.statusHostname
 exclusions: []

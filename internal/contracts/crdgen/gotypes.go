@@ -247,6 +247,9 @@ func goSources(cfg *Config, models []*Model) (map[string][]byte, error) {
 		if err := w.collect(m.Spec); err != nil {
 			return nil, err
 		}
+		if m.Status == nil {
+			continue
+		}
 		if err := w.collect(m.Status); err != nil {
 			return nil, err
 		}
@@ -260,11 +263,19 @@ func goSources(cfg *Config, models []*Model) (map[string][]byte, error) {
 		k := m.Kind
 		writeDoc(types, k.Kind+" is a custom resource of kind "+k.Kind+" ("+k.Scope+"). "+k.Description, "")
 		fmt.Fprintf(types, "type %s struct {\n\tmetav1.TypeMeta `json:\",inline\"`\n\tmetav1.ObjectMeta `json:\"metadata,omitempty\"`\n\n", k.Kind)
-		fmt.Fprintf(types, "\tSpec %s `json:\"spec\"`\n\tStatus %s `json:\"status,omitempty\"`\n}\n\n", m.Spec.GoName, m.Status.GoName)
+		fmt.Fprintf(types, "\tSpec %s `json:\"spec\"`\n", m.Spec.GoName)
+		if m.Status != nil {
+			fmt.Fprintf(types, "\tStatus %s `json:\"status,omitempty\"`\n", m.Status.GoName)
+		}
+		types.WriteString("}\n\n")
 		writeDoc(types, k.Kind+"List is a list of "+k.Kind+" objects.", "")
 		fmt.Fprintf(types, "type %sList struct {\n\tmetav1.TypeMeta `json:\",inline\"`\n\tmetav1.ListMeta `json:\"metadata,omitempty\"`\n\n\tItems []%s `json:\"items\"`\n}\n\n", k.Kind, k.Kind)
 
-		fmt.Fprintf(deep, "// DeepCopyInto copies the receiver into out.\nfunc (in *%s) DeepCopyInto(out *%s) {\n\t*out = *in\n\tout.TypeMeta = in.TypeMeta\n\tin.ObjectMeta.DeepCopyInto(&out.ObjectMeta)\n\tin.Spec.DeepCopyInto(&out.Spec)\n\tin.Status.DeepCopyInto(&out.Status)\n}\n\n", k.Kind, k.Kind)
+		fmt.Fprintf(deep, "// DeepCopyInto copies the receiver into out.\nfunc (in *%s) DeepCopyInto(out *%s) {\n\t*out = *in\n\tout.TypeMeta = in.TypeMeta\n\tin.ObjectMeta.DeepCopyInto(&out.ObjectMeta)\n\tin.Spec.DeepCopyInto(&out.Spec)\n", k.Kind, k.Kind)
+		if m.Status != nil {
+			deep.WriteString("\tin.Status.DeepCopyInto(&out.Status)\n")
+		}
+		deep.WriteString("}\n\n")
 		writeDeepCopy(deep, k.Kind, true)
 		fmt.Fprintf(deep, "// DeepCopyInto copies the receiver into out.\nfunc (in *%sList) DeepCopyInto(out *%sList) {\n\t*out = *in\n\tout.TypeMeta = in.TypeMeta\n\tin.ListMeta.DeepCopyInto(&out.ListMeta)\n\tif in.Items != nil {\n\t\tin, out := &in.Items, &out.Items\n\t\t*out = make([]%s, len(*in))\n\t\tfor i := range *in {\n\t\t\t(*in)[i].DeepCopyInto(&(*out)[i])\n\t\t}\n\t}\n}\n\n", k.Kind, k.Kind, k.Kind)
 		writeDeepCopy(deep, k.Kind+"List", true)
@@ -388,6 +399,9 @@ func register(cfg *Config, models []*Model) ([]byte, error) {
 	// Tables per Admin API resource; kinds of the same resource share them.
 	done := map[string]string{}
 	for _, m := range models {
+		if m.Adapter {
+			continue
+		}
 		r := m.Kind.resourceName()
 		var t bytes.Buffer
 		if err := writeTables(&t, r, m); err != nil {

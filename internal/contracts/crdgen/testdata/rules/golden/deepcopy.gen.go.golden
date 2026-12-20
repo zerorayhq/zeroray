@@ -67,6 +67,79 @@ func (in *WidgetList) DeepCopyObject() runtime.Object {
 }
 
 // DeepCopyInto copies the receiver into out.
+func (in *WidgetParameters) DeepCopyInto(out *WidgetParameters) {
+	*out = *in
+	out.TypeMeta = in.TypeMeta
+	in.ObjectMeta.DeepCopyInto(&out.ObjectMeta)
+	in.Spec.DeepCopyInto(&out.Spec)
+}
+
+// DeepCopy returns a deep copy of the receiver.
+func (in *WidgetParameters) DeepCopy() *WidgetParameters {
+	if in == nil {
+		return nil
+	}
+	out := new(WidgetParameters)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyObject returns a deep copy of the receiver as a runtime.Object.
+func (in *WidgetParameters) DeepCopyObject() runtime.Object {
+	if c := in.DeepCopy(); c != nil {
+		return c
+	}
+	return nil
+}
+
+// DeepCopyInto copies the receiver into out.
+func (in *WidgetParametersList) DeepCopyInto(out *WidgetParametersList) {
+	*out = *in
+	out.TypeMeta = in.TypeMeta
+	in.ListMeta.DeepCopyInto(&out.ListMeta)
+	if in.Items != nil {
+		in, out := &in.Items, &out.Items
+		*out = make([]WidgetParameters, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
+}
+
+// DeepCopy returns a deep copy of the receiver.
+func (in *WidgetParametersList) DeepCopy() *WidgetParametersList {
+	if in == nil {
+		return nil
+	}
+	out := new(WidgetParametersList)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyObject returns a deep copy of the receiver as a runtime.Object.
+func (in *WidgetParametersList) DeepCopyObject() runtime.Object {
+	if c := in.DeepCopy(); c != nil {
+		return c
+	}
+	return nil
+}
+
+// DeepCopyInto copies the receiver into out.
+func (in *IngressRayGroupReference) DeepCopyInto(out *IngressRayGroupReference) {
+	*out = *in
+}
+
+// DeepCopy returns a deep copy of the receiver.
+func (in *IngressRayGroupReference) DeepCopy() *IngressRayGroupReference {
+	if in == nil {
+		return nil
+	}
+	out := new(IngressRayGroupReference)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver into out.
 func (in *KeySelector) DeepCopyInto(out *KeySelector) {
 	*out = *in
 }
@@ -172,6 +245,36 @@ func (in *WidgetCreds) DeepCopy() *WidgetCreds {
 		return nil
 	}
 	out := new(WidgetCreds)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver into out.
+func (in *WidgetParametersSpec) DeepCopyInto(out *WidgetParametersSpec) {
+	*out = *in
+	if in.AllowedNamespaces != nil {
+		in, out := &in.AllowedNamespaces, &out.AllowedNamespaces
+		*out = new(metav1.LabelSelector)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.DefaultRayGroupRef != nil {
+		in, out := &in.DefaultRayGroupRef, &out.DefaultRayGroupRef
+		*out = new(IngressRayGroupReference)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.ClusterAccessPolicies != nil {
+		in, out := &in.ClusterAccessPolicies, &out.ClusterAccessPolicies
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+}
+
+// DeepCopy returns a deep copy of the receiver.
+func (in *WidgetParametersSpec) DeepCopy() *WidgetParametersSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(WidgetParametersSpec)
 	in.DeepCopyInto(out)
 	return out
 }

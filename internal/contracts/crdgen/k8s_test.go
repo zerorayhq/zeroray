@@ -29,6 +29,9 @@ import (
 
 const repoRoot = "../../.."
 
+// adapterKinds have no Admin API resource and no status (ADR-0085 decision 11).
+var adapterKinds = map[string]bool{"ZeroRayIngressParameters": true}
+
 // crd is a generated CRD in the API server's internal form.
 type crd struct {
 	file       string
@@ -103,6 +106,17 @@ func TestCRDsPassAPIServerValidation(t *testing.T) {
 			if c.v1.Spec.Group != v1alpha1.Group || v.Name != v1alpha1.Version || !v.Served || !v.Storage {
 				t.Errorf("%s: want served and stored %s/%s", c.file, v1alpha1.Group, v1alpha1.Version)
 			}
+			if adapterKinds[kind] {
+				// Parameters of the Ingress adapter: no Admin API resource,
+				// so no status (ADR-0085 decision 11).
+				if v.Subresources != nil {
+					t.Errorf("%s: an adapter kind has no subresources", c.file)
+				}
+				if _, ok := c.structural.Properties["status"]; ok {
+					t.Errorf("%s: an adapter kind has no status", c.file)
+				}
+				return
+			}
 			if v.Subresources == nil || v.Subresources.Status == nil {
 				t.Errorf("%s: want the status subresource (ADR-0085 decision 6)", c.file)
 			}
@@ -114,13 +128,15 @@ func TestCRDsPassAPIServerValidation(t *testing.T) {
 			}
 		})
 	}
-	for _, k := range []string{"Application", "AccessPolicy", "ClusterAccessPolicy", "RayGroup"} {
+	for _, k := range []string{"Application", "AccessPolicy", "ClusterAccessPolicy", "RayGroup", "ZeroRayIngressParameters"} {
 		if crds[k] == nil {
-			t.Errorf("no CRD for kind %s (ADR-0085 decision 3)", k)
+			t.Errorf("no CRD for kind %s (ADR-0085 decisions 3 and 11)", k)
 		}
 	}
-	if s := crds["ClusterAccessPolicy"]; s != nil && s.v1.Spec.Scope != apiextensionsv1.ClusterScoped {
-		t.Errorf("ClusterAccessPolicy must be cluster-scoped")
+	for _, k := range []string{"ClusterAccessPolicy", "ZeroRayIngressParameters"} {
+		if s := crds[k]; s != nil && s.v1.Spec.Scope != apiextensionsv1.ClusterScoped {
+			t.Errorf("%s must be cluster-scoped", k)
+		}
 	}
 	// The golden CRD of testdata/rules exercises every conversion rule, so
 	// the API server must accept it too.
@@ -318,6 +334,8 @@ func roundTripGo(t *testing.T, kind string, stored map[string]any) {
 		target = &v1alpha1.ClusterAccessPolicy{}
 	case "RayGroup":
 		target = &v1alpha1.RayGroup{}
+	case "ZeroRayIngressParameters":
+		target = &v1alpha1.ZeroRayIngressParameters{}
 	default:
 		t.Fatalf("no Go type for %s", kind)
 	}
@@ -552,4 +570,47 @@ func mapKeys(m map[string]any) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+// TestIngressParametersSchemaRules checks ZeroRayIngressParameters on the API
+// server's validation (FR-ADM-09, ADR-0085 decision 11).
+func TestIngressParametersSchemaRules(t *testing.T) {
+	c := loadCRDs(t)["ZeroRayIngressParameters"]
+	cases := []struct {
+		name    string
+		mutate  func(spec map[string]any)
+		wantErr string
+	}{
+		{"example accepted", func(map[string]any) {}, ""},
+		{"empty spec accepted (admits no namespace)", func(s map[string]any) { clear(s) }, ""},
+		{"RayGroup of a named namespace", func(s map[string]any) {
+			s["defaultRayGroupRef"] = map[string]any{"namespace": "team-a", "name": "edge"}
+		}, ""},
+		{"external ray group", func(s map[string]any) {
+			s["defaultRayGroupRef"] = map[string]any{"id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a80"}
+		}, ""},
+		{"name and id", func(s map[string]any) {
+			s["defaultRayGroupRef"] = map[string]any{"name": "edge", "id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a80"}
+		}, "defaultRayGroupRef"},
+		{"neither name nor id", func(s map[string]any) { s["defaultRayGroupRef"] = map[string]any{} }, "defaultRayGroupRef"},
+		{"namespace with id", func(s map[string]any) {
+			s["defaultRayGroupRef"] = map[string]any{"namespace": "team-a", "id": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a80"}
+		}, "namespace is used only together with name"},
+		{"id not a ResourceId", func(s map[string]any) { s["defaultRayGroupRef"] = map[string]any{"id": "edge"} }, "defaultRayGroupRef.id"},
+		{"status host name not a DNS name", func(s map[string]any) { s["statusHostname"] = "https://access.example.com" }, "spec.statusHostname"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := readExample(t, "zerorayingressparameters.yaml")
+			tc.mutate(obj["spec"].(map[string]any))
+			errs, _ := admit(t, c, obj)
+			joined := strings.Join(errs, "\n")
+			switch {
+			case tc.wantErr == "" && len(errs) > 0:
+				t.Fatalf("rejected:\n%s", joined)
+			case tc.wantErr != "" && !strings.Contains(joined, tc.wantErr):
+				t.Fatalf("want an error containing %q, got:\n%s", tc.wantErr, joined)
+			}
+		})
+	}
 }

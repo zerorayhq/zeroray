@@ -29,6 +29,7 @@ func addKnownTypes(s *runtime.Scheme) error {
 		&AccessPolicy{}, &AccessPolicyList{},
 		&ClusterAccessPolicy{}, &ClusterAccessPolicyList{},
 		&RayGroup{}, &RayGroupList{},
+		&ZeroRayIngressParameters{}, &ZeroRayIngressParametersList{},
 	)
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return nil
@@ -36,10 +37,11 @@ func addKnownTypes(s *runtime.Scheme) error {
 
 // Resource names (plural) of the kinds.
 const (
-	ApplicationResource         = "applications"
-	AccessPolicyResource        = "accesspolicies"
-	ClusterAccessPolicyResource = "clusteraccesspolicies"
-	RayGroupResource            = "raygroups"
+	ApplicationResource              = "applications"
+	AccessPolicyResource             = "accesspolicies"
+	ClusterAccessPolicyResource      = "clusteraccesspolicies"
+	RayGroupResource                 = "raygroups"
+	ZeroRayIngressParametersResource = "zerorayingressparameters"
 )
 
 // ApplicationAPIDefaults are the defaults of ApplicationCreate (admin.yaml) by member path. The CRD does not copy

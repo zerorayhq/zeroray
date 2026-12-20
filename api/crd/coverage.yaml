@@ -155,6 +155,19 @@ kinds:
   - name: Online
     type: integer
     json_path: .status.online_count
+# Kinds without an Admin API resource: they configure a front door of the operator, have a built-in `spec` shape
+# (internal/contracts/crdgen/builtin.go) and no status, and are not part of the coverage account above.
+adapter_kinds:
+- kind: ZeroRayIngressParameters
+  plural: zerorayingressparameters
+  scope: Cluster
+  description: Parameters of an IngressClass whose controller is zeroray.io/ingress-controller (the Ingress adapter
+    of the ZeroRay operator, ADR-0085 decision 11). An IngressClass names one in spec.parameters.
+  spec: ZeroRayIngressParametersSpec
+  columns:
+  - name: Status-Hostname
+    type: string
+    json_path: .spec.statusHostname
 exclusions:
 - resource: /identity-providers
   reason: Later, on demand (ADR-0085 decision 3). Identity providers carry client secrets and are set up once per

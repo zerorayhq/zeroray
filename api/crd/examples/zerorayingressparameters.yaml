@@ -1,0 +1,17 @@
+# Parameters of the IngressClass zeroray (ADR-0085 decision 11): Ingresses of namespaces labelled
+# zeroray.io/ingress-allowed=true may publish applications through the RayGroup "edge" of their own namespace and
+# may use the ClusterAccessPolicy "operations" (which must admit their namespace too). Accepted Ingresses
+# report the data plane's public address in their status.
+apiVersion: zeroray.io/v1alpha1
+kind: ZeroRayIngressParameters
+metadata:
+  name: zeroray
+spec:
+  allowedNamespaces:
+    matchLabels:
+      zeroray.io/ingress-allowed: "true"
+  defaultRayGroupRef:
+    name: edge
+  clusterAccessPolicies:
+  - operations
+  statusHostname: access.example.com
