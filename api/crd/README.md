@@ -139,13 +139,24 @@ the applications in ZeroRay).
 | `RejectedRayGroup` | No ray group (annotation or default), a RayGroup of another namespace, or an external ray group that the operator configuration does not admit for the namespace. |
 | `RejectedProtocol` | `zeroray.io/backend-protocol` other than `http` or `https`. |
 | `RejectedAnnotation` | `zeroray.io/tls-verify` not `true` or `false`, a malformed `zeroray.io/ca-bundle-secret`, or a generated Application that the API server refuses (for example a `zeroray.io/name` that is too long). |
-| `RejectedConflict` | An Application of the generated name exists and is not controlled by this Ingress (it is left alone). |
+| `RejectedConflict` | An Application of the generated name exists and is not controlled by this Ingress (it is left alone; checked again every 30 seconds). Generated names can collide between Ingresses of one namespace: `a` with host `b-c.<base>` and `a-b` with host `c.<base>` both generate `a-b-c`. |
 
 Other Events on the Ingress: `Published` (Applications created or changed), `ApplicationRemoved`,
-`ServicePortUnresolved` (a named port whose Service is missing: nothing is changed until it resolves), and
+`TLSIgnored` (once per generation of the Ingress), `ServicePortUnresolved` (a named port whose Service or
+port is missing: that rule's Application keeps its current port, or is not created yet, until it resolves;
+every other rule and change is applied, and removed hosts are unpublished), and
 `ApplicationNotSynced` (a generated Application reports `Synced=False`, for example a slug that is already
 taken, with the API's `409`). The Application reconciler checks the policy and ray group consent again
 (ADR-0085 decisions 3.1 and 3.2).
+
+Notes:
+
+- `zeroray.io/ca-bundle-secret` can name any Secret of the Ingress's namespace, and the operator reads it, so
+  whoever may edit Ingresses in a namespace may use that namespace's Secrets as CA bundles.
+- `kubectl delete ingress --cascade=orphan` keeps the generated Applications (label
+  `zeroray.io/ingress=<ingress>`), so their applications stay published until they are deleted too.
+- An Ingress that leaves the class, or whose IngressClass is deleted, loses its generated Applications and
+  the status address that the adapter wrote.
 
 ## Tests
 

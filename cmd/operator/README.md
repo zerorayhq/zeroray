@@ -183,14 +183,26 @@ ClusterAccessPolicies, status host name); the mapping, the annotations and every
   Ingress without `zeroray.io/policy` therefore never publishes, and an annotation removed later unpublishes
   (section 7.4 rule 5).
 - **Other Events on the Ingress:** `Published` (Applications written), `ApplicationRemoved`, `TLSIgnored`
-  (warning: `spec.tls` is ignored, the data plane terminates TLS), `ServicePortUnresolved` (warning: a named
-  port whose Service or port is missing; nothing is changed until it resolves) and `ApplicationNotSynced`
+  (warning, once per generation of the Ingress: `spec.tls` is ignored, the data plane terminates TLS),
+  `ServicePortUnresolved` (warning: a named port whose Service or port is missing; that rule's Application
+  keeps its current port, or is not created yet, until it resolves, while the other rules, removed hosts and
+  every other change are applied) and `ApplicationNotSynced`
   (warning, once per change: a generated Application reports `Synced=False`, for example a slug that another
   application has, the API's `409`).
 - **Status.** `status.loadBalancer.ingress[0].hostname` is the parameters' `statusHostname` for an accepted
   Ingress and empty otherwise; it is never the application's own host name.
-- An Ingress of another class, or without `ingressClassName`, is not touched; one that leaves the class loses
-  its generated Applications. The deprecated annotation `kubernetes.io/ingress.class` is not read.
+- **Conflicts.** An Ingress rejected with `RejectedConflict` is checked again every 30 seconds, so it publishes
+  soon after the other Application is gone. Generated names can collide between Ingresses of one namespace:
+  Ingress `a` with host `b-c.<base>` and Ingress `a-b` with host `c.<base>` both generate `a-b-c`, and the
+  second is rejected with `RejectedConflict`.
+- An Ingress of another class, or without `ingressClassName`, is not touched; one that leaves the class (or
+  whose IngressClass is deleted) loses its generated Applications and the status address the adapter wrote.
+  The deprecated annotation `kubernetes.io/ingress.class` is not read.
+- **Secrets.** `zeroray.io/ca-bundle-secret` names any Secret of the Ingress's namespace, and the operator
+  reads it. Whoever may edit Ingresses in a namespace may therefore use that namespace's Secrets as CA
+  bundles; grant Ingress editing accordingly.
+- **Orphaning.** `kubectl delete ingress --cascade=orphan` keeps the generated Applications, so their
+  applications stay published in ZeroRay. Delete the Applications too (label `zeroray.io/ingress=<ingress>`).
 - Only Ingresses of the watched namespaces are seen. The IngressClass and its parameters are installed by the
   cluster administrator (the chart's `ingress.enabled` creates the IngressClass; the parameters object is
   created separately, because a chart cannot create a custom resource of a CRD it installs in the same
