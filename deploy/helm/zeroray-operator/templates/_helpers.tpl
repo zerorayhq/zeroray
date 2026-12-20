@@ -104,6 +104,14 @@ fails the render with one message.
 {{- fail (printf "watchNamespaces: %q is not a namespace name" .) -}}
 {{- end -}}
 {{- end -}}
+{{- if .Values.ingress.enabled -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" (.Values.ingress.className | default "")) -}}
+{{- fail (printf "ingress.className %q must be a DNS name" .Values.ingress.className) -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" (.Values.ingress.parameters | default "")) -}}
+{{- fail (printf "ingress.parameters %q must name a ZeroRayIngressParameters" .Values.ingress.parameters) -}}
+{{- end -}}
+{{- end -}}
 {{- if .Values.metrics.enabled -}}
 {{- if not .Values.metrics.tlsSecret -}}
 {{- fail "metrics.enabled needs metrics.tlsSecret: the listener serves TLS when it leaves the loopback address" -}}

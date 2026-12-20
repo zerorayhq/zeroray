@@ -4,7 +4,8 @@ cmd/operator/README.md "Kubernetes permissions"). By default a Role in each
 watched namespace; clusterWide=true puts the same rules into the
 ClusterRole instead. Cluster-wide in any case: ClusterAccessPolicy and
 reading namespaces (allowedNamespaces selectors, the kube-system UID of the
-instance suffix). In the operator namespace: get on exactly the two token
+instance suffix), and with ingress.enabled reading IngressClasses and
+ZeroRayIngressParameters. In the operator namespace: get on exactly the two token
 Secrets, the leader election Lease and Events.
 */ -}}
 {{- include "zeroray-operator.validate" . }}
@@ -47,6 +48,29 @@ Secrets, the leader election Lease and Events.
   resources: ["raygroups/finalizers"]
   verbs: ["update"]
 {{- end }}
+{{- if .Values.ingress.enabled }}
+# Ingress adapter (ADR-0085 decision 11; left out with ingress.enabled=false):
+# Ingresses and their status, owner references with blockOwnerDeletion on
+# the generated Applications, creating and deleting those Applications, and
+# reading Services (named ports).
+- apiGroups: ["networking.k8s.io"]
+  resources: ["ingresses"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["networking.k8s.io"]
+  resources: ["ingresses/status"]
+  verbs: ["get", "update", "patch"]
+- apiGroups: ["networking.k8s.io"]
+  resources: ["ingresses/finalizers"]
+  verbs: ["update"]
+- apiGroups: ["zeroray.io"]
+  resources: ["applications"]
+  verbs: ["create", "delete"]
+{{- if not .Values.rays.enabled }}
+- apiGroups: [""]
+  resources: ["services"]
+  verbs: ["get", "list", "watch"]
+{{- end }}
+{{- end }}
 - apiGroups: ["events.k8s.io"]
   resources: ["events"]
   verbs: ["create", "patch"]
@@ -78,6 +102,15 @@ rules:
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list", "watch"]
+  {{- if .Values.ingress.enabled }}
+  # Ingress adapter: the IngressClasses and their parameters.
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingressclasses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["zeroray.io"]
+    resources: ["zerorayingressparameters"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   {{- if .Values.clusterWide }}
   {{- include "zeroray-operator.namespacedRules" . | nindent 2 }}
   {{- end }}

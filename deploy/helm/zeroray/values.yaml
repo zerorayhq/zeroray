@@ -800,6 +800,8 @@ keycloak:
 # and the CA ConfigMap there. The pods wait for them: they stay in
 # ContainerCreating until the ConfigMap exists and re-read the token
 # Secrets every operator.tokens.refreshInterval (deploy/ci/k3d-operator.sh).
+# operator.ingress.enabled adds the Ingress adapter: the IngressClass zeroray
+# (ADR-0085 decision 11, FR-ADM-09; see the subchart README).
 operator:
   enabled: false
   namespace: zeroray-operator

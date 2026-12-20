@@ -1,0 +1,23 @@
+{{- /*
+The IngressClass of the Ingress adapter (ADR-0085 decision 11, FR-ADM-09),
+only with ingress.enabled. It names the cluster-scoped
+ZeroRayIngressParameters ingress.parameters, which the cluster administrator
+creates (api/crd/examples/zerorayingressparameters.yaml); it is never the
+cluster's default class.
+*/ -}}
+{{- if .Values.ingress.enabled }}
+{{- include "zeroray-operator.validate" . }}
+apiVersion: networking.k8s.io/v1
+kind: IngressClass
+metadata:
+  name: {{ .Values.ingress.className }}
+  labels:
+    {{- include "zeroray-operator.labels" . | nindent 4 }}
+spec:
+  controller: zeroray.io/ingress-controller
+  parameters:
+    apiGroup: zeroray.io
+    kind: ZeroRayIngressParameters
+    name: {{ .Values.ingress.parameters }}
+    scope: Cluster
+{{- end }}

@@ -53,6 +53,19 @@
 #      revokes and deletes the last ray and the ray group, and the
 #      StatefulSet, its volume claims, its headless Service, the enrollment
 #      Secret and the NetworkPolicy go with them. Needs the tour kit image (TOUR_KIT=1).
+#      Before the scale-down, the Ingress adapter (ADR-0085 decision 11,
+#      issue #315, FR-ADM-09, FR-ACC-02; operator.ingress.enabled): the
+#      ZeroRayIngressParameters "zeroray" admit namespaces labelled
+#      zeroray.io/ingress-allowed=true (team-a) with the in-cluster ray group
+#      as default; a stock Ingress of class zeroray with host
+#      <slug>.<base_domain of GET /settings>, the annotation zeroray.io/policy
+#      and a named Service port of the echo target becomes an Application
+#      controlled by the Ingress, published with the operator's marker, and
+#      carries flow A. Ingresses with another host, another path, no policy
+#      or in a namespace that is not admitted (team-b) each get a Warning
+#      Event with their Rejected reason and publish nothing. Deleting the
+#      Ingresses removes the generated Application from the cluster and the
+#      Admin API.
 #   8. Switches operator.enabled off again (the CRDs stay) and revokes the
 #      two tokens, so the later steps of the job are not affected. After a
 #      failure the exit trap does the same best-effort: it deletes the
@@ -86,6 +99,15 @@ RAYS_RG_ID=""
 RAYS_ECHO=rays-echo
 RAYS_CA=zeroray-dataplane-ca
 RAYS_SLUG=op-e2e-rays
+# Ingress adapter (inside step 7): the ZeroRayIngressParameters that the
+# chart's IngressClass zeroray names, the namespace label they admit, the
+# second Service of the echo target (named port), the accepted Ingress and
+# its slug.
+ING_PARAMS=zeroray
+ING_LABEL=zeroray.io/ingress-allowed
+ING_SVC=ingress-echo
+ING_NAME=echo-web
+ING_SLUG=op-e2e-ingress
 # Set once install_operator starts; the exit trap cleans up only then.
 OP_STARTED=0
 INSTANCE=""
@@ -94,6 +116,8 @@ operator_diagnostics() {
   log "diagnostics"
   "$KUBECTL" get applications.zeroray.io,accesspolicies.zeroray.io,raygroups.zeroray.io -A -o yaml 2>&1 | tail -n 400 || true
   "$KUBECTL" get clusteraccesspolicies.zeroray.io -o yaml 2>&1 | tail -n 200 || true
+  "$KUBECTL" get ingresses -A -o yaml 2>&1 | tail -n 200 || true
+  "$KUBECTL" get ingressclasses,zerorayingressparameters.zeroray.io -o yaml 2>&1 | tail -n 80 || true
   "$KUBECTL" -n "$OP_NS" get pods -o wide || true
   "$KUBECTL" -n "$OP_NS" logs -l app.kubernetes.io/name=zeroray-operator --all-containers --prefix --tail=200 || true
   "$KUBECTL" get events -A --field-selector reportingComponent=zeroray-operator 2>/dev/null | tail -n 60 || true
@@ -124,6 +148,14 @@ cleanup_operator() {
   set +e
   log "cleanup after the failure (best effort)"
   local kinds=(applications.zeroray.io accesspolicies.zeroray.io raygroups.zeroray.io) ns k r id coll
+  # Ingresses first: as long as one exists, the operator recreates the
+  # Applications it generates from it.
+  for ns in "$TEAM_A" "$TEAM_B"; do
+    "$KUBECTL" -n "$ns" delete ingresses -l app.kubernetes.io/part-of=k3d-operator --wait=true --timeout=45s >/dev/null 2>&1
+  done
+  "$KUBECTL" delete zerorayingressparameters.zeroray.io "$ING_PARAMS" --ignore-not-found >/dev/null 2>&1
+  "$KUBECTL" label namespace "$TEAM_A" "$ING_LABEL-" >/dev/null 2>&1
+  "$KUBECTL" -n "$TEAM_A" delete service "$ING_SVC" --ignore-not-found >/dev/null 2>&1
   # With the operator running, deleting the objects deletes their resources.
   for ns in "$TEAM_A" "$TEAM_B"; do
     for k in "${kinds[@]}"; do
@@ -272,6 +304,7 @@ install_operator() {
     --set operator.adminApi.ca.configMap=zeroray-admin-ca --set operator.resyncPeriod=1m \
     --set operator.rays.image.repository=zeroray/ray --set "operator.rays.image.tag=$IMAGE_TAG" \
     --set "operator.rays.dataPlaneURL=https://$TUNNEL_HOST" --set operator.rays.pollInterval=5s \
+    --set operator.ingress.enabled=true \
     --set-json "operator.rays.networkPolicy.dataPlane={\"ports\":[443,10443],\"to\":[{\"namespaceSelector\":{\"matchLabels\":{\"kubernetes.io/metadata.name\":\"$DP_NS\"}}}]}" \
     --timeout "$TIMEOUT" >/dev/null
   rm -f "$WORK/values.yaml"
@@ -705,6 +738,156 @@ wait_k8s_gone() {
   return 1
 }
 
+# ingress_object <namespace> <name> <host> <path> [policy]: an Ingress of
+# class zeroray with one rule to the named port of the echo Service.
+ingress_object() {
+  cat <<EOF
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: $2
+  namespace: $1
+  labels: {app.kubernetes.io/part-of: k3d-operator}
+  annotations: {${5:+zeroray.io/policy: $5, }zeroray.io/description: Published by the Ingress adapter (k3d operator check).}
+spec:
+  ingressClassName: zeroray
+  rules:
+    - host: $3
+      http:
+        paths:
+          - path: $4
+            pathType: Prefix
+            backend: {service: {name: $ING_SVC, port: {name: http}}}
+---
+EOF
+}
+
+# app_with_slug <slug>: prints the ID of the Admin API application with this
+# slug, or nothing.
+app_with_slug() {
+  admin_api GET '/applications?limit=200' | python3 -c '
+import json, sys
+print(",".join(a["id"] for a in json.load(sys.stdin)["items"] if a["slug"] == sys.argv[1]))' "$1"
+}
+
+# wait_rejected <namespace> <ingress> <reason>: a Warning Event with this
+# reason regards the Ingress, which has no generated Application and no
+# status address.
+wait_rejected() {
+  local i reasons=""
+  for (( i = 0; i < OP_WAIT; i += 3 )); do
+    reasons=$("$KUBECTL" -n "$1" get events --field-selector "involvedObject.kind=Ingress,involvedObject.name=$2,type=Warning" \
+      -o jsonpath='{range .items[*]}{.reason}{"\n"}{end}' 2>/dev/null || true)
+    grep -qx "$3" <<<"$reasons" && break
+    sleep 3
+  done
+  grep -qx "$3" <<<"$reasons" || die "Ingress $2 in $1: no Warning Event $3 within ${OP_WAIT}s (reasons: ${reasons//$'\n'/ })"
+  [[ -z "$("$KUBECTL" -n "$1" get applications.zeroray.io -l "zeroray.io/ingress=$2" -o name)" ]] \
+    || die "Ingress $2 in $1 was rejected ($3) but has a generated Application"
+  [[ -z "$("$KUBECTL" -n "$1" get ingress "$2" -o jsonpath='{.status.loadBalancer.ingress}')" ]] \
+    || die "Ingress $2 in $1 was rejected ($3) but reports an address"
+  log "ingress: $2 in $1 rejected with $3"
+}
+
+# ingress_hostname <name>: the first status address of the Ingress in team-a.
+ingress_hostname() {
+  "$KUBECTL" -n "$TEAM_A" get ingress "$1" -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'
+}
+
+# check_ingress: the Ingress adapter (ADR-0085 decision 11, issue #315,
+# FR-ADM-09, FR-ACC-02) on the in-cluster rays of step 7: the accepted
+# Ingress carries flow A, the rejected ones publish nothing.
+check_ingress() {
+  local base host app gen i slug
+  base=$(admin_api GET /settings | python3 -c 'import json,sys; print((json.load(sys.stdin).get("base_domain") or "").rstrip(".").lower())') \
+    || die "cannot read the settings"
+  [[ -n "$base" ]] || die "the settings have no base_domain, which the Ingress adapter needs"
+  host="$ING_SLUG.$base"
+  gen="$ING_NAME-$ING_SLUG"
+  log "ingress: IngressClass zeroray, Ingress $ING_NAME with host $host"
+  [[ "$("$KUBECTL" get ingressclass zeroray -o jsonpath='{.spec.controller}')" == zeroray.io/ingress-controller ]] \
+    || die "the chart did not create the IngressClass zeroray of the controller zeroray.io/ingress-controller"
+  "$KUBECTL" label namespace "$TEAM_A" "$ING_LABEL=true" --overwrite >/dev/null
+  {
+    cat <<EOF
+apiVersion: zeroray.io/v1alpha1
+kind: ZeroRayIngressParameters
+metadata: {name: $ING_PARAMS}
+spec:
+  allowedNamespaces:
+    matchLabels: {$ING_LABEL: "true"}
+  defaultRayGroupRef: {name: $RAYS_RG}
+  statusHostname: $TUNNEL_HOST
+---
+apiVersion: v1
+kind: Service
+metadata: {name: $ING_SVC, namespace: $TEAM_A}
+spec:
+  selector: {app: $RAYS_ECHO}
+  ports: [{name: http, port: 80, targetPort: 8080}]
+---
+EOF
+    ingress_object "$TEAM_A" "$ING_NAME" "$host" / rays-users
+  } | "$KUBECTL" apply -f - >/dev/null
+
+  for (( i = 0; i < OP_WAIT; i += 3 )); do
+    [[ -n "$("$KUBECTL" -n "$TEAM_A" get "application.zeroray.io/$gen" --ignore-not-found -o name 2>/dev/null)" ]] && break
+    sleep 3
+  done
+  wait_cond "application.zeroray.io/$gen" "$TEAM_A" Ready True Ready
+  [[ "$("$KUBECTL" -n "$TEAM_A" get "application.zeroray.io/$gen" -o jsonpath='{.metadata.ownerReferences[?(@.controller==true)].kind}/{.metadata.ownerReferences[?(@.controller==true)].name}')" == "Ingress/$ING_NAME" ]] \
+    || die "Application $gen is not controlled by Ingress $ING_NAME"
+  app=$(status_id "application.zeroray.io/$gen" "$TEAM_A")
+  check_api applications "$app" "$TEAM_A" Application "$gen"
+  [[ "$(json "$WORK/res.json" 'd["slug"]')" == "$ING_SLUG" ]] || die "application $gen: slug is not $ING_SLUG"
+  [[ "$(json "$WORK/res.json" 'd["ray_group_id"]')" == "$RAYS_RG_ID" ]] || die "application $gen: ray_group_id is not the default ray group $RAYS_RG_ID"
+  [[ "$(json "$WORK/res.json" 'd["policy_id"]')" == "$(status_id accesspolicy.zeroray.io/rays-users "$TEAM_A")" ]] \
+    || die "application $gen: policy_id is not the AccessPolicy rays-users of zeroray.io/policy"
+  [[ "$(json "$WORK/res.json" 'd["target"]["host"]'):$(json "$WORK/res.json" 'd["target"]["port"]')" == "$ING_SVC.$TEAM_A.svc.cluster.local:80" ]] \
+    || die "application $gen: target is not the named port of Service $ING_SVC"
+  for (( i = 0; i < OP_WAIT; i += 3 )); do
+    [[ "$(ingress_hostname "$ING_NAME")" == "$TUNNEL_HOST" ]] && break
+    sleep 3
+  done
+  [[ "$(ingress_hostname "$ING_NAME")" == "$TUNNEL_HOST" ]] || die "Ingress $ING_NAME does not report the statusHostname $TUNNEL_HOST"
+  log "ingress: flow A through application $gen (deploy/ci/operatorflow)"
+  # shellcheck disable=SC1090 # the settings file k3d-install.sh wrote
+  ( set -a; . "$E2E_ENV_FILE"; set +a
+    cd "$ROOT" && go run ./deploy/ci/operatorflow -app "$app" -slug "$ING_SLUG" -expect "ZeroRay tour kit echo" ) \
+    || die "flow A through the Ingress $ING_NAME failed"
+
+  log "ingress: guards (another host, another path, no policy, a namespace that is not admitted)"
+  {
+    ingress_object "$TEAM_A" other-host "op-e2e-ing-host.not-$base" / rays-users
+    ingress_object "$TEAM_A" other-path "op-e2e-ing-path.$base" /api rays-users
+    ingress_object "$TEAM_A" no-policy "op-e2e-ing-nopol.$base" /
+    ingress_object "$TEAM_B" not-admitted "op-e2e-ing-ns.$base" / rays-users
+  } | "$KUBECTL" apply -f - >/dev/null
+  wait_rejected "$TEAM_A" other-host RejectedHost
+  wait_rejected "$TEAM_A" other-path RejectedPath
+  wait_rejected "$TEAM_A" no-policy RejectedPolicy
+  wait_rejected "$TEAM_B" not-admitted RejectedNamespace
+  for slug in op-e2e-ing-host op-e2e-ing-path op-e2e-ing-nopol op-e2e-ing-ns; do
+    [[ -z "$(app_with_slug "$slug")" ]] || die "a rejected Ingress published application $slug"
+  done
+
+  log "ingress: deleting the Ingresses"
+  "$KUBECTL" -n "$TEAM_A" delete ingresses -l app.kubernetes.io/part-of=k3d-operator --wait=true --timeout=60s >/dev/null
+  "$KUBECTL" -n "$TEAM_B" delete ingresses -l app.kubernetes.io/part-of=k3d-operator --wait=true --timeout=60s >/dev/null
+  # Garbage collection deletes the generated Application; its finalizer
+  # deletes the application in the Admin API first.
+  wait_k8s_gone "application.zeroray.io/$gen" || die "Application $gen is still there after its Ingress was deleted"
+  for (( i = 0; i < OP_WAIT; i += 3 )); do
+    gone applications "$app" && break
+    sleep 3
+  done
+  gone applications "$app" || die "application $app is still in the Admin API after its Ingress was deleted"
+  "$KUBECTL" delete zerorayingressparameters.zeroray.io "$ING_PARAMS" >/dev/null
+  "$KUBECTL" -n "$TEAM_A" delete service "$ING_SVC" >/dev/null
+  "$KUBECTL" label namespace "$TEAM_A" "$ING_LABEL-" >/dev/null
+  log "ingress: published through the in-cluster rays; the rejected Ingresses published nothing; nothing left"
+}
+
 check_in_cluster_rays() {
   if [[ "${TOUR_KIT:-1}" != "1" ]]; then
     log "in-cluster rays: skipped, the echo target needs the tour kit image (TOUR_KIT=1)"
@@ -818,6 +1001,8 @@ print(",".join(t["id"] for t in json.load(sys.stdin)["items"]))')" ]] \
     # expectation (X-Zeroray-User) cannot appear: look for the echo title.
     cd "$ROOT" && go run ./deploy/ci/operatorflow -app "$app" -slug "$RAYS_SLUG" -expect "ZeroRay tour kit echo" ) \
     || die "flow A through the in-cluster rays failed"
+
+  check_ingress
 
   log "in-cluster rays: scaling to 1"
   local removed i state

@@ -24,43 +24,7 @@ func TestOperatorChartOnAPIServer_FR_ADM_08(t *testing.T) {
 		t.Skip("KUBEBUILDER_ASSETS is not set; export KUBEBUILDER_ASSETS=$(deploy/ci/envtest-assets.sh)")
 	}
 	objs := mustRenderOperator(t, "--set", "createNamespace=true", "--set", "adminApi.ca.configMap=admin-ca")
-	env := &envtest.Environment{}
-	cfg, err := env.Start()
-	if err != nil {
-		t.Fatalf("envtest: %v", err)
-	}
-	t.Cleanup(func() { _ = env.Stop() })
-	c, err := client.New(cfg, client.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	for _, ns := range []string{"team-a", "team-b", "team-c"} {
-		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": ns}}}
-		if err := c.Create(ctx, u); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// CRDs and the namespace first, as Helm orders them.
-	order := map[string]int{"CustomResourceDefinition": 0, "Namespace": 0}
-	for _, pass := range []int{0, 1} {
-		for _, o := range objs {
-			p, first := order[o.kind()]
-			if (pass == 0) != (first && p == 0) {
-				continue
-			}
-			u := &unstructured.Unstructured{Object: normalize(t, map[string]any(o)).(map[string]any)}
-			if err := c.Create(ctx, u, client.FieldOwner("helm")); err != nil {
-				t.Errorf("create %s %s/%s: %v", o.kind(), o.ns(), o.name(), err)
-			}
-		}
-		if pass == 0 {
-			// The API server serves new CRDs shortly after they are created.
-			if err := envtest.WaitForCRDs(cfg, nil, envtest.CRDInstallOptions{}); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
+	ctx, c := applyOperatorChart(t, objs)
 
 	sa := "system:serviceaccount:" + opNS + ":zeroray-operator"
 	type check struct {
@@ -140,19 +104,121 @@ func TestOperatorChartOnAPIServer_FR_ADM_08(t *testing.T) {
 	// built-in roles is not exercised here; TestOperatorChartUserRolesNoStatus
 	// checks the aggregation labels.
 	allowed := func(ck check) bool {
-		sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-			User: ck.user,
-			ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: ck.ns, Verb: ck.verb,
-				Group: ck.apiGroup, Resource: ck.res, Subresource: ck.sub, Name: ck.name},
-		}}
-		if err := c.Create(ctx, sar); err != nil {
-			t.Fatalf("SubjectAccessReview: %v", err)
-		}
-		return sar.Status.Allowed
+		return accessAllowed(t, ctx, c, ck.user, ck.verb, ck.ns, ck.apiGroup, ck.res, ck.sub, ck.name)
 	}
 	for _, ck := range checks {
 		if got := allowed(ck); got != ck.want {
 			t.Errorf("%s may %s %s%s %s in %q (name %q): %v, want %v", ck.user, ck.verb, ck.res, map[bool]string{true: "/" + ck.sub, false: ""}[ck.sub != ""], ck.apiGroup, ck.ns, ck.name, got, ck.want)
+		}
+	}
+}
+
+// applyOperatorChart starts an API server (envtest), creates the namespaces
+// team-a, team-b and team-c and applies the rendered chart, CRDs and
+// namespaces first, as Helm orders them.
+func applyOperatorChart(t *testing.T, objs []object) (context.Context, client.Client) {
+	t.Helper()
+	env := &envtest.Environment{}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatalf("envtest: %v", err)
+	}
+	t.Cleanup(func() { _ = env.Stop() })
+	c, err := client.New(cfg, client.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, ns := range []string{"team-a", "team-b", "team-c"} {
+		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": ns}}}
+		if err := c.Create(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// CRDs and the namespace first, as Helm orders them.
+	order := map[string]int{"CustomResourceDefinition": 0, "Namespace": 0}
+	for _, pass := range []int{0, 1} {
+		for _, o := range objs {
+			p, first := order[o.kind()]
+			if (pass == 0) != (first && p == 0) {
+				continue
+			}
+			u := &unstructured.Unstructured{Object: normalize(t, map[string]any(o)).(map[string]any)}
+			if err := c.Create(ctx, u, client.FieldOwner("helm")); err != nil {
+				t.Errorf("create %s %s/%s: %v", o.kind(), o.ns(), o.name(), err)
+			}
+		}
+		if pass == 0 {
+			// The API server serves new CRDs shortly after they are created.
+			if err := envtest.WaitForCRDs(cfg, nil, envtest.CRDInstallOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	return ctx, c
+}
+
+// accessAllowed asks the RBAC authorizer with a SubjectAccessReview.
+func accessAllowed(t *testing.T, ctx context.Context, c client.Client, user, verb, ns, group, res, sub, name string) bool {
+	t.Helper()
+	sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+		User: user,
+		ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: ns, Verb: verb,
+			Group: group, Resource: res, Subresource: sub, Name: name},
+	}}
+	if err := c.Create(ctx, sar); err != nil {
+		t.Fatalf("SubjectAccessReview: %v", err)
+	}
+	return sar.Status.Allowed
+}
+
+// TestOperatorChartIngressOnAPIServer_FR_ADM_09 applies the chart with the
+// Ingress adapter (ingress.enabled) to a real API server: the IngressClass is
+// accepted, and the operator's ServiceAccount may read Ingresses and write
+// their status and finalizers, create and delete Applications and read
+// Services in the watched namespaces only, and read IngressClasses and
+// ZeroRayIngressParameters cluster-wide (ADR-0085 decision 11, amendments
+// item 11.7).
+func TestOperatorChartIngressOnAPIServer_FR_ADM_09(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		if os.Getenv("ZERORAY_REQUIRE_ENVTEST") == "1" {
+			t.Fatal("KUBEBUILDER_ASSETS is not set but ZERORAY_REQUIRE_ENVTEST=1; export KUBEBUILDER_ASSETS=$(deploy/ci/envtest-assets.sh)")
+		}
+		t.Skip("KUBEBUILDER_ASSETS is not set; export KUBEBUILDER_ASSETS=$(deploy/ci/envtest-assets.sh)")
+	}
+	objs := mustRenderOperator(t, "--set", "createNamespace=true", "--set", "adminApi.ca.configMap=admin-ca",
+		"--set", "ingress.enabled=true", "--set", "rays.enabled=false")
+	ctx, c := applyOperatorChart(t, objs)
+	ic := &unstructured.Unstructured{}
+	ic.SetAPIVersion("networking.k8s.io/v1")
+	ic.SetKind("IngressClass")
+	if err := c.Get(ctx, client.ObjectKey{Name: "zeroray"}, ic); err != nil {
+		t.Fatalf("IngressClass zeroray: %v", err)
+	}
+	sa := "system:serviceaccount:" + opNS + ":zeroray-operator"
+	for _, ck := range []struct {
+		verb, ns, group, res, sub string
+		want                      bool
+	}{
+		{"watch", "team-a", "networking.k8s.io", "ingresses", "", true},
+		{"update", "team-a", "networking.k8s.io", "ingresses", "", false},
+		{"patch", "team-b", "networking.k8s.io", "ingresses", "status", true},
+		{"update", "team-a", "networking.k8s.io", "ingresses", "finalizers", true},
+		{"watch", "team-c", "networking.k8s.io", "ingresses", "", false},
+		{"create", "team-a", "zeroray.io", "applications", "", true},
+		{"delete", "team-b", "zeroray.io", "applications", "", true},
+		{"create", "team-c", "zeroray.io", "applications", "", false},
+		{"create", "team-a", "zeroray.io", "accesspolicies", "", false},
+		{"watch", "team-a", "", "services", "", true},
+		{"create", "team-a", "", "services", "", false},
+		{"watch", "", "networking.k8s.io", "ingressclasses", "", true},
+		{"update", "", "networking.k8s.io", "ingressclasses", "", false},
+		{"watch", "", "zeroray.io", "zerorayingressparameters", "", true},
+		{"update", "", "zeroray.io", "zerorayingressparameters", "", false},
+	} {
+		if got := accessAllowed(t, ctx, c, sa, ck.verb, ck.ns, ck.group, ck.res, ck.sub, ""); got != ck.want {
+			t.Errorf("the operator may %s %s/%s %s in %q: %v, want %v", ck.verb, ck.res, ck.sub, ck.group, ck.ns, got, ck.want)
 		}
 	}
 }
