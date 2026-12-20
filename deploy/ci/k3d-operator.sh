@@ -762,12 +762,22 @@ spec:
 EOF
 }
 
-# app_with_slug <slug>: prints the ID of the Admin API application with this
-# slug, or nothing.
+# app_with_slug <slug>: prints the IDs of the Admin API applications with
+# this slug, or nothing; fails when the Admin API cannot be read. The list
+# has no slug filter, so every page is read.
 app_with_slug() {
-  admin_api GET '/applications?limit=200' | python3 -c '
+  local cursor="" ids="" page
+  while :; do
+    page=$(admin_api GET "/applications?limit=200${cursor:+&cursor=$cursor}") || return 1
+    ids+=$(python3 -c '
 import json, sys
-print(",".join(a["id"] for a in json.load(sys.stdin)["items"] if a["slug"] == sys.argv[1]))' "$1"
+print(",".join(a["id"] for a in json.loads(sys.argv[2])["items"] if a["slug"] == sys.argv[1]), end="")' "$1" "$page") || return 1
+    cursor=$(python3 -c '
+import json, sys, urllib.parse
+print(urllib.parse.quote(json.loads(sys.argv[1]).get("next_cursor") or "", safe=""))' "$page") || return 1
+    [[ -n "$cursor" ]] || break
+  done
+  printf '%s\n' "$ids"
 }
 
 # wait_rejected <namespace> <ingress> <reason>: a Warning Event with this
@@ -782,8 +792,10 @@ wait_rejected() {
     sleep 3
   done
   grep -qx "$3" <<<"$reasons" || die "Ingress $2 in $1: no Warning Event $3 within ${OP_WAIT}s (reasons: ${reasons//$'\n'/ })"
-  [[ -z "$("$KUBECTL" -n "$1" get applications.zeroray.io -l "zeroray.io/ingress=$2" -o name)" ]] \
-    || die "Ingress $2 in $1 was rejected ($3) but has a generated Application"
+  local generated
+  generated=$("$KUBECTL" -n "$1" get applications.zeroray.io -l "zeroray.io/ingress=$2" -o name) \
+    || die "Ingress $2 in $1: listing its generated Applications failed"
+  [[ -z "$generated" ]] || die "Ingress $2 in $1 was rejected ($3) but has a generated Application: $generated"
   [[ -z "$("$KUBECTL" -n "$1" get ingress "$2" -o jsonpath='{.status.loadBalancer.ingress}')" ]] \
     || die "Ingress $2 in $1 was rejected ($3) but reports an address"
   log "ingress: $2 in $1 rejected with $3"
@@ -798,7 +810,7 @@ ingress_hostname() {
 # FR-ADM-09, FR-ACC-02) on the in-cluster rays of step 7: the accepted
 # Ingress carries flow A, the rejected ones publish nothing.
 check_ingress() {
-  local base host app gen i slug
+  local base host app gen i slug ids
   base=$(admin_api GET /settings | python3 -c 'import json,sys; print((json.load(sys.stdin).get("base_domain") or "").rstrip(".").lower())') \
     || die "cannot read the settings"
   [[ -n "$base" ]] || die "the settings have no base_domain, which the Ingress adapter needs"
@@ -868,7 +880,8 @@ EOF
   wait_rejected "$TEAM_A" no-policy RejectedPolicy
   wait_rejected "$TEAM_B" not-admitted RejectedNamespace
   for slug in op-e2e-ing-host op-e2e-ing-path op-e2e-ing-nopol op-e2e-ing-ns; do
-    [[ -z "$(app_with_slug "$slug")" ]] || die "a rejected Ingress published application $slug"
+    ids=$(app_with_slug "$slug") || die "Admin API: listing applications failed"
+    [[ -z "$ids" ]] || die "a rejected Ingress published application $slug ($ids)"
   done
 
   log "ingress: deleting the Ingresses"
