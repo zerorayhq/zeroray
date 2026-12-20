@@ -249,6 +249,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.Client.Get(ctx, req.NamespacedName, obj); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	if rg, ok := obj.(*v1alpha1.RayGroup); ok && (rg.Spec.Rays != nil || len(rg.Status.Rays) > 0) {
+		// In-cluster rays issue enrollment tokens from status.rays. A cached
+		// copy can predate the last status patch (a reconcile queued by an
+		// owned object's event runs before the cache sees the patch), and a
+		// stale status.rays issues a second token per pod. Read it uncached.
+		if err := r.Reader.Get(ctx, req.NamespacedName, obj); err != nil {
+			return ctrl.Result{}, client.IgnoreNotFound(err)
+		}
+	}
 	log := r.Log.With("kind", r.kind.Kind(), "namespace", obj.GetNamespace(), "name", obj.GetName())
 	if !obj.GetDeletionTimestamp().IsZero() {
 		return r.finalize(ctx, obj, log)

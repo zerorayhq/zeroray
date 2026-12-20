@@ -488,3 +488,45 @@ func TestInClusterRays_Disabled_FR_ADM_08(t *testing.T) {
 		t.Fatal("tokens or StatefulSet written with in-cluster rays switched off")
 	}
 }
+
+// staleCache answers Get for RayGroups from a snapshot, like an informer
+// cache that has not seen the last status patch yet.
+type staleCache struct {
+	client.Client
+	snapshot *v1alpha1.RayGroup
+}
+
+func (s staleCache) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if rg, ok := obj.(*v1alpha1.RayGroup); ok && key == client.ObjectKeyFromObject(s.snapshot) {
+		s.snapshot.DeepCopyInto(rg)
+		return nil
+	}
+	return s.Client.Get(ctx, key, obj, opts...)
+}
+
+// TestInClusterRays_StaleCacheIssuesOnce_FR_ADM_08_FR_CON_01: a reconcile
+// that reads a cached RayGroup from before the last status patch must not
+// issue a second enrollment token per pod (k3d run on 7074784).
+func TestInClusterRays_StaleCacheIssuesOnce_FR_ADM_08_FR_CON_01(t *testing.T) {
+	h := rayHarness(t)
+	rg := inClusterGroup("web", 2)
+	h.create(rg)
+	before := rg.DeepCopy()
+	if err := h.k8s.Get(context.Background(), client.ObjectKeyFromObject(rg), before); err != nil {
+		t.Fatal(err)
+	}
+	r := h.reconciler(rayGroupKind{})
+	r.Client = staleCache{Client: h.k8s, snapshot: before}
+	t.Cleanup(func() { r.Client = h.k8s })
+	h.mustReconcile(rg)
+	h.mustReconcile(rg)
+	h.api.mu.Lock()
+	issued := len(h.api.tokenValues)
+	h.api.mu.Unlock()
+	if issued != 2 {
+		t.Fatalf("%d enrollment tokens issued, want 2 (one per pod)", issued)
+	}
+	if record(t, rg, 0).TokenID == "" || record(t, rg, 1).TokenID == "" {
+		t.Fatalf("status.rays %+v", rg.Status.Rays)
+	}
+}
