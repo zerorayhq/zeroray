@@ -73,6 +73,21 @@ type Settings struct {
 	// Rays configures the in-cluster rays of RayGroup spec.rays (ADR-0085
 	// decision 3.4).
 	Rays RaySettings `yaml:"rays"`
+	// Ingress configures the Ingress adapter (ADR-0085 decision 11).
+	Ingress IngressSettings `yaml:"ingress"`
+}
+
+// IngressSettings configure the Ingress adapter: Ingresses of an
+// IngressClass with the controller zeroray.io/ingress-controller become
+// operator-owned Applications (ADR-0085 decision 11, FR-ADM-09).
+type IngressSettings struct {
+	// Enabled switches the adapter on (off by default). Off, the operator
+	// neither watches nor writes Ingresses, IngressClasses, Services or
+	// ZeroRayIngressParameters (the chart then leaves out those permissions).
+	Enabled bool `yaml:"enabled"`
+	// ClusterDomain is the cluster's DNS domain: a backend Service becomes
+	// the target <service>.<namespace>.svc.<cluster domain>.
+	ClusterDomain string `yaml:"cluster_domain"`
 }
 
 // RaySettings are the defaults and limits of in-cluster rays.
@@ -249,6 +264,7 @@ func Defaults() *Config {
 					DataPlane: EgressTarget{Ports: []int{443}},
 				},
 			},
+			Ingress: IngressSettings{ClusterDomain: "cluster.local"},
 		},
 	}
 }
@@ -319,6 +335,9 @@ func (c *Config) Validate() error {
 	}
 	if err := s.Rays.validate(); err != nil {
 		return err
+	}
+	if errs := validation.IsDNS1123Subdomain(s.Ingress.ClusterDomain); len(errs) > 0 {
+		return errors.New("operator.ingress.cluster_domain must be a DNS name, for example cluster.local")
 	}
 	for i, a := range s.Adoption {
 		if _, err := uuid.Parse(a.ID); err != nil {

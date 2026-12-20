@@ -10,6 +10,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -54,7 +55,8 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	}
 	h.k8s = fake.NewClientBuilder().WithScheme(scheme).
 		WithObjects(append(base, objs...)...).
-		WithStatusSubresource(&v1alpha1.Application{}, &v1alpha1.AccessPolicy{}, &v1alpha1.ClusterAccessPolicy{}, &v1alpha1.RayGroup{}).
+		WithStatusSubresource(&v1alpha1.Application{}, &v1alpha1.AccessPolicy{}, &v1alpha1.ClusterAccessPolicy{}, &v1alpha1.RayGroup{},
+			&networkingv1.Ingress{}).
 		Build()
 	h.set = Defaults().Operator
 	h.set.Instance, h.set.Namespace = testInstance, "zeroray-operator"

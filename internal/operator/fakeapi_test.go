@@ -227,6 +227,14 @@ func (f *fakeAdmin) create(coll string) fakes.RESTHandler {
 		if f.dropMarker {
 			delete(o, "managed_by")
 		}
+		if coll == collApplications {
+			// Slugs are unique per installation (FR-ACC-02).
+			for _, x := range f.store[coll] {
+				if strings.EqualFold(x["slug"].(string), o["slug"].(string)) {
+					return problemResp(409, "conflict")
+				}
+			}
+		}
 		if coll != collApplications {
 			for _, x := range f.store[coll] {
 				if strings.EqualFold(x["name"].(string), o["name"].(string)) {

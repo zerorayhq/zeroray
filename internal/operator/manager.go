@@ -174,13 +174,14 @@ func NewManager(ctx context.Context, o Options) (manager.Manager, *TokenStore, e
 		return nil, nil, err
 	}
 	o.Logger.Info("operator configured", "instance", instance, "watch_namespaces", fmt.Sprint(s.WatchNamespaces),
-		"resync_period", s.ResyncPeriod.String(),
+		"resync_period", s.ResyncPeriod.String(), "ingress_adapter", s.Ingress.Enabled,
 		"system_administrator_configured", s.Tokens.SystemAdministrator.Configured(),
 		"policy_administrator_configured", s.Tokens.PolicyAdministrator.Configured())
 	return mgr, tokens, nil
 }
 
-// Register adds the four reconcilers and the Application indexes to mgr.
+// Register adds the four reconcilers, the Application indexes and, with
+// operator.ingress.enabled, the Ingress adapter to mgr.
 func Register(ctx context.Context, mgr manager.Manager, rec events.EventRecorder, api *AdminAPI, tokens *TokenStore,
 	s Settings, instance string, m *Metrics, log *slog.Logger) error {
 	idx := mgr.GetFieldIndexer()
@@ -251,6 +252,11 @@ func Register(ctx context.Context, mgr manager.Manager, rec events.EventRecorder
 	if err := ctrl.NewControllerManagedBy(mgr).Named("clusteraccesspolicy").
 		For(&v1alpha1.ClusterAccessPolicy{}, own).Complete(newRec(policyKind{cluster: true})); err != nil {
 		return err
+	}
+	if s.Ingress.Enabled {
+		if err := registerIngress(ctx, mgr, rec, api, tokens, s, log); err != nil {
+			return err
+		}
 	}
 	c := mgr.GetClient()
 	byIndex := func(field string, key func(client.Object) (string, string)) handler.EventHandler {
