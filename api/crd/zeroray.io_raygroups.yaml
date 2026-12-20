@@ -66,6 +66,139 @@ spec:
                 description:
                   type: string
                   maxLength: 500
+                rays:
+                  description: 'Rays that the operator runs in this namespace and enrolls automatically (ADR-0085 decision 3.4): a StatefulSet with one identity volume per ray, one single-use enrollment token per ray without identity in the Secret <name>-ray-enrollment, and a NetworkPolicy that limits the rays'' egress. Absent or replicas 0: no in-cluster rays; the operator revokes and deletes the rays it enrolled.'
+                  type: object
+                  properties:
+                    replicas:
+                      description: Number of rays. Scaling down revokes and deletes the rays of the removed ordinals.
+                      type: integer
+                      minimum: 0
+                      maximum: 64
+                    image:
+                      description: 'Ray image. Absent: the ray image of the operator''s version (operator configuration).'
+                      type: string
+                      maxLength: 1024
+                    imagePullPolicy:
+                      description: 'Pull policy of the ray image. Absent: the Kubernetes default.'
+                      type: string
+                      enum:
+                        - Always
+                        - IfNotPresent
+                        - Never
+                    imagePullSecrets:
+                      description: Secrets for pulling the ray image.
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          name:
+                            description: Name of a Secret of type kubernetes.io/dockerconfigjson in the namespace.
+                            type: string
+                            minLength: 1
+                            maxLength: 253
+                        required:
+                          - name
+                      x-kubernetes-list-type: atomic
+                    dataPlaneURL:
+                      description: 'Tunnel host of the data plane, https://<tunnel host>[:port] (ZERORAY_ENROLLMENT_DATAPLANE_URL). Absent: the operator configuration''s default.'
+                      type: string
+                      pattern: ^https://[^/?#@\s]+/?$
+                      maxLength: 2048
+                    dataPlaneCA:
+                      description: PEM bundle that verifies the data plane's tunnel certificate in addition to the system roots, for data planes with a private CA. Mounted into the ray pods (ZERORAY_RAY_SERVER_CA_FILE).
+                      type: object
+                      properties:
+                        configMapKeyRef:
+                          description: A key of a ConfigMap in the namespace of the custom resource.
+                          type: object
+                          properties:
+                            name:
+                              description: Name of the ConfigMap.
+                              type: string
+                              minLength: 1
+                              maxLength: 253
+                            key:
+                              description: The key whose value is used.
+                              type: string
+                              pattern: ^[-._a-zA-Z0-9]+$
+                              minLength: 1
+                              maxLength: 253
+                          required:
+                            - name
+                            - key
+                      required:
+                        - configMapKeyRef
+                    resources:
+                      description: Compute resources of the ray container (requests and limits by resource name).
+                      type: object
+                      properties:
+                        limits:
+                          type: object
+                          additionalProperties:
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                        requests:
+                          type: object
+                          additionalProperties:
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                    storage:
+                      description: 'The identity volume of each ray (one PersistentVolumeClaim per pod, deleted on scale-down and with the RayGroup). It holds the ray''s key, certificate and configuration. The StatefulSet cannot change it: to change it, set replicas to 0 (which revokes the rays) and then the new storage.'
+                      type: object
+                      properties:
+                        size:
+                          description: 'Requested size. Absent: 64Mi.'
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        storageClassName:
+                          description: 'StorageClass of the volumes. Absent: the cluster''s default.'
+                          type: string
+                          maxLength: 253
+                    scheduling:
+                      description: Where the ray pods run.
+                      type: object
+                      properties:
+                        nodeSelector:
+                          description: Node labels that must match.
+                          type: object
+                          additionalProperties:
+                            type: string
+                        tolerations:
+                          description: Tolerations of the ray pods.
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              key:
+                                type: string
+                              operator:
+                                type: string
+                                enum:
+                                  - Exists
+                                  - Equal
+                              value:
+                                type: string
+                              effect:
+                                type: string
+                                enum:
+                                  - NoSchedule
+                                  - PreferNoSchedule
+                                  - NoExecute
+                              tolerationSeconds:
+                                type: integer
+                                format: int64
+                          x-kubernetes-list-type: atomic
+                        affinity:
+                          description: Affinity of the ray pods (a Kubernetes Affinity). Absent prefers spreading the rays over nodes.
+                          type: object
+                          x-kubernetes-preserve-unknown-fields: true
+                        priorityClassName:
+                          description: PriorityClass of the ray pods.
+                          type: string
+                          maxLength: 253
+                  required:
+                    - replicas
             status:
               description: Observed state, written by the operator (ADR-0085 decision 6).
               type: object
@@ -145,5 +278,46 @@ spec:
                   description: Read-only Admin API member `application_count` of the resource at the last read.
                   type: integer
                   minimum: 0
+                rays:
+                  description: The in-cluster rays by ordinal (spec.rays, ADR-0085 decision 3.4).
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      ordinal:
+                        description: Ordinal of the StatefulSet pod.
+                        type: integer
+                        minimum: 0
+                      pod:
+                        description: Name of the pod.
+                        type: string
+                        maxLength: 253
+                      rayID:
+                        description: ID of the ray enrolled for this ordinal.
+                        type: string
+                        format: uuid
+                        pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$
+                      state:
+                        description: The ray's state in ZeroRay (online, offline, draining, revoked), or enrolling while its enrollment token is outstanding.
+                        type: string
+                        maxLength: 32
+                      tokenID:
+                        description: ID of the outstanding enrollment token of this ordinal (never the token).
+                        type: string
+                        format: uuid
+                        pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$
+                      tokenExpiresAt:
+                        description: When the outstanding enrollment token expires; an unused token is then replaced.
+                        type: string
+                        format: date-time
+                      volumeUID:
+                        description: 'uid of the identity volume (PersistentVolumeClaim) the ray enrolled on. A different uid means the identity was lost: the old ray is revoked before a new enrollment.'
+                        type: string
+                        maxLength: 64
+                    required:
+                      - ordinal
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys:
+                    - ordinal
           required:
             - spec

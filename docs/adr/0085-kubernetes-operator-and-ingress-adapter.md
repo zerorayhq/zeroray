@@ -424,7 +424,10 @@ on how two tools avoid fighting over one resource. The Admin API has no ownershi
   Whoever can read Secrets in that namespace can enrol a ray into that group, so such readers are trusted at
   ray level for that group. Tokens live at most an hour and are consumed once, and the operator matches each
   enrolled ray to its ordinal by `used_by` and the pod's reported hostname, not by key name, and revokes any
-  ray that does not match (decision 3.4). The guide says so.
+  ray that does not match (decision 3.4). The guide says so. Likewise, whoever can edit a RayGroup's
+  `spec.rays` (`image`, `dataPlaneURL`, `scheduling` such as `tolerations`, `nodeSelector` and
+  `priorityClassName`) decides what runs with the group's ray identities and where, so RayGroup editors are
+  trusted at ray level for that group, like readers of the enrollment Secret (amendment 10).
 - The operator needs network access to the Admin API, which is reachable from the management network only
   (FR-ADM-01). A cluster that runs the operator must be on that network or reach it through an approved path.
   The guide says so.
@@ -559,3 +562,60 @@ leave open; none changes a decision.
       section 3.5.
    7. **Events of cluster-scoped objects.** Events about a ClusterAccessPolicy are recorded in the `default`
       namespace, because a cluster-scoped object has no namespace of its own.
+10. **In-cluster rays** settled with phase 3 (#314, WS1, WS0, WS12). They detail decision 3.4; item 10.3 empties a
+    used token's key instead of removing it, and item 10.4 reads the NetworkPolicy's namespaces.
+    1. **Spec.** `spec.rays` has `replicas` (required, 0 to 64), `image`, `imagePullPolicy`,
+       `imagePullSecrets`, `dataPlaneURL` (`https://host[:port]`, no path), `dataPlaneCA.configMapKeyRef` (a CA
+       bundle the rays trust for the data plane, mounted as `ZERORAY_RAY_SERVER_CA_FILE`), `resources`,
+       `storage` (`size`, default 64Mi, and `storageClassName`) and `scheduling` (`nodeSelector`,
+       `tolerations`, `affinity`, `priorityClassName`). The generator renders it from builtin types
+       (`operator_members` in `coverage.yaml`); `status.rays` (`operator_status_members`) is a list keyed by
+       `ordinal` with `pod`, `rayID`, `state`, `tokenID`, `tokenExpiresAt` and `volumeUID`. The image and the
+       data plane URL default to the operator configuration (`operator.rays`); without either the RayGroup
+       reports `InvalidSpec`. `storage` cannot change while the StatefulSet exists (`InvalidSpec`), because a
+       StatefulSet's volume claim templates are immutable. A RayGroup name longer than 48 characters is refused
+       with `InvalidSpec` when rays are wanted, so that pod and claim names stay within their limits.
+    2. **Objects.** The StatefulSet `<name>-ray` (parallel pod management, `serviceName` `<name>-ray`), its
+       headless Service `<name>-ray` (`clusterIP: None`, no ports; the API documents `serviceName` as the
+       Service that must govern the set, so the operator provides one rather than rely on an empty name), the
+       Secret `<name>-ray-enrollment` and the NetworkPolicy `<name>-ray` carry a controller owner reference to
+       the RayGroup, so Kubernetes deletes them with it. An object of that name that the RayGroup does not own
+       is never touched: `OwnershipConflict`, checked for the StatefulSet, the Service, the NetworkPolicy and
+       the Secret before any token is issued. Volume claims follow the StatefulSet's retention policy
+       `Delete`. With no rays wanted the StatefulSet is deleted with foreground propagation, and the
+       NetworkPolicy and the Service only once it is gone, so no ray pod runs without its egress limits.
+    3. **Token delivery.** A used token's key is emptied, not removed: the ray reads its token through
+       `ZERORAY_ENROLLMENT_TOKEN_FILE`, and a missing file is a configuration error at every start, while an
+       empty file means no token. A pod without an identity and without a token exits with the ray's existing
+       "not enrolled and no enrollment token" error and is restarted, so the ray image needs no change. A
+       lost identity volume is detected by the claim's UID (`volumeUID`), not by asking the pod. After a crash
+       between issuing a token and recording it, an active ray token of the group whose description is the
+       operator's for this RayGroup object (`kubernetes-operator: in-cluster ray <namespace>/<pod> (RayGroup
+       <uid>)`), that no ordinal records and that is older than two minutes is deleted. A used token that no
+       ordinal records and whose ray is live is matched like a recorded one, also when the ordinal records a
+       newer token (the status write was lost, or the token was used as it expired): a matching ray is
+       accepted and the newer token deleted. A live ray that enrolled with such a token for an ordinal that
+       must not run is revoked and deleted, on scale-down and before deletion, so no ray outlives its
+       ordinal. A token that the Secret no longer holds is deleted and replaced.
+    4. **NetworkPolicy.** Decision 3.4 names "the namespaces that publish applications through the group".
+       A RayGroup can only be referenced by Applications of its own namespace (`rayGroupRef.name`), so the
+       policy allows egress to DNS (UDP and TCP, by default the `kube-dns` pods), to the data plane (TCP, the
+       ports and peers of `operator.rays.network_policy.data_plane`) and to every pod of the RayGroup's own
+       namespace, and no ingress. Targets elsewhere need an additional NetworkPolicy from the cluster
+       administrator (policies are additive). `operator.rays.network_policy.enabled: false` leaves the
+       NetworkPolicy out.
+    5. **Readiness and polling.** `Ready` is false with reason `NoRayOnline` while rays are wanted and none is
+       online. While a wanted ray is not online the operator checks the group again every
+       `operator.rays.poll_interval` (default 10s), because enrollment and tunnel state change in ZeroRay, not
+       in Kubernetes; with every ray online it checks every 5 minutes (at most the resync period), so a ray
+       that goes offline shows in `status.rays`. Events: `RayEnrolled`, `RayRejected` (warning, decision 3.4's mismatch) and
+       `RayRevoked`; none names a token.
+    6. **Deletion.** Before a RayGroup with in-cluster rays is deleted or released, its rays are revoked and
+       deleted and its tokens removed, also with the deletion policy `Retain` and when the ray group was
+       handed to another owner, because the pods go away with the custom resource either way.
+    7. **Permissions.** The chart's per-namespace Role adds `statefulsets`, `services` and `networkpolicies`
+       (get, list, watch, create, update, delete), `secrets` (create, update, delete), `persistentvolumeclaims`
+       (get) and `raygroups/finalizers` (update, for the owner references). The operator's own namespace gets
+       none of them unless it is also a watched namespace. The chart value `rays.enabled=false` (operator
+       `operator.rays.enabled: false`) leaves all of them out; the operator then neither watches nor writes
+       these objects, and a RayGroup with `spec.rays` reports `InvalidSpec`.

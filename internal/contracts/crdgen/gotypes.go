@@ -65,6 +65,10 @@ func (t goType) String() string {
 func typeOf(s *Schema) (goType, error) {
 	switch {
 	case s.GoExternal != "":
+		pkg, _, _ := strings.Cut(s.GoExternal, ".")
+		if _, ok := externalPackages[pkg]; !ok {
+			return goType{}, fmt.Errorf("external Go type %s: unknown package %s", s.GoExternal, pkg)
+		}
 		return goType{kind: goNamed, name: s.GoExternal}, nil
 	case s.PreserveUnknown && s.Type == "object":
 		return goType{kind: goNamed, name: "runtime.RawExtension"}, nil
@@ -119,6 +123,53 @@ type goStruct struct {
 type goWriter struct {
 	structs []*goStruct
 	byName  map[string]string
+	// external records the packages of the external Go types in use;
+	// newExternal those that deepcopy.gen.go names too (new and make).
+	external    map[string]bool
+	newExternal map[string]bool
+}
+
+// externalPackages are the import paths of the package names that external
+// Go types (Schema.GoExternal) may use.
+var externalPackages = map[string]string{
+	"corev1":   "k8s.io/api/core/v1",
+	"metav1":   "k8s.io/apimachinery/pkg/apis/meta/v1",
+	"resource": "k8s.io/apimachinery/pkg/api/resource",
+}
+
+// imports returns the import block of types.gen.go (deep false) or
+// deepcopy.gen.go (deep true): metav1 and runtime always, the packages of
+// external types only where a file refers to them.
+func (w *goWriter) imports(deep bool) string {
+	pkgs := []string{"metav1", "runtime"}
+	for p := range w.external {
+		if p == "metav1" {
+			continue
+		}
+		// deepcopy.gen.go calls methods of external types only, so it
+		// needs their packages only for named types in new(...).
+		if deep && !w.newExternal[p] {
+			continue
+		}
+		pkgs = append(pkgs, p)
+	}
+	slices.Sort(pkgs)
+	var b strings.Builder
+	b.WriteString("import (\n")
+	for _, p := range pkgs {
+		if p == "runtime" {
+			b.WriteString("\t\"k8s.io/apimachinery/pkg/runtime\"\n")
+			continue
+		}
+		path := externalPackages[p]
+		if strings.HasSuffix(path, "/"+p) {
+			fmt.Fprintf(&b, "\t%q\n", path)
+		} else {
+			fmt.Fprintf(&b, "\t%s %q\n", p, path)
+		}
+	}
+	b.WriteString(")\n\n")
+	return b.String()
 }
 
 // collect registers the struct of s and, recursively, of its members.
@@ -146,6 +197,7 @@ func (w *goWriter) collect(s *Schema) error {
 			f.pointer = (t.kind == goScalar && !p.Schema.GoValue) || t.kind == goNamed
 		}
 		st.fields = append(st.fields, f)
+		w.noteExternal(f)
 		if err := w.collect(p.Schema); err != nil {
 			return err
 		}
@@ -160,6 +212,25 @@ func (w *goWriter) collect(s *Schema) error {
 	w.byName[st.name] = sig
 	w.structs = append(w.structs, st)
 	return nil
+}
+
+// noteExternal records the package of an external field type.
+func (w *goWriter) noteExternal(f goField) {
+	t := f.typ
+	if t.kind == goSlice || t.kind == goMap {
+		t = *t.elem
+	}
+	pkg, _, ok := strings.Cut(t.name, ".")
+	if t.kind != goNamed || !ok {
+		return
+	}
+	if w.external == nil {
+		w.external, w.newExternal = map[string]bool{}, map[string]bool{}
+	}
+	w.external[pkg] = true
+	if f.pointer || f.typ.kind == goSlice || f.typ.kind == goMap {
+		w.newExternal[pkg] = true
+	}
 }
 
 func (st *goStruct) signature() string {
@@ -183,8 +254,8 @@ func goSources(cfg *Config, models []*Model) (map[string][]byte, error) {
 	slices.SortStableFunc(w.structs, func(a, b *goStruct) int { return strings.Compare(a.name, b.name) })
 
 	types, deep := &bytes.Buffer{}, &bytes.Buffer{}
-	types.WriteString(goHeader + "package v1alpha1\n\nimport (\n\tmetav1 \"k8s.io/apimachinery/pkg/apis/meta/v1\"\n\t\"k8s.io/apimachinery/pkg/runtime\"\n)\n\n")
-	deep.WriteString(goHeader + "package v1alpha1\n\nimport (\n\tmetav1 \"k8s.io/apimachinery/pkg/apis/meta/v1\"\n\t\"k8s.io/apimachinery/pkg/runtime\"\n)\n\n")
+	types.WriteString(goHeader + "package v1alpha1\n\n" + w.imports(false))
+	deep.WriteString(goHeader + "package v1alpha1\n\n" + w.imports(true))
 	for _, m := range models {
 		k := m.Kind
 		writeDoc(types, k.Kind+" is a custom resource of kind "+k.Kind+" ("+k.Scope+"). "+k.Description, "")

@@ -14,6 +14,8 @@
 #   references         ID reference members of the create schema replaced by operator-resolved `*Ref` members;
 #                      `type` is a reference shape built into the generator.
 #   operator_members   further members that the operator resolves itself (not sent to the API as they are).
+#   operator_status_members
+#                      status members that the operator writes itself (not copied from the read schema).
 #   operator_defaulted create schema members that are required by the API but optional in the spec, because
 #                      the operator supplies a default.
 #   values_from        non-secret string members that may also come from a Secret or a ConfigMap through
@@ -128,6 +130,15 @@ kinds:
   operations:
   - updateRayGroup
   - deleteRayGroup
+  # spec.rays: rays run as a StatefulSet in the RayGroup's namespace and enrolled with ray enrollment tokens
+  # (createEnrollmentToken, revokeRay, deleteRay; ADR-0085 decision 3.4, issue 314). status.rays lists them by
+  # ordinal.
+  operator_members:
+  - field: rays
+    type: InClusterRays
+  operator_status_members:
+  - field: rays
+    type: InClusterRayStatuses
   operator_defaulted:
   - member: name
     description: 'Absent: `<namespace>/<name>` of this custom resource, because ray group names are unique across

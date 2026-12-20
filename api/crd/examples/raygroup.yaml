@@ -1,9 +1,11 @@
-# A ray group for the applications of namespace team-a (ADR-0085 decision 3.3).
+# A ray group for the applications of namespace team-a (ADR-0085 decision 3.3). An explicit name of a
+# namespaced kind starts with the namespace (ADR-0085, amendments of 2026-12-19, item 6); without spec.name the
+# operator uses team-a/<metadata.name>.
 apiVersion: zeroray.io/v1alpha1
 kind: RayGroup
 metadata:
   name: team-a
   namespace: team-a
 spec:
-  name: Team A
+  name: team-a/rays
   description: Rays in the team-a namespace.

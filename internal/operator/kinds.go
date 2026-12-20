@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -81,8 +82,19 @@ func (rayGroupKind) Plan(_ context.Context, _ *Reconciler, o client.Object) (*pl
 	return &plan{Body: body, DepsReady: true}, nil
 }
 
-func (rayGroupKind) AfterSync(_ context.Context, _ *Reconciler, _ client.Object, _ *plan, cur object, etag string) (object, string, *condError) {
-	return cur, etag, nil
+// AfterSync runs the in-cluster rays of spec.rays once the ray group
+// exists (ADR-0085 decision 3.4).
+func (rayGroupKind) AfterSync(ctx context.Context, r *Reconciler, o client.Object, p *plan, cur object, etag string) (object, string, *condError) {
+	rg := o.(*v1alpha1.RayGroup)
+	return cur, etag, r.reconcileRays(ctx, rg, wantedRays(rg), &p.RequeueAfter)
+}
+
+// BeforeRelease revokes and deletes the in-cluster rays and their tokens
+// before the ray group is deleted or released (ADR-0085 decision 6: "For a
+// RayGroup with in-cluster rays, the rays are revoked first").
+func (rayGroupKind) BeforeRelease(ctx context.Context, r *Reconciler, o client.Object) *condError {
+	var ignored time.Duration
+	return r.reconcileRays(ctx, o.(*v1alpha1.RayGroup), 0, &ignored)
 }
 
 func (rayGroupKind) Observe(o client.Object, cur object, _ *plan) {
@@ -92,9 +104,18 @@ func (rayGroupKind) Observe(o client.Object, cur object, _ *plan) {
 	s.ApplicationCount = intMember(cur, "application_count")
 }
 
-// Ready: synced. In-cluster rays (#314) will add "at least one online".
-func (rayGroupKind) Ready(client.Object, object, *plan) (bool, string, string) {
-	return true, v1alpha1.ReasonReady, "The ray group exists in ZeroRay."
+// Ready: synced, and with in-cluster rays at least one of them online
+// (ADR-0085 decision 6).
+func (rayGroupKind) Ready(o client.Object, _ object, _ *plan) (bool, string, string) {
+	rg := o.(*v1alpha1.RayGroup)
+	if wantedRays(rg) == 0 {
+		return true, v1alpha1.ReasonReady, "The ray group exists in ZeroRay."
+	}
+	ok, msg := raysReady(rg)
+	if !ok {
+		return false, v1alpha1.ReasonNoRayOnline, msg
+	}
+	return true, v1alpha1.ReasonReady, "The ray group exists in ZeroRay. " + msg
 }
 
 func intMember(o object, k string) *int64 {

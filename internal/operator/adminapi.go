@@ -375,3 +375,162 @@ func (a *AdminAPI) Me(ctx context.Context, role Role) (*Principal, error) {
 	}
 	return p, nil
 }
+
+// ---- In-cluster rays (ADR-0085 decision 3.4): enrollment tokens and rays,
+// all with the System Administrator token (section 5.9). ----
+
+// pages follows next_cursor over a list operation.
+func pages(fetch func(cursor *string) (object, error)) ([]object, error) {
+	var out []object
+	var cursor *string
+	for range 1000 {
+		page, err := fetch(cursor)
+		if err != nil {
+			return nil, err
+		}
+		items, _ := page["items"].([]any)
+		for _, it := range items {
+			if o, ok := it.(object); ok {
+				out = append(out, o)
+			}
+		}
+		next, _ := page["next_cursor"].(string)
+		if next == "" {
+			return out, nil
+		}
+		cursor = &next
+	}
+	return nil, errors.New("admin API: too many pages")
+}
+
+// CreateRayToken issues a single-use ray enrollment token for a group. The
+// response carries the token itself: the caller writes it only to the
+// enrollment Secret and never logs it.
+//
+//nolint:bodyclose // decode closes every response body
+func (a *AdminAPI) CreateRayToken(ctx context.Context, groupID, description string, lifetime time.Duration) (object, error) {
+	ed, err := a.auth(RoleSystemAdministrator)
+	if err != nil {
+		return nil, err
+	}
+	r, err := marshal(object{"kind": "ray", "ray_group_id": groupID, "description": description,
+		"expires_in_seconds": int64(lifetime / time.Second)})
+	if err != nil {
+		return nil, err
+	}
+	obj, _, err := decode(a.c.CreateEnrollmentTokenWithBody(ctx, jsonType, r, ed))
+	return obj, err
+}
+
+// ListRayTokens returns the ray enrollment tokens of a group.
+//
+//nolint:bodyclose // decode closes every response body
+func (a *AdminAPI) ListRayTokens(ctx context.Context, groupID string) ([]object, error) {
+	ed, err := a.auth(RoleSystemAdministrator)
+	if err != nil {
+		return nil, err
+	}
+	gid, err := parseID(groupID)
+	if err != nil {
+		return nil, err
+	}
+	limit, kind := 100, admin.ListEnrollmentTokensParamsKind("ray")
+	return pages(func(cursor *string) (object, error) {
+		page, _, err := decode(a.c.ListEnrollmentTokens(ctx, &admin.ListEnrollmentTokensParams{
+			Cursor: cursor, Limit: &limit, RayGroupId: &gid, Kind: &kind}, ed))
+		return page, err
+	})
+}
+
+// DeleteEnrollmentToken revokes an unused token. The operation has no
+// If-Match (admin.yaml); a used ray token answers 409.
+//
+//nolint:bodyclose // decode closes every response body
+func (a *AdminAPI) DeleteEnrollmentToken(ctx context.Context, id string) error {
+	ed, err := a.auth(RoleSystemAdministrator)
+	if err != nil {
+		return err
+	}
+	rid, err := parseID(id)
+	if err != nil {
+		return err
+	}
+	_, _, err = decode(a.c.DeleteEnrollmentToken(ctx, rid, ed))
+	return err
+}
+
+// ListRays returns the rays of a group.
+//
+//nolint:bodyclose // decode closes every response body
+func (a *AdminAPI) ListRays(ctx context.Context, groupID string) ([]object, error) {
+	ed, err := a.auth(RoleSystemAdministrator)
+	if err != nil {
+		return nil, err
+	}
+	gid, err := parseID(groupID)
+	if err != nil {
+		return nil, err
+	}
+	limit := 100
+	return pages(func(cursor *string) (object, error) {
+		page, _, err := decode(a.c.ListRays(ctx, &admin.ListRaysParams{Cursor: cursor, Limit: &limit, RayGroupId: &gid}, ed))
+		return page, err
+	})
+}
+
+// GetRay reads one ray with its ETag.
+//
+//nolint:bodyclose // decode closes every response body
+func (a *AdminAPI) GetRay(ctx context.Context, id string) (object, string, error) {
+	ed, err := a.auth(RoleSystemAdministrator)
+	if err != nil {
+		return nil, "", err
+	}
+	rid, err := parseID(id)
+	if err != nil {
+		return nil, "", err
+	}
+	return decode(a.c.GetRay(ctx, rid, ed))
+}
+
+// RevokeRay revokes a ray with If-Match (the operator never writes without
+// it, ADR-0085 decision 6); the reason goes to the audit entry.
+//
+//nolint:bodyclose // decode closes every response body
+func (a *AdminAPI) RevokeRay(ctx context.Context, id, etag, reason string) (object, string, error) {
+	ed, err := a.auth(RoleSystemAdministrator)
+	if err != nil {
+		return nil, "", err
+	}
+	rid, err := parseID(id)
+	if err != nil {
+		return nil, "", err
+	}
+	if etag == "" {
+		return nil, "", errors.New("refusing to revoke without If-Match")
+	}
+	r, err := marshal(object{"reason": reason})
+	if err != nil {
+		return nil, "", err
+	}
+	return decode(a.c.RevokeRayWithBody(ctx, rid, &admin.RevokeRayParams{IfMatch: &etag}, jsonType, r, ed))
+}
+
+// DeleteRay deletes the record of a revoked ray with If-Match.
+//
+//nolint:bodyclose // decode closes every response body
+func (a *AdminAPI) DeleteRay(ctx context.Context, id, etag string) error {
+	ed, err := a.auth(RoleSystemAdministrator)
+	if err != nil {
+		return err
+	}
+	rid, err := parseID(id)
+	if err != nil {
+		return err
+	}
+	if etag == "" {
+		return errors.New("refusing to delete without If-Match")
+	}
+	_, _, err = decode(a.c.DeleteRay(ctx, rid, &admin.DeleteRayParams{IfMatch: etag}, ed))
+	return err
+}

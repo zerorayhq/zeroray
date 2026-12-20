@@ -174,6 +174,13 @@ func buildModel(k *Kind, doc *Document) (*Model, error) {
 	if m.Status, err = buildStatus(k, doc, len(m.ValuesFromPaths) > 0); err != nil {
 		return nil, err
 	}
+	for _, om := range k.OperatorStatusMembers {
+		s, err := operatorMember(doc, om.Type)
+		if err != nil {
+			return nil, err
+		}
+		m.Status.Properties = append(m.Status.Properties, &Property{Name: om.Field, Schema: s})
+	}
 	if m.Clearable, err = clearable(doc, k, m); err != nil {
 		return nil, err
 	}

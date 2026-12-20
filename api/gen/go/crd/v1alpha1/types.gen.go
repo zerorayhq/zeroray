@@ -3,6 +3,8 @@
 package v1alpha1
 
 import (
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -267,6 +269,102 @@ type ClusterAccessPolicySpec struct {
 	AllowedNamespaces *metav1.LabelSelector `json:"allowedNamespaces,omitempty"`
 }
 
+// InClusterRayDataPlaneCA: PEM bundle that verifies the data plane's tunnel certificate in addition to the
+// system roots, for data planes with a private CA. Mounted into the ray pods (ZERORAY_RAY_SERVER_CA_FILE).
+type InClusterRayDataPlaneCA struct {
+	// A key of a ConfigMap in the namespace of the custom resource.
+	ConfigMapKeyRef KeySelector `json:"configMapKeyRef"`
+}
+
+// InClusterRayScheduling: Where the ray pods run.
+type InClusterRayScheduling struct {
+	// Node labels that must match.
+	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
+
+	// Tolerations of the ray pods.
+	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+
+	// Affinity of the ray pods (a Kubernetes Affinity). Absent prefers spreading the rays over nodes.
+	Affinity *corev1.Affinity `json:"affinity,omitempty"`
+
+	// PriorityClass of the ray pods.
+	PriorityClassName string `json:"priorityClassName,omitempty"`
+}
+
+// InClusterRayStatus is a member type of the custom resources.
+type InClusterRayStatus struct {
+	// Ordinal of the StatefulSet pod.
+	Ordinal int64 `json:"ordinal"`
+
+	// Name of the pod.
+	Pod string `json:"pod,omitempty"`
+
+	// ID of the ray enrolled for this ordinal.
+	RayID string `json:"rayID,omitempty"`
+
+	// The ray's state in ZeroRay (online, offline, draining, revoked), or enrolling while its enrollment token
+	// is outstanding.
+	State string `json:"state,omitempty"`
+
+	// ID of the outstanding enrollment token of this ordinal (never the token).
+	TokenID string `json:"tokenID,omitempty"`
+
+	// When the outstanding enrollment token expires; an unused token is then replaced.
+	TokenExpiresAt *metav1.Time `json:"tokenExpiresAt,omitempty"`
+
+	// uid of the identity volume (PersistentVolumeClaim) the ray enrolled on. A different uid means the identity
+	// was lost: the old ray is revoked before a new enrollment.
+	VolumeUID string `json:"volumeUID,omitempty"`
+}
+
+// InClusterRayStorage: The identity volume of each ray (one PersistentVolumeClaim per pod, deleted on
+// scale-down and with the RayGroup). It holds the ray's key, certificate and configuration. The StatefulSet
+// cannot change it: to change it, set replicas to 0 (which revokes the rays) and then the new storage.
+type InClusterRayStorage struct {
+	// Requested size. Absent: 64Mi.
+	Size *resource.Quantity `json:"size,omitempty"`
+
+	// StorageClass of the volumes. Absent: the cluster's default.
+	StorageClassName string `json:"storageClassName,omitempty"`
+}
+
+// InClusterRays: Rays that the operator runs in this namespace and enrolls automatically (ADR-0085 decision
+// 3.4): a StatefulSet with one identity volume per ray, one single-use enrollment token per ray without
+// identity in the Secret <name>-ray-enrollment, and a NetworkPolicy that limits the rays' egress. Absent or
+// replicas 0: no in-cluster rays; the operator revokes and deletes the rays it enrolled.
+type InClusterRays struct {
+	// Number of rays. Scaling down revokes and deletes the rays of the removed ordinals.
+	Replicas int64 `json:"replicas"`
+
+	// Ray image. Absent: the ray image of the operator's version (operator configuration).
+	Image string `json:"image,omitempty"`
+
+	// Pull policy of the ray image. Absent: the Kubernetes default.
+	ImagePullPolicy string `json:"imagePullPolicy,omitempty"`
+
+	// Secrets for pulling the ray image.
+	ImagePullSecrets []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
+
+	// Tunnel host of the data plane, https://<tunnel host>[:port] (ZERORAY_ENROLLMENT_DATAPLANE_URL). Absent:
+	// the operator configuration's default.
+	DataPlaneURL string `json:"dataPlaneURL,omitempty"`
+
+	// PEM bundle that verifies the data plane's tunnel certificate in addition to the system roots, for data
+	// planes with a private CA. Mounted into the ray pods (ZERORAY_RAY_SERVER_CA_FILE).
+	DataPlaneCA *InClusterRayDataPlaneCA `json:"dataPlaneCA,omitempty"`
+
+	// Compute resources of the ray container (requests and limits by resource name).
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// The identity volume of each ray (one PersistentVolumeClaim per pod, deleted on scale-down and with the
+	// RayGroup). It holds the ray's key, certificate and configuration. The StatefulSet cannot change it: to
+	// change it, set replicas to 0 (which revokes the rays) and then the new storage.
+	Storage *InClusterRayStorage `json:"storage,omitempty"`
+
+	// Where the ray pods run.
+	Scheduling *InClusterRayScheduling `json:"scheduling,omitempty"`
+}
+
 // KeySelector: A key of a Secret in the namespace of the custom resource.
 type KeySelector struct {
 	// Name of the Secret.
@@ -339,6 +437,12 @@ type RayGroupSpec struct {
 	// the operator reports `Synced=False`, reason `InvalidSpec`, and an explicit name is needed.
 	Name        *string `json:"name,omitempty"`
 	Description *string `json:"description,omitempty"`
+
+	// Rays that the operator runs in this namespace and enrolls automatically (ADR-0085 decision 3.4): a
+	// StatefulSet with one identity volume per ray, one single-use enrollment token per ray without identity in
+	// the Secret <name>-ray-enrollment, and a NetworkPolicy that limits the rays' egress. Absent or replicas 0:
+	// no in-cluster rays; the operator revokes and deletes the rays it enrolled.
+	Rays *InClusterRays `json:"rays,omitempty"`
 }
 
 // RayGroupStatus: Observed state, written by the operator (ADR-0085 decision 6).
@@ -367,6 +471,9 @@ type RayGroupStatus struct {
 
 	// Read-only Admin API member `application_count` of the resource at the last read.
 	ApplicationCount *int64 `json:"application_count,omitempty"`
+
+	// The in-cluster rays by ordinal (spec.rays, ADR-0085 decision 3.4).
+	Rays []InClusterRayStatus `json:"rays,omitempty"`
 }
 
 // ValueSource: Where the value comes from: exactly one of secretKeyRef and configMapKeyRef.

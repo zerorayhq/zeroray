@@ -124,6 +124,15 @@ type plan struct {
 	// WasSynced: the previous reconcile synced this generation, so a
 	// difference now is drift made elsewhere.
 	WasSynced bool
+	// RequeueAfter, when positive, checks the object again sooner than
+	// the resync period (in-cluster rays that are not online yet).
+	RequeueAfter time.Duration
+}
+
+// releaseHook is implemented by kinds that must clean up before their
+// resource is deleted or released (the in-cluster rays of a RayGroup).
+type releaseHook interface {
+	BeforeRelease(ctx context.Context, r *Reconciler, obj client.Object) *condError
 }
 
 // kindHandler adapts one custom resource kind.
@@ -240,6 +249,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.Client.Get(ctx, req.NamespacedName, obj); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	if rg, ok := obj.(*v1alpha1.RayGroup); ok && (rg.Spec.Rays != nil || len(rg.Status.Rays) > 0) {
+		// In-cluster rays issue enrollment tokens from status.rays. A cached
+		// copy can predate the last status patch (a reconcile queued by an
+		// owned object's event runs before the cache sees the patch), and a
+		// stale status.rays issues a second token per pod. Read it uncached.
+		if err := r.Reader.Get(ctx, req.NamespacedName, obj); err != nil {
+			return ctrl.Result{}, client.IgnoreNotFound(err)
+		}
+	}
 	log := r.Log.With("kind", r.kind.Kind(), "namespace", obj.GetNamespace(), "name", obj.GetName())
 	if !obj.GetDeletionTimestamp().IsZero() {
 		return r.finalize(ctx, obj, log)
@@ -285,13 +303,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			"The operator's %s API token expires at %s; rotate its Secret.", r.kind.Role(), exp.UTC().Format(time.RFC3339))
 		log.Warn("API token expires soon", "role", string(r.kind.Role()), "expires_at", exp.UTC().Format(time.RFC3339))
 	}
-	return r.result(cerr)
+	return r.result(cerr, p)
 }
 
 // result is the requeue of a reconcile that ended with cerr.
-func (r *Reconciler) result(cerr *condError) (ctrl.Result, error) {
+func (r *Reconciler) result(cerr *condError, p *plan) (ctrl.Result, error) {
 	resync := ctrl.Result{RequeueAfter: r.Settings.ResyncPeriod}
 	switch {
+	case cerr == nil && p != nil && p.RequeueAfter > 0:
+		return ctrl.Result{RequeueAfter: min(p.RequeueAfter, r.Settings.ResyncPeriod)}, nil
 	case cerr == nil:
 		return resync, nil
 	case cerr.NoToken && r.Settings.Tokens.RefreshInterval > 0:
@@ -655,6 +675,11 @@ func (r *Reconciler) finalize(ctx context.Context, obj client.Object, log *slog.
 		}
 		return fail(&condError{Reason: v1alpha1.ReasonForbidden, NoToken: true,
 			Message: fmt.Sprintf("the operator has no %s API token to delete resource %s; restore the token or remove the finalizer by hand", role, *st.ID)})
+	}
+	if h, ok := r.kind.(releaseHook); ok {
+		if c := h.BeforeRelease(ctx, r, obj); c != nil {
+			return fail(c)
+		}
 	}
 	ids := []string{}
 	if *st.ID != "" {

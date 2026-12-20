@@ -38,6 +38,16 @@ app.kubernetes.io/component: operator
 {{ .Values.image.repository }}:{{ $tag }}{{ if $digest }}@{{ $digest }}{{ end }}
 {{- end }}
 
+{{/* Image of in-cluster rays (ADR-0085 decision 3.4), same rules as the operator image. */}}
+{{- define "zeroray-operator.rayImage" -}}
+{{- $tag := .Values.rays.image.tag | default .Chart.AppVersion -}}
+{{- $digest := .Values.rays.image.digest | default "" -}}
+{{- if and $digest (not (regexMatch "^sha256:[0-9a-f]{64}$" $digest)) -}}
+{{- fail (printf "rays.image.digest %q is not sha256:<64 hex>" $digest) -}}
+{{- end -}}
+{{ .Values.rays.image.repository }}:{{ $tag }}{{ if $digest }}@{{ $digest }}{{ end }}
+{{- end }}
+
 {{/* The namespaces with a Role for the namespaced kinds (empty when clusterWide). */}}
 {{- define "zeroray-operator.watchNamespaces" -}}
 {{- if not .Values.clusterWide -}}

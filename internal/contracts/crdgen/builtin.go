@@ -77,6 +77,10 @@ func operatorMember(doc *Document, typ string) (*Schema, error) {
 			Required: []string{"name"},
 			GoName:   "PolicyReference",
 		}, nil
+	case "InClusterRays":
+		return inClusterRays(), nil
+	case "InClusterRayStatuses":
+		return inClusterRayStatuses(doc)
 	case "NamespaceSelector":
 		return namespaceSelector("The namespaces whose Applications may use this policy (the policy author's " +
 			"consent, ADR-0085 decision 3.2). Absent admits no namespace; an empty selector admits every namespace."), nil
@@ -280,4 +284,157 @@ func backquoted(items []string) string {
 		q[i] = "`" + it + "`"
 	}
 	return strings.Join(q, ", ")
+}
+
+// quantityPattern is the pattern of a Kubernetes resource quantity.
+const quantityPattern = `^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$`
+
+func quantity(desc string) *Schema {
+	return &Schema{Description: desc, IntOrString: true, Pattern: quantityPattern, GoExternal: "resource.Quantity"}
+}
+
+func goString(desc string, maxLength int) *Schema {
+	return &Schema{Description: desc, Type: "string", MaxLength: intNode(maxLength), GoValue: true}
+}
+
+// inClusterRays is spec.rays of RayGroup: the rays the operator runs in the
+// RayGroup's namespace and enrolls itself (ADR-0085 decision 3.4). Its
+// members are Kubernetes settings, so they are camelCase.
+func inClusterRays() *Schema {
+	quantities := &Schema{Type: "object", AdditionalProperties: quantity("")}
+	resources := &Schema{
+		Description: "Compute resources of the ray container (requests and limits by resource name).",
+		Type:        "object",
+		Properties: []*Property{
+			{Name: "limits", Schema: quantities},
+			{Name: "requests", Schema: quantities},
+		},
+		GoExternal: "corev1.ResourceRequirements",
+	}
+	toleration := &Schema{
+		Type: "object",
+		Properties: []*Property{
+			{Name: "key", Schema: &Schema{Type: "string"}},
+			{Name: "operator", Schema: &Schema{Type: "string", Enum: []*yaml.Node{str("Exists"), str("Equal")}}},
+			{Name: "value", Schema: &Schema{Type: "string"}},
+			{Name: "effect", Schema: &Schema{Type: "string", Enum: []*yaml.Node{str("NoSchedule"), str("PreferNoSchedule"), str("NoExecute")}}},
+			{Name: "tolerationSeconds", Schema: &Schema{Type: "integer", Format: "int64"}},
+		},
+		GoExternal: "corev1.Toleration",
+	}
+	scheduling := &Schema{
+		Description: "Where the ray pods run.",
+		Type:        "object",
+		Properties: []*Property{
+			{Name: "nodeSelector", Schema: &Schema{
+				Description: "Node labels that must match.", Type: "object", AdditionalProperties: &Schema{Type: "string"},
+			}},
+			{Name: "tolerations", Schema: &Schema{
+				Description: "Tolerations of the ray pods.", Type: "array", Items: toleration, ListType: "atomic",
+			}},
+			{Name: "affinity", Schema: &Schema{
+				Description: "Affinity of the ray pods (a Kubernetes Affinity). Absent prefers spreading the rays over nodes.",
+				Type:        "object", PreserveUnknown: true, GoExternal: "corev1.Affinity",
+			}},
+			{Name: "priorityClassName", Schema: goString("PriorityClass of the ray pods.", 253)},
+		},
+		GoName: "InClusterRayScheduling",
+	}
+	storage := &Schema{
+		Description: "The identity volume of each ray (one PersistentVolumeClaim per pod, deleted on scale-down and " +
+			"with the RayGroup). It holds the ray's key, certificate and configuration. The StatefulSet cannot change " +
+			"it: to change it, set replicas to 0 (which revokes the rays) and then the new storage.",
+		Type: "object",
+		Properties: []*Property{
+			{Name: "size", Schema: quantity("Requested size. Absent: 64Mi.")},
+			{Name: "storageClassName", Schema: goString("StorageClass of the volumes. Absent: the cluster's default.", 253)},
+		},
+		GoName: "InClusterRayStorage",
+	}
+	ca := &Schema{
+		Description: "PEM bundle that verifies the data plane's tunnel certificate in addition to the system roots, " +
+			"for data planes with a private CA. Mounted into the ray pods (ZERORAY_RAY_SERVER_CA_FILE).",
+		Type:       "object",
+		Properties: []*Property{{Name: "configMapKeyRef", Schema: keySelector("ConfigMap")}},
+		Required:   []string{"configMapKeyRef"},
+		GoName:     "InClusterRayDataPlaneCA",
+	}
+	pullSecret := &Schema{
+		Type:       "object",
+		Properties: []*Property{{Name: "name", Schema: kubeName("Name of a Secret of type kubernetes.io/dockerconfigjson in the namespace.")}},
+		Required:   []string{"name"},
+		GoExternal: "corev1.LocalObjectReference",
+	}
+	return &Schema{
+		Description: "Rays that the operator runs in this namespace and enrolls automatically (ADR-0085 decision " +
+			"3.4): a StatefulSet with one identity volume per ray, one single-use enrollment token per ray without " +
+			"identity in the Secret <name>-ray-enrollment, and a NetworkPolicy that limits the rays' egress. Absent " +
+			"or replicas 0: no in-cluster rays; the operator revokes and deletes the rays it enrolled.",
+		Type: "object",
+		Properties: []*Property{
+			{Name: "replicas", Schema: &Schema{
+				Description: "Number of rays. Scaling down revokes and deletes the rays of the removed ordinals.",
+				Type:        "integer", Minimum: intNode(0), Maximum: intNode(64),
+			}},
+			{Name: "image", Schema: goString("Ray image. Absent: the ray image of the operator's version (operator configuration).", 1024)},
+			{Name: "imagePullPolicy", Schema: &Schema{
+				Description: "Pull policy of the ray image. Absent: the Kubernetes default.",
+				Type:        "string", Enum: []*yaml.Node{str("Always"), str("IfNotPresent"), str("Never")}, GoValue: true,
+			}},
+			{Name: "imagePullSecrets", Schema: &Schema{
+				Description: "Secrets for pulling the ray image.", Type: "array", Items: pullSecret, ListType: "atomic",
+			}},
+			{Name: "dataPlaneURL", Schema: &Schema{
+				Description: "Tunnel host of the data plane, https://<tunnel host>[:port] " +
+					"(ZERORAY_ENROLLMENT_DATAPLANE_URL). Absent: the operator configuration's default.",
+				Type: "string", MaxLength: intNode(2048), Pattern: `^https://[^/?#@\s]+/?$`, GoValue: true,
+			}},
+			{Name: "dataPlaneCA", Schema: ca},
+			{Name: "resources", Schema: resources},
+			{Name: "storage", Schema: storage},
+			{Name: "scheduling", Schema: scheduling},
+		},
+		Required: []string{"replicas"},
+		GoName:   "InClusterRays",
+	}
+}
+
+// inClusterRayStatuses is status.rays of RayGroup: per ordinal the ray the
+// operator enrolled, or the enrollment token it issued (never the token
+// itself, ADR-0085 decision 3.4).
+func inClusterRayStatuses(doc *Document) (*Schema, error) {
+	rayID, err := resourceID(doc, "ID of the ray enrolled for this ordinal.")
+	if err != nil {
+		return nil, err
+	}
+	tokenID, err := resourceID(doc, "ID of the outstanding enrollment token of this ordinal (never the token).")
+	if err != nil {
+		return nil, err
+	}
+	item := &Schema{
+		Type: "object",
+		Properties: []*Property{
+			{Name: "ordinal", Schema: &Schema{Description: "Ordinal of the StatefulSet pod.", Type: "integer", Minimum: intNode(0)}},
+			{Name: "pod", Schema: goString("Name of the pod.", 253)},
+			{Name: "rayID", Schema: rayID},
+			{Name: "state", Schema: goString("The ray's state in ZeroRay (online, offline, draining, revoked), "+
+				"or enrolling while its enrollment token is outstanding.", 32)},
+			{Name: "tokenID", Schema: tokenID},
+			{Name: "tokenExpiresAt", Schema: &Schema{
+				Description: "When the outstanding enrollment token expires; an unused token is then replaced.",
+				Type:        "string", Format: "date-time", GoExternal: "metav1.Time",
+			}},
+			{Name: "volumeUID", Schema: goString("uid of the identity volume (PersistentVolumeClaim) the ray enrolled "+
+				"on. A different uid means the identity was lost: the old ray is revoked before a new enrollment.", 64)},
+		},
+		Required: []string{"ordinal"},
+		GoName:   "InClusterRayStatus",
+	}
+	return &Schema{
+		Description: "The in-cluster rays by ordinal (spec.rays, ADR-0085 decision 3.4).",
+		Type:        "array",
+		Items:       item,
+		ListType:    "map",
+		ListMapKeys: []string{"ordinal"},
+	}, nil
 }

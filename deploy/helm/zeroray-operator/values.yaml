@@ -93,6 +93,55 @@ externalRayGroups: []
 #     name: crm
 adoption: []
 
+# In-cluster rays (ADR-0085 decision 3.4, FR-CON-01): a RayGroup with
+# spec.rays gets a StatefulSet with one identity volume per ray, which the
+# operator enrolls with single-use enrollment tokens. For this the operator
+# may manage StatefulSets, Services, NetworkPolicies and Secrets in every
+# watched namespace (it writes only <raygroup>-ray-enrollment). Whoever may
+# edit a RayGroup's spec.rays (image, dataPlaneURL, scheduling) is trusted
+# at ray level for that group, like readers of the enrollment Secret.
+rays:
+  # false leaves out the operator's permissions to write Secrets,
+  # StatefulSets, Services and NetworkPolicies (and to read identity volume
+  # claims); a RayGroup with spec.rays then reports InvalidSpec. Switch it
+  # off only while no RayGroup has in-cluster rays.
+  enabled: true
+  image:
+    repository: ghcr.io/zerorayhq/zeroray/ray
+    # Empty means the chart's appVersion.
+    tag: ""
+    # sha256:<64 hex> pins the image by digest (ADR-0048).
+    digest: ""
+  # Default data plane URL of the rays (https://host[:port], the tunnel
+  # endpoint); spec.rays.dataPlaneURL overrides it per RayGroup.
+  dataPlaneURL: ""
+  # Lifetime of each enrollment token (5m to 24h).
+  enrollmentTokenLifetime: 1h
+  # How often a RayGroup whose rays are not all online is checked again
+  # (with all rays online: every 5 minutes).
+  pollInterval: 10s
+  # NetworkPolicy of the rays: egress to DNS, to the data plane and to the
+  # RayGroup's own namespace only, no ingress. "to" holds NetworkPolicy
+  # peers; empty allows any destination on these ports. An in-cluster data
+  # plane needs its pod port too (NetworkPolicies see the port after the
+  # Service translation).
+  # Hardening: dataPlane.to is empty by default, so the rays may reach any
+  # destination on port 443. Set it to the data plane's address, for
+  # example [{ipBlock: {cidr: 203.0.113.10/32}}], or for an in-cluster data
+  # plane to its namespaceSelector and podSelector.
+  networkPolicy:
+    enabled: true
+    dns:
+      ports: [53]
+      to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+    dataPlane:
+      ports: [443]
+      to: []
+
 leaderElection:
   enabled: true
 

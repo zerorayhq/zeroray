@@ -351,6 +351,48 @@ func roundTripGo(t *testing.T, kind string, stored map[string]any) {
 	}
 }
 
+// TestRaysSchemaRules checks spec.rays of RayGroup on the API server's
+// validation (FR-ADM-08, FR-CON-01, ADR-0085 decision 3.4).
+func TestRaysSchemaRules(t *testing.T) {
+	crds := loadCRDs(t)
+	rg := crds["RayGroup"]
+	cases := []struct {
+		name    string
+		mutate  func(rays map[string]any)
+		wantErr string
+	}{
+		{"example accepted", func(map[string]any) {}, ""},
+		{"integer quantity accepted", func(r map[string]any) {
+			r["resources"] = map[string]any{"requests": map[string]any{"cpu": 1}}
+		}, ""},
+		{"affinity kept as it is", func(r map[string]any) {
+			r["scheduling"] = map[string]any{"affinity": map[string]any{"nodeAffinity": map[string]any{}}}
+		}, ""},
+		{"replicas required", func(r map[string]any) { delete(r, "replicas") }, "spec.rays.replicas"},
+		{"replicas not negative", func(r map[string]any) { r["replicas"] = -1 }, "spec.rays.replicas"},
+		{"replicas bounded", func(r map[string]any) { r["replicas"] = 65 }, "spec.rays.replicas"},
+		{"data plane URL is https", func(r map[string]any) { r["dataPlaneURL"] = "http://tunnel.example.com" }, "spec.rays.dataPlaneURL"},
+		{"data plane URL has no path", func(r map[string]any) { r["dataPlaneURL"] = "https://tunnel.example.com/x" }, "spec.rays.dataPlaneURL"},
+		{"quantity pattern", func(r map[string]any) { r["storage"] = map[string]any{"size": "lots"} }, "spec.rays.storage.size"},
+		{"data plane CA needs a ConfigMap key", func(r map[string]any) { r["dataPlaneCA"] = map[string]any{} }, "spec.rays.dataPlaneCA.configMapKeyRef"},
+		{"pull policy enum", func(r map[string]any) { r["imagePullPolicy"] = "Sometimes" }, "spec.rays.imagePullPolicy"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := readExample(t, "raygroup-in-cluster.yaml")
+			tc.mutate(obj["spec"].(map[string]any)["rays"].(map[string]any))
+			errs, _ := admit(t, rg, obj)
+			joined := strings.Join(errs, "\n")
+			switch {
+			case tc.wantErr == "" && len(errs) > 0:
+				t.Fatalf("rejected:\n%s", joined)
+			case tc.wantErr != "" && !strings.Contains(joined, tc.wantErr):
+				t.Fatalf("want an error containing %q, got:\n%s", tc.wantErr, joined)
+			}
+		})
+	}
+}
+
 // TestSchemaRules checks the operator members and conversion rules on the
 // API server's validation of the Application CRD (FR-ADM-08, ADR-0085
 // decisions 3.1 and 4).

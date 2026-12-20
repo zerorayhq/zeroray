@@ -67,6 +67,11 @@ ADR-0085 decision 4, covered by the golden test `TestGoldenRules`:
   `Synced=False`, reason `InvalidSpec`.
 - **Policy kinds.** `document` keeps unknown members (`x-kubernetes-preserve-unknown-fields`); the API validates
   it against `zeroray.policy/v1`.
+- **Operator members** are not API members: `operator_members` and `operator_status_members` in `coverage.yaml`
+  add builtin schemas (`internal/contracts/crdgen/builtin.go`) that the operator itself acts on, today
+  `spec.rays` and `status.rays` of RayGroup (in-cluster rays, ADR-0085 decision 3.4 and amendment 10). Their Go
+  types may use Kubernetes types (`corev1.ResourceRequirements`, `corev1.Toleration`, `corev1.Affinity`,
+  `resource.Quantity`).
 - **Status** has `id`, `etag`, `observedGeneration`, `lastSyncTime`, `conditions` (`Synced`, `Ready`),
   `valuesFromVersions` where the kind has `valuesFrom`, and the read-only API members listed per kind in
   `coverage.yaml`. The status subresource is on.

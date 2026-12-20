@@ -4,7 +4,8 @@ The ZeroRay Kubernetes operator (ADR-0085, FR-ADM-08). It reconciles the custom 
 `AccessPolicy`, `ClusterAccessPolicy` and `RayGroup` (`zeroray.io/v1alpha1`, CRDs in `api/crd/`) through
 Admin API v1, and talks to ZeroRay only over that API. The reconcile logic lives in `internal/operator`.
 
-In-cluster rays (#314) and the Ingress adapter (#315) are later phases.
+A `RayGroup` with `spec.rays` also runs its rays in the cluster and enrolls them itself (see "In-cluster
+rays" below). The Ingress adapter (#315) is a later phase.
 
 ## Running
 
@@ -40,6 +41,16 @@ win. Every scalar also accepts `<NAME>_FILE`.
 | `ZERORAY_OPERATOR_LEADER_ELECTION_LEASE_NAME` | `operator.leader_election.lease_name` | `zeroray-operator` | Lease in the operator namespace. |
 | `ZERORAY_OPERATOR_EXTERNAL_RAY_GROUPS` | `operator.external_ray_groups` | none | File only. External ray groups usable through `rayGroupRef.id`, each with the namespaces it admits. |
 | `ZERORAY_OPERATOR_ADOPTION` | `operator.adoption` | none | File only. Existing resources that a named custom resource may adopt with `zeroray.io/adopt-id`. |
+| `ZERORAY_OPERATOR_RAYS_ENABLED` | `operator.rays.enabled` | `true` | In-cluster rays of `RayGroup` `spec.rays`. `false`: the operator neither watches nor writes StatefulSets, Services, NetworkPolicies or enrollment Secrets (the chart's `rays.enabled=false` also drops those permissions), and a RayGroup with `spec.rays` reports `InvalidSpec`. Switch it off only while no RayGroup has in-cluster rays: a RayGroup whose `status.rays` is not empty then cannot be deleted. |
+| `ZERORAY_OPERATOR_RAYS_IMAGE` | `operator.rays.image` | none (the chart sets the ray image of its version) | Default ray image of `RayGroup` `spec.rays`. |
+| `ZERORAY_OPERATOR_RAYS_DATA_PLANE_URL` | `operator.rays.data_plane_url` | none | Default tunnel host of in-cluster rays, `https://tunnel.<base domain>`. |
+| `ZERORAY_OPERATOR_RAYS_ENROLLMENT_TOKEN_LIFETIME` | `operator.rays.enrollment_token_lifetime` | `1h` | Lifetime of the ray enrollment tokens the operator issues, `5m` to `24h` (section 4.5). |
+| `ZERORAY_OPERATOR_RAYS_POLL_INTERVAL` | `operator.rays.poll_interval` | `10s` | How often a RayGroup is checked while one of its rays is not online (the Admin API has no watch); with all rays online it is checked every 5 minutes (at most the resync period). |
+| `ZERORAY_OPERATOR_RAYS_NETWORK_POLICY_ENABLED` | `operator.rays.network_policy.enabled` | `true` | Create the rays' NetworkPolicy. |
+| `ZERORAY_OPERATOR_RAYS_NETWORK_POLICY_DNS_PORTS` | `operator.rays.network_policy.dns.ports` | `53` | DNS ports (UDP and TCP). |
+| `ZERORAY_OPERATOR_RAYS_NETWORK_POLICY_DNS_TO` | `operator.rays.network_policy.dns.to` | `kube-system` pods `k8s-app: kube-dns` | File only. NetworkPolicy peers of the cluster DNS (Kubernetes field names). |
+| `ZERORAY_OPERATOR_RAYS_NETWORK_POLICY_DATA_PLANE_PORTS` | `operator.rays.network_policy.data_plane.ports` | `443` | Tunnel endpoint ports (TCP). NetworkPolicies see the pod port after a Service's translation, so an in-cluster data plane also needs its pod port (`10443` in the `zeroray` chart). |
+| `ZERORAY_OPERATOR_RAYS_NETWORK_POLICY_DATA_PLANE_TO` | `operator.rays.network_policy.data_plane.to` | any destination | File only. NetworkPolicy peers of the tunnel endpoint. The default admits any destination on the data plane ports; set it to the data plane's address (`ipBlock`) or pods (`namespaceSelector`, `podSelector`) to harden the rays' egress. |
 
 At least one token Secret is required. A kind whose token is missing reports `Synced=False`, reason
 `Forbidden`, and is not written (ADR-0085 decision 7). Such an object gets no finalizer, so it can always be
@@ -69,7 +80,81 @@ operator:
       kind: Application
       namespace: team-a
       name: crm
+  rays:
+    image: ghcr.io/zerorayhq/zeroray/ray:1.0.0
+    data_plane_url: https://tunnel.access.example.com
+    network_policy:
+      data_plane:
+        ports: [443]
+        to:
+          - ipBlock: {cidr: 203.0.113.10/32}
 ```
+
+## In-cluster rays
+
+A `RayGroup` with `spec.rays.replicas` > 0 runs that many rays in its namespace (ADR-0085 decision 3.4,
+FR-CON-01, FR-CON-02); it replaces the manual steps of `deploy/kubernetes/ray.yaml`. All objects are owned by
+the RayGroup and carry the label `zeroray.io/ray-group: <name>`:
+
+| Object | Name | Content |
+| --- | --- | --- |
+| StatefulSet | `<name>-ray` | Pods `<name>-ray-<ordinal>` (`serviceName: <name>-ray`), started in parallel, with the pod security settings of `ray.yaml` (non-root, read-only root file system, no capabilities, no ServiceAccount token). One identity volume per pod (`state-<pod>`, `spec.rays.storage`, 64Mi by default), deleted on scale-down and with the StatefulSet. |
+| Secret | `<name>-ray-enrollment` | Key `<pod name>`: the pod's enrollment token while one is outstanding, otherwise the empty string. The pod reads it through `ZERORAY_ENROLLMENT_TOKEN_FILE=/etc/zeroray/enrollment/$(POD_NAME)`; the ray image is unchanged. |
+| Service | `<name>-ray` | Headless (`clusterIP: None`) and without ports: the Service that governs the StatefulSet. A ray accepts no connection. |
+| NetworkPolicy | `<name>-ray` | No ingress. Egress only to the cluster DNS, to the data plane's tunnel endpoint (`operator.rays.network_policy`) and to pods of the RayGroup's own namespace, where the Applications that publish through the group are. NetworkPolicies are additive: a target in another namespace needs a NetworkPolicy of your own that selects the ray pods. |
+
+For every ordinal without an enrolled ray the operator issues one ray enrollment token (`POST
+/enrollment-tokens`, kind `ray`, lifetime `operator.rays.enrollment_token_lifetime`) and writes it to the
+pod's key before the StatefulSet starts the pod. It records the token ID per ordinal in `status.rays`. The key
+name is only a delivery address: when the token reports `used`, the operator accepts the ray in `used_by` for
+the ordinal only if the ray is in the group and reports the ordinal's pod name as its host name (each token's
+description is `kubernetes-operator: in-cluster ray <namespace>/<pod> (RayGroup <uid>)`, with the RayGroup
+object's UID). It then
+records the ray ID and the uid of the pod's identity volume, and empties the key. A ray that does not match is
+revoked and deleted, a warning Event `RayRejected` is emitted, and the ordinal gets a new token. An unused
+token is revoked and replaced once it expires, or when its key is missing from the Secret. Tokens appear only
+in that Secret, never in logs, Events or the status.
+
+- **Scale-down** shrinks the StatefulSet first, then revokes (`POST /rays/{id}:revoke`) and deletes the ray of
+  each removed ordinal and revokes its unused token. `replicas: 0` or no `spec.rays` removes the StatefulSet
+  (foreground deletion, so it stays until its pods have stopped), revokes the rays and deletes the Secret
+  the same way; the NetworkPolicy and the Service are deleted once the StatefulSet is gone, so no ray pod runs
+  without its egress limits.
+- **Lost identity**: when the identity volume of an ordinal has another uid than the one its ray enrolled on,
+  the old ray is revoked and deleted before a new token is issued, so an ordinal never has two live rays. A
+  ray that was revoked or deleted in ZeroRay is replaced the same way (the pod's ray, which is marked revoked,
+  enrolls again with the new token).
+- **Lost status**: a token that the operator issued for one of this RayGroup's pods and that no ordinal
+  records is revoked once it is two minutes old. A used one whose ray is live is checked like a recorded one,
+  even when the ordinal records a newer token (the status write that recorded the older one was lost, or the
+  token was used just as it expired): a matching ray is taken for its ordinal and the newer token revoked, a
+  ray that does not match is rejected. A live ray reached that way for an ordinal that must not run is
+  revoked and deleted, on scale-down and on deletion.
+- **Storage** cannot change while the StatefulSet exists (`InvalidSpec`); set `replicas: 0` first.
+- **Deletion** of the RayGroup deletes the StatefulSet, revokes and deletes every ray and unused token it
+  recorded or issued, deletes the Secret, then deletes (or with `Retain` releases) the ray group; the
+  NetworkPolicy and the Service go with the RayGroup through their owner references. The rays are revoked
+  in both cases, because their pods go away.
+- `Ready` is true when the ray group is synced and at least one in-cluster ray is `online`; otherwise the
+  reason is `NoRayOnline`. While any ray is not online the RayGroup is checked every
+  `operator.rays.poll_interval`, otherwise every 5 minutes, so a ray that goes offline shows in
+  `status.rays`.
+- A RayGroup with `spec.rays` needs a name of at most 48 characters (its pod names).
+
+A pod without identity whose key is empty (its token not written yet, or already used) exits with "not
+enrolled and no enrollment token" and is restarted; the kubelet delivers the new key within its Secret sync
+period. Whoever can read Secrets in the namespace can enroll a ray into the group (ADR-0085, Consequences);
+the hostname check limits which ordinal it takes. Whoever can edit a RayGroup's `spec.rays` (image,
+`dataPlaneURL`, scheduling) chooses what runs with the group's ray identities, so RayGroup editors are trusted
+at ray level for the group, like readers of the enrollment Secret.
+
+**Stuck pod after a lost identity.** The operator revokes a ray only when the identity volume is replaced or
+the ray is revoked or deleted in ZeroRay. When a pod loses its identity but keeps its volume (for example its
+certificate expired while it was down, or the state files were damaged), the ray stays `offline` in ZeroRay,
+no new token is issued, and the pod restarts in a loop. Recover by revoking the ray through the Admin API
+(`POST /rays/{id}:revoke`, the ray ID is in `status.rays`): the operator then deletes it and issues a new
+token, with which the pod enrolls again. Deleting the pod's identity volume (`state-<pod>`, then the pod)
+has the same effect.
 
 ## Kubernetes permissions
 
@@ -81,10 +166,19 @@ operator:
 | core | `secrets`, `configmaps` | get, list, watch | watched namespaces (`valuesFrom`) |
 | core | `secrets` | get (resourceNames: the two token Secrets) | operator namespace |
 | core | `namespaces` | get, list, watch | cluster (`allowedNamespaces` selectors and their label changes, `kube-system` UID) |
+| core | `secrets` | create, update, delete | watched namespaces (the enrollment Secret of in-cluster rays) |
+| `apps` | `statefulsets` | get, list, watch, create, update, delete | watched namespaces (in-cluster rays) |
+| `networking.k8s.io` | `networkpolicies` | get, list, watch, create, update, delete | watched namespaces (in-cluster rays) |
+| core | `services` | get, list, watch, create, update, delete | watched namespaces (the headless Service of in-cluster rays) |
+| core | `persistentvolumeclaims` | get | watched namespaces (identity volume uid of in-cluster rays) |
+| `zeroray.io` | `raygroups/finalizers` | update | watched namespaces (owner references with `blockOwnerDeletion`) |
 | `events.k8s.io` | `events` | create, patch | watched namespaces (and `default` for cluster-scoped objects) |
+| core | `events` | create, patch | watched namespaces (and `default`; the event recorder's fallback) |
 | `coordination.k8s.io` | `leases` | get, create, update | operator namespace |
 
-`update` on the custom resources adds and removes the finalizer `zeroray.io/finalizer`.
+`update` on the custom resources adds and removes the finalizer `zeroray.io/finalizer`. With
+`operator.rays.enabled: false` the in-cluster ray rows (`secrets` create, update, delete; `statefulsets`;
+`services`; `networkpolicies`; `persistentvolumeclaims`; `raygroups/finalizers`) are not needed.
 
 **The `status` subresource is the operator's alone.** The operator trusts `.status.id` of its own custom
 resources, so no user role may be granted `*/status` (or `applications/status`, `accesspolicies/status`,

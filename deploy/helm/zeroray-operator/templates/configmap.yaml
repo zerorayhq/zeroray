@@ -27,6 +27,18 @@ The namespace comes from the downward API (ZERORAY_OPERATOR_NAMESPACE). */}}
 {{- range .Values.adoption }}
 {{- $adopt = append $adopt (dict "id" .id "kind" .kind "namespace" (.namespace | default "") "name" .name) }}
 {{- end }}
+{{- $rays := dict "image" (include "zeroray-operator.rayImage" .) }}
+{{- with .Values.rays }}
+{{- $_ := set $rays "enabled" .enabled }}
+{{- $_ := set $rays "data_plane_url" (.dataPlaneURL | default "") }}
+{{- $_ := set $rays "enrollment_token_lifetime" .enrollmentTokenLifetime }}
+{{- $_ := set $rays "poll_interval" .pollInterval }}
+{{- $np := .networkPolicy }}
+{{- $_ := set $rays "network_policy" (dict
+  "enabled" $np.enabled
+  "dns" (dict "ports" $np.dns.ports "to" ($np.dns.to | default list))
+  "data_plane" (dict "ports" $np.dataPlane.ports "to" ($np.dataPlane.to | default list))) }}
+{{- end }}
 {{- $op := dict
   "instance" .Values.instance
   "instance_suffix" (.Values.instanceSuffix | default "kube-system-uid")
@@ -36,7 +48,8 @@ The namespace comes from the downward API (ZERORAY_OPERATOR_NAMESPACE). */}}
   "tokens" $tokens
   "leader_election" (dict "enabled" .Values.leaderElection.enabled "lease_name" $name)
   "external_ray_groups" $groups
-  "adoption" $adopt }}
+  "adoption" $adopt
+  "rays" $rays }}
 {{- $cfg := dict "log" (dict "level" .Values.logLevel) "operator" $op }}
 {{- if .Values.metrics.enabled }}
 {{- $_ := set $cfg "observability" (dict "listen_addr" (printf ":%d" (int .Values.metrics.port)) "tls" (dict "cert_file" "/etc/zeroray/tls/metrics/tls.crt" "key_file" "/etc/zeroray/tls/metrics/tls.key")) }}

@@ -38,7 +38,22 @@
 #   6. Deletes the custom resources and requires every resource to be gone
 #      from the Admin API, except a RayGroup with the deletion policy Retain,
 #      which stays without the operator's marker (then removed by the script).
-#   7. Switches operator.enabled off again (the CRDs stay) and revokes the
+#   7. In-cluster rays (ADR-0085 decision 3.4, issue #314, FR-CON-01): a
+#      RayGroup with spec.rays (replicas 2, the ray image imported as
+#      zeroray/ray:$IMAGE_TAG, data plane https://tunnel.zeroray.localhost,
+#      which the cluster DNS resolves to the data plane Service, and its CA
+#      from a ConfigMap) must bring two rays online, each with the host name
+#      of its pod, and report them in status.rays; no enrollment token may
+#      appear in the RayGroup, the Events of team-a or the operator's log.
+#      An Application through it to an echo target in team-a (the tour kit
+#      image) and an AccessPolicy for the allowed group carry flow A
+#      (deploy/ci/operatorflow): the allowed user opens it, the denied user
+#      gets the denied page. Scaling to 1 revokes the ray of ordinal 1 and
+#      removes its pod and enrollment key; deleting the custom resources
+#      revokes and deletes the last ray and the ray group, and the
+#      StatefulSet, its volume claims, its headless Service, the enrollment
+#      Secret and the NetworkPolicy go with them. Needs the tour kit image (TOUR_KIT=1).
+#   8. Switches operator.enabled off again (the CRDs stay) and revokes the
 #      two tokens, so the later steps of the job are not affected. After a
 #      failure the exit trap does the same best-effort: it deletes the
 #      custom resources (and their finalizers if the operator cannot), the
@@ -64,6 +79,13 @@ TOKEN_IDS=()
 # Resources the script created directly in the Admin API (removed by the
 # exit trap after a failure).
 DIRECT_RG_IDS=()
+# In-cluster rays (step 7): the RayGroup, its echo target and the data plane
+# CA ConfigMap in team-a.
+RAYS_RG=incluster
+RAYS_RG_ID=""
+RAYS_ECHO=rays-echo
+RAYS_CA=zeroray-dataplane-ca
+RAYS_SLUG=op-e2e-rays
 # Set once install_operator starts; the exit trap cleans up only then.
 OP_STARTED=0
 INSTANCE=""
@@ -75,6 +97,8 @@ operator_diagnostics() {
   "$KUBECTL" -n "$OP_NS" get pods -o wide || true
   "$KUBECTL" -n "$OP_NS" logs -l app.kubernetes.io/name=zeroray-operator --all-containers --prefix --tail=200 || true
   "$KUBECTL" get events -A --field-selector reportingComponent=zeroray-operator 2>/dev/null | tail -n 60 || true
+  "$KUBECTL" -n "$TEAM_A" get statefulsets,services,pods,pvc,networkpolicies -o wide 2>/dev/null || true
+  "$KUBECTL" -n "$TEAM_A" logs -l app.kubernetes.io/name=zeroray-ray --all-containers --prefix --tail=80 2>/dev/null || true
 }
 
 # revoke_tokens [lenient]: revokes the operator's API tokens; with lenient
@@ -120,8 +144,18 @@ cleanup_operator() {
     "$KUBECTL" patch clusteraccesspolicies.zeroray.io operator-e2e-operations --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1
   fi
   "$KUBECTL" label namespace "$TEAM_A" zeroray.io/tenant- >/dev/null 2>&1
-  # Resources the operator left behind (its marker with this instance).
+  "$KUBECTL" -n "$TEAM_A" delete deployment,service "$RAYS_ECHO" --ignore-not-found >/dev/null 2>&1
+  "$KUBECTL" -n "$TEAM_A" delete configmap "$RAYS_CA" --ignore-not-found >/dev/null 2>&1
+  # Resources the operator left behind (its marker with this instance). A
+  # ray group with rays cannot be deleted: its rays go first.
   if [[ -n "$INSTANCE" ]]; then
+    for id in $(admin_api GET "/ray-groups?managed_by_tool=kubernetes-operator&limit=200" 2>/dev/null | python3 -c '
+import json, sys
+for i in json.load(sys.stdin)["items"]:
+    if (i.get("managed_by") or {}).get("id", "").startswith(sys.argv[1] + "/"):
+        print(i["id"])' "$INSTANCE" 2>/dev/null); do
+      remove_rays "$id" >/dev/null 2>&1
+    done
     for coll in applications policies ray-groups; do
       for id in $(admin_api GET "/$coll?managed_by_tool=kubernetes-operator&limit=200" 2>/dev/null | python3 -c '
 import json, sys
@@ -202,7 +236,10 @@ build_operator_image() {
     log "building zeroray/operator:$IMAGE_TAG"
     docker build -q -f "$ROOT/cmd/operator/Dockerfile" -t "zeroray/operator:$IMAGE_TAG" "$ROOT" >/dev/null
   fi
-  "$K3D" image import -c "$CLUSTER" --mode "$K3D_IMPORT_MODE" "zeroray/operator:$IMAGE_TAG" >/dev/null
+  # The in-cluster rays of step 7 run the ray image k3d-install.sh built.
+  docker image inspect "zeroray/ray:$IMAGE_TAG" >/dev/null 2>&1 \
+    || die "no image zeroray/ray:$IMAGE_TAG; run deploy/ci/k3d-install.sh first"
+  "$K3D" image import -c "$CLUSTER" --mode "$K3D_IMPORT_MODE" "zeroray/operator:$IMAGE_TAG" "zeroray/ray:$IMAGE_TAG" >/dev/null
 }
 
 # create_token <role> <name> <file>: an API token through the Admin API
@@ -233,6 +270,9 @@ install_operator() {
     --set-json "operator.watchNamespaces=[\"$TEAM_A\",\"$TEAM_B\"]" \
     --set operator.image.repository=zeroray/operator --set "operator.image.tag=$IMAGE_TAG" \
     --set operator.adminApi.ca.configMap=zeroray-admin-ca --set operator.resyncPeriod=1m \
+    --set operator.rays.image.repository=zeroray/ray --set "operator.rays.image.tag=$IMAGE_TAG" \
+    --set "operator.rays.dataPlaneURL=https://$TUNNEL_HOST" --set operator.rays.pollInterval=5s \
+    --set-json "operator.rays.networkPolicy.dataPlane={\"ports\":[443,10443],\"to\":[{\"namespaceSelector\":{\"matchLabels\":{\"kubernetes.io/metadata.name\":\"$DP_NS\"}}}]}" \
     --timeout "$TIMEOUT" >/dev/null
   rm -f "$WORK/values.yaml"
   # The Admin API's self-signed certificate (controlplane.tls.selfSigned).
@@ -575,6 +615,244 @@ if any(a["slug"] == "op-e2e-ops-b" for a in json.load(sys.stdin)["items"]):
   log "deleted: nothing of the operator's resources is left; the retained ray group stayed without a marker"
 }
 
+# remove_rays <ray group ID>: revokes and deletes every ray of the group
+# (cleanup after a failure; the operator does this itself).
+remove_rays() {
+  local id
+  for id in $(admin_api GET "/rays?ray_group_id=$1&limit=200" | python3 -c 'import json,sys; print("\n".join(i["id"] for i in json.load(sys.stdin)["items"]))'); do
+    admin_api POST "/rays/$id:revoke" '{"reason":"k3d-operator cleanup"}' >/dev/null 2>&1 || true
+    admin_delete "/rays/$id" >/dev/null 2>&1 || true
+  done
+}
+
+# ray_records <file>: writes status.rays of the RayGroup as JSON.
+ray_records() {
+  "$KUBECTL" -n "$TEAM_A" get "raygroup.zeroray.io/$RAYS_RG" -o json \
+    | python3 -c 'import json,sys; print(json.dumps((json.load(sys.stdin).get("status") or {}).get("rays") or []))' > "$1"
+}
+
+# ray_of <ordinal>: the ray ID that status.rays records for the ordinal.
+ray_of() {
+  ray_records "$WORK/records.json"
+  python3 -c 'import json,sys; print(next((r.get("rayID", "") for r in json.load(open(sys.argv[1])) if r.get("ordinal") == int(sys.argv[2])), ""))' \
+    "$WORK/records.json" "$1"
+}
+
+# wait_rays_online <count>: status.rays lists exactly the ordinals 0 to
+# count-1, each online with a ray ID, and the Admin API has exactly these
+# unrevoked rays in the group, online, each with its pod's name as host name.
+wait_rays_online() {
+  local i
+  for (( i = 0; i < OP_WAIT; i += 5 )); do
+    ray_records "$WORK/records.json"
+    admin_api GET "/rays?ray_group_id=$RAYS_RG_ID&limit=200" > "$WORK/rays.json" || true
+    if python3 - "$WORK/records.json" "$WORK/rays.json" "$1" "$RAYS_RG" <<'PY'
+import json, sys
+records = json.load(open(sys.argv[1]))
+try:
+    items = json.load(open(sys.argv[2])).get("items", [])
+except ValueError:
+    sys.exit(1)
+rays = {r["id"]: r for r in items if not r.get("revoked_at")}
+n, rg = int(sys.argv[3]), sys.argv[4]
+ok = sorted(r.get("ordinal") for r in records) == list(range(n)) and len(rays) == n
+for r in records:
+    ray = rays.get(r.get("rayID", ""))
+    ok = ok and r.get("state") == "online" and ray is not None and ray.get("state") == "online" \
+        and ray.get("hostname") == f"{rg}-ray-{r['ordinal']}"
+sys.exit(0 if ok else 1)
+PY
+    then
+      return 0
+    fi
+    sleep 5
+  done
+  log "status.rays: $(cat "$WORK/records.json")"
+  log "Admin API rays: $(python3 -c 'import json,sys; print([(r["id"], r.get("hostname"), r.get("state")) for r in json.load(open(sys.argv[1])).get("items", [])])' "$WORK/rays.json" 2>/dev/null)"
+  die "RayGroup $RAYS_RG: not exactly $1 in-cluster rays online within ${OP_WAIT}s"
+}
+
+# no_token_leak: no enrollment token value appears in the RayGroup, the
+# Events of team-a or the operator's log. Run while tokens are still in the
+# enrollment Secret; the values are compared here and never printed.
+no_token_leak() {
+  "$KUBECTL" -n "$TEAM_A" get "raygroup.zeroray.io/$RAYS_RG" -o yaml > "$WORK/leak.txt"
+  "$KUBECTL" -n "$TEAM_A" get events -o yaml >> "$WORK/leak.txt"
+  "$KUBECTL" -n "$OP_NS" logs -l app.kubernetes.io/name=zeroray-operator --all-containers --tail=-1 >> "$WORK/leak.txt" 2>/dev/null || true
+  "$KUBECTL" -n "$TEAM_A" get secret "$RAYS_RG-ray-enrollment" -o json > "$WORK/enrollment.json" 2>/dev/null || echo '{}' > "$WORK/enrollment.json"
+  if ! python3 - "$WORK/enrollment.json" "$WORK/leak.txt" <<'PY'
+import base64, json, sys
+data = json.load(open(sys.argv[1])).get("data") or {}
+text = open(sys.argv[2], errors="replace").read()
+values = [base64.b64decode(v).decode(errors="replace").strip() for v in data.values()]
+sys.exit(1 if any(v and v in text for v in values) else 0)
+PY
+  then
+    rm -f "$WORK/enrollment.json" "$WORK/leak.txt"
+    die "an enrollment token appears in the RayGroup, an Event or the operator's log"
+  fi
+  rm -f "$WORK/enrollment.json" "$WORK/leak.txt"
+}
+
+# wait_k8s_gone <kind/name>: the object in team-a is gone within 120 s
+# (kubectl wait --for=delete fails on some versions when it never existed).
+wait_k8s_gone() {
+  local i
+  for (( i = 0; i < 120; i += 3 )); do
+    [[ -z "$("$KUBECTL" -n "$TEAM_A" get "$1" --ignore-not-found -o name 2>/dev/null)" ]] && return 0
+    sleep 3
+  done
+  return 1
+}
+
+check_in_cluster_rays() {
+  if [[ "${TOUR_KIT:-1}" != "1" ]]; then
+    log "in-cluster rays: skipped, the echo target needs the tour kit image (TOUR_KIT=1)"
+    return 0
+  fi
+  [[ -n "${E2E_ENV_FILE:-}" && -s "$E2E_ENV_FILE" ]] || die "flow A needs E2E_ENV_FILE from deploy/ci/k3d-install.sh"
+  log "in-cluster rays: RayGroup $RAYS_RG with spec.rays (replicas 2)"
+  if [[ -z "$("$KUBECTL" -n kube-system get configmap coredns-custom -o jsonpath='{.data.zeroray-tunnel\.override}' 2>/dev/null)" ]]; then
+    configure_cluster_dns
+  fi
+  local idp group
+  idp=$(admin_api GET /identity-providers | python3 -c 'import json,sys; print(json.load(sys.stdin)["items"][0]["id"])') \
+    || die "no identity provider for the policy document"
+  group=$(sed -n 's/^ZERORAY_E2E_ALLOWED_GROUP=//p' "$E2E_ENV_FILE" | tail -n 1)
+  group=${group:-engineering}
+  export_dataplane_ca "$WORK/dataplane-ca.crt"
+  "$KUBECTL" -n "$TEAM_A" create configmap "$RAYS_CA" --from-file=ca.crt="$WORK/dataplane-ca.crt" \
+    --dry-run=client -o yaml | "$KUBECTL" apply -f - >/dev/null
+  "$KUBECTL" apply -f - >/dev/null <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: $RAYS_ECHO, namespace: $TEAM_A, labels: {app: $RAYS_ECHO}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: $RAYS_ECHO}}
+  template:
+    metadata: {labels: {app: $RAYS_ECHO}}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: echo
+          image: zeroray/tourkit:$IMAGE_TAG
+          imagePullPolicy: Never
+          args: ["echo", "-http", ":8080", "-https", ""]
+          ports: [{containerPort: 8080}]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: $RAYS_ECHO, namespace: $TEAM_A}
+spec:
+  selector: {app: $RAYS_ECHO}
+  ports: [{port: 8080, targetPort: 8080}]
+---
+apiVersion: zeroray.io/v1alpha1
+kind: RayGroup
+metadata: {name: $RAYS_RG, namespace: $TEAM_A}
+spec:
+  description: In-cluster rays of team-a (k3d operator check).
+  rays:
+    replicas: 2
+    imagePullPolicy: Never
+    dataPlaneCA: {configMapKeyRef: {name: $RAYS_CA, key: ca.crt}}
+    resources:
+      requests: {cpu: 20m, memory: 64Mi}
+---
+apiVersion: zeroray.io/v1alpha1
+kind: AccessPolicy
+metadata: {name: rays-users, namespace: $TEAM_A}
+spec:
+  kind: policy
+  description: Users of the echo target behind the in-cluster rays.
+  document:
+    schema: zeroray.policy/v1
+    root: {rule: group, idp: $idp, in: [$group]}
+---
+apiVersion: zeroray.io/v1alpha1
+kind: Application
+metadata: {name: rays-echo, namespace: $TEAM_A}
+spec:
+  name: Operator check in-cluster rays
+  slug: $RAYS_SLUG
+  protocol: http
+  target: {host: $RAYS_ECHO.$TEAM_A.svc.cluster.local, port: 8080}
+  rayGroupRef: {name: $RAYS_RG}
+  policyRef: {name: rays-users}
+EOF
+  "$KUBECTL" -n "$TEAM_A" rollout status "deployment/$RAYS_ECHO" --timeout "$TIMEOUT" >/dev/null \
+    || die "the echo target did not start"
+  wait_cond "raygroup.zeroray.io/$RAYS_RG" "$TEAM_A" Synced True Synced
+  RAYS_RG_ID=$(status_id "raygroup.zeroray.io/$RAYS_RG" "$TEAM_A")
+  check_api ray-groups "$RAYS_RG_ID" "$TEAM_A" RayGroup "$RAYS_RG"
+  local obj
+  for obj in "statefulset/$RAYS_RG-ray" "service/$RAYS_RG-ray" "secret/$RAYS_RG-ray-enrollment" "networkpolicy/$RAYS_RG-ray"; do
+    [[ "$("$KUBECTL" -n "$TEAM_A" get "$obj" -o jsonpath='{.metadata.ownerReferences[0].kind}' 2>/dev/null)" == RayGroup ]] \
+      || die "$obj in $TEAM_A is missing or not owned by the RayGroup"
+  done
+  wait_rays_online 2
+  wait_cond "raygroup.zeroray.io/$RAYS_RG" "$TEAM_A" Ready True Ready
+  log "in-cluster rays: two rays online, their host names are the pod names"
+  # Used tokens are gone: every key of the enrollment Secret is empty and
+  # the group has no active enrollment token left.
+  [[ -z "$("$KUBECTL" -n "$TEAM_A" get secret "$RAYS_RG-ray-enrollment" -o json | python3 -c '
+import json, sys
+print("".join((json.load(sys.stdin).get("data") or {}).values()))')" ]] \
+    || die "the enrollment Secret still holds a token after both rays enrolled"
+  [[ -z "$(admin_api GET "/enrollment-tokens?ray_group_id=$RAYS_RG_ID&state=active&limit=200" | python3 -c '
+import json, sys
+print(",".join(t["id"] for t in json.load(sys.stdin)["items"]))')" ]] \
+    || die "active enrollment tokens are left for ray group $RAYS_RG_ID after both rays enrolled"
+  no_token_leak
+
+  wait_cond application.zeroray.io/rays-echo "$TEAM_A" Ready True Ready
+  local app; app=$(status_id application.zeroray.io/rays-echo "$TEAM_A")
+  check_api applications "$app" "$TEAM_A" Application rays-echo
+  [[ "$(json "$WORK/res.json" 'd["ray_group_id"]')" == "$RAYS_RG_ID" ]] || die "application rays-echo: ray_group_id is not $RAYS_RG_ID"
+  log "in-cluster rays: flow A through application rays-echo (deploy/ci/operatorflow)"
+  # shellcheck disable=SC1090 # the settings file k3d-install.sh wrote
+  ( set -a; . "$E2E_ENV_FILE"; set +a
+    # The application does not inject identity headers, so the default
+    # expectation (X-Zeroray-User) cannot appear: look for the echo title.
+    cd "$ROOT" && go run ./deploy/ci/operatorflow -app "$app" -slug "$RAYS_SLUG" -expect "ZeroRay tour kit echo" ) \
+    || die "flow A through the in-cluster rays failed"
+
+  log "in-cluster rays: scaling to 1"
+  local removed i state
+  removed=$(ray_of 1)
+  [[ -n "$removed" ]] || die "status.rays records no ray for ordinal 1"
+  "$KUBECTL" -n "$TEAM_A" patch "raygroup.zeroray.io/$RAYS_RG" --type merge -p '{"spec":{"rays":{"replicas":1}}}' >/dev/null
+  wait_rays_online 1
+  for (( i = 0; i < OP_WAIT; i += 3 )); do
+    if gone rays "$removed"; then state=deleted; break; fi
+    state=$(admin_api GET "/rays/$removed" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("revoked" if d.get("revoked_at") else d.get("state"))' 2>/dev/null || true)
+    [[ "$state" == revoked ]] && break
+    sleep 3
+  done
+  [[ "$state" == deleted || "$state" == revoked ]] || die "ray $removed of ordinal 1 is $state after the scale-down, want revoked or deleted"
+  wait_k8s_gone "pod/$RAYS_RG-ray-1" || die "pod $RAYS_RG-ray-1 is still there after the scale-down"
+  [[ "$("$KUBECTL" -n "$TEAM_A" get secret "$RAYS_RG-ray-enrollment" -o json | python3 -c 'import json,sys; print(",".join(sorted((json.load(sys.stdin).get("data") or {}).keys())))')" == "$RAYS_RG-ray-0" ]] \
+    || die "the enrollment Secret keeps the key of a removed ordinal"
+  log "in-cluster rays: ray $removed of ordinal 1 $state, one ray online"
+
+  log "in-cluster rays: deleting the custom resources"
+  local last; last=$(ray_of 0)
+  "$KUBECTL" -n "$TEAM_A" delete application.zeroray.io/rays-echo --wait=true --timeout=180s >/dev/null
+  "$KUBECTL" -n "$TEAM_A" delete accesspolicy.zeroray.io/rays-users "raygroup.zeroray.io/$RAYS_RG" --wait=true --timeout=180s >/dev/null
+  gone applications "$app" || die "application $app is still in the Admin API after its Application was deleted"
+  gone ray-groups "$RAYS_RG_ID" || die "ray group $RAYS_RG_ID is still in the Admin API after its RayGroup was deleted"
+  gone rays "$last" || die "ray $last is still in the Admin API after its RayGroup was deleted"
+  for obj in "statefulset/$RAYS_RG-ray" "service/$RAYS_RG-ray" "secret/$RAYS_RG-ray-enrollment" "networkpolicy/$RAYS_RG-ray" "pvc/state-$RAYS_RG-ray-0" "pvc/state-$RAYS_RG-ray-1"; do
+    wait_k8s_gone "$obj" || die "$obj in $TEAM_A is still there after its RayGroup was deleted"
+  done
+  "$KUBECTL" -n "$TEAM_A" delete deployment,service "$RAYS_ECHO" --wait=true --timeout=120s >/dev/null
+  "$KUBECTL" -n "$TEAM_A" delete configmap "$RAYS_CA" >/dev/null
+  RAYS_RG_ID=""
+  log "in-cluster rays: every ray revoked and deleted, the ray group gone, nothing left in $TEAM_A"
+}
+
 # uninstall_operator: switches the subchart off again (main_operator then
 # revokes the two API tokens with revoke_tokens), so that the later steps of
 # the job (feature tour, backup and restore drill) see the installation as
@@ -601,6 +879,7 @@ main_operator() {
   check_guards
   check_ownership
   check_delete
+  check_in_cluster_rays
   uninstall_operator
   revoke_tokens
   OP_STARTED=0

@@ -661,7 +661,7 @@ func TestRequeue_FR_ADM_08(t *testing.T) {
 		{&condError{Reason: v1alpha1.ReasonInvalidSpec}, DefaultResyncPeriod, false},
 		{nil, DefaultResyncPeriod, false},
 	} {
-		res, err := r.result(tc.c)
+		res, err := r.result(tc.c, nil)
 		if res.RequeueAfter != tc.want || (err != nil) != tc.err {
 			t.Errorf("%+v: %v %v, want %v (error %v)", tc.c, res.RequeueAfter, err, tc.want, tc.err)
 		}

@@ -118,6 +118,8 @@ K3D=${K3D:-k3d}
 # Browser-facing Keycloak of values-k3d.yaml (keycloak.bundled.hostname)
 # and the issuer of the bundled realm.
 KEYCLOAK_HOST=keycloak.zeroray.localhost
+# Tunnel host of the data plane (tunnel.<baseDomain>), the rays' data plane URL.
+TUNNEL_HOST=tunnel.zeroray.localhost
 KEYCLOAK_PORT=8080
 REALM_NAME=zeroray-dev
 OIDC_ISSUER=http://$KEYCLOAK_HOST:$KEYCLOAK_PORT/realms/$REALM_NAME
@@ -455,9 +457,11 @@ print(json.dumps(sorted(set(out))))') || die "cannot read the node addresses"
 # files from the coredns-custom ConfigMap.
 # The run-scoped ACME host names of the tour (certificates.acme-issue) are
 # the data plane Service, so the private ACME CA's TLS-ALPN-01 validation
-# reaches the data plane replicas (ADR-0053, ADR-0076).
+# reaches the data plane replicas (ADR-0053, ADR-0076). So is the tunnel
+# host, which the operator's in-cluster rays dial (deploy/ci/k3d-operator.sh,
+# ADR-0085 decision 3.4).
 configure_cluster_dns() {
-  log "cluster DNS: $KEYCLOAK_HOST is the Keycloak service, tour ACME host names the data plane"
+  log "cluster DNS: $KEYCLOAK_HOST is the Keycloak service, tour ACME host names and $TUNNEL_HOST the data plane"
   "$KUBECTL" apply -f - >/dev/null <<YAML
 apiVersion: v1
 kind: ConfigMap
@@ -469,6 +473,8 @@ data:
     rewrite name exact $KEYCLOAK_HOST zeroray-keycloak.$IDP_NS.svc.cluster.local answer auto
   zeroray-acme.override: |
     rewrite name regex ^uxt-[0-9]{12}-[0-9a-f]{4}-acme[a-z0-9-]*\.zeroray\.localhost\.$ zeroray-dataplane.$DP_NS.svc.cluster.local. answer auto
+  zeroray-tunnel.override: |
+    rewrite name exact $TUNNEL_HOST zeroray-dataplane.$DP_NS.svc.cluster.local answer auto
 YAML
   "$KUBECTL" -n kube-system rollout restart deployment/coredns >/dev/null
   "$KUBECTL" -n kube-system rollout status deployment/coredns --timeout "$TIMEOUT" >/dev/null

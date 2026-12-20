@@ -49,6 +49,16 @@ func TestConfigValidation_FR_ADM_08(t *testing.T) {
 		"cluster adoption with namespace": func(c *Config) {
 			c.Operator.Adoption = []AdoptionEntry{{ID: newID(), Kind: KindClusterAccessPolicy, Namespace: "a", Name: "b"}}
 		},
+		"ray data plane URL with path": func(c *Config) { c.Operator.Rays.DataPlaneURL = "https://tunnel.example.com/x" },
+		"ray token lifetime over 24h":  func(c *Config) { c.Operator.Rays.EnrollmentTokenLifetime = 25 * time.Hour },
+		"ray token lifetime under 5m":  func(c *Config) { c.Operator.Rays.EnrollmentTokenLifetime = time.Minute },
+		"ray poll interval":            func(c *Config) { c.Operator.Rays.PollInterval = 0 },
+		"ray dns without ports":        func(c *Config) { c.Operator.Rays.NetworkPolicy.DNS.Ports = nil },
+		"ray data plane port":          func(c *Config) { c.Operator.Rays.NetworkPolicy.DataPlane.Ports = []int{70000} },
+		"ray peer unknown field": func(c *Config) {
+			c.Operator.Rays.NetworkPolicy.DataPlane.To = []map[string]any{{"cidr": "10.0.0.0/8"}}
+		},
+		"ray empty peer": func(c *Config) { c.Operator.Rays.NetworkPolicy.DataPlane.To = []map[string]any{{}} },
 		"bad selector": func(c *Config) {
 			c.Operator.ExternalRayGroups = []ExternalRayGroup{{ID: newID(), AllowedNamespaces: &NamespaceSelector{
 				MatchExpressions: []struct {
@@ -68,6 +78,12 @@ func TestConfigValidation_FR_ADM_08(t *testing.T) {
 	c.Operator.Tokens.PolicyAdministrator = SecretKey{Key: "token"}
 	if err := c.Validate(); err != nil {
 		t.Fatalf("one token is enough: %v", err)
+	}
+	c = validConfig()
+	c.Operator.Rays.DataPlaneURL = "https://tunnel.example.com:8443"
+	c.Operator.Rays.NetworkPolicy.DataPlane.To = []map[string]any{{"ipBlock": map[string]any{"cidr": "203.0.113.10/32"}}}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("in-cluster ray settings: %v", err)
 	}
 }
 
