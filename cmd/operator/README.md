@@ -1,6 +1,7 @@
 # operator
 
-The ZeroRay Kubernetes operator (ADR-0085, FR-ADM-08). It reconciles the custom resources `Application`,
+The ZeroRay Kubernetes operator (ADR-0085, FR-ADM-08). How to install and use it, with examples, is in the
+[Kubernetes operator guide](../../docs/manuals/kubernetes-operator.md); this README is the reference. It reconciles the custom resources `Application`,
 `AccessPolicy`, `ClusterAccessPolicy` and `RayGroup` (`zeroray.io/v1alpha1`, CRDs in `api/crd/`) through
 Admin API v1, and talks to ZeroRay only over that API. The reconcile logic lives in `internal/operator`.
 

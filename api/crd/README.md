@@ -14,7 +14,7 @@ changes follow [CONTRACTS.md](../../CONTRACTS.md).
 | `zeroray.io_clusteraccesspolicies.yaml` | `ClusterAccessPolicy` (cluster-scoped) → `policies` |
 | `zeroray.io_raygroups.yaml` | `RayGroup` (namespaced) → `ray-groups` |
 | `zeroray.io_zerorayingressparameters.yaml` | `ZeroRayIngressParameters` (cluster-scoped): parameters of the Ingress adapter's IngressClass, no Admin API resource (ADR-0085 decision 11) |
-| `examples/` | One or more example custom resources per kind |
+| `examples/` | One or more example custom resources per kind; a complete, tested set for one namespace is in [`deploy/kubernetes/operator/`](../../deploy/kubernetes/operator/README.md), explained in the [Kubernetes operator guide](../../docs/manuals/kubernetes-operator.md) |
 
 The Go types are generated into [`../gen/go/crd/v1alpha1`](../gen/go/crd/v1alpha1) (package `v1alpha1`, import
 path `github.com/zerorayhq/zeroray/api/gen/go/crd/v1alpha1`), next to the other generated Go code (ADR-0007).

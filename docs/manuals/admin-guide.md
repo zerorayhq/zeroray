@@ -10,6 +10,8 @@ How to install ZeroRay is not repeated here:
   and a ray, set up by one script. Start here for a demo or a small installation.
 - [Operator guide](../operations/README.md): the Helm chart, the data plane join, certificates, rays
   with Compose, identity providers, monitoring, SIEM, backup and upgrade in depth.
+- [Kubernetes operator guide](kubernetes-operator.md): applications, policies and ray groups as Kubernetes
+  custom resources, rays that run in the cluster, and publishing from a stock Ingress.
 
 End users have their own [user guide](user-guide.md).
 
@@ -49,7 +51,9 @@ external tool (for example the Kubernetes operator or the OpenTofu provider) man
 stores, returns and audits it, and lists find marked resources with the exact filters `managed_by_tool` and
 `managed_by_id`. A `PATCH` replaces the marker as a whole (an `id` left out is cleared) and `null` clears it;
 a marker change alone creates no new policy version. The API does not block changes to a managed resource,
-but the tool overwrites them on its next run, so change the tool's own configuration instead.
+but the tool overwrites them on its next run, so change the tool's own configuration instead. The
+[Kubernetes operator guide](kubernetes-operator.md) describes how the operator sets, checks and hands over the
+marker.
 
 ## 1. How ZeroRay works
 

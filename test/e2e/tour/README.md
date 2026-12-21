@@ -237,9 +237,16 @@ ray features, and `ray-target-host` names a ray's target so that an answer
 maps to the ray; `dataplane-add` and `dataplane-remove` add and remove a
 disposable data plane replica; `restart` restarts the data plane or the
 control plane; `kit-drive-files` lists the files on the kit ray's RDP
-session drives; `run-end` removes rays a run left behind, removes the
-data plane replicas the tour added and restores the replica count (called
-by the teardown, which also starts the recording store). A data plane
+session drives; `k8s-application`, `k8s-ingress`, `k8s-ingress-app`,
+`k8s-events` and `k8s-delete` apply, read and delete run-scoped Application
+custom resources and Ingresses in the namespace of the Kubernetes operator
+examples (area `kubernetes`, capability `kubernetes-operator`: the end-to-end
+job runs `deploy/ci/k3d-operator.sh` with `OPERATOR_FOR_TOUR=1`, which leaves
+the operator and `deploy/kubernetes/operator` installed for the tour, and
+removes them with `k3d-operator.sh down` after it); `run-end` removes rays a
+run left behind and the run's Ingresses and Applications of that namespace,
+removes the data plane replicas the tour added and restores the replica
+count (called by the teardown, which also starts the recording store). A data plane
 replica removed without a replacement stays listed as down until
 ReplicaRetention (15 minutes); the hook records each removed replica in
 the state directory (`removed-replicas`), and `connectivity.dashboard`
@@ -292,8 +299,10 @@ passwords and seeds never reach the job log. To run the tour against a local k3d
 
 ```sh
 E2E_ENV_FILE=/tmp/e2e/e2e.env KEEP_CLUSTER=1 deploy/ci/k3d-install.sh
+E2E_ENV_FILE=/tmp/e2e/e2e.env OPERATOR_FOR_TOUR=1 deploy/ci/k3d-operator.sh   # area kubernetes
 set -a; . /tmp/e2e/e2e.env; set +a
-cd test/e2e/tour && npm run tour -- run --profile k3d --level full
+(cd test/e2e/tour && npm run tour -- run --profile k3d --level full)
+E2E_ENV_FILE=/tmp/e2e/e2e.env deploy/ci/k3d-operator.sh down
 ```
 
 ## Profiles
@@ -307,7 +316,7 @@ holds no secrets:
 | `portal_url`, `admin_url`, `idp_issuer`, `idp_name` | Where the installation and its identity provider are |
 | `mutable` | Whether level full may create and delete run-scoped data |
 | `tls_insecure`, `ca_file`, `resolve` | Self-signed installs, a private CA bundle, host overrides for Chromium |
-| `capabilities` | What the installation offers beyond the basics, for example `app-routing` (new application hostnames reach the data plane), `recording`, `multiple-idps`, `kit-ray` (the kit hook also runs ray containers on the runner), `remote-targets`, `single-node-front` (an installation by the single-node installer, with its front and realm) |
+| `capabilities` | What the installation offers beyond the basics, for example `app-routing` (new application hostnames reach the data plane), `recording`, `multiple-idps`, `kit-ray` (the kit hook also runs ray containers on the runner), `remote-targets`, `single-node-front` (an installation by the single-node installer, with its front and realm), `kubernetes-operator` (the Kubernetes operator runs with the Ingress adapter and the examples of `deploy/kubernetes/operator`; with the kit hook, its `k8s-*` commands apply run-scoped custom resources and Ingresses) |
 | `existing_apps` | Applications the test accounts may use, with the text an HTTP application's first page shows and a remote application's recording mode; `kit: echo` marks the tour kit's echo target |
 | `siem_sink`, `webhook_stub` | URLs of the control API of read-back stubs (the tour kit services), or `none` |
 | `acme_directory`, `acme_domain` | Capability `acme`: an ACME directory URL as the control plane reaches it, and the domain under which run-scoped host names reach the data plane from that ACME server (TLS-ALPN-01), or `none` |

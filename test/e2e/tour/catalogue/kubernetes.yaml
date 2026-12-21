@@ -1,0 +1,89 @@
+area: kubernetes
+title: Kubernetes operator and Ingress adapter
+owner: { ws: 1, agent: controlplane-engineer }
+features:
+  - id: kubernetes.operator-application
+    title: An application declared as a Kubernetes custom resource is published, marked as managed and opened through the portal
+    requirements: [FR-ADM-08, FR-ACC-02]
+    status: active
+    level: full
+    roles: [system-admin, user-allowed]
+    needs: [kubernetes-operator, kit-hook, app-routing]
+    covers:
+      pages: [/applications]
+    given: The Kubernetes operator runs with the examples of deploy/kubernetes/operator (a RayGroup with in-cluster rays, the AccessPolicy engineering and the Service hello); the kit hook applies custom resources in their namespace (ADR-0085).
+    steps:
+      - A namespace user applies a run-scoped Application custom resource for the Service hello, through the example RayGroup and AccessPolicy, and waits until it is Ready.
+      - System Administrator opens the application in the admin UI.
+      - The allowed user opens it from the portal launcher.
+      - The namespace user deletes the custom resource.
+    expect:
+      - The application exists in the Admin API with the custom resource's slug, ray group and policy, and with managed_by naming the Kubernetes operator and <instance>/<namespace>/Application/<name>.
+      - The admin UI list and detail page show "Managed by kubernetes-operator" with that reference.
+      - The allowed user reaches the Service on the application's own hostname.
+      - After the deletion the application is gone from the Admin API and from the launcher.
+    spec: scenarios/kubernetes/operator-application.spec.ts
+
+  - id: kubernetes.in-cluster-ray-group
+    title: A ray group whose rays the operator runs in the cluster shows its rays online
+    requirements: [FR-ADM-08, FR-CON-01]
+    status: active
+    level: smoke
+    roles: [system-admin]
+    needs: [kubernetes-operator]
+    covers:
+      pages: [/ray-groups, /rays]
+    given: A RayGroup custom resource with spec.rays exists (the example of deploy/kubernetes/operator); the operator runs its rays as a StatefulSet and enrolls them itself with single-use tokens.
+    steps:
+      - System Administrator finds the ray groups that the Kubernetes operator manages and opens the one whose rays run in the cluster.
+      - System Administrator opens the list of rays.
+    expect:
+      - The ray group's detail page shows "Managed by kubernetes-operator" with the RayGroup's reference.
+      - At least one of its rays is online, and every ray of the group carries the host name of its pod, <RayGroup name>-ray-<ordinal>.
+      - The rays list shows those rays as online.
+    spec: scenarios/kubernetes/in-cluster-ray-group.spec.ts
+
+  - id: kubernetes.ingress-application
+    title: A stock Ingress of the zeroray class publishes a Service, and one without a policy publishes nothing
+    requirements: [FR-ADM-09, FR-ACC-02, FR-POL-01]
+    status: active
+    level: full
+    roles: [system-admin, user-allowed]
+    needs: [kubernetes-operator, kit-hook, app-routing]
+    covers:
+      pages: [/applications]
+    given: The Ingress adapter runs with the example ZeroRayIngressParameters, which admit the namespace of the examples and default to its RayGroup with in-cluster rays (ADR-0085 decision 11).
+    steps:
+      - A namespace user applies a run-scoped Ingress of class zeroray with the host <slug>.<base domain>, the policy annotation of the example AccessPolicy and the named port of the Service hello.
+      - System Administrator opens the generated application in the admin UI.
+      - The allowed user opens it from the portal launcher.
+      - The namespace user applies a second run-scoped Ingress without the policy annotation.
+      - The namespace user deletes both Ingresses.
+    expect:
+      - The Ingress generates the Application <ingress>-<slug>, published at <slug>.<base domain> with the policy of the annotation and managed_by naming the Kubernetes operator.
+      - The allowed user reaches the Service through it.
+      - The Ingress without a policy gets the Warning Event RejectedPolicy and publishes no application.
+      - After the deletion the generated application is gone from the Admin API.
+    spec: scenarios/kubernetes/ingress-application.spec.ts
+
+  - id: kubernetes.managed-edit-corrected
+    title: An admin UI change to an operator-managed application is warned about, explained and corrected by the operator
+    requirements: [FR-ADM-08, FR-ADM-03]
+    owner: { ws: 7, agent: admin-ui-engineer }
+    status: active
+    level: full
+    roles: [system-admin]
+    needs: [kubernetes-operator, kit-hook]
+    covers:
+      pages: [/applications]
+    given: The admin UI warns before it changes a managed resource and explains where to change it (ADR-0085 owner decision 1); the operator corrects drift at its next sync (one minute on k3d).
+    steps:
+      - A namespace user applies a run-scoped Application custom resource and waits until it is Ready.
+      - System Administrator opens it in the admin UI and reads the help of the managed notice.
+      - System Administrator renames it in the admin UI and confirms the warning.
+      - System Administrator waits for the operator's next sync.
+    expect:
+      - The notice names the Kubernetes operator and the custom resource (kind, namespace and name), and says that changes made here are corrected.
+      - The save waits for the warning; after the confirmation the new name is stored (audited as the administrator's change).
+      - Within the sync period the operator writes the declared name back with If-Match and records the Event DriftCorrected on the custom resource; the marker is unchanged.
+    spec: scenarios/kubernetes/managed-edit-corrected.spec.ts

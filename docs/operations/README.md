@@ -20,6 +20,7 @@ state which of those gaps the release still has.
 | [monitoring.md](monitoring.md) | The observability listener, Prometheus and Grafana, Zabbix, the built-in dashboard |
 | [siem.md](siem.md) | The audit log, chain verification, SIEM export over syslog |
 | [data-plane-join-tokens.md](data-plane-join-tokens.md) | Data plane join tokens and recovering from a compromised replica |
+| [Kubernetes operator guide](../manuals/kubernetes-operator.md) | The Kubernetes operator: install, API tokens, custom resources, in-cluster rays, ownership and drift, the Ingress adapter, troubleshooting |
 
 Conventions in these guides:
 

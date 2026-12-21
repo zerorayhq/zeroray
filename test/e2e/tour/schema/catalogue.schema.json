@@ -48,7 +48,8 @@
         "target-account",
         "long-running",
         "prometheus-operator",
-        "single-node-front"
+        "single-node-front",
+        "kubernetes-operator"
       ]
     },
     "browser": { "enum": ["chrome", "firefox", "edge", "webkit"] },
