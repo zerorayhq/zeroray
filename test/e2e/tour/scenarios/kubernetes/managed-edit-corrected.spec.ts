@@ -6,7 +6,10 @@
 import { expect, feature } from '../../framework';
 import { applyApplication, deleteObject, events, operatorTool, reference, type ManagedApp } from './k8s';
 
-feature('kubernetes.managed-edit-corrected', async ({ admin, profile, name, step, since, cleanup }) => {
+feature('kubernetes.managed-edit-corrected', async ({ admin, profile, name, step, since, cleanup, info }) => {
+  // Operator applies and resyncs can take minutes; the polls' own messages
+  // must fire before the generic test timeout.
+  info.setTimeout(12 * 60_000);
   const sys = await admin('system-admin');
   const crName = name('k8s-drift');
   const id = await step(1, async () => {

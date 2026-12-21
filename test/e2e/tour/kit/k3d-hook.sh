@@ -233,9 +233,10 @@ k8s_kind() {
 }
 
 # k8s_wait_ready <name>: the Application is Ready within 240 seconds.
+# k8s_wait_ready <application> [seconds, default 240]
 k8s_wait_ready() {
-  local i st
-  for ((i = 0; i < 240; i += 3)); do
+  local i st limit=${2:-240}
+  for ((i = 0; i < limit; i += 3)); do
     st=$(kube -n "$K8S_NS" get "applications.zeroray.io/$1" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
     [[ "$st" == True ]] && return 0
     sleep 3
@@ -299,13 +300,14 @@ EOF
 k8s_ingress_app() {
   local name=${1:-} i app=""
   k8s_run "$name" >/dev/null
-  for ((i = 0; i < 240; i += 3)); do
+  # Both waits together stay below the 360 s limit of the hook call.
+  for ((i = 0; i < 120; i += 3)); do
     app=$(kube -n "$K8S_NS" get applications.zeroray.io -l "zeroray.io/ingress=$name" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
     [[ -n "$app" ]] && break
     sleep 3
   done
   [[ -n "$app" ]] || hook_die "Ingress $name generated no Application (Events: $(k8s_events ingress "$name" Warning | tr '\n' ' '))"
-  k8s_wait_ready "$app"
+  k8s_wait_ready "$app" $((300 - i))
   printf '%s %s\n' "$app" "$(kube -n "$K8S_NS" get "applications.zeroray.io/$app" -o jsonpath='{.status.id}')"
 }
 

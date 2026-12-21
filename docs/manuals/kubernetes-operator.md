@@ -166,7 +166,7 @@ denied.
 **Rotation.** Create a new token, replace the Secret's value and delete the old token. The operator reads the
 Secrets again every 30 seconds (`tokens.refreshInterval`), so no restart is needed. It exposes each token's
 expiry as the metric `zeroray_operator_api_token_expiry_timestamp_seconds{role}` and emits the warning Event
-`TokenExpiring` on the custom resources it reconciles with that token, once a day from 30 days before expiry.
+`TokenExpiring` on one custom resource of that kind per day, from 30 days before expiry, and logs it at warn level.
 
 **Custody.** One operator pod holds both tokens. Whoever compromises that pod, or can read Secrets in the
 operator's namespace, holds both roles: inside the operator the split is a split of authority by kind, not of

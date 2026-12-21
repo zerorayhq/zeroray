@@ -8,7 +8,10 @@ import { expect, feature } from '../../framework';
 import { kitHook, echoApp } from '../../framework/kit';
 import { baseDomain, deleteObject, events, managedInUi, openFromLauncher, operatorTool, reference, waitGone, type ManagedApp } from './k8s';
 
-feature('kubernetes.ingress-application', async ({ admin, user, profile, apps, name, step, cleanup }) => {
+feature('kubernetes.ingress-application', async ({ admin, user, profile, apps, name, step, cleanup, info }) => {
+  // Operator applies and resyncs can take minutes; the polls' own messages
+  // must fire before the generic test timeout.
+  info.setTimeout(12 * 60_000);
   const sys = await admin('system-admin');
   const base = await baseDomain(sys.api);
   const ingress = name('k8s-ing');
