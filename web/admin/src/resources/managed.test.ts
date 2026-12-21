@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { managedBy } from "./managed.ts";
+import { managedBy, managedSource } from "./managed.ts";
 
 const marker = { tool: "kubernetes-operator", id: "prod-cluster/apps/Application/wiki" };
 
@@ -22,4 +22,26 @@ test("FR-ADM-03: no form field writes the marker, so no patch can carry a partia
     assert.doesNotMatch(source, /path:\s*"managed_by/);
     assert.doesNotMatch(source, /\bmanaged_by\s*:/);
   }
+});
+
+test("FR-ADM-08: managedSource reads the Kubernetes operator's and the OpenTofu provider's references", () => {
+  assert.deepEqual(managedSource(marker), {
+    tool: "kubernetes-operator",
+    instance: "prod-cluster",
+    namespace: "apps",
+    kind: "Application",
+    name: "wiki",
+  });
+  assert.deepEqual(managedSource({ tool: "kubernetes-operator", id: "prod-1a2b//ClusterAccessPolicy/operations" }), {
+    tool: "kubernetes-operator",
+    instance: "prod-1a2b",
+    namespace: "",
+    kind: "ClusterAccessPolicy",
+    name: "operations",
+  });
+  assert.deepEqual(managedSource({ tool: "opentofu", id: "infra-prod" }), { tool: "opentofu", configuration: "infra-prod" });
+  assert.equal(managedSource({ tool: "kubernetes-operator", id: "not/a/reference" }), undefined);
+  assert.equal(managedSource({ tool: "kubernetes-operator" }), undefined);
+  assert.equal(managedSource({ tool: "other-tool", id: "a/b/c/d" }), undefined);
+  assert.equal(managedSource(undefined), undefined);
 });

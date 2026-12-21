@@ -120,6 +120,9 @@ export const cs: Record<MessageKey, string> = {
   "managed.confirmDelete": "Tento prostředek spravuje {tool}. Příští synchronizace nástroje {tool} smazání vrátí, například tím, že prostředek vytvoří znovu.",
   "managed.saveAnyway": "Přesto uložit",
   "managed.deleteAnyway": "Přesto smazat",
+  "managed.help.kubernetes": "Operátor pro Kubernetes (instance {instance}) udržuje tento prostředek v souladu s vlastním prostředkem {kind} {name} ve jmenném prostoru {namespace}. Měňte tento vlastní prostředek, například ve svém repozitáři GitOps: operátor změny provedené zde při příští synchronizaci opraví.",
+  "managed.help.kubernetesCluster": "Operátor pro Kubernetes (instance {instance}) udržuje tento prostředek v souladu s vlastním prostředkem celého clusteru {kind} {name}. Měňte tento vlastní prostředek, například ve svém repozitáři GitOps: operátor změny provedené zde při příští synchronizaci opraví.",
+  "managed.help.opentofu": "Poskytovatel OpenTofu spravuje tento prostředek v konfiguraci s managed_by_id {configuration}. Měňte ho tam: příští plan ukáže změny provedené zde jako rozdíl a příští apply je vrátí.",
 
   "conflict.title": "Mezitím to změnil někdo jiný",
   "conflict.intro": "Vaše změny nebyly uloženy, protože jiný správce mezitím uložil novější verzi.",

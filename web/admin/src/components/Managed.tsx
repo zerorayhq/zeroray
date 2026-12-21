@@ -2,11 +2,13 @@
 // and ray groups, and the confirmation before such a resource is changed
 // (ADR-0085 decision 8, FR-ADM-03). The Admin API does not block writes to a
 // managed resource; the admin UI warns that the tool's next sync overwrites
-// the change and asks for an explicit confirmation.
+// the change and asks for an explicit confirmation. For the Kubernetes
+// operator and the OpenTofu provider the notice also says where the
+// resource is declared (FR-ADM-08, issue #316).
 import { useState, type ReactNode } from "react";
 import { Alert, Badge, Button, Dialog } from "@zeroray/ui-kit";
 import { useI18n } from "../i18n/I18nProvider.tsx";
-import { managedBy, type ManagedBy } from "../resources/managed.ts";
+import { managedBy, managedSource, type ManagedBy } from "../resources/managed.ts";
 
 /** List cell: the tool as a badge and the tool's reference under it. */
 export function ManagedCell({ item }: { item: unknown }) {
@@ -34,7 +36,24 @@ export function ManagedNotice({ item }: { item: unknown }) {
         </p>
       ) : null}
       <p>{t("managed.notice", { tool: m.tool })}</p>
+      <ManagedHelp marker={m} />
     </Alert>
+  );
+}
+
+/** Context help: where a resource of a known tool is declared and changed. */
+function ManagedHelp({ marker }: { marker: ManagedBy }) {
+  const { t } = useI18n();
+  const src = managedSource(marker);
+  if (!src) return null;
+  let text: string;
+  if (src.tool === "opentofu") text = t("managed.help.opentofu", { configuration: src.configuration });
+  else if (src.namespace === "") text = t("managed.help.kubernetesCluster", { kind: src.kind, name: src.name, instance: src.instance });
+  else text = t("managed.help.kubernetes", { kind: src.kind, name: src.name, namespace: src.namespace, instance: src.instance });
+  return (
+    <p className="managed-help" data-testid="managed-help">
+      {text}
+    </p>
   );
 }
 

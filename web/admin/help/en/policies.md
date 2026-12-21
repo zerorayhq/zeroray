@@ -13,3 +13,5 @@ If someone else saved the policy while you were editing, you are asked how to me
 - The **Temporary access** rule is true while the user holds an approved temporary grant and lets eligible users request access in the portal. **Maximum duration** limits the request (default 8 hours, at most 720). The dry-run can assume an active grant and shows whether the user could request access.
 
 An entry marked **Managed by** *tool* is kept in step by that tool, for example the Kubernetes operator; the tool's reference is shown next to it. Make lasting changes in the tool: its next sync overwrites changes made here, so the admin UI asks for confirmation before it saves or deletes such an entry. A marker whose tool no longer exists can be cleared or handed over to another tool only through the Admin API, not in the admin UI.
+
+For the Kubernetes operator the reference is *instance*/*namespace*/*kind*/*name* of the custom resource that declares the entry (the namespace is empty for a ClusterAccessPolicy), and the notice on the detail page names that custom resource; for the OpenTofu provider it is the `managed_by_id` of its configuration.
