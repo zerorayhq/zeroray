@@ -1,0 +1,20 @@
+# An HTTP application at hello.<base-domain> for the Service hello of the namespace (port 8080), published
+# through the in-cluster rays of the RayGroup web and assigned the AccessPolicy engineering. The operator
+# writes it with the System Administrator token and assigns the policy with the Policy Administrator token.
+apiVersion: zeroray.io/v1alpha1
+kind: Application
+metadata:
+  name: hello
+  namespace: web-team
+spec:
+  name: Hello
+  description: Published by the Kubernetes operator.
+  slug: hello
+  protocol: http
+  target:
+    host: hello.web-team.svc.cluster.local
+    port: 8080
+  rayGroupRef:
+    name: web
+  policyRef:
+    name: engineering

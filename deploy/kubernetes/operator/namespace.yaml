@@ -1,0 +1,12 @@
+# The namespace of the examples. The operator watches it when it is listed in the chart value
+# watchNamespaces (or with clusterWide). The two labels are consent that a cluster administrator gives:
+# zeroray.io/tenant admits the namespace to the ClusterAccessPolicy web-operations
+# (clusteraccesspolicy.yaml), and zeroray.io/ingress-allowed admits it to the Ingress class zeroray
+# (zerorayingressparameters.yaml).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: web-team
+  labels:
+    zeroray.io/tenant: "true"
+    zeroray.io/ingress-allowed: "true"

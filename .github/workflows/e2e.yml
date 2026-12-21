@@ -76,8 +76,14 @@ jobs:
       # The Kubernetes operator (ADR-0085 decision 12, FR-ADM-08): installed
       # with the chart (operator.enabled) on the same cluster, custom
       # resources checked in the Admin API with their managed_by marker,
-      # drift correction, the name and policy guards, deletion and Retain.
-      - name: Kubernetes operator on k3d (FR-ADM-08)
+      # drift correction, the name and policy guards, deletion and Retain,
+      # in-cluster rays, the Ingress adapter and the examples of the operator
+      # guide (deploy/kubernetes/operator). OPERATOR_FOR_TOUR keeps the
+      # operator and the examples installed for the feature tour (area
+      # kubernetes, issue #316); the step after the tour removes them.
+      - name: Kubernetes operator on k3d (FR-ADM-08, FR-ADM-09)
+        env:
+          OPERATOR_FOR_TOUR: "1"
         run: deploy/ci/k3d-operator.sh || { ci/scripts/k3d-diagnostics.sh operator; exit 1; }
       # The ray image's guacd with Ed25519, ECDSA and RSA host key pins and a
       # wrong pin against the sample SSH target (ADR-0050 decision 11,
@@ -174,6 +180,14 @@ jobs:
             done
             exit "$rc"
           fi
+      # The operator and its examples stayed for the tour: delete the
+      # examples (and what the tour left) through the operator, require
+      # nothing of them left in the Admin API, switch the operator off and
+      # revoke its tokens, so the drill sees the installation as the install
+      # left it.
+      - name: Kubernetes operator off after the tour
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: deploy/ci/k3d-operator.sh down || { ci/scripts/k3d-diagnostics.sh operator; exit 1; }
       # Back up, delete the installation, restore into a new one, and
       # require a recording made by the tour before the backup to replay
       # with the same bytes and a passed integrity check, the rays to come

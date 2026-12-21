@@ -1,0 +1,18 @@
+# Parameters of the IngressClass zeroray that the chart creates with ingress.enabled=true. The cluster
+# administrator creates this object once: Ingresses of namespaces labelled zeroray.io/ingress-allowed=true
+# may publish through the RayGroup web of their own namespace (unless they name another one), may use the
+# ClusterAccessPolicy web-operations (which must admit their namespace too), and report the data plane's
+# public address in their status. Replace tunnel.access.example.com with that address.
+apiVersion: zeroray.io/v1alpha1
+kind: ZeroRayIngressParameters
+metadata:
+  name: zeroray
+spec:
+  allowedNamespaces:
+    matchLabels:
+      zeroray.io/ingress-allowed: "true"
+  defaultRayGroupRef:
+    name: web
+  clusterAccessPolicies:
+  - web-operations
+  statusHostname: tunnel.access.example.com
