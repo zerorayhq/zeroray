@@ -5,7 +5,9 @@ The ZeroRay Kubernetes operator (ADR-0085, FR-ADM-08). It reconciles the custom 
 Admin API v1, and talks to ZeroRay only over that API. The reconcile logic lives in `internal/operator`.
 
 A `RayGroup` with `spec.rays` also runs its rays in the cluster and enrolls them itself (see "In-cluster
-rays" below). The Ingress adapter (#315) is a later phase.
+rays" below). With `operator.ingress.enabled` the Ingress adapter turns Ingresses of an IngressClass with the
+controller `zeroray.io/ingress-controller` into operator-owned `Application` objects (see "Ingress adapter"
+below, FR-ADM-09).
 
 ## Running
 
@@ -51,6 +53,8 @@ win. Every scalar also accepts `<NAME>_FILE`.
 | `ZERORAY_OPERATOR_RAYS_NETWORK_POLICY_DNS_TO` | `operator.rays.network_policy.dns.to` | `kube-system` pods `k8s-app: kube-dns` | File only. NetworkPolicy peers of the cluster DNS (Kubernetes field names). |
 | `ZERORAY_OPERATOR_RAYS_NETWORK_POLICY_DATA_PLANE_PORTS` | `operator.rays.network_policy.data_plane.ports` | `443` | Tunnel endpoint ports (TCP). NetworkPolicies see the pod port after a Service's translation, so an in-cluster data plane also needs its pod port (`10443` in the `zeroray` chart). |
 | `ZERORAY_OPERATOR_RAYS_NETWORK_POLICY_DATA_PLANE_TO` | `operator.rays.network_policy.data_plane.to` | any destination | File only. NetworkPolicy peers of the tunnel endpoint. The default admits any destination on the data plane ports; set it to the data plane's address (`ipBlock`) or pods (`namespaceSelector`, `podSelector`) to harden the rays' egress. |
+| `ZERORAY_OPERATOR_INGRESS_ENABLED` | `operator.ingress.enabled` | `false` | The Ingress adapter (ADR-0085 decision 11). `false`: the operator neither watches Ingresses, IngressClasses, Services and `ZeroRayIngressParameters` nor writes Applications for them (the chart's `ingress.enabled=false` also drops those permissions). |
+| `ZERORAY_OPERATOR_INGRESS_CLUSTER_DOMAIN` | `operator.ingress.cluster_domain` | `cluster.local` | Cluster DNS domain of the targets: a backend Service becomes `<service>.<namespace>.svc.<cluster domain>`. |
 
 At least one token Secret is required. A kind whose token is missing reports `Synced=False`, reason
 `Forbidden`, and is not written (ADR-0085 decision 7). Such an object gets no finalizer, so it can always be
@@ -156,6 +160,54 @@ no new token is issued, and the pod restarts in a loop. Recover by revoking the 
 token, with which the pod enrolls again. Deleting the pod's identity volume (`state-<pod>`, then the pod)
 has the same effect.
 
+## Ingress adapter
+
+With `operator.ingress.enabled` (chart value `ingress.enabled`) an `Ingress` (`networking.k8s.io/v1`) whose
+`ingressClassName` names an IngressClass with `spec.controller: zeroray.io/ingress-controller` publishes its
+backend Services as ZeroRay applications (ADR-0085 decision 11, FR-ADM-09). The IngressClass names a
+cluster-scoped `ZeroRayIngressParameters` in `spec.parameters` (allowed namespaces, default ray group, usable
+ClusterAccessPolicies, status host name); the mapping, the annotations and every guard are listed in
+[`api/crd/README.md`](../../api/crd/README.md#ingress-adapter).
+
+- **One Application per host rule**, named `<ingress>-<slug>` in the Ingress's namespace, labelled
+  `zeroray.io/ingress: <ingress>` and controlled by the Ingress (owner reference with `blockOwnerDeletion`), so
+  Kubernetes deletes it with the Ingress and the Application reconciler then deletes the application in
+  ZeroRay. The Application reconciler does all Admin API work, with the consent checks of decisions 3.1 and
+  3.2; the adapter itself only reads `base_domain` from `GET /settings` (at most once a minute).
+- **The Ingress is the declared state.** A change made to a generated Application is put back, and an
+  Application whose host rule is gone is deleted.
+- **Guards.** The Ingress is checked as a whole; a violation rejects it with a warning Event whose reason
+  names the rule (`RejectedParameters`, `RejectedNamespace`, `RejectedHost`, `RejectedPath`, `RejectedBackend`,
+  `RejectedPolicy`, `RejectedRayGroup`, `RejectedProtocol`, `RejectedAnnotation`, `RejectedConflict`). A rejected
+  Ingress publishes nothing, the Applications it generated before are deleted, and its status is cleared. An
+  Ingress without `zeroray.io/policy` therefore never publishes, and an annotation removed later unpublishes
+  (section 7.4 rule 5).
+- **Other Events on the Ingress:** `Published` (Applications written), `ApplicationRemoved`, `TLSIgnored`
+  (warning, once per generation of the Ingress: `spec.tls` is ignored, the data plane terminates TLS),
+  `ServicePortUnresolved` (warning: a named port whose Service or port is missing; that rule's Application
+  keeps its current target (Service and port), or is not created yet, until it resolves, while the other rules, removed hosts and
+  every other change are applied) and `ApplicationNotSynced`
+  (warning, once per change: a generated Application reports `Synced=False`, for example a slug that another
+  application has, the API's `409`).
+- **Status.** `status.loadBalancer.ingress[0].hostname` is the parameters' `statusHostname` for an accepted
+  Ingress and empty otherwise; it is never the application's own host name.
+- **Conflicts.** An Ingress rejected with `RejectedConflict` is checked again every 30 seconds, so it publishes
+  soon after the other Application is gone. Generated names can collide between Ingresses of one namespace:
+  Ingress `a` with host `b-c.<base>` and Ingress `a-b` with host `c.<base>` both generate `a-b-c`, and the
+  second is rejected with `RejectedConflict`.
+- An Ingress of another class, or without `ingressClassName`, is not touched; one that leaves the class (or
+  whose IngressClass is deleted) loses its generated Applications and the status address the adapter wrote.
+  The deprecated annotation `kubernetes.io/ingress.class` is not read.
+- **Secrets.** `zeroray.io/ca-bundle-secret` names any Secret of the Ingress's namespace, and the operator
+  reads it. Whoever may edit Ingresses in a namespace may therefore use that namespace's Secrets as CA
+  bundles; grant Ingress editing accordingly.
+- **Orphaning.** `kubectl delete ingress --cascade=orphan` keeps the generated Applications, so their
+  applications stay published in ZeroRay. Delete the Applications too (label `zeroray.io/ingress=<ingress>`).
+- Only Ingresses of the watched namespaces are seen. The IngressClass and its parameters are installed by the
+  cluster administrator (the chart's `ingress.enabled` creates the IngressClass; the parameters object is
+  created separately, because a chart cannot create a custom resource of a CRD it installs in the same
+  release).
+
 ## Kubernetes permissions
 
 | API group | Resource | Verbs | Scope |
@@ -175,10 +227,18 @@ has the same effect.
 | `events.k8s.io` | `events` | create, patch | watched namespaces (and `default` for cluster-scoped objects) |
 | core | `events` | create, patch | watched namespaces (and `default`; the event recorder's fallback) |
 | `coordination.k8s.io` | `leases` | get, create, update | operator namespace |
+| `networking.k8s.io` | `ingresses` | get, list, watch | watched namespaces (Ingress adapter) |
+| `networking.k8s.io` | `ingresses/status` | get, update, patch | watched namespaces (Ingress adapter) |
+| `networking.k8s.io` | `ingresses/finalizers` | update | watched namespaces (Ingress adapter: owner references with `blockOwnerDeletion`) |
+| `zeroray.io` | `applications` | create, delete | watched namespaces (Ingress adapter: generated Applications) |
+| core | `services` | get, list, watch | watched namespaces (Ingress adapter: named ports) |
+| `networking.k8s.io` | `ingressclasses` | get, list, watch | cluster (Ingress adapter) |
+| `zeroray.io` | `zerorayingressparameters` | get, list, watch | cluster (Ingress adapter) |
 
 `update` on the custom resources adds and removes the finalizer `zeroray.io/finalizer`. With
 `operator.rays.enabled: false` the in-cluster ray rows (`secrets` create, update, delete; `statefulsets`;
-`services`; `networkpolicies`; `persistentvolumeclaims`; `raygroups/finalizers`) are not needed.
+`services`; `networkpolicies`; `persistentvolumeclaims`; `raygroups/finalizers`) are not needed. Without
+`operator.ingress.enabled` the Ingress adapter rows are not needed.
 
 **The `status` subresource is the operator's alone.** The operator trusts `.status.id` of its own custom
 resources, so no user role may be granted `*/status` (or `applications/status`, `accesspolicies/status`,

@@ -24,6 +24,39 @@ type WidgetList struct {
 	Items []Widget `json:"items"`
 }
 
+// WidgetParameters is a custom resource of kind WidgetParameters (Cluster). Parameters without an Admin API
+// resource.
+type WidgetParameters struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec WidgetParametersSpec `json:"spec"`
+}
+
+// WidgetParametersList is a list of WidgetParameters objects.
+type WidgetParametersList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []WidgetParameters `json:"items"`
+}
+
+// IngressRayGroupReference: The ray group of Ingresses without the annotation zeroray.io/ray-group: `name` of
+// a RayGroup, or `id` of an external ray group; exactly one of the two. A RayGroup is used only by Ingresses
+// of its own namespace (`namespace` absent means the Ingress's namespace), and an external ray group only
+// where the operator configuration admits the Ingress's namespace; otherwise the Ingress is rejected.
+type IngressRayGroupReference struct {
+	// Namespace of the RayGroup. Absent: the namespace of each Ingress.
+	Namespace string `json:"namespace,omitempty"`
+
+	// Name of a RayGroup.
+	Name string `json:"name,omitempty"`
+
+	// ID of an external ray group, one that no custom resource manages. The operator configuration must list it
+	// for the Ingress's namespace (external_ray_groups), otherwise the Ingress is rejected.
+	ID string `json:"id,omitempty"`
+}
+
 // KeySelector: A key of a Secret in the namespace of the custom resource.
 type KeySelector struct {
 	// Name of the Secret.
@@ -71,6 +104,30 @@ type WidgetAuth struct {
 
 // WidgetCreds: All members are write-only, so nothing set inline is kept.
 type WidgetCreds struct {
+}
+
+// WidgetParametersSpec: Parameters of an IngressClass of the controller zeroray.io/ingress-controller
+// (ADR-0085 decision 11). Set by the cluster administrator.
+type WidgetParametersSpec struct {
+	// The namespaces whose Ingresses of this class may publish applications. Absent admits no namespace; an
+	// empty selector admits every namespace. Ingresses of other namespaces are rejected with an Event.
+	AllowedNamespaces *metav1.LabelSelector `json:"allowedNamespaces,omitempty"`
+
+	// The ray group of Ingresses without the annotation zeroray.io/ray-group: `name` of a RayGroup, or `id` of
+	// an external ray group; exactly one of the two. A RayGroup is used only by Ingresses of its own namespace
+	// (`namespace` absent means the Ingress's namespace), and an external ray group only where the operator
+	// configuration admits the Ingress's namespace; otherwise the Ingress is rejected.
+	DefaultRayGroupRef *IngressRayGroupReference `json:"defaultRayGroupRef,omitempty"`
+
+	// Names of the ClusterAccessPolicies that Ingresses of this class may name in zeroray.io/policy (as
+	// cluster/<name>). Each policy's own spec.allowedNamespaces must admit the Ingress's namespace too.
+	// AccessPolicies of the Ingress's own namespace need no entry.
+	ClusterAccessPolicies []string `json:"clusterAccessPolicies,omitempty"`
+
+	// Host name written to status.loadBalancer.ingress[].hostname of every accepted Ingress, normally the public
+	// address of the data plane. Absent: the status stays empty. Never the application's own host name, so DNS
+	// automation does not point a name at itself.
+	StatusHostname string `json:"statusHostname,omitempty"`
 }
 
 // WidgetSpec: Desired state: the Admin API `WidgetCreate` body (ADR-0085 decision 4). API members keep their

@@ -83,6 +83,24 @@ type RayGroupList struct {
 	Items []RayGroup `json:"items"`
 }
 
+// ZeroRayIngressParameters is a custom resource of kind ZeroRayIngressParameters (Cluster). Parameters of an
+// IngressClass whose controller is zeroray.io/ingress-controller (the Ingress adapter of the ZeroRay
+// operator, ADR-0085 decision 11). An IngressClass names one in spec.parameters.
+type ZeroRayIngressParameters struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec ZeroRayIngressParametersSpec `json:"spec"`
+}
+
+// ZeroRayIngressParametersList is a list of ZeroRayIngressParameters objects.
+type ZeroRayIngressParametersList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []ZeroRayIngressParameters `json:"items"`
+}
+
 // AccessPolicySpec: Desired state: the Admin API `PolicyCreate` body (ADR-0085 decision 4). API members keep
 // their snake_case names; members the operator resolves itself are camelCase. An absent member means the
 // API's default.
@@ -365,6 +383,22 @@ type InClusterRays struct {
 	Scheduling *InClusterRayScheduling `json:"scheduling,omitempty"`
 }
 
+// IngressRayGroupReference: The ray group of Ingresses without the annotation zeroray.io/ray-group: `name` of
+// a RayGroup, or `id` of an external ray group; exactly one of the two. A RayGroup is used only by Ingresses
+// of its own namespace (`namespace` absent means the Ingress's namespace), and an external ray group only
+// where the operator configuration admits the Ingress's namespace; otherwise the Ingress is rejected.
+type IngressRayGroupReference struct {
+	// Namespace of the RayGroup. Absent: the namespace of each Ingress.
+	Namespace string `json:"namespace,omitempty"`
+
+	// Name of a RayGroup.
+	Name string `json:"name,omitempty"`
+
+	// ID of an external ray group, one that no custom resource manages. The operator configuration must list it
+	// for the Ingress's namespace (external_ray_groups), otherwise the Ingress is rejected.
+	ID string `json:"id,omitempty"`
+}
+
 // KeySelector: A key of a Secret in the namespace of the custom resource.
 type KeySelector struct {
 	// Name of the Secret.
@@ -492,4 +526,28 @@ type ValuesFromVersion struct {
 
 	// resourceVersion of the Secret or ConfigMap.
 	ResourceVersion string `json:"resourceVersion,omitempty"`
+}
+
+// ZeroRayIngressParametersSpec: Parameters of an IngressClass of the controller zeroray.io/ingress-controller
+// (ADR-0085 decision 11). Set by the cluster administrator.
+type ZeroRayIngressParametersSpec struct {
+	// The namespaces whose Ingresses of this class may publish applications. Absent admits no namespace; an
+	// empty selector admits every namespace. Ingresses of other namespaces are rejected with an Event.
+	AllowedNamespaces *metav1.LabelSelector `json:"allowedNamespaces,omitempty"`
+
+	// The ray group of Ingresses without the annotation zeroray.io/ray-group: `name` of a RayGroup, or `id` of
+	// an external ray group; exactly one of the two. A RayGroup is used only by Ingresses of its own namespace
+	// (`namespace` absent means the Ingress's namespace), and an external ray group only where the operator
+	// configuration admits the Ingress's namespace; otherwise the Ingress is rejected.
+	DefaultRayGroupRef *IngressRayGroupReference `json:"defaultRayGroupRef,omitempty"`
+
+	// Names of the ClusterAccessPolicies that Ingresses of this class may name in zeroray.io/policy (as
+	// cluster/<name>). Each policy's own spec.allowedNamespaces must admit the Ingress's namespace too.
+	// AccessPolicies of the Ingress's own namespace need no entry.
+	ClusterAccessPolicies []string `json:"clusterAccessPolicies,omitempty"`
+
+	// Host name written to status.loadBalancer.ingress[].hostname of every accepted Ingress, normally the public
+	// address of the data plane. Absent: the status stays empty. Never the application's own host name, so DNS
+	// automation does not point a name at itself.
+	StatusHostname string `json:"statusHostname,omitempty"`
 }

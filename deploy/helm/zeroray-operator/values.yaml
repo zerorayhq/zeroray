@@ -142,6 +142,26 @@ rays:
       ports: [443]
       to: []
 
+# Ingress adapter (ADR-0085 decision 11, FR-ADM-09), off by default. On, the
+# chart creates the IngressClass className with the controller
+# zeroray.io/ingress-controller, and the operator turns every Ingress of that
+# class in a watched namespace into Applications (one per host rule). The
+# IngressClass names the cluster-scoped ZeroRayIngressParameters
+# "parameters", which the cluster administrator creates after the install
+# (a chart cannot create a custom resource of a CRD it installs in the same
+# release; example: api/crd/examples/zerorayingressparameters.yaml). Until it
+# exists every Ingress of the class is rejected (RejectedParameters).
+# For this the operator may read Ingresses, IngressClasses, Services and the
+# parameters, write Ingress status, and create and delete Applications in
+# every watched namespace.
+ingress:
+  enabled: false
+  className: zeroray
+  # Name of the ZeroRayIngressParameters the IngressClass names.
+  parameters: zeroray
+  # Cluster DNS domain of the targets (<service>.<namespace>.svc.<domain>).
+  clusterDomain: cluster.local
+
 leaderElection:
   enabled: true
 

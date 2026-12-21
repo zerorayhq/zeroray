@@ -112,3 +112,81 @@ const (
 // objects such as ClusterAccessPolicy (ADR-0085, amendments of 2026-12-19,
 // item 9).
 const EventNamespaceClusterScoped = "default"
+
+// The Ingress adapter (ADR-0085 decision 11, FR-ADM-09): an Ingress whose
+// IngressClass names IngressController becomes one operator-owned
+// Application per host rule. The annotation reference is in api/crd/README.md.
+const (
+	// IngressController is spec.controller of the IngressClasses that the
+	// operator serves. Their spec.parameters name a ZeroRayIngressParameters.
+	IngressController = Group + "/ingress-controller"
+
+	// AnnotationPolicy (required) names the policy of the Ingress's
+	// applications: <name> of an AccessPolicy of the Ingress's namespace, or
+	// IngressPolicyClusterPrefix<name> of a ClusterAccessPolicy that the
+	// class's parameters list and that admits the namespace. Without it
+	// nothing is published (section 7.4 rule 5).
+	AnnotationPolicy = Group + "/policy"
+	// AnnotationRayGroup names the ray group: <name> of a RayGroup of the
+	// Ingress's namespace, or IngressRayGroupExternalPrefix<id> of an external
+	// ray group that the operator configuration admits for the namespace.
+	// Absent: defaultRayGroupRef of the class's parameters.
+	AnnotationRayGroup = Group + "/ray-group"
+	// AnnotationBackendProtocol is http (default) or https.
+	AnnotationBackendProtocol = Group + "/backend-protocol"
+	// AnnotationTLSVerify is true or false: http.tls_verify.
+	AnnotationTLSVerify = Group + "/tls-verify"
+	// AnnotationCABundleSecret names a Secret of the Ingress's namespace
+	// whose key IngressCABundleDefaultKey, or <secret>/<key>, holds
+	// http.ca_bundle_pem.
+	AnnotationCABundleSecret = Group + "/ca-bundle-secret"
+	// AnnotationName is the application's name (portal tile); absent: the slug.
+	AnnotationName = Group + "/name"
+	// AnnotationDescription is the application's description.
+	AnnotationDescription = Group + "/description"
+
+	// IngressPolicyClusterPrefix marks a ClusterAccessPolicy in AnnotationPolicy.
+	IngressPolicyClusterPrefix = "cluster/"
+	// IngressRayGroupExternalPrefix marks an external ray group ID in
+	// AnnotationRayGroup.
+	IngressRayGroupExternalPrefix = "external/"
+	// IngressCABundleDefaultKey is the Secret key of AnnotationCABundleSecret
+	// when the annotation names no key.
+	IngressCABundleDefaultKey = "ca.crt"
+	// LabelIngress on a generated Application names its Ingress.
+	LabelIngress = Group + "/ingress"
+)
+
+// Event reasons of the Ingress adapter, on the Ingress. Every rejection
+// names the rule it broke; a rejected Ingress publishes nothing, and the
+// Applications it generated before are deleted.
+const (
+	EventIngressRejectedParameters = "RejectedParameters"
+	EventIngressRejectedNamespace  = "RejectedNamespace"
+	EventIngressRejectedHost       = "RejectedHost"
+	EventIngressRejectedPath       = "RejectedPath"
+	EventIngressRejectedBackend    = "RejectedBackend"
+	EventIngressRejectedPolicy     = "RejectedPolicy"
+	EventIngressRejectedRayGroup   = "RejectedRayGroup"
+	EventIngressRejectedProtocol   = "RejectedProtocol"
+	EventIngressRejectedAnnotation = "RejectedAnnotation"
+	// EventIngressRejectedConflict: an Application of the generated name
+	// exists and is not controlled by this Ingress; it is left alone.
+	EventIngressRejectedConflict = "RejectedConflict"
+	// EventIngressTLSIgnored (warning): spec.tls is ignored, the data plane
+	// terminates TLS with the installation's certificate.
+	EventIngressTLSIgnored = "TLSIgnored"
+	// EventIngressServicePortUnresolved (warning): a named service port
+	// cannot be resolved yet; that rule's application keeps its current
+	// target Service and port (or is not created yet) while the rest of the Ingress applies.
+	EventIngressServicePortUnresolved = "ServicePortUnresolved"
+	// EventIngressPublished: the Ingress's Applications are created or
+	// updated.
+	EventIngressPublished = "Published"
+	// EventIngressApplicationRemoved: a generated Application was deleted,
+	// because the Ingress was rejected, lost a rule or left the class.
+	EventIngressApplicationRemoved = "ApplicationRemoved"
+	// EventIngressApplicationNotSynced (warning): a generated Application
+	// reports Synced=False, for example a slug that is already taken (409).
+	EventIngressApplicationNotSynced = "ApplicationNotSynced"
+)

@@ -340,6 +340,27 @@ func (a *AdminAPI) AssignPolicy(ctx context.Context, appID, etag string, policyI
 	return decode(a.c.AssignApplicationPolicyWithBody(ctx, rid, &admin.AssignApplicationPolicyParams{IfMatch: etag}, jsonType, r, ed))
 }
 
+// BaseDomain reads base_domain of GET /settings, which both operator roles
+// may read (section 5.9). The Ingress adapter publishes only hosts
+// <slug>.<base domain> (ADR-0085 decision 11, FR-ACC-02).
+//
+//nolint:bodyclose // decode closes every response body
+func (a *AdminAPI) BaseDomain(ctx context.Context, role Role) (string, error) {
+	ed, err := a.auth(role)
+	if err != nil {
+		return "", err
+	}
+	obj, _, err := decode(a.c.GetSettings(ctx, ed))
+	if err != nil {
+		return "", err
+	}
+	d, _ := obj["base_domain"].(string)
+	if d == "" {
+		return "", errors.New("GET /settings has no base_domain")
+	}
+	return strings.ToLower(strings.TrimSuffix(d, ".")), nil
+}
+
 // Principal is the caller as GET /me reports it.
 type Principal struct {
 	Type      string

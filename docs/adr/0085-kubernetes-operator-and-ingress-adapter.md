@@ -619,3 +619,67 @@ leave open; none changes a decision.
        none of them unless it is also a watched namespace. The chart value `rays.enabled=false` (operator
        `operator.rays.enabled: false`) leaves all of them out; the operator then neither watches nor writes
        these objects, and a RayGroup with `spec.rays` reports `InvalidSpec`.
+11. **Ingress adapter** settled with phase 4 (#315, WS0, WS1, WS12). They detail decision 11; none widens its
+    guards.
+    1. **The parameters kind.** `ZeroRayIngressParameters` is generated like the other kinds, from builtin
+       types (`adapter_kinds` in `coverage.yaml`), but has no status, no `Synced`/`Ready` conditions and no
+       Admin API version annotation, because it configures the adapter and has no Admin API counterpart.
+       `defaultRayGroupRef` is `{namespace, name}` or `{id}`; `namespace` is optional and means the Ingress's
+       namespace when absent, so one parameters object serves every admitted namespace with a RayGroup of the
+       same name. `statusHostname` is a DNS name. The chart creates the `IngressClass` (`ingress.enabled`,
+       never the cluster's default class) but not the parameters object, because a chart cannot create a
+       custom resource of a CRD that it installs in the same release; until the cluster administrator
+       creates it, every Ingress of the class is rejected with `RejectedParameters`.
+    2. **The whole Ingress is the unit.** Every rule is checked before anything is written. One violation
+       rejects the Ingress as a whole, its previously generated Applications are deleted (so a guard that
+       starts failing, such as withdrawn namespace consent, unpublishes) and its status address is cleared.
+       An Ingress that leaves the class (another `ingressClassName`, or none) loses its generated
+       Applications without an Event, because another controller now owns it. Each rejection is one Warning
+       Event whose reason names the guard (`RejectedParameters`, `RejectedNamespace`, `RejectedHost`,
+       `RejectedPath`, `RejectedBackend`, `RejectedPolicy`, `RejectedRayGroup`, `RejectedProtocol`,
+       `RejectedAnnotation`, `RejectedConflict`) and whose note starts with `Rule <rule>:`. An Ingress rejected
+       with `RejectedConflict` is checked again after 30 seconds, because removing the other Application
+       raises no event for the Ingress. Other Events: `Published`, `ApplicationRemoved`, `TLSIgnored` (once
+       per generation of the Ingress), `ServicePortUnresolved` and `ApplicationNotSynced` (the generated
+       Application's `Synced` condition is `False`, for example the API's `409` for a slug that is taken; once
+       per new reason and message).
+    3. **Generated Applications.** Each is named `<ingress>-<slug>` (shortened with a hash suffix when longer
+       than 253 characters), labelled `zeroray.io/ingress: <ingress>` and carries a controller owner reference
+       to the Ingress with `blockOwnerDeletion` (the chart grants `ingresses/finalizers` update for it). An
+       Application of that name that the Ingress does not control is never touched (`RejectedConflict`).
+       The Application reconciler publishes it like any other (marker, consent checks, conditions); the
+       adapter only keeps its spec and labels in line with the Ingress. `zeroray.io/name` and
+       `zeroray.io/description` apply to every rule of the Ingress.
+    4. **Annotations.** `zeroray.io/policy` is `<AccessPolicy>` or `cluster/<ClusterAccessPolicy>`; the policy
+       must exist and be of kind `policy`, and a cluster policy must be listed in `clusterAccessPolicies` and
+       admit the namespace. `zeroray.io/ray-group` is `<RayGroup>` of the Ingress's namespace or
+       `external/<ray group ID>`, which the operator configuration must admit for the namespace (decision 3.1);
+       the adapter does not require the RayGroup to exist, the generated Application reports it like any
+       other reference. `zeroray.io/backend-protocol` is `http` or `https`; anything else, including the
+       remote protocols, is `RejectedProtocol`. `zeroray.io/tls-verify` is `true` or `false`.
+       `zeroray.io/ca-bundle-secret` is `<secret>[/<key>]` (key default `ca.crt`) in the Ingress's namespace.
+    5. **Ports and hosts.** Every guard runs over every rule before any named Service port is resolved. A
+       named port that cannot be resolved yet (no Service, no such port) affects only its own rule, with a
+       `ServicePortUnresolved` warning and a retry: if the rule's generated Application exists, it keeps its
+       current `target.port` and gets the rest of the spec (policy, ray group, protocol, annotations); its
+       target host changes only when the backend Service is the same, so a new Service is never published on
+       the old Service's port number (the whole old target stays until the new port resolves); otherwise the rule is not published until the port resolves. The other rules are applied as
+       usual, and Applications of rules that the Ingress no longer has are deleted, so a Service that is
+       created after its Ingress does not unpublish anything and an unresolved port never keeps a removed
+       host published. The base domain is read with `GET /settings` (System Administrator token, Policy
+       Administrator token as fallback) and reused for one minute; host and slug comparisons are
+       case-insensitive. Two rules with the same host are `RejectedBackend`.
+    6. **Status.** `status.loadBalancer.ingress[0].hostname` is `statusHostname` while the Ingress is
+       accepted and publishes at least one rule, and empty otherwise. When an Ingress leaves the class or its IngressClass is deleted, the
+       adapter removes the status entries that equal the `statusHostname` of any `ZeroRayIngressParameters`
+       and leaves other entries alone.
+    7. **Configuration and permissions.** The adapter runs only with `operator.ingress.enabled` (chart value
+       `ingress.enabled`); `operator.ingress.cluster_domain` (default `cluster.local`) forms the targets. The
+       chart then adds, per watched namespace, `ingresses` (get, list, watch), `ingresses/status` (get, update,
+       patch), `ingresses/finalizers` (update), `applications` (create, delete) and `services` (get, list,
+       watch), and cluster-wide `ingressclasses` and `zerorayingressparameters` (get, list, watch).
+    8. **Known limits.** Generated names can collide between Ingresses of one namespace (`a` with slug `b-c`
+       and `a-b` with slug `c` both give `a-b-c`); the second is `RejectedConflict`. Whoever can edit Ingresses
+       in a namespace can point `zeroray.io/ca-bundle-secret` at any Secret there, so Ingress editors are
+       trusted with that namespace's Secrets for this purpose. `kubectl delete ingress --cascade=orphan` leaves
+       the generated Applications, and with them the applications in ZeroRay, published.

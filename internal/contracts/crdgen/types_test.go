@@ -23,16 +23,18 @@ var (
 	_ runtime.Object = &v1alpha1.ClusterAccessPolicyList{}
 	_ runtime.Object = &v1alpha1.RayGroup{}
 	_ runtime.Object = &v1alpha1.RayGroupList{}
+	_ runtime.Object = &v1alpha1.ZeroRayIngressParameters{}
+	_ runtime.Object = &v1alpha1.ZeroRayIngressParametersList{}
 )
 
 // TestSchemeRegistersKinds checks AddToScheme for the four kinds of ADR-0085
-// decision 3 (FR-ADM-08).
+// decision 3 and the Ingress parameters of decision 11 (FR-ADM-08, FR-ADM-09).
 func TestSchemeRegistersKinds(t *testing.T) {
 	s := runtime.NewScheme()
 	if err := v1alpha1.AddToScheme(s); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"Application", "AccessPolicy", "ClusterAccessPolicy", "RayGroup"} {
+	for _, kind := range []string{"Application", "AccessPolicy", "ClusterAccessPolicy", "RayGroup", "ZeroRayIngressParameters"} {
 		for _, k := range []string{kind, kind + "List"} {
 			if !s.Recognizes(v1alpha1.GroupVersion.WithKind(k)) {
 				t.Errorf("scheme does not recognise %s", k)
@@ -91,6 +93,8 @@ func kinds() map[string]any {
 		"AccessPolicy":        &v1alpha1.AccessPolicy{},
 		"ClusterAccessPolicy": &v1alpha1.ClusterAccessPolicy{},
 		"RayGroup":            &v1alpha1.RayGroup{},
+		// No status: the Ingress adapter's parameters (ADR-0085 decision 11).
+		"ZeroRayIngressParameters": &v1alpha1.ZeroRayIngressParameters{},
 	}
 }
 
@@ -197,7 +201,9 @@ func mutate(v reflect.Value) {
 func filled(obj any) any {
 	v := reflect.ValueOf(obj).Elem()
 	fill(v.FieldByName("Spec"))
-	fill(v.FieldByName("Status"))
+	if st := v.FieldByName("Status"); st.IsValid() {
+		fill(st)
+	}
 	meta := v.FieldByName("ObjectMeta").Addr().Interface().(*metav1.ObjectMeta)
 	meta.Name, meta.Namespace, meta.Labels = "n", "ns", map[string]string{"a": "b"}
 	return obj
@@ -225,7 +231,9 @@ func TestDeepCopyIsIndependentForAllKinds(t *testing.T) {
 				t.Fatal("the deep copy differs from the original")
 			}
 			mutate(c.Elem().FieldByName("Spec"))
-			mutate(c.Elem().FieldByName("Status"))
+			if st := c.Elem().FieldByName("Status"); st.IsValid() {
+				mutate(st)
+			}
 			c.Elem().FieldByName("ObjectMeta").FieldByName("Labels").SetMapIndex(reflect.ValueOf("a"), reflect.ValueOf("changed"))
 			if bytes.Equal(marshalJSON(t, c.Interface()), before) {
 				t.Fatal("mutate changed nothing")

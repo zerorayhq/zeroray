@@ -1,7 +1,7 @@
 # Kubernetes custom resources (`zeroray.io/v1alpha1`)
 
 The CustomResourceDefinitions of the ZeroRay operator ([ADR-0085](../../docs/adr/0085-kubernetes-operator-and-ingress-adapter.md),
-FR-ADM-08). They are generated from the Admin API contract [`../openapi/admin.yaml`](../openapi/admin.yaml) by
+FR-ADM-08, FR-ADM-09). They are generated from the Admin API contract [`../openapi/admin.yaml`](../openapi/admin.yaml) by
 [`internal/contracts/crdgen`](../../internal/contracts/crdgen) when you run `make generate`; do not edit the
 `zeroray.io_*.yaml` files. `make check-generated` fails when they are stale. Owned by WS0 (`contracts-architect`);
 changes follow [CONTRACTS.md](../../CONTRACTS.md).
@@ -13,6 +13,7 @@ changes follow [CONTRACTS.md](../../CONTRACTS.md).
 | `zeroray.io_accesspolicies.yaml` | `AccessPolicy` (namespaced) → `policies` |
 | `zeroray.io_clusteraccesspolicies.yaml` | `ClusterAccessPolicy` (cluster-scoped) → `policies` |
 | `zeroray.io_raygroups.yaml` | `RayGroup` (namespaced) → `ray-groups` |
+| `zeroray.io_zerorayingressparameters.yaml` | `ZeroRayIngressParameters` (cluster-scoped): parameters of the Ingress adapter's IngressClass, no Admin API resource (ADR-0085 decision 11) |
 | `examples/` | One or more example custom resources per kind |
 
 The Go types are generated into [`../gen/go/crd/v1alpha1`](../gen/go/crd/v1alpha1) (package `v1alpha1`, import
@@ -72,9 +73,90 @@ ADR-0085 decision 4, covered by the golden test `TestGoldenRules`:
   `spec.rays` and `status.rays` of RayGroup (in-cluster rays, ADR-0085 decision 3.4 and amendment 10). Their Go
   types may use Kubernetes types (`corev1.ResourceRequirements`, `corev1.Toleration`, `corev1.Affinity`,
   `resource.Quantity`).
+- **Adapter kinds** (`adapter_kinds` in `coverage.yaml`) have no Admin API counterpart: they configure a front
+  door of the operator, today `ZeroRayIngressParameters` of the Ingress adapter. Their spec is a builtin shape,
+  they have no status, no status subresource, no `Synced`/`Ready` columns and no `zeroray.io/admin-api-version`
+  annotation, and the coverage account does not list them.
 - **Status** has `id`, `etag`, `observedGeneration`, `lastSyncTime`, `conditions` (`Synced`, `Ready`),
   `valuesFromVersions` where the kind has `valuesFrom`, and the read-only API members listed per kind in
   `coverage.yaml`. The status subresource is on.
+
+## Ingress adapter
+
+An `Ingress` (`networking.k8s.io/v1`) whose `ingressClassName` names an `IngressClass` with
+`spec.controller: zeroray.io/ingress-controller` is published as ZeroRay applications (ADR-0085 decision 11,
+FR-ADM-09): the operator creates one `Application` per host rule, controlled by the Ingress (owner reference),
+and the Application reconciler does the Admin API work. The `IngressClass` names its parameters:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: IngressClass
+metadata: {name: zeroray}
+spec:
+  controller: zeroray.io/ingress-controller
+  parameters: {apiGroup: zeroray.io, kind: ZeroRayIngressParameters, name: zeroray, scope: Cluster}
+```
+
+`ZeroRayIngressParameters` (example `examples/zerorayingressparameters.yaml`):
+
+| Member | Meaning |
+| --- | --- |
+| `allowedNamespaces` | Namespace selector of the Ingresses that may publish. Absent admits no namespace, `{}` every namespace. |
+| `defaultRayGroupRef` | Ray group of Ingresses without `zeroray.io/ray-group`: `name` (and optionally `namespace`) of a RayGroup, which only Ingresses of the RayGroup's own namespace can use, or `id` of an external ray group, which the operator configuration must admit for the Ingress's namespace. |
+| `clusterAccessPolicies` | ClusterAccessPolicy names that Ingresses of the class may use as `cluster/<name>`; each policy's own `allowedNamespaces` must admit the namespace too. |
+| `statusHostname` | Written to `status.loadBalancer.ingress[].hostname` of accepted Ingresses (normally the data plane's public address). Absent: the status stays empty. Never the application's own host name. |
+
+### Mapping
+
+| Ingress | Application |
+| --- | --- |
+| `spec.rules[].host` | Must be `<slug>.<base-domain>` (`base_domain` of `GET /settings`); `slug` is the first label. One Application per rule, named `<ingress>-<slug>` and labelled `zeroray.io/ingress: <ingress>`. |
+| `paths` | Exactly one path `/` with `pathType` `Prefix` (every path of the host, because ZeroRay routes per host name). |
+| `backend.service` | `target.host` `<service>.<namespace>.svc.<cluster domain>`, `target.port` the port number, or a named port resolved from the Service's `spec.ports[].name`. |
+| `zeroray.io/policy` (required) | `policyRef`: `<name>` is an AccessPolicy of the Ingress's namespace, `cluster/<name>` a ClusterAccessPolicy listed in the parameters that admits the namespace. The policy must exist. |
+| `zeroray.io/ray-group` | `rayGroupRef`: `<name>` is a RayGroup of the Ingress's namespace, `external/<id>` an external ray group that the operator configuration admits for the namespace. Absent: `defaultRayGroupRef`. |
+| `zeroray.io/backend-protocol` | `protocol`: `http` (default) or `https`. Remote protocols (`rdp`, `ssh`, `vnc`, `telnet`) are rejected; they stay `Application`-only. |
+| `zeroray.io/tls-verify` | `http.tls_verify`: `true` or `false`. |
+| `zeroray.io/ca-bundle-secret` | `valuesFrom["http.ca_bundle_pem"]`: `<secret>` (key `ca.crt`) or `<secret>/<key>`, a Secret of the Ingress's namespace. |
+| `zeroray.io/name` | `name` (the portal tile); absent: the slug. |
+| `zeroray.io/description` | `description`. |
+| `spec.tls` | Ignored with a warning Event `TLSIgnored`: the data plane terminates TLS with the installation's certificate. |
+
+### Guards
+
+The Ingress is checked as a whole. Any violation rejects it: a warning Event on the Ingress whose reason names
+the rule, nothing is created or changed, and Applications the Ingress generated before are deleted (with them
+the applications in ZeroRay).
+
+| Event reason | Rule |
+| --- | --- |
+| `RejectedParameters` | The IngressClass has no valid `parameters` naming an existing `ZeroRayIngressParameters`. |
+| `RejectedNamespace` | The parameters' `allowedNamespaces` do not admit the Ingress's namespace. |
+| `RejectedHost` | A rule without host, a wildcard host, a host other than `<slug>.<base-domain>`, a slug that is not a DNS label, or no rule at all. |
+| `RejectedPath` | No path, several paths, a path other than `/`, or path type `Exact`. |
+| `RejectedBackend` | `spec.defaultBackend`, a resource backend, or two rules for one host. |
+| `RejectedPolicy` | No `zeroray.io/policy`, a policy that does not exist, a ClusterAccessPolicy that the parameters do not list or that does not admit the namespace. |
+| `RejectedRayGroup` | No ray group (annotation or default), a RayGroup of another namespace, or an external ray group that the operator configuration does not admit for the namespace. |
+| `RejectedProtocol` | `zeroray.io/backend-protocol` other than `http` or `https`. |
+| `RejectedAnnotation` | `zeroray.io/tls-verify` not `true` or `false`, a malformed `zeroray.io/ca-bundle-secret`, or a generated Application that the API server refuses (for example a `zeroray.io/name` that is too long). |
+| `RejectedConflict` | An Application of the generated name exists and is not controlled by this Ingress (it is left alone; checked again every 30 seconds). Generated names can collide between Ingresses of one namespace: `a` with host `b-c.<base>` and `a-b` with host `c.<base>` both generate `a-b-c`. |
+
+Other Events on the Ingress: `Published` (Applications created or changed), `ApplicationRemoved`,
+`TLSIgnored` (once per generation of the Ingress), `ServicePortUnresolved` (a named port whose Service or
+port is missing: that rule's Application keeps its current target (Service and port), or is not created yet, until it resolves;
+every other rule and change is applied, and removed hosts are unpublished), and
+`ApplicationNotSynced` (a generated Application reports `Synced=False`, for example a slug that is already
+taken, with the API's `409`). The Application reconciler checks the policy and ray group consent again
+(ADR-0085 decisions 3.1 and 3.2).
+
+Notes:
+
+- `zeroray.io/ca-bundle-secret` can name any Secret of the Ingress's namespace, and the operator reads it, so
+  whoever may edit Ingresses in a namespace may use that namespace's Secrets as CA bundles.
+- `kubectl delete ingress --cascade=orphan` keeps the generated Applications (label
+  `zeroray.io/ingress=<ingress>`), so their applications stay published until they are deleted too.
+- An Ingress that leaves the class, or whose IngressClass is deleted, loses its generated Applications and
+  the status address that the adapter wrote.
 
 ## Tests
 
@@ -84,6 +166,7 @@ ADR-0085 decision 4, covered by the golden test `TestGoldenRules`:
   (`k8s.io/apiextensions-apiserver`): structural schema, extensions, CEL compilation and cost.
 - `TestExamplesAreAdmitted` prunes, defaults and validates every example as the API server does, decodes it
   strictly into the Go types and validates policy documents against `../schema/policy.json`.
+- `TestIngressParametersSchemaRules` checks `ZeroRayIngressParameters` the same way.
 - `TestSchemaRules` checks the operator members and the copied constraints with accepted and rejected objects.
 - `TestCoverage` and `TestCoverageDetectsGaps` are the coverage check of ADR-0085 decision 5. They also check
   that `update_schema` is the PATCH body and `read_schema` the GET response, and walk nullable objects, array

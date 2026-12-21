@@ -33,16 +33,17 @@ func TestConfigValidation_FR_ADM_08(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, mut := range map[string]func(*Config){
-		"no instance":     func(c *Config) { c.Operator.Instance = "" },
-		"instance with /": func(c *Config) { c.Operator.Instance = "a/b" },
-		"bad suffix":      func(c *Config) { c.Operator.InstanceSuffix = "Not/OK" },
-		"no namespace":    func(c *Config) { c.Operator.Namespace = "" },
-		"no url":          func(c *Config) { c.Operator.AdminAPI.URL = "" },
-		"plain http":      func(c *Config) { c.Operator.AdminAPI.URL = "http://admin.example.com/api/admin/v1" },
-		"no tokens":       func(c *Config) { c.Operator.Tokens = Tokens{RefreshInterval: time.Second} },
-		"short resync":    func(c *Config) { c.Operator.ResyncPeriod = time.Second },
-		"bad watch ns":    func(c *Config) { c.Operator.WatchNamespaces = []string{"Bad_NS"} },
-		"bad external id": func(c *Config) { c.Operator.ExternalRayGroups = []ExternalRayGroup{{ID: "x"}} },
+		"no instance":        func(c *Config) { c.Operator.Instance = "" },
+		"instance with /":    func(c *Config) { c.Operator.Instance = "a/b" },
+		"bad suffix":         func(c *Config) { c.Operator.InstanceSuffix = "Not/OK" },
+		"no namespace":       func(c *Config) { c.Operator.Namespace = "" },
+		"no url":             func(c *Config) { c.Operator.AdminAPI.URL = "" },
+		"plain http":         func(c *Config) { c.Operator.AdminAPI.URL = "http://admin.example.com/api/admin/v1" },
+		"no tokens":          func(c *Config) { c.Operator.Tokens = Tokens{RefreshInterval: time.Second} },
+		"short resync":       func(c *Config) { c.Operator.ResyncPeriod = time.Second },
+		"bad watch ns":       func(c *Config) { c.Operator.WatchNamespaces = []string{"Bad_NS"} },
+		"bad cluster domain": func(c *Config) { c.Operator.Ingress.ClusterDomain = "Cluster_Local" },
+		"bad external id":    func(c *Config) { c.Operator.ExternalRayGroups = []ExternalRayGroup{{ID: "x"}} },
 		"bad adoption kind": func(c *Config) {
 			c.Operator.Adoption = []AdoptionEntry{{ID: newID(), Kind: "Ingress", Namespace: "a", Name: "b"}}
 		},

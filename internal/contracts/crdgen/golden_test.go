@@ -139,6 +139,30 @@ func TestGoldenRules(t *testing.T) {
 		{"members of the update schema stay mutable", crd, "label:\n                  description: A sibling description replaces the referenced one.\n                  type: string\n                  maxLength: 63\n                  x-kubernetes-validations", true},
 		{"write-only valuesFrom paths need their parent object", cel, "!has(self.valuesFrom) || !self.valuesFrom.exists(k, k in ['auth.token']) || (has(self.auth))", false},
 	}
+	// Adapter kinds (ADR-0085 decision 11): a built-in spec, no status, no
+	// status subresource, no condition columns, no Admin API version and no
+	// tables.
+	adapter := string(res.Files["api/crd/example.test_widgetparameters.yaml"])
+	adapterTypes := string(res.Files[crdgen.GoDir+"/types.gen.go"])
+	_, adapterType, _ := strings.Cut(adapterTypes, "type WidgetParameters struct {")
+	adapterType, _, _ = strings.Cut(adapterType, "}")
+	for _, c := range []struct {
+		rule, in, want string
+		absent         bool
+	}{
+		{"an adapter kind has no status", adapter, "status:", true},
+		{"an adapter kind has no status subresource", adapter, "subresources", true},
+		{"an adapter kind has no condition columns", adapter, "Synced", true},
+		{"an adapter kind names no Admin API version", adapter, "admin-api-version", true},
+		{"an adapter kind keeps its own columns", adapter, "jsonPath: .spec.statusHostname", false},
+		{"an adapter kind's Go type has no Status", adapterType, "Status", true},
+		{"an adapter kind is registered", reg, "&WidgetParameters{}, &WidgetParametersList{},", false},
+		{"an adapter kind has no tables", reg, "WidgetParametersAPIDefaults", true},
+	} {
+		if strings.Contains(c.in, c.want) == c.absent {
+			t.Errorf("rule %q: output contains %q: %t", c.rule, c.want, !c.absent)
+		}
+	}
 	// An object whose declared members were all removed must not keep
 	// unknown fields, or an inline secret would be stored (ADR-0085 decision 4).
 	for _, m := range []string{"creds", "vault"} {

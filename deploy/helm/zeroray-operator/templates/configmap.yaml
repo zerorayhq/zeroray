@@ -49,7 +49,8 @@ The namespace comes from the downward API (ZERORAY_OPERATOR_NAMESPACE). */}}
   "leader_election" (dict "enabled" .Values.leaderElection.enabled "lease_name" $name)
   "external_ray_groups" $groups
   "adoption" $adopt
-  "rays" $rays }}
+  "rays" $rays
+  "ingress" (dict "enabled" .Values.ingress.enabled "cluster_domain" .Values.ingress.clusterDomain) }}
 {{- $cfg := dict "log" (dict "level" .Values.logLevel) "operator" $op }}
 {{- if .Values.metrics.enabled }}
 {{- $_ := set $cfg "observability" (dict "listen_addr" (printf ":%d" (int .Values.metrics.port)) "tls" (dict "cert_file" "/etc/zeroray/tls/metrics/tls.crt" "key_file" "/etc/zeroray/tls/metrics/tls.key")) }}

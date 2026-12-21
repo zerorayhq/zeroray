@@ -12,6 +12,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	eventsv1 "k8s.io/api/events/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -50,7 +51,7 @@ func startEnvtest(t *testing.T) (client.Client, *rest.Config) {
 		crds = append(crds, &crd)
 		return nil
 	})
-	if err != nil || len(crds) != 4 {
+	if err != nil || len(crds) != 5 {
 		t.Fatalf("CRDs: %d, %v", len(crds), err)
 	}
 	env := &envtest.Environment{CRDs: crds, ErrorIfCRDPathMissing: true}
@@ -314,4 +315,123 @@ func TestInClusterRaysEnvtest_FR_ADM_08_FR_CON_01(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "edge-ray-enrollment"}, &sec); err == nil {
 		t.Fatal("the enrollment Secret is left")
 	}
+}
+
+// TestIngressEnvtest_FR_ADM_09_FR_ACC_02 runs the Ingress adapter in the
+// manager against a real API server: a stock networking.k8s.io/v1 Ingress of
+// the class zeroray becomes an Application controlled by it, which the
+// Application reconciler publishes; the status names the parameters'
+// statusHostname; an Ingress without zeroray.io/policy and one in a
+// namespace the parameters do not admit publish nothing and get a warning
+// Event; removing the annotation later removes the Application and the
+// application in ZeroRay (ADR-0085 decision 11).
+func TestIngressEnvtest_FR_ADM_09_FR_ACC_02(t *testing.T) {
+	c, cfg := startEnvtest(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for _, o := range []client.Object{
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "zeroray-operator"}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a", Labels: map[string]string{"team": "a"}}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-b"}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "zeroray-operator", Name: "sys"}, Data: map[string][]byte{"token": []byte(sysToken)}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "zeroray-operator", Name: "pol"}, Data: map[string][]byte{"token": []byte(policyToken)}},
+		ingressClass("zeroray", "zeroray"), ingressParams("zeroray"),
+		rayGroup("team-a", "edge"), accessPolicy("team-a", "sales"), accessPolicy("team-b", "sales"),
+	} {
+		if err := c.Create(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fa := startFakeAdmin(t)
+	t.Cleanup(func() { fa.checkCalls(t) })
+	s := Defaults().Operator
+	s.Instance, s.Namespace, s.InstanceSuffix = "envtest", "zeroray-operator", SuffixNone
+	s.AdminAPI.URL = fa.URL
+	s.Tokens.SystemAdministrator.Secret, s.Tokens.PolicyAdministrator.Secret = "sys", "pol"
+	s.LeaderElection.Enabled = false
+	s.Rays.Enabled = false
+	s.Ingress.Enabled = true
+	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	mgr, tokens, err := NewManager(ctx, Options{Settings: s, RestConfig: cfg, Logger: log,
+		Metrics: NewMetrics(prometheus.NewRegistry()), HTTPClient: fa.Client, SkipNameValidation: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens.Refresh(ctx)
+	done := make(chan error, 1)
+	go func() { done <- mgr.Start(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Log(err)
+		}
+	}()
+
+	newIngress := func(ns, name, host string) *networkingv1.Ingress {
+		i := ingress(ns, name, host)
+		i.UID = ""
+		return i
+	}
+	ing := newIngress("team-a", "web", "wiki."+testBaseDomain)
+	noPolicy := newIngress("team-a", "open", "open."+testBaseDomain)
+	delete(noPolicy.Annotations, v1alpha1.AnnotationPolicy)
+	otherNS := newIngress("team-b", "web", "other."+testBaseDomain)
+	for _, o := range []client.Object{ing, noPolicy, otherNS} {
+		if err := c.Create(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app := &v1alpha1.Application{}
+	key := client.ObjectKey{Namespace: "team-a", Name: "web-wiki"}
+	eventually(t, "generated Application Ready", func() bool {
+		return c.Get(ctx, key, app) == nil && meta.IsStatusConditionTrue(app.Status.Conditions, v1alpha1.ConditionReady)
+	})
+	if !metav1.IsControlledBy(app, ing) {
+		t.Fatalf("owner references %v", app.OwnerReferences)
+	}
+	appID := app.Status.ID
+	if cur := fa.obj(collApplications, appID); cur["slug"] != "wiki" || cur["policy_id"] == nil {
+		t.Fatalf("application in ZeroRay %v", cur)
+	}
+	eventually(t, "Ingress status", func() bool {
+		_ = c.Get(ctx, client.ObjectKeyFromObject(ing), ing)
+		lb := ing.Status.LoadBalancer.Ingress
+		return len(lb) == 1 && lb[0].Hostname == "dp.example.com"
+	})
+	warned := func(ns, name, reason string) bool {
+		var evs eventsv1.EventList
+		if err := c.List(ctx, &evs, client.InNamespace(ns)); err != nil {
+			return false
+		}
+		for _, e := range evs.Items {
+			if e.Regarding.Kind == "Ingress" && e.Regarding.Name == name && e.Type == corev1.EventTypeWarning && e.Reason == reason {
+				return true
+			}
+		}
+		return false
+	}
+	eventually(t, "warnings for the rejected Ingresses", func() bool {
+		return warned("team-a", "open", v1alpha1.EventIngressRejectedPolicy) && warned("team-b", "web", v1alpha1.EventIngressRejectedNamespace)
+	})
+	for _, k := range []client.ObjectKey{{Namespace: "team-a", Name: "open-open"}, {Namespace: "team-b", Name: "web-other"}} {
+		if err := c.Get(ctx, k, &v1alpha1.Application{}); err == nil {
+			t.Fatalf("rejected Ingress generated Application %s", k)
+		}
+	}
+
+	// Removing the policy annotation unpublishes the application.
+	if err := c.Get(ctx, client.ObjectKeyFromObject(ing), ing); err != nil {
+		t.Fatal(err)
+	}
+	delete(ing.Annotations, v1alpha1.AnnotationPolicy)
+	if err := c.Update(ctx, ing); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "Application and application gone", func() bool {
+		return c.Get(ctx, key, &v1alpha1.Application{}) != nil && fa.obj(collApplications, appID) == nil
+	})
+	eventually(t, "status cleared", func() bool {
+		_ = c.Get(ctx, client.ObjectKeyFromObject(ing), ing)
+		return len(ing.Status.LoadBalancer.Ingress) == 0
+	})
 }

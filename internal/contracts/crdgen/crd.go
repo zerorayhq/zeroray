@@ -23,6 +23,9 @@ type Model struct {
 	Defaults []Default
 	// Clearable are the spec members that are nullable in the update schema.
 	Clearable []string
+	// Adapter marks a kind of AdapterKinds: a built-in spec, no status and
+	// no Admin API tables.
+	Adapter bool
 }
 
 // Result is everything the generator writes.
@@ -56,6 +59,18 @@ func Generate(cfg *Config, doc *Document) (*Result, error) {
 		data, err := manifest(cfg, m, doc.Version())
 		if err != nil {
 			return nil, fmt.Errorf("kind %s: %w", m.Kind.Kind, err)
+		}
+		res.Files[CRDFile(cfg.Group, m.Kind.Plural)] = data
+	}
+	for i := range cfg.AdapterKinds {
+		m, err := buildAdapterModel(&cfg.AdapterKinds[i], doc)
+		if err != nil {
+			return nil, fmt.Errorf("adapter kind %s: %w", cfg.AdapterKinds[i].Kind, err)
+		}
+		res.Models = append(res.Models, m)
+		data, err := manifest(cfg, m, doc.Version())
+		if err != nil {
+			return nil, fmt.Errorf("adapter kind %s: %w", m.Kind.Kind, err)
 		}
 		res.Files[CRDFile(cfg.Group, m.Kind.Plural)] = data
 	}
@@ -187,6 +202,18 @@ func buildModel(k *Kind, doc *Document) (*Model, error) {
 	nameTypes(spec, k.Kind+"Spec", k.resourceName())
 	nameTypes(m.Status, k.resourceName()+"Status", k.resourceName())
 	return m, nil
+}
+
+// buildAdapterModel builds a kind without an Admin API resource: its spec is
+// a built-in shape and it has no status (ADR-0085 decision 11).
+func buildAdapterModel(a *AdapterKind, doc *Document) (*Model, error) {
+	spec, err := adapterSpec(doc, a.Spec)
+	if err != nil {
+		return nil, err
+	}
+	k := &Kind{Kind: a.Kind, Plural: a.Plural, Scope: a.Scope, Description: a.Description, Columns: a.Columns}
+	nameTypes(spec, a.Kind+"Spec", a.Kind)
+	return &Model{Kind: k, Spec: spec, Adapter: true}, nil
 }
 
 func buildStatus(k *Kind, doc *Document, withValuesFrom bool) (*Schema, error) {
@@ -425,9 +452,11 @@ func manifest(cfg *Config, m *Model, apiVersion string) ([]byte, error) {
 			}},
 			{Name: "metadata", Schema: &Schema{Type: "object"}},
 			{Name: "spec", Schema: m.Spec},
-			{Name: "status", Schema: m.Status},
 		},
 		Required: []string{"spec"},
+	}
+	if m.Status != nil {
+		root.Properties = append(root.Properties, &Property{Name: "status", Schema: m.Status})
 	}
 
 	names := newMap()
@@ -451,9 +480,11 @@ func manifest(cfg *Config, m *Model, apiVersion string) ([]byte, error) {
 	for _, c := range k.Columns {
 		addCol(c)
 	}
-	addCol(Column{Name: "Synced", Type: "string", JSONPath: `.status.conditions[?(@.type=="Synced")].status`})
-	addCol(Column{Name: "Ready", Type: "string", JSONPath: `.status.conditions[?(@.type=="Ready")].status`})
-	addCol(Column{Name: "ID", Type: "string", JSONPath: ".status.id", Priority: 1})
+	if m.Status != nil {
+		addCol(Column{Name: "Synced", Type: "string", JSONPath: `.status.conditions[?(@.type=="Synced")].status`})
+		addCol(Column{Name: "Ready", Type: "string", JSONPath: `.status.conditions[?(@.type=="Ready")].status`})
+		addCol(Column{Name: "ID", Type: "string", JSONPath: ".status.id", Priority: 1})
+	}
 	addCol(Column{Name: "Age", Type: "date", JSONPath: ".metadata.creationTimestamp"})
 
 	schemaMap := newMap()
@@ -464,7 +495,9 @@ func manifest(cfg *Config, m *Model, apiVersion string) ([]byte, error) {
 	version.add("name", str(cfg.Version))
 	version.add("served", boolNode(true))
 	version.add("storage", boolNode(true))
-	version.add("subresources", sub.n)
+	if m.Status != nil {
+		version.add("subresources", sub.n)
+	}
 	version.add("additionalPrinterColumns", cols)
 	version.add("schema", schemaMap.n)
 
@@ -474,11 +507,13 @@ func manifest(cfg *Config, m *Model, apiVersion string) ([]byte, error) {
 	spec.add("scope", str(k.Scope))
 	spec.add("versions", &yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{version.n}})
 
-	ann := newMap()
-	ann.add(cfg.Group+"/admin-api-version", str(apiVersion))
 	meta := newMap()
 	meta.add("name", str(k.Plural+"."+cfg.Group))
-	meta.add("annotations", ann.n)
+	if !m.Adapter {
+		ann := newMap()
+		ann.add(cfg.Group+"/admin-api-version", str(apiVersion))
+		meta.add("annotations", ann.n)
+	}
 
 	doc := newMap()
 	doc.add("apiVersion", str("apiextensions.k8s.io/v1"))

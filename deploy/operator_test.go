@@ -464,8 +464,8 @@ func TestZerorayChartOperatorSubchart_FR_ADM_08(t *testing.T) {
 		t.Error("the operator namespace does not enforce the restricted Pod Security Standard")
 	}
 	find(t, objs, "Deployment", "zeroray-operator", "zeroray-operator")
-	if n := len(findAll(objs, "CustomResourceDefinition")); n != 4 {
-		t.Errorf("%d CRDs, want 4", n)
+	if n := len(findAll(objs, "CustomResourceDefinition")); n != 5 {
+		t.Errorf("%d CRDs, want 5", n)
 	}
 	cm := find(t, objs, "ConfigMap", "zeroray-operator", "zeroray-operator")
 	if !strings.Contains(str(cm, "data", "operator.yaml"), "url: https://zeroray-controlplane.zeroray-controlplane.svc/api/admin/v1") {
@@ -587,4 +587,91 @@ func operatorConfigOf(t *testing.T, objs []object) *operator.Config {
 		t.Fatalf("the operator refuses the chart's configuration: %v", err)
 	}
 	return cfg
+}
+
+// TestOperatorChartIngress_FR_ADM_09: the Ingress adapter is off by default
+// (no IngressClass, no permissions for Ingresses, the operator's
+// configuration off); ingress.enabled renders the IngressClass of the
+// controller zeroray.io/ingress-controller naming its ZeroRayIngressParameters,
+// the permissions of cmd/operator/README.md and the operator's configuration
+// (ADR-0085 decisions 10 and 11).
+func TestOperatorChartIngress_FR_ADM_09(t *testing.T) {
+	ingressResources := []string{"ingresses", "ingresses/status", "ingresses/finalizers", "ingressclasses", "zerorayingressparameters"}
+	grants := func(objs []object, kind, ns, name string) map[string][]string {
+		out := map[string][]string{}
+		for _, r := range rulesOf(t, find(t, objs, kind, ns, name)) {
+			for _, res := range r.Resources {
+				out[strings.Join(r.APIGroups, ",")+"/"+res] = append(out[strings.Join(r.APIGroups, ",")+"/"+res], r.Verbs...)
+			}
+		}
+		return out
+	}
+	objs := mustRenderOperator(t)
+	if len(findAll(objs, "IngressClass")) != 0 {
+		t.Error("ingress.enabled=false renders an IngressClass")
+	}
+	for _, g := range []map[string][]string{grants(objs, "Role", "team-a", "zeroray-operator"), grants(objs, "ClusterRole", "", "zeroray-operator")} {
+		for key, verbs := range g {
+			for _, res := range ingressResources {
+				if strings.HasSuffix(key, "/"+res) {
+					t.Errorf("ingress.enabled=false grants %v on %s", verbs, key)
+				}
+			}
+			if key == "zeroray.io/applications" && (slices.Contains(verbs, "create") || slices.Contains(verbs, "delete")) {
+				t.Errorf("ingress.enabled=false: the operator may create or delete Applications: %v", verbs)
+			}
+		}
+	}
+	if operatorConfigOf(t, objs).Operator.Ingress.Enabled {
+		t.Error("the Ingress adapter is on by default in the operator configuration")
+	}
+
+	objs = mustRenderOperator(t, "--set", "ingress.enabled=true", "--set", "ingress.clusterDomain=example.internal")
+	ic := find(t, objs, "IngressClass", "", "zeroray")
+	if str(ic, "spec", "controller") != "zeroray.io/ingress-controller" ||
+		str(ic, "spec", "parameters", "apiGroup") != "zeroray.io" || str(ic, "spec", "parameters", "kind") != "ZeroRayIngressParameters" ||
+		str(ic, "spec", "parameters", "name") != "zeroray" || str(ic, "spec", "parameters", "scope") != "Cluster" {
+		t.Errorf("IngressClass %v", ic["spec"])
+	}
+	if str(ic, "metadata", "annotations", "ingressclass.kubernetes.io/is-default-class") != "" {
+		t.Error("the IngressClass must not be the cluster's default")
+	}
+	role := grants(objs, "Role", "team-a", "zeroray-operator")
+	want := map[string][]string{
+		"networking.k8s.io/ingresses":            {"get", "list", "watch"},
+		"networking.k8s.io/ingresses/status":     {"get", "update", "patch"},
+		"networking.k8s.io/ingresses/finalizers": {"update"},
+	}
+	for key, verbs := range want {
+		if !reflect.DeepEqual(role[key], verbs) {
+			t.Errorf("Role grants %v on %s, want %v", role[key], key, verbs)
+		}
+	}
+	for _, v := range []string{"create", "delete"} {
+		if !slices.Contains(role["zeroray.io/applications"], v) {
+			t.Errorf("the Role cannot %s Applications", v)
+		}
+	}
+	if !slices.Contains(role["/services"], "watch") {
+		t.Error("the Role cannot watch Services (named ports)")
+	}
+	cluster := grants(objs, "ClusterRole", "", "zeroray-operator")
+	for _, key := range []string{"networking.k8s.io/ingressclasses", "zeroray.io/zerorayingressparameters"} {
+		if !reflect.DeepEqual(cluster[key], []string{"get", "list", "watch"}) {
+			t.Errorf("ClusterRole grants %v on %s, want read only", cluster[key], key)
+		}
+	}
+	s := operatorConfigOf(t, objs).Operator
+	if !s.Ingress.Enabled || s.Ingress.ClusterDomain != "example.internal" {
+		t.Errorf("ingress configuration %+v", s.Ingress)
+	}
+	// Without in-cluster rays the Role still reads Services, and only reads them.
+	objs = mustRenderOperator(t, "--set", "ingress.enabled=true", "--set", "rays.enabled=false")
+	if got := grants(objs, "Role", "team-a", "zeroray-operator")["/services"]; !reflect.DeepEqual(got, []string{"get", "list", "watch"}) {
+		t.Errorf("rays.enabled=false, ingress.enabled=true: Service verbs %v, want read only", got)
+	}
+	if _, err := renderOperator(t, append(slices.Clone(opBase), "--set", "ingress.enabled=true", "--set", "ingress.className=Zero_Ray")...); err == nil ||
+		!strings.Contains(err.Error(), "ingress.className") {
+		t.Errorf("an invalid class name renders: %v", err)
+	}
 }

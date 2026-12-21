@@ -66,6 +66,7 @@ and without a watch scope.
 | `crds.install` | `true` | CRDs in `templates/` with `helm.sh/resource-policy: keep`. `false` leaves them to the cluster administrator. |
 | `rbac.userRoles.enabled`, `rbac.userRoles.aggregate` | `true`, `true` | The ClusterRoles for people (below). |
 | `networkPolicy.*` | on | Egress only: DNS, the API server (`apiServer.ports`, `apiServer.to`) and the Admin API (`adminApi.ports`, `adminApi.to`). See [Hardening the egress](#hardening-the-egress). |
+| `ingress.enabled` | `false` | Ingress adapter (ADR-0085 decision 11, FR-ADM-09): the IngressClass `ingress.className` (default `zeroray`, controller `zeroray.io/ingress-controller`, never the cluster's default class) naming the cluster-scoped ZeroRayIngressParameters `ingress.parameters` (default `zeroray`). The chart does not create the parameters object (a chart cannot ship a custom resource of a CRD it installs in the same release); create it after the install, see `api/crd/examples/zerorayingressparameters.yaml`. Until it exists every Ingress of the class is rejected. `ingress.clusterDomain` (`cluster.local`) is the DNS domain of the generated targets. On, the operator may create and delete Applications in the watched namespaces. |
 | `rays.enabled` | `true` | In-cluster rays (`spec.rays` of a RayGroup). `false` drops the operator's permissions to write Secrets, StatefulSets, Services and NetworkPolicies and to read identity volume claims in the watched namespaces; a RayGroup with `spec.rays` then reports `InvalidSpec`. Switch it off only while no RayGroup has in-cluster rays. Whoever can edit a RayGroup's `spec.rays` (image, `dataPlaneURL`, scheduling) is trusted at ray level for that group, like readers of its enrollment Secret. |
 | `rays.image.*` | `ghcr.io/zerorayhq/zeroray/ray`, the chart's `appVersion` | Default image of in-cluster rays (`spec.rays` of a RayGroup); `digest` pins it. |
 | `rays.dataPlaneURL` | empty | Default data plane URL of in-cluster rays (`https://host[:port]`); `spec.rays.dataPlaneURL` overrides it. Without either, a RayGroup with `spec.rays` reports `InvalidSpec`. |
@@ -97,7 +98,7 @@ does the same for the Admin API (the `zeroray` chart sets it to the control plan
 
 ## What gets installed
 
-- The four CRDs, kept on uninstall, so deleting the release never deletes custom resources.
+- The five CRDs (the four resource kinds and ZeroRayIngressParameters), kept on uninstall, so deleting the release never deletes custom resources.
 - A Deployment with two replicas (non-root, read-only root filesystem, no capabilities, `RuntimeDefault` seccomp
   profile; exec probes `operator healthcheck` and `operator healthcheck -live`), its ConfigMap `operator.yaml`, a
   PodDisruptionBudget and a NetworkPolicy that admits nothing in.
@@ -105,13 +106,15 @@ does the same for the Admin API (the `zeroray` chart sets it to the control plan
 
   | Where | Rules |
   | --- | --- |
-  | each namespace of `watchNamespaces` (Role) | `applications`, `accesspolicies`, `raygroups`: get, list, watch, update, patch; their `status`: get, update, patch; `secrets`, `configmaps`: get, list, watch (`valuesFrom`); events: create, patch; in-cluster rays (left out with `rays.enabled=false`): `statefulsets`, `services`, `networkpolicies`: get, list, watch, create, update, delete; `secrets`: create, update, delete (the enrollment Secret `<raygroup>-ray-enrollment`); `persistentvolumeclaims`: get; `raygroups/finalizers`: update |
-  | cluster (ClusterRole) | `clusteraccesspolicies` and their `status`; `namespaces`: get, list, watch (`allowedNamespaces` selectors, the `kube-system` UID) |
+  | each namespace of `watchNamespaces` (Role) | `applications`, `accesspolicies`, `raygroups`: get, list, watch, update, patch; their `status`: get, update, patch; `secrets`, `configmaps`: get, list, watch (`valuesFrom`); events: create, patch; in-cluster rays (left out with `rays.enabled=false`): `statefulsets`, `services`, `networkpolicies`: get, list, watch, create, update, delete; `secrets`: create, update, delete (the enrollment Secret `<raygroup>-ray-enrollment`); `persistentvolumeclaims`: get; `raygroups/finalizers`: update; Ingress adapter (only with `ingress.enabled=true`): `ingresses`: get, list, watch; `ingresses/status`: get, update, patch; `ingresses/finalizers`: update (owner references of the generated Applications); `applications`: create, delete; `services`: get, list, watch (named ports) |
+  | cluster (ClusterRole) | `clusteraccesspolicies` and their `status`; `namespaces`: get, list, watch (`allowedNamespaces` selectors, the `kube-system` UID); with `ingress.enabled=true`: `ingressclasses`, `zerorayingressparameters`: get, list, watch |
   | `default` (Role) | events of cluster-scoped objects |
   | operator namespace (Role) | `secrets`: get, only the two token Secrets by name; `leases`: create, and get and update of the operator's Lease; events |
 
-  The operator cannot create or delete custom resources, and no Role of the chart grants Secret access in the
-  operator namespace to anyone else.
+  Without the Ingress adapter the operator cannot create or delete custom resources; with it, it creates and
+  deletes only the Applications it generates from Ingresses (controller owner reference on the Ingress). No Role
+  of the chart grants Secret access in the operator namespace to anyone else.
+- With `ingress.enabled=true`: the IngressClass `ingress.className`.
 - ClusterRoles for people (ADR-0085 decision 7): `zeroray-application-editor` (Application, RayGroup; aggregated into
   the built-in `admin` and `edit`), `zeroray-viewer` (all four kinds, read only; aggregated into `view`) and
   `zeroray-policy-editor` (AccessPolicy, ClusterAccessPolicy; never aggregated, bind it to the people who author

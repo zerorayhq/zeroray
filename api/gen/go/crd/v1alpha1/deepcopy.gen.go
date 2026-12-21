@@ -246,6 +246,64 @@ func (in *RayGroupList) DeepCopyObject() runtime.Object {
 }
 
 // DeepCopyInto copies the receiver into out.
+func (in *ZeroRayIngressParameters) DeepCopyInto(out *ZeroRayIngressParameters) {
+	*out = *in
+	out.TypeMeta = in.TypeMeta
+	in.ObjectMeta.DeepCopyInto(&out.ObjectMeta)
+	in.Spec.DeepCopyInto(&out.Spec)
+}
+
+// DeepCopy returns a deep copy of the receiver.
+func (in *ZeroRayIngressParameters) DeepCopy() *ZeroRayIngressParameters {
+	if in == nil {
+		return nil
+	}
+	out := new(ZeroRayIngressParameters)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyObject returns a deep copy of the receiver as a runtime.Object.
+func (in *ZeroRayIngressParameters) DeepCopyObject() runtime.Object {
+	if c := in.DeepCopy(); c != nil {
+		return c
+	}
+	return nil
+}
+
+// DeepCopyInto copies the receiver into out.
+func (in *ZeroRayIngressParametersList) DeepCopyInto(out *ZeroRayIngressParametersList) {
+	*out = *in
+	out.TypeMeta = in.TypeMeta
+	in.ListMeta.DeepCopyInto(&out.ListMeta)
+	if in.Items != nil {
+		in, out := &in.Items, &out.Items
+		*out = make([]ZeroRayIngressParameters, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
+}
+
+// DeepCopy returns a deep copy of the receiver.
+func (in *ZeroRayIngressParametersList) DeepCopy() *ZeroRayIngressParametersList {
+	if in == nil {
+		return nil
+	}
+	out := new(ZeroRayIngressParametersList)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyObject returns a deep copy of the receiver as a runtime.Object.
+func (in *ZeroRayIngressParametersList) DeepCopyObject() runtime.Object {
+	if c := in.DeepCopy(); c != nil {
+		return c
+	}
+	return nil
+}
+
+// DeepCopyInto copies the receiver into out.
 func (in *AccessPolicySpec) DeepCopyInto(out *AccessPolicySpec) {
 	*out = *in
 	if in.Name != nil {
@@ -718,6 +776,21 @@ func (in *InClusterRays) DeepCopy() *InClusterRays {
 }
 
 // DeepCopyInto copies the receiver into out.
+func (in *IngressRayGroupReference) DeepCopyInto(out *IngressRayGroupReference) {
+	*out = *in
+}
+
+// DeepCopy returns a deep copy of the receiver.
+func (in *IngressRayGroupReference) DeepCopy() *IngressRayGroupReference {
+	if in == nil {
+		return nil
+	}
+	out := new(IngressRayGroupReference)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver into out.
 func (in *KeySelector) DeepCopyInto(out *KeySelector) {
 	*out = *in
 }
@@ -939,6 +1012,36 @@ func (in *ValuesFromVersion) DeepCopy() *ValuesFromVersion {
 		return nil
 	}
 	out := new(ValuesFromVersion)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver into out.
+func (in *ZeroRayIngressParametersSpec) DeepCopyInto(out *ZeroRayIngressParametersSpec) {
+	*out = *in
+	if in.AllowedNamespaces != nil {
+		in, out := &in.AllowedNamespaces, &out.AllowedNamespaces
+		*out = new(metav1.LabelSelector)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.DefaultRayGroupRef != nil {
+		in, out := &in.DefaultRayGroupRef, &out.DefaultRayGroupRef
+		*out = new(IngressRayGroupReference)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.ClusterAccessPolicies != nil {
+		in, out := &in.ClusterAccessPolicies, &out.ClusterAccessPolicies
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+}
+
+// DeepCopy returns a deep copy of the receiver.
+func (in *ZeroRayIngressParametersSpec) DeepCopy() *ZeroRayIngressParametersSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(ZeroRayIngressParametersSpec)
 	in.DeepCopyInto(out)
 	return out
 }

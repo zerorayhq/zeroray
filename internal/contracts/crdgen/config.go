@@ -14,10 +14,27 @@ import (
 // Config is api/crd/coverage.yaml: the kinds the generator writes and the
 // mutable Admin API resources that have no kind (ADR-0085 decision 5).
 type Config struct {
-	Group      string      `yaml:"group"`
-	Version    string      `yaml:"version"`
-	Kinds      []Kind      `yaml:"kinds"`
-	Exclusions []Exclusion `yaml:"exclusions"`
+	Group   string `yaml:"group"`
+	Version string `yaml:"version"`
+	Kinds   []Kind `yaml:"kinds"`
+	// AdapterKinds are kinds with no Admin API counterpart: they configure
+	// a front door of the operator (ZeroRayIngressParameters of the Ingress
+	// adapter, ADR-0085 decision 11). They have a built-in spec and no
+	// status, and the coverage test does not account for them.
+	AdapterKinds []AdapterKind `yaml:"adapter_kinds"`
+	Exclusions   []Exclusion   `yaml:"exclusions"`
+}
+
+// AdapterKind is a kind that configures the operator itself, without an
+// Admin API resource.
+type AdapterKind struct {
+	Kind        string `yaml:"kind"`
+	Plural      string `yaml:"plural"`
+	Scope       string `yaml:"scope"`
+	Description string `yaml:"description"`
+	// Spec names the built-in spec shape (builtin.go).
+	Spec    string   `yaml:"spec"`
+	Columns []Column `yaml:"columns"`
 }
 
 // Kind maps one custom resource kind to one Admin API resource.
@@ -144,6 +161,21 @@ func ParseConfig(data []byte) (*Config, error) {
 				return nil, fmt.Errorf("coverage.yaml: kind %s: member exclusion %s has no reason", k.Kind, e.Member)
 			}
 		}
+	}
+	for _, a := range c.AdapterKinds {
+		switch {
+		case !kindPattern.MatchString(a.Kind):
+			return nil, fmt.Errorf("coverage.yaml: adapter kind %q is not a Kubernetes kind name", a.Kind)
+		case !pluralPattern.MatchString(a.Plural):
+			return nil, fmt.Errorf("coverage.yaml: adapter kind %s: plural %q is not lowercase", a.Kind, a.Plural)
+		case a.Scope != "Namespaced" && a.Scope != "Cluster":
+			return nil, fmt.Errorf("coverage.yaml: adapter kind %s: scope must be Namespaced or Cluster", a.Kind)
+		case a.Description == "" || a.Spec == "":
+			return nil, fmt.Errorf("coverage.yaml: adapter kind %s: description and spec are required", a.Kind)
+		case seen[a.Kind] || seen[a.Plural]:
+			return nil, fmt.Errorf("coverage.yaml: kind %s or plural %s is listed twice", a.Kind, a.Plural)
+		}
+		seen[a.Kind], seen[a.Plural] = true, true
 	}
 	for _, e := range c.Exclusions {
 		if e.Reason == "" {
