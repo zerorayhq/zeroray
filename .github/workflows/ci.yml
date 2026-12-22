@@ -118,9 +118,9 @@ jobs:
           fi
           if [ "${{ matrix.app }}" = admin ]; then
             # DIAGNOSTIC (do not merge): Firefox page crash in the recordings spec.
-            for v in twopass default; do
+            for v in noreplay replayonly alloc default; do
               echo "=== VARIANT $v"
-              AXE_VARIANT=$v E2E_BROWSERS=firefox npx playwright test e2e/recordings.spec.ts -g "keyboard shortcuts" --repeat-each=12 --retries=0 --timeout=120000 --reporter=line 2>&1 | grep -E "passed|failed|crashed|browser |violations|Error:" | head -40 || true
+              AXE_VARIANT=$v E2E_BROWSERS=firefox npx playwright test e2e/recordings.spec.ts -g "keyboard shortcuts" --repeat-each=6 --retries=0 --timeout=120000 --reporter=line 2>&1 | grep -E "^\s+[0-9]+ (passed|failed)|Page crashed" | sort | uniq -c || true
             done
             exit 1
           fi

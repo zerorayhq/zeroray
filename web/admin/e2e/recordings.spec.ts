@@ -111,6 +111,20 @@ for (const role of ["System Administrator", "Auditor"] as Role[]) {
 
     test(`FR-REC-04: a ${role} jumps to events in the player and uses its keyboard shortcuts`, async ({ page, browserName }) => {
       const [rec] = await store(page, "recordings");
+      if (process.env.AXE_VARIANT === "noreplay") {
+        await page.goto(`/recordings/${rec!.id}?t=3`);
+        await ready(page);
+        await expectAccessible(page);
+        return;
+      }
+      if (process.env.AXE_VARIANT === "replayonly") {
+        await page.goto(`/recordings/${rec!.id}?t=3`);
+        await ready(page);
+        await page.getByTestId("replay-start").click();
+        await expect(page.getByTestId("player-time")).toHaveText("0:03 / 0:07");
+        await expectAccessible(page);
+        return;
+      }
       // A link with ?t= opens the player at that moment, but only after the
       // audited start of the replay.
       await page.goto(`/recordings/${rec!.id}?t=3`);
@@ -178,6 +192,11 @@ for (const role of ["System Administrator", "Auditor"] as Role[]) {
       // DIAGNOSTIC variants (PR #333, do not merge).
       const v = process.env.AXE_VARIANT ?? "";
       console.log(`AXE_VARIANT=${v}`);
+      if (v === "alloc") {
+        await page.evaluate(() => { const keep: unknown[] = []; for (let i = 0; i < 200; i++) { keep.push(new Array(100000).fill(i).map((x) => ({ x }))); if (keep.length > 20) keep.shift(); } return keep.length; });
+        await page.evaluate(() => document.querySelectorAll("*").length);
+        return;
+      }
       if (v === "wait") { await page.waitForTimeout(3000); await expect(time).toBeVisible(); return; }
       if (v === "evaluate") { console.log(await page.evaluate(() => document.querySelectorAll("*").length)); return; }
       if (v === "nocontrast" || v === "regionnocontrast") {
