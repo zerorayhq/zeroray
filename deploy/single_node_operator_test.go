@@ -345,6 +345,30 @@ func TestSingleNodeOperatorTokens_FR_ADM_08(t *testing.T) {
 		}
 	})
 
+	t.Run("a stray token beside a kept one is revoked", func(t *testing.T) {
+		r := run(t, "OPERATOR_ON=1\nconfigure_operator", []map[string]string{
+			{"id": "s1", "name": sys, "expires_at": far},
+			{"id": "s9", "name": sys, "expires_at": far},
+			{"id": "p1", "name": pol, "expires_at": far},
+		}, "STUB_SECRETS="+sys+" "+pol, "STUB_IDS="+sys+"=s1 "+pol+"=p1")
+		if r.err != nil {
+			t.Fatalf("configure_operator: %v\n%s", r.err, r.out)
+		}
+		if !strings.Contains(r.calls, "admin DELETE /api-tokens/s9") {
+			t.Errorf("the stray token stays live\n%s", r.calls)
+		}
+		if strings.Contains(r.calls, "admin POST") || strings.Contains(r.calls, "DELETE /api-tokens/s1") || strings.Contains(r.calls, "DELETE /api-tokens/p1") || strings.Contains(r.calls, "DELETE /api-tokens/keep") {
+			t.Errorf("a recorded valid token was replaced\n%s", r.calls)
+		}
+	})
+
+	t.Run("the operator state files belong to the installer", func(t *testing.T) {
+		r := run(t, `for n in "$OP_STATE" "$OP_STATE.revoke"; do installer_state_entry "$n" && echo "own $n"; done`, nil)
+		if r.err != nil || !strings.Contains(r.out, "own operator\n") || !strings.Contains(r.out, "own operator.revoke\n") {
+			t.Errorf("operator state files counted as foreign: %v\n%s", r.err, r.out)
+		}
+	})
+
 	t.Run("a token that cannot be stored is revoked", func(t *testing.T) {
 		r := run(t, "OPERATOR_ON=1\nconfigure_operator", nil, "STUB_APPLY_FAILS=1")
 		if r.err == nil || !strings.Contains(r.out, "cannot store the operator's System Administrator token") {

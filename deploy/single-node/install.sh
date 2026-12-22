@@ -2178,7 +2178,12 @@ configure_operator() {
     if kubectl -n "$OP_NS" get secret "$secret" >/dev/null 2>&1; then
       id=$(kubectl -n "$OP_NS" get secret "$secret" -o "jsonpath={.metadata.annotations.${OP_TOKEN_ID//./\\.}}" 2>/dev/null) || id=""
       ids=$(operator_tokens renew "$secret" "$id") || die "cannot list the API tokens"
-      [[ "$ids" != keep ]] || continue
+      if [[ "${ids%%$'\n'*}" == keep ]]; then
+        # Other tokens of that name (one a failed run could not store or
+        # revoke) are not the Secret's: they go.
+        for id in ${ids#keep}; do admin DELETE "/api-tokens/$id" >/dev/null || log "warning: cannot revoke the stray API token $id"; done
+        continue
+      fi
     else
       ids=$(operator_tokens all "$secret") || die "cannot list the API tokens"
     fi
@@ -2212,9 +2217,9 @@ print(d["id"])' "$tmp" ) || { rm -f "$tmp"; die "cannot create the operator's $r
 
 # operator_tokens all [name...]: the IDs of the API tokens named like the
 # operator's Secrets (default: all of OP_SECRETS). operator_tokens renew
-# <name> <id>: "keep" when the token <id> (the one the Secret records) has
-# that name and expires in more than 30 days, else "renew" and the IDs of
-# the tokens of that name. Every page of the list is read.
+# <name> <id>: "keep" and the IDs of the other tokens of that name when the
+# token <id> (the one the Secret records) has that name and expires in more
+# than 30 days, else "renew" and the IDs of the tokens of that name. Every page of the list is read.
 operator_tokens() {
   local mode=$1 keep_id=""
   shift
@@ -2237,8 +2242,9 @@ def expires(t):
 if mode == "renew":
     if keep_id and any(t["id"] == keep_id and expires(t) > soon for t in items):
         print("keep")
-        sys.exit(0)
-    print("renew")
+        items = [t for t in items if t["id"] != keep_id]
+    else:
+        print("renew")
 for t in items:
     print(t["id"])' "$mode" "$keep_id" "$@"
 }
@@ -2430,7 +2436,7 @@ protected_path() {
 # STATE_DIR.
 installer_state_entry() {
   local f
-  case "$1" in "$STATE_SENTINEL"|front-root-ca.crt|public-roots.crt|empty-capath|"$K3S_INSTALL_LOG"|*.tmp|resp.*|helm-v*-linux-*.tar.gz*|linux-amd64|linux-arm64) return 0 ;; esac
+  case "$1" in "$STATE_SENTINEL"|"$OP_STATE"|"$OP_STATE.revoke"|front-root-ca.crt|public-roots.crt|empty-capath|"$K3S_INSTALL_LOG"|*.tmp|resp.*|helm-v*-linux-*.tar.gz*|linux-amd64|linux-arm64) return 0 ;; esac
   for f in "${LEGACY_STATE_FILES[@]}"; do [[ "$1" != "$f" ]] || return 0; done
   return 1
 }
