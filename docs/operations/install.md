@@ -12,7 +12,7 @@ Sources: specification sections 4.1 and 5.13, [`deploy/helm/zeroray/README.md`](
 | Ray | internal networks, next to the applications | Container started with Compose ([rays.md](rays.md)). Dials out to the data plane on TCP 443 only. |
 | PostgreSQL 16 | management network | Bundled (test dependency) or external, see below |
 | Identity provider | anywhere the browsers and the control plane reach | Keycloak or Microsoft Entra ID ([identity-providers.md](identity-providers.md)) |
-| Kubernetes operator (optional) | management cluster, namespace `zeroray-operator` | Image `ghcr.io/zerorayhq/zeroray/operator`, subchart `zeroray-operator` (`operator.enabled`, off by default). Turns custom resources and Ingresses into ZeroRay objects through the Admin API ([kubernetes-operator.md](../manuals/kubernetes-operator.md)). |
+| Kubernetes operator (optional) | management cluster, namespace `zeroray-operator` | Image `ghcr.io/zerorayhq/zeroray/operator`, subchart `zeroray-operator` (`operator.enabled`, off by default), also published on its own as `oci://ghcr.io/zerorayhq/zeroray/charts/zeroray-operator`. Turns custom resources and Ingresses into ZeroRay objects through the Admin API ([kubernetes-operator.md](../manuals/kubernetes-operator.md)). |
 
 The chart `deploy/helm/zeroray` installs the control plane and the data plane into one cluster, in
 separate namespaces, with NetworkPolicies that allow only the flows of section 4.1. Every namespace enforces
@@ -48,7 +48,7 @@ the `restricted` Pod Security Standard.
 Every release image (index and each platform image), the SPDX SBOM of each platform image and the Helm chart
 are signed keylessly with Sigstore cosign by the release workflow (ADR-0079); the signatures are recorded in
 the public Rekor transparency log. The "Artifacts" section of each GitHub release lists the image index
-digests and the chart digest, and the exact signing identity of that release. Verify by digest, with cosign
+digests and the chart digests, and the exact signing identity of that release. Verify by digest, with cosign
 v3 (the release uses v3.1.6, pinned in `deploy/supply-chain/tools.sh`):
 
 ```sh
@@ -57,8 +57,9 @@ cosign verify ghcr.io/zerorayhq/zeroray/controlplane@sha256:<index digest> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-- Repeat for `dataplane`, `ray`, `acme-ca` and the chart (`ghcr.io/zerorayhq/zeroray/charts/zeroray@sha256:<chart
-  digest>`).
+- Repeat for `dataplane`, `ray`, `operator`, `acme-ca` and the charts (`ghcr.io/zerorayhq/zeroray/charts/zeroray@sha256:<chart
+  digest>`, and `ghcr.io/zerorayhq/zeroray/charts/zeroray-operator@sha256:<chart digest>` when you install the
+  Kubernetes operator chart on its own).
 - The stricter check for one release replaces the expression with that release's identity, for example
   `--certificate-identity 'https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@refs/tags/v0.1.0'`
   (a release started by hand from the Actions tab is signed as `...release.yml@refs/heads/main`; the release
@@ -83,7 +84,8 @@ Releases before the first signed one (v0.1.0-rc.1 and rc.2) carry no signature.
 ### Check downloaded release assets
 
 The release asset `SHA256SUMS` lists the sha256 of every other asset of the release: the static binaries, the
-single-node bundles and their `.sha256` files, the chart package `zeroray-<version>.tgz`, `supply-chain.tar.gz`,
+single-node bundles and their `.sha256` files, the chart packages `zeroray-<version>.tgz` and
+`zeroray-operator-<version>.tgz`, `supply-chain.tar.gz`,
 `image-scan.tar.gz` and `image-scan-report.md`. It is signed keylessly like the SBOMs, with the Sigstore bundle
 `SHA256SUMS.sigstore.json`. Download both next to the assets you need, check the signature, then the files:
 

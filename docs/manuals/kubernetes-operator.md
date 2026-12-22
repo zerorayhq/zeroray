@@ -110,9 +110,27 @@ choice for later reruns, and `OPERATOR=0` switches it off again
 
 ### Standalone, in another cluster
 
+Every release publishes the operator chart on its own, signed like the images (ADR-0079), as
+`oci://ghcr.io/zerorayhq/zeroray/charts/zeroray-operator`, with the release version (without a leading `v`) as
+its version and the release's operator image as its default. The release notes list its digest and the signing
+identity of that release. Verify the signature of that digest, pull the chart and check that `helm pull` reports
+the same digest, then install the package you pulled:
+
+```sh
+cosign verify ghcr.io/zerorayhq/zeroray/charts/zeroray-operator@sha256:<chart digest> \
+  --certificate-identity 'https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@refs/tags/v<version>' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+helm pull oci://ghcr.io/zerorayhq/zeroray/charts/zeroray-operator --version <version>   # prints "Digest: sha256:..."
+```
+
+The release policy, the identity regular expression and `deploy/supply-chain/verify.sh -- <chart>@sha256:<digest>`
+are described in [install.md](../operations/install.md#verify-the-release-signatures). The chart package
+`zeroray-operator-<version>.tgz` is also a release asset, listed in the signed `SHA256SUMS`. From a checkout,
+`deploy/helm/zeroray-operator` installs the same way (its version is then the one in `Chart.yaml`).
+
 ```sh
 kubectl create namespace zeroray-operator
-helm upgrade --install zeroray-operator deploy/helm/zeroray-operator --namespace zeroray-operator \
+helm upgrade --install zeroray-operator zeroray-operator-<version>.tgz --namespace zeroray-operator \
   --set instance=prod \
   --set adminApi.url=https://admin.<domain>/api/admin/v1 \
   --set-json 'watchNamespaces=["web-team"]' \

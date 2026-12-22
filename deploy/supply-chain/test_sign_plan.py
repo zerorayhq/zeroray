@@ -141,6 +141,52 @@ class ChartRefTest(unittest.TestCase):
             self.assertIn("sign plan: FAIL: not scanned", err.getvalue())
 
 
+class ChartsTest(unittest.TestCase):
+    """Both release charts are signed, the operator chart on its own (issue #327, ADR-0085 decision 10)."""
+
+    ZR = f"{PREFIX}/charts/zeroray@{digest('chart')}"
+    OP = f"{PREFIX}/charts/zeroray-operator@{digest('operator chart')}"
+
+    def test_both_release_charts_in_order_FR_ADM_08_FR_CRT_03(self):
+        self.assertEqual(sign_plan.CHARTS, ("zeroray", "zeroray-operator"))
+        self.assertEqual(sign_plan.chart_refs([self.OP, self.ZR], PREFIX + "/"), [self.ZR, self.OP])
+
+    def test_missing_extra_duplicate_or_tagged_chart_fails(self):
+        cases = {
+            "release chart not given.*charts/zeroray-operator": [self.ZR],
+            "release chart not given.*charts/zeroray$": [self.OP],
+            "not a release chart.*charts/other": [self.ZR, self.OP, f"{PREFIX}/charts/other@{digest('x')}"],
+            "given twice": [self.ZR, self.OP, f"{PREFIX}/charts/zeroray@{digest('other')}"],
+            "not <repo>@sha256": [self.ZR, f"{PREFIX}/charts/zeroray-operator:0.1.0"],
+            "release chart not given": [],
+        }
+        for msg, refs in cases.items():
+            with self.assertRaisesRegex(sign_plan.PlanError, msg, msg=refs):
+                sign_plan.chart_refs(refs, PREFIX)
+        # Charts under another prefix are not this release's.
+        with self.assertRaisesRegex(sign_plan.PlanError, "release chart not given"):
+            sign_plan.chart_refs([self.ZR, self.OP], "ghcr.io/other/zeroray")
+
+    def test_cli(self):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = sign_plan.main(["charts", "--prefix", PREFIX, self.ZR, self.OP])
+        self.assertEqual((rc, out.getvalue()), (0, f"{self.ZR}\n{self.OP}\n"), err.getvalue())
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = sign_plan.main(["charts", "--prefix", PREFIX, self.ZR])
+        self.assertEqual((rc, out.getvalue()), (1, ""))
+        self.assertIn("sign plan: FAIL: release chart not given", err.getvalue())
+
+    def test_release_workflow_pushes_and_signs_both_charts_FR_ADM_08(self):
+        with open(os.path.join(REPO, ".github/workflows/release.yml"), encoding="utf-8") as f:
+            wf = f.read()
+        for name in sign_plan.CHARTS:
+            self.assertIn(f'helm push "bin/chart/{name}-$RELEASE_VERSION.tgz" "oci://$IMAGE_PREFIX/charts"', wf)
+            self.assertIn(f'sign_plan.py chart-ref --repo "$IMAGE_PREFIX/charts/{name}"', wf)
+        self.assertIn('ci/scripts/supply-chain.sh supply-chain bin/image-scan/images.txt "${charts[@]}"', wf)
+
+
 class PolicyTest(unittest.TestCase):
     """The verification policy operators use (ADR-0079)."""
 

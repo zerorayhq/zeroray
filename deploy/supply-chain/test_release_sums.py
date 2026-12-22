@@ -57,9 +57,12 @@ class ReleaseSumsTest(unittest.TestCase):
         with open(os.path.join(self.dir, "SHA256SUMS.sigstore.json"), "w") as fh:
             fh.write("{}\n")
 
-    def test_assets_are_every_rc3_asset_but_the_sums_plus_get_sh_FR_CRT_03(self):
-        # get.sh is attached from v1.0.0 on (issue #286).
-        want = sorted([n for n in RC3_ASSETS if n != "SHA256SUMS"] + ["get.sh"])
+    def test_assets_are_every_rc3_asset_but_the_sums_plus_get_sh_and_operator_chart_FR_CRT_03_FR_ADM_08(self):
+        # get.sh is attached from v1.0.0 on (issue #286); the operator chart
+        # package since it is published on its own (issue #327, ADR-0085
+        # decision 10).
+        want = sorted([n for n in RC3_ASSETS if n != "SHA256SUMS"]
+                      + ["get.sh", f"zeroray-operator-{VERSION}.tgz"])
         self.assertEqual(release_sums.expected_assets(VERSION), want)
 
     def test_bad_version_refused(self):
@@ -101,7 +104,7 @@ class ReleaseSumsTest(unittest.TestCase):
 
     def test_write_refuses_missing_asset(self):
         for name in ("supply-chain.tar.gz", "zeroray-0.1.0-rc.3-linux-arm64.tar.gz", "zeroray-0.1.0-rc.3.tgz",
-                     "image-scan-report.md"):
+                     "zeroray-operator-0.1.0-rc.3.tgz", "image-scan-report.md"):
             path = os.path.join(self.dir, name)
             os.rename(path, path + ".away")
             try:
@@ -191,6 +194,10 @@ class ReleaseWorkflowTest(unittest.TestCase):
                       + " ".join(release_sums.BINARIES) + "; do", self.wf)
         self.assertIn('-o "bin/dist/zeroray-$b-linux-$arch"', self.wf)
         self.assertIn('helm package deploy/helm/zeroray --version "$RELEASE_VERSION"', self.wf)
+        # The operator chart takes its version from set-operator-chart-version.sh.
+        self.assertIn("helm package deploy/helm/zeroray-operator -d bin/chart", self.wf)
+        self.assertLess(self.wf.find("set-operator-chart-version.sh"),
+                        self.wf.find("helm package deploy/helm/zeroray-operator"))
         self.assertIn("tar -czf bin/dist/supply-chain.tar.gz supply-chain", self.wf)
         self.assertIn("cp bin/image-scan/report.md bin/dist/image-scan-report.md", self.wf)
         self.assertIn("tar -czf bin/dist/image-scan.tar.gz", self.wf)
@@ -202,7 +209,8 @@ class ReleaseWorkflowTest(unittest.TestCase):
     def test_sums_are_written_last_signed_verified_and_uploaded_alone_FR_CRT_03(self):
         wf = self.wf
         steps = ["tar -czf bin/dist/supply-chain.tar.gz",
-                 'mv bin/dist/* "bin/chart/zeroray-$RELEASE_VERSION.tgz" bin/release/',
+                 'mv bin/dist/* "bin/chart/zeroray-$RELEASE_VERSION.tgz" '
+                 '"bin/chart/zeroray-operator-$RELEASE_VERSION.tgz" bin/release/',
                  "release_sums.py write --dir bin/release",
                  "deploy/supply-chain/sign.sh --blob bin/release/SHA256SUMS",
                  'COSIGN_CERTIFICATE_IDENTITY="$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF"',

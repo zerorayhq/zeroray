@@ -22,6 +22,8 @@ SIGN_PLAN = os.path.join(REPO, "deploy", "supply-chain", "sign_plan.py")
 
 PREFIX = "registry.example:5050/g/p"
 CHART = PREFIX + "/charts/zeroray@sha256:" + "c" * 64
+OPERATOR_CHART = PREFIX + "/charts/zeroray-operator@sha256:" + "d" * 64
+CHARTS = [CHART, OPERATOR_CHART]
 IDENTITY = "https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@refs/tags/v1.2.3"
 
 # sbom.sh stub: writes images.txt for the digest references it is given, with
@@ -102,7 +104,7 @@ class SupplyChainTest(unittest.TestCase):
         with open(os.path.join(self.root, "scan-images.txt"), "w") as f:
             f.write("\n".join(lines) + "\n")
 
-    def run_step(self, chart=CHART, scanned="scan-images.txt", **extra):
+    def run_step(self, charts=CHARTS, scanned="scan-images.txt", **extra):
         env = {
             "PATH": os.environ["PATH"],
             "CALLS": self.calls,
@@ -117,7 +119,7 @@ class SupplyChainTest(unittest.TestCase):
         }
         env.update(extra)
         env = {k: v for k, v in env.items() if v is not None}
-        res = subprocess.run(["bash", SCRIPT, "out", scanned, chart], cwd=self.root, env=env,
+        res = subprocess.run(["bash", SCRIPT, "out", scanned] + list(charts), cwd=self.root, env=env,
                              capture_output=True, text=True)
         self.assertNotIn(PASSWORD, res.stdout + res.stderr)
         for dirpath, _, files in os.walk(os.path.join(self.root, "out")):
@@ -151,16 +153,18 @@ class SupplyChainTest(unittest.TestCase):
         # SBOM": every release image (the ray image, FR-CON-01; the ACME CA,
         # FR-CRT-03) and the chart are signed by the digest the scan recorded
         # and verified against the run's own workflow identity (ADR-0079).
-        res = self.run_step()
+        # The operator chart is signed on its own (FR-ADM-08, issue #327).
+        res = self.run_step(charts=[OPERATOR_CHART, CHART])
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self.out("status.txt").strip(), "signed")
         self.assertEqual(self.calls_made(), ["sbom.sh", "notices.py", "sign.sh", "verify.sh", "identity"])
         refs = [f"{PREFIX}/{n}@{index(n)}" for n in ("controlplane", "dataplane", "ray", "acme-ca")]
         self.assertEqual(self.out("refs.txt").split(), refs)
-        self.assertEqual(self.out("signed.txt").split(), refs + [CHART])
+        self.assertEqual(self.out("charts.txt").split(), CHARTS)
+        self.assertEqual(self.out("signed.txt").split(), refs + CHARTS)
         self.assertEqual(self.call_args("sbom.sh"), [["out"] + refs])
-        self.assertEqual(self.call_args("sign.sh"), [["out", CHART]])
-        self.assertEqual(self.call_args("verify.sh"), [["--sboms", "out"] + refs + ["--", CHART]])
+        self.assertEqual(self.call_args("sign.sh"), [["out"] + CHARTS])
+        self.assertEqual(self.call_args("verify.sh"), [["--sboms", "out"] + refs + ["--"] + CHARTS])
         self.assertEqual(self.call_args("identity"), [[IDENTITY]])
         self.assertEqual(self.out("identity.txt").strip(), IDENTITY)
         self.assertIn("signed (keyless", res.stdout)
@@ -185,9 +189,22 @@ class SupplyChainTest(unittest.TestCase):
         self.assertEqual(self.calls_made(), ["sbom.sh"])
 
     def test_chart_by_tag_fails(self):
-        res = self.run_step(chart=PREFIX + "/charts/zeroray:1.2.3")
+        res = self.run_step(charts=[PREFIX + "/charts/zeroray:1.2.3", OPERATOR_CHART])
         self.assert_nothing_signed(res)
         self.assertIn("not <repo>@sha256", res.stderr)
+
+    def test_operator_chart_missing_or_unexpected_chart_fails_FR_ADM_08(self):
+        # Issue #327: a release that pushed only the zeroray chart, or a chart
+        # that is not a release chart, signs nothing.
+        cases = (([CHART], "release chart not given"),
+                 ([], "usage:"),
+                 (CHARTS + [PREFIX + "/charts/other@sha256:" + "e" * 64], "not a release chart"),
+                 ([CHART, "registry.example/x/charts/zeroray-operator@sha256:" + "d" * 64], "release chart not given"))
+        for charts, msg in cases:
+            res = self.run_step(charts=charts)
+            self.assert_nothing_signed(res)
+            self.assertIn(msg, res.stderr, charts)
+            self.assertNotIn("sbom.sh", self.calls_made(), charts)
 
     def test_missing_scan_file_fails(self):
         res = self.run_step(scanned="nope.txt")

@@ -189,9 +189,18 @@ jobs:
           helm package deploy/helm/zeroray --version "$RELEASE_VERSION" --app-version "$RELEASE_VERSION" -d bin/chart
           echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login -u "${{ github.actor }}" --password-stdin ghcr.io
           helm push "bin/chart/zeroray-$RELEASE_VERSION.tgz" "oci://$IMAGE_PREFIX/charts" 2>&1 | tee bin/chart/push.log
-          # The chart is signed by the digest it was pushed as (ADR-0079).
+          # The operator chart is also published on its own, for clusters
+          # without ZeroRay (ADR-0085 decision 10), with the same version.
+          helm lint deploy/helm/zeroray-operator
+          helm package deploy/helm/zeroray-operator -d bin/chart
+          helm push "bin/chart/zeroray-operator-$RELEASE_VERSION.tgz" "oci://$IMAGE_PREFIX/charts" 2>&1 \
+            | tee bin/chart/push-operator.log
+          # Each chart is signed by the digest it was pushed as (ADR-0079);
+          # chart-ref.txt lists both, one per line, for the supply-chain step.
           python3 deploy/supply-chain/sign_plan.py chart-ref --repo "$IMAGE_PREFIX/charts/zeroray" \
             < bin/chart/push.log > bin/chart/chart-ref.txt
+          python3 deploy/supply-chain/sign_plan.py chart-ref --repo "$IMAGE_PREFIX/charts/zeroray-operator" \
+            < bin/chart/push-operator.log >> bin/chart/chart-ref.txt
           cat bin/chart/chart-ref.txt
       - name: Binaries
         run: |
@@ -216,7 +225,7 @@ jobs:
           deploy/single-node/stamp-get.sh "$RELEASE_VERSION" bin/dist/get.sh
       # Keyless signatures (ADR-0079) of exactly the image index digests the
       # vulnerability scan recorded in bin/image-scan/images.txt and of the
-      # chart digest from helm push, blob signatures (Sigstore bundles) of the
+      # chart digests from helm push (zeroray and zeroray-operator), blob signatures (Sigstore bundles) of the
       # SBOMs, and their verification against this run's workflow identity. Any failure,
       # including a digest that differs from the scanned one, fails the run
       # before the GitHub release.
@@ -227,7 +236,8 @@ jobs:
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ci/scripts/supply-chain.sh supply-chain bin/image-scan/images.txt "$(cat bin/chart/chart-ref.txt)"
+          mapfile -t charts < bin/chart/chart-ref.txt
+          ci/scripts/supply-chain.sh supply-chain bin/image-scan/images.txt "${charts[@]}"
           tar -czf bin/dist/supply-chain.tar.gz supply-chain
       # Last step that adds a release asset (issue #226): every file the
       # release uploads goes to bin/release, SHA256SUMS lists exactly those
@@ -237,7 +247,7 @@ jobs:
       - name: Release checksums (SHA256SUMS, signed)
         run: |
           mkdir -p bin/release
-          mv bin/dist/* "bin/chart/zeroray-$RELEASE_VERSION.tgz" bin/release/
+          mv bin/dist/* "bin/chart/zeroray-$RELEASE_VERSION.tgz" "bin/chart/zeroray-operator-$RELEASE_VERSION.tgz" bin/release/
           python3 deploy/supply-chain/release_sums.py write --dir bin/release --version "$RELEASE_VERSION"
           deploy/supply-chain/sign.sh --blob bin/release/SHA256SUMS
           COSIGN_CERTIFICATE_IDENTITY="$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" \

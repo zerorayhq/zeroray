@@ -13,6 +13,8 @@ from contextlib import redirect_stderr, redirect_stdout
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import release_artifacts  # noqa: E402
 
+REPO_ROOT = str(pathlib.Path(__file__).resolve().parents[2])
+
 PREFIX = "ghcr.io/zerorayhq/zeroray"
 IMAGES = ["controlplane", "dataplane", "ray", "acme-ca"]
 IDENTITY = "https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@refs/tags/v0.1.0"
@@ -22,7 +24,8 @@ def d(c):
     return "sha256:" + c * 64
 
 
-SIGNED = [f"{PREFIX}/{n}@{d(c)}" for n, c in zip(IMAGES, "1234")] + [f"{PREFIX}/charts/zeroray@{d('c')}"]
+SIGNED = [f"{PREFIX}/{n}@{d(c)}" for n, c in zip(IMAGES, "1234")] + [f"{PREFIX}/charts/zeroray@{d('c')}",
+                                                                  f"{PREFIX}/charts/zeroray-operator@{d('e')}"]
 
 
 class ReleaseArtifactsTest(unittest.TestCase):
@@ -35,7 +38,7 @@ class ReleaseArtifactsTest(unittest.TestCase):
     def test_signed_status_line_and_verify_command_supply_chain(self):
         text = self.section()
         self.assertNotIn("unsigned", text)
-        self.assertIn("(signed: every image, the chart, and each SBOM and `images.txt` with a `.sigstore.json` "
+        self.assertIn("(signed: every image, the charts, and each SBOM and `images.txt` with a `.sigstore.json` "
                       "bundle)", text)
         self.assertIn("cosign verify-blob --bundle <file>.sigstore.json <file>", text)
         self.assertIn("a failed release run can leave other signed digests", text)
@@ -43,6 +46,8 @@ class ReleaseArtifactsTest(unittest.TestCase):
         for n, c in zip(IMAGES, "1234"):
             self.assertIn(f"- `{PREFIX}/{n}:0.1.0` (linux/amd64, linux/arm64), index digest `{d(c)}`", text)
         self.assertIn(f"- Helm chart `oci://{PREFIX}/charts/zeroray` version 0.1.0, digest `{d('c')}`", text)
+        self.assertIn(f"- Helm chart `oci://{PREFIX}/charts/zeroray-operator` version 0.1.0 (the Kubernetes "
+                      f"operator on its own, also included in the zeroray chart), digest `{d('e')}`", text)
         self.assertIn(f"cosign verify {PREFIX}/controlplane@{d('1')} \\\n"
                       f"  --certificate-identity '{IDENTITY}' \\\n"
                       "  --certificate-oidc-issuer https://token.actions.githubusercontent.com\n", text)
@@ -66,8 +71,21 @@ class ReleaseArtifactsTest(unittest.TestCase):
     def test_image_or_chart_missing_from_signed_is_refused(self):
         with self.assertRaisesRegex(release_artifacts.ArtifactsError, "not signed: .*/acme-ca"):
             self.section(signed=[s for s in SIGNED if "/acme-ca@" not in s])
-        with self.assertRaisesRegex(release_artifacts.ArtifactsError, "not signed: .*/charts/zeroray"):
+        with self.assertRaisesRegex(release_artifacts.ArtifactsError, "not signed: .*/charts/zeroray$"):
+            self.section(signed=SIGNED[:-2] + SIGNED[-1:])
+
+    def test_operator_chart_missing_from_signed_is_refused_FR_ADM_08(self):
+        # Issue #327: the operator chart is published and signed on its own.
+        with self.assertRaisesRegex(release_artifacts.ArtifactsError, "not signed: .*/charts/zeroray-operator"):
             self.section(signed=SIGNED[:-1])
+
+    def test_charts_match_sign_plan(self):
+        sys.path.insert(0, os.path.join(REPO_ROOT, "deploy", "supply-chain"))
+        try:
+            import sign_plan
+        finally:
+            sys.path.pop(0)
+        self.assertEqual(release_artifacts.CHARTS, sign_plan.CHARTS)
 
     def test_cli_reads_supply_chain_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
