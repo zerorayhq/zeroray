@@ -129,7 +129,7 @@ does not decide what gets installed. The `get.sh` of the v0.1.0 tag itself does 
 not fetch the script from that tag. To read the script before it runs, save it with `curl -fsSLo get.sh ...`
 and run `sudo DOMAIN=... VERSION=... bash get.sh`.
 
-From v1.0.0 on, every release also carries its own `get.sh` as a release asset, listed in the release's signed
+From v1.0.0 and its release candidates on, every release also carries its own `get.sh` as a release asset, listed in the release's signed
 `SHA256SUMS` and set to install that release, so no `VERSION` is needed:
 
 ```sh
@@ -151,6 +151,11 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
   --certificate-identity-regexp "^https://github\.com/zerorayhq/zeroray/\.github/workflows/release\.yml@refs/(tags/${TAG//./\\.}|heads/main)\$" \
   SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS   # must print "get.sh: OK"
+```
+
+Only when cosign printed `Verified OK` and `sha256sum` printed `get.sh: OK`, run it:
+
+```sh
 sudo DOMAIN=demo.example.com ADMIN_ALLOW=<your office network> bash get.sh
 ```
 
