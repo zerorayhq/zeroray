@@ -455,6 +455,7 @@ jobs:
       # operator guide (OPERATOR_FOR_TOUR), as in the end-to-end job; the
       # cluster goes away with the runner, so it is not switched off again.
       - name: Kubernetes operator for the tour
+        id: operator
         env:
           OPERATOR_FOR_TOUR: "1"
         run: deploy/ci/k3d-operator.sh || { ci/scripts/k3d-diagnostics.sh operator; exit 1; }
@@ -462,14 +463,19 @@ jobs:
       # only when it is missing. Firefox and WebKit are Playwright's builds,
       # for each suite's Playwright version.
       - name: Browsers
+        id: browsers
+        if: ${{ steps.operator.outcome == 'success' }}
         run: |
           [ -x /opt/microsoft/msedge/msedge ] || (cd test/e2e/tour && npm ci --ignore-scripts --no-audit --no-fund && npx playwright install msedge)
           /opt/microsoft/msedge/msedge --version
           (cd test/e2e/browser && npm ci --ignore-scripts --no-audit --no-fund && npx playwright install --with-deps firefox webkit)
           (cd test/e2e/tour && npm ci --ignore-scripts --no-audit --no-fund && npx playwright install --with-deps firefox webkit)
+      # The flows and the tour need the installation, the operator and the
+      # browsers: when one of those steps failed, its own error is the
+      # job's only one instead of a cascade of browser failures.
       - name: Flows A and B in Firefox, WebKit and Edge
         id: flows
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.operator.outcome == 'success' && steps.browsers.outcome == 'success' }}
         run: |
           set -a; . "$E2E_ENV_FILE"; set +a
           go run ./test/e2e/cmd/e2eprepare -out bin/e2e/browser-fixture.json
@@ -487,12 +493,24 @@ jobs:
             DIAG_SUMMARY=1 ci/scripts/k3d-diagnostics.sh browsers
             exit "$rc"
           fi
+          # A skipped flow (no fixture, no remote targets) passes in
+          # Playwright; here every flow must have run and passed.
+          read -r passed skipped < <(jq -r '"\(.stats.expected) \(.stats.skipped)"' results.json)
+          if [ "$skipped" != 0 ] || [ "$passed" = 0 ]; then
+            echo "::error::flows A and B: $passed passed, $skipped skipped; every flow must run in every browser"
+            exit 1
+          fi
       # One tour run per browser, each with its own run ID, report and
       # artifact directory (bin/e2e/tour-<browser>), and one state directory
       # for all of them, so that no account reuses a one-time code period
       # (framework/otp.ts). A browser's failure does not stop the next one.
+      # Not --require-all-pass: in these browsers some features are not
+      # applicable (the security key sign-in in Firefox and WebKit) and the
+      # expiry is excused (allow_not_run), so the gate is the profile's
+      # not-run guard plus every failure; the strict gate of a release runs
+      # in Chrome (e2e.yml, tour_require_all_pass).
       - name: Feature tour in Firefox, WebKit and Edge (profile k3d-browsers, level full)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.operator.outcome == 'success' && steps.browsers.outcome == 'success' }}
         env:
           UXT_STATE_DIR: /tmp/e2e/tour-state
           UXT_SUITE_COMMIT: ${{ github.sha }}

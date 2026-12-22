@@ -17,7 +17,7 @@ FR-ACC-01 promises Chrome, Firefox, Edge and Safari. Where each runs (issue #268
 
 | Suite | Chrome / Chromium | Firefox | WebKit (Safari's engine) | Edge |
 | --- | --- | --- | --- | --- |
-| Portal against its fake (`web/portal`) | every pull request | every pull request | every pull request | every pull request (Edge of the runner image) |
+| Portal against its fake (`web/portal`) | every pull request | every pull request | every pull request | every pull request whose runner image ships Edge; without it the job warns and runs the other three |
 | Admin UI against its fake (`web/admin`) | every pull request | every pull request | every pull request | none (Chromium engine; the tour covers the admin UI in Edge) |
 | Flows A and B on k3d (`test/e2e/browser`) | `End-to-end on k3d` | nightly `browsers` | nightly `browsers` | nightly `browsers` |
 | Feature tour on k3d (`test/e2e/tour`) | `End-to-end on k3d`, profile `k3d` | nightly `browsers`, profile `k3d-browsers` | nightly `browsers` | nightly `browsers` |
@@ -29,6 +29,18 @@ needs the virtual authenticator of Chrome's DevTools protocol, so it runs in Chr
 `k3d-browsers` excuses `access-requests.expiry` in `allow_not_run` (a 15-minute server-side wait). Firefox and
 WebKit sign in the allowed user with its TOTP twin (`user-allowed@firefox`, `user-allowed@webkit`). The
 nightly workflow is part of the release gate, so a release needs all four browsers to pass.
+
+WebKit on Linux (Playwright's build) stands in for Safari, which runs only on Apple systems. Only the current
+version of each browser is tested: Playwright's builds of Firefox and WebKit for the suite's Playwright version
+and the Edge of the runner image. FR-ACC-01 also names the previous major version, which is not tested
+(ADR-0061, amendment of 2026-12-22).
+
+Declared per-browser differences, each with its reason next to the code:
+
+- WebKit: the tour removes `Strict-Transport-Security` from admin UI and portal responses where it would
+  upgrade the plain-HTTP Keycloak of k3d to HTTPS (`test/e2e/tour/framework/hsts.ts`).
+- Firefox: the admin UI's axe check of the recording player leaves out the player canvas, whose role and name
+  the test asserts itself (`web/admin/e2e/recordings.spec.ts`).
 
 ## Pinned actions
 
