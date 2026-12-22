@@ -295,6 +295,8 @@ OP_SECRETS=(zeroray-operator-system-administrator zeroray-operator-policy-admini
 # Saved OPERATOR choice in STATE_DIR: present means on; holds the watched
 # namespaces.
 OP_STATE=operator
+# Annotation of an operator token Secret: the ID of the API token it holds.
+OP_TOKEN_ID=zeroray.io/api-token-id
 REALM=zeroray-dev
 # Namespaces in removal order: the installer's own workloads first.
 ZERORAY_NAMESPACES=("$CONN_NS" "$FRONT_NS" "$OP_NS" "$DP_NS" "$IDP_NS" "$CP_NS" "$RELEASE_NS")
@@ -539,9 +541,14 @@ operator_setting() {
   OP_WATCH=()
   if [[ -z "$OPERATOR_ON" ]]; then
     [[ -z "$OPERATOR_NAMESPACES" ]] || log "note: OPERATOR_NAMESPACES is ignored while the operator is off (OPERATOR=1 turns it on)"
+    # OPERATOR=0 leaves a marker that configure_operator removes only once
+    # the operator's tokens are revoked, so a failed run is finished by a
+    # rerun without the switch.
+    [[ "$OPERATOR" != 0 ]] || : > "$saved.revoke"
     rm -f "$saved"
     return 0
   fi
+  rm -f "$saved.revoke"
   [[ -n "$OPERATOR_NAMESPACES" || ! -s "$saved" ]] || OPERATOR_NAMESPACES=$(cat "$saved")
   for ns in ${OPERATOR_NAMESPACES:-default}; do
     [[ "$ns" =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] || die "OPERATOR_NAMESPACES: $ns is not a namespace name"
@@ -2143,18 +2150,23 @@ publish_apps() {
 # separation of duties of section 5.9), created with the break-glass token.
 # A token is replaced when its Secret is missing, when no token of that
 # name is left, or when it expires within 30 days, so a rerun rotates it in
-# time; the operator re-reads the Secrets without a restart. With OPERATOR=0
-# it revokes the installer's operator tokens and deletes their Secrets.
+# time; the operator re-reads the Secrets without a restart. The Secret
+# records the token's ID (annotation OP_TOKEN_ID), so a token that was
+# created but never stored does not count as the Secret's. With OPERATOR=0
+# (or its marker left by a failed run) it revokes the installer's operator
+# tokens and deletes their Secrets.
 configure_operator() {
-  local i id role secret ids
+  local i id role secret ids newid tmp=$STATE_DIR/operator-token.tmp
+  rm -f "$tmp"
   if [[ -z "$OPERATOR_ON" ]]; then
-    [[ "$OPERATOR" == 0 ]] || return 0
+    [[ "$OPERATOR" == 0 || -f "$STATE_DIR/$OP_STATE.revoke" ]] || return 0
     start_admin_api
     ids=$(operator_tokens all) || die "cannot list the API tokens"
     for i in $ids; do admin DELETE "/api-tokens/$i" >/dev/null || die "cannot revoke the operator's API token $i"; done
     kubectl -n "$OP_NS" delete secret "${OP_SECRETS[@]}" --ignore-not-found >/dev/null 2>&1 || true
     kubectl -n "$OP_NS" delete configmap "$OP_ADMIN_CA" --ignore-not-found >/dev/null 2>&1 || true
     stop_admin_api
+    rm -f "$STATE_DIR/$OP_STATE.revoke"
     [[ -z "$ids" ]] || log "operator off: its API tokens are revoked"
     return 0
   fi
@@ -2164,21 +2176,33 @@ configure_operator() {
   for i in "${!OP_ROLES[@]}"; do
     role=${OP_ROLES[$i]} secret=${OP_SECRETS[$i]}
     if kubectl -n "$OP_NS" get secret "$secret" >/dev/null 2>&1; then
-      ids=$(operator_tokens renew "$secret") || die "cannot list the API tokens"
+      id=$(kubectl -n "$OP_NS" get secret "$secret" -o "jsonpath={.metadata.annotations.${OP_TOKEN_ID//./\\.}}" 2>/dev/null) || id=""
+      ids=$(operator_tokens renew "$secret" "$id") || die "cannot list the API tokens"
       [[ "$ids" != keep ]] || continue
     else
       ids=$(operator_tokens all "$secret") || die "cannot list the API tokens"
     fi
     log "operator: API token $secret ($role)"
-    ( umask 077
+    # The token goes to a file only this user reads; its ID is printed.
+    newid=$( umask 077
       admin POST /api-tokens "$(printf '{"name":"%s","role":"%s","expires_at":"%s"}' "$secret" "$role" "$(python3 -c '
 import datetime; print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=364)).strftime("%Y-%m-%dT%H:%M:%SZ"))')")" \
-        | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"], end="")' > "$STATE_DIR/operator-token.tmp" ) \
-      || { rm -f "$STATE_DIR/operator-token.tmp"; die "cannot create the operator's $role token"; }
-    [[ -s "$STATE_DIR/operator-token.tmp" ]] || die "no token in the Admin API response"
-    kubectl -n "$OP_NS" create secret generic "$secret" --from-file=token="$STATE_DIR/operator-token.tmp" \
-      --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-    rm -f "$STATE_DIR/operator-token.tmp"
+        | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+with open(sys.argv[1], "w") as f:
+    f.write(d["token"])
+print(d["id"])' "$tmp" ) || { rm -f "$tmp"; die "cannot create the operator's $role token"; }
+    [[ -s "$tmp" && -n "$newid" ]] || { rm -f "$tmp"; die "no token in the Admin API response"; }
+    # A token that cannot be stored is revoked again, so none is left live
+    # outside its Secret.
+    if ! kubectl -n "$OP_NS" create secret generic "$secret" --from-file=token="$tmp" --dry-run=client -o yaml \
+      | kubectl annotate --local -f - "$OP_TOKEN_ID=$newid" -o yaml | kubectl apply -f - >/dev/null; then
+      rm -f "$tmp"
+      admin DELETE "/api-tokens/$newid" >/dev/null || log "warning: cannot revoke the unstored API token $newid"
+      die "cannot store the operator's $role token in Secret $OP_NS/$secret"
+    fi
+    rm -f "$tmp"
     # The replaced tokens go once the Secret holds the new one.
     for id in $ids; do [[ "$id" == renew ]] || admin DELETE "/api-tokens/$id" >/dev/null || log "warning: cannot revoke the old API token $id"; done
   done
@@ -2188,26 +2212,50 @@ import datetime; print((datetime.datetime.now(datetime.timezone.utc) + datetime.
 
 # operator_tokens all [name...]: the IDs of the API tokens named like the
 # operator's Secrets (default: all of OP_SECRETS). operator_tokens renew
-# <name>: "keep" when a token of that name expires in more than 30 days,
-# else "renew" and the IDs of the tokens of that name.
+# <name> <id>: "keep" when the token <id> (the one the Secret records) has
+# that name and expires in more than 30 days, else "renew" and the IDs of
+# the tokens of that name. Every page of the list is read.
 operator_tokens() {
-  local mode=$1
+  local mode=$1 keep_id=""
   shift
+  if [[ "$mode" == renew ]]; then keep_id=${2:-}; set -- "$1"; fi
   (( $# > 0 )) || set -- "${OP_SECRETS[@]}"
-  admin GET '/api-tokens?limit=200' | python3 -c '
+  api_token_pages | python3 -c '
 import datetime, json, sys
-mode, names = sys.argv[1], set(sys.argv[2:])
-items = [t for t in json.load(sys.stdin)["items"] if t.get("name") in names]
+mode, keep_id, names = sys.argv[1], sys.argv[2], set(sys.argv[3:])
+dec, text, pos, items = json.JSONDecoder(), sys.stdin.read(), 0, []
+while True:
+    while pos < len(text) and text[pos].isspace():
+        pos += 1
+    if pos >= len(text):
+        break
+    page, pos = dec.raw_decode(text, pos)
+    items += [t for t in page["items"] if t.get("name") in names]
 soon = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=30)
 def expires(t):
     return datetime.datetime.strptime(t["expires_at"][:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc)
 if mode == "renew":
-    if any(expires(t) > soon for t in items):
+    if keep_id and any(t["id"] == keep_id and expires(t) > soon for t in items):
         print("keep")
         sys.exit(0)
     print("renew")
 for t in items:
-    print(t["id"])' "$mode" "$@"
+    print(t["id"])' "$mode" "$keep_id" "$@"
+}
+
+# api_token_pages: every page of GET /api-tokens, one document after the
+# other, following next_cursor.
+api_token_pages() {
+  local page cursor=""
+  while :; do
+    page=$(admin GET "/api-tokens?limit=200${cursor:+&cursor=$cursor}") || return 1
+    printf '%s\n' "$page"
+    cursor=$(printf '%s' "$page" | python3 -c '
+import json, sys, urllib.parse
+c = json.load(sys.stdin).get("next_cursor") or ""
+print(urllib.parse.quote(c, safe=""))')
+    [[ -n "$cursor" ]] || return 0
+  done
 }
 
 # Final self-check through the front, as a browser reaches it (the node's

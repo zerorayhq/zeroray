@@ -213,24 +213,33 @@ TAG=abcd1234
 }
 
 // operatorTokenPrelude stubs the Admin API (admin: GET /api-tokens answers
-// $TEST_DIR/tokens.json, POST returns a new token, DELETE succeeds) and
-// kubectl (Secrets of STUB_SECRETS exist; a created Secret's token is
-// logged).
+// $TEST_DIR/tokens.json, or with STUB_PAGED page 1 from tokens.json with a
+// cursor and page 2 from tokens2.json; POST returns a new token, DELETE
+// succeeds) and kubectl (Secrets of STUB_SECRETS exist and record the
+// token IDs of STUB_IDS, name=id; a created Secret's token is logged;
+// STUB_APPLY_FAILS makes the apply of a token Secret fail).
 const operatorTokenPrelude = `start_admin_api() { echo "start_admin_api" >> "$STUB_LOG"; : > "$STATE_DIR/controlplane-ca.crt"; }
 stop_admin_api() { echo "stop_admin_api" >> "$STUB_LOG"; }
 admin() {
   echo "admin $1 $2 ${3:-}" >> "$STUB_LOG"
   case "$1 $2" in
-    "GET /api-tokens?limit=200") cat "$TEST_DIR/tokens.json" ;;
+    "GET /api-tokens?limit=200")
+      if [[ -n "${STUB_PAGED:-}" ]]; then python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["next_cursor"]="a+b="; print(json.dumps(d, indent=1))' "$TEST_DIR/tokens.json"
+      else cat "$TEST_DIR/tokens.json"; fi ;;
+    "GET /api-tokens?limit=200&cursor=a%2Bb%3D") cat "$TEST_DIR/tokens2.json" ;;
     "POST /api-tokens") echo '{"id":"new","token":"zr_new_secret_token"}' ;;
   esac
 }
 kubectl() {
   echo "kubectl $*" >> "$STUB_LOG"
   case "$*" in
+    "-n zeroray-operator get secret "*" -o jsonpath="*)
+      local p; for p in ${STUB_IDS:-}; do [[ "${p%%=*}" != "$5" ]] || printf '%s' "${p#*=}"; done ;;
     "-n zeroray-operator get secret "*) case " ${STUB_SECRETS:-} " in *" $5 "*) return 0 ;; *) return 1 ;; esac ;;
     *"create secret generic"*)
       local a; for a in "$@"; do case "$a" in --from-file=token=*) echo "token=$(cat "${a#--from-file=token=}")" >> "$STUB_LOG" ;; esac; done ;;
+    "annotate --local "*) cat > /dev/null; echo "kind: Secret" ;;
+    "apply -f -") local in; in=$(cat); [[ -z "${STUB_APPLY_FAILS:-}" || "$in" != *"kind: Secret"* ]] || return 1 ;;
   esac
   return 0
 }
@@ -279,6 +288,7 @@ func TestSingleNodeOperatorTokens_FR_ADM_08(t *testing.T) {
 			"kubectl -n zeroray-operator create secret generic " + sys + " --from-file=token=",
 			"kubectl -n zeroray-operator create secret generic " + pol + " --from-file=token=",
 			"token=zr_new_secret_token\n",
+			"kubectl annotate --local -f - zeroray.io/api-token-id=new -o yaml",
 			"kubectl -n zeroray-operator rollout status deployment/zeroray-operator",
 		} {
 			if !strings.Contains(r.calls, want) {
@@ -295,7 +305,7 @@ func TestSingleNodeOperatorTokens_FR_ADM_08(t *testing.T) {
 			{"id": "s1", "name": sys, "expires_at": far},
 			{"id": "p1", "name": pol, "expires_at": soon},
 			{"id": "x1", "name": "someone-else", "expires_at": soon},
-		}, "STUB_SECRETS="+sys+" "+pol)
+		}, "STUB_SECRETS="+sys+" "+pol, "STUB_IDS="+sys+"=s1 "+pol+"=p1")
 		if r.err != nil {
 			t.Fatalf("configure_operator: %v\n%s", r.err, r.out)
 		}
@@ -311,6 +321,72 @@ func TestSingleNodeOperatorTokens_FR_ADM_08(t *testing.T) {
 		// The old token goes only after the Secret holds the new one.
 		if i, j := strings.Index(r.calls, "create secret generic "+pol), strings.Index(r.calls, "DELETE /api-tokens/p1"); i < 0 || j < i {
 			t.Errorf("old token revoked before the Secret was replaced\n%s", r.calls)
+		}
+	})
+
+	t.Run("a valid token the Secret does not record is replaced", func(t *testing.T) {
+		// s2 was created by a run that failed before storing it: the
+		// Secret still records s1, which expires soon.
+		r := run(t, "OPERATOR_ON=1\nconfigure_operator", []map[string]string{
+			{"id": "s1", "name": sys, "expires_at": soon},
+			{"id": "s2", "name": sys, "expires_at": far},
+			{"id": "p1", "name": pol, "expires_at": far},
+		}, "STUB_SECRETS="+sys+" "+pol, "STUB_IDS="+sys+"=s1 "+pol+"=p1")
+		if r.err != nil {
+			t.Fatalf("configure_operator: %v\n%s", r.err, r.out)
+		}
+		for _, want := range []string{`"name":"` + sys + `"`, "admin DELETE /api-tokens/s1", "admin DELETE /api-tokens/s2"} {
+			if !strings.Contains(r.calls, want) {
+				t.Errorf("calls lack %q\n%s", want, r.calls)
+			}
+		}
+		if strings.Contains(r.calls, `"name":"`+pol+`"`) || strings.Contains(r.calls, "DELETE /api-tokens/p1") {
+			t.Errorf("the recorded valid Policy Administrator token was replaced\n%s", r.calls)
+		}
+	})
+
+	t.Run("a token that cannot be stored is revoked", func(t *testing.T) {
+		r := run(t, "OPERATOR_ON=1\nconfigure_operator", nil, "STUB_APPLY_FAILS=1")
+		if r.err == nil || !strings.Contains(r.out, "cannot store the operator's System Administrator token") {
+			t.Fatalf("apply failure not reported: %v\n%s", r.err, r.out)
+		}
+		if !strings.Contains(r.calls, "admin DELETE /api-tokens/new") {
+			t.Errorf("the unstored token stays live\n%s", r.calls)
+		}
+		if strings.Contains(r.out, "zr_new_secret_token") {
+			t.Errorf("token printed\n%s", r.out)
+		}
+	})
+
+	t.Run("every page of the token list is read", func(t *testing.T) {
+		r := run(t, "printf '%s' '{\"items\":[{\"id\":\"p9\",\"name\":\""+pol+"\",\"expires_at\":\""+far+"\"}],\"next_cursor\":null}' > \"$TEST_DIR/tokens2.json\"\nconfigure_operator", []map[string]string{
+			{"id": "s1", "name": sys, "expires_at": far},
+		}, "OPERATOR=0", "STUB_PAGED=1")
+		if r.err != nil {
+			t.Fatalf("configure_operator: %v\n%s", r.err, r.out)
+		}
+		for _, want := range []string{"admin GET /api-tokens?limit=200&cursor=a%2Bb%3D", "admin DELETE /api-tokens/s1", "admin DELETE /api-tokens/p9"} {
+			if !strings.Contains(r.calls, want) {
+				t.Errorf("calls lack %q\n%s", want, r.calls)
+			}
+		}
+	})
+
+	t.Run("a failed OPERATOR=0 is finished by a rerun", func(t *testing.T) {
+		// operator_setting with OPERATOR=0 leaves the revoke marker; a
+		// rerun without the switch still revokes, then drops the marker.
+		r := run(t, `OPERATOR=0 operator_setting
+OPERATOR= operator_setting
+echo "on=${OPERATOR_ON:-off}"
+OPERATOR= configure_operator
+[[ -f "$STATE_DIR/$OP_STATE.revoke" ]] && echo marker-left || echo marker-gone`, []map[string]string{
+			{"id": "s1", "name": sys, "expires_at": far},
+		})
+		if r.err != nil || !strings.Contains(r.out, "on=off") || !strings.Contains(r.out, "marker-gone") {
+			t.Fatalf("rerun: %v\n%s", r.err, r.out)
+		}
+		if !strings.Contains(r.calls, "admin DELETE /api-tokens/s1") {
+			t.Errorf("the rerun did not revoke\n%s", r.calls)
 		}
 	})
 
