@@ -38,9 +38,12 @@ and the Edge of the runner image. FR-ACC-01 also names the previous major versio
 Declared per-browser differences, each with its reason next to the code:
 
 - WebKit: the tour removes `Strict-Transport-Security` from admin UI and portal responses where it would
-  upgrade the plain-HTTP Keycloak of k3d to HTTPS (`test/e2e/tour/framework/hsts.ts`).
-- Firefox: the admin UI's axe check of the recording player leaves out the player canvas, whose role and name
-  the test asserts itself (`web/admin/e2e/recordings.spec.ts`).
+  upgrade the plain-HTTP Keycloak of k3d to HTTPS, and answers a redirect of those origins with a page that
+  refreshes to the same location, because WebKit cannot be handed a redirect status
+  (`test/e2e/tour/framework/hsts.ts`).
+
+The admin UI suite runs on Playwright 1.66.1 or later: the Firefox build of 1.65.1 crashed its content process
+when axe and a recording replay ran in the same page (issue #334).
 
 ## Pinned actions
 
