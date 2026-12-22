@@ -24,8 +24,16 @@ export function sweepAge(collection: string, item: object): number {
   return collection === '/identity-providers' && (item as { enabled?: unknown }).enabled === true ? enabledProviderStaleMs : staleAfterMs;
 }
 
-/** Whether the setup sweeper removes item of collection, whose run-scoped name is name. */
+/**
+ * Whether the setup sweeper removes item of collection, whose run-scoped name
+ * is name. An object another tool manages (managed_by set, such as the
+ * Kubernetes operator's applications) is left to that tool: deleting it
+ * only makes the tool create it again; the kit hook's run-end removes the
+ * tour's custom resources (issue #327).
+ */
 export function isSweepable(collection: string, item: object, name: string | undefined, now = Date.now()): boolean {
+  const managedBy = (item as { managed_by?: unknown }).managed_by;
+  if (typeof managedBy === 'string' && managedBy !== '') return false;
   return isStale(name, now, sweepAge(collection, item));
 }
 

@@ -118,7 +118,7 @@ zeroray_<component>_<name>_<unit>[_total]
   | `endpoint` | Webhook endpoint ID or SIEM destination ID |
   | `check` | Readiness check name |
   | `kind` | Operator only: custom resource kind, `Application`, `AccessPolicy`, `ClusterAccessPolicy`, `RayGroup` |
-  | `result` | Operator only: `synced` or a reason of a `Synced` condition that is not true (ADR-0085 decision 6) |
+  | `result` | Operator only: `synced` or a reason of a `Synced` condition that is not true, spelled as the condition reason (CamelCase, for example `PolicyNotAllowed`), so dashboards and `kubectl describe` show the same word (ADR-0085 decision 6) |
   | `role` | Operator only: API token role, `system_administrator` or `policy_administrator` (ADR-0085 decision 7) |
   | `version`, `revision`, `goversion` | Only on `*_build_info` |
 

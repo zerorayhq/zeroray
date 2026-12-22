@@ -43,6 +43,11 @@
 #     Names of the files on the RDP session drives of the kit ray (its state
 #     volume, /var/lib/zeroray/ray/drive/<grant>/), one per line; nothing
 #     when no session had a drive yet.
+#   k3d-hook.sh k8s-operator-ready
+#     Fails unless the operator's custom resource definitions are installed
+#     and deployment/zeroray-operator (namespace OPERATOR_NS, default
+#     zeroray-operator) has a ready replica: the start-up probe's check of
+#     the capability kubernetes-operator (issue #327).
 #   k3d-hook.sh k8s-application <name> <slug>
 #     The Kubernetes operator (area kubernetes, FR-ADM-08): applies a
 #     run-scoped Application custom resource <name> in the namespace of the
@@ -245,6 +250,15 @@ k8s_wait_ready() {
     -o jsonpath='{range .status.conditions[*]}{.type}={.status}/{.reason}: {.message}; {end}' 2>&1 | tail -c 400)"
 }
 
+k8s_operator_ready() {
+  local ns=${OPERATOR_NS:-zeroray-operator} ready
+  kube get crd applications.zeroray.io >/dev/null 2>&1 \
+    || hook_die "the CRD applications.zeroray.io is not installed (deploy/ci/k3d-operator.sh with OPERATOR_FOR_TOUR=1)"
+  ready=$(kube -n "$ns" get deployment/zeroray-operator -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)
+  [[ "${ready:-0}" -ge 1 ]] || hook_die "deployment/zeroray-operator in $ns has no ready replica"
+  echo ready
+}
+
 k8s_application() {
   local name=${1:-} slug=${2:-} run
   run=$(k8s_run "$name")
@@ -360,11 +374,12 @@ case "${1:-}" in
   dataplane-remove) shift; dataplane_remove "$@" ;;
   restart) shift; restart "$@" ;;
   kit-drive-files) kit_drive_files ;;
+  k8s-operator-ready) k8s_operator_ready ;;
   k8s-application) shift; k8s_application "$@" ;;
   k8s-ingress) shift; k8s_ingress "$@" ;;
   k8s-ingress-app) shift; k8s_ingress_app "$@" ;;
   k8s-events) shift; k8s_events "$@" ;;
   k8s-delete) shift; k8s_delete "$@" ;;
   run-end) shift; run_end "$@" ;;
-  *) hook_die "unknown command ${1:-(none)}; known: recording-storage, ray-start, ray-kill, ray-stop, dataplane-add, dataplane-remove, restart, kit-drive-files, k8s-application, k8s-ingress, k8s-ingress-app, k8s-events, k8s-delete, run-end" ;;
+  *) hook_die "unknown command ${1:-(none)}; known: recording-storage, ray-start, ray-kill, ray-stop, dataplane-add, dataplane-remove, restart, kit-drive-files, k8s-operator-ready, k8s-application, k8s-ingress, k8s-ingress-app, k8s-events, k8s-delete, run-end" ;;
 esac
