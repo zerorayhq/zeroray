@@ -530,3 +530,121 @@ func TestInClusterRays_StaleCacheIssuesOnce_FR_ADM_08_FR_CON_01(t *testing.T) {
 		t.Fatalf("status.rays %+v", rg.Status.Rays)
 	}
 }
+
+// TestInClusterRays_NewestIdentityWins_FR_ADM_08_FR_CON_01: when a pod's
+// recorded token and an unrecorded one were both used (a lost status
+// write, then a replaced identity volume), the identity enrolled with the
+// newer token is kept, whichever of the two is recorded, and the other ray
+// is revoked and deleted with a RayRevoked Event (review of PR 328).
+func TestInClusterRays_NewestIdentityWins_FR_ADM_08_FR_CON_01(t *testing.T) {
+	for _, recordedNewer := range []bool{true, false} {
+		name := "recorded token newer"
+		if !recordedNewer {
+			name = "unrecorded token newer"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := rayHarness(t)
+			rg := inClusterGroup("web", 1)
+			h.create(rg)
+			h.mustReconcile(rg)
+			older := string(h.secretKeys(rg)["web-ray-0"])
+			firstStatus := append([]v1alpha1.InClusterRayStatus(nil), rg.Status.Rays...)
+			rg.Status.Rays = nil
+			if err := h.k8s.Status().Update(context.Background(), rg); err != nil {
+				t.Fatal(err)
+			}
+			h.now = h.now.Add(time.Minute)
+			h.mustReconcile(rg)
+			newer := string(h.secretKeys(rg)["web-ray-0"])
+			if newer == older {
+				t.Fatal("no second token issued")
+			}
+			if !recordedNewer {
+				// The write that recorded the newer token was lost.
+				rg.Status.Rays = firstStatus
+				if err := h.k8s.Status().Update(context.Background(), rg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stale := h.api.enroll(older, "web-ray-0")
+			current := h.api.enroll(newer, "web-ray-0")
+			h.events()
+			h.mustReconcile(rg)
+			if rec := record(t, rg, 0); rec.RayID != current {
+				t.Fatalf("ordinal 0 kept %q, want the newest identity %q (stale %q)", rec.RayID, current, stale)
+			}
+			if h.api.obj(collRays, current) == nil || h.api.obj(collRays, stale) != nil {
+				t.Fatalf("current ray %v, stale ray %v", h.api.obj(collRays, current), h.api.obj(collRays, stale))
+			}
+			evs := h.events()
+			if !hasEvent(evs, v1alpha1.EventRayRevoked) {
+				t.Fatalf("no RayRevoked Event for the retired identity: %v", evs)
+			}
+			h.noTokenLeak(rg, evs)
+		})
+	}
+}
+
+// TestInClusterRays_SettledOrdinalSweep_FR_ADM_08_FR_CON_01: a live ray that
+// enrolled with an unrecorded token for an ordinal that has already
+// accepted another ray is revoked and deleted with a RayRevoked Event, so a
+// running ordinal never keeps a second, unmanaged identity (review of PR
+// 328).
+func TestInClusterRays_SettledOrdinalSweep_FR_ADM_08_FR_CON_01(t *testing.T) {
+	h := rayHarness(t)
+	rg := inClusterGroup("web", 1)
+	h.create(rg)
+	h.mustReconcile(rg)
+	lost := string(h.secretKeys(rg)["web-ray-0"])
+	rg.Status.Rays = nil
+	if err := h.k8s.Status().Update(context.Background(), rg); err != nil {
+		t.Fatal(err)
+	}
+	h.mustReconcile(rg)
+	accepted := h.api.enroll(string(h.secretKeys(rg)["web-ray-0"]), "web-ray-0")
+	h.mustReconcile(rg)
+	if rec := record(t, rg, 0); rec.RayID != accepted {
+		t.Fatalf("ordinal 0 did not accept its ray: %+v", rec)
+	}
+	extra := h.api.enroll(lost, "web-ray-0")
+	h.events()
+	h.mustReconcile(rg)
+	if rec := record(t, rg, 0); rec.RayID != accepted {
+		t.Fatalf("ordinal 0 changed its ray: %+v", rec)
+	}
+	if h.api.obj(collRays, extra) != nil || h.api.obj(collRays, accepted) == nil {
+		t.Fatalf("unrecorded ray %v, accepted ray %v", h.api.obj(collRays, extra), h.api.obj(collRays, accepted))
+	}
+	if evs := h.events(); !hasEvent(evs, v1alpha1.EventRayRevoked) {
+		t.Fatalf("no RayRevoked Event: %v", evs)
+	}
+}
+
+// TestInClusterRays_DeletionRevokesFreshTokens_FR_ADM_08_FR_CON_01: while
+// the RayGroup is deleted, every unrecorded active token of its pods is
+// revoked regardless of its age, so no pod can enroll after the deletion
+// started (review of PR 328).
+func TestInClusterRays_DeletionRevokesFreshTokens_FR_ADM_08_FR_CON_01(t *testing.T) {
+	h := rayHarness(t)
+	rg := inClusterGroup("web", 1)
+	h.create(rg)
+	h.mustReconcile(rg)
+	fresh := record(t, rg, 0).TokenID
+	rg.Spec.Rays = nil
+	h.update(rg)
+	rg.Status.Rays = nil
+	if err := h.k8s.Status().Update(context.Background(), rg); err != nil {
+		t.Fatal(err)
+	}
+	if len(rg.Status.Rays) != 0 {
+		t.Fatal("status.rays not cleared")
+	}
+	h.delete(rg)
+	h.mustReconcile(rg)
+	if !h.gone(rg) {
+		t.Fatal("the RayGroup was not deleted")
+	}
+	if st := h.api.obj(collTokens, fresh)["state"]; st != "revoked" {
+		t.Fatalf("an unrecorded token younger than two minutes is %v after the deletion, want revoked", st)
+	}
+}
