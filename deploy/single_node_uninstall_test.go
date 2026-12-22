@@ -348,7 +348,7 @@ func TestSingleNodeUninstallSharedNames_NFR_OPS_01(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		`ZERORAY_NAMESPACES=("$CONN_NS" "$FRONT_NS" "$DP_NS" "$IDP_NS" "$CP_NS" "$RELEASE_NS")`,
+		`ZERORAY_NAMESPACES=("$CONN_NS" "$FRONT_NS" "$OP_NS" "$DP_NS" "$IDP_NS" "$CP_NS" "$RELEASE_NS")`,
 		`: > "$STATE_DIR/$MARK_K3S"`, `: > "$STATE_DIR/$MARK_REGISTRIES"`, "HELM=$HELM_DIR/helm",
 		"STATE_SENTINEL=.zeroray-install-state", `: > "$STATE_DIR/$STATE_SENTINEL"`,
 	} {

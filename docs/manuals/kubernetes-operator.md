@@ -102,8 +102,11 @@ two token Secrets (section 3) and, if named, the CA ConfigMap with the key `ca.c
 pods wait for them: they stay in `ContainerCreating` until the CA ConfigMap exists, and every custom resource
 reports `Synced=False`, reason `Forbidden`, until the tokens are there.
 
-The single-node installer leaves the operator off. On a single-node installation, enable it with the same
-`helm upgrade` of the installation's release.
+The single-node installer leaves the operator off. On a single-node installation, turn it on with the
+installer's switch `OPERATOR=1` (and `OPERATOR_NAMESPACES` for the watched namespaces) instead of a `helm upgrade`
+of its release: the installer also creates the CA ConfigMap and the two token Secrets of section 3, keeps the
+choice for later reruns, and `OPERATOR=0` switches it off again
+([single-node guide](../../deploy/single-node/README.md#kubernetes-operator-optional)).
 
 ### Standalone, in another cluster
 
