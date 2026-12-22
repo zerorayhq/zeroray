@@ -109,7 +109,7 @@ for (const role of ["System Administrator", "Auditor"] as Role[]) {
       await expect(page.getByTestId("list-table").getByTestId("row-link")).toHaveCount(1);
     });
 
-    test(`FR-REC-04: a ${role} jumps to events in the player and uses its keyboard shortcuts`, async ({ page }) => {
+    test(`FR-REC-04: a ${role} jumps to events in the player and uses its keyboard shortcuts`, async ({ page, browserName }) => {
       const [rec] = await store(page, "recordings");
       // A link with ?t= opens the player at that moment, but only after the
       // audited start of the replay.
@@ -162,7 +162,20 @@ for (const role of ["System Administrator", "Auditor"] as Role[]) {
       await page.keyboard.press("ArrowRight");
       await expect(time).toHaveText("0:05 / 0:07");
       await expect(page.getByTestId("player-position-link")).toHaveAttribute("href", `/recordings/${rec!.id}?t=5`);
-      await expectAccessible(page);
+      // The canvas is an image with a name in every browser (FR-ACC-01).
+      const canvas = page.getByTestId("player-canvas");
+      await expect(canvas).toHaveAttribute("role", "img");
+      await expect(canvas).toHaveAttribute("aria-label", /\S/);
+      // Firefox only (FR-ACC-01, PR #331): its content process crashed while
+      // axe ran on this page in CI (3 of 4 attempts; "frame.evaluate: Page
+      // crashed"), the only page whose check includes the live player
+      // canvas, while Chromium and WebKit pass. The player keeps no
+      // animation loop while paused and holds a few small canvases, so this
+      // is taken as an engine fault, not a leak of the player. In Firefox
+      // axe leaves out the canvas element alone; its role and name are
+      // asserted above, and every other element of the page is checked as
+      // in the other browsers.
+      await expectAccessible(page, browserName === "firefox" ? { exclude: ['[data-testid="player-canvas"]'] } : {});
     });
 
     test(`FR-REC-04: a ${role} goes from an audit event to the recording at its moment and back`, async ({ page }) => {
