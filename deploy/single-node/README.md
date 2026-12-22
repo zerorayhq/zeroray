@@ -127,11 +127,38 @@ current `get.sh` with the signature check, and it installs exactly the release t
 that release's workflow; whatever it downloads is checked against that signature, so the script's own source
 does not decide what gets installed. The `get.sh` of the v0.1.0 tag itself does not check signatures, so do
 not fetch the script from that tag. To read the script before it runs, save it with `curl -fsSLo get.sh ...`
-and run `sudo DOMAIN=... VERSION=... bash get.sh`. It takes every setting of the installer (Step 2), plus:
+and run `sudo DOMAIN=... VERSION=... bash get.sh`.
+
+From v1.0.0 on, every release also carries its own `get.sh` as a release asset, listed in the release's signed
+`SHA256SUMS` and set to install that release, so no `VERSION` is needed:
+
+```sh
+curl -fsSL https://github.com/zerorayhq/zeroray/releases/latest/download/get.sh \
+  | sudo DOMAIN=demo.example.com ADMIN_ALLOW=<your office network> bash
+```
+
+`latest` is the newest stable release; for another one use `releases/download/<tag>/get.sh`. `VERSION` still
+picks a different release. This command works once v1.0.0 is published; for v0.1.0 use the command above. To
+check the script itself before it runs as root, download it with the release's `SHA256SUMS` and Sigstore bundle,
+verify the signature with cosign v3.1.6 and the script against the signed list, and then run it:
+
+```sh
+TAG=v1.0.0   # the release to install
+base=https://github.com/zerorayhq/zeroray/releases/download/$TAG
+for f in get.sh SHA256SUMS SHA256SUMS.sigstore.json; do curl -fsSLO "$base/$f"; done
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp "^https://github\.com/zerorayhq/zeroray/\.github/workflows/release\.yml@refs/(tags/${TAG//./\\.}|heads/main)\$" \
+  SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS   # must print "get.sh: OK"
+sudo DOMAIN=demo.example.com ADMIN_ALLOW=<your office network> bash get.sh
+```
+
+`get.sh` takes every setting of the installer (Step 2), plus:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `VERSION` | latest release | Release tag to install. Set it: the latest release is looked up through the GitHub API. |
+| `VERSION` | the release of the `get.sh` asset; otherwise the latest release | Release tag to install. Set it when the script comes from `main`: the latest release is then looked up through the GitHub API. |
 | `WORKDIR` | `/opt/zeroray` | Where the release files are downloaded and the bundle is unpacked |
 | `COSIGN` | | Path of the cosign binary to use |
 | `COSIGN_TRUSTED_ROOT` | | A copy of Sigstore's trusted root (`trusted_root.json`) for a server that cannot reach `tuf-repo-cdn.sigstore.dev` (see below) |

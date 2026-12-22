@@ -168,10 +168,15 @@ with the label `full-e2e`; plain pull request CI stays as it is.
    `SHA256SUMS.sigstore.json`) and verifies it against the run's identity (`verify.sh --sums`). The GitHub
    release uploads exactly `bin/release`, after `release_sums.py check` has compared it with `SHA256SUMS`.
 
-7. After the release is published, bump the documented `VERSION=` of the single-node quick install to the new
-   tag through a pull request: `README.md`, `website/index.html`, `deploy/single-node/README.md` and the header
-   of `deploy/single-node/get.sh` (`TestSingleNodeSignaturePins_NFR_OPS_01` requires an explicit
-   `VERSION=vX.Y.Z` in each; ADR-0079 amendment of 2026-12-10).
+7. Every release attaches `get.sh`: `deploy/single-node/stamp-get.sh` writes the commit's
+   `deploy/single-node/get.sh` with `GET_RELEASE` set to the release, and `SHA256SUMS` lists and signs it with the
+   other assets (issue #286). Once v1.0.0 is published, switch the documented single-node one-liners in
+   `README.md`, `website/index.html` and the header of `deploy/single-node/get.sh` to
+   `https://github.com/zerorayhq/zeroray/releases/latest/download/get.sh` without `VERSION` through a pull request
+   (`deploy/single-node/README.md` already shows it), and drop the v0.1.0 command; after that no release needs a
+   documentation bump. Until then, bump the documented `VERSION=` after each stable release
+   (`TestSingleNodeSignaturePins_NFR_OPS_01` requires an explicit `VERSION=vX.Y.Z` in every one-liner that
+   fetches the script from `main`; ADR-0079 amendment of 2026-12-10).
 
 8. After the release is published, move the API compatibility baseline to the new tag through a pull request:
    `make api-baseline RELEASE=<tag>` copies the tag's `api/openapi/*.yaml` to `api/compat/baseline/`, records

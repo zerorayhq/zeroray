@@ -159,6 +159,13 @@ func needBash(t *testing.T) {
 // without it only COSIGN or the download can provide cosign.
 func runGet(t *testing.T, cosignOnPath bool, mutate func(rel string), snippet string, env ...string) getRun {
 	t.Helper()
+	return runGetScript(t, filepath.Join(repoRoot(t), "deploy/single-node/get.sh"), cosignOnPath, mutate, snippet, env...)
+}
+
+// runGetScript is runGet with another copy of get.sh, such as the stamped
+// release asset.
+func runGetScript(t *testing.T, script string, cosignOnPath bool, mutate func(rel string), snippet string, env ...string) getRun {
+	t.Helper()
 	needBash(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
@@ -182,7 +189,6 @@ func runGet(t *testing.T, cosignOnPath bool, mutate func(rel string), snippet st
 	if err := os.MkdirAll(filepath.Join(dir, "tmp"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	script := filepath.Join(repoRoot(t), "deploy/single-node/get.sh")
 	var cmd *exec.Cmd
 	if snippet == "" {
 		cmd = exec.Command("bash", script)
@@ -359,6 +365,65 @@ func TestSingleNodeGetSkipSignature_NFR_OPS_01(t *testing.T) {
 		}
 		r.has(t, "cosign verify-blob")
 		r.lacks(t, "WARNING")
+	})
+}
+
+// TestSingleNodeGetReleaseAsset_NFR_OPS_01 (issue #286): stamp-get.sh writes
+// the get.sh that a release attaches, with GET_RELEASE set to that release.
+// Without VERSION it installs that release, not the latest one; VERSION
+// still picks another. The repository copy stays unstamped.
+func TestSingleNodeGetReleaseAsset_NFR_OPS_01(t *testing.T) {
+	needBash(t)
+	root := repoRoot(t)
+	stamped := filepath.Join(t.TempDir(), "get.sh")
+	if out, err := exec.Command(filepath.Join(root, "deploy/single-node/stamp-get.sh"), sigTestVersion, stamped).CombinedOutput(); err != nil {
+		t.Fatalf("stamp-get.sh: %v\n%s", err, out)
+	}
+	b, err := os.ReadFile(stamped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "\nGET_RELEASE=v"+sigTestVersion+"\n") {
+		t.Fatalf("the stamped get.sh does not set GET_RELEASE=v%s", sigTestVersion)
+	}
+	src, err := os.ReadFile(filepath.Join(root, "deploy/single-node/get.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(src), "\nGET_RELEASE=\n") != 1 {
+		t.Error("deploy/single-node/get.sh must hold the unstamped line GET_RELEASE= exactly once")
+	}
+	if fi, err := os.Stat(stamped); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Errorf("the stamped get.sh is not mode 0755: %v %v", fi, err)
+	}
+	for _, bad := range []string{"latest", "v1.0", "1.0.0/x", ""} {
+		if err := exec.Command(filepath.Join(root, "deploy/single-node/stamp-get.sh"), bad, filepath.Join(t.TempDir(), "x")).Run(); err == nil {
+			t.Errorf("stamp-get.sh accepted version %q", bad)
+		}
+	}
+
+	t.Run("without VERSION the asset installs its own release", func(t *testing.T) {
+		r := runGetScript(t, stamped, true, nil, "", "VERSION=")
+		if r.err != nil {
+			t.Fatalf("get.sh failed: %v", r.err)
+		}
+		r.has(t, "installing v"+sigTestVersion+", the release this get.sh belongs to",
+			"curl https://github.com/zerorayhq/zeroray/releases/download/v"+sigTestVersion+"/SHA256SUMS",
+			"matches the signed SHA256SUMS")
+		r.lacks(t, "curl https://api.github.com")
+	})
+	t.Run("VERSION overrides the stamped release", func(t *testing.T) {
+		r := runGetScript(t, stamped, true, nil, "", "VERSION=v0.8.0")
+		if r.err == nil {
+			t.Fatal("get.sh succeeded for a release the fake does not serve")
+		}
+		r.has(t, "curl https://github.com/zerorayhq/zeroray/releases/download/v0.8.0/SHA256SUMS")
+		r.lacks(t, "the release this get.sh belongs to")
+	})
+	t.Run("the repository copy looks up the latest release", func(t *testing.T) {
+		r := runGet(t, true, nil, "", "VERSION=")
+		r.has(t, "curl https://api.github.com/repos/zerorayhq/zeroray/releases/latest")
+		r.lacks(t, "the release this get.sh belongs to")
 	})
 }
 
@@ -542,7 +607,8 @@ func TestSingleNodeSignaturePins_NFR_OPS_01(t *testing.T) {
 
 	// The documented one-liners fetch get.sh from main (the current script with
 	// the signature check) or from a release tag, and always name the release
-	// to install (bumped after each release, ci/README.md).
+	// to install (bumped after each release, ci/README.md), or fetch the
+	// stamped release asset, which installs its own release (issue #286).
 	oneLiner := regexp.MustCompile(`raw\.githubusercontent\.com/zerorayhq/zeroray/([^/]+)/deploy/single-node/get\.sh[^\n]*(?:\n[^\n]*)?`)
 	explicit := regexp.MustCompile(`\bVERSION=(v[0-9]+\.[0-9]+\.[0-9]+)\b`)
 	tag := regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
@@ -561,6 +627,17 @@ func TestSingleNodeSignaturePins_NFR_OPS_01(t *testing.T) {
 			}
 			if ref != "main" && v[1] != ref {
 				t.Errorf("%s: the one-liner fetches get.sh from %s but installs VERSION=%s", doc, ref, v[1])
+			}
+		}
+	}
+	asset := regexp.MustCompile(`github\.com/zerorayhq/zeroray/releases/(latest/download|download/(v[0-9]+\.[0-9]+\.[0-9]+))/get\.sh[^\n]*(?:\n[^\n]*)?`)
+	for _, doc := range []string{"README.md", "deploy/single-node/README.md", "deploy/single-node/get.sh", "website/index.html", "docs/operations/install.md"} {
+		for _, m := range asset.FindAllStringSubmatch(read(doc), -1) {
+			found++
+			// The asset installs its own release; a different VERSION in the
+			// same command would contradict the URL.
+			if v := explicit.FindStringSubmatch(m[0]); v != nil && (m[2] == "" || v[1] != m[2]) {
+				t.Errorf("%s: the one-liner fetches the get.sh of %s but installs VERSION=%s:\n%s", doc, m[1], v[1], m[0])
 			}
 		}
 	}

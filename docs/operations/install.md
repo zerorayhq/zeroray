@@ -115,7 +115,8 @@ release workflow for the requested tag (or `refs/heads/main`), then the bundle a
 `SHA256SUMS`, and fails closed otherwise. The bundle's `install.sh` repeats the check when `SHA256SUMS`, its
 Sigstore bundle and the archive are in the directory above the unpacked bundle. `COSIGN_TRUSTED_ROOT` gives
 both a local trusted root; `ZERORAY_SKIP_SIGNATURE=1` turns the check off with a warning, for installs that
-verified the release by hand as above. Pass the release explicitly (`VERSION=v<version>`); details in the
+verified the release by hand as above. Pass the release explicitly (`VERSION=v<version>`), or, from v1.0.0 on,
+fetch the release's own `get.sh` asset, which `SHA256SUMS` lists and which installs that release; details in the
 [single-node guide](../../deploy/single-node/README.md#quick-install-getsh). The installers of v0.1.0 and
 earlier check only checksums.
 
