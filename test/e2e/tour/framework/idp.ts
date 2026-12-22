@@ -18,6 +18,7 @@ import { chromium, firefox, webkit, type Browser as PwBrowser, type BrowserConte
 import { TotpFile, secretFromSetupForm } from '../../browser/lib/totp';
 import type { Browser } from './catalogue';
 import { unusedCode, wrongCode } from './otp';
+import { keepPlainHttpIdpReachable } from './hsts';
 import { stateDir } from './paths';
 import type { Profile } from './profile';
 import { hasVirtualAuthenticator, type Account } from './secrets';
@@ -121,6 +122,7 @@ export async function signInHere(opts: SignInOptions): Promise<SignInResult> {
   const b = await launcher(browser, profile)();
   try {
     const context = await b.newContext({ ignoreHTTPSErrors: profile.tls_insecure || Boolean(profile.ca_file) });
+    await keepPlainHttpIdpReachable(context, profile, browser);
     const page = await context.newPage();
     // Keycloak asks for a label of a newly registered key in a prompt.
     page.on('dialog', (d) => void d.accept('zeroray-tour'));
@@ -242,6 +244,7 @@ async function breakGlassSignIn(browser: Browser, profile: Profile, account: Acc
   const b = await launcher(browser, profile)();
   try {
     const context = await b.newContext({ ignoreHTTPSErrors: profile.tls_insecure || Boolean(profile.ca_file) });
+    await keepPlainHttpIdpReachable(context, profile, browser);
     const page = await context.newPage();
     await page.goto(profile.admin_url + '/');
     const form = page.getByTestId('break-glass-form');
@@ -288,7 +291,22 @@ async function pickProvider(page: Page, surface: Surface, profile: Profile): Pro
   if (found === 'none') return 'none';
   const named = profile.idp_name ? list.filter({ hasText: profile.idp_name }) : list;
   const target = (await named.count()) > 0 ? named.first() : list.first();
-  await Promise.all([page.waitForNavigation(), target.click()]);
+  // With a single provider the portal renders its button once and then
+  // forwards by itself (an effect after the first paint), so the button can
+  // disappear under the click: the page leaving for the identity provider
+  // counts as success whether the click or the page started it. Seen in
+  // Firefox, where the click otherwise waited for a button that was gone.
+  const left = page
+    .waitForURL((u) => u.hostname !== home, { timeout: 45_000, waitUntil: 'commit' })
+    .then(() => true, () => false);
+  const click = target.click().then(() => undefined, (err: unknown) => err ?? new Error('click failed'));
+  const first = await Promise.race([left.then((l) => (l ? 'left' : 'stayed')), click.then((err) => (err ? 'click-failed' : 'clicked'))]);
+  if (first === 'left') return 'provider';
+  const clickError = await click;
+  if (await left) return clickError ? 'auto-redirect' : 'provider';
+  if (clickError) throw clickError;
+  // The click navigated within the product (for example to an error page);
+  // the caller looks at the page again.
   return 'provider';
 }
 

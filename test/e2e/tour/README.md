@@ -235,6 +235,11 @@ excused in `allow_not_run`; every other active feature must run, or the
 not-run guard fails the job. `login.portal-security-key` is not applicable
 in Firefox and WebKit (catalogue `browsers: [chrome, edge]`), and the
 features handed to `k3d-monitoring` and `single-node` run in Chrome only.
+WebKit notes the admin UI's HSTS header (`includeSubDomains` on
+`localhost`) although the certificate is self-signed, and would then upgrade
+the plain-HTTP Keycloak of k3d to HTTPS; in WebKit the tour removes that
+header where it covers a plain-HTTP identity provider
+(`framework/hsts.ts`, ADR-0061 amendment of 2026-12-22).
 
 The install also deploys the **tour kit** ([kit/README.md](kit/README.md)):
 an echo target behind a kit ray, the SSH, Telnet, VNC and RDP targets as

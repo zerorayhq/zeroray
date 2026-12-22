@@ -127,6 +127,19 @@ them waiting for the expiry of a temporary grant, which is a server-side timer.
    applicable" there; today only `login.portal-security-key`, which needs the virtual authenticator of the
    Chrome DevTools protocol (Chrome and Edge). Firefox and WebKit play a security key role with a TOTP
    account `<role>@<browser>`; the k3d install creates one for the allowed user.
+4. WebKit on Linux, Playwright's build, stands in for Safari: Safari itself runs only on Apple systems,
+   which the hosted Linux runners are not. Each browser is tested in one version, the current one (the
+   Playwright build of the suite's Playwright version for Firefox and WebKit, the Edge of the runner
+   image); FR-ACC-01 names the current and the previous major version, and the previous major version is
+   not tested.
+5. In WebKit the tour removes `Strict-Transport-Security` from the responses of the admin UI and the
+   portal when that header would cover a plain-HTTP identity provider (`framework/hsts.ts`). In the k3d
+   environment the admin UI is `https://localhost:18444` and Keycloak `http://keycloak.zeroray.localhost:8080`,
+   a subdomain of `localhost`, so the admin UI's `includeSubDomains` makes a browser that notes it upgrade
+   Keycloak to HTTPS on its plain-HTTP port, and no admin sign-in can finish. Chrome, Edge and Firefox
+   ignore the header on these connections, whose self-signed certificates are errors they are told to
+   ignore (RFC 6797 section 8.1); WebKit notes it anyway. The header is a property of the product
+   (section 8.3) that the control plane's Go tests check; the conflict is one of the test environment.
 
 **Consequences.** Every user-visible feature runs in the four browsers of FR-ACC-01 every night and before
 every release, at the cost of one k3d job of about 70 minutes per night; pull requests keep one tour run.
