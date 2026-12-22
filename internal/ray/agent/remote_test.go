@@ -274,6 +274,9 @@ func TestRemoteSessionRevoked_FR_CON_05(t *testing.T) {
 		conn := run(t, newID(t))
 		sendRevoke(t, h.tun, &tunnelv1.Revoke{RayRevoked: true})
 		closedWithin(t, conn)
+		// The tunnel ended because the ray took the revocation, not for
+		// another reason (sendRevoke accepts a shutdown for RayRevoked).
+		eventually(t, "ray revoked", h.state.IsRevoked)
 	})
 	if h.f.running.Load() != 0 {
 		t.Fatalf("%d remote sessions still running", h.f.running.Load())

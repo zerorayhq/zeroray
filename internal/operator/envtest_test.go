@@ -261,18 +261,20 @@ func TestInClusterRaysEnvtest_FR_ADM_08_FR_CON_01(t *testing.T) {
 		err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "edge-ray-enrollment"}, &sec)
 		return err == nil && len(sec.Data["edge-ray-0"]) > 0
 	})
+	// The reconciler writes the Secret before the StatefulSet, the
+	// NetworkPolicy and the Service: wait for each of them as well.
 	var sts appsv1.StatefulSet
-	if err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "edge-ray"}, &sts); err != nil {
-		t.Fatalf("StatefulSet: %v", err)
-	}
+	eventually(t, "StatefulSet", func() bool {
+		return c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "edge-ray"}, &sts) == nil
+	})
 	var np networkingv1.NetworkPolicy
-	if err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "edge-ray"}, &np); err != nil {
-		t.Fatalf("NetworkPolicy: %v", err)
-	}
+	eventually(t, "NetworkPolicy", func() bool {
+		return c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "edge-ray"}, &np) == nil
+	})
 	var svc corev1.Service
-	if err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "edge-ray"}, &svc); err != nil {
-		t.Fatalf("headless Service: %v", err)
-	}
+	eventually(t, "headless Service", func() bool {
+		return c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "edge-ray"}, &svc) == nil
+	})
 	if svc.Spec.ClusterIP != corev1.ClusterIPNone || sts.Spec.ServiceName != "edge-ray" {
 		t.Fatalf("Service clusterIP %q, StatefulSet serviceName %q", svc.Spec.ClusterIP, sts.Spec.ServiceName)
 	}
