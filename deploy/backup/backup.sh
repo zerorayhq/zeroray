@@ -20,8 +20,9 @@
 #   <secrets-dir>   generated.json  the chart's generated Secret (database role
 #                                   passwords, token PINs and SO PINs, ...)
 #                   join.json       the data plane join token Secret, when present
-#                   self-signed-<namespace>-<name>.json
-#                                   the chart's self-signed certificates
+#                   self-signed_<cp|dp|idp>_<name>.json
+#                                   the chart's self-signed certificates, by
+#                                   component (control plane, data plane, IdP)
 #                                   (rays may pin the data plane's)
 # Together they restore the installation; either alone is not enough to read
 # the keys. The script refuses when one directory is inside the other or both
@@ -40,6 +41,9 @@
 # same schedule (docs/operations/backup-and-restore.md).
 #
 #   KUBE_CONTEXT, KUBECTL, CP_NS, DP_NS   cluster and namespaces
+#   DP_KUBE_CONTEXT                       cluster of the data plane namespace
+#                                         (default KUBE_CONTEXT; the DMZ
+#                                         cluster in the split topology)
 #   RELEASE                               Helm release (default zeroray)
 set -euo pipefail
 # shellcheck source-path=SCRIPTDIR source=lib.sh
@@ -161,22 +165,26 @@ json.dump(s, sys.stdout, indent=1)'
 bk_log "secrets: $GENERATED_SECRET"
 kube -n "$CP_NS" get secret "$GENERATED_SECRET" -o json | strip_secret > "$secrets/generated.json" \
   || bk_die "cannot read Secret $CP_NS/$GENERATED_SECRET"
-if kube -n "$DP_NS" get secret "$JOIN_SECRET" >/dev/null 2>&1; then
-  kube -n "$DP_NS" get secret "$JOIN_SECRET" -o json | strip_secret > "$secrets/join.json"
+if kube_dp -n "$DP_NS" get secret "$JOIN_SECRET" >/dev/null 2>&1; then
+  kube_dp -n "$DP_NS" get secret "$JOIN_SECRET" -o json | strip_secret > "$secrets/join.json"
 fi
 # The chart's self-signed certificates (annotation zeroray.io/self-signed,
 # for example the data plane's): a new installation would generate new ones,
 # and rays that pinned the old data plane certificate could not reconnect.
-# With them restored first, the chart's lookup keeps them.
-for ns in "$CP_NS" "$DP_NS" "$IDP_NS"; do
-  names=$(kube -n "$ns" get secrets -o json 2>/dev/null | python3 -c '
+# With them restored first, the chart's lookup keeps them. The file name
+# carries the component, not the namespace: "_" cannot occur in either part
+# (Kubernetes names), and restore.sh writes each into that component's
+# namespace of the installation it restores.
+for role in cp dp idp; do
+  ns=$(role_ns "$role")
+  names=$(kube_role "$role" -n "$ns" get secrets -o json 2>/dev/null | python3 -c '
 import json, sys
 for s in json.load(sys.stdin)["items"]:
     if "zeroray.io/self-signed" in (s["metadata"].get("annotations") or {}):
         print(s["metadata"]["name"])') || bk_die "cannot list Secrets in $ns"
   for name in $names; do
     bk_log "secrets: self-signed certificate $ns/$name"
-    kube -n "$ns" get secret "$name" -o json | strip_secret > "$secrets/self-signed-$ns-$name.json" \
+    kube_role "$role" -n "$ns" get secret "$name" -o json | strip_secret > "$secrets/self-signed_${role}_$name.json" \
       || bk_die "cannot read Secret $ns/$name"
   done
 done

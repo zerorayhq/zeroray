@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zerorayhq/zeroray/test/e2e/harness"
 )
@@ -47,5 +49,29 @@ func TestRunNeedsCommand_NFR_HA_02(t *testing.T) {
 	t.Setenv("ZERORAY_E2E_TARGET", "")
 	if err := run([]string{"-cmd", "true"}, io.Discard); err == nil {
 		t.Error("run without a live installation passed")
+	}
+}
+
+// TestTallyDuring_NFR_HA_02 (issue #307): only successful logins that were
+// under way while the command ran count toward -min-logins-during.
+func TestTallyDuring_NFR_HA_02(t *testing.T) {
+	base := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	at := func(s int) time.Time { return base.Add(time.Duration(s) * time.Second) }
+	res := &tally{counts: map[string]int{}, logins: [][2]time.Time{
+		{at(0), at(5)},   // before
+		{at(8), at(12)},  // overlaps the start
+		{at(12), at(18)}, // inside
+		{at(18), at(25)}, // overlaps the end
+		{at(21), at(30)}, // after
+	}}
+	if got := res.during(at(10), at(20)); got != 3 {
+		t.Errorf("during = %d, want 3", got)
+	}
+	res.addSince("login", at(11), errors.New("boom"))
+	if got := res.during(at(10), at(20)); got != 3 {
+		t.Errorf("a failed login counted: during = %d, want 3", got)
+	}
+	if len(res.failures) != 1 || res.counts["login"] != 1 {
+		t.Errorf("failure not recorded: %+v %v", res.failures, res.counts)
 	}
 }

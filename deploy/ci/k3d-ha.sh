@@ -30,8 +30,12 @@
 #   E2E_ENV_FILE     <HSM_WORK>/e2e/e2e.env unless set (the load needs it)
 # Then it checks that both replicas are ready, that the chart rendered the
 # PodDisruptionBudget and no token claim, logs on which nodes the replicas
-# run (the anti-affinity only prefers spreading), and runs the load
-# (HA_SETTLE, default 30s after the rollout; HA_MIN_LOGINS, default 4).
+# run (the anti-affinity only prefers spreading), and runs the load over two
+# rolling restarts one after the other (HA_SETTLE, default 90s after them;
+# HA_MIN_LOGINS, default 8 full logins in the whole window;
+# HA_MIN_LOGINS_DURING, default 2 of them under way while the control plane
+# restarted). Each test user can log in once per TOTP period (30 s), so the
+# window decides how many logins run (issue #307).
 #
 # Needs what deploy/ci/k3d-install.sh needs. The cluster is kept for
 # diagnostics (ci/scripts/k3d-diagnostics.sh); "clean" removes it.
@@ -49,8 +53,9 @@ K3D=${K3D:-k3d}
 NODE_HSM_DIR=/var/lib/zeroray-ci-hsm
 HSM_TOKEN_LABEL=zeroray
 HSM_SECRET=zeroray-ci-hsm-pin
-HA_SETTLE=${HA_SETTLE:-30s}
-HA_MIN_LOGINS=${HA_MIN_LOGINS:-4}
+HA_SETTLE=${HA_SETTLE:-90s}
+HA_MIN_LOGINS=${HA_MIN_LOGINS:-8}
+HA_MIN_LOGINS_DURING=${HA_MIN_LOGINS_DURING:-2}
 TIMEOUT=${TIMEOUT:-10m}
 
 log() { printf '%s k3d-ha: %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
@@ -165,18 +170,21 @@ check_ha() {
   [[ -n "$fps" && "$(wc -l <<<"$fps")" == "1" ]] || die "the replicas report different internal CAs: $fps"
 }
 
-# load_restart: a rolling restart of the control plane under login load.
+# load_restart: two rolling restarts of the control plane, one after the
+# other, under login load.
 load_restart() {
-  log "load: rolling restart of the control plane under login load"
-  local cmd
-  printf -v cmd '%q -n %q rollout restart deployment/zeroray-controlplane && %q -n %q rollout status deployment/zeroray-controlplane --timeout %q' \
+  log "load: two rolling restarts of the control plane under login load"
+  local cmd one
+  printf -v one '%q -n %q rollout restart deployment/zeroray-controlplane && %q -n %q rollout status deployment/zeroray-controlplane --timeout %q' \
     "$KUBECTL" "$CP_NS" "$KUBECTL" "$CP_NS" "$TIMEOUT"
+  cmd="$one && $one"
   ( set -a
     # shellcheck source=/dev/null # written by k3d-install.sh
     . "$E2E_ENV_FILE"
     set +a
     cd "$ROOT"
-    go run ./deploy/ci/hacheck -cmd "$cmd" -settle "$HA_SETTLE" -min-logins "$HA_MIN_LOGINS"
+    go run ./deploy/ci/hacheck -cmd "$cmd" -settle "$HA_SETTLE" -min-logins "$HA_MIN_LOGINS" \
+      -min-logins-during "$HA_MIN_LOGINS_DURING"
   ) || die "new logins or portal requests failed during the rolling restart of the control plane"
 }
 

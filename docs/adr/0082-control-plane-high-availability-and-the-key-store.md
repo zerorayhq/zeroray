@@ -71,8 +71,10 @@ tracked on issue #278 and follows this ADR.
 
 - **Chart.** `controlplane.pkcs11.initSoftHSM=false` selects the network HSM mode, with the value shape of
   `acmeCA.pkcs11` (`moduleVolume`, `moduleMountPath`, `moduleEnv`) plus `moduleReadOnly` and `networkEgress`
-  (the HSM's ports in the control plane NetworkPolicy). The mode requires `controlplane.pkcs11.existingSecret`,
-  because a generated PIN cannot match an existing partition. `RollingUpdate` uses `maxSurge: 1` and
+  (the HSM's ports in the control plane NetworkPolicy). The mode requires `controlplane.pkcs11.keyProvider=true`
+  (without it the control plane does not use the HSM), `controlplane.pkcs11.moduleVolume` with the HSM's
+  PKCS#11 module, and `controlplane.pkcs11.existingSecret`, because a generated PIN cannot match an existing
+  partition; the chart refuses to render without any of them (corrected 2026-12-22, issue #307). `RollingUpdate` uses `maxSurge: 1` and
   `maxUnavailable: 0`; with more than one replica the chart adds a preferred anti-affinity by hostname and a
   PodDisruptionBudget (`controlplane.podDisruptionBudget.minAvailable`, default 1).
 - **Concurrent first starts.** No code change was needed: the master key is created under the advisory lock
