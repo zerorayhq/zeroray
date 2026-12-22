@@ -244,15 +244,9 @@ export async function settled(page: Page, quietMs = 300): Promise<void> {
   await expect(page.locator(".ok-spinner")).toHaveCount(0);
 }
 
-/**
- * Runs axe on the page; WCAG 2.1 A and AA rules, including contrast.
- * exclude leaves elements (CSS selectors) out of the check; a caller that
- * uses it says why next to the call and checks those elements otherwise.
- */
-export async function expectAccessible(page: Page, opts: { exclude?: string[] } = {}): Promise<void> {
-  let builder = new AxeBuilder({ page: page as unknown as ConstructorParameters<typeof AxeBuilder>[0]["page"] }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]);
-  for (const selector of opts.exclude ?? []) builder = builder.exclude(selector);
-  const results = await builder.analyze();
+/** Runs axe on the page; WCAG 2.1 A and AA rules, including contrast. */
+export async function expectAccessible(page: Page): Promise<void> {
+  const results = await new AxeBuilder({ page: page as unknown as ConstructorParameters<typeof AxeBuilder>[0]["page"] }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
   expect(
     results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`),
     "axe violations",

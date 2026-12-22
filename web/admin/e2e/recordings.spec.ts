@@ -117,6 +117,7 @@ for (const role of ["System Administrator", "Auditor"] as Role[]) {
       await ready(page);
       await expect(page.getByTestId("player-start-at")).toContainText("0:03");
       expect((await counters(page)).replays).toBe(0);
+      if (browserName === "firefox") await expectAccessible(page);
       await page.getByTestId("replay-start").click();
       const time = page.getByTestId("player-time");
       await expect(time).toHaveText("0:03 / 0:07");
@@ -166,16 +167,13 @@ for (const role of ["System Administrator", "Auditor"] as Role[]) {
       const canvas = page.getByTestId("player-canvas");
       await expect(canvas).toHaveAttribute("role", "img");
       await expect(canvas).toHaveAttribute("aria-label", /\S/);
-      // Firefox only (FR-ACC-01, PR #331): its content process crashed while
-      // axe ran on this page in CI (3 of 4 attempts; "frame.evaluate: Page
-      // crashed"), the only page whose check includes the live player
-      // canvas, while Chromium and WebKit pass. The player keeps no
-      // animation loop while paused and holds a few small canvases, so this
-      // is taken as an engine fault, not a leak of the player. In Firefox
-      // axe leaves out the canvas element alone; its role and name are
-      // asserted above, and every other element of the page is checked as
-      // in the other browsers.
-      await expectAccessible(page, browserName === "firefox" ? { exclude: ['[data-testid="player-canvas"]'] } : {});
+      // Firefox checks this page before the replay starts (above), not
+      // here: after a replay its content process crashes while axe runs
+      // (FR-ACC-01; Playwright's Firefox 159 build, in most CI attempts,
+      // also with the player removed from the page, with JIT off and
+      // without ImageBitmap: in the engine, not in the page; issue #334).
+      // Chromium and WebKit check the started player here.
+      if (browserName !== "firefox") await expectAccessible(page);
     });
 
     test(`FR-REC-04: a ${role} goes from an audit event to the recording at its moment and back`, async ({ page }) => {
