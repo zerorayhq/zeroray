@@ -153,7 +153,7 @@ for (const role of ["System Administrator", "Auditor"] as Role[]) {
           const from = Number(process.env.EACH_EL);
           for (let i = from; i < tagged.length; i++) {
             console.log(`EL ${i} ${tagged[i]}`);
-            await new AxeBuilder({ page: page as never }).include(`[data-dx="${i}"]`).withRules(["aria-allowed-attr"]).analyze();
+            await new AxeBuilder({ page: page as never }).include(`[data-dx="${i}"]`).exclude(`[data-dx="${i}"] *`).withRules(["aria-allowed-attr"]).analyze();
           }
           console.log("ELS DONE");
           return;
