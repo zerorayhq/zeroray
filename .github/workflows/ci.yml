@@ -118,10 +118,13 @@ jobs:
           fi
           if [ "${{ matrix.app }}" = admin ]; then
             # DIAGNOSTIC (do not merge): Firefox page crash in the recordings spec.
-            for rm in "input[type=range]" ".player-canvas" ".player-marks" ".player-events" ".player-controls" ".player-region" ".player"; do
-              echo "=== RM $rm"
-              AXE_RM="$rm" AXE_VARIANT=replayonly E2E_BROWSERS=firefox npx playwright test e2e/recordings.spec.ts -g "keyboard shortcuts" --repeat-each=5 --retries=0 --timeout=120000 --reporter=line 2>&1 | grep -E "^\s+[0-9]+ (passed|failed)|Page crashed|removed" | sort | uniq -c || true
-            done
+            run() { echo "=== $*"; env "$@" AXE_VARIANT=replayonly E2E_BROWSERS=firefox npx playwright test e2e/recordings.spec.ts -g "keyboard shortcuts" --repeat-each=5 --retries=0 --timeout=120000 --reporter=line 2>&1 | grep -E "^\s+[0-9]+ (passed|failed)|Page crashed" | sort | uniq -c || true; }
+            run STRESS=1
+            run NO_BITMAP=1
+            run FF_PREFS='{"gfx.canvas.accelerated":false}'
+            run FF_PREFS='{"gfx.canvas.remote":false,"gfx.canvas.accelerated":false}'
+            run FF_PREFS='{"javascript.options.baselinejit":false,"javascript.options.ion":false}'
+            run FF_PREFS='{"fission.autostart":false}'
             exit 1
           fi
           npm run e2e -- --timeout=120000

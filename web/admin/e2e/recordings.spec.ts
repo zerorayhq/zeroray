@@ -7,6 +7,21 @@ import { changeBehindTheScenes, counters, expect, expectAccessible, ready, settl
 
 const otherId = "0193a3e5-6c1e-7a40-9b6e-000000000000";
 
+// DIAGNOSTIC (PR #333): Firefox preferences and an ImageBitmap stand-in.
+if (process.env.FF_PREFS) test.use({ launchOptions: { firefoxUserPrefs: JSON.parse(process.env.FF_PREFS) } });
+if (process.env.NO_BITMAP) {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as unknown as { createImageBitmap: unknown }).createImageBitmap = async (blob: Blob) => {
+        const img = new Image();
+        img.src = URL.createObjectURL(blob);
+        await img.decode();
+        return Object.assign(img, { close() {} });
+      };
+    });
+  });
+}
+
 /** The seeded audit event, moved into the seeded recording (09:00:00 to 09:42:10) at 0:30. */
 async function auditEventDuringRecording(page: Parameters<typeof store>[0], patch: Record<string, unknown> = {}): Promise<{ rec: Item; event: Item }> {
   const [rec] = await store(page, "recordings");
@@ -123,6 +138,10 @@ for (const role of ["System Administrator", "Auditor"] as Role[]) {
         await page.getByTestId("replay-start").click();
         await expect(page.getByTestId("player-time")).toHaveText("0:03 / 0:07");
         const rm = process.env.AXE_RM ?? "";
+        if (process.env.STRESS) {
+          console.log("stress", await page.evaluate(() => { let n = 0; for (let k = 0; k < 30; k++) for (const el of Array.from(document.querySelectorAll("*"))) { const cs = getComputedStyle(el); n += cs.color.length; const r = el.getBoundingClientRect(); n += document.elementsFromPoint(r.x + 1, r.y + 1).length; } return n; }));
+          return;
+        }
         if (rm) console.log("removed", await page.evaluate((sel) => { const els = document.querySelectorAll(sel); els.forEach((e) => e.remove()); return els.length; }, rm));
         await expectAccessible(page);
         return;
