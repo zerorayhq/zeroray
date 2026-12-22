@@ -82,6 +82,7 @@ func (s *Service) inTx(ctx context.Context, fn func(pgx.Tx) error) error {
 func (s *Service) ReportComponentState(ctx context.Context, states []*edgev1.ComponentState) error {
 	now := s.now()
 	return s.inTx(ctx, func(tx pgx.Tx) error {
+		var reports componentReports
 		for _, st := range states {
 			var kind string
 			switch st.GetKind() {
@@ -99,10 +100,13 @@ func (s *Service) ReportComponentState(ctx context.Context, states []*edgev1.Com
 			if st.GetStatus() != commonv1.ComponentStatus_COMPONENT_STATUS_UNSPECIFIED {
 				status = statusName(st.GetStatus())
 			}
-			if err := upsertComponent(ctx, tx, componentReport{
+			reports.add(componentReport{
 				kind: kind, key: st.GetComponentId(), version: st.GetVersion(),
 				status: status, revision: st.GetConfigRevision(), seen: now,
-			}); err != nil {
+			})
+		}
+		for _, r := range reports.sorted() {
+			if err := upsertComponent(ctx, tx, r); err != nil {
 				return fmt.Errorf("observability: record component state: %w", err)
 			}
 		}
@@ -127,6 +131,7 @@ func (s *Service) ReportTunnels(ctx context.Context, replicaID string, report *e
 		}); err != nil {
 			return fmt.Errorf("observability: record data plane: %w", err)
 		}
+		var rays componentReports
 		if report.GetFull() {
 			if _, err := tx.Exec(ctx, `DELETE FROM component_tunnels WHERE replica_key = $1`, replicaID); err != nil {
 				return err
@@ -166,15 +171,75 @@ ON CONFLICT (replica_key, tunnel_id) DO UPDATE SET
 			if t.GetStatus() != commonv1.ComponentStatus_COMPONENT_STATUS_UNSPECIFIED {
 				status = statusName(t.GetStatus())
 			}
-			if err := upsertComponent(ctx, tx, componentReport{
+			rays.add(componentReport{
 				kind: kindRay, key: t.GetRayId(), version: t.GetRayVersion(),
 				status: status, revision: t.GetRayConfigRevision(), group: t.GetRayGroupId(), seen: now,
-			}); err != nil {
+			})
+		}
+		for _, r := range rays.sorted() {
+			if err := upsertComponent(ctx, tx, r); err != nil {
 				return fmt.Errorf("observability: record ray: %w", err)
 			}
 		}
 		return nil
 	})
+}
+
+// componentReports collects the component rows a transaction writes so
+// that it can write each row once and in one global order (kind, then
+// external key). Data plane replicas report the same rays concurrently;
+// rows locked in report order deadlocked (40P01, #289).
+type componentReports struct {
+	byKey map[[2]string]componentReport
+}
+
+// add merges r into the report of the same component: a later report's
+// non-empty fields win, as consecutive upserts would leave them.
+func (c *componentReports) add(r componentReport) {
+	if c.byKey == nil {
+		c.byKey = map[[2]string]componentReport{}
+	}
+	k := [2]string{r.kind, r.key}
+	prev, ok := c.byKey[k]
+	if !ok {
+		c.byKey[k] = r
+		return
+	}
+	if r.version != "" {
+		prev.version = r.version
+	}
+	if r.status != "" {
+		prev.status = r.status
+	}
+	if r.revision != 0 {
+		prev.revision = r.revision
+	}
+	if r.group != "" {
+		if _, err := uuid.Parse(r.group); err == nil {
+			prev.group = r.group
+		}
+	}
+	if r.name != "" {
+		prev.name = r.name
+	}
+	if r.seen.After(prev.seen) {
+		prev.seen = r.seen
+	}
+	c.byKey[k] = prev
+}
+
+func (c *componentReports) sorted() []componentReport {
+	out := make([]componentReport, 0, len(c.byKey))
+	for _, r := range c.byKey {
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].kind != out[j].kind {
+			return out[i].kind < out[j].kind
+		}
+		return out[i].key < out[j].key
+	})
+	return out
 }
 
 // componentRow is one row of components with the derived tunnel state.
