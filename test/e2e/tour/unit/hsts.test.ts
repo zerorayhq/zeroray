@@ -3,7 +3,7 @@
 // k3d). Run with `npm run unit`.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { hstsConflictOrigins, notesHstsDespiteCertificateErrors } from '../framework/hsts';
+import { hstsConflictOrigins, notesHstsDespiteCertificateErrors, redirectPage } from '../framework/hsts';
 import { loadProfile } from '../framework/profile';
 
 test('FR-ACC-01: in k3d the admin UI on localhost covers the plain-HTTP Keycloak below it', () => {
@@ -27,4 +27,9 @@ test('FR-ACC-01: no conflict with an HTTPS identity provider or one outside the 
 test('FR-ACC-01: only WebKit gets the HSTS header removed', () => {
   assert.equal(notesHstsDespiteCertificateErrors('webkit'), true);
   for (const b of ['chrome', 'edge', 'firefox'] as const) assert.equal(notesHstsDespiteCertificateErrors(b), false);
+});
+
+test('FR-ACC-01: a redirect WebKit cannot be handed becomes a page that refreshes to its location', () => {
+  const page = redirectPage('/auth?a=1&b="x"<y>');
+  assert.match(page, /<meta http-equiv="refresh" content="0;url=\/auth\?a=1&amp;b=&quot;x&quot;&lt;y&gt;">/);
 });

@@ -48,6 +48,15 @@ export function hstsConflictOrigins(profile: Pick<Profile, 'admin_url' | 'portal
   return out;
 }
 
+/**
+ * An HTML page standing in for a redirect to location (relative locations
+ * resolve against the page's URL, as they do in a Location header).
+ */
+export function redirectPage(location: string): string {
+  const attr = location.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return `<!doctype html><meta http-equiv="refresh" content="0;url=${attr}"><title>Redirect</title>`;
+}
+
 /** Engines that note HSTS from a connection whose certificate errors the context ignores. */
 export function notesHstsDespiteCertificateErrors(browser: Browser): boolean {
   return browser === 'webkit';
@@ -56,8 +65,10 @@ export function notesHstsDespiteCertificateErrors(browser: Browser): boolean {
 /**
  * In WebKit, removes Strict-Transport-Security from the responses of the
  * origins hstsConflictOrigins names (see the comment at the top). Redirects
- * are handed to the browser as they are (maxRedirects 0), so the sign-in
- * still walks every hop itself, with its cookies.
+ * are not followed here (maxRedirects 0): WebKit cannot be handed a
+ * redirect status, so a redirect becomes a page that refreshes to its
+ * location at once (redirectPage), with the response's cookies, and the
+ * sign-in still walks every hop itself.
  *
  * Playwright routes the first request of a navigation, not the requests
  * that follow its redirects: the product's response at the end of a
@@ -80,6 +91,17 @@ export async function keepPlainHttpIdpReachable(context: BrowserContext, profile
           const response = await route.fetch({ maxRedirects: 0 });
           const headers = { ...response.headers() };
           delete headers['strict-transport-security'];
+          const location = headers['location'];
+          if (response.status() >= 300 && response.status() < 400 && location) {
+            // WebKit refuses to fulfill with a redirect status ("Cannot
+            // fulfill with redirect status"): the redirect becomes a page
+            // that moves on at once, with the same cookies.
+            delete headers['location'];
+            delete headers['content-length'];
+            headers['content-type'] = 'text/html; charset=utf-8';
+            await route.fulfill({ status: 200, headers, body: redirectPage(location) });
+            return;
+          }
           await route.fulfill({ response, headers });
         } catch (err) {
           console.error(`tour: HSTS route for ${origin}: ${err instanceof Error ? err.message.split('\n')[0] : String(err)}`);
