@@ -1,6 +1,6 @@
 # ADR-0079: Keyless signing of the release images and chart
 
-- **Status:** proposed (owner review on the pull request)
+- **Status:** accepted; in use for every release since v0.1.0-rc.3 (`SHA256SUMS` since rc.4)
 - **Date:** 2026-12-05
 - **Workstream:** WS12 (scripts in `deploy/supply-chain/`), with WS0 (release workflow and `ci/scripts/`)
 - **Issue:** #162 (release v0.1.0); threat model finding F2 (`docs/security/threat-model.md`)

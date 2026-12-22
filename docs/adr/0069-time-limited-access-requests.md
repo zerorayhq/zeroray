@@ -558,7 +558,9 @@ metric for pending requests is a possible follow-up.
 9. **Several identity providers.** Is the residual risk of decision 5 acceptable (one person with accounts in two
    identity providers can approve their own request), or should approvers be restricted to one configured
    provider? *Resolved 2026-12-03 (#147): the owner chose to restrict approvers to one identity provider; see the
-   amendment in decision 5.*
+   amendment in decision 5. The residual case (one person approving through accounts in two providers that both
+   allow admin login, caught only by the manual check of threat model section 7.1) was accepted in writing by
+   the owner on 2026-12-10 (#146).*
 
 ## Consequences
 

@@ -46,7 +46,28 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** Error page on an application host */
+        /**
+         * Error page on an application host
+         * @description Renders the localized error page for `code`. The data plane sends these codes, by redirect to this
+         *     operation (302, the page itself answers 200) or as the body of the failing response with the status
+         *     named (threat model F8, issue #342):
+         *
+         *     | Code | How | Meaning |
+         *     | --- | --- | --- |
+         *     | `ticket_invalid` | redirect from `appHostHandoff` | The one-time ticket is unknown, expired or already used. |
+         *     | `handoff_binding_mismatch` | redirect from `appHostHandoff` | The ticket came without the browser's handoff binding (ADR-0043); it is consumed without effect. |
+         *     | `unavailable` | redirect from `appHostHandoff` | The application session could not be created. |
+         *     | `prompt_invalid` | redirect from `appHostLogin` | `prompt` was set to a value other than `login`. |
+         *     | `rate_limited` | 429 | The control plane refused the authorization of this request under its rate limit (the proxy path; `appHostAuth` and `appHostLogin` answer 429 with a problem body instead). |
+         *     | `controlplane_unavailable` | 503 | The data plane cannot reach the control plane to decide the request. |
+         *     | `error` | 503 | The handoff to the portal could not be prepared. |
+         *     | `request_too_large` | 413 | The request body exceeds the application's limit. |
+         *     | `target_unreachable` | 502 | No ray reached the target, or the target did not answer. |
+         *
+         *     Other codes matching the pattern render the generic error text; new codes are added to this list
+         *     (additive). Policy denials are not error codes; they render the access-denied page. The portal's own
+         *     login errors (for example `reauthentication_failed`) go to the portal's `/error`, not to this page.
+         */
         get: operations["appHostError"];
         put?: never;
         post?: never;
