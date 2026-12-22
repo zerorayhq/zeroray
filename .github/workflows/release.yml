@@ -185,14 +185,16 @@ jobs:
           # the zeroray chart's charts/) takes the release version, so it
           # defaults to this release's operator image (ADR-0085).
           deploy/helm/set-operator-chart-version.sh "$RELEASE_VERSION"
+          # Both charts are linted and packaged before the first push, so a
+          # failure leaves no pushed chart behind. The operator chart is also
+          # published on its own, for clusters without ZeroRay (ADR-0085
+          # decision 10), with the same version.
           helm lint deploy/helm/zeroray
+          helm lint deploy/helm/zeroray-operator
           helm package deploy/helm/zeroray --version "$RELEASE_VERSION" --app-version "$RELEASE_VERSION" -d bin/chart
+          helm package deploy/helm/zeroray-operator -d bin/chart
           echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login -u "${{ github.actor }}" --password-stdin ghcr.io
           helm push "bin/chart/zeroray-$RELEASE_VERSION.tgz" "oci://$IMAGE_PREFIX/charts" 2>&1 | tee bin/chart/push.log
-          # The operator chart is also published on its own, for clusters
-          # without ZeroRay (ADR-0085 decision 10), with the same version.
-          helm lint deploy/helm/zeroray-operator
-          helm package deploy/helm/zeroray-operator -d bin/chart
           helm push "bin/chart/zeroray-operator-$RELEASE_VERSION.tgz" "oci://$IMAGE_PREFIX/charts" 2>&1 \
             | tee bin/chart/push-operator.log
           # Each chart is signed by the digest it was pushed as (ADR-0079);
