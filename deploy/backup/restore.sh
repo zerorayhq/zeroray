@@ -51,14 +51,24 @@ metadata:
 YAML
 }
 
+# apply_in <cp|dp|idp> <namespace> <file>: applies a saved object in that
+# component's cluster and namespace, whatever namespace it was saved from.
+apply_in() {
+  python3 -c '
+import json, sys
+s = json.load(open(sys.argv[1]))
+s["metadata"]["namespace"] = sys.argv[2]
+json.dump(s, sys.stdout)' "$3" "$2" | kube_role "$1" -n "$2" apply -f - >/dev/null
+}
+
 restore_secrets() {
   [[ -s "$dir/generated.json" ]] || bk_die "$dir/generated.json missing"
   helm_namespace "$CP_NS"
-  kube -n "$CP_NS" apply -f "$dir/generated.json" >/dev/null
+  apply_in cp "$CP_NS" "$dir/generated.json" || bk_die "cannot restore Secret $CP_NS/$GENERATED_SECRET"
   bk_log "restored Secret $CP_NS/$GENERATED_SECRET"
   if [[ -s "$dir/join.json" ]]; then
     helm_namespace "$DP_NS" dp
-    kube_dp -n "$DP_NS" apply -f "$dir/join.json" >/dev/null
+    apply_in dp "$DP_NS" "$dir/join.json" || bk_die "cannot restore Secret $DP_NS/$JOIN_SECRET"
     bk_log "restored Secret $DP_NS/$JOIN_SECRET"
   fi
   local f ns role base name
@@ -80,11 +90,7 @@ restore_secrets() {
     fi
     name=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["metadata"]["name"])' "$f")
     helm_namespace "$ns" "$role"
-    python3 -c '
-import json, sys
-s = json.load(open(sys.argv[1]))
-s["metadata"]["namespace"] = sys.argv[2]
-json.dump(s, sys.stdout)' "$f" "$ns" | kube_role "$role" -n "$ns" apply -f - >/dev/null \
+    apply_in "$role" "$ns" "$f" \
       || bk_die "cannot restore the self-signed certificate $ns/$name"
     bk_log "restored self-signed certificate $ns/$name"
   done

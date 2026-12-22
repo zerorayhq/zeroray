@@ -10,8 +10,21 @@ import (
 
 // kubectlStub logs each call (arguments, then the manifest it applies) and
 // answers nothing; restore.sh secrets only applies.
+// It refuses a manifest whose metadata.namespace differs from -n, as
+// kubectl does.
 const kubectlStub = `#!/bin/bash
-{ echo "CALL $*"; [[ " $* " == *" apply -f - "* ]] && { cat; echo; }; } >>"$STUB_LOG"
+echo "CALL $*" >>"$STUB_LOG"
+if [[ " $* " == *" apply -f - "* ]]; then
+  body=$(cat)
+  printf '%s\n' "$body" >>"$STUB_LOG"
+  ns=""
+  args=("$@")
+  for ((i = 0; i < ${#args[@]}; i++)); do [[ "${args[i]}" == -n ]] && ns=${args[i+1]}; done
+  if [[ -n "$ns" && "$body" == *'"namespace"'* && "$body" != *"\"namespace\": \"$ns\""* ]]; then
+    echo "the namespace from the provided object does not match $ns" >&2
+    exit 1
+  fi
+fi
 exit 0
 `
 
@@ -56,7 +69,8 @@ func TestRestoreSecretsByComponent_FR_REC_03(t *testing.T) {
 		"CALL --context dmz -n new-dp apply -f -\n" + `{"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "zeroray-dataplane-tls", "namespace": "new-dp"}`,
 		"CALL --context mgmt -n new-cp apply -f -\n" + `{"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "a-b", "namespace": "new-cp"}`,
 		"CALL --context mgmt -n zeroray-idp apply -f -\n" + `{"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "legacy-cert", "namespace": "zeroray-idp"}`,
-		"CALL --context dmz -n new-dp apply -f " + filepath.Join(secrets, "join.json"),
+		"CALL --context dmz -n new-dp apply -f -\n" + `{"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "zeroray-dataplane-join", "namespace": "new-dp"}`,
+		"CALL --context mgmt -n new-cp apply -f -\n" + `{"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "zeroray-generated", "namespace": "new-cp"}`,
 	} {
 		if !strings.Contains(c, want) {
 			t.Errorf("restore.sh did not run:\n%s", want)
