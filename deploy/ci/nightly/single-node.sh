@@ -32,6 +32,26 @@
 #                             volume came back, not a new realm import);
 #                             issue #261. The tour then runs on the restored
 #                             installation.
+#   single-node.sh install-previous  install the previous release
+#                             (PREV_VERSION, default 0.1.0) the way a pilot
+#                             does: this checkout's get.sh with
+#                             VERSION=v$PREV_VERSION downloads the release's
+#                             signed SHA256SUMS, checks its Sigstore bundle
+#                             with cosign and the bundle's sha256, and runs
+#                             the bundle's own installer with the images it
+#                             carries; same settings as install (issue #260)
+#   single-node.sh upgrade    the upgrade of the installation install-previous
+#                             made: records what must survive, runs this
+#                             checkout's installer over it (install), then
+#                             requires the same internal CA (the PKCS#11
+#                             token came through), the same master key
+#                             marker (the control plane only starts when the
+#                             token holds that key), the same ray groups,
+#                             rays and identity providers, the same Keycloak
+#                             user ID of bob, no fewer audit events, and
+#                             every migration of this checkout applied
+#                             (NFR-OPS-01, issue #260). The tour then runs on
+#                             the upgraded installation.
 #   single-node.sh tour-env   write the tour's secrets file (the realm user
 #                             bob as the allowed user, password from the
 #                             installation's Secret) and print the variables
@@ -62,6 +82,7 @@ REGISTRY=${REGISTRY:-ghcr.io/zerorayhq/zeroray}
 TIMEOUT=${TIMEOUT:-15m}
 ADMIN_CLIENT_IP=${ADMIN_CLIENT_IP:-192.0.2.10}
 ADMIN_CLIENT_LINK=zradmin0
+PREV_VERSION=${PREV_VERSION:-0.1.0}
 
 log() { printf '%s single-node: %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
 die() { log "FAIL: $*"; exit 1; }
@@ -131,6 +152,21 @@ prepare() {
 # Extra installer settings of the next install (restore_drill).
 RESTORE_ENV=()
 
+# admin_to_client: from now on the runner reaches admin.$DOMAIN from the
+# allowed address. admin_to_host: back to the runner's primary address,
+# which an installer's DNS check wants for every host name.
+admin_to_client() {
+  sudo sed -i "s/^[0-9.]* admin\.${DOMAIN//./\\.}\$/$ADMIN_CLIENT_IP admin.$DOMAIN/" /etc/hosts
+  [[ "$(getent ahostsv4 "admin.$DOMAIN" | awk 'NR==1 {print $1}')" == "$ADMIN_CLIENT_IP" ]] ||
+    die "admin.$DOMAIN does not resolve to $ADMIN_CLIENT_IP after the /etc/hosts change"
+  log "admin.$DOMAIN -> $ADMIN_CLIENT_IP (the address ADMIN_ALLOW admits)"
+}
+admin_to_host() {
+  local ip
+  ip=$(host_ip)
+  sudo sed -i "s/^[0-9.]* admin\.${DOMAIN//./\\.}\$/$ip admin.$DOMAIN/" /etc/hosts
+}
+
 install() {
   local d=$WORK/tls
   [[ -s "$d/tls.crt" ]] || die "run prepare first"
@@ -141,11 +177,23 @@ install() {
     ADMIN_ALLOW="$ADMIN_CLIENT_IP/32" \
     TLS_CERT_FILE="$d/tls.crt" TLS_KEY_FILE="$d/tls.key" TLS_CA_FILE="$d/ca.crt" TIMEOUT="$TIMEOUT" \
     "$ROOT/deploy/single-node/install.sh" </dev/null
-  # From now on the runner reaches admin.$DOMAIN from the allowed address.
-  sudo sed -i "s/^[0-9.]* admin\.${DOMAIN//./\\.}\$/$ADMIN_CLIENT_IP admin.$DOMAIN/" /etc/hosts
-  [[ "$(getent ahostsv4 "admin.$DOMAIN" | awk 'NR==1 {print $1}')" == "$ADMIN_CLIENT_IP" ]] ||
-    die "admin.$DOMAIN does not resolve to $ADMIN_CLIENT_IP after the /etc/hosts change"
-  log "admin.$DOMAIN -> $ADMIN_CLIENT_IP (the address ADMIN_ALLOW admits)"
+  admin_to_client
+}
+
+# install_previous: the released bundle of PREV_VERSION through this
+# checkout's get.sh, which verifies the signature of the release's
+# SHA256SUMS (ADR-0079) before it unpacks anything. No TAG, REGISTRY or
+# IMAGES_DIR: the bundle's installer takes its own version and images.
+install_previous() {
+  local d=$WORK/tls
+  [[ -s "$d/tls.crt" ]] || die "run prepare first"
+  log "installing the released bundle v$PREV_VERSION with get.sh"
+  sudo env VERSION="v$PREV_VERSION" WORKDIR="$WORK/prev" DOMAIN="$DOMAIN" GEOIP=off \
+    ADMIN_ALLOW="$ADMIN_CLIENT_IP/32" \
+    TLS_CERT_FILE="$d/tls.crt" TLS_KEY_FILE="$d/tls.key" TLS_CA_FILE="$d/ca.crt" TIMEOUT="$TIMEOUT" \
+    bash "$ROOT/deploy/single-node/get.sh" </dev/null
+  admin_to_client
+  log "installed: $(release_chart)"
 }
 
 wait_ready() {
@@ -184,7 +232,7 @@ keycloak_user_id() {
 }
 
 restore_drill() {
-  local b=$WORK/backup ca_before kc_before ca_after kc_after ip
+  local b=$WORK/backup ca_before kc_before ca_after kc_after
   ca_before=$(ca_fingerprint)
   kc_before=$(keycloak_user_id)
   [[ "$ca_before" =~ ^[0-9a-f]{64}$ && -n "$kc_before" ]] || die "cannot read the CA fingerprint or bob's Keycloak user ID before the backup"
@@ -194,8 +242,7 @@ restore_drill() {
   log "removing the installation with its data"
   sudo env UNINSTALL=1 UNINSTALL_DATA=1 UNINSTALL_UNMARKED=0 "$ROOT/deploy/single-node/install.sh" </dev/null
   # The installer's DNS check wants every host name at the runner's address.
-  ip=$(host_ip)
-  sudo sed -i "s/^[0-9.]* admin\.${DOMAIN//./\\.}\$/$ip admin.$DOMAIN/" /etc/hosts
+  admin_to_host
   log "installing again from the backup"
   RESTORE_ENV=(RESTORE_DATA_DIR="$b/data" RESTORE_SECRETS_DIR="$b/secrets")
   install
@@ -205,6 +252,65 @@ restore_drill() {
   [[ "$kc_after" == "$kc_before" ]] || die "Keycloak user bob after the restore ($kc_after) differs from before ($kc_before): the Keycloak data was not restored"
   sudo rm -rf -- "$b"
   log "restore drill passed (same CA, same Keycloak data)"
+}
+
+# release_chart: the control plane image the installation runs.
+release_chart() {
+  sudo k3s kubectl -n zeroray-controlplane get deployment zeroray-controlplane \
+    -o jsonpath='control plane {.spec.template.spec.containers[?(@.name=="controlplane")].image}'
+}
+
+# db_query <sql>: one query on the bundled PostgreSQL, unaligned output.
+db_query() {
+  local pod
+  pod=$(sudo k3s kubectl -n zeroray-controlplane get pods -l app.kubernetes.io/component=postgresql \
+    -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | head -n1)
+  [[ -n "$pod" ]] || die "no bundled PostgreSQL pod in zeroray-controlplane"
+  sudo k3s kubectl -n zeroray-controlplane exec "$pod" -c postgresql -- psql -U postgres -d zeroray -XAtq -v ON_ERROR_STOP=1 -c "$1"
+}
+
+# kept_state: what an upgrade must keep, one line each; none of it is
+# secret (IDs, a key label, a CA fingerprint).
+kept_state() {
+  echo "ca $(ca_fingerprint)"
+  echo "keycloak-bob $(keycloak_user_id)"
+  db_query "SELECT 'master-key ' || coalesce((SELECT value::text FROM settings WHERE key = 'pkcs11_master_key'), '-')"
+  db_query "SELECT 'ray-groups ' || coalesce(string_agg(id::text, ',' ORDER BY id), '-') FROM ray_groups"
+  db_query "SELECT 'rays ' || coalesce(string_agg(id::text, ',' ORDER BY id), '-') FROM rays"
+  db_query "SELECT 'identity-providers ' || coalesce(string_agg(id::text, ',' ORDER BY id), '-') FROM identity_providers"
+}
+
+upgrade() {
+  local before after audit_before audit_after migs_before migs_after want deadline=$((SECONDS + 180))
+  # The ray in the cluster enrolls after the installer has started it.
+  until [[ -n "$(db_query "SELECT id FROM rays LIMIT 1")" ]]; do
+    (( SECONDS < deadline )) || die "no ray registered 3 minutes after the installation of v$PREV_VERSION"
+    sleep 5
+  done
+  before=$(kept_state)
+  grep -q '^ca [0-9a-f]\{64\}$' <<<"$before" || die "cannot read the CA fingerprint before the upgrade"
+  grep -q '^master-key "' <<<"$before" || die "no master key marker before the upgrade"
+  grep -q '^keycloak-bob [^ ]' <<<"$before" || die "cannot read bob's Keycloak user ID before the upgrade"
+  audit_before=$(db_query "SELECT count(*) FROM audit_events")
+  migs_before=$(db_query "SELECT count(*) FROM schema_migrations")
+  printf '%s\n' "$before" | sed 's/^/before upgrade: /' >&2
+  log "before upgrade: $migs_before migrations, $audit_before audit events, $(release_chart)"
+  admin_to_host
+  log "upgrading with the installer of $TAG"
+  install
+  log "upgraded: $(release_chart)"
+  after=$(kept_state)
+  audit_after=$(db_query "SELECT count(*) FROM audit_events")
+  migs_after=$(db_query "SELECT count(*) FROM schema_migrations")
+  want=$(find "$ROOT/db/migrations" -name '*.sql' | wc -l)
+  log "after upgrade: $migs_after migrations (this checkout has $want), $audit_after audit events"
+  if [[ "$after" != "$before" ]]; then
+    diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") >&2 || true
+    die "the upgrade did not keep the installation's state (diff above: < before, > after)"
+  fi
+  (( audit_after >= audit_before )) || die "audit events went from $audit_before to $audit_after in the upgrade"
+  [[ "$migs_after" == "$want" ]] || die "$migs_after migrations applied after the upgrade, this checkout has $want"
+  log "upgrade from v$PREV_VERSION kept the CA, the master key, rays, identity providers, Keycloak data and audit events; $((migs_after - migs_before)) migrations applied"
 }
 
 tour_env() {
@@ -241,9 +347,11 @@ case "${1:-}" in
   build) build ;;
   prepare) prepare ;;
   install) install ;;
+  install-previous) install_previous ;;
+  upgrade) upgrade ;;
   wait-ready) wait_ready ;;
   restore-drill) restore_drill ;;
   tour-env) tour_env ;;
   diagnostics) diagnostics ;;
-  *) echo "usage: $0 build|prepare|install|wait-ready|restore-drill|tour-env|diagnostics" >&2; exit 2 ;;
+  *) echo "usage: $0 build|prepare|install|install-previous|upgrade|wait-ready|restore-drill|tour-env|diagnostics" >&2; exit 2 ;;
 esac
