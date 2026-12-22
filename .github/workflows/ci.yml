@@ -116,6 +116,13 @@ jobs:
             if [ -x /opt/microsoft/msedge/msedge ]; then export E2E_EDGE=1
             else echo "::warning::Microsoft Edge is not on this runner image; the portal suite runs without Edge"; fi
           fi
+          if [ "${{ matrix.app }}" = admin ]; then
+            # DIAGNOSTIC (do not merge): Firefox page crash in the recordings spec.
+            E2E_BROWSERS=firefox DEBUG=pw:browser* MOZ_LOG=timestamp npx playwright test e2e/recordings.spec.ts e2e/a11y.spec.ts --repeat-each=3 --retries=0 --timeout=120000 2>&1 | tee /tmp/ff.log | grep -vE "^\s*$" | tail -400 || true
+            grep -iE "crash|assert|oom|out of memory|signal|segv|MOZ_|Hit MOZ|abort|killed" /tmp/ff.log | head -100
+            free -m; dmesg 2>/dev/null | tail -20 || true
+            exit 1
+          fi
           npm run e2e -- --timeout=120000
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
