@@ -585,6 +585,38 @@ func TestInClusterRays_NewestIdentityWins_FR_ADM_08_FR_CON_01(t *testing.T) {
 	}
 }
 
+// TestInClusterRays_NewerForeignIdentityLoses_FR_ADM_08_FR_CON_01: a newer
+// recorded token used under another hostname (a leaked token) does not make
+// the operator retire the pod's own older identity; the foreign ray is
+// refused instead (review of PR 344).
+func TestInClusterRays_NewerForeignIdentityLoses_FR_ADM_08_FR_CON_01(t *testing.T) {
+	h := rayHarness(t)
+	rg := inClusterGroup("web", 1)
+	h.create(rg)
+	h.mustReconcile(rg)
+	older := string(h.secretKeys(rg)["web-ray-0"])
+	rg.Status.Rays = nil
+	if err := h.k8s.Status().Update(context.Background(), rg); err != nil {
+		t.Fatal(err)
+	}
+	h.now = h.now.Add(time.Minute)
+	h.mustReconcile(rg)
+	newer := string(h.secretKeys(rg)["web-ray-0"])
+	if newer == older {
+		t.Fatal("no second token issued")
+	}
+	own := h.api.enroll(older, "web-ray-0")
+	foreign := h.api.enroll(newer, "somewhere-else")
+	h.events()
+	h.mustReconcile(rg)
+	if rec := record(t, rg, 0); rec.RayID != own {
+		t.Fatalf("ordinal 0 kept %q, want the pod's own identity %q (foreign %q)", rec.RayID, own, foreign)
+	}
+	if h.api.obj(collRays, own) == nil {
+		t.Fatal("the pod's own ray was retired for a foreign newer identity")
+	}
+}
+
 // TestInClusterRays_SettledOrdinalSweep_FR_ADM_08_FR_CON_01: a live ray that
 // enrolled with an unrecorded token for an ordinal that has already
 // accepted another ray is revoked and deleted with a RayRevoked Event, so a

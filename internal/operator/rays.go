@@ -545,7 +545,16 @@ func (run *rayRun) newerRecordedRay(rec *v1alpha1.InClusterRayStatus, tok object
 	if state != "used" || prevBy == "" || prevBy == by {
 		return ""
 	}
-	if ray := run.rays[prevBy]; ray == nil || rayState(ray) == rayStateRevoked {
+	ray := run.rays[prevBy]
+	if ray == nil || rayState(ray) == rayStateRevoked {
+		return ""
+	}
+	// Only a newer identity that accept would take counts: same group,
+	// enrolled under the pod's hostname. A leaked newer token used from
+	// elsewhere must not cost the pod its real identity.
+	group, _ := ray["ray_group_id"].(string)
+	host, _ := ray["hostname"].(string)
+	if !strings.EqualFold(group, run.groupID) || host != rec.Pod {
 		return ""
 	}
 	pt, pok := tokenCreated(prev)

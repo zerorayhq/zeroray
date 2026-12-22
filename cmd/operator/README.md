@@ -264,8 +264,8 @@ referenced ClusterAccessPolicy no longer admits the namespace (its `allowedNames
 labels changed), the operator clears the assignment of the existing application, writes nothing else and
 reports `Synced=False`, reason `PolicyNotAllowed`. Withdrawn consent for an external ray group
 (`operator.external_ray_groups` no longer lists the ID or no longer admits the namespace) is handled the same
-way with reason `RayGroupNotAllowed` (item 9.1b), so the application does not stay published through that
-ray group. Without the Policy Administrator token it cannot clear an assignment and reports `Forbidden`. On
+way with reason `RayGroupNotAllowed` (item 9.1b), so the application stays on that ray group without a
+policy and is denied to everyone. Without the Policy Administrator token it cannot clear an assignment and reports `Forbidden`. On
 these withdrawal paths the operator clears only an application that carries this object's `managed_by`
 marker; an unmarked one keeps its assignment, and the condition message says so. A conflict while the
 operator adds its finalizer (a stale copy of the object) is requeued silently, without a condition.

@@ -541,17 +541,17 @@ leave open; none changes a decision.
       The clear on withdrawal (here and in item 1b) applies only to an application that carries this custom
       resource's `managed_by` marker; an unmarked application with the CR's `.status.id` keeps its
       assignment, because the withdrawal path restores no marker, and the condition message says so (#327).
+   1a. **Status is operator-only.** The operator trusts `.status.id` of its own custom resources, so only the
+      operator's service account may write the `status` subresource of `zeroray.io` kinds; the chart grants
+      `*/status` to no user role, and the guide says so. As defence in depth, before using a referenced
+      policy's or ray group's `.status.id` the operator reads that object and requires its `managed_by` to be
+      the referenced custom resource's marker; an external ray group ID is checked against the allowlist.
    1b. **Withdrawn ray group consent.** When the operator configuration no longer lists an external ray group
       ID, or its entry no longer admits the application's namespace (decision 3.1), the operator likewise
       clears the assignment of the existing application and reports `RayGroupNotAllowed`; nothing else is
       written, so the application is denied instead of staying live on that ray group. The ray group consent
       is checked before the policy, so the clear does not wait for the policy to resolve. This narrows
       decision 3.1's "nothing is written" to the policy assignment (#327).
-   1a. **Status is operator-only.** The operator trusts `.status.id` of its own custom resources, so only the
-      operator's service account may write the `status` subresource of `zeroray.io` kinds; the chart grants
-      `*/status` to no user role, and the guide says so. As defence in depth, before using a referenced
-      policy's or ray group's `.status.id` the operator reads that object and requires its `managed_by` to be
-      the referenced custom resource's marker; an external ray group ID is checked against the allowlist.
    2. **Condition reasons besides those of decision 6.** A true `Synced` has reason `Synced`. `Ready` has
       reason `Ready` when true, otherwise `NotSynced` (`Synced` is not true), `Disabled` (a disabled policy
       kind), `NoPolicy` (item 1) or `DependencyNotReady` (a referenced ray group or policy is not ready). The
