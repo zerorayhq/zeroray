@@ -7,7 +7,8 @@
 
 assets  prints the name of every file the release uploads besides SHA256SUMS
         and its Sigstore bundle, one per line: the static binaries, the
-        single-node bundles and their .sha256 files, the Helm chart package,
+        single-node bundles and their .sha256 files, the Helm chart packages
+        (zeroray and zeroray-operator),
         supply-chain.tar.gz, the vulnerability scan files and the stamped
         single-node get.sh.
 write   fails unless <asset dir> holds exactly those files (a missing asset or
@@ -58,7 +59,9 @@ def expected_assets(version):
     for a in ARCHES:
         bundle = f"zeroray-{version}-linux-{a}.tar.gz"
         names += [bundle, bundle + ".sha256"]
-    names.append(f"zeroray-{version}.tgz")
+    # The Helm chart packages of the "Helm chart" step: the zeroray chart and
+    # the operator chart published on its own (ADR-0085 decision 10).
+    names += [f"zeroray-{version}.tgz", f"zeroray-operator-{version}.tgz"]
     names += FIXED
     return sorted(names)
 

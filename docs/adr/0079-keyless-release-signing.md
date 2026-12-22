@@ -177,3 +177,21 @@ The `SHA256SUMS` of v0.1.0-rc.3 listed only the four static binaries: it was wri
    release it installs, and the script itself can be verified against the release signature before it runs
    (deploy/single-node/README.md). The documented one-liners move to that URL once v1.0.0, the first stable
    release with the asset, is published; `latest` skips pre-releases. Until then item 6 stays.
+
+## Amendment of 2026-12-22: the operator chart is published and signed on its own (issue #327)
+
+- **Workstream:** WS12 (platform-engineer)
+- **Issues:** #327, #272 (ADR-0085 decision 10)
+
+1. The release pushes two charts to `oci://ghcr.io/zerorayhq/zeroray/charts`: `zeroray` and `zeroray-operator`.
+   The operator chart is the one the `zeroray` chart includes as its subchart, with the release version as
+   `version` and `appVersion` (`deploy/helm/set-operator-chart-version.sh`), so it can be installed on its own in
+   clusters without ZeroRay.
+2. Both charts are signed by the digest `helm push` reported (`sign_plan.py chart-ref`, once per chart) under the
+   policy of decision 5. `ci/scripts/supply-chain.sh` takes one or more chart references, and `sign_plan.py
+   charts` fails the step before anything is signed unless exactly the charts of `sign_plan.py CHARTS` are given,
+   each once and by digest. `verify.sh` already verified every artifact after `--`; it verifies both.
+3. The release notes' "Artifacts" section lists both chart digests and refuses to render unless both were signed.
+   `SHA256SUMS` lists both chart packages (`zeroray-<version>.tgz`, `zeroray-operator-<version>.tgz`).
+4. The signing dry run pushes and signs two scratch charts, so the path with more than one chart runs before a
+   release depends on it.

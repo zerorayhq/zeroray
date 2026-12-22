@@ -6,7 +6,8 @@
 #
 # Every <image-ref> must be a multi-platform index: the signature of the index
 # and of every platform image in PLATFORMS is checked. An <artifact-ref> after
-# "--" (the chart) is checked for its signature.
+# "--" (the charts zeroray and zeroray-operator, each <repo>@sha256:...) is
+# checked for its signature.
 #
 # With --sums <file> (the release asset SHA256SUMS, with SHA256SUMS.sigstore.json
 # next to it): the Sigstore bundle of the file is checked (cosign verify-blob),

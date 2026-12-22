@@ -5,14 +5,15 @@
         --supply-chain <dir> --scan-summary <file>
 
 Lists every released image (make print-images) with the index digest that was
-scanned and signed, the Helm chart with its digest, the SBOMs, the scan
+scanned and signed, the Helm charts (zeroray and zeroray-operator) with their
+digests, the SBOMs, the scan
 result, the signed SHA256SUMS of every asset, and how to verify the keyless
 signatures (ADR-0079). <dir> is the
 output of ci/scripts/supply-chain.sh: status.txt, refs.txt, signed.txt and
 identity.txt.
 
-Exits 1 unless status.txt says "signed" and every released image and the
-chart are among the signed references: a release is never announced as
+Exits 1 unless status.txt says "signed" and every released image and both
+charts are among the signed references: a release is never announced as
 signed when it is not, and never published unsigned.
 
 Python standard library only.
@@ -23,6 +24,9 @@ import os
 import sys
 
 OIDC_ISSUER = "https://token.actions.githubusercontent.com"
+# The charts every release publishes (deploy/supply-chain/sign_plan.py CHARTS):
+# the zeroray chart and the operator chart on its own (ADR-0085 decision 10).
+CHARTS = ("zeroray", "zeroray-operator")
 DOCS = "https://github.com/zerorayhq/zeroray/blob/v{version}/docs/operations/install.md#verify-the-release-signatures"
 
 
@@ -48,10 +52,10 @@ def section(prefix, version, images, status, signed, identity, scan_summary):
         if not repo or not digest.startswith("sha256:"):
             raise ArtifactsError(f"signed reference {ref!r} is not <repo>@sha256:<digest>")
         by_repo[repo] = digest
-    chart_repo = f"{prefix}/charts/zeroray"
+    chart_repos = [f"{prefix}/charts/{c}" for c in CHARTS]
+    chart_repo = chart_repos[0]
     missing = [f"{prefix}/{n}" for n in images if f"{prefix}/{n}" not in by_repo]
-    if chart_repo not in by_repo:
-        missing.append(chart_repo)
+    missing += [r for r in chart_repos if r not in by_repo]
     if missing:
         raise ArtifactsError("not signed: " + ", ".join(missing))
 
@@ -61,18 +65,21 @@ def section(prefix, version, images, status, signed, identity, scan_summary):
         repo = f"{prefix}/{name}"
         lines.append(f"- `{repo}:{version}` (linux/amd64, linux/arm64), index digest `{by_repo[repo]}`")
     lines.append(f"- Helm chart `oci://{chart_repo}` version {version}, digest `{by_repo[chart_repo]}`")
+    for repo in chart_repos[1:]:
+        lines.append(f"- Helm chart `oci://{repo}` version {version} (the Kubernetes operator on its own, "
+                     f"also included in the zeroray chart), digest `{by_repo[repo]}`")
     lines.append("- SBOMs (SPDX) and third-party notices: `supply-chain.tar.gz` "
-                 "(signed: every image, the chart, and each SBOM and `images.txt` with a `.sigstore.json` bundle)")
+                 "(signed: every image, the charts, and each SBOM and `images.txt` with a `.sigstore.json` bundle)")
     lines.append("- Vulnerability scan of every image and platform (ADR-0078): `image-scan-report.md`, with the "
                  f"JSON, SARIF and table reports in `image-scan.tar.gz` ({scan_summary})")
     lines.append("- `SHA256SUMS`: the sha256 of every release asset except its own Sigstore bundle (binaries, "
-                 "bundles, chart package, `supply-chain.tar.gz`, scan files), signed with a Sigstore bundle "
+                 "bundles, chart packages, `supply-chain.tar.gz`, scan files), signed with a Sigstore bundle "
                  "(`SHA256SUMS.sigstore.json`)")
     lines += [
         "",
         "### Signatures",
         "",
-        "Every image index and platform image above and the Helm chart are signed keylessly with Sigstore "
+        "Every image index and platform image above and the Helm charts are signed keylessly with Sigstore "
         "cosign by this release's GitHub Actions workflow (ADR-0079); each SBOM in `supply-chain.tar.gz`, and "
         "`images.txt`, which binds each SBOM to its platform image digest, carry a Sigstore bundle "
         "(`<file>.sigstore.json`). The signatures are recorded in the public Rekor transparency log. Only the "
@@ -86,8 +93,8 @@ def section(prefix, version, images, status, signed, identity, scan_summary):
         f"  --certificate-oidc-issuer {OIDC_ISSUER}",
         "```",
         "",
-        "The same flags verify the chart (`cosign verify "
-        f"{chart_repo}@{by_repo[chart_repo]} ...`) and, with `cosign verify-blob --bundle <file>.sigstore.json "
+        "The same flags verify the charts (`cosign verify "
+        f"{chart_repo}@{by_repo[chart_repo]} ...`, likewise the operator chart) and, with `cosign verify-blob --bundle <file>.sigstore.json "
         "<file>`, an SBOM or `images.txt` from `supply-chain.tar.gz`. Check downloaded assets against the "
         "signed checksums:",
         "",

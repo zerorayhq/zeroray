@@ -4,6 +4,7 @@
     sign_plan.py refs --scanned <scan images.txt> --prefix <image prefix> --images "<name> ..."
     sign_plan.py compare --scanned <scan images.txt> --sbom <sbom images.txt> --platforms <p1,p2>
     sign_plan.py chart-ref --repo <chart repository>  < helm push output
+    sign_plan.py charts --prefix <image prefix> <chart ref>...
     sign_plan.py policy --field identity-regexp|oidc-issuer
 
 refs     prints "<prefix>/<name>@<index digest>" for every released image, in
@@ -18,7 +19,13 @@ compare  fails unless the SBOM step (sbom.sh) covered exactly the scanned
          SBOMs, or an SBOM of an image that was not scanned, stops the release
          before anything is signed.
 chart-ref prints "<repo>@<digest>" from the "Digest: sha256:..." line of
-         "helm push", so the chart is signed by the digest it was pushed as.
+         "helm push", so a chart is signed by the digest it was pushed as.
+charts   prints the chart references to sign, one per line in the order of
+         CHARTS (the zeroray chart, then the operator chart published on its
+         own, ADR-0085 decision 10), each "<prefix>/charts/<name>@sha256:...".
+         It fails when a release chart is missing, a reference is not a
+         release chart, a chart is given twice, or a reference is not by
+         digest, so the release never signs only some of its charts.
 policy   prints one field of the verification policy (the certificate
          identity's regular expression or the OIDC issuer), for verify.sh;
          the documentation test checks the documented command against it.
@@ -40,6 +47,11 @@ IDENTITY_REGEXP = (
 )
 
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+# The Helm charts every release pushes to <prefix>/charts and signs (ADR-0079):
+# the zeroray chart and the operator chart, which is also published on its own
+# for clusters without ZeroRay (ADR-0085 decision 10).
+CHARTS = ("zeroray", "zeroray-operator")
 
 
 class PlanError(Exception):
@@ -122,6 +134,27 @@ def chart_ref(helm_output, repo):
     return f"{repo}@{digests.pop()}"
 
 
+def chart_refs(refs, prefix):
+    """Returns the chart references in the order of CHARTS, one per release chart."""
+    prefix = prefix.rstrip("/")
+    by_repo = {}
+    for ref in refs:
+        repo, _, digest = ref.rpartition("@")
+        if not repo or not DIGEST.match(digest):
+            raise PlanError(f"chart reference {ref!r} is not <repo>@sha256:<digest>")
+        if repo in by_repo:
+            raise PlanError(f"chart {repo} given twice")
+        by_repo[repo] = ref
+    expected = [f"{prefix}/charts/{name}" for name in CHARTS]
+    missing = [r for r in expected if r not in by_repo]
+    extra = sorted(r for r in by_repo if r not in expected)
+    if missing:
+        raise PlanError("release chart not given, so not signed: " + ", ".join(missing))
+    if extra:
+        raise PlanError("not a release chart (sign_plan.py CHARTS): " + ", ".join(extra))
+    return [by_repo[r] for r in expected]
+
+
 def read(path):
     with open(path, encoding="utf-8") as fh:
         return fh.read()
@@ -140,6 +173,9 @@ def main(argv=None):
     c.add_argument("--platforms", required=True)
     h = sub.add_parser("chart-ref")
     h.add_argument("--repo", required=True)
+    ch = sub.add_parser("charts")
+    ch.add_argument("--prefix", required=True)
+    ch.add_argument("refs", nargs="*")
     pol = sub.add_parser("policy")
     pol.add_argument("--field", required=True, choices=["identity-regexp", "oidc-issuer"])
     args = ap.parse_args(argv)
@@ -153,6 +189,8 @@ def main(argv=None):
                     [p for p in args.platforms.split(",") if p])
         elif args.cmd == "chart-ref":
             print(chart_ref(sys.stdin.read(), args.repo))
+        elif args.cmd == "charts":
+            print("\n".join(chart_refs(args.refs, args.prefix)))
         else:
             print(IDENTITY_REGEXP if args.field == "identity-regexp" else OIDC_ISSUER)
     except (PlanError, OSError) as err:

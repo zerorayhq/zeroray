@@ -7,7 +7,8 @@ pushed; all but `sign.sh` also run by hand.
 ```sh
 docker login ghcr.io
 deploy/supply-chain/sbom.sh out/sbom ghcr.io/zerorayhq/zeroray/ray:0.3.0 ...   # image tags have no "v"
-deploy/supply-chain/sign.sh out/sbom ghcr.io/zerorayhq/zeroray/charts/zeroray@sha256:...   # GitHub Actions only (OIDC)
+deploy/supply-chain/sign.sh out/sbom ghcr.io/zerorayhq/zeroray/charts/zeroray@sha256:... \
+  ghcr.io/zerorayhq/zeroray/charts/zeroray-operator@sha256:...   # GitHub Actions only (OIDC)
 python3 deploy/supply-chain/notices.py out/sbom          # out/sbom/THIRD_PARTY_NOTICES.md
 deploy/supply-chain/verify.sh --sboms out/sbom ghcr.io/zerorayhq/zeroray/ray@sha256:...
 deploy/supply-chain/verify.sh --sums release/SHA256SUMS      # signed checksums of the release assets
@@ -19,7 +20,7 @@ deploy/supply-chain/vuln-scan.sh out/scan ghcr.io/zerorayhq/zeroray/ray:0.3.0 ..
 | `tools.sh` | Pinned Syft, cosign, crane and Trivy, installed with `go install` into `bin/supply-chain`; a cosign or crane on `PATH` that reports exactly the pinned version is used instead (linked into `bin/supply-chain`, its version checked again on every run); Syft and Trivy never come from `PATH` |
 | `sbom.sh` | SPDX 2.3 JSON SBOM per image and platform, and `images.txt` (index and platform digest, SBOM file and its sha256); turns on Syft's Go module licence search (module cache, then the Go module proxy) |
 | `sign.sh` | Keyless cosign signature of every image (recursive) and of other artifacts by digest (the Helm chart), and a blob signature with a Sigstore bundle (`<file>.sigstore.json`) for every SBOM and `images.txt`, so only hashes go to Rekor; `--blob <file>...` signs only the given files that way (the release's `SHA256SUMS`); needs the GitHub Actions OIDC token (ADR-0079) |
-| `sign_plan.py` | What is signed: the image index digests the vulnerability scan recorded (`refs`), the check that the SBOM digests are the scanned ones (`compare`), the chart digest from `helm push` (`chart-ref`), and the verification policy (`policy`) |
+| `sign_plan.py` | What is signed: the image index digests the vulnerability scan recorded (`refs`), the check that the SBOM digests are the scanned ones (`compare`), the chart digest from `helm push` (`chart-ref`), the check that exactly the release charts `zeroray` and `zeroray-operator` are signed (`charts`), and the verification policy (`policy`) |
 | `verify.sh` | Checks the signatures of images (every platform) and other artifacts, and with `--sboms <dir>` the SBOM and `images.txt` bundles, each SBOM's sha256 against the signed `images.txt`, and that every platform image has a signed SBOM, against the release workflow identity; with `--sums <file>` the bundle of the release's `SHA256SUMS` and every listed asset present next to it; with `--bundle <dir>` (and `--sboms`) that the ZeroRay images of an unpacked single-node bundle are platform images of the verified index digests |
 | `release_sums.py` | The release assets (`assets`), `SHA256SUMS` over exactly those files, refusing a missing or stray file (`write`), and the check before the upload that the directory holds exactly the assets, `SHA256SUMS` and its bundle (`check`) |
 | `notices.py` | `THIRD_PARTY_NOTICES.md` from the SBOMs, with the copyleft components and their source locations; fails on a Go module without a licence and warns on any other component without one (ADR-0066) |
@@ -49,7 +50,8 @@ own.
 
 Release checksums (issue #226): after the last asset exists, the release job moves every file it uploads into
 `bin/release`, `release_sums.py write` writes `SHA256SUMS` over exactly those files (the static binaries, the
-single-node bundles and their `.sha256` files, the chart package, `supply-chain.tar.gz`, `image-scan.tar.gz`,
+single-node bundles and their `.sha256` files, the chart packages `zeroray-<version>.tgz` and
+`zeroray-operator-<version>.tgz`, `supply-chain.tar.gz`, `image-scan.tar.gz`,
 `image-scan-report.md`), `sign.sh --blob` signs it, `verify.sh --sums` verifies it against the run's identity,
 and `release_sums.py check` confirms the directory right before `gh release create` uploads it. Operators check
 downloads with `sha256sum -c --ignore-missing SHA256SUMS` after `cosign verify-blob --bundle

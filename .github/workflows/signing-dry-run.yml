@@ -1,6 +1,7 @@
 # Signing dry run (ADR-0079): the release's real keyless signing path, run
 # from a pull request before it is trusted with a release. It pushes a tiny
-# scratch image (linux/amd64, linux/arm64) and a scratch Helm chart to
+# scratch image (linux/amd64, linux/arm64) and two scratch Helm charts (as the
+# release pushes the zeroray and the zeroray-operator chart) to
 # ghcr.io/zerorayhq/zeroray/signing-dry-run*, writes the image's SBOMs with
 # the real sbom.sh, pads one SBOM to more than 8 MiB (larger than any release
 # SBOM so far and than Rekor's request limit), then runs the real sign.sh
@@ -73,16 +74,22 @@ jobs:
           echo "$index_json"
           grep -q '"vnd.docker.reference.type": *"attestation-manifest"' <<<"$index_json" \
             || { echo "::error::the index has no attestation manifest; the dry run must match the release images"; exit 1; }
-      - name: Scratch chart, digest from helm push
+      - name: Two scratch charts, digests from helm push
         run: |
           set -o pipefail
-          helm create "$OUT/signing-dry-run" >/dev/null
-          helm package "$OUT/signing-dry-run" --version "0.0.0-run.$GITHUB_RUN_ID" -d "$OUT"
           echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login -u "${{ github.actor }}" --password-stdin ghcr.io
-          helm push "$OUT/signing-dry-run-0.0.0-run.$GITHUB_RUN_ID.tgz" "oci://$DRY_CHARTS" 2>&1 | tee "$OUT/push.log"
-          python3 deploy/supply-chain/sign_plan.py chart-ref --repo "$DRY_CHARTS/signing-dry-run" \
-            < "$OUT/push.log" > "$OUT/chart-ref.txt"
+          # Two charts, as the release signs the zeroray and the operator chart
+          # (issue #327): chart-ref.txt gets one reference per line.
+          : > "$OUT/chart-ref.txt"
+          for c in signing-dry-run signing-dry-run-operator; do
+            helm create "$OUT/$c" >/dev/null
+            helm package "$OUT/$c" --version "0.0.0-run.$GITHUB_RUN_ID" -d "$OUT"
+            helm push "$OUT/$c-0.0.0-run.$GITHUB_RUN_ID.tgz" "oci://$DRY_CHARTS" 2>&1 | tee "$OUT/push-$c.log"
+            python3 deploy/supply-chain/sign_plan.py chart-ref --repo "$DRY_CHARTS/$c" \
+              < "$OUT/push-$c.log" >> "$OUT/chart-ref.txt"
+          done
           cat "$OUT/chart-ref.txt"
+          [ "$(wc -l < "$OUT/chart-ref.txt")" -eq 2 ] || { echo "::error::expected two chart references"; exit 1; }
       - name: SBOMs, one padded beyond Rekor's request limit
         run: |
           deploy/supply-chain/sbom.sh "$OUT/sbom" "$DRY_IMAGE:$GITHUB_RUN_ID"
@@ -116,10 +123,10 @@ jobs:
           cat "$OUT/sbom/images.txt"
       - name: Sign (real sign.sh) and verify (real verify.sh)
         run: |
-          chart=$(cat "$OUT/chart-ref.txt")
-          deploy/supply-chain/sign.sh "$OUT/sbom" "$chart"
+          mapfile -t charts < "$OUT/chart-ref.txt"
+          deploy/supply-chain/sign.sh "$OUT/sbom" "${charts[@]}"
           COSIGN_CERTIFICATE_IDENTITY="$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" \
-            deploy/supply-chain/verify.sh --sboms "$OUT/sbom" "$DRY_IMAGE:$GITHUB_RUN_ID" -- "$chart"
+            deploy/supply-chain/verify.sh --sboms "$OUT/sbom" "$DRY_IMAGE:$GITHUB_RUN_ID" -- "${charts[@]}"
           # The release policy must refuse a signature made by this workflow.
           if deploy/supply-chain/verify.sh "$DRY_IMAGE:$GITHUB_RUN_ID" 2>"$OUT/policy.log"; then
             echo "::error::the release verification policy accepted the dry run's identity"; exit 1
@@ -136,7 +143,8 @@ jobs:
           # identity, and refused once an asset changes.
           rel="$OUT/release"
           mkdir -p "$rel"
-          cp "$OUT/signing-dry-run-0.0.0-run.$GITHUB_RUN_ID.tgz" "$OUT/ctx/dry-run.txt" "$rel/"
+          cp "$OUT/signing-dry-run-0.0.0-run.$GITHUB_RUN_ID.tgz" \
+            "$OUT/signing-dry-run-operator-0.0.0-run.$GITHUB_RUN_ID.tgz" "$OUT/ctx/dry-run.txt" "$rel/"
           (cd "$rel" && sha256sum -- * > SHA256SUMS)
           deploy/supply-chain/sign.sh --blob "$rel/SHA256SUMS"
           COSIGN_CERTIFICATE_IDENTITY="$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" \
