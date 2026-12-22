@@ -136,8 +136,13 @@ func NewManager(ctx context.Context, o Options) (manager.Manager, *TokenStore, e
 		}
 	}
 	mgr, err := ctrl.NewManager(o.RestConfig, ctrl.Options{
-		Scheme:                        scheme,
-		Cache:                         cacheOpts,
+		Scheme: scheme,
+		Cache:  cacheOpts,
+		// Secrets and ConfigMaps of the watched namespaces are never cached
+		// in full (issue #327): reads go to the API server, and the watches
+		// below keep only their metadata, so the operator's memory does not
+		// grow with the Secrets of the applications' namespaces.
+		Client:                        client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}, &corev1.ConfigMap{}}}},
 		Metrics:                       metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress:        "0",
 		LeaderElection:                s.LeaderElection.Enabled,
@@ -292,13 +297,15 @@ func Register(ctx context.Context, mgr manager.Manager, rec events.EventRecorder
 			return "", policyKey(KindClusterAccessPolicy, o.GetName())
 		}), dep).
 		// Only Applications that reference a Secret or ConfigMap are
-		// enqueued (the index), and only when it really changed.
+		// enqueued (the index), and only when it really changed. The watches
+		// cache metadata only; the reconciler reads the data from the API
+		// server (the client's cache is off for both kinds).
 		Watches(&corev1.Secret{}, byIndex(indexSource, func(o client.Object) (string, string) {
 			return o.GetNamespace(), "Secret/" + o.GetName()
-		}), changed).
+		}), changed, builder.OnlyMetadata).
 		Watches(&corev1.ConfigMap{}, byIndex(indexSource, func(o client.Object) (string, string) {
 			return o.GetNamespace(), "ConfigMap/" + o.GetName()
-		}), changed).
+		}), changed, builder.OnlyMetadata).
 		// A namespace's labels decide the consent of ClusterAccessPolicies
 		// and external ray groups, so a label change applies at once
 		// (ADR-0085, amendments of 2026-12-19, item 9.1).
