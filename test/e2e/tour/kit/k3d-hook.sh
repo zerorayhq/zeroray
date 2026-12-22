@@ -347,10 +347,22 @@ k8s_delete() {
 # k8s_run_end <run id>: the run's Ingresses first (their generated
 # Applications go with them), then its Applications. Nothing to do when the
 # operator's CRDs are not installed.
+# k8s_run_end <run id>: deletes the run's Ingresses and Applications, and
+# those of crashed runs older than 24 hours (the run ID starts with its UTC
+# start, YYYYMMDDHHMM). The setup sweeper leaves objects the operator
+# manages to these deletions (issue #327).
 k8s_run_end() {
+  local kind runs r cutoff
   kube get crd applications.zeroray.io >/dev/null 2>&1 || return 0
-  kube -n "$K8S_NS" delete ingresses -l "$RUN_LABEL=$1" --ignore-not-found --wait=true --timeout=180s >/dev/null
-  kube -n "$K8S_NS" delete applications.zeroray.io -l "$RUN_LABEL=$1" --ignore-not-found --wait=true --timeout=180s >/dev/null
+  cutoff=$(date -u -d '24 hours ago' +%Y%m%d%H%M)
+  for kind in ingresses applications.zeroray.io; do
+    runs=$(kube -n "$K8S_NS" get "$kind" -l "$RUN_LABEL" -o jsonpath="{range .items[*]}{.metadata.labels['zeroray\.io/tour-run']}{\"\\n\"}{end}" | sort -u)
+    for r in $1 $runs; do
+      [[ "$r" =~ ^[0-9]{12}-[0-9a-f]{4}$ ]] || continue
+      [[ "$r" == "$1" || "${r:0:12}" < "$cutoff" ]] || continue
+      kube -n "$K8S_NS" delete "$kind" -l "$RUN_LABEL=$r" --ignore-not-found --wait=true --timeout=180s >/dev/null
+    done
+  done
 }
 
 run_end() {

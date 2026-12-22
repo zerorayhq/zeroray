@@ -32,8 +32,9 @@ export function sweepAge(collection: string, item: object): number {
  * tour's custom resources (issue #327).
  */
 export function isSweepable(collection: string, item: object, name: string | undefined, now = Date.now()): boolean {
-  const managedBy = (item as { managed_by?: unknown }).managed_by;
-  if (typeof managedBy === 'string' && managedBy !== '') return false;
+  // Admin API ManagedBy: {tool, id}.
+  const managedBy = (item as { managed_by?: { tool?: unknown } | null }).managed_by;
+  if (managedBy && typeof managedBy === 'object' && typeof managedBy.tool === 'string' && managedBy.tool !== '') return false;
   return isStale(name, now, sweepAge(collection, item));
 }
 
