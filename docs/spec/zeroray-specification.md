@@ -517,7 +517,7 @@ All state lives in one PostgreSQL database with table ownership split by workstr
 | `ray_groups`, `rays` | group name, ray certificate serial, version, state, last seen | WS1 |
 | `enrollment_tokens`, `ca_subjects` | hashed token, kind (ray or data plane), expiry, used at; enrolled ray or replica identity and certificate state | WS11 |
 | `policies`, `policy_versions` | name, kind (policy or sub-policy), current version; immutable versioned document | WS3 |
-| `webhook_endpoints`, `webhook_verdicts` | URL, encrypted HMAC secret, timeout, default TTL; cached verdict per user and endpoint | WS3 |
+| `webhook_endpoints`, `webhook_verdicts` | URL, encrypted HMAC secret, timeout, default TTL; cached verdict per endpoint, user and digest of the request inputs (ADR-0036 amendment of 2026-12-10) | WS3 |
 | `access_grants`, `revocations` | `jti`, session, application, issued, expires; revoked at, reason | WS3 |
 | `access_requests`, `temporary_grants` (priority L, ADR-0069) | user, application, status, requested duration, justification, decision deadline, decision; temporary grant window, approver, revocation | WS3 |
 | `certificates`, `acme_accounts`, `ca_state` | hostnames, source, chain, encrypted key, not after; issued component certificates | WS11 |
@@ -578,7 +578,7 @@ Browser and OS are derived from User-Agent and Client Hints, which a user can fo
 1. Each node evaluates to `true`, `false` or `pending`. `all` is false if any child is false, else pending if any child is pending, else true. `any` is true if any child is true, else pending if any is pending, else false. `not` inverts true and false and keeps pending.
 2. The decision is **allow** only if the root is `true`. `false` is deny. `pending` is deny with reason `pending`, and the user sees a waiting page that retries until the webhook answers or times out (default 10 seconds).
 3. Evaluation short-circuits, cheap rules first; webhook rules are evaluated last, and only if the result still depends on them.
-4. A webhook rule with a cached verdict uses it. Without one it starts the call and returns `pending`, or the `on_pending` value if set to `allow`. Errors and timeouts yield `on_error` (default deny).
+4. A webhook rule with a cached verdict for the same endpoint, user and request inputs uses it; a verdict with `ttl: 0` answers one decision only (ADR-0036 amendment of 2026-12-10). Without one it starts the call and returns `pending`, or the `on_pending` value if set to `allow`. Errors and timeouts yield `on_error` (default deny).
 5. An application with no policy, a disabled policy, a missing sub-policy or a reference cycle is denied. Cycles and depth above 8 are rejected when the policy is saved.
 6. Every decision produces a trace (node path and outcome) stored with the audit entry; the same trace powers the dry-run in the admin UI.
 
@@ -909,7 +909,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - NetworkPolicies allow only the flows in section 4.1; a test pod in the data plane namespace cannot reach PostgreSQL.
 - Killing one data plane pod under load loses only its own connections; killing the control plane pod does not interrupt running sessions (NFR-HA-01, NFR-HA-02).
 - Rolling upgrade from the previous release tag passes with zero failed new requests in the load test.
-- All containers run as non-root with read-only root filesystem; images are signed and carry an SBOM; the vulnerability scan has no critical finding.
+- All containers run as non-root with read-only root filesystem; images are signed and carry an SBOM; the vulnerability scan has no CRITICAL or HIGH finding with a fix available (ADR-0078).
 - Backup and restore drill is scripted and passes in CI. The demo profile installs on a single-node K3s VM with one command and ends with a working MFA login through the bundled Keycloak and one reachable application per protocol. All images are published for amd64 and arm64. The split topology installs on two K3s clusters from the two charts, and a network test proves that no connection can be opened from the DMZ cluster into the management cluster (NFR-OPS-03, NFR-SEC-05). step-ca with SoftHSM2, CloudNativePG with three instances and the object store are installed by the charts; killing the PostgreSQL primary causes no failed login after 30 seconds (NFR-HA-03).
 - Release v0.1.0: each monitoring resource of FR-MON-04 has its own switch, off by default, and renders only when enabled; the dashboards and rules in the charts are identical to `deploy/grafana/` (checked by a test). On k3d with the Prometheus Operator and Grafana installed, every component's target is up, the rules are loaded and both dashboards are provisioned without manual steps (FR-MON-04).
 - Milestone v1.0 (ADR-0085): the operator chart installs the CRDs (kept on uninstall, `crds.install: false` to skip), RBAC limited to the watched namespaces, two replicas with leader election and, on request, the Ingress class; it fails to render without an instance name and appends the `kube-system` namespace UID by default. The `zeroray` chart includes it behind `operator.enabled` (off by default, and off by default in the single-node installer with a switch to turn it on). The operator image is built, scanned and signed like the other release images, and the k3d job of ADR-0085 decision 12 runs in CI (FR-ADM-08, FR-ADM-09).
@@ -948,7 +948,7 @@ Delivery runs in four phases, each closed by a gate that is a set of automated c
 3. The OpenTofu provider manages ZeroRay through the Admin API, its acceptance tests pass against the release candidate on k3d, and a compatible provider release is published (FR-ADM-06, FR-ADM-07).
 4. Prometheus metrics, alert rules and the Grafana dashboards work out of the box with the Helm charts (FR-MON-04, FR-MON-05).
 5. CI and the k3d end-to-end workflow are green on `main` for the release commit; no test is skipped or quarantined because it is flaky.
-6. The release images pass the vulnerability scan (owner decision of 5 Dec 2026, ADR-0078): no image the release publishes, for linux/amd64 or linux/arm64, has a known vulnerability of severity CRITICAL with a fix available that a reviewed, unexpired exception does not cover; the scan report is attached to the release.
+6. The release images pass the vulnerability scan (owner decision of 5 Dec 2026, ADR-0078): no image the release publishes, for linux/amd64 or linux/arm64, has a known vulnerability of severity CRITICAL or HIGH with a fix available that a reviewed, unexpired exception does not cover (HIGH since the ADR-0078 amendment of 2026-12-10); the scan report is attached to the release.
 
 **Milestone v1.0** (owner decision of 19 Dec 2026, #272, ADR-0085). Release 1.0 is tagged only when gate M3 and all of the following pass; WS13 checks them with the gate:
 
