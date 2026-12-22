@@ -1,0 +1,26 @@
+# A stock Ingress of the class zeroray: the operator publishes the Service hello as the application
+# hello-ingress.<base-domain> through a generated Application hello-hello-ingress that this Ingress owns.
+# The host must be <slug>.<base-domain> of your installation (replace access.example.com), the only path is
+# / with pathType Prefix, and zeroray.io/policy is required: without it nothing is published.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: hello
+  namespace: web-team
+  annotations:
+    zeroray.io/policy: engineering
+    zeroray.io/name: Hello (Ingress)
+    zeroray.io/description: Published from an Ingress by the Kubernetes operator.
+spec:
+  ingressClassName: zeroray
+  rules:
+  - host: hello-ingress.access.example.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: hello
+            port:
+              name: http

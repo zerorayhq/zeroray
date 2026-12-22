@@ -42,7 +42,14 @@ idp_issuer: http://keycloak.zeroray.localhost:8080/realms/zeroray-dev
 idp_name: Keycloak (k3d)
 mutable: true
 tls_insecure: true
-capabilities: [app-routing, remote-targets, long-running, webauthn-user, kit-ray]
+# kubernetes-operator: deploy/ci/k3d-operator.sh (OPERATOR_FOR_TOUR=1) leaves
+# the ZeroRay Kubernetes operator running with the Ingress adapter and the
+# examples of deploy/kubernetes/operator applied in namespace web-team (a
+# RayGroup with in-cluster rays, an AccessPolicy, a ClusterAccessPolicy, two
+# Applications and an Ingress for the echo Service hello); the kit hook's
+# k8s-* commands apply run-scoped custom resources and Ingresses there.
+# "k3d-operator.sh down" removes them after the tour.
+capabilities: [app-routing, remote-targets, long-running, webauthn-user, kit-ray, kubernetes-operator]
 siem_sink: http://localhost:18091
 webhook_stub: http://localhost:18091
 # Kit hook (capability kit-hook): changes no API offers, on the cluster of
@@ -89,6 +96,7 @@ expect_capabilities:
   - kit-hook
   - kit-ray
   - acme
+  - kubernetes-operator
 expect_run: true
 allow_not_run: {}
 # Features whose installation needs more than this job builds run in

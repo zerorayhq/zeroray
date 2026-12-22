@@ -199,7 +199,8 @@ is a symbolic link to `../zeroray-operator`, which Helm follows when it renders 
 calls the Admin API at `https://zeroray-controlplane.zeroray-controlplane.svc/api/admin/v1`, and the control plane's
 NetworkPolicy admits its pods. Set at least `operator.instance` and `operator.watchNamespaces`, and with
 `controlplane.tls.selfSigned` name a ConfigMap for the Admin API certificate in `operator.adminApi.ca.configMap`.
-Every value of the operator chart goes under `operator:`.
+Every value of the operator chart goes under `operator:`. The
+[Kubernetes operator guide](../../../docs/manuals/kubernetes-operator.md) explains its use with examples.
 
 The order matters, because `operator.createNamespace` is on: Helm creates the namespace `zeroray-operator`, and a
 namespace created beforehand makes the upgrade fail.

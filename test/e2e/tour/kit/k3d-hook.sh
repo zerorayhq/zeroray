@@ -43,11 +43,32 @@
 #     Names of the files on the RDP session drives of the kit ray (its state
 #     volume, /var/lib/zeroray/ray/drive/<grant>/), one per line; nothing
 #     when no session had a drive yet.
+#   k3d-hook.sh k8s-application <name> <slug>
+#     The Kubernetes operator (area kubernetes, FR-ADM-08): applies a
+#     run-scoped Application custom resource <name> in the namespace of the
+#     operator examples (deploy/kubernetes/operator, UXT_K8S_NAMESPACE,
+#     default web-team) for their Service hello, through their RayGroup web
+#     and AccessPolicy engineering, waits until it is Ready and prints its
+#     .status.id. deploy/ci/k3d-operator.sh with OPERATOR_FOR_TOUR=1 leaves
+#     the operator and the examples installed for the tour.
+#   k3d-hook.sh k8s-ingress <name> <host> [policy]
+#     Applies a run-scoped Ingress <name> of class zeroray in that namespace
+#     with the host and the zeroray.io/policy annotation (none when policy
+#     is empty), to the named port http of the Service hello (FR-ADM-09).
+#   k3d-hook.sh k8s-ingress-app <name>
+#     Waits until the Application generated from that Ingress is Ready and
+#     prints its name and .status.id.
+#   k3d-hook.sh k8s-events application|ingress <name> [Normal|Warning]
+#     Reasons of the Events about that object, one per line.
+#   k3d-hook.sh k8s-delete application|ingress <name>
+#     Deletes that object and waits until it is gone (the operator deletes
+#     the application in ZeroRay first).
 #   k3d-hook.sh run-end <run id>
 #     End of a tour run: removes the rays of that run that a feature left
 #     behind, removes the data plane replicas the tour added and restores
-#     the replica count, and starts the recording store if it is stopped.
-#     Each part runs on its own.
+#     the replica count, starts the recording store if it is stopped, and
+#     deletes the run's Ingresses and Applications in the namespace of the
+#     operator examples. Each part runs on its own.
 #
 # The state directory is UXT_STATE_DIR (kitHook passes the tour's), by
 # default bin/tour/state of the repository.
@@ -63,6 +84,8 @@ CP_NS=${ZERORAY_E2E_CP_NAMESPACE:-zeroray-controlplane}
 DP_NS=${ZERORAY_E2E_DP_NAMESPACE:-zeroray-dataplane}
 DP_SEL=app.kubernetes.io/component=dataplane
 ADDED_LABEL=zeroray.io/tour-added
+K8S_NS=${UXT_K8S_NAMESPACE:-web-team}
+RUN_LABEL=zeroray.io/tour-run
 STATE_DIR=${UXT_STATE_DIR:-$root/bin/tour/state}
 
 state_file() {
@@ -194,6 +217,128 @@ kit_drive_files() {
     | sed -n 's#^.*/\([^/][^/]*\)$#\1#p' || true
 }
 
+# k8s_run <name>: the name must be run-scoped (uxt-<run id>-...); prints the
+# run ID for the label zeroray.io/tour-run.
+k8s_run() {
+  [[ "${1:-}" =~ ^uxt-([0-9]{12}-[0-9a-f]{4})-[a-z0-9-]{1,30}$ ]] || hook_die "name must be run-scoped (uxt-<run id>-...), got ${1:-(none)}"
+  printf '%s' "${BASH_REMATCH[1]}"
+}
+
+k8s_kind() {
+  case "${1:-}" in
+    application) echo applications.zeroray.io ;;
+    ingress) echo ingresses.networking.k8s.io ;;
+    *) hook_die "kind must be application or ingress, got ${1:-(none)}" ;;
+  esac
+}
+
+# k8s_wait_ready <name>: the Application is Ready within 240 seconds.
+# k8s_wait_ready <application> [seconds, default 240]
+k8s_wait_ready() {
+  local i st limit=${2:-240}
+  for ((i = 0; i < limit; i += 3)); do
+    st=$(kube -n "$K8S_NS" get "applications.zeroray.io/$1" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+    [[ "$st" == True ]] && return 0
+    sleep 3
+  done
+  hook_die "Application $1 in $K8S_NS is not Ready: $(kube -n "$K8S_NS" get "applications.zeroray.io/$1" \
+    -o jsonpath='{range .status.conditions[*]}{.type}={.status}/{.reason}: {.message}; {end}' 2>&1 | tail -c 400)"
+}
+
+k8s_application() {
+  local name=${1:-} slug=${2:-} run
+  run=$(k8s_run "$name")
+  [[ "$slug" =~ ^[a-z0-9-]{1,63}$ ]] || hook_die "usage: k8s-application <name> <slug>"
+  kube apply -f - >/dev/null <<EOF
+apiVersion: zeroray.io/v1alpha1
+kind: Application
+metadata:
+  name: $name
+  namespace: $K8S_NS
+  labels: {$RUN_LABEL: "$run"}
+spec:
+  name: $name
+  description: Declared in the cluster (feature tour).
+  slug: $slug
+  protocol: http
+  target: {host: hello.$K8S_NS.svc.cluster.local, port: 8080}
+  rayGroupRef: {name: web}
+  policyRef: {name: engineering}
+EOF
+  k8s_wait_ready "$name"
+  kube -n "$K8S_NS" get "applications.zeroray.io/$name" -o jsonpath='{.status.id}'
+  echo
+}
+
+k8s_ingress() {
+  local name=${1:-} host=${2:-} policy=${3:-} run annotations
+  run=$(k8s_run "$name")
+  [[ "$host" =~ ^[a-z0-9.-]{1,253}$ ]] || hook_die "usage: k8s-ingress <name> <host> [policy]"
+  [[ -z "$policy" || "$policy" =~ ^(cluster/)?[a-z0-9-]{1,63}$ ]] || hook_die "policy must be <name> or cluster/<name>"
+  annotations="zeroray.io/description: Published from an Ingress (feature tour).${policy:+, zeroray.io/policy: $policy}"
+  kube apply -f - >/dev/null <<EOF
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: $name
+  namespace: $K8S_NS
+  labels: {$RUN_LABEL: "$run"}
+  annotations: {$annotations}
+spec:
+  ingressClassName: zeroray
+  rules:
+    - host: $host
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: hello, port: {name: http}}}
+EOF
+  echo "ingress $name applied"
+}
+
+k8s_ingress_app() {
+  local name=${1:-} i app=""
+  k8s_run "$name" >/dev/null
+  # Both waits together stay below the 360 s limit of the hook call.
+  for ((i = 0; i < 120; i += 3)); do
+    app=$(kube -n "$K8S_NS" get applications.zeroray.io -l "zeroray.io/ingress=$name" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+    [[ -n "$app" ]] && break
+    sleep 3
+  done
+  [[ -n "$app" ]] || hook_die "Ingress $name generated no Application (Events: $(k8s_events ingress "$name" Warning | tr '\n' ' '))"
+  k8s_wait_ready "$app" $((300 - i))
+  printf '%s %s\n' "$app" "$(kube -n "$K8S_NS" get "applications.zeroray.io/$app" -o jsonpath='{.status.id}')"
+}
+
+k8s_events() {
+  local kind=${1:-} name=${2:-} type=${3:-} k sel
+  k=$(k8s_kind "$kind")
+  [[ "$name" =~ ^[a-z0-9.-]{1,253}$ ]] || hook_die "usage: k8s-events application|ingress <name> [Normal|Warning]"
+  case "$k" in applications.zeroray.io) k=Application ;; *) k=Ingress ;; esac
+  sel="involvedObject.kind=$k,involvedObject.name=$name"
+  [[ -n "$type" ]] && sel+=",type=$type"
+  kube -n "$K8S_NS" get events --field-selector "$sel" -o jsonpath='{range .items[*]}{.reason}{"\n"}{end}'
+}
+
+k8s_delete() {
+  local k
+  k=$(k8s_kind "${1:-}")
+  k8s_run "${2:-}" >/dev/null
+  kube -n "$K8S_NS" delete "$k/$2" --ignore-not-found --wait=true --timeout=180s >/dev/null \
+    || hook_die "could not delete $1 $2 in $K8S_NS"
+  echo "$1 $2 deleted"
+}
+
+# k8s_run_end <run id>: the run's Ingresses first (their generated
+# Applications go with them), then its Applications. Nothing to do when the
+# operator's CRDs are not installed.
+k8s_run_end() {
+  kube get crd applications.zeroray.io >/dev/null 2>&1 || return 0
+  kube -n "$K8S_NS" delete ingresses -l "$RUN_LABEL=$1" --ignore-not-found --wait=true --timeout=180s >/dev/null
+  kube -n "$K8S_NS" delete applications.zeroray.io -l "$RUN_LABEL=$1" --ignore-not-found --wait=true --timeout=180s >/dev/null
+}
+
 run_end() {
   local run=${1:-} p failed=0
   [[ "$run" =~ ^[0-9]{12}-[0-9a-f]{4}$ ]] || hook_die "usage: run-end <run id>"
@@ -204,6 +349,7 @@ run_end() {
   if [[ "$(kube -n "$CP_NS" get statefulset/zeroray-minio -o jsonpath='{.spec.replicas}')" == "0" ]]; then
     (recording_storage start) || failed=1
   fi
+  (k8s_run_end "$run") || failed=1
   ((failed == 0)) || hook_die "run-end: a part failed (see above)"
 }
 
@@ -214,6 +360,11 @@ case "${1:-}" in
   dataplane-remove) shift; dataplane_remove "$@" ;;
   restart) shift; restart "$@" ;;
   kit-drive-files) kit_drive_files ;;
+  k8s-application) shift; k8s_application "$@" ;;
+  k8s-ingress) shift; k8s_ingress "$@" ;;
+  k8s-ingress-app) shift; k8s_ingress_app "$@" ;;
+  k8s-events) shift; k8s_events "$@" ;;
+  k8s-delete) shift; k8s_delete "$@" ;;
   run-end) shift; run_end "$@" ;;
-  *) hook_die "unknown command ${1:-(none)}; known: recording-storage, ray-start, ray-kill, ray-stop, dataplane-add, dataplane-remove, restart, kit-drive-files, run-end" ;;
+  *) hook_die "unknown command ${1:-(none)}; known: recording-storage, ray-start, ray-kill, ray-stop, dataplane-add, dataplane-remove, restart, kit-drive-files, k8s-application, k8s-ingress, k8s-ingress-app, k8s-events, k8s-delete, run-end" ;;
 esac

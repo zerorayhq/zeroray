@@ -120,6 +120,9 @@ export const de: Record<MessageKey, string> = {
   "managed.confirmDelete": "Diese Ressource wird von {tool} verwaltet. Die nächste Synchronisierung durch {tool} macht das Löschen rückgängig, zum Beispiel indem sie die Ressource neu anlegt.",
   "managed.saveAnyway": "Trotzdem speichern",
   "managed.deleteAnyway": "Trotzdem löschen",
+  "managed.help.kubernetes": "Der Kubernetes-Operator (Instanz {instance}) gleicht diese Ressource mit der Custom Resource {kind} {name} im Namespace {namespace} ab. Ändern Sie diese Custom Resource, zum Beispiel in Ihrem GitOps-Repository: Der Operator korrigiert Änderungen von hier bei seiner nächsten Synchronisierung.",
+  "managed.help.kubernetesCluster": "Der Kubernetes-Operator (Instanz {instance}) gleicht diese Ressource mit der clusterweiten Custom Resource {kind} {name} ab. Ändern Sie diese Custom Resource, zum Beispiel in Ihrem GitOps-Repository: Der Operator korrigiert Änderungen von hier bei seiner nächsten Synchronisierung.",
+  "managed.help.opentofu": "Der OpenTofu-Provider verwaltet diese Ressource in der Konfiguration mit managed_by_id {configuration}. Ändern Sie sie dort: Der nächste Plan zeigt Änderungen von hier als Abweichung, und das nächste Apply macht sie rückgängig.",
 
   "conflict.title": "Inzwischen hat jemand anderes Änderungen gespeichert",
   "conflict.intro": "Ihre Änderungen wurden nicht gespeichert, weil eine andere Person während Ihrer Bearbeitung eine neuere Version gespeichert hat.",

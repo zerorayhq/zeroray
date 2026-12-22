@@ -23,3 +23,26 @@ export function managedBy(item: unknown): ManagedBy | undefined {
   if (typeof tool !== "string" || tool === "") return undefined;
   return typeof id === "string" && id !== "" ? { tool, id } : { tool };
 }
+
+/** Where a managed resource is declared, for the context help of the notice. */
+export type ManagedSource =
+  | { tool: "kubernetes-operator"; instance: string; namespace: string; kind: string; name: string }
+  | { tool: "opentofu"; configuration: string };
+
+/**
+ * The source of a marker that a known tool set: the Kubernetes operator's
+ * reference `<instance>/<namespace>/<Kind>/<name>` (an empty namespace for a
+ * cluster-scoped kind, ADR-0085 decision 6) or the OpenTofu provider's
+ * `managed_by_id` (decision 9). Undefined for other tools and for a
+ * reference that does not have that shape.
+ */
+export function managedSource(m: ManagedBy | undefined): ManagedSource | undefined {
+  if (!m?.id) return undefined;
+  if (m.tool === "opentofu") return { tool: "opentofu", configuration: m.id };
+  if (m.tool !== "kubernetes-operator") return undefined;
+  const parts = m.id.split("/");
+  if (parts.length !== 4) return undefined;
+  const [instance, namespace, kind, name] = parts as [string, string, string, string];
+  if (!instance || !kind || !name) return undefined;
+  return { tool: "kubernetes-operator", instance, namespace, kind, name };
+}

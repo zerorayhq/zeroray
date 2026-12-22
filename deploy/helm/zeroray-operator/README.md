@@ -7,6 +7,9 @@ operator talks to ZeroRay only over that API, so the chart installs into any clu
 application clusters of the split topology. The binary and its configuration are described in
 [`cmd/operator/README.md`](../../../cmd/operator/README.md).
 
+How to use the operator, with tested examples (`deploy/kubernetes/operator/`), is in the
+[Kubernetes operator guide](../../../docs/manuals/kubernetes-operator.md).
+
 The `zeroray` chart carries this chart as the subchart `operator` (off by default, `operator.enabled`); every value
 below then goes under `operator:`.
 

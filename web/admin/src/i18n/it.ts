@@ -120,6 +120,9 @@ export const it: Record<MessageKey, string> = {
   "managed.confirmDelete": "Questa risorsa è gestita da {tool}. La prossima sincronizzazione di {tool} annullerà l'eliminazione, ad esempio creando di nuovo la risorsa.",
   "managed.saveAnyway": "Salva comunque",
   "managed.deleteAnyway": "Elimina comunque",
+  "managed.help.kubernetes": "L'operatore Kubernetes (istanza {instance}) mantiene questa risorsa allineata alla risorsa personalizzata {kind} {name} nel namespace {namespace}. Modifica quella risorsa personalizzata, ad esempio nel tuo repository GitOps: l'operatore corregge le modifiche fatte qui alla prossima sincronizzazione.",
+  "managed.help.kubernetesCluster": "L'operatore Kubernetes (istanza {instance}) mantiene questa risorsa allineata alla risorsa personalizzata a livello di cluster {kind} {name}. Modifica quella risorsa personalizzata, ad esempio nel tuo repository GitOps: l'operatore corregge le modifiche fatte qui alla prossima sincronizzazione.",
+  "managed.help.opentofu": "Il provider OpenTofu gestisce questa risorsa nella configurazione con managed_by_id {configuration}. Modificala lì: il prossimo plan mostra le modifiche fatte qui come differenza e il prossimo apply le annulla.",
 
   "conflict.title": "Nel frattempo qualcun altro ha apportato modifiche",
   "conflict.intro": "Le tue modifiche non sono state salvate perché un altro amministratore ha salvato una versione più recente mentre stavi modificando.",

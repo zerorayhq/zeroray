@@ -1,0 +1,21 @@
+# An application that uses the ClusterAccessPolicy web-operations. A namespaced Application may name a
+# ClusterAccessPolicy only when the policy's allowedNamespaces admit its namespace; otherwise it reports
+# Synced=False, reason PolicyNotAllowed, and the application stays unassigned (denied).
+apiVersion: zeroray.io/v1alpha1
+kind: Application
+metadata:
+  name: hello-ops
+  namespace: web-team
+spec:
+  name: Hello (operations)
+  description: The same Service for operations staff, with a one-time code.
+  slug: hello-ops
+  protocol: http
+  target:
+    host: hello.web-team.svc.cluster.local
+    port: 8080
+  rayGroupRef:
+    name: web
+  policyRef:
+    kind: ClusterAccessPolicy
+    name: web-operations

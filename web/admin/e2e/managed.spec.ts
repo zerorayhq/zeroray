@@ -48,6 +48,13 @@ for (const collection of ["applications", "ray-groups"] as const) {
     const notice = page.getByTestId("managed-notice");
     await expect(notice).toContainText(`Managed by ${tool}`);
     await expect(notice).toContainText(refs[collection]);
+    // FR-ADM-08 (issue #316): the context help names the custom resource
+    // that declares the entry and says that changes here are corrected.
+    const [instance, namespace, kind, name] = refs[collection].split("/");
+    const help = notice.getByTestId("managed-help");
+    await expect(help).toContainText(`custom resource ${kind} ${name} in the namespace ${namespace}`);
+    await expect(help).toContainText(`instance ${instance}`);
+    await expect(help).toContainText("corrects changes made here");
 
     // A change asks first; cancelling sends nothing.
     await fill(page, "name", `${marked.name} changed`);

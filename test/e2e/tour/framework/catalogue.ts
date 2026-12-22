@@ -31,7 +31,8 @@ export type Capability =
   | 'target-account'
   | 'long-running'
   | 'prometheus-operator'
-  | 'single-node-front';
+  | 'single-node-front'
+  | 'kubernetes-operator';
 
 export type Browser = 'chrome' | 'firefox' | 'edge' | 'webkit';
 

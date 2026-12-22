@@ -121,6 +121,9 @@ export const roMD: Record<MessageKey, string> = {
   "managed.confirmDelete": "Această resursă este gestionată de {tool}. Următoarea sincronizare efectuată de {tool} va anula ștergerea, de exemplu creând din nou resursa.",
   "managed.saveAnyway": "Salvați oricum",
   "managed.deleteAnyway": "Ștergeți oricum",
+  "managed.help.kubernetes": "Operatorul Kubernetes (instanța {instance}) menține această resursă în acord cu resursa personalizată {kind} {name} din spațiul de nume {namespace}. Modificați acea resursă personalizată, de exemplu în depozitul GitOps: operatorul corectează modificările făcute aici la următoarea sincronizare.",
+  "managed.help.kubernetesCluster": "Operatorul Kubernetes (instanța {instance}) menține această resursă în acord cu resursa personalizată la nivel de cluster {kind} {name}. Modificați acea resursă personalizată, de exemplu în depozitul GitOps: operatorul corectează modificările făcute aici la următoarea sincronizare.",
+  "managed.help.opentofu": "Furnizorul OpenTofu gestionează această resursă în configurația cu managed_by_id {configuration}. Modificați-o acolo: următorul plan arată modificările făcute aici ca diferență, iar următorul apply le anulează.",
 
   "conflict.title": "Între timp altcineva a făcut modificări",
   "conflict.intro": "Modificările dumneavoastră nu au fost salvate, deoarece un alt administrator a salvat o versiune mai nouă în timp ce editați.",

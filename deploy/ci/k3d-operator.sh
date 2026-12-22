@@ -66,11 +66,29 @@
 #      Event with their Rejected reason and publish nothing. Deleting the
 #      Ingresses removes the generated Application from the cluster and the
 #      Admin API.
-#   8. Switches operator.enabled off again (the CRDs stay) and revokes the
-#      two tokens, so the later steps of the job are not affected. After a
-#      failure the exit trap does the same best-effort: it deletes the
-#      custom resources (and their finalizers if the operator cannot), the
-#      operator's resources left in the Admin API and the script's own.
+#   8. The examples of the operator guide (deploy/kubernetes/operator,
+#      issue #316): applies them with the sample values replaced (identity
+#      provider, group, base domain, status host name), with an echo target
+#      as the Service hello in namespace web-team, and requires the RayGroup
+#      with in-cluster rays, both policy kinds, both Applications and the
+#      Application generated from the Ingress to be Ready, each with the
+#      operator's marker in the Admin API. With OPERATOR_FOR_TOUR=1 they stay
+#      installed with the operator for the feature tour (area kubernetes);
+#      otherwise they are deleted and must be gone from the Admin API.
+#   9. Without OPERATOR_FOR_TOUR=1: switches operator.enabled off again (the
+#      CRDs stay) and revokes the two tokens, so the later steps of the job
+#      are not affected. After a failure the exit trap does the same
+#      best-effort: it deletes the custom resources (and their finalizers if
+#      the operator cannot), the operator's resources left in the Admin API
+#      and the script's own.
+#
+#   deploy/ci/k3d-operator.sh down
+#     After the feature tour (OPERATOR_FOR_TOUR=1 above): deletes the
+#     examples and whatever the tour left in web-team, requires none of the
+#     operator's resources to be left in the Admin API, switches the
+#     operator off and revokes its two API tokens (found by name), so the
+#     backup and restore drill sees the installation as k3d-install.sh left
+#     it. With the operator not running it cleans up best-effort instead.
 #
 # Needs docker, k3d, helm, kubectl, python3 and curl, and the release and
 # cluster of k3d-install.sh.
@@ -108,6 +126,15 @@ ING_LABEL=zeroray.io/ingress-allowed
 ING_SVC=ingress-echo
 ING_NAME=echo-web
 ING_SLUG=op-e2e-ingress
+# The examples of the operator guide (step 8): their directory, namespace,
+# Service and the sample values that are replaced.
+EX_DIR=$ROOT/deploy/kubernetes/operator
+EX_NS=web-team
+EX_SVC=hello
+EX_SAMPLE_IDP=0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7f
+EX_SAMPLE_DOMAIN=access.example.com
+# The names of the operator's two API tokens (revoked by name in "down").
+TOKEN_NAMES=(k3d-operator-system-administrator k3d-operator-policy-administrator)
 # Set once install_operator starts; the exit trap cleans up only then.
 OP_STARTED=0
 INSTANCE=""
@@ -139,6 +166,18 @@ revoke_tokens() {
   TOKEN_IDS=("${left[@]}")
 }
 
+# find_tokens: the IDs of the operator's API tokens, by their names, into
+# TOKEN_IDS (for "down", which runs in another process than the install).
+find_tokens() {
+  local id
+  for id in $(admin_api GET '/api-tokens?limit=200' 2>/dev/null | python3 -c '
+import json, sys
+names = set(sys.argv[1:])
+print("\n".join(t["id"] for t in json.load(sys.stdin)["items"] if t.get("name") in names))' "${TOKEN_NAMES[@]}" 2>/dev/null); do
+    TOKEN_IDS+=("$id")
+  done
+}
+
 # cleanup_operator: after a failure, leaves the installation as
 # k3d-install.sh left it as far as possible, so the later steps of the job
 # (feature tour, backup and restore drill) run on a clean install. Every
@@ -153,18 +192,19 @@ cleanup_operator() {
   for ns in "$TEAM_A" "$TEAM_B"; do
     "$KUBECTL" -n "$ns" delete ingresses -l app.kubernetes.io/part-of=k3d-operator --wait=true --timeout=45s >/dev/null 2>&1
   done
+  "$KUBECTL" -n "$EX_NS" delete ingresses --all --wait=true --timeout=45s >/dev/null 2>&1
   "$KUBECTL" delete zerorayingressparameters.zeroray.io "$ING_PARAMS" --ignore-not-found >/dev/null 2>&1
   "$KUBECTL" label namespace "$TEAM_A" "$ING_LABEL-" >/dev/null 2>&1
   "$KUBECTL" -n "$TEAM_A" delete service "$ING_SVC" --ignore-not-found >/dev/null 2>&1
   # With the operator running, deleting the objects deletes their resources.
-  for ns in "$TEAM_A" "$TEAM_B"; do
+  for ns in "$TEAM_A" "$TEAM_B" "$EX_NS"; do
     for k in "${kinds[@]}"; do
       "$KUBECTL" -n "$ns" delete "$k" --all --wait=true --timeout=45s >/dev/null 2>&1
     done
   done
-  "$KUBECTL" delete clusteraccesspolicies.zeroray.io operator-e2e-operations --ignore-not-found --wait=true --timeout=45s >/dev/null 2>&1
+  "$KUBECTL" delete clusteraccesspolicies.zeroray.io operator-e2e-operations web-operations --ignore-not-found --wait=true --timeout=45s >/dev/null 2>&1
   # Objects still there: the operator is gone or stuck; drop the finalizer.
-  for ns in "$TEAM_A" "$TEAM_B"; do
+  for ns in "$TEAM_A" "$TEAM_B" "$EX_NS"; do
     for k in "${kinds[@]}"; do
       for r in $("$KUBECTL" -n "$ns" get "$k" -o name 2>/dev/null); do
         log "removing the finalizer of $r in $ns"
@@ -172,9 +212,11 @@ cleanup_operator() {
       done
     done
   done
-  if "$KUBECTL" get clusteraccesspolicies.zeroray.io operator-e2e-operations >/dev/null 2>&1; then
-    "$KUBECTL" patch clusteraccesspolicies.zeroray.io operator-e2e-operations --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1
-  fi
+  for r in operator-e2e-operations web-operations; do
+    if "$KUBECTL" get clusteraccesspolicies.zeroray.io "$r" >/dev/null 2>&1; then
+      "$KUBECTL" patch clusteraccesspolicies.zeroray.io "$r" --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1
+    fi
+  done
   "$KUBECTL" label namespace "$TEAM_A" zeroray.io/tenant- >/dev/null 2>&1
   "$KUBECTL" -n "$TEAM_A" delete deployment,service "$RAYS_ECHO" --ignore-not-found >/dev/null 2>&1
   "$KUBECTL" -n "$TEAM_A" delete configmap "$RAYS_CA" --ignore-not-found >/dev/null 2>&1
@@ -203,6 +245,8 @@ for i in json.load(sys.stdin)["items"]:
     admin_delete "/ray-groups/$id" >/dev/null 2>&1
   done
   ( uninstall_operator ) || log "switching the operator off failed"
+  "$KUBECTL" delete namespace "$EX_NS" --ignore-not-found --wait=false >/dev/null 2>&1
+  (( ${#TOKEN_IDS[@]} )) || find_tokens
   revoke_tokens lenient
 }
 
@@ -292,14 +336,14 @@ install_operator() {
   OP_STARTED=1
   ( umask 077; "$HELM" get values "$RELEASE" --namespace "$RELEASE_NS" -o yaml > "$WORK/values.yaml" )
   local ns
-  for ns in "$TEAM_A" "$TEAM_B"; do
+  for ns in "$TEAM_A" "$TEAM_B" "$EX_NS"; do
     "$KUBECTL" create namespace "$ns" --dry-run=client -o yaml | "$KUBECTL" apply -f - >/dev/null
   done
   # team-a may use the ClusterAccessPolicy below, team-b may not.
   "$KUBECTL" label namespace "$TEAM_A" zeroray.io/tenant=true --overwrite >/dev/null
   "$HELM" upgrade "$RELEASE" "$CHART" --namespace "$RELEASE_NS" -f "$WORK/values.yaml" \
     --set operator.enabled=true --set "operator.instance=$OP_INSTANCE" \
-    --set-json "operator.watchNamespaces=[\"$TEAM_A\",\"$TEAM_B\"]" \
+    --set-json "operator.watchNamespaces=[\"$TEAM_A\",\"$TEAM_B\",\"$EX_NS\"]" \
     --set operator.image.repository=zeroray/operator --set "operator.image.tag=$IMAGE_TAG" \
     --set operator.adminApi.ca.configMap=zeroray-admin-ca --set operator.resyncPeriod=1m \
     --set operator.rays.image.repository=zeroray/ray --set "operator.rays.image.tag=$IMAGE_TAG" \
@@ -312,8 +356,8 @@ install_operator() {
   "$KUBECTL" -n "$CP_NS" get secret zeroray-controlplane-api-tls -o jsonpath='{.data.tls\.crt}' | base64 -d > "$WORK/admin-ca.crt"
   "$KUBECTL" -n "$OP_NS" create configmap zeroray-admin-ca --from-file=ca.crt="$WORK/admin-ca.crt" \
     --dry-run=client -o yaml | "$KUBECTL" apply -f - >/dev/null
-  create_token "System Administrator" k3d-operator-system-administrator "$WORK/system-token"
-  create_token "Policy Administrator" k3d-operator-policy-administrator "$WORK/policy-token"
+  create_token "System Administrator" "${TOKEN_NAMES[0]}" "$WORK/system-token"
+  create_token "Policy Administrator" "${TOKEN_NAMES[1]}" "$WORK/policy-token"
   "$KUBECTL" -n "$OP_NS" create secret generic zeroray-operator-system-administrator --from-file=token="$WORK/system-token" \
     --dry-run=client -o yaml | "$KUBECTL" apply -f - >/dev/null
   "$KUBECTL" -n "$OP_NS" create secret generic zeroray-operator-policy-administrator --from-file=token="$WORK/policy-token" \
@@ -1051,6 +1095,142 @@ print(",".join(t["id"] for t in json.load(sys.stdin)["items"]))')" ]] \
   log "in-cluster rays: every ray revoked and deleted, the ray group gone, nothing left in $TEAM_A"
 }
 
+# render_examples <dir>: the examples of deploy/kubernetes/operator with
+# the sample values replaced by those of this installation: the identity
+# provider, the allowed group of the e2e settings and the base domain
+# (whose tunnel host is the statusHostname). Prints nothing secret.
+render_examples() {
+  local idp group base
+  idp=$(admin_api GET /identity-providers | python3 -c 'import json,sys; print(json.load(sys.stdin)["items"][0]["id"])') \
+    || die "no identity provider for the example policies"
+  group=$(sed -n 's/^ZERORAY_E2E_ALLOWED_GROUP=//p' "$E2E_ENV_FILE" | tail -n 1)
+  group=${group:-engineering}
+  base=$(admin_api GET /settings | python3 -c 'import json,sys; print((json.load(sys.stdin).get("base_domain") or "").rstrip(".").lower())') \
+    || die "cannot read the settings"
+  [[ -n "$base" ]] || die "the settings have no base_domain, which the Ingress example needs"
+  mkdir -p "$1"
+  python3 - "$EX_DIR" "$1" "$EX_SAMPLE_IDP" "$idp" "$EX_SAMPLE_DOMAIN" "$base" "$group" <<'PY2'
+import pathlib, re, sys
+src, dst, sample_idp, idp, sample_domain, base, group = sys.argv[1:]
+files = sorted(pathlib.Path(src).glob("*.yaml"))
+if not files:
+    sys.exit("no examples in " + src)
+for f in files:
+    text = f.read_text().replace(sample_idp, idp).replace(sample_domain, base)
+    # Only the allowed group of the policy document (a list item), not the
+    # group's name in descriptions or comments.
+    text = re.sub(r"(?m)^(\s*- )engineering$", r"\g<1>" + group, text)
+    (pathlib.Path(dst) / f.name).write_text(text)
+PY2
+  EX_BASE=$base
+}
+
+# check_examples: step 8, the examples of the operator guide.
+check_examples() {
+  if [[ "${TOUR_KIT:-1}" != "1" ]]; then
+    log "examples: skipped, the Service hello needs the tour kit image (TOUR_KIT=1)"
+    return 0
+  fi
+  log "examples: applying deploy/kubernetes/operator in $EX_NS"
+  render_examples "$WORK/examples"
+  local d=$WORK/examples
+  "$KUBECTL" apply -f "$d/namespace.yaml" >/dev/null
+  export_dataplane_ca "$WORK/dataplane-ca.crt"
+  "$KUBECTL" -n "$EX_NS" create configmap "$RAYS_CA" --from-file=ca.crt="$WORK/dataplane-ca.crt" \
+    --dry-run=client -o yaml | "$KUBECTL" apply -f - >/dev/null
+  # The Service hello of the examples: the tour kit's echo target, with the
+  # port named http (the Ingress example names it).
+  "$KUBECTL" apply -f - >/dev/null <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: $EX_SVC, namespace: $EX_NS, labels: {app: $EX_SVC}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: $EX_SVC}}
+  template:
+    metadata: {labels: {app: $EX_SVC}}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: echo
+          image: zeroray/tourkit:$IMAGE_TAG
+          imagePullPolicy: Never
+          args: ["echo", "-http", ":8080", "-https", ""]
+          ports: [{name: http, containerPort: 8080}]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: $EX_SVC, namespace: $EX_NS}
+spec:
+  selector: {app: $EX_SVC}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+EOF
+  "$KUBECTL" apply -f "$d/raygroup.yaml" -f "$d/accesspolicy.yaml" -f "$d/clusteraccesspolicy.yaml" >/dev/null
+  "$KUBECTL" apply -f "$d/application.yaml" -f "$d/application-operations.yaml" >/dev/null
+  "$KUBECTL" apply -f "$d/zerorayingressparameters.yaml" -f "$d/ingress.yaml" >/dev/null
+  "$KUBECTL" -n "$EX_NS" rollout status "deployment/$EX_SVC" --timeout "$TIMEOUT" >/dev/null || die "the Service hello of the examples did not start"
+  wait_cond raygroup.zeroray.io/web "$EX_NS" Ready True Ready
+  wait_cond accesspolicy.zeroray.io/engineering "$EX_NS" Ready True Ready
+  wait_cond clusteraccesspolicy.zeroray.io/web-operations "" Ready True Ready
+  wait_cond application.zeroray.io/hello "$EX_NS" Ready True Ready
+  wait_cond application.zeroray.io/hello-ops "$EX_NS" Ready True Ready
+  local gen=hello-hello-ingress i id
+  for (( i = 0; i < OP_WAIT; i += 3 )); do
+    [[ -n "$("$KUBECTL" -n "$EX_NS" get "application.zeroray.io/$gen" --ignore-not-found -o name 2>/dev/null)" ]] && break
+    sleep 3
+  done
+  wait_cond "application.zeroray.io/$gen" "$EX_NS" Ready True Ready
+  check_api ray-groups "$(status_id raygroup.zeroray.io/web "$EX_NS")" "$EX_NS" RayGroup web
+  [[ "$(json "$WORK/res.json" 'd["name"]')" == "$EX_NS/web" ]] || die "example ray group: name is not the default $EX_NS/web"
+  check_api policies "$(status_id accesspolicy.zeroray.io/engineering "$EX_NS")" "$EX_NS" AccessPolicy engineering
+  check_api policies "$(status_id clusteraccesspolicy.zeroray.io/web-operations "")" "" ClusterAccessPolicy web-operations
+  check_api applications "$(status_id application.zeroray.io/hello-ops "$EX_NS")" "$EX_NS" Application hello-ops
+  [[ "$(json "$WORK/res.json" 'd["policy_id"]')" == "$(status_id clusteraccesspolicy.zeroray.io/web-operations "")" ]] \
+    || die "example application hello-ops: policy_id is not the ClusterAccessPolicy web-operations"
+  id=$(status_id application.zeroray.io/hello "$EX_NS")
+  check_api applications "$id" "$EX_NS" Application hello
+  [[ "$(json "$WORK/res.json" 'd["hostname"]')" == "hello.$EX_BASE" ]] || die "example application hello: hostname is not hello.$EX_BASE"
+  check_api applications "$(status_id "application.zeroray.io/$gen" "$EX_NS")" "$EX_NS" Application "$gen"
+  [[ "$(json "$WORK/res.json" 'd["hostname"]')" == "hello-ingress.$EX_BASE" ]] || die "the example Ingress did not publish hello-ingress.$EX_BASE"
+  log "examples: every custom resource Ready with the operator's marker; the Ingress published hello-ingress.$EX_BASE"
+  log "examples: flow A through application hello (deploy/ci/operatorflow)"
+  # shellcheck disable=SC1090 # the settings file k3d-install.sh wrote
+  ( set -a; . "$E2E_ENV_FILE"; set +a
+    cd "$ROOT" && go run ./deploy/ci/operatorflow -app "$id" -slug hello -expect "ZeroRay tour kit echo" ) \
+    || die "flow A through the example application hello failed"
+  if [[ "${OPERATOR_FOR_TOUR:-0}" == "1" ]]; then
+    log "examples: left installed for the feature tour (deploy/ci/k3d-operator.sh down removes them)"
+    return 0
+  fi
+  delete_examples
+}
+
+# delete_examples: deletes the examples (and whatever the feature tour
+# left in their namespace) while the operator runs, and requires none of
+# the operator's resources of the namespace or of the ClusterAccessPolicy
+# to be left in the Admin API.
+delete_examples() {
+  log "examples: deleting them"
+  "$KUBECTL" -n "$EX_NS" delete ingresses --all --wait=true --timeout=120s >/dev/null
+  "$KUBECTL" delete zerorayingressparameters.zeroray.io "$ING_PARAMS" --ignore-not-found >/dev/null
+  "$KUBECTL" -n "$EX_NS" delete applications.zeroray.io --all --wait=true --timeout=180s >/dev/null
+  "$KUBECTL" -n "$EX_NS" delete accesspolicies.zeroray.io,raygroups.zeroray.io --all --wait=true --timeout=180s >/dev/null
+  "$KUBECTL" delete clusteraccesspolicies.zeroray.io web-operations --ignore-not-found --wait=true --timeout=180s >/dev/null
+  local coll left
+  for coll in applications policies ray-groups; do
+    left=$(admin_api GET "/$coll?managed_by_tool=kubernetes-operator&limit=200" | python3 -c '
+import json, sys
+prefixes = (sys.argv[1] + "/" + sys.argv[2] + "/", sys.argv[1] + "//")
+print(",".join(i["id"] for i in json.load(sys.stdin)["items"] if (i.get("managed_by") or {}).get("id", "").startswith(prefixes)))' "$INSTANCE" "$EX_NS") \
+      || die "Admin API: listing $coll failed"
+    [[ -z "$left" ]] || die "Admin API still has $coll $left of the examples after their custom resources were deleted"
+  done
+  "$KUBECTL" -n "$EX_NS" delete deployment,service "$EX_SVC" --ignore-not-found --wait=true --timeout=120s >/dev/null
+  "$KUBECTL" -n "$EX_NS" delete configmap "$RAYS_CA" --ignore-not-found >/dev/null
+  log "examples: deleted, nothing of them left in the Admin API"
+}
+
 # uninstall_operator: switches the subchart off again (main_operator then
 # revokes the two API tokens with revoke_tokens), so that the later steps of
 # the job (feature tour, backup and restore drill) see the installation as
@@ -1078,11 +1258,43 @@ main_operator() {
   check_ownership
   check_delete
   check_in_cluster_rays
+  check_examples
+  if [[ "${OPERATOR_FOR_TOUR:-0}" == "1" ]]; then
+    OP_STARTED=0
+    stop_admin_api
+    log "PASS (the operator and the examples stay for the feature tour)"
+    return 0
+  fi
   uninstall_operator
+  "$KUBECTL" delete namespace "$EX_NS" --ignore-not-found --wait=false >/dev/null
   revoke_tokens
   OP_STARTED=0
   stop_admin_api
   log "PASS"
 }
 
-main_operator "$@"
+# main_down: after the feature tour (deploy/ci/k3d-operator.sh down).
+main_down() {
+  start_admin_api
+  OP_STARTED=1
+  INSTANCE="$OP_INSTANCE-$("$KUBECTL" get namespace kube-system -o jsonpath='{.metadata.uid}')"
+  find_tokens
+  if [[ "$(ready_replicas "$OP_NS" deployment/zeroray-operator 2>/dev/null || true)" =~ ^[1-9] ]]; then
+    delete_examples
+    uninstall_operator
+    "$KUBECTL" delete namespace "$EX_NS" --ignore-not-found --wait=false >/dev/null
+    revoke_tokens
+  else
+    log "the operator is not running; cleaning up best-effort"
+    cleanup_operator
+  fi
+  OP_STARTED=0
+  stop_admin_api
+  log "PASS (operator off)"
+}
+
+case "${1:-}" in
+  "") main_operator ;;
+  down) main_down ;;
+  *) die "usage: $0 [down]" ;;
+esac

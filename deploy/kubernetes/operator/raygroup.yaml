@@ -1,0 +1,23 @@
+# A ray group whose rays the operator runs in the namespace and enrolls itself (in-cluster rays): a
+# StatefulSet web-ray with one identity volume per ray, single-use enrollment tokens in the Secret
+# web-ray-enrollment and a NetworkPolicy web-ray that limits the rays' egress. The ZeroRay name defaults to
+# web-team/web. The ray image and the data plane URL default to the operator configuration (chart values
+# rays.image and rays.dataPlaneURL).
+apiVersion: zeroray.io/v1alpha1
+kind: RayGroup
+metadata:
+  name: web
+  namespace: web-team
+spec:
+  description: Rays of the web team, run by the Kubernetes operator.
+  rays:
+    replicas: 2
+    resources:
+      requests: {cpu: 50m, memory: 64Mi}
+      limits: {memory: 256Mi}
+    # Only when the data plane's tunnel certificate comes from a private CA: a ConfigMap in this namespace
+    # with the CA bundle. Leave dataPlaneCA out when the certificate is publicly trusted.
+    dataPlaneCA:
+      configMapKeyRef:
+        name: zeroray-dataplane-ca
+        key: ca.crt

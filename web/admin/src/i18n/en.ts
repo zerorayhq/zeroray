@@ -120,6 +120,9 @@ export const en = {
   "managed.confirmDelete": "This resource is managed by {tool}. The next sync of {tool} will undo the deletion, for example by creating the resource again.",
   "managed.saveAnyway": "Save anyway",
   "managed.deleteAnyway": "Delete anyway",
+  "managed.help.kubernetes": "The Kubernetes operator (instance {instance}) keeps this resource in step with the custom resource {kind} {name} in the namespace {namespace}. Change that custom resource, for example in your GitOps repository: the operator corrects changes made here at its next sync.",
+  "managed.help.kubernetesCluster": "The Kubernetes operator (instance {instance}) keeps this resource in step with the cluster-wide custom resource {kind} {name}. Change that custom resource, for example in your GitOps repository: the operator corrects changes made here at its next sync.",
+  "managed.help.opentofu": "The OpenTofu provider manages this resource in the configuration with managed_by_id {configuration}. Change it there: the next plan shows changes made here as a difference, and the next apply reverts them.",
 
   "conflict.title": "Someone else changed this in the meantime",
   "conflict.intro": "Your changes were not saved, because another administrator saved a newer version while you were editing.",

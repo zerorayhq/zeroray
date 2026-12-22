@@ -604,7 +604,8 @@ pods reach. For applications in another network, run a ray there with Docker Com
 
 With the Kubernetes operator (`operator.enabled`), a `RayGroup` with `spec.rays` does all of this instead: the
 operator runs the rays as a StatefulSet in the RayGroup's namespace and enrolls each one with a single-use token
-of its own (`cmd/operator/README.md`, "In-cluster rays"; example `api/crd/examples/raygroup-in-cluster.yaml`).
+of its own ([Kubernetes operator guide](../../docs/manuals/kubernetes-operator.md), examples in
+[`operator/`](operator/README.md)).
 
 ## Step 13: publish the first application
 
