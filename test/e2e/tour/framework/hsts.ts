@@ -73,10 +73,18 @@ export async function keepPlainHttpIdpReachable(context: BrowserContext, profile
     await context.route(
       (url) => url.origin === origin,
       async (route) => {
-        const response = await route.fetch({ maxRedirects: 0 });
-        const headers = { ...response.headers() };
-        delete headers['strict-transport-security'];
-        await route.fulfill({ response, headers });
+        // A route handler's error is an unhandled rejection that ends the
+        // sign-in process without a word: report it and hand the request
+        // to the browser unchanged instead.
+        try {
+          const response = await route.fetch({ maxRedirects: 0 });
+          const headers = { ...response.headers() };
+          delete headers['strict-transport-security'];
+          await route.fulfill({ response, headers });
+        } catch (err) {
+          console.error(`tour: HSTS route for ${origin}: ${err instanceof Error ? err.message.split('\n')[0] : String(err)}`);
+          await route.continue().catch(() => undefined);
+        }
       },
     );
   }

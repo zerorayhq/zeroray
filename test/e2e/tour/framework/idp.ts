@@ -109,7 +109,10 @@ export async function signIn(opts: SignInOptions): Promise<SignInResult> {
     const code = await new Promise<number | null>((done) => child.on('close', done));
     const reply = existsSync(out) ? (JSON.parse(readFileSync(out, 'utf8')) as { result?: SignInResult; error?: string }) : {};
     if (reply.result) return reply.result;
-    throw new Error(reply.error ?? `sign-in process ended with ${code}: ${stderr.trim().split('\n').slice(-5).join(' / ')}`);
+    // Lines the framework wrote to stderr (prefixed "tour:") explain a failure the browser only shows as its consequence.
+    const notes = stderr.split('\n').filter((l) => l.startsWith('tour: ')).slice(-3).join(' / ');
+    if (reply.error) throw new Error(notes ? `${reply.error} (${notes})` : reply.error);
+    throw new Error(`sign-in process ended with ${code}: ${stderr.trim().split('\n').slice(-15).join(' / ')}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
