@@ -138,6 +138,26 @@ for (const role of ["System Administrator", "Auditor"] as Role[]) {
         await page.getByTestId("replay-start").click();
         await expect(page.getByTestId("player-time")).toHaveText("0:03 / 0:07");
         const rm = process.env.AXE_RM ?? "";
+        if (process.env.EACH_EL) {
+          const { default: AxeBuilder } = await import("@axe-core/playwright");
+          const tagged = await page.evaluate(() => {
+            const out: string[] = [];
+            let i = 0;
+            for (const el of Array.from(document.querySelectorAll("*"))) {
+              if (!Array.from(el.attributes).some((a) => a.name.startsWith("aria-") || a.name === "role")) continue;
+              el.setAttribute("data-dx", String(i++));
+              out.push(el.outerHTML.slice(0, 160).replace(/\s+/g, " "));
+            }
+            return out;
+          });
+          const from = Number(process.env.EACH_EL);
+          for (let i = from; i < tagged.length; i++) {
+            console.log(`EL ${i} ${tagged[i]}`);
+            await new AxeBuilder({ page: page as never }).include(`[data-dx="${i}"]`).withRules(["aria-allowed-attr"]).analyze();
+          }
+          console.log("ELS DONE");
+          return;
+        }
         if (process.env.ONE_RULE) {
           const { default: AxeBuilder } = await import("@axe-core/playwright");
           if (process.env.AXE_RM) console.log("removed", await page.evaluate((sel) => { const els = document.querySelectorAll(sel); els.forEach((e) => e.remove()); return els.length; }, process.env.AXE_RM));

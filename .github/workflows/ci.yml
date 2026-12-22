@@ -120,14 +120,15 @@ jobs:
             # DIAGNOSTIC (do not merge): Firefox page crash in the recordings spec.
             run() { echo "=== $*"; env "$@" AXE_VARIANT=replayonly E2E_BROWSERS=firefox npx playwright test e2e/recordings.spec.ts -g "keyboard shortcuts" --repeat-each=5 --retries=0 --timeout=120000 --reporter=line 2>&1 | grep -E "^\s+[0-9]+ (passed|failed)|Page crashed" | sort | uniq -c || true; }
             one() { for i in 1 2 3; do env "$@" AXE_VARIANT=replayonly E2E_BROWSERS=firefox npx playwright test e2e/recordings.spec.ts -g "System Administrator.*keyboard shortcuts" --retries=0 --timeout=300000 --reporter=line > /tmp/o.log 2>&1 || true; echo "=== $* #$i: $(grep -E '^(RULE|removed)' /tmp/o.log | tr '\n' ' ') crash=$(grep -c 'Page crashed' /tmp/o.log)"; done; }
-            one ONE_RULE=aria-allowed-attr
-            one ONE_RULE=area-alt,area-alt,area-alt,area-alt
-            one ONE_RULE=aria-hidden-body
-            one ONE_RULE=aria-allowed-attr AXE_RM='[aria-current]'
-            one ONE_RULE=aria-allowed-attr AXE_RM='input[type=range]'
-            one ONE_RULE=aria-allowed-attr AXE_RM='.player-marks'
-            one ONE_RULE=aria-allowed-attr AXE_RM='.player'
-            one ONE_RULE=aria-allowed-attr AXE_RM='canvas'
+            from=0
+            for i in 1 2 3 4 5 6 7 8; do
+              EACH_EL=$from AXE_VARIANT=replayonly E2E_BROWSERS=firefox npx playwright test e2e/recordings.spec.ts -g "System Administrator.*keyboard shortcuts" --retries=0 --timeout=300000 --reporter=line > /tmp/e.log 2>&1 || true
+              last=$(grep -E '^EL [0-9]+' /tmp/e.log | tail -1)
+              echo "=== from $from: crash=$(grep -c 'Page crashed' /tmp/e.log) last: $last"
+              grep -q "ELS DONE" /tmp/e.log && break
+              n=$(echo "$last" | awk '{print $2}'); [ -n "$n" ] || break
+              from=$((n+1))
+            done
             exit 1
           fi
           npm run e2e -- --timeout=120000
