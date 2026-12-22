@@ -221,8 +221,13 @@ func checkProfiles(root string, features []Feature) ([]string, error) {
 			problems = append(problems, fmt.Sprintf("%s: does not match schema/profile.schema.json: %v", rel(root, f), err))
 			continue
 		}
+		merged, err := extendProfile(root, raw)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: %v", rel(root, f), err))
+			continue
+		}
 		var p gateProfile
-		if err := yaml.Unmarshal(raw, &p); err != nil {
+		if err := yaml.Unmarshal(merged, &p); err != nil {
 			problems = append(problems, fmt.Sprintf("%s: %v", rel(root, f), err))
 			continue
 		}
@@ -236,6 +241,38 @@ func checkProfiles(root string, features []Feature) ([]string, error) {
 	}
 	problems = append(problems, ungated(features, profiles)...)
 	return problems, nil
+}
+
+// extendProfile resolves "extends: <name>" of a profile file as
+// framework/profile.ts readProfileFile does: the base profile under
+// profiles/ with the top-level fields of raw replacing its own, one level
+// only. A profile without extends is returned as it is.
+func extendProfile(root string, raw []byte) ([]byte, error) {
+	var own map[string]any
+	if err := yaml.Unmarshal(raw, &own); err != nil {
+		return nil, err
+	}
+	base, ok := own["extends"].(string)
+	if !ok {
+		return raw, nil
+	}
+	baseRaw, err := os.ReadFile(filepath.Join(root, profilesDir, base+".yaml")) //nolint:gosec // profile name matched the schema's pattern
+	if err != nil {
+		return nil, fmt.Errorf("extends %s, which is not in %s", base, profilesDir)
+	}
+	var merged map[string]any
+	if err := yaml.Unmarshal(baseRaw, &merged); err != nil {
+		return nil, fmt.Errorf("extends %s: %w", base, err)
+	}
+	if _, again := merged["extends"]; again {
+		return nil, fmt.Errorf("extends %s, which extends another profile (one level only)", base)
+	}
+	for k, v := range own {
+		if k != "extends" {
+			merged[k] = v
+		}
+	}
+	return yaml.Marshal(merged)
 }
 
 // ungated returns a problem for every active feature that no gate profile

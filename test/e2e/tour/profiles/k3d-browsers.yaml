@@ -1,0 +1,48 @@
+# The k3d end-to-end environment (profile k3d) in the browsers other than
+# Chrome: Firefox, WebKit (the engine of Safari) and Edge (FR-ACC-01, issue
+# #268). The nightly workflow's job browsers installs the same k3d
+# environment as the end-to-end job and runs the tour with this profile at
+# level full, once per browser (--browsers firefox, then webkit, then edge),
+# on the same cluster. Everything not set here comes from profiles/k3d.yaml
+# (extends), including runs_elsewhere: the monitoring features and the
+# single-node identity provider pages run in Chrome only, in their nightly
+# jobs.
+#
+# Accounts: Firefox and WebKit have no virtual authenticator, so the allowed
+# user (a security key account in the k3d realm) is played there by its TOTP
+# twin, user-allowed@firefox and user-allowed@webkit of the secrets file
+# (bin/keycloak-accounts.py); Edge has the virtual authenticator of Chrome.
+# login.portal-security-key runs in Chrome and Edge only (catalogue
+# browsers:), so it is not applicable in Firefox and WebKit.
+#
+# The only difference from k3d: no long-running. The expiry of a temporary
+# grant waits 15 minutes for a server-side timer and adds nothing
+# browser-specific; it runs in Chrome in every end-to-end run, and the
+# request, approval, use and revocation of temporary access run here in
+# every browser (access-requests.request-and-approve and the others).
+name: k3d-browsers
+extends: k3d
+capabilities: [app-routing, remote-targets, webauthn-user, kit-ray, kubernetes-operator]
+browsers: [firefox, webkit, edge]
+expect_capabilities:
+  - app-routing
+  - remote-targets
+  - existing-http-app
+  - existing-remote-app
+  - recording
+  - echo-target
+  - totp-user
+  - webauthn-user
+  - siem-sink
+  - webhook-stub
+  - keycloak-admin
+  - break-glass
+  - target-account
+  - kit-hook
+  - kit-ray
+  - acme
+  - kubernetes-operator
+allow_not_run:
+  access-requests.expiry: >-
+    needs long-running (a 15-minute wait for a server-side timer, nothing
+    browser-specific); it runs in Chrome in every end-to-end run (profile k3d)

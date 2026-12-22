@@ -11,6 +11,7 @@ import { test, expect, type Browser as PwBrowser, type BrowserContext, type Page
 import { AdminApi, ApiError, PortalApi } from './api';
 import { adminRoles, dataCases, featureById, type Browser, type Feature, type Role } from './catalogue';
 import { signIn, type StorageState, type Surface } from './idp';
+import { keepPlainHttpIdpReachable } from './hsts';
 import { loadProfile, type ExistingApp, type Profile } from './profile';
 import { runInfo, scopedName, type RunInfo } from './run';
 import { addMask, loadSecrets, mask, type Account, type Secrets } from './secrets';
@@ -145,8 +146,11 @@ async function runFeature(
   const executed: (number | 'expect')[] = [];
   const idpHost = new URL(profile.idp_issuer).hostname;
 
-  const newContext = async (state: StorageState) =>
-    pw.newContext({ storageState: state, ignoreHTTPSErrors: profile.tls_insecure || Boolean(profile.ca_file) });
+  const newContext = async (state?: StorageState) => {
+    const context = await pw.newContext({ storageState: state, ignoreHTTPSErrors: profile.tls_insecure || Boolean(profile.ca_file) });
+    await keepPlainHttpIdpReachable(context, profile, browser);
+    return context;
+  };
 
   const session = async (role: Role, surface: Surface, fresh: boolean, renew: boolean): Promise<{ account: Account; state: StorageState; factor: string }> => {
     try {
@@ -223,7 +227,7 @@ async function runFeature(
       return { role: 'system-admin', username: bg.username, context, page, ui: new AdminUi(page, profile.admin_url), api: new AdminApi(context.request, `${profile.admin_url}/api/admin/v1`) };
     },
     async anonymous() {
-      const context = await pw.newContext({ ignoreHTTPSErrors: profile.tls_insecure || Boolean(profile.ca_file) });
+      const context = await newContext();
       const page = await context.newPage();
       contexts.push({ role: 'visitor', page });
       return page;

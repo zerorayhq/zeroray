@@ -310,8 +310,9 @@ jobs:
           path: evidence/e2e
       - name: Traceability report for gate V1
         # Browser tests count when they pass in every project the k3d job
-        # runs; today that is chrome. Widen -browser-projects when the job
-        # runs Firefox, Edge and WebKit too (issue #39).
+        # runs, which is chrome. Firefox, WebKit and Edge run flows A and B
+        # and the tour in the nightly workflow (job browsers, FR-ACC-01,
+        # issue #268), which the release gate runs too.
         run: |
           mkdir -p bin/e2e
           args=(-gate V1 -browser-projects chrome -out bin/e2e/traceability-V1.md)

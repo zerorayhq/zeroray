@@ -32,6 +32,10 @@ which the tour's virtual authenticator does and keeps in its state directory
 (capability webauthn-user, login.portal-security-key). The secrets file then
 has no totp_seed for it. The realm must have the role and that subflow (the
 k3d realm fixture test/fixtures/keycloak/realm-zeroray-dev.json.tmpl).
+Firefox and WebKit have no virtual authenticator, so such a role also gets a
+TOTP twin, "<prefix><suffix>-totp" in the same groups, written as
+"<role>@firefox" and "<role>@webkit" (framework/secrets.ts accountFor): the
+tour plays the role with it in those browsers (FR-ACC-01, issue #268).
 
 The k3d install (deploy/ci/k3d-install.sh) runs it for the tour job of the
 end-to-end workflow (NFR-QA-02, issue #157). Test realms only: never point it
@@ -65,6 +69,11 @@ ACCOUNTS = {
 # Realm role that makes the realm's setup subflow register a security key
 # instead of TOTP at the first sign-in (--security-key).
 SECURITY_KEY_ROLE = "zeroray-security-key"
+
+# Browsers without a virtual authenticator (framework/secrets.ts
+# hasVirtualAuthenticator): a --security-key role is played there by its TOTP
+# twin.
+NO_VIRTUAL_AUTHENTICATOR = ["firefox", "webkit"]
 
 # Realm-management roles of the --keycloak-admin user: read and change users
 # and groups of this realm, nothing else (no clients, flows or realm settings).
@@ -148,7 +157,11 @@ def main():
             {"ifResourceExists": "SKIP", "groups": [{"name": g, "path": "/" + g} for g in groups]})
 
     users, out = [], {"accounts": {}}
-    for role, (suffix, gs, _) in ACCOUNTS.items():
+    # (role, username suffix, groups, security key, TOTP twin of a security key role)
+    plan = [(role, suffix, gs, role in a.security_key, False) for role, (suffix, gs, _) in ACCOUNTS.items()]
+    plan += [(role, suffix + "-totp", gs, False, True)
+             for role, (suffix, gs, _) in ACCOUNTS.items() if role in a.security_key]
+    for role, suffix, gs, security_key, twin in plan:
         username = a.username_prefix + suffix
         password = secrets.token_urlsafe(24)
         user = {
@@ -163,7 +176,7 @@ def main():
             "credentials": [{"type": "password", "value": password, "temporary": False}],
         }
         account = {"username": username, "password": password}
-        if role in a.security_key:
+        if security_key:
             user["realmRoles"] = [SECURITY_KEY_ROLE]
         else:
             raw, seed = totp_secret()
@@ -173,7 +186,11 @@ def main():
                 "credentialData": json.dumps({"subType": "totp", "digits": 6, "counter": 0, "period": 30, "algorithm": "HmacSHA1"})})
             account["totp_seed"] = seed
         users.append(user)
-        out["accounts"][role] = account
+        if twin:
+            for browser in NO_VIRTUAL_AUTHENTICATOR:
+                out["accounts"][f"{role}@{browser}"] = account
+        else:
+            out["accounts"][role] = account
     if a.keycloak_admin:
         username = a.username_prefix + "keycloak-admin"
         password = secrets.token_urlsafe(24)

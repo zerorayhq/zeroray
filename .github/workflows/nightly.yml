@@ -16,7 +16,11 @@
 # (ADR-0078), so a critical or high vulnerability with a fix shows up before release
 # day; in the release gate it stops the release before any image is pushed.
 # Job upgrade: the previous release on k3d, upgraded to this commit while
-# sessions send requests (NFR-OPS-01, deploy/ci/k3d-upgrade.sh).
+# sessions send requests (NFR-OPS-01, deploy/ci/k3d-upgrade.sh). Job
+# browsers: the end-to-end job's k3d installation, flows A and B and the
+# feature tour at level full in Firefox, WebKit and Edge, one browser after
+# another on one cluster (FR-ACC-01, issue #268; Chrome runs in the
+# end-to-end workflow).
 #
 # Runs every night on main, on demand, from other workflows (release), and
 # on pull requests labeled "nightly-e2e".
@@ -398,5 +402,162 @@ jobs:
         with:
           name: image-scan-nightly
           path: bin/image-scan/
+          if-no-files-found: warn
+          retention-days: 14
+
+  browsers:
+    name: Flows A and B and the feature tour in Firefox, WebKit and Edge (FR-ACC-01)
+    # The installation of the end-to-end job (k3d-install.sh with the tour
+    # kit, the Kubernetes operator for the tour), then flows A and B
+    # (test/e2e/browser) and the tour with profile k3d-browsers at level
+    # full, once per browser, on the same cluster (one install instead of
+    # three). Chrome runs both in the end-to-end workflow on every push to
+    # main. Profile k3d-browsers is k3d without long-running: the 15-minute
+    # expiry of a temporary grant runs in Chrome only (allow_not_run). Each
+    # browser's tour has its own report; the job fails when any of them
+    # fails or a gate of the profile fails (an active feature not run).
+    if: >-
+      github.event_name != 'pull_request' ||
+      (contains(github.event.pull_request.labels.*.name, 'nightly-e2e') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'nightly-e2e'))
+    concurrency:
+      group: nightly-browsers-${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      KEEP_CLUSTER: "1"
+      E2E_ENV_FILE: /tmp/e2e/e2e.env
+      # The backup and restore drill runs in the end-to-end workflow.
+      BACKUP_DRILL: "0"
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - name: Install k3d
+        run: curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/v5.8.3/install.sh | TAG=v5.8.3 bash
+      - name: Helm install on k3d
+        id: install
+        run: |
+          mkdir -p /tmp/e2e
+          deploy/ci/k3d-install.sh || { ci/scripts/k3d-diagnostics.sh install; exit 1; }
+      # The tour's area kubernetes needs the operator and the examples of the
+      # operator guide (OPERATOR_FOR_TOUR), as in the end-to-end job; the
+      # cluster goes away with the runner, so it is not switched off again.
+      - name: Kubernetes operator for the tour
+        id: operator
+        env:
+          OPERATOR_FOR_TOUR: "1"
+        run: deploy/ci/k3d-operator.sh || { ci/scripts/k3d-diagnostics.sh operator; exit 1; }
+      # The hosted runner image ships Microsoft Edge; Playwright installs it
+      # only when it is missing. Firefox and WebKit are Playwright's builds,
+      # for each suite's Playwright version.
+      - name: Browsers
+        id: browsers
+        if: ${{ steps.operator.outcome == 'success' }}
+        run: |
+          [ -x /opt/microsoft/msedge/msedge ] || (cd test/e2e/tour && npm ci --ignore-scripts --no-audit --no-fund && npx playwright install msedge)
+          /opt/microsoft/msedge/msedge --version
+          (cd test/e2e/browser && npm ci --ignore-scripts --no-audit --no-fund && npx playwright install --with-deps firefox webkit)
+          (cd test/e2e/tour && npm ci --ignore-scripts --no-audit --no-fund && npx playwright install --with-deps firefox webkit)
+      # The flows and the tour need the installation, the operator and the
+      # browsers: when one of those steps failed, its own error is the
+      # job's only one instead of a cascade of browser failures.
+      - name: Flows A and B in Firefox, WebKit and Edge
+        id: flows
+        if: ${{ !cancelled() && steps.operator.outcome == 'success' && steps.browsers.outcome == 'success' }}
+        run: |
+          set -a; . "$E2E_ENV_FILE"; set +a
+          go run ./test/e2e/cmd/e2eprepare -out bin/e2e/browser-fixture.json
+          for u in $(jq -r '.portal_url, .app_url' bin/e2e/browser-fixture.json); do
+            h=${u#*://}; h=${h%%[:/]*}
+            case "$h" in *.localhost) grep -q " $h\$" /etc/hosts || echo "127.0.0.1 $h" | sudo tee -a /etc/hosts ;; esac
+          done
+          unset ZERORAY_E2E_ADMIN_TOKEN ZERORAY_E2E_POLICY_ADMIN_TOKEN ZERORAY_E2E_REMOTE_PASSWORD
+          cd test/e2e/browser
+          rc=0
+          ZERORAY_E2E_IGNORE_TLS=1 ZERORAY_E2E_BROWSER_FIXTURE="$GITHUB_WORKSPACE/bin/e2e/browser-fixture.json" \
+            npx playwright test --project=firefox --project=webkit --project=edge || rc=$?
+          if [ "$rc" != 0 ]; then
+            cd "$GITHUB_WORKSPACE"
+            DIAG_SUMMARY=1 ci/scripts/k3d-diagnostics.sh browsers
+            exit "$rc"
+          fi
+          # A skipped flow (no fixture, no remote targets) passes in
+          # Playwright; here every flow must have run and passed.
+          read -r passed skipped < <(jq -r '"\(.stats.expected) \(.stats.skipped)"' results.json)
+          if [ "$skipped" != 0 ] || [ "$passed" = 0 ]; then
+            echo "::error::flows A and B: $passed passed, $skipped skipped; every flow must run in every browser"
+            exit 1
+          fi
+      # One tour run per browser, each with its own run ID, report and
+      # artifact directory (bin/e2e/tour-<browser>), and one state directory
+      # for all of them, so that no account reuses a one-time code period
+      # (framework/otp.ts). A browser's failure does not stop the next one.
+      # Not --require-all-pass: in these browsers some features are not
+      # applicable (the security key sign-in in Firefox and WebKit) and the
+      # expiry is excused (allow_not_run), so the gate is the profile's
+      # not-run guard plus every failure; the strict gate of a release runs
+      # in Chrome (e2e.yml, tour_require_all_pass).
+      - name: Feature tour in Firefox, WebKit and Edge (profile k3d-browsers, level full)
+        if: ${{ !cancelled() && steps.operator.outcome == 'success' && steps.browsers.outcome == 'success' }}
+        env:
+          UXT_STATE_DIR: /tmp/e2e/tour-state
+          UXT_SUITE_COMMIT: ${{ github.sha }}
+          UXT_LOGS_CMD: >-
+            for sel in zeroray-controlplane:zeroray zeroray-dataplane:zeroray zeroray-tourkit:zeroray-tour-kit; do
+            timeout 30s kubectl -n "${sel%%:*}" logs -l "app.kubernetes.io/name=${sel#*:}" --all-containers --prefix --timestamps
+            --since-time="$UXT_FROM" --tail=-1 --max-log-requests=10 2>&1 | awk -v to="$UXT_TO" '$2 <= to'; done;
+            for c in ray tour-echo target-rdp; do
+            docker logs --timestamps --since "$UXT_FROM" --until "$UXT_TO" "zeroray-ray-tour-kit-$c-1" 2>&1 | sed "s/^/[kit-$c] /"; done
+        run: |
+          set -a; . "$E2E_ENV_FILE"; set +a
+          export UXT_CA_FILE="$ZERORAY_E2E_CA_FILE"
+          unset ZERORAY_E2E_ADMIN_TOKEN ZERORAY_E2E_POLICY_ADMIN_TOKEN ZERORAY_E2E_REMOTE_PASSWORD ZERORAY_E2E_ALLOWED_PASSWORD ZERORAY_E2E_DENIED_PASSWORD ZERORAY_E2E_APPROVER_PASSWORD
+          for h in portal.zeroray.localhost keycloak.zeroray.localhost; do
+            grep -q " $h\$" /etc/hosts || echo "127.0.0.1 $h" | sudo tee -a /etc/hosts
+          done
+          mkdir -p "$UXT_STATE_DIR"
+          chmod 700 "$UXT_STATE_DIR"
+          cd test/e2e/tour
+          failed=""
+          for b in firefox webkit edge; do
+            out="$GITHUB_WORKSPACE/bin/e2e/tour-$b"
+            mkdir -p "$out"
+            rc=0
+            UXT_OUTPUT_DIR="$out" npm run tour -- run --profile k3d-browsers --level full --browsers "$b" || rc=$?
+            { echo "## Feature tour in $b"; echo; [ -f "$out/report.md" ] && cat "$out/report.md" || echo "no report"; echo; } >> "$GITHUB_STEP_SUMMARY"
+            [ "$rc" = 0 ] || failed="$failed $b"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::feature tour failed in:$failed (artifact feature-tour-browsers)"
+            cd "$GITHUB_WORKSPACE"
+            DIAG_SUMMARY=1 ci/scripts/k3d-diagnostics.sh tour
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: feature-tour-browsers
+          path: |
+            bin/e2e/tour-*/report.html
+            bin/e2e/tour-*/report.md
+            bin/e2e/tour-*/failures.json
+            bin/e2e/tour-*/results.json
+            bin/e2e/tour-*/junit.xml
+            bin/e2e/tour-*/run.json
+            bin/e2e/tour-*/evidence/
+            test/e2e/browser/results.json
+            bin/e2e/diagnostics/
           if-no-files-found: warn
           retention-days: 14

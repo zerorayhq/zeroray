@@ -113,15 +113,34 @@ export function profilePath(name: string): string {
   return join(tourRoot, 'profiles', `${name}.yaml`);
 }
 
+/**
+ * The fields of a profile file. A profile with `extends: <name>` starts from
+ * the profile of that name under profiles/ and replaces the top-level
+ * fields it sets itself (no deep merge; `name` and `extends` are its own).
+ * One level only: the base must not extend another profile. bin/tour.mjs and
+ * the tour-coverage guard (coverage.go) resolve it the same way.
+ */
+export function readProfileFile(name: string): Record<string, unknown> {
+  const path = profilePath(name);
+  if (!existsSync(path)) throw new Error(`profile ${name}: ${path} does not exist`);
+  const own = (parse(readFileSync(path, 'utf8')) ?? {}) as Record<string, unknown>;
+  if (own.extends === undefined) return own;
+  const baseName = String(own.extends);
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(baseName)) throw new Error(`profile ${name}: extends must name a profile under profiles/, not ${baseName}`);
+  const basePath = profilePath(baseName);
+  if (!existsSync(basePath)) throw new Error(`profile ${name}: extends ${baseName}, but ${basePath} does not exist`);
+  const base = (parse(readFileSync(basePath, 'utf8')) ?? {}) as Record<string, unknown>;
+  if (base.extends !== undefined) throw new Error(`profile ${name}: extends ${baseName}, which extends another profile (one level only)`);
+  const merged: Record<string, unknown> = { ...base, ...own };
+  delete merged.extends;
+  return merged;
+}
+
 /** Loads the profile named by UXT_PROFILE (a name under profiles/ or a file path) plus UXT_* overrides. */
 export function loadProfile(env: NodeJS.ProcessEnv = process.env): Profile {
   const raw: Record<string, unknown> = {};
   const name = env.UXT_PROFILE;
-  if (name) {
-    const path = profilePath(name);
-    if (!existsSync(path)) throw new Error(`profile ${name}: ${path} does not exist`);
-    Object.assign(raw, parse(readFileSync(path, 'utf8')) as Record<string, unknown>);
-  }
+  if (name) Object.assign(raw, readProfileFile(name));
   for (const f of stringFields) {
     const v = env[`UXT_${f.toUpperCase()}`];
     if (v !== undefined && v !== '') raw[f] = v;

@@ -74,12 +74,17 @@ const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // The profile's scope (feature IDs), the same lookup as framework/profile.ts:
 // a name under profiles/ or a path. There is no UXT_SCOPE: the scope is what
 // the gates count as the whole catalogue, so only a profile file sets it.
+// A profile with extends inherits the base profile's scope unless it sets
+// its own (framework/profile.ts readProfileFile).
 function profileScope() {
   const name = env.UXT_PROFILE;
   if (!name) return [];
   const path = name.endsWith('.yaml') || name.includes('/') ? (isAbsolute(name) ? name : resolve(name)) : join(root, 'profiles', `${name}.yaml`);
   if (!existsSync(path)) return [];
-  return parse(readFileSync(path, 'utf8'))?.scope ?? [];
+  const own = parse(readFileSync(path, 'utf8')) ?? {};
+  if (own.scope !== undefined || own.extends === undefined) return own.scope ?? [];
+  const base = join(root, 'profiles', `${own.extends}.yaml`);
+  return existsSync(base) ? (parse(readFileSync(base, 'utf8'))?.scope ?? []) : [];
 }
 
 const grepIds = (ids) => `(^| )(${ids.map(escape).join('|')})(\\[| )`;

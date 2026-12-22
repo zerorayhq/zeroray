@@ -6,16 +6,17 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "name",
-    "kind",
-    "portal_url",
-    "admin_url",
-    "idp_issuer"
+    "name"
   ],
   "properties": {
     "name": {
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "extends": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$",
+      "description": "Name of another profile under profiles/ to start from: every top-level field this profile sets replaces the base's (no deep merge). One level only; the base must not extend another profile."
     },
     "kind": {
       "enum": [
@@ -254,5 +255,20 @@
         "pattern": "^[a-z0-9-]+\\.[a-z0-9-]+$"
       }
     }
+  },
+  "if": {
+    "not": {
+      "required": [
+        "extends"
+      ]
+    }
+  },
+  "then": {
+    "required": [
+      "kind",
+      "portal_url",
+      "admin_url",
+      "idp_issuer"
+    ]
   }
 }
