@@ -32,7 +32,15 @@ export async function completeIdpLogin(page: Page, user: User, totp: TotpFile, p
       }
       const q = new URLSearchParams({ return_to: `${here.origin}/` });
       if (idpId) q.set('idp', idpId);
-      await page.goto(`${here.origin}/api/portal/v1/auth/start?${q.toString()}`, { waitUntil: 'domcontentloaded' });
+      try {
+        await page.goto(`${here.origin}/api/portal/v1/auth/start?${q.toString()}`, { waitUntil: 'domcontentloaded' });
+      } catch (err) {
+        // The login page's own forward to a single provider can start
+        // between reading the URL and this navigation (seen in WebKit): it
+        // starts the same sign-in, so the loop goes on from wherever the
+        // browser is now.
+        if (!(err instanceof Error && err.message.includes('interrupted by another navigation'))) throw err;
+      }
       started = true;
       lastKind = '';
       continue;
