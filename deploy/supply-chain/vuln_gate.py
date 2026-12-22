@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Policy of the release image vulnerability scan (ADR-0078 with its amendment
 of 2026-12-10; specification section 8.4, NFR-SEC-05 and the WS12 acceptance
-criterion "the vulnerability scan has no CRITICAL or HIGH finding with a fix
-available").
+criterion "the vulnerability scan has no critical finding").
 
     vuln_gate.py --images images.txt --exceptions vuln-exceptions.json \\
         --out <dir> [--scanner TEXT] [--db-updated TEXT] [--today YYYY-MM-DD]
