@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -48,7 +49,15 @@ type condError struct {
 	NoToken bool
 	// throttled: a repeated ServerUnsupported without a new attempt.
 	throttled bool
+	// stale: the Kubernetes object changed since it was read (a conflict
+	// on update). The reconcile ends without a condition and runs again
+	// with a fresh read.
+	stale bool
 }
+
+// staleRequeue is the delay before a reconcile that met a stale object
+// runs again; the object's update event usually comes first.
+const staleRequeue = time.Second
 
 func (e *condError) Error() string { return e.Reason + ": " + e.Message }
 
@@ -113,10 +122,11 @@ type plan struct {
 	// nil clears the assignment (ADR-0085, amendments of 2026-12-19,
 	// item 9.1).
 	AssignPolicy *string
-	// Withdrawn, when set, is a PolicyNotAllowed: the referenced policy is
-	// no longer allowed in the application's namespace, so the operator
-	// only clears the assignment of an existing application and reports
-	// this condition (item 9.1).
+	// Withdrawn, when set, is a PolicyNotAllowed or RayGroupNotAllowed:
+	// the referenced policy or external ray group is no longer allowed in
+	// the application's namespace, so the operator only clears the
+	// assignment of an existing application it owns and reports this
+	// condition (items 9.1 and 9.1b).
 	Withdrawn *condError
 	// DepsReady reports whether the referenced objects are ready.
 	DepsReady   bool
@@ -265,6 +275,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	before := obj.DeepCopyObject().(client.Object)
 	st := r.kind.Status(obj)
 	p, cur, cerr := r.sync(ctx, obj, st, &before, log)
+	if cerr != nil && cerr.stale {
+		// Not an error: another writer changed the object first. Nothing
+		// was written to ZeroRay; read again and start over.
+		log.Debug("object changed concurrently; requeued", "detail", cerr.Message)
+		return ctrl.Result{RequeueAfter: staleRequeue}, nil
+	}
 	r.noteUnsupported(obj, cerr)
 
 	gen := obj.GetGeneration()
@@ -360,13 +376,18 @@ func (r *Reconciler) throttledUnsupported(obj client.Object) *condError {
 // decision 6). It runs only once the token check and the plan succeeded, so
 // an object that the operator cannot write never gets a finalizer that
 // only a write could remove. before is refreshed, because the update
-// changes the resourceVersion.
+// changes the resourceVersion. A conflict is a silent requeue.
 func (r *Reconciler) ensureFinalizer(ctx context.Context, obj client.Object, before *client.Object) *condError {
 	if controllerutil.ContainsFinalizer(obj, v1alpha1.Finalizer) {
 		return nil
 	}
 	controllerutil.AddFinalizer(obj, v1alpha1.Finalizer)
 	if err := r.Client.Update(ctx, obj); err != nil {
+		if apierrors.IsConflict(err) {
+			// A stale copy (another writer, or the cache lagging behind):
+			// a silent requeue, not an ApiError condition.
+			return &condError{Reason: v1alpha1.ReasonAPIError, Message: "add the finalizer: " + err.Error(), stale: true}
+		}
 		return &condError{Reason: v1alpha1.ReasonAPIError, Message: "add the finalizer: " + err.Error(), Retry: true}
 	}
 	*before = obj.DeepCopyObject().(client.Object)
