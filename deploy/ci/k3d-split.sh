@@ -315,6 +315,11 @@ spec:
       command: ["/bin/bash", "-c"]
       args:
         - |
+          # K3s enforces NetworkPolicies with its embedded controller, which
+          # adds a new pod's rules shortly after the pod starts; the first
+          # CI run (PR #349) saw the very first connection of a new probe
+          # pod get through. Probe once the rules are in place.
+          sleep 15
           for t in $addrs; do
             if timeout 5 bash -c "exec 3<>/dev/tcp/\${t%:*}/\${t##*:}" 2>/dev/null; then
               echo "REACHABLE \$t"
