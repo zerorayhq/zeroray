@@ -185,6 +185,7 @@ for (const role of ["System Administrator", "Auditor"] as Role[]) {
           console.log("stress", await page.evaluate(() => { let n = 0; for (let k = 0; k < 30; k++) for (const el of Array.from(document.querySelectorAll("*"))) { const cs = getComputedStyle(el); n += cs.color.length; const r = el.getBoundingClientRect(); n += document.elementsFromPoint(r.x + 1, r.y + 1).length; } return n; }));
           return;
         }
+        if (process.env.AXE_EXCL) { await expectAccessible(page, { exclude: [process.env.AXE_EXCL] }); return; }
         if (rm) console.log("removed", await page.evaluate((sel) => { const els = document.querySelectorAll(sel); els.forEach((e) => e.remove()); return els.length; }, rm));
         await expectAccessible(page);
         return;
