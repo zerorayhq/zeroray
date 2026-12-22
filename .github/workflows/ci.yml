@@ -118,9 +118,10 @@ jobs:
           fi
           if [ "${{ matrix.app }}" = admin ]; then
             # DIAGNOSTIC (do not merge): Firefox page crash in the recordings spec.
-            E2E_BROWSERS=firefox DEBUG=pw:browser* MOZ_LOG=timestamp npx playwright test e2e/recordings.spec.ts e2e/a11y.spec.ts --repeat-each=3 --retries=0 --timeout=120000 2>&1 | tee /tmp/ff.log | grep -vE "^\s*$" | tail -400 || true
-            grep -iE "crash|assert|oom|out of memory|signal|segv|MOZ_|Hit MOZ|abort|killed" /tmp/ff.log | head -100
-            free -m; dmesg 2>/dev/null | tail -20 || true
+            for v in wait evaluate nocontrast onlycontrast regionnocontrast region hidecanvas default; do
+              echo "=== VARIANT $v"
+              AXE_VARIANT=$v E2E_BROWSERS=firefox npx playwright test e2e/recordings.spec.ts -g "keyboard shortcuts" --repeat-each=2 --retries=0 --timeout=120000 --reporter=line 2>&1 | grep -E "passed|failed|crashed|AXE_VARIANT|Error:" | head -12 || true
+            done
             exit 1
           fi
           npm run e2e -- --timeout=120000

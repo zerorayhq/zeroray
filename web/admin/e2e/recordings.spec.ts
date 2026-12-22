@@ -175,6 +175,25 @@ for (const role of ["System Administrator", "Auditor"] as Role[]) {
       // axe leaves out the canvas element alone; its role and name are
       // asserted above, and every other element of the page is checked as
       // in the other browsers.
+      // DIAGNOSTIC variants (PR #333, do not merge).
+      const v = process.env.AXE_VARIANT ?? "";
+      console.log(`AXE_VARIANT=${v}`);
+      if (v === "wait") { await page.waitForTimeout(3000); await expect(time).toBeVisible(); return; }
+      if (v === "evaluate") { console.log(await page.evaluate(() => document.querySelectorAll("*").length)); return; }
+      if (v === "nocontrast" || v === "regionnocontrast") {
+        const { default: AxeBuilder } = await import("@axe-core/playwright");
+        let b = new AxeBuilder({ page: page as never }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).disableRules(["color-contrast"]);
+        if (v === "regionnocontrast") b = b.exclude('[data-testid="player-region"]');
+        await b.analyze();
+        return;
+      }
+      if (v === "onlycontrast") {
+        const { default: AxeBuilder } = await import("@axe-core/playwright");
+        await new AxeBuilder({ page: page as never }).withRules(["color-contrast"]).analyze();
+        return;
+      }
+      if (v === "region") { await expectAccessible(page, { exclude: ['[data-testid="player-region"]'] }); return; }
+      if (v === "hidecanvas") { await page.evaluate(() => document.querySelector("canvas")?.remove()); await expectAccessible(page); return; }
       await expectAccessible(page, browserName === "firefox" ? { exclude: ['[data-testid="player-canvas"]'] } : {});
     });
 
