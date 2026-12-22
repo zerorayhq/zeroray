@@ -187,6 +187,15 @@ for (const role of ["System Administrator", "Auditor"] as Role[]) {
         await b.analyze();
         return;
       }
+      if (v === "twopass") {
+        console.log(`browser ${page.context().browser()?.version()}`);
+        const { default: AxeBuilder } = await import("@axe-core/playwright");
+        const tags = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
+        const a = await new AxeBuilder({ page: page as never }).withTags(tags).disableRules(["color-contrast"]).analyze();
+        const b = await new AxeBuilder({ page: page as never }).withTags(tags).withRules(["color-contrast"]).analyze();
+        console.log(`violations ${a.violations.length + b.violations.length}`);
+        return;
+      }
       if (v === "onlycontrast") {
         const { default: AxeBuilder } = await import("@axe-core/playwright");
         await new AxeBuilder({ page: page as never }).withRules(["color-contrast"]).analyze();
