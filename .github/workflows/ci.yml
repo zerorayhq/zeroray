@@ -119,12 +119,10 @@ jobs:
           if [ "${{ matrix.app }}" = admin ]; then
             # DIAGNOSTIC (do not merge): Firefox page crash in the recordings spec.
             run() { echo "=== $*"; env "$@" AXE_VARIANT=replayonly E2E_BROWSERS=firefox npx playwright test e2e/recordings.spec.ts -g "keyboard shortcuts" --repeat-each=5 --retries=0 --timeout=120000 --reporter=line 2>&1 | grep -E "^\s+[0-9]+ (passed|failed)|Page crashed" | sort | uniq -c || true; }
-            run STRESS=1
-            run NO_BITMAP=1
-            run FF_PREFS='{"gfx.canvas.accelerated":false}'
-            run FF_PREFS='{"gfx.canvas.remote":false,"gfx.canvas.accelerated":false}'
-            run FF_PREFS='{"javascript.options.baselinejit":false,"javascript.options.ion":false}'
-            run FF_PREFS='{"fission.autostart":false}'
+            for i in 1 2 3 4 5 6; do
+              AXE_VARIANT=replayonly PER_RULE=1 E2E_BROWSERS=firefox npx playwright test e2e/recordings.spec.ts -g "System Administrator.*keyboard shortcuts" --retries=0 --timeout=300000 --reporter=line > /tmp/r$i.log 2>&1 || true
+              echo "=== run $i: $(grep -cE '^RULE' /tmp/r$i.log) rules, last: $(grep -E '^RULE' /tmp/r$i.log | tail -1), $(grep -cE 'Page crashed' /tmp/r$i.log) crash lines"
+            done
             exit 1
           fi
           npm run e2e -- --timeout=120000

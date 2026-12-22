@@ -138,6 +138,19 @@ for (const role of ["System Administrator", "Auditor"] as Role[]) {
         await page.getByTestId("replay-start").click();
         await expect(page.getByTestId("player-time")).toHaveText("0:03 / 0:07");
         const rm = process.env.AXE_RM ?? "";
+        if (process.env.PER_RULE) {
+          const { default: AxeBuilder } = await import("@axe-core/playwright");
+          const tags = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
+          await new AxeBuilder({ page: page as never }).withRules(["region"]).analyze();
+          const ids = await page.evaluate((t) => (window as unknown as { axe: { getRules: (t: string[]) => { ruleId: string }[] } }).axe.getRules(t).map((r) => r.ruleId), tags);
+          for (let round = 0; round < 3; round++) {
+            for (const id of ids) {
+              console.log(`RULE ${round} ${id}`);
+              await new AxeBuilder({ page: page as never }).withRules([id]).analyze();
+            }
+          }
+          return;
+        }
         if (process.env.STRESS) {
           console.log("stress", await page.evaluate(() => { let n = 0; for (let k = 0; k < 30; k++) for (const el of Array.from(document.querySelectorAll("*"))) { const cs = getComputedStyle(el); n += cs.color.length; const r = el.getBoundingClientRect(); n += document.elementsFromPoint(r.x + 1, r.y + 1).length; } return n; }));
           return;
