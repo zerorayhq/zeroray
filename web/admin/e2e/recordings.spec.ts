@@ -138,6 +138,16 @@ for (const role of ["System Administrator", "Auditor"] as Role[]) {
         await page.getByTestId("replay-start").click();
         await expect(page.getByTestId("player-time")).toHaveText("0:03 / 0:07");
         const rm = process.env.AXE_RM ?? "";
+        if (process.env.ONE_RULE) {
+          const { default: AxeBuilder } = await import("@axe-core/playwright");
+          if (process.env.AXE_RM) console.log("removed", await page.evaluate((sel) => { const els = document.querySelectorAll(sel); els.forEach((e) => e.remove()); return els.length; }, process.env.AXE_RM));
+          for (const id of process.env.ONE_RULE.split(",")) {
+            console.log(`RULE ${id}`);
+            await new AxeBuilder({ page: page as never }).withRules([id]).analyze();
+          }
+          console.log("RULES DONE");
+          return;
+        }
         if (process.env.PER_RULE) {
           const { default: AxeBuilder } = await import("@axe-core/playwright");
           const tags = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
