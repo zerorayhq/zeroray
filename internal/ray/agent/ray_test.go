@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hashicorp/yamux"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
@@ -208,7 +209,13 @@ func sendConfig(t *testing.T, tun *fakes.DataPlaneTunnel, sm *commonv1.SignedMes
 
 func sendRevoke(t *testing.T, tun *fakes.DataPlaneTunnel, r *tunnelv1.Revoke) {
 	t.Helper()
-	if err := tun.Send(&tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_Revoke{Revoke: r}}); err != nil {
+	err := tun.Send(&tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_Revoke{Revoke: r}})
+	// A revoked ray closes its tunnel as soon as it reads the message. The
+	// multiplexer may report that shutdown to the write that carried the
+	// message (it waits for the send loop and the shutdown together), so
+	// for RayRevoked a shutdown is the expected answer; the callers check
+	// the ray's reaction itself.
+	if err != nil && (!r.GetRayRevoked() || !errors.Is(err, yamux.ErrSessionShutdown)) {
 		t.Fatal(err)
 	}
 }
