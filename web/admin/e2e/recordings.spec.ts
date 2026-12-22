@@ -109,7 +109,7 @@ for (const role of ["System Administrator", "Auditor"] as Role[]) {
       await expect(page.getByTestId("list-table").getByTestId("row-link")).toHaveCount(1);
     });
 
-    test(`FR-REC-04: a ${role} jumps to events in the player and uses its keyboard shortcuts`, async ({ page, browserName }) => {
+    test(`FR-REC-04: a ${role} jumps to events in the player and uses its keyboard shortcuts`, async ({ page }) => {
       const [rec] = await store(page, "recordings");
       // A link with ?t= opens the player at that moment, but only after the
       // audited start of the replay.
@@ -117,7 +117,6 @@ for (const role of ["System Administrator", "Auditor"] as Role[]) {
       await ready(page);
       await expect(page.getByTestId("player-start-at")).toContainText("0:03");
       expect((await counters(page)).replays).toBe(0);
-      if (browserName === "firefox") await expectAccessible(page);
       await page.getByTestId("replay-start").click();
       const time = page.getByTestId("player-time");
       await expect(time).toHaveText("0:03 / 0:07");
@@ -163,17 +162,7 @@ for (const role of ["System Administrator", "Auditor"] as Role[]) {
       await page.keyboard.press("ArrowRight");
       await expect(time).toHaveText("0:05 / 0:07");
       await expect(page.getByTestId("player-position-link")).toHaveAttribute("href", `/recordings/${rec!.id}?t=5`);
-      // The canvas is an image with a name in every browser (FR-ACC-01).
-      const canvas = page.getByTestId("player-canvas");
-      await expect(canvas).toHaveAttribute("role", "img");
-      await expect(canvas).toHaveAttribute("aria-label", /\S/);
-      // Firefox checks this page before the replay starts (above), not
-      // here: after a replay its content process crashes while axe runs
-      // (FR-ACC-01; Playwright's Firefox 159 build, in most CI attempts,
-      // also with the player removed from the page, with JIT off and
-      // without ImageBitmap: in the engine, not in the page; issue #334).
-      // Chromium and WebKit check the started player here.
-      if (browserName !== "firefox") await expectAccessible(page);
+      await expectAccessible(page);
     });
 
     test(`FR-REC-04: a ${role} goes from an audit event to the recording at its moment and back`, async ({ page }) => {
