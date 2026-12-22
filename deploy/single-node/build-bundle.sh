@@ -8,10 +8,15 @@
 #     README.md    the installation guide
 #     VERSION      the image tag of this bundle
 #     COMMIT       the commit the files come from
-#     chart/       the Helm chart (deploy/helm/zeroray)
+#     chart/       the Helm chart (deploy/helm/zeroray) with the operator
+#                  subchart, whose version and appVersion are set to
+#                  <version> (deploy/helm/set-operator-chart-version.sh on
+#                  this copy, as the release workflow does for the
+#                  published chart; ADR-0085 decision 10)
 #     realm/       the Keycloak test realm
 #     images/      image archives: control plane, data plane, ray,
-#                  ACME CA, PostgreSQL, Keycloak, MinIO, Traefik; and
+#                  ACME CA, operator (used with install.sh OPERATOR=1),
+#                  PostgreSQL, Keycloak, MinIO, Traefik; and
 #                  images.txt (archive, reference, manifest digest, config
 #                  digest), which install.sh checks after the import
 #     bin/helm     Helm (pinned, checksum verified), licenses/ its licence
@@ -137,11 +142,21 @@ log "files from $(git -C "$ROOT" rev-parse --short=12 HEAD)"
 # deploy/helm/zeroray/charts/zeroray-operator is a symbolic link to
 # ../../zeroray-operator (the operator subchart, ADR-0085); cp -L resolves it.
 git -C "$ROOT" archive HEAD deploy/single-node/install.sh deploy/single-node/README.md deploy/helm/zeroray \
-  deploy/helm/zeroray-operator deploy/kubernetes \
+  deploy/helm/zeroray-operator deploy/helm/set-operator-chart-version.sh deploy/kubernetes \
   deploy/backup test/fixtures/keycloak/realm-zeroray-dev.json.tmpl | tar -x -C "$STAGE/src"
 cp "$STAGE/src/deploy/single-node/install.sh" "$B/install.sh"
 cp "$STAGE/src/deploy/single-node/README.md" "$B/README.md"
 cp -RL "$STAGE/src/deploy/helm/zeroray" "$B/chart"
+# The operator subchart in the bundle's chart defaults to this version's
+# operator image; only the staged copy changes, never the checkout. A tag
+# that is no SemVer version (a main build) keeps the committed version: the
+# installer sets the operator image tag explicitly anyway.
+if [[ "${VERSION#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+  bash "$STAGE/src/deploy/helm/set-operator-chart-version.sh" "${VERSION#v}" "$B/chart" \
+    || die "cannot set the operator chart version in the bundle's chart"
+else
+  log "note: $VERSION is no SemVer version; the operator subchart keeps its committed version"
+fi
 cp -R "$STAGE/src/deploy/kubernetes" "$B/kubernetes"
 cp -R "$STAGE/src/deploy/backup" "$B/backup"
 cp "$STAGE/src/test/fixtures/keycloak/realm-zeroray-dev.json.tmpl" "$B/realm/"
@@ -174,7 +189,7 @@ print("sha256:" + m.group(1) if m else "")')
   printf '%s %s %s %s\n' "$file" "$ref" "$manifest" "$config" >> "$B/images/images.txt"
 }
 
-for c in controlplane dataplane ray acme-ca; do
+for c in controlplane dataplane ray acme-ca operator; do
   pull "$c" "$REGISTRY/$c:$VERSION"
 done
 third_party_images > "$STAGE/third-party"

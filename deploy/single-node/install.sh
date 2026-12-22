@@ -64,6 +64,15 @@
 #                        (recommended); empty leaves the admin login page
 #                        reachable from anywhere
 #   EXTRA_VALUES         additional Helm values file
+#   OPERATOR             the Kubernetes operator (ADR-0085, FR-ADM-08), off
+#                        by default: 1 installs it (subchart operator, its
+#                        image, the Admin API CA and its two API tokens);
+#                        0 switches it off again and revokes the tokens the
+#                        installer created for it; unset keeps what an
+#                        earlier run chose (saved in STATE_DIR)
+#   OPERATOR_NAMESPACES  namespaces whose custom resources the operator
+#                        manages, space separated (default "default"); the
+#                        installer creates them. Saved like OPERATOR
 #   RESTORE_DATA_DIR, RESTORE_SECRETS_DIR
 #                        restore a backup of backup.sh (the two parts) into
 #                        this host instead of starting empty: the release is
@@ -172,6 +181,12 @@ DATA_DIR=/var/lib/zeroray
 GEOIP_DIR=$DATA_DIR/geoip
 RAY_GROUP=${RAY_GROUP:-local}
 EXTRA_VALUES=${EXTRA_VALUES:-}
+# The Kubernetes operator (ADR-0085 owner decision 7: off by default, on
+# with this switch): 1 on, 0 off, empty as the last run left it.
+OPERATOR=${OPERATOR:-}
+OPERATOR_NAMESPACES=${OPERATOR_NAMESPACES:-}
+OPERATOR_ON=""
+OP_WATCH=()
 # Restore of a backup taken with backup.sh (issue #261): the data part and
 # the secrets part. Only into a host without an installation.
 RESTORE_DATA_DIR=${RESTORE_DATA_DIR:-}
@@ -252,6 +267,11 @@ case "$UNINSTALL_UNMARKED" in
   ""|0|1) ;;
   *) printf 'zeroray-install: FAIL: UNINSTALL_UNMARKED must be 1 (remove K3s and Helm of an installer before markers), 0 (keep them) or empty (ask), not "%s"\n' "$UNINSTALL_UNMARKED" >&2; exit 1 ;;
 esac
+# Three states: 1 on, 0 off, empty as an earlier run chose.
+case "$OPERATOR" in
+  ""|0|1) ;;
+  *) printf 'zeroray-install: FAIL: OPERATOR must be 1 (install the operator), 0 (switch it off) or empty (keep the earlier choice), not "%s"\n' "$OPERATOR" >&2; exit 1 ;;
+esac
 # Names of everything the installation creates, shared by the install and
 # the removal (UNINSTALL=1): keep every new host or cluster object here.
 RELEASE=zeroray
@@ -263,9 +283,23 @@ CONN_NS=zeroray-ray
 # Host name of the ray pod, and so the ray's initial display name.
 RAY_HOSTNAME=zeroray-ray
 FRONT_NS=zeroray-front
+# The operator (OPERATOR=1): the namespace the subchart creates (and keeps
+# on uninstall), its instance name, the ConfigMap with the Admin API CA,
+# and its two token Secrets, each also the name of its API token, in the
+# order of OP_ROLES (chart defaults of tokens.*.secret).
+OP_NS=zeroray-operator
+OP_INSTANCE=single-node
+OP_ADMIN_CA=zeroray-admin-ca
+OP_ROLES=("System Administrator" "Policy Administrator")
+OP_SECRETS=(zeroray-operator-system-administrator zeroray-operator-policy-administrator)
+# Saved OPERATOR choice in STATE_DIR: present means on; holds the watched
+# namespaces.
+OP_STATE=operator
+# Annotation of an operator token Secret: the ID of the API token it holds.
+OP_TOKEN_ID=zeroray.io/api-token-id
 REALM=zeroray-dev
 # Namespaces in removal order: the installer's own workloads first.
-ZERORAY_NAMESPACES=("$CONN_NS" "$FRONT_NS" "$DP_NS" "$IDP_NS" "$CP_NS" "$RELEASE_NS")
+ZERORAY_NAMESPACES=("$CONN_NS" "$FRONT_NS" "$OP_NS" "$DP_NS" "$IDP_NS" "$CP_NS" "$RELEASE_NS")
 K3S_DIR=/etc/rancher/k3s
 K3S_DROPIN=$K3S_DIR/config.yaml.d/50-zeroray.yaml
 # Pins the node name (issue #165): K3s otherwise registers a new node when
@@ -481,6 +515,7 @@ preflight() {
   KEYCLOAK_ACCOUNT_URL=$OIDC_ISSUER/account/
   ADMIN_HOST=admin.$DOMAIN
   mark_state_dir
+  operator_setting
   if [[ -f "$STATE_DIR/restore-incomplete" && -z "$RESTORE_DATA_DIR" ]]; then
     die "an earlier restore did not finish, so the database is empty: remove the installation with UNINSTALL=1 UNINSTALL_DATA=1 and run the restore again (RESTORE_DATA_DIR, RESTORE_SECRETS_DIR)"
   fi
@@ -489,7 +524,40 @@ preflight() {
   fi
   # Read the break-glass token fresh in every run.
   rm -f "$STATE_DIR/admin-auth.header"
-  log "domain $DOMAIN ($PUBLIC_IP), image tag $TAG"
+  log "domain $DOMAIN ($PUBLIC_IP), image tag $TAG, operator $([[ -n "$OPERATOR_ON" ]] && echo "on (namespaces ${OP_WATCH[*]})" || echo off)"
+}
+
+# operator_setting: OPERATOR_ON and OP_WATCH from OPERATOR and
+# OPERATOR_NAMESPACES, or, with OPERATOR unset, from the choice an earlier
+# run saved in STATE_DIR, so a rerun without the switch keeps the operator
+# as it is (ADR-0085 owner decision 7: off unless switched on).
+operator_setting() {
+  local saved=$STATE_DIR/$OP_STATE ns
+  case "$OPERATOR" in
+    1) OPERATOR_ON=1 ;;
+    0) OPERATOR_ON="" ;;
+    *) if [[ -f "$saved" ]]; then OPERATOR_ON=1; else OPERATOR_ON=""; fi ;;
+  esac
+  OP_WATCH=()
+  if [[ -z "$OPERATOR_ON" ]]; then
+    [[ -z "$OPERATOR_NAMESPACES" ]] || log "note: OPERATOR_NAMESPACES is ignored while the operator is off (OPERATOR=1 turns it on)"
+    # OPERATOR=0 leaves a marker that configure_operator removes only once
+    # the operator's tokens are revoked, so a failed run is finished by a
+    # rerun without the switch.
+    [[ "$OPERATOR" != 0 ]] || : > "$saved.revoke"
+    rm -f "$saved"
+    return 0
+  fi
+  rm -f "$saved.revoke"
+  [[ -n "$OPERATOR_NAMESPACES" || ! -s "$saved" ]] || OPERATOR_NAMESPACES=$(cat "$saved")
+  for ns in ${OPERATOR_NAMESPACES:-default}; do
+    [[ "$ns" =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] || die "OPERATOR_NAMESPACES: $ns is not a namespace name"
+    case " ${ZERORAY_NAMESPACES[*]} kube-system kube-public kube-node-lease " in
+      *" $ns "*) die "OPERATOR_NAMESPACES: $ns belongs to the installation or to Kubernetes; name namespaces of your own applications" ;;
+    esac
+    case " ${OP_WATCH[*]} " in *" $ns "*) ;; *) OP_WATCH+=("$ns") ;; esac
+  done
+  printf '%s\n' "${OP_WATCH[*]}" > "$saved"
 }
 
 # Host names the front terminates TLS for: portal, admin, Keycloak and the
@@ -854,8 +922,9 @@ import_bundle_images() {
 }
 
 pull_images() {
-  local c img
-  for c in controlplane dataplane ray acme-ca; do
+  local c img components=(controlplane dataplane ray acme-ca)
+  [[ -z "$OPERATOR_ON" ]] || components+=(operator)
+  for c in "${components[@]}"; do
     img=$REGISTRY/$c:$TAG
     k3s crictl inspecti "$img" >/dev/null 2>&1 && continue
     [[ -z "$IMAGES_DIR" ]] || die "image $img is not in $IMAGES_DIR"
@@ -1107,6 +1176,29 @@ YAML
     --set controlplane.geoip.file=country.mmdb)
 }
 
+# operator_args: the values of the operator subchart into OPERATOR_ARGS
+# (none while it is off: the chart's default operator.enabled=false, which
+# EXTRA_VALUES may still override). Its image and the image of in-cluster
+# rays come from REGISTRY with TAG like the other components; the watched
+# namespaces must exist before the release creates a Role in each. The
+# Admin API CA ConfigMap and the token Secrets follow in configure_operator.
+operator_args() {
+  OPERATOR_ARGS=()
+  [[ -n "$OPERATOR_ON" ]] || return 0
+  local ns
+  for ns in "${OP_WATCH[@]}"; do
+    kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  done
+  OPERATOR_ARGS=(--set operator.enabled=true --set "operator.instance=$OP_INSTANCE"
+    --set-json "operator.watchNamespaces=$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "${OP_WATCH[@]}")"
+    --set "operator.image.repository=$REGISTRY/operator" --set "operator.image.tag=$TAG"
+    --set "operator.adminApi.ca.configMap=$OP_ADMIN_CA"
+    --set "operator.rays.image.repository=$REGISTRY/ray" --set "operator.rays.image.tag=$TAG"
+    --set "operator.rays.dataPlaneURL=https://tunnel.$DOMAIN")
+  # Imported images, never pulled (ADR-0058), as for the chart's own.
+  [[ -z "$BUNDLE" ]] || OPERATOR_ARGS+=(--set operator.image.pullPolicy=Never)
+}
+
 # --- chart ---------------------------------------------------------------
 
 install_chart() {
@@ -1158,6 +1250,8 @@ print(json.dumps(sorted(out, key=lambda c: (ipaddress.ip_network(c).version, ipa
   GEOIP_ARGS=()
   geoip_args
   args+=("${GEOIP_ARGS[@]}")
+  operator_args
+  args+=("${OPERATOR_ARGS[@]}")
   # A private CA's root: the control plane reaches the issuer
   # https://keycloak.<domain> through the front, which serves the own
   # certificate (TLS_CA_FILE).
@@ -2050,6 +2144,126 @@ publish_apps() {
   stop_admin_api
 }
 
+# configure_operator: with the operator on, the Admin API CA (the control
+# plane's self-signed certificate) as ConfigMap OP_ADMIN_CA and one API
+# token per role of OP_ROLES in its Secret (ADR-0085 decision 7, the
+# separation of duties of section 5.9), created with the break-glass token.
+# A token is replaced when its Secret is missing, when no token of that
+# name is left, or when it expires within 30 days, so a rerun rotates it in
+# time; the operator re-reads the Secrets without a restart. The Secret
+# records the token's ID (annotation OP_TOKEN_ID), so a token that was
+# created but never stored does not count as the Secret's. With OPERATOR=0
+# (or its marker left by a failed run) it revokes the installer's operator
+# tokens and deletes their Secrets.
+configure_operator() {
+  local i id role secret ids newid tmp=$STATE_DIR/operator-token.tmp
+  rm -f "$tmp"
+  if [[ -z "$OPERATOR_ON" ]]; then
+    [[ "$OPERATOR" == 0 || -f "$STATE_DIR/$OP_STATE.revoke" ]] || return 0
+    start_admin_api
+    ids=$(operator_tokens all) || die "cannot list the API tokens"
+    for i in $ids; do admin DELETE "/api-tokens/$i" >/dev/null || die "cannot revoke the operator's API token $i"; done
+    kubectl -n "$OP_NS" delete secret "${OP_SECRETS[@]}" --ignore-not-found >/dev/null 2>&1 || true
+    kubectl -n "$OP_NS" delete configmap "$OP_ADMIN_CA" --ignore-not-found >/dev/null 2>&1 || true
+    stop_admin_api
+    rm -f "$STATE_DIR/$OP_STATE.revoke"
+    [[ -z "$ids" ]] || log "operator off: its API tokens are revoked"
+    return 0
+  fi
+  start_admin_api
+  kubectl -n "$OP_NS" create configmap "$OP_ADMIN_CA" --from-file=ca.crt="$STATE_DIR/controlplane-ca.crt" \
+    --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  for i in "${!OP_ROLES[@]}"; do
+    role=${OP_ROLES[$i]} secret=${OP_SECRETS[$i]}
+    if kubectl -n "$OP_NS" get secret "$secret" >/dev/null 2>&1; then
+      id=$(kubectl -n "$OP_NS" get secret "$secret" -o "jsonpath={.metadata.annotations.${OP_TOKEN_ID//./\\.}}" 2>/dev/null) || id=""
+      ids=$(operator_tokens renew "$secret" "$id") || die "cannot list the API tokens"
+      if [[ "${ids%%$'\n'*}" == keep ]]; then
+        # Other tokens of that name (one a failed run could not store or
+        # revoke) are not the Secret's: they go.
+        for id in ${ids#keep}; do admin DELETE "/api-tokens/$id" >/dev/null || log "warning: cannot revoke the stray API token $id"; done
+        continue
+      fi
+    else
+      ids=$(operator_tokens all "$secret") || die "cannot list the API tokens"
+    fi
+    log "operator: API token $secret ($role)"
+    # The token goes to a file only this user reads; its ID is printed.
+    newid=$( umask 077
+      admin POST /api-tokens "$(printf '{"name":"%s","role":"%s","expires_at":"%s"}' "$secret" "$role" "$(python3 -c '
+import datetime; print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=364)).strftime("%Y-%m-%dT%H:%M:%SZ"))')")" \
+        | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+with open(sys.argv[1], "w") as f:
+    f.write(d["token"])
+print(d["id"])' "$tmp" ) || { rm -f "$tmp"; die "cannot create the operator's $role token"; }
+    [[ -s "$tmp" && -n "$newid" ]] || { rm -f "$tmp"; die "no token in the Admin API response"; }
+    # A token that cannot be stored is revoked again, so none is left live
+    # outside its Secret.
+    if ! kubectl -n "$OP_NS" create secret generic "$secret" --from-file=token="$tmp" --dry-run=client -o yaml \
+      | kubectl annotate --local -f - "$OP_TOKEN_ID=$newid" -o yaml | kubectl apply -f - >/dev/null; then
+      rm -f "$tmp"
+      admin DELETE "/api-tokens/$newid" >/dev/null || log "warning: cannot revoke the unstored API token $newid"
+      die "cannot store the operator's $role token in Secret $OP_NS/$secret"
+    fi
+    rm -f "$tmp"
+    # The replaced tokens go once the Secret holds the new one.
+    for id in $ids; do [[ "$id" == renew ]] || admin DELETE "/api-tokens/$id" >/dev/null || log "warning: cannot revoke the old API token $id"; done
+  done
+  stop_admin_api
+  kubectl -n "$OP_NS" rollout status deployment/zeroray-operator --timeout "$TIMEOUT" >/dev/null
+}
+
+# operator_tokens all [name...]: the IDs of the API tokens named like the
+# operator's Secrets (default: all of OP_SECRETS). operator_tokens renew
+# <name> <id>: "keep" and the IDs of the other tokens of that name when the
+# token <id> (the one the Secret records) has that name and expires in more
+# than 30 days, else "renew" and the IDs of the tokens of that name. Every page of the list is read.
+operator_tokens() {
+  local mode=$1 keep_id=""
+  shift
+  if [[ "$mode" == renew ]]; then keep_id=${2:-}; set -- "$1"; fi
+  (( $# > 0 )) || set -- "${OP_SECRETS[@]}"
+  api_token_pages | python3 -c '
+import datetime, json, sys
+mode, keep_id, names = sys.argv[1], sys.argv[2], set(sys.argv[3:])
+dec, text, pos, items = json.JSONDecoder(), sys.stdin.read(), 0, []
+while True:
+    while pos < len(text) and text[pos].isspace():
+        pos += 1
+    if pos >= len(text):
+        break
+    page, pos = dec.raw_decode(text, pos)
+    items += [t for t in page["items"] if t.get("name") in names]
+soon = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=30)
+def expires(t):
+    return datetime.datetime.strptime(t["expires_at"][:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc)
+if mode == "renew":
+    if keep_id and any(t["id"] == keep_id and expires(t) > soon for t in items):
+        print("keep")
+        items = [t for t in items if t["id"] != keep_id]
+    else:
+        print("renew")
+for t in items:
+    print(t["id"])' "$mode" "$keep_id" "$@"
+}
+
+# api_token_pages: every page of GET /api-tokens, one document after the
+# other, following next_cursor.
+api_token_pages() {
+  local page cursor=""
+  while :; do
+    page=$(admin GET "/api-tokens?limit=200${cursor:+&cursor=$cursor}") || return 1
+    printf '%s\n' "$page"
+    cursor=$(printf '%s' "$page" | python3 -c '
+import json, sys, urllib.parse
+c = json.load(sys.stdin).get("next_cursor") or ""
+print(urllib.parse.quote(c, safe=""))')
+    [[ -n "$cursor" ]] || return 0
+  done
+}
+
 # Final self-check through the front, as a browser reaches it (the node's
 # own address, the host names of DOMAIN): the portal, the Admin API and the
 # issuer must answer with a certificate that verifies (TLS_CA_FILE, else
@@ -2122,6 +2336,7 @@ summary() {
   log "users alice, bob, carol: passwords in Secret $CP_NS/zeroray-generated (alice-password, bob-password, carol-password); a second factor (TOTP or security key) is set up at the first login"
   [[ -n "$ADMIN_ALLOW" ]] || log "note: admin.$DOMAIN is reachable from anywhere; set ADMIN_ALLOW to your networks"
   for a in $APPS; do log "application ${a%%=*}: ${a#*=}"; done
+  [[ -z "$OPERATOR_ON" ]] || log "operator: custom resources of namespaces ${OP_WATCH[*]} (instance $OP_INSTANCE; guide: docs/manuals/kubernetes-operator.md)"
 }
 
 # --- removal (UNINSTALL=1) ------------------------------------------------
@@ -2221,7 +2436,7 @@ protected_path() {
 # STATE_DIR.
 installer_state_entry() {
   local f
-  case "$1" in "$STATE_SENTINEL"|front-root-ca.crt|public-roots.crt|empty-capath|"$K3S_INSTALL_LOG"|*.tmp|resp.*|helm-v*-linux-*.tar.gz*|linux-amd64|linux-arm64) return 0 ;; esac
+  case "$1" in "$STATE_SENTINEL"|"$OP_STATE"|"$OP_STATE.revoke"|front-root-ca.crt|public-roots.crt|empty-capath|"$K3S_INSTALL_LOG"|*.tmp|resp.*|helm-v*-linux-*.tar.gz*|linux-amd64|linux-arm64) return 0 ;; esac
   for f in "${LEGACY_STATE_FILES[@]}"; do [[ "$1" != "$f" ]] || return 0; done
   return 1
 }
@@ -2750,6 +2965,7 @@ enable_edge
 keycloak_realm_mfa
 wait_dataplane
 install_ray
+configure_operator
 publish_apps
 disable_break_glass
 verify_front

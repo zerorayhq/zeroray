@@ -272,7 +272,8 @@ The script takes 5 to 15 minutes. It logs each step and does, in order:
 5. Starts the front and waits for the first Let's Encrypt certificate.
 6. Registers the bundled Keycloak as identity provider, enables the admin login (realm group
    `zeroray-admins` becomes System Administrator, `zeroray-policy-admins` Policy Administrator) and joins the data plane (edge link).
-7. Starts one ray in the cluster and waits until it is online.
+7. Starts one ray in the cluster and waits until it is online. With `OPERATOR=1` it then sets up the Kubernetes
+   operator's Admin API CA and its two API tokens (see [Kubernetes operator](#kubernetes-operator-optional)).
 8. Publishes the applications given in `APPS`, each with a policy for the realm group `engineering`.
 9. Turns the break-glass token off again and deletes it (also when a step fails).
 10. Checks the portal, the Admin API and Keycloak through the front at the node's own address, trusting what
@@ -297,6 +298,8 @@ Rerunning the script is safe: finished steps are skipped. Settings are environme
 | `RAY_GROUP` | `local` | Ray group of the ray in the cluster and of `APPS` |
 | `PUBLIC_IP` | what `portal.<domain>` resolves to | Address used for the DNS check |
 | `EXTRA_VALUES` | empty | Your own additional Helm values file |
+| `OPERATOR` | empty (off) | `1` installs the Kubernetes operator, `0` switches it off again; unset keeps what the last run chose. See [Kubernetes operator](#kubernetes-operator-optional) |
+| `OPERATOR_NAMESPACES` | `default` | Namespaces whose custom resources the operator manages, space separated; kept like `OPERATOR` |
 | `K3S_VERSION` | `v1.31.5+k3s1` | K3s release, used only when K3s is not installed yet. Another release also needs `K3S_INSTALL_SH_SHA256` (sha256 of its `install.sh`) and `K3S_SHA256` (sha256 of its `k3s` binary for the host's architecture, from the release's `sha256sum-<arch>.txt`); the script refuses unpinned downloads |
 | `NODE_NAME` | the node of an existing K3s, else the host name | K3s node name, pinned in `/etc/rancher/k3s/config.yaml.d/40-zeroray-node-name.yaml` (see [Host name changes](#host-name-changes)) |
 | `REALM_DISPLAY_NAME` | `ZeroRay` | Name the Keycloak login and account pages show (letters, digits, spaces, `.`, `-`, `_`, parentheses; at most 64). Unset, a rerun replaces only the test fixture's development wording and keeps a name you gave the realm in Keycloak's console; set, it always applies |
@@ -479,6 +482,45 @@ second ray there (a host with Docker and Compose that can reach the applications
 
 4. Create the applications in the admin UI with that ray group.
 
+## Kubernetes operator (optional)
+
+The Kubernetes operator publishes applications, policies and ray groups from custom resources
+(`zeroray.io/v1alpha1`) through the Admin API ([operator guide](../../docs/manuals/kubernetes-operator.md),
+ADR-0085). The installer leaves it **off**. Turn it on with `OPERATOR=1` and the settings of your installation:
+
+```sh
+sudo DOMAIN=demo.example.com OPERATOR=1 OPERATOR_NAMESPACES="web-team" ./install.sh
+```
+
+The installer then:
+
+- creates the namespaces of `OPERATOR_NAMESPACES` (default `default`) if they are missing; the operator manages
+  custom resources only there, with a Role in each;
+- enables the subchart `operator` of the release: the namespace `zeroray-operator`, the CRDs, two replicas with
+  leader election, the instance name `single-node` (the operator appends the UID of `kube-system`), the operator
+  image of `TAG` (from the bundle, which carries it, or from the registry) and, for RayGroups with in-cluster
+  rays, the ray image of `TAG` and the data plane `https://tunnel.<domain>`;
+- puts the Admin API's certificate into the ConfigMap `zeroray-operator/zeroray-admin-ca`;
+- creates two API tokens, `zeroray-operator-system-administrator` (System Administrator) and
+  `zeroray-operator-policy-administrator` (Policy Administrator), valid for 364 days, and stores each in the
+  Secret of the same name in `zeroray-operator`. They appear under *System > API tokens* in the admin UI, and
+  every change the operator makes is audited under their names.
+
+The choice is saved in `STATE_DIR`: a rerun without `OPERATOR` keeps the operator on with the same namespaces, so
+upgrades and other reruns need no extra setting. A rerun replaces a token that expires within 30 days, or whose
+Secret you deleted, so rerunning the installer (for example with each upgrade) rotates them; the operator reads
+the new Secret without a restart.
+
+`OPERATOR=0` switches the operator off again: the release no longer runs it, the two tokens are revoked and their
+Secrets deleted. The CRDs and your custom resources stay (`helm.sh/resource-policy: keep`). Delete the custom
+resources while the operator still runs if ZeroRay should forget the applications it published; without the
+operator, resources with its finalizer wait until it runs again.
+
+Rays of a RayGroup with `spec.rays` dial `https://tunnel.<domain>`, which the front passes to the data plane;
+give the RayGroup the data plane's CA (`spec.rays.dataPlaneCA`, the certificate of the Secret
+`zeroray-dataplane/zeroray-dataplane-tls`, in a ConfigMap of the RayGroup's namespace), as the installer's own
+ray does. With a bundle the ray image is already on the host, and the default pull policy uses it.
+
 ## Users and Keycloak administration
 
 Keycloak's admin console is deliberately not published. Open it through a port-forward from your workstation:
@@ -633,7 +675,7 @@ sudo UNINSTALL=1 UNINSTALL_DATA=1 UNINSTALL_K3S=1 UNINSTALL_UNMARKED=1 ./install
 | --- | --- | --- |
 | Helm release `zeroray` | yes | yes |
 | The front (namespace `zeroray-front`) and the ray (namespace `zeroray-ray`) | workloads | with their volumes |
-| Namespaces `zeroray`, `zeroray-controlplane`, `zeroray-dataplane`, `zeroray-idp`, with their PersistentVolumeClaims and Secrets (database, session recordings, keys, Keycloak users) | kept | yes |
+| Namespaces `zeroray`, `zeroray-controlplane`, `zeroray-dataplane`, `zeroray-idp`, with their PersistentVolumeClaims and Secrets (database, session recordings, keys, Keycloak users), and `zeroray-operator` (operator token Secrets) | kept | yes |
 | PersistentVolumes of these namespaces, also retained ones, and their K3s local-path directories | kept | yes |
 | Key `zeroray.override` of ConfigMap `kube-system/coredns-custom` (other keys stay) | yes | yes |
 | Images of the installation (ZeroRay, chart dependencies, front); an image another pod still runs stays | yes | yes |
