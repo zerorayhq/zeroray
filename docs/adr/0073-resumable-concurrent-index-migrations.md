@@ -92,3 +92,23 @@ recovering from a partly applied migration and on the time budget of migrations.
 - Revisit when the control plane runs more than one replica: a rolling upgrade then keeps the old replicas
   serving while the new pod is in `Init`, but they must tolerate the new schema (ADR-0006 already requires
   forward-compatible migrations for that).
+
+## Note of 2026-12-22: more than one replica (issue #307)
+
+Since ADR-0082 the control plane can run more than one replica (network HSM mode, `RollingUpdate` with
+`maxUnavailable: 0`). During an upgrade the replicas of the previous version keep serving while the new pod
+runs its `migrate` init container and until it is ready. So every migration must leave a schema that the
+previous release still reads and writes correctly:
+
+- add tables, columns with a default or nullable, and indexes; do not rename or drop anything, change a
+  column's type, or add a constraint that rows the previous version writes would violate, in the same release
+  that stops using it;
+- remove or rename in two steps: the first release stops using the old name, a later release (after the one
+  that stopped using it) drops it;
+- a long concurrent index build no longer stops service with more than one replica, but `helm upgrade`
+  still needs a `--timeout` longer than the build.
+
+The nightly upgrade job is to get a variant with two control plane replicas behind the stand-in HSM in which
+new logins must not fail during the upgrade, migration included (ADR-0082, Consequences; issue #307). It needs
+a previous release that has the network HSM mode, so it starts with the first release after v0.1.0; until then
+the nightly job `controlplane-ha` covers rolling restarts of two replicas under login load.

@@ -17,6 +17,9 @@
 # new master key and schema. "data" refuses a database that has tables.
 #
 #   KUBE_CONTEXT, KUBECTL, CP_NS, DP_NS   cluster and namespaces
+#   DP_KUBE_CONTEXT                       cluster of the data plane namespace
+#                                         (default KUBE_CONTEXT; the DMZ
+#                                         cluster in the split topology)
 #   RELEASE, RELEASE_NS                   Helm release that adopts the namespaces
 #                                         (default zeroray / zeroray)
 #   IMAGE                                 image of the token restore pod (default:
@@ -32,9 +35,10 @@ usage() { echo "usage: $0 secrets <secrets-dir> | data <data-dir>" >&2; exit 2; 
 [[ $# -eq 2 ]] || usage
 step=$1 dir=$2
 
-# helm_namespace <name>: a namespace the release adopts on install.
+# helm_namespace <namespace> [cp|dp|idp]: creates the namespace with the
+# release's ownership marks, in that component's cluster.
 helm_namespace() {
-  kube apply -f - >/dev/null <<YAML
+  kube_role "${2:-cp}" apply -f - >/dev/null <<YAML
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -47,23 +51,48 @@ metadata:
 YAML
 }
 
+# apply_in <cp|dp|idp> <namespace> <file>: applies a saved object in that
+# component's cluster and namespace, whatever namespace it was saved from.
+apply_in() {
+  python3 -c '
+import json, sys
+s = json.load(open(sys.argv[1]))
+s["metadata"]["namespace"] = sys.argv[2]
+json.dump(s, sys.stdout)' "$3" "$2" | kube_role "$1" -n "$2" apply -f - >/dev/null
+}
+
 restore_secrets() {
   [[ -s "$dir/generated.json" ]] || bk_die "$dir/generated.json missing"
   helm_namespace "$CP_NS"
-  kube -n "$CP_NS" apply -f "$dir/generated.json" >/dev/null
+  apply_in cp "$CP_NS" "$dir/generated.json" || bk_die "cannot restore Secret $CP_NS/$GENERATED_SECRET"
   bk_log "restored Secret $CP_NS/$GENERATED_SECRET"
   if [[ -s "$dir/join.json" ]]; then
-    helm_namespace "$DP_NS"
-    kube -n "$DP_NS" apply -f "$dir/join.json" >/dev/null
+    helm_namespace "$DP_NS" dp
+    apply_in dp "$DP_NS" "$dir/join.json" || bk_die "cannot restore Secret $DP_NS/$JOIN_SECRET"
     bk_log "restored Secret $DP_NS/$JOIN_SECRET"
   fi
-  local f ns
-  for f in "$dir"/self-signed-*.json; do
+  local f ns role base name
+  # self-signed_<cp|dp|idp>_<name>.json: into that component's namespace of
+  # this installation, whatever the namespace was when it was backed up.
+  # self-signed-<namespace>-<name>.json (backups before issue #307): into
+  # the namespace recorded in the file.
+  for f in "$dir"/self-signed_*.json "$dir"/self-signed-*.json; do
     [[ -s "$f" ]] || continue
-    ns=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["metadata"]["namespace"])' "$f")
-    helm_namespace "$ns"
-    kube -n "$ns" apply -f "$f" >/dev/null
-    bk_log "restored self-signed certificate $ns/$(basename "$f" .json | sed "s/^self-signed-$ns-//")"
+    base=$(basename "$f" .json)
+    if [[ "$base" =~ ^self-signed_(cp|dp|idp)_(.+)$ ]]; then
+      role=${BASH_REMATCH[1]}
+      ns=$(role_ns "$role")
+    else
+      ns=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["metadata"]["namespace"])' "$f")
+      role="cp"
+      [[ "$ns" != "$DP_NS" ]] || role=dp
+      [[ "$ns" != "$IDP_NS" ]] || role=idp
+    fi
+    name=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["metadata"]["name"])' "$f")
+    helm_namespace "$ns" "$role"
+    apply_in "$role" "$ns" "$f" \
+      || bk_die "cannot restore the self-signed certificate $ns/$name"
+    bk_log "restored self-signed certificate $ns/$name"
   done
 }
 

@@ -37,6 +37,33 @@ kube() {
   fi
 }
 
+# kube_dp: kube for the data plane namespace, in DP_KUBE_CONTEXT when set.
+# In the split topology (ADR-0051) the data plane runs in the DMZ cluster,
+# so DP_KUBE_CONTEXT names that cluster and KUBE_CONTEXT the management one.
+kube_dp() {
+  KUBE_CONTEXT=${DP_KUBE_CONTEXT:-${KUBE_CONTEXT:-}} kube "$@"
+}
+
+# kube_role <cp|dp|idp> ...: kube for the namespace of that component.
+kube_role() {
+  local role=$1
+  shift
+  case "$role" in
+    dp) kube_dp "$@" ;;
+    *) kube "$@" ;;
+  esac
+}
+
+# role_ns <cp|dp|idp>: the namespace of that component in this installation.
+role_ns() {
+  case "$1" in
+    cp) echo "$CP_NS" ;;
+    dp) echo "$DP_NS" ;;
+    idp) echo "$IDP_NS" ;;
+    *) return 1 ;;
+  esac
+}
+
 # db_target: "<pod> <container>" of the database primary: the
 # CloudNativePG primary when the cluster exists, otherwise the bundled
 # PostgreSQL. An external database is backed up with its own tools.

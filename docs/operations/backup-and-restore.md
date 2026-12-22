@@ -39,6 +39,13 @@ header of each script. The single-node bundle ships them in `backup/` (see
 deploy/backup/backup.sh /mnt/backup-a/zeroray-data /mnt/backup-b/zeroray-secrets
 ```
 
+`KUBE_CONTEXT` selects the cluster. In the split topology (ADR-0051) the data plane namespace is in the DMZ
+cluster: set `DP_KUBE_CONTEXT` to that cluster's context for both scripts, and `KUBE_CONTEXT` to the management
+cluster's. The chart's self-signed certificates are saved per component (`self-signed_<cp|dp|idp>_<name>.json`),
+and `restore.sh` writes each into that component's namespace of the installation it restores (`CP_NS`, `DP_NS`,
+`IDP_NS`), so a restore into other namespace names works. Backups taken before 2026-12-22
+(`self-signed-<namespace>-<name>.json`) restore into the namespace recorded in the file.
+
 The private ACME CA, MinIO and Keycloak are stopped while their volumes are copied, so the copy is consistent:
 the CA and Keycloak for a few seconds (ACME clients retry, logins wait), MinIO for as long as the recordings take
 to copy. While MinIO is stopped, sessions whose policy requires recording are refused and other recordings miss

@@ -50,15 +50,38 @@ type tally struct {
 	mu       sync.Mutex
 	counts   map[string]int
 	failures []failure
+	// logins holds the start and end of every successful full login.
+	logins [][2]time.Time
 }
 
 func (t *tally) add(kind string, err error) {
+	t.addSince(kind, time.Time{}, err)
+}
+
+// addSince records a request that started at begin (zero: not tracked).
+func (t *tally) addSince(kind string, begin time.Time, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.counts[kind]++
 	if err != nil {
 		t.failures = append(t.failures, failure{at: time.Now(), kind: kind, detail: err.Error()})
+		return
 	}
+	if kind == "login" && !begin.IsZero() {
+		t.logins = append(t.logins, [2]time.Time{begin, time.Now()})
+	}
+}
+
+// during counts the successful full logins that were under way at some
+// point in [from, to], the time the command ran.
+func (t *tally) during(from, to time.Time) int {
+	n := 0
+	for _, l := range t.logins {
+		if !l[1].Before(from) && !l[0].After(to) {
+			n++
+		}
+	}
+	return n
 }
 
 func main() {
@@ -75,6 +98,7 @@ func run(args []string, out io.Writer) error {
 	warmup := fs.Duration("warmup", 10*time.Second, "how long the load runs before the command starts")
 	interval := fs.Duration("interval", time.Second, "pause between two requests of a login start or session lane")
 	minLogins := fs.Int("min-logins", 4, "full logins the window must contain to be conclusive")
+	minDuring := fs.Int("min-logins-during", 0, "full logins that must have been under way while the command ran")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -145,10 +169,11 @@ func run(args []string, out io.Writer) error {
 		go func() {
 			defer wg.Done()
 			for {
+				begin := time.Now()
 				lctx, lcancel := context.WithTimeout(ctx, 2*loginTimeout)
 				_, err := harness.LoginAs(lctx, sys, u)
 				lcancel()
-				res.add("login", err)
+				res.addSince("login", begin, err)
 				if !pause(time.Second) {
 					return
 				}
@@ -195,6 +220,7 @@ func run(args []string, out io.Writer) error {
 	output, cmdErr := exec.CommandContext(ctx, "bash", "-c", *cmd).CombinedOutput() //nolint:gosec // the CI job supplies the command
 	_, _ = fmt.Fprintf(out, "%s", output)
 	took := time.Since(started)
+	ended := time.Now()
 	if cmdErr == nil {
 		time.Sleep(*settle)
 	}
@@ -206,8 +232,9 @@ func run(args []string, out io.Writer) error {
 
 	res.mu.Lock()
 	defer res.mu.Unlock()
-	_, _ = fmt.Fprintf(out, "hacheck: command took %s; logins %d, login starts %d, session requests %d, failed %d\n",
-		took.Round(time.Second), res.counts["login"], res.counts["login start"], res.counts["session"], len(res.failures))
+	during := res.during(started, ended)
+	_, _ = fmt.Fprintf(out, "hacheck: command took %s; logins %d (%d while it ran), login starts %d, session requests %d, failed %d\n",
+		took.Round(time.Second), res.counts["login"], during, res.counts["login start"], res.counts["session"], len(res.failures))
 	for i, f := range res.failures {
 		if i == 20 {
 			_, _ = fmt.Fprintf(out, "hacheck: ... %d more failures\n", len(res.failures)-i)
@@ -220,6 +247,9 @@ func run(args []string, out io.Writer) error {
 	}
 	if res.counts["login"] < *minLogins {
 		return fmt.Errorf("inconclusive: only %d full logins ran during the window, want at least %d", res.counts["login"], *minLogins)
+	}
+	if during < *minDuring {
+		return fmt.Errorf("inconclusive: only %d full logins were under way while the command ran, want at least %d", during, *minDuring)
 	}
 	return nil
 }
