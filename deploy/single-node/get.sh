@@ -8,6 +8,11 @@
 #   curl -fsSL https://raw.githubusercontent.com/zerorayhq/zeroray/main/deploy/single-node/get.sh \
 #     | sudo DOMAIN=zeroray.example.com VERSION=v0.1.0 bash
 #
+# Each release from v1.0.0 on also carries this script as the asset get.sh,
+# listed in its signed SHA256SUMS, with GET_RELEASE set to that release
+# (stamp-get.sh, issue #286). That copy installs its own release unless
+# VERSION names another one.
+#
 # Before anything is unpacked or run (ADR-0079, issue #257):
 #   1. The release assets SHA256SUMS and SHA256SUMS.sigstore.json are
 #      downloaded, and cosign checks the Sigstore bundle: a certificate from
@@ -32,7 +37,8 @@
 #
 # Settings: every setting of install.sh (DOMAIN is required), plus
 #   VERSION                 release tag to install, for example v0.1.0
-#                           (default: the latest release)
+#                           (default: the release this copy of get.sh was
+#                           attached to, otherwise the latest release)
 #   WORKDIR                 where the release files are downloaded and the
 #                           bundle is unpacked (default: /opt/zeroray)
 #   COSIGN                  path of the cosign binary to use
@@ -56,6 +62,10 @@ COSIGN_VERSION=v3.1.6
 COSIGN_SHA256_amd64=318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6
 COSIGN_SHA256_arm64=bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334
 OIDC_ISSUER=https://token.actions.githubusercontent.com
+# The release this copy of the script belongs to: empty in the repository,
+# set by deploy/single-node/stamp-get.sh in the copy that the release workflow
+# attaches to the release. Keep the line exactly "GET_RELEASE=".
+GET_RELEASE=
 CURL=(curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3)
 
 log() { printf 'zeroray-get: %s\n' "$*" >&2; }
@@ -132,6 +142,10 @@ main() {
     *) die "unsupported architecture $(uname -m)" ;;
   esac
 
+  if [[ -z "${VERSION:-}" && -n "$GET_RELEASE" ]]; then
+    VERSION=$GET_RELEASE
+    log "installing $VERSION, the release this get.sh belongs to (set VERSION for another one)"
+  fi
   if [[ -z "${VERSION:-}" ]]; then
     VERSION=$("${CURL[@]}" "https://api.github.com/repos/$REPO/releases/latest" |
       python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])') \

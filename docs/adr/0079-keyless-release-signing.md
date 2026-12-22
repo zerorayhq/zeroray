@@ -170,6 +170,10 @@ The `SHA256SUMS` of v0.1.0-rc.3 listed only the four static binaries: it was wri
    signatures, and no later tag exists yet) and pins the release with an explicit `VERSION=vX.Y.Z`, so what is
    installed is decided by the signed release, not by the script's source; a test checks every documented
    one-liner. The documented `VERSION` is bumped after each release (ci/README.md, "Releases").
-7. Future work, not decided: attach `get.sh` to each release as an asset listed in the signed `SHA256SUMS`, so
-   that `https://github.com/zerorayhq/zeroray/releases/latest/download/get.sh` serves a script of the release
-   it installs.
+7. Decided 2026-12-22 (issue #286): every release attaches `get.sh` as an asset listed in the signed
+   `SHA256SUMS`. The release workflow writes it with `deploy/single-node/stamp-get.sh`: the commit's
+   `deploy/single-node/get.sh` with `GET_RELEASE` set to the release tag, which it installs when `VERSION` is not
+   set. So `https://github.com/zerorayhq/zeroray/releases/latest/download/get.sh` serves the script of the
+   release it installs, and the script itself can be verified against the release signature before it runs
+   (deploy/single-node/README.md). The documented one-liners move to that URL once v1.0.0, the first stable
+   release with the asset, is published; `latest` skips pre-releases. Until then item 6 stays.

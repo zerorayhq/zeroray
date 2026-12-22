@@ -8,7 +8,8 @@
 assets  prints the name of every file the release uploads besides SHA256SUMS
         and its Sigstore bundle, one per line: the static binaries, the
         single-node bundles and their .sha256 files, the Helm chart package,
-        supply-chain.tar.gz and the vulnerability scan files.
+        supply-chain.tar.gz, the vulnerability scan files and the stamped
+        single-node get.sh.
 write   fails unless <asset dir> holds exactly those files (a missing asset or
         a stray file stops the release), then writes <asset dir>/SHA256SUMS in
         the format of sha256sum, sorted by name, so "sha256sum -c" checks any
@@ -37,7 +38,9 @@ SUMS_BUNDLE = SUMS + ".sigstore.json"
 # .github/workflows/release.yml (checked by test_release_sums.py).
 ARCHES = ("amd64", "arm64")
 BINARIES = ("dataplane", "ray")
-FIXED = ("supply-chain.tar.gz", "image-scan.tar.gz", "image-scan-report.md")
+# get.sh: deploy/single-node/get.sh stamped with the release (stamp-get.sh,
+# issue #286).
+FIXED = ("supply-chain.tar.gz", "image-scan.tar.gz", "image-scan-report.md", "get.sh")
 
 VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$")
 LINE = re.compile(r"^([0-9a-f]{64}) [ *]([^/\s]+)$")

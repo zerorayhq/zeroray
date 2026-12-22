@@ -57,8 +57,9 @@ class ReleaseSumsTest(unittest.TestCase):
         with open(os.path.join(self.dir, "SHA256SUMS.sigstore.json"), "w") as fh:
             fh.write("{}\n")
 
-    def test_assets_are_every_rc3_asset_but_the_sums_FR_CRT_03(self):
-        want = sorted(n for n in RC3_ASSETS if n != "SHA256SUMS")
+    def test_assets_are_every_rc3_asset_but_the_sums_plus_get_sh_FR_CRT_03(self):
+        # get.sh is attached from v1.0.0 on (issue #286).
+        want = sorted([n for n in RC3_ASSETS if n != "SHA256SUMS"] + ["get.sh"])
         self.assertEqual(release_sums.expected_assets(VERSION), want)
 
     def test_bad_version_refused(self):
@@ -193,6 +194,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertIn("tar -czf bin/dist/supply-chain.tar.gz supply-chain", self.wf)
         self.assertIn("cp bin/image-scan/report.md bin/dist/image-scan-report.md", self.wf)
         self.assertIn("tar -czf bin/dist/image-scan.tar.gz", self.wf)
+        self.assertIn('deploy/single-node/stamp-get.sh "$RELEASE_VERSION" bin/dist/get.sh', self.wf)
         bundles = re.search(r"for arch in ([a-z0-9 ]+); do\n\s+REGISTRY=", self.wf)
         self.assertIsNotNone(bundles)
         self.assertEqual(tuple(bundles.group(1).split()), release_sums.ARCHES)

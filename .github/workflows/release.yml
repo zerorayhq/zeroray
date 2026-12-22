@@ -211,6 +211,9 @@ jobs:
           for arch in amd64 arm64; do
             REGISTRY="$IMAGE_PREFIX" OUT="$PWD/bin/dist" deploy/single-node/build-bundle.sh "$RELEASE_VERSION" "$arch"
           done
+          # get.sh of this commit, stamped with the release (issue #286), so
+          # that releases/latest/download/get.sh installs its own release.
+          deploy/single-node/stamp-get.sh "$RELEASE_VERSION" bin/dist/get.sh
       # Keyless signatures (ADR-0079) of exactly the image index digests the
       # vulnerability scan recorded in bin/image-scan/images.txt and of the
       # chart digest from helm push, blob signatures (Sigstore bundles) of the
