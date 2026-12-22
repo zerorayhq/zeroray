@@ -12,6 +12,7 @@ Sources: specification sections 4.1 and 5.13, [`deploy/helm/zeroray/README.md`](
 | Ray | internal networks, next to the applications | Container started with Compose ([rays.md](rays.md)). Dials out to the data plane on TCP 443 only. |
 | PostgreSQL 16 | management network | Bundled (test dependency) or external, see below |
 | Identity provider | anywhere the browsers and the control plane reach | Keycloak or Microsoft Entra ID ([identity-providers.md](identity-providers.md)) |
+| Kubernetes operator (optional) | management cluster, namespace `zeroray-operator` | Image `ghcr.io/zerorayhq/zeroray/operator`, subchart `zeroray-operator` (`operator.enabled`, off by default). Turns custom resources and Ingresses into ZeroRay objects through the Admin API ([kubernetes-operator.md](../manuals/kubernetes-operator.md)). |
 
 The chart `deploy/helm/zeroray` installs the control plane and the data plane into one cluster, in
 separate namespaces, with NetworkPolicies that allow only the flows of section 4.1. Every namespace enforces

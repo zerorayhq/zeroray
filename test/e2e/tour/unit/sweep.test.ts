@@ -39,6 +39,14 @@ test('NFR-QA-02: an enabled run-scoped identity provider is swept after an hour,
   assert.equal(isSweepable('/policies', {}, name, hours(1.5)), false);
 });
 
+test('NFR-QA-02 FR-ADM-08: the setup sweeper leaves objects another tool manages to that tool', () => {
+  assert.equal(isSweepable('/applications', { managed_by: { tool: 'opentofu' } }, name, hours(25)), false);
+  assert.equal(isSweepable('/applications', { managed_by: { tool: 'kubernetes-operator', id: 'zeroray-x/team-a/Application/a' } }, name, hours(25)), false);
+  assert.equal(isSweepable('/applications', { managed_by: null }, name, hours(25)), true);
+  assert.equal(isSweepable('/applications', { managed_by: { tool: '' } }, name, hours(25)), true);
+  assert.equal(isSweepable('/applications', {}, name, hours(25)), true);
+});
+
 test("NFR-QA-02: the teardown removes only this run's enabled identity providers", () => {
   const items = [
     { id: 'a', display_name: name, enabled: true },

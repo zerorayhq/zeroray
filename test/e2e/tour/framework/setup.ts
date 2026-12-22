@@ -15,6 +15,7 @@ import { loadProfile, type Profile } from './profile';
 import { isStale, newRunId, type RunInfo } from './run';
 import { loadSecrets, mask, type Secrets } from './secrets';
 import { KeycloakAdmin } from './keycloak';
+import { kitHook } from './kit';
 import { session } from './sessions';
 import { enabledProviderStaleMs, isSweepable } from './sweep';
 
@@ -143,6 +144,20 @@ async function capabilities(profile: Profile, secrets: Secrets): Promise<Capabil
   if (profile.kit_cmd === 'none') out.delete('kit-ray');
   if (profile.acme_directory !== 'none' && profile.acme_domain !== 'none') out.add('acme');
   if (profile.prometheus_url !== 'none' && profile.grafana_url !== 'none') out.add('prometheus-operator');
+  // kubernetes-operator is declared by the profile; the kit hook confirms
+  // that the operator runs, so a missing one fails the start-up probe
+  // instead of each feature after its waits (issue #327).
+  if (out.has('kubernetes-operator')) {
+    if (profile.kit_cmd === 'none') out.delete('kubernetes-operator');
+    else {
+      try {
+        await kitHook(profile, ['k8s-operator-ready'], { timeoutMs: 60_000 });
+      } catch (err) {
+        console.log(`tour: capability kubernetes-operator not offered: ${err instanceof Error ? err.message : String(err)}`);
+        out.delete('kubernetes-operator');
+      }
+    }
+  }
   if (secrets.keycloak_admin) out.add('keycloak-admin');
   if (secrets.break_glass) out.add('break-glass');
   if (secrets.remote_target) out.add('target-account');
