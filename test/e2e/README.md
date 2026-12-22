@@ -86,6 +86,10 @@ application per sample target. Flow B logs in once per browser and launches each
 passes when the IF-7 channel delivers the first Guacamole `sync` instruction from the target. Without the live
 settings and the fixture the browser tests skip; without remote targets flow B skips.
 
+In CI the `End-to-end on k3d` workflow runs the suite in Chrome on every push to `main`; the `browsers` job of
+the `Nightly on k3d` workflow runs it in Firefox, WebKit and Edge on an installation of its own, before the
+feature tour in the same browsers (FR-ACC-01, issue #268, `ci/README.md`).
+
 ## Time-limited access
 
 Two live-only scenarios of ADR-0069 (priority L). Both publish two applications: one the allowed group may open
@@ -186,7 +190,8 @@ self-tests (`api/`, `internal/contracts/`) are shown but do not count unless `-a
 Order the `-go-json` files so that the live end-to-end events come last: the `make test` events also contain
 the end-to-end package in simulated mode, and the mode of the last passing run is the one shown. CI runs the
 report for gate V1 as a strict job of the `End-to-end on k3d` workflow (`ci/README.md`), with
-`-browser-projects chrome` until the k3d job runs the other three browsers. The chart tests in `deploy/` are
+`-browser-projects chrome`: Firefox, WebKit and Edge run in the nightly workflow's `browsers` job, whose
+results the release gate requires but the traceability report does not read. The chart tests in `deploy/` are
 the evidence for NFR-OPS-03 and skip without `helm`; run them with `ZERORAY_REQUIRE_HELM=1` when building a
 report locally.
 

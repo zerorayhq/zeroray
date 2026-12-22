@@ -82,7 +82,7 @@ jobs:
   web:
     name: Web (${{ matrix.app }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -101,12 +101,22 @@ jobs:
           npm ci --prefix ../../api/gen/ts --no-audit --no-fund
           npm ci --no-audit --no-fund
           npm run check
-      - name: Playwright in Chromium
+      # The engines of FR-ACC-01 on every pull request: Chromium, Firefox
+      # and WebKit (Safari's engine) against the fakes, one after another in
+      # this job, which ends well before the Go job. The portal, the end
+      # user's surface, also runs in the Edge that the hosted runner image
+      # ships (no download); Edge on the real installation runs nightly
+      # (nightly.yml, job browsers, issue #268).
+      - name: Playwright in Chromium, Firefox and WebKit (FR-ACC-01)
         working-directory: web/${{ matrix.app }}
         run: |
           go test -count=1 -run '^$' ./e2e/server
-          npx playwright install --with-deps chromium
-          E2E_BROWSERS=chromium npm run e2e -- --timeout=120000
+          npx playwright install --with-deps chromium firefox webkit
+          if [ "${{ matrix.app }}" = portal ]; then
+            if [ -x /opt/microsoft/msedge/msedge ]; then export E2E_EDGE=1
+            else echo "::warning::Microsoft Edge is not on this runner image; the portal suite runs without Edge"; fi
+          fi
+          npm run e2e -- --timeout=120000
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
