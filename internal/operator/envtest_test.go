@@ -4,8 +4,10 @@ import (
 	"context"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -68,6 +70,50 @@ func startEnvtest(t *testing.T) (client.Client, *rest.Config) {
 	return c, cfg
 }
 
+// requestLog records the collection reads (list and watch) of Secrets and
+// ConfigMaps that pass through a rest.Config's transport.
+type requestLog struct {
+	mu      sync.Mutex
+	entries []string // "<path>?<query> Accept: <accept>"
+}
+
+func (l *requestLog) wrap(rt http.RoundTripper) http.RoundTripper {
+	return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodGet && (strings.HasSuffix(req.URL.Path, "/secrets") || strings.HasSuffix(req.URL.Path, "/configmaps")) {
+			l.mu.Lock()
+			l.entries = append(l.entries, req.URL.Path+"?"+req.URL.RawQuery+" Accept: "+req.Header.Get("Accept"))
+			l.mu.Unlock()
+		}
+		return rt.RoundTrip(req)
+	})
+}
+
+// checkMetadataOnly: every list or watch of Secrets and ConfigMaps asked
+// for metadata only (PartialObjectMetadata), and both kinds were watched.
+func (l *requestLog) checkMetadataOnly(t *testing.T) {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	seen := map[string]bool{}
+	for _, e := range l.entries {
+		if !strings.Contains(e, "as=PartialObjectMetadata") {
+			t.Errorf("the operator read Secret or ConfigMap data through a list or watch: %s", e)
+		}
+		for _, kind := range []string{"/secrets?", "/configmaps?"} {
+			if strings.Contains(e, kind) {
+				seen[kind] = true
+			}
+		}
+	}
+	if !seen["/secrets?"] || !seen["/configmaps?"] {
+		t.Errorf("Secrets and ConfigMaps are not both watched (metadata): %q", l.entries)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func eventually(t *testing.T, what string, fn func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
@@ -106,7 +152,12 @@ func TestOperatorEnvtest_FR_ADM_08(t *testing.T) {
 	s.ResyncPeriod = 2 * time.Second
 	s.LeaderElection.Enabled = false
 	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	mgr, tokens, err := NewManager(ctx, Options{Settings: s, RestConfig: cfg, Logger: log,
+	// The manager's requests for Secrets and ConfigMaps are recorded, to
+	// check that it never lists or watches their data (issue #327).
+	reqs := &requestLog{}
+	mcfg := rest.CopyConfig(cfg)
+	mcfg.Wrap(reqs.wrap)
+	mgr, tokens, err := NewManager(ctx, Options{Settings: s, RestConfig: mcfg, Logger: log,
 		Metrics: NewMetrics(prometheus.NewRegistry()), HTTPClient: fa.Client, SkipNameValidation: true})
 	if err != nil {
 		t.Fatal(err)
@@ -123,6 +174,12 @@ func TestOperatorEnvtest_FR_ADM_08(t *testing.T) {
 
 	app := application("team-a", "crm", "edge")
 	app.Spec.PolicyRef = &v1alpha1.PolicyReference{Name: "sales"}
+	app.Spec.ValuesFrom = map[string]v1alpha1.ValueSource{
+		"http.ca_bundle_pem": {ConfigMapKeyRef: &v1alpha1.KeySelector{Name: "crm-ca", Key: "ca.crt"}}}
+	caMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "crm-ca"}, Data: map[string]string{"ca.crt": "first"}}
+	if err := c.Create(ctx, caMap); err != nil {
+		t.Fatal(err)
+	}
 	// Created in reverse order: the application waits for its dependencies.
 	for _, o := range []client.Object{app, accessPolicy("team-a", "sales"), rayGroup("team-a", "edge")} {
 		if err := c.Create(ctx, o); err != nil {
@@ -146,6 +203,21 @@ func TestOperatorEnvtest_FR_ADM_08(t *testing.T) {
 	if cur["policy_id"] == nil {
 		t.Fatal("policy not assigned")
 	}
+
+	// A value from a ConfigMap is read from the API server (the cache
+	// holds only metadata) and follows a change of the ConfigMap.
+	if v, _ := getPath(cur, "http.ca_bundle_pem"); v != "first" {
+		t.Fatalf("http.ca_bundle_pem %v", v)
+	}
+	caMap.Data["ca.crt"] = "second"
+	if err := c.Update(ctx, caMap); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "ConfigMap change applied", func() bool {
+		v, _ := getPath(fa.obj(collApplications, app.Status.ID), "http.ca_bundle_pem")
+		return v == "second"
+	})
+	reqs.checkMetadataOnly(t)
 
 	// Drift is corrected by the periodic resync.
 	fa.edit(collApplications, app.Status.ID, func(o object) { setPath(o, "target.host", "evil.example.com") })

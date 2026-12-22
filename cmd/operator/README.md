@@ -293,3 +293,9 @@ Event is emitted at most once a day per token, from 30 days before its expiry; t
 when a token Secret changes. `Retry-After` of a `429` or `503` is honoured up to the resync period.
 
 The readiness check `cache` reports whether the informers have synced.
+
+Secrets and ConfigMaps of the watched namespaces are not cached with their data: the operator watches
+their metadata only (to notice a change of a referenced one) and reads a referenced Secret or ConfigMap
+from the API server when it reconciles. Its memory therefore does not grow with the size of the Secrets
+in those namespaces; each reconcile that uses `valuesFrom`, the enrollment Secret or a CA bundle costs one
+extra read.
