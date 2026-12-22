@@ -544,8 +544,8 @@ To use your organization's identity provider (Keycloak or Microsoft Entra ID) in
 
 ## Upgrade
 
-Back up first (see [Backup and restore](#backup-and-restore)): it is the only way back after the upgrade (see
-[Rollback](#rollback)). Then unpack the bundle of the new version next to the old one and run its installer with the
+Back up first (see [Backup and restore](#backup-and-restore); from v0.1.0, take a VM snapshot instead): it is the
+only way back after the upgrade (see [Rollback](#rollback)). Then unpack the bundle of the new version next to the old one and run its installer with the
 same settings:
 
 ```sh
