@@ -122,6 +122,8 @@ for (const role of ["System Administrator", "Auditor"] as Role[]) {
         await ready(page);
         await page.getByTestId("replay-start").click();
         await expect(page.getByTestId("player-time")).toHaveText("0:03 / 0:07");
+        const rm = process.env.AXE_RM ?? "";
+        if (rm) console.log("removed", await page.evaluate((sel) => { const els = document.querySelectorAll(sel); els.forEach((e) => e.remove()); return els.length; }, rm));
         await expectAccessible(page);
         return;
       }
