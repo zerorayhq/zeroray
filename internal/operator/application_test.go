@@ -452,3 +452,85 @@ func TestForgedStatusIDRefused_FR_ADM_08(t *testing.T) {
 		t.Fatal("wrote through a forged status.id")
 	}
 }
+
+// TestConsentWithdrawnUnmarked_FR_ADM_08: the withdrawal path clears only
+// the assignment of an application that carries this object's marker; an
+// unmarked application with the CR's .status.id keeps its assignment and
+// the condition says why (ADR-0085, amendments of 2026-12-19, item 9.1).
+func TestConsentWithdrawnUnmarked_FR_ADM_08(t *testing.T) {
+	rg := rayGroup("team-a", "edge")
+	cp := clusterPolicy("shared", &metav1.LabelSelector{MatchLabels: map[string]string{"team": "a"}})
+	app := application("team-a", "crm", "edge")
+	app.Spec.PolicyRef = &v1alpha1.PolicyReference{Kind: KindClusterAccessPolicy, Name: "shared"}
+	h := newHarness(t, rg, cp, app)
+	h.mustReconcile(rg)
+	h.mustReconcile(cp)
+	h.mustReconcile(app)
+	wantCond(t, app, v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
+
+	h.api.edit(collApplications, app.Status.ID, func(o object) { delete(o, "managed_by") })
+	cp.Spec.AllowedNamespaces = &metav1.LabelSelector{MatchLabels: map[string]string{"team": "b"}}
+	cp.Generation++
+	h.update(cp)
+	assigns := len(h.api.CallsTo("assignApplicationPolicy"))
+	h.mustReconcile(app)
+	wantCond(t, app, v1alpha1.ConditionSynced, metav1.ConditionFalse, v1alpha1.ReasonPolicyNotAllowed)
+	if msg := meta.FindStatusCondition(app.Status.Conditions, v1alpha1.ConditionSynced).Message; !strings.Contains(msg, "no managed_by marker") {
+		t.Fatalf("message %q does not say why the assignment stays", msg)
+	}
+	if got := h.api.obj(collApplications, app.Status.ID)["policy_id"]; got != cp.Status.ID {
+		t.Fatalf("policy_id %v of an unmarked application changed", got)
+	}
+	if len(h.api.CallsTo("assignApplicationPolicy")) != assigns || len(h.api.CallsTo("updateApplication")) != 0 {
+		t.Fatal("wrote an unmarked application on the withdrawal path")
+	}
+}
+
+// TestExternalRayGroupConsentWithdrawn_FR_ADM_08: when the operator
+// configuration no longer admits the namespace for an external ray group
+// (or no longer lists it), an application published through it has its
+// policy assignment cleared, so it is denied instead of staying live on that
+// ray group; nothing else is written (ADR-0085, amendments of 2026-12-19,
+// item 9.1b).
+func TestExternalRayGroupConsentWithdrawn_FR_ADM_08(t *testing.T) {
+	for _, via := range []string{"selector", "unlisted"} {
+		t.Run(via, func(t *testing.T) {
+			h := newHarness(t)
+			ext := h.api.put(collRayGroups, object{"name": "datacenter"})
+			h.set.ExternalRayGroups = []ExternalRayGroup{{ID: ext, AllowedNamespaces: &NamespaceSelector{MatchLabels: map[string]string{"team": "a"}}}}
+			pol := accessPolicy("team-a", "sales")
+			app := application("team-a", "crm", "")
+			app.Spec.RayGroupRef = v1alpha1.RayGroupReference{ID: ext}
+			app.Spec.PolicyRef = &v1alpha1.PolicyReference{Name: "sales"}
+			h.create(pol)
+			h.create(app)
+			h.mustReconcile(pol)
+			h.mustReconcile(app)
+			wantCond(t, app, v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
+
+			if via == "selector" {
+				h.set.ExternalRayGroups[0].AllowedNamespaces = &NamespaceSelector{MatchLabels: map[string]string{"team": "b"}}
+			} else {
+				h.set.ExternalRayGroups = nil
+			}
+			app.Spec.Target.Port = 9090 // not written while consent is missing
+			app.Generation++
+			h.update(app)
+			h.mustReconcile(app)
+			wantCond(t, app, v1alpha1.ConditionSynced, metav1.ConditionFalse, v1alpha1.ReasonRayGroupNotAllowed)
+			cur := h.api.obj(collApplications, app.Status.ID)
+			if cur["policy_id"] != nil {
+				t.Fatalf("policy_id %v not cleared after the ray group consent was withdrawn", cur["policy_id"])
+			}
+			if app.Status.PolicyID != nil {
+				t.Fatalf("status.policyID %v", *app.Status.PolicyID)
+			}
+			if port, _ := getPath(cur, "target.port"); port != json.Number("8080") {
+				t.Fatalf("target.port %v written while the ray group is not allowed", port)
+			}
+			if len(h.api.CallsTo("updateApplication")) != 0 {
+				t.Fatal("application patched while the ray group is not allowed")
+			}
+		})
+	}
+}

@@ -538,11 +538,20 @@ leave open; none changes a decision.
       namespace's labels change), the operator likewise clears the assignment and reports `PolicyNotAllowed`:
       consent can be withdrawn. Without the Policy Administrator token it cannot clear and reports
       `Forbidden`. This narrows decision 6's "nothing is written" for `PolicyNotAllowed` to the policy itself.
+      The clear on withdrawal (here and in item 1b) applies only to an application that carries this custom
+      resource's `managed_by` marker; an unmarked application with the CR's `.status.id` keeps its
+      assignment, because the withdrawal path restores no marker, and the condition message says so (#327).
    1a. **Status is operator-only.** The operator trusts `.status.id` of its own custom resources, so only the
       operator's service account may write the `status` subresource of `zeroray.io` kinds; the chart grants
       `*/status` to no user role, and the guide says so. As defence in depth, before using a referenced
       policy's or ray group's `.status.id` the operator reads that object and requires its `managed_by` to be
       the referenced custom resource's marker; an external ray group ID is checked against the allowlist.
+   1b. **Withdrawn ray group consent.** When the operator configuration no longer lists an external ray group
+      ID, or its entry no longer admits the application's namespace (decision 3.1), the operator likewise
+      clears the assignment of the existing application and reports `RayGroupNotAllowed`; nothing else is
+      written, so the application is denied instead of staying live on that ray group. The ray group consent
+      is checked before the policy, so the clear does not wait for the policy to resolve. This narrows
+      decision 3.1's "nothing is written" to the policy assignment (#327).
    2. **Condition reasons besides those of decision 6.** A true `Synced` has reason `Synced`. `Ready` has
       reason `Ready` when true, otherwise `NotSynced` (`Synced` is not true), `Disabled` (a disabled policy
       kind), `NoPolicy` (item 1) or `DependencyNotReady` (a referenced ray group or policy is not ready). The
@@ -583,7 +592,9 @@ leave open; none changes a decision.
        is never touched: `OwnershipConflict`, checked for the StatefulSet, the Service, the NetworkPolicy and
        the Secret before any token is issued. Volume claims follow the StatefulSet's retention policy
        `Delete`. With no rays wanted the StatefulSet is deleted with foreground propagation, and the
-       NetworkPolicy and the Service only once it is gone, so no ray pod runs without its egress limits.
+       NetworkPolicy and the Service only once it is gone, so with `replicas: 0` no ray pod runs without its
+       egress limits. Deleting the RayGroup gives no such guarantee: garbage collection may remove the
+       NetworkPolicy before the pods stop; their rays are revoked before the ray group is deleted (#327).
     3. **Token delivery.** A used token's key is emptied, not removed: the ray reads its token through
        `ZERORAY_ENROLLMENT_TOKEN_FILE`, and a missing file is a configuration error at every start, while an
        empty file means no token. A pod without an identity and without a token exits with the ray's existing
@@ -591,12 +602,17 @@ leave open; none changes a decision.
        lost identity volume is detected by the claim's UID (`volumeUID`), not by asking the pod. After a crash
        between issuing a token and recording it, an active ray token of the group whose description is the
        operator's for this RayGroup object (`kubernetes-operator: in-cluster ray <namespace>/<pod> (RayGroup
-       <uid>)`), that no ordinal records and that is older than two minutes is deleted. A used token that no
+       <uid>)`), that no ordinal records and that is older than two minutes is deleted; while the RayGroup is
+       being deleted, every such token is deleted regardless of its age. A used token that no
        ordinal records and whose ray is live is matched like a recorded one, also when the ordinal records a
        newer token (the status write was lost, or the token was used as it expired): a matching ray is
-       accepted and the newer token deleted. A live ray that enrolled with such a token for an ordinal that
-       must not run is revoked and deleted, on scale-down and before deletion, so no ray outlives its
-       ordinal. A token that the Secret no longer holds is deleted and replaced.
+       accepted and the newer token deleted. When the recorded token was used by another live ray as well,
+       the identity of the token with the later `created_at` is kept, because a pod holds only the identity
+       it enrolled last, and the other ray is revoked and deleted. A live ray that enrolled with such a token
+       for an ordinal that must not run is revoked and deleted, on scale-down and before deletion, so no ray
+       outlives its ordinal; so is one for a running ordinal that has already accepted another ray, so no
+       ordinal keeps a second, unmanaged identity. Every such retirement emits a `RayRevoked` Event (#327). A
+       token that the Secret no longer holds is deleted and replaced.
     4. **NetworkPolicy.** Decision 3.4 names "the namespaces that publish applications through the group".
        A RayGroup can only be referenced by Applications of its own namespace (`rayGroupRef.name`), so the
        policy allows egress to DNS (UDP and TCP, by default the `kube-dns` pods), to the data plane (TCP, the

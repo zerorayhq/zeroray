@@ -464,9 +464,14 @@ func tokenExpiry(tok object) time.Time {
 }
 
 // adoptUnrecorded checks the live rays that enrolled with unrecorded tokens
-// of this ordinal's pod, newest first: the first that matches is accepted
+// of this ordinal's pod, newest first. The pod holds one identity, the one
+// it enrolled last, so the newest identity wins by token created_at: when
+// the ordinal's recorded token is newer and its ray is live, the older
+// unrecorded ray is revoked and deleted and the recorded token is checked
+// as usual. Otherwise the first unrecorded ray that matches is accepted
 // and the ordinal's recorded token (or the ray it brought) is revoked; one
-// that does not match is revoked and deleted by accept.
+// that does not match is revoked and deleted by accept. Every retired
+// identity gets a RayRevoked Event.
 func (run *rayRun) adoptUnrecorded(ctx context.Context, rec *v1alpha1.InClusterRayStatus,
 	records map[int64]*v1alpha1.InClusterRayStatus, volume string,
 ) (bool, *condError) {
@@ -477,6 +482,16 @@ func (run *rayRun) adoptUnrecorded(ctx context.Context, rec *v1alpha1.InClusterR
 		}
 		tok := run.tokens[id]
 		by, _ := tok["used_by"].(string)
+		if newer := run.newerRecordedRay(rec, tok); newer != "" {
+			if c := run.retireRay(ctx, by, "an older identity of pod "+rec.Pod+"; ray "+newer+" enrolled later"); c != nil {
+				return false, c
+			}
+			delete(run.rays, by)
+			run.r.Recorder.Eventf(run.rg, nil, "Normal", v1alpha1.EventRayRevoked, "Reconcile",
+				"Ray %s of pod %s, enrolled with an unrecorded token, was revoked and deleted: ray %s enrolled later for the pod.", by, rec.Pod, newer)
+			run.log.Info("older in-cluster ray of an unrecorded token revoked and deleted", "ray_id", by, "token_id", id, "newer_ray_id", newer, "pod", rec.Pod)
+			continue
+		}
 		prevToken, prevExpiry := rec.TokenID, rec.TokenExpiresAt
 		rec.TokenID = id
 		accepted, c := run.accept(ctx, rec, tok, volume)
@@ -508,9 +523,53 @@ func (run *rayRun) adoptUnrecorded(ctx context.Context, rec *v1alpha1.InClusterR
 			if c := run.retireRay(ctx, prevBy, "a second ray enrolled for pod "+rec.Pod); c != nil {
 				return true, c
 			}
+			run.r.Recorder.Eventf(run.rg, nil, "Normal", v1alpha1.EventRayRevoked, "Reconcile",
+				"Ray %s of pod %s was revoked and deleted: ray %s enrolled later for the pod.", prevBy, rec.Pod, by)
+			run.log.Info("second in-cluster ray of a pod revoked and deleted", "ray_id", prevBy, "kept_ray_id", by, "pod", rec.Pod)
 		}
 		return true, nil
 	}
+}
+
+// newerRecordedRay returns the live ray that used the ordinal's recorded
+// token when that token was created after tok, so it is the pod's newer
+// identity; otherwise "".
+func (run *rayRun) newerRecordedRay(rec *v1alpha1.InClusterRayStatus, tok object) string {
+	if rec.TokenID == "" {
+		return ""
+	}
+	prev := run.tokens[rec.TokenID]
+	state, _ := prev["state"].(string)
+	prevBy, _ := prev["used_by"].(string)
+	by, _ := tok["used_by"].(string)
+	if state != "used" || prevBy == "" || prevBy == by {
+		return ""
+	}
+	ray := run.rays[prevBy]
+	if ray == nil || rayState(ray) == rayStateRevoked {
+		return ""
+	}
+	// Only a newer identity that accept would take counts: same group,
+	// enrolled under the pod's hostname. A leaked newer token used from
+	// elsewhere must not cost the pod its real identity.
+	group, _ := ray["ray_group_id"].(string)
+	host, _ := ray["hostname"].(string)
+	if !strings.EqualFold(group, run.groupID) || host != rec.Pod {
+		return ""
+	}
+	pt, pok := tokenCreated(prev)
+	t, ok := tokenCreated(tok)
+	if !pok || !ok || !pt.After(t) {
+		return ""
+	}
+	return prevBy
+}
+
+// tokenCreated is a token's created_at.
+func tokenCreated(tok object) (time.Time, bool) {
+	s, _ := tok["created_at"].(string)
+	t, err := time.Parse(time.RFC3339, s)
+	return t, err == nil
 }
 
 // unrecordedUsedToken returns a used token that the operator issued for pod
@@ -767,10 +826,12 @@ func (run *rayRun) deleteToken(ctx context.Context, id string) *condError {
 // sweep cleans up after tokens that the operator issued for this RayGroup
 // object but that no ordinal records (the operator stopped, or a status
 // write was lost, between issuing a token and recording it): an unused one
-// is revoked once it is orphanTokenAge old, and a live ray that enrolled
-// with one for an ordinal that must not run (want == 0 removes all) is
-// revoked and deleted, so neither scale-down nor deletion leaves a ray
-// behind.
+// is revoked once it is orphanTokenAge old, or at once while the RayGroup
+// is deleted (no pod may enroll any more). A live ray that enrolled with
+// one is revoked and deleted when its ordinal must not run (want == 0
+// removes all), so neither scale-down nor deletion leaves a ray behind,
+// and when its ordinal runs and has accepted another ray, so a settled
+// ordinal never keeps a second, unmanaged identity.
 func (run *rayRun) sweep(ctx context.Context, records map[int64]*v1alpha1.InClusterRayStatus, want int64) *condError {
 	if run.groupID == "" {
 		return nil
@@ -815,9 +876,11 @@ func (run *rayRun) sweep(ctx context.Context, records map[int64]*v1alpha1.InClus
 		st, _ := tok["state"].(string)
 		switch st {
 		case "active":
-			created, err := time.Parse(time.RFC3339, fmt.Sprint(tok["created_at"]))
-			if err != nil || run.r.now().Sub(created) < orphanTokenAge {
-				continue
+			if run.rg.DeletionTimestamp.IsZero() {
+				created, ok := tokenCreated(tok)
+				if !ok || run.r.now().Sub(created) < orphanTokenAge {
+					continue
+				}
 			}
 			if c := run.deleteToken(ctx, id); c != nil {
 				return c
@@ -826,15 +889,26 @@ func (run *rayRun) sweep(ctx context.Context, records map[int64]*v1alpha1.InClus
 		case "used":
 			by, _ := tok["used_by"].(string)
 			ray := run.rays[by]
-			if ord < want || by == "" || recorded[by] || ray == nil {
+			if by == "" || recorded[by] || ray == nil {
 				continue
 			}
 			pod := rayPodName(run.rg, ord)
-			if c := run.retireRay(ctx, by, "in-cluster ray removed by the Kubernetes operator (pod "+pod+" is not wanted)"); c != nil {
+			why := "pod " + pod + " is not wanted"
+			if ord < want {
+				// A running ordinal: only once it has accepted a ray;
+				// until then ordinal() checks the unrecorded ray itself.
+				rec := records[ord]
+				if rec == nil || rec.RayID == "" {
+					continue
+				}
+				why = "pod " + pod + " has accepted ray " + rec.RayID
+			}
+			if c := run.retireRay(ctx, by, "in-cluster ray removed by the Kubernetes operator ("+why+")"); c != nil {
 				return c
 			}
+			delete(run.rays, by)
 			run.r.Recorder.Eventf(run.rg, nil, "Normal", v1alpha1.EventRayRevoked, "Reconcile",
-				"Ray %s of pod %s, enrolled with an unrecorded token, was revoked and deleted.", by, pod)
+				"Ray %s of pod %s, enrolled with an unrecorded token, was revoked and deleted (%s).", by, pod, why)
 			run.log.Info("in-cluster ray of an unrecorded token revoked and deleted", "ray_id", by, "token_id", id, "pod", pod)
 		}
 	}

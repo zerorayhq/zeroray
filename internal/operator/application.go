@@ -52,7 +52,9 @@ func (r *Reconciler) namespaceLabels(ctx context.Context, ns string) (map[string
 }
 
 // externalRayGroup checks the consent of the cluster administrator for an
-// external ray group (ADR-0085 decision 3.1).
+// external ray group (ADR-0085 decision 3.1). A refusal is a withdrawal: the
+// application is not written and an existing assignment is cleared
+// (amendments of 2026-12-19, item 9.1b).
 func (r *Reconciler) externalRayGroup(ctx context.Context, ns, id string) *condError {
 	for _, g := range r.Settings.ExternalRayGroups {
 		if !strings.EqualFold(g.ID, id) {
@@ -65,12 +67,12 @@ func (r *Reconciler) externalRayGroup(ctx context.Context, ns, id string) *condE
 		ok, err := selectorMatches(g.AllowedNamespaces.LabelSelector(), lbls)
 		if err != nil || !ok {
 			return condf(v1alpha1.ReasonRayGroupNotAllowed,
-				"external ray group %s does not admit namespace %s in the operator configuration; nothing is written", id, ns)
+				"external ray group %s does not admit namespace %s in the operator configuration; the application is not written, and an existing policy assignment is cleared", id, ns)
 		}
 		return nil
 	}
 	return condf(v1alpha1.ReasonRayGroupNotAllowed,
-		"external ray group %s is not listed in the operator configuration; nothing is written", id)
+		"external ray group %s is not listed in the operator configuration; the application is not written, and an existing policy assignment is cleared", id)
 }
 
 func (applicationKind) Plan(ctx context.Context, r *Reconciler, o client.Object) (*plan, *condError) {
@@ -91,9 +93,22 @@ func (applicationKind) Plan(ctx context.Context, r *Reconciler, o client.Object)
 		}
 	}
 
-	// Policy first: withdrawn consent clears the assignment whatever the
-	// state of the ray group (ADR-0085, amendments of 2026-12-19, item
-	// 9.1). An AccessPolicy of this namespace or a ClusterAccessPolicy that
+	// Consent first: withdrawn consent for an external ray group or a
+	// policy clears the assignment whatever the state of the other
+	// references (ADR-0085, amendments of 2026-12-19, items 9.1 and 9.1b),
+	// so an application never stays live through a ray group or under a
+	// policy its namespace may no longer use.
+	ref := app.Spec.RayGroupRef
+	if ref.Name == "" && ref.ID != "" {
+		if c := r.externalRayGroup(ctx, ns, ref.ID); c != nil {
+			if c.Reason == v1alpha1.ReasonRayGroupNotAllowed {
+				return &plan{Withdrawn: c}, nil
+			}
+			return nil, c
+		}
+	}
+
+	// The policy: an AccessPolicy of this namespace or a ClusterAccessPolicy that
 	// admits it (decision 3.2, owner decision 6).
 	if pr := app.Spec.PolicyRef; pr != nil {
 		if !r.Tokens.Has(RolePolicyAdministrator) {
@@ -149,7 +164,6 @@ func (applicationKind) Plan(ctx context.Context, r *Reconciler, o client.Object)
 	}
 
 	// Ray group: a RayGroup of this namespace or an admitted external ID.
-	ref := app.Spec.RayGroupRef
 	switch {
 	case (ref.Name == "") == (ref.ID == ""):
 		return nil, condf(v1alpha1.ReasonInvalidSpec, "spec.rayGroupRef needs exactly one of name and id")
@@ -172,9 +186,7 @@ func (applicationKind) Plan(ctx context.Context, r *Reconciler, o client.Object)
 			notReady("RayGroup " + ref.Name + " is not ready")
 		}
 	default:
-		if c := r.externalRayGroup(ctx, ns, ref.ID); c != nil {
-			return nil, c
-		}
+		// Consent checked above.
 		body["ray_group_id"] = strings.ToLower(ref.ID)
 	}
 
@@ -288,11 +300,14 @@ func (r *Reconciler) assignPolicy(ctx context.Context, o client.Object, want *st
 	return nil, "", &condError{Reason: v1alpha1.ReasonAPIError, Message: "the resource kept changing concurrently (412)", Retry: true}
 }
 
-// withdrawAssignment handles withdrawn consent: the referenced policy is no
-// longer allowed in the namespace, so the assignment of an existing
-// application is cleared and nothing else is written; the result is the
-// PolicyNotAllowed condition (ADR-0085, amendments of 2026-12-19, item
-// 9.1).
+// withdrawAssignment handles withdrawn consent: the referenced policy or
+// external ray group is no longer allowed in the namespace, so the
+// assignment of an existing application is cleared and nothing else is
+// written; the result is the PolicyNotAllowed or RayGroupNotAllowed
+// condition (ADR-0085, amendments of 2026-12-19, items 9.1 and 9.1b). Only
+// a resource that carries this object's marker is cleared: an unmarked one
+// is left alone, because the withdrawal path restores no marker and must
+// not write what the operator cannot prove is its own.
 func (r *Reconciler) withdrawAssignment(ctx context.Context, obj client.Object, st commonStatus, p *plan) *condError {
 	if *st.ID == "" {
 		return p.Withdrawn
@@ -303,6 +318,15 @@ func (r *Reconciler) withdrawAssignment(ctx context.Context, obj client.Object, 
 	}
 	if err != nil {
 		return apiCond(err, "read")
+	}
+	switch r.ownershipOf(obj, cur) {
+	case claimedElsewhere:
+		tool, mid, _ := markerOf(cur)
+		return condf(v1alpha1.ReasonOwnershipConflict, "resource %s is managed by %q with id %q", *st.ID, tool, mid)
+	case unmarked:
+		return &condError{Reason: p.Withdrawn.Reason, Message: p.Withdrawn.Message +
+			"; resource " + *st.ID + " carries no managed_by marker, so the operator does not clear its assignment"}
+	case ownedByUs:
 	}
 	cur, etag, c := r.assignPolicy(ctx, obj, nil, cur, etag, false)
 	if c != nil {

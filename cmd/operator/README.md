@@ -123,18 +123,23 @@ in that Secret, never in logs, Events or the status.
 - **Scale-down** shrinks the StatefulSet first, then revokes (`POST /rays/{id}:revoke`) and deletes the ray of
   each removed ordinal and revokes its unused token. `replicas: 0` or no `spec.rays` removes the StatefulSet
   (foreground deletion, so it stays until its pods have stopped), revokes the rays and deletes the Secret
-  the same way; the NetworkPolicy and the Service are deleted once the StatefulSet is gone, so no ray pod runs
-  without its egress limits.
+  the same way; the NetworkPolicy and the Service are deleted once the StatefulSet is gone, so with
+  `replicas: 0` no ray pod runs without its egress limits. Deleting the RayGroup gives no such guarantee:
+  Kubernetes garbage collection removes the NetworkPolicy through its owner reference, possibly before the
+  pods have stopped (their rays are revoked first, so they can no longer open tunnels).
 - **Lost identity**: when the identity volume of an ordinal has another uid than the one its ray enrolled on,
   the old ray is revoked and deleted before a new token is issued, so an ordinal never has two live rays. A
   ray that was revoked or deleted in ZeroRay is replaced the same way (the pod's ray, which is marked revoked,
   enrolls again with the new token).
 - **Lost status**: a token that the operator issued for one of this RayGroup's pods and that no ordinal
-  records is revoked once it is two minutes old. A used one whose ray is live is checked like a recorded one,
-  even when the ordinal records a newer token (the status write that recorded the older one was lost, or the
-  token was used just as it expired): a matching ray is taken for its ordinal and the newer token revoked, a
-  ray that does not match is rejected. A live ray reached that way for an ordinal that must not run is
-  revoked and deleted, on scale-down and on deletion.
+  records is revoked once it is two minutes old, and at once while the RayGroup is being deleted. A used one
+  whose ray is live is checked like a recorded one, even when the ordinal records a newer token (the status
+  write that recorded the older one was lost, or the token was used just as it expired): a matching ray is
+  taken for its ordinal and the newer token revoked, a ray that does not match is rejected. When both tokens
+  were used by live rays, the identity of the newer token (by `created_at`) is kept, because the pod holds
+  only the identity it enrolled last, and the other ray is revoked and deleted with a `RayRevoked` Event. A
+  live ray reached that way for an ordinal that must not run is revoked and deleted, on scale-down and on
+  deletion, and so is one for a running ordinal that has already accepted another ray (`RayRevoked`).
 - **Storage** cannot change while the StatefulSet exists (`InvalidSpec`); set `replicas: 0` first.
 - **Deletion** of the RayGroup deletes the StatefulSet, revokes and deletes every ray and unused token it
   recorded or issued, deletes the Secret, then deletes (or with `Retain` releases) the ray group; the
@@ -257,8 +262,13 @@ The declared state is authoritative for the assignment of an Application (ADR-00
 token and `If-Match`, so the application is denied and reports `Ready=False`, reason `NoPolicy`. When a
 referenced ClusterAccessPolicy no longer admits the namespace (its `allowedNamespaces` or the namespace's
 labels changed), the operator clears the assignment of the existing application, writes nothing else and
-reports `Synced=False`, reason `PolicyNotAllowed`. Without the Policy Administrator token it cannot clear an
-assignment and reports `Forbidden`.
+reports `Synced=False`, reason `PolicyNotAllowed`. Withdrawn consent for an external ray group
+(`operator.external_ray_groups` no longer lists the ID or no longer admits the namespace) is handled the same
+way with reason `RayGroupNotAllowed` (item 9.1b), so the application stays on that ray group without a
+policy and is denied to everyone. Without the Policy Administrator token it cannot clear an assignment and reports `Forbidden`. On
+these withdrawal paths the operator clears only an application that carries this object's `managed_by`
+marker; an unmarked one keeps its assignment, and the condition message says so. A conflict while the
+operator adds its finalizer (a stale copy of the object) is requeued silently, without a condition.
 
 ## Names
 

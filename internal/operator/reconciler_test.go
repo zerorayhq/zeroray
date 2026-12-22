@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -10,7 +11,11 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/zerorayhq/zeroray/api/gen/go/crd/v1alpha1"
@@ -695,4 +700,35 @@ func TestServerUnsupportedThrottle_FR_ADM_08(t *testing.T) {
 	if len(h.api.Calls()) == calls {
 		t.Fatal("not retried after the resync period")
 	}
+}
+
+// TestFinalizerConflictRequeuesSilently_FR_ADM_08: a conflict while adding
+// the finalizer (a stale copy of the object) is a silent requeue: no error,
+// no condition, no Admin API write; the next reconcile proceeds.
+func TestFinalizerConflictRequeuesSilently_FR_ADM_08(t *testing.T) {
+	h := newHarness(t)
+	conflicts := 1
+	h.k8s = interceptor.NewClient(h.k8s.(client.WithWatch), interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if conflicts > 0 {
+				conflicts--
+				return apierrors.NewConflict(schema.GroupResource{Group: "zeroray.io", Resource: "raygroups"}, obj.GetName(), errors.New("the object has been modified"))
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+	})
+	rg := rayGroup("team-a", "edge")
+	h.create(rg)
+	res, err := h.reconcile(rg)
+	if err != nil || res.RequeueAfter != staleRequeue {
+		t.Fatalf("result %+v, error %v; want a silent requeue after %v", res, err, staleRequeue)
+	}
+	if len(rg.Status.Conditions) != 0 || h.api.writes() != 0 {
+		t.Fatalf("conditions %v, writes %d after a conflict", rg.Status.Conditions, h.api.writes())
+	}
+	if evs := h.events(); len(evs) != 0 {
+		t.Fatalf("events after a conflict: %v", evs)
+	}
+	h.mustReconcile(rg)
+	wantCond(t, rg, v1alpha1.ConditionSynced, metav1.ConditionTrue, v1alpha1.ReasonSynced)
 }

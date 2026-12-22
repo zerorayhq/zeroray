@@ -397,7 +397,10 @@ spec:
         matchLabels: {zeroray.io/datacenter-access: "true"}
   ```
 
-  Any other ID is refused with `Synced=False`, reason `RayGroupNotAllowed`, and nothing is written.
+  Any other ID is refused with `Synced=False`, reason `RayGroupNotAllowed`, and nothing is written. When the
+  consent is withdrawn later (the ray group is no longer listed or no longer admits the namespace), the operator
+  clears the application's policy assignment, so it is denied to everyone until the consent returns (ADR-0085
+  item 9.1b).
 - `policyRef` names an AccessPolicy of the same namespace (`{name: engineering}`) or a ClusterAccessPolicy that
   admits the namespace (`{kind: ClusterAccessPolicy, name: web-operations}`, as in
   [`application-operations.yaml`](../../deploy/kubernetes/operator/application-operations.yaml)). The operator
