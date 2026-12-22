@@ -129,7 +129,9 @@ grants or test back doors.
   identity provider shows on first enrolment, kept in the state directory.
 - Firefox and WebKit have no virtual authenticator: give those roles a TOTP
   account under `<role>@firefox` or `<role>@webkit` (the fallback role
-  `zeroray-totp` of the realm).
+  `zeroray-totp` of the realm). The k3d install does this for the allowed
+  user (`bin/keycloak-accounts.py`: every `--security-key` role gets a TOTP
+  twin `<account>-totp` in the same groups).
 
 The sign-in runs in a separate process without tracing, and its pages are
 never screenshotted, so passwords and seeds cannot reach traces, videos or
@@ -220,6 +222,20 @@ The same workflow's job `single-node` runs the real single-node installer
 `login.single-node-identity-provider-pages`; the artifact is
 `feature-tour-nightly-single-node`.
 
+The same workflow's job `browsers` runs the tour in the **other browsers
+of FR-ACC-01** (issue #268): one k3d install as in the end-to-end job (with
+the kit and the Kubernetes operator), flows A and B of `test/e2e/browser`,
+then the tour with profile `k3d-browsers` at level `full` once per browser,
+Firefox, WebKit and Edge one after another, each with its own run ID and
+report (`bin/e2e/tour-<browser>/`, artifact `feature-tour-browsers`, one
+section per browser in the job summary) and one shared state directory. The
+profile extends `k3d` and drops `long-running`: `access-requests.expiry`
+(a 15-minute wait for a server-side timer) runs in Chrome only and is
+excused in `allow_not_run`; every other active feature must run, or the
+not-run guard fails the job. `login.portal-security-key` is not applicable
+in Firefox and WebKit (catalogue `browsers: [chrome, edge]`), and the
+features handed to `k3d-monitoring` and `single-node` run in Chrome only.
+
 The install also deploys the **tour kit** ([kit/README.md](kit/README.md)):
 an echo target behind a kit ray, the SSH, Telnet, VNC and RDP targets as
 existing applications, a webhook stub and a TLS syslog sink in namespace
@@ -265,7 +281,10 @@ realm role `zeroray-security-key` instead of TOTP (`--security-key`), so its
 first sign-in registers a security key with Chrome's virtual authenticator
 (the realm's setup subflow for that role records amr `hwk`), which the tour
 keeps in its state directory; the profile therefore declares
-`webauthn-user`. The script writes the accounts only to
+`webauthn-user`. For Firefox and WebKit, which have no virtual
+authenticator, the script adds its TOTP twin `tour-allowed-totp` (also in
+`engineering`) as `user-allowed@firefox` and `user-allowed@webkit`. The
+script writes the accounts only to
 `tour-secrets.json` (mode 0600) next to the e2e settings, which point to it
 with `UXT_SECRETS_FILE`. The same file holds `keycloak_admin`: the realm user
 `tour-keycloak-admin`, which holds only the realm-management roles
@@ -313,6 +332,7 @@ holds no secrets:
 | Field | Meaning |
 | --- | --- |
 | `name`, `kind` | Identifier and type (`play`, `single-node`, `k8s`, `k3d`, `dev`, `other`) |
+| `extends` | Another profile under `profiles/` to start from: each top-level field this profile sets replaces the base's (no deep merge). One level only. `k3d-browsers` extends `k3d` |
 | `portal_url`, `admin_url`, `idp_issuer`, `idp_name` | Where the installation and its identity provider are |
 | `mutable` | Whether level full may create and delete run-scoped data |
 | `tls_insecure`, `ca_file`, `resolve` | Self-signed installs, a private CA bundle, host overrides for Chromium |

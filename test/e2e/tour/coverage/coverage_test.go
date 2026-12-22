@@ -283,3 +283,34 @@ func TestRunsElsewhereLoopsFail(t *testing.T) {
 	wantProblem(t, root, "profiles/k3d.yaml: runs_elsewhere hands monitoring.prometheus-operator to profile k3d-monitoring, which hands it on again (to k3d)")
 	wantProblem(t, root, "active feature monitoring.prometheus-operator is gated by no profile")
 }
+
+// TestProfileExtends: a profile with extends starts from the base profile
+// and replaces the top-level fields it sets (profiles/k3d-browsers.yaml,
+// FR-ACC-01, issue #268); the gate checks see the merged profile, and a
+// missing or extending base fails the guard.
+func TestProfileExtends(t *testing.T) {
+	root := fixture(t)
+	// The merged profile hands the monitoring features on like its base and
+	// excuses the feature its own capabilities lack: no problem.
+	r, err := Check(root, today)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range r.Problems {
+		if strings.Contains(p, "k3d-browsers") {
+			t.Errorf("unexpected problem: %s", p)
+		}
+	}
+	// Without the excuse, the capability its own list drops is missing.
+	root = fixture(t)
+	edit(t, filepath.Join(root, profilesDir, "k3d-browsers.yaml"), "allow_not_run:\n  access-requests.expiry:", "allow_not_run:\n  access-requests.request-and-approve:")
+	wantProblem(t, root, "profiles/k3d-browsers.yaml: active feature access-requests.expiry needs long-running")
+
+	root = fixture(t)
+	edit(t, filepath.Join(root, profilesDir, "k3d-browsers.yaml"), "extends: k3d\n", "extends: nowhere\n")
+	wantProblem(t, root, "profiles/k3d-browsers.yaml: extends nowhere, which is not in")
+
+	root = fixture(t)
+	edit(t, filepath.Join(root, profilesDir, "k3d.yaml"), "name: k3d\n", "name: k3d\nextends: example\n")
+	wantProblem(t, root, "profiles/k3d-browsers.yaml: extends k3d, which extends another profile")
+}

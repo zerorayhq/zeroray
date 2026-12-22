@@ -142,11 +142,11 @@ class KeycloakAccountsTest(unittest.TestCase):
         self.assertEqual(self.run_script().returncode, 0)
         self.assertNotIn("keycloak_admin", self.load())
 
-    def test_fr_idn_04_nfr_qa_02_security_key_account_gets_the_role_instead_of_totp(self):
+    def test_fr_idn_04_fr_acc_01_nfr_qa_02_security_key_account_gets_the_role_and_a_totp_twin(self):
         res = self.run_script(ADMIN_PASSWORD, "--security-key", "user-allowed")
         self.assertEqual(res.returncode, 0, res.stderr)
         secrets = self.load()
-        self.assertEqual(set(secrets["accounts"]), ROLES)
+        self.assertEqual(set(secrets["accounts"]), ROLES | {"user-allowed@firefox", "user-allowed@webkit"})
         self.assertNotIn("totp_seed", secrets["accounts"]["user-allowed"])
         self.assertIn("totp_seed", secrets["accounts"]["user-totp"])
         users = {u["username"]: u for u in json.loads([c for c in FakeKeycloak.calls if c["path"].endswith("/partialImport")][1]["body"])["users"]}
@@ -156,6 +156,20 @@ class KeycloakAccountsTest(unittest.TestCase):
         self.assertEqual(allowed["groups"], ["/engineering"])
         self.assertNotIn("realmRoles", users["tour-totp"])
         self.assertEqual(sorted(c["type"] for c in users["tour-totp"]["credentials"]), ["otp", "password"])
+        # FR-ACC-01: Firefox and WebKit have no virtual authenticator; they
+        # play the role with a TOTP twin in the same groups.
+        twin = users["tour-allowed-totp"]
+        self.assertNotIn("realmRoles", twin)
+        self.assertEqual(twin["groups"], ["/engineering"])
+        self.assertEqual(sorted(c["type"] for c in twin["credentials"]), ["otp", "password"])
+        for browser in ("firefox", "webkit"):
+            acc = secrets["accounts"][f"user-allowed@{browser}"]
+            self.assertEqual(acc["username"], "tour-allowed-totp")
+            self.assertEqual(base64.b32decode(acc["totp_seed"]).decode(),
+                             json.loads(next(c for c in twin["credentials"] if c["type"] == "otp")["secretData"])["value"])
+            self.assertNotIn(acc["password"], res.stdout + res.stderr)
+        self.assertNotIn("user-allowed@edge", secrets["accounts"])
+        self.assertNotIn("user-allowed@chrome", secrets["accounts"])
         # An unknown role is refused before anything is sent.
         FakeKeycloak.calls = []
         res = self.run_script(ADMIN_PASSWORD, "--security-key", "nobody")

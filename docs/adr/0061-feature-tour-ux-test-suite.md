@@ -102,3 +102,33 @@ strict gate, and running the other job's tour with `--only` turns the gates off.
 workflow with profile `k3d` and the nightly workflow with each scoped profile. The release workflow calls
 both once the tour passes completely (#158). The next feature that needs another installation adds its own
 scoped profile and job, or joins an existing scope when the installation fits.
+
+## Amendment 2026-12-22: the tour in Firefox, WebKit and Edge (nightly)
+
+- **Workstream:** WS13 (qa-security-engineer)
+- **Issue:** #268; owner decision of 2026-12-10 that testing in several browsers is required for 1.0 (FR-ACC-01)
+
+**Context.** The tour ran in Chrome only. A whole tour per browser on every pull request would add about
+45 minutes to a k3d job that already takes about 50; a full tour per browser takes about 28 minutes, 15 of
+them waiting for the expiry of a temporary grant, which is a server-side timer.
+
+**Decision.**
+
+1. The end-to-end workflow keeps the tour in Chrome. The nightly workflow's job `browsers` installs the
+   same k3d environment once and runs flows A and B and the tour at level `full` in Firefox, WebKit and
+   Edge, one browser after another, each as a run of its own (own run ID and report, shared state
+   directory). The nightly workflow is part of the release gate.
+2. A profile may **`extends`** another profile under `profiles/`: the top-level fields it sets replace the
+   base's, one level only. The loader (`framework/profile.ts`), `bin/tour.mjs` and the tour-coverage guard
+   resolve it the same way. Profile `k3d-browsers` extends `k3d` without the capability `long-running` and
+   excuses `access-requests.expiry` in `allow_not_run`, so every other active feature must run in every
+   browser.
+3. A feature that cannot run in a browser says so in the catalogue (`browsers:`), and ends "not
+   applicable" there; today only `login.portal-security-key`, which needs the virtual authenticator of the
+   Chrome DevTools protocol (Chrome and Edge). Firefox and WebKit play a security key role with a TOTP
+   account `<role>@<browser>`; the k3d install creates one for the allowed user.
+
+**Consequences.** Every user-visible feature runs in the four browsers of FR-ACC-01 every night and before
+every release, at the cost of one k3d job of about 70 minutes per night; pull requests keep one tour run.
+The portal and admin UI suites against their fakes run in Chromium, Firefox and WebKit on every pull
+request (`ci/README.md`, "Browsers").
