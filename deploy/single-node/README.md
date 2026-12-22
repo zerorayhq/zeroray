@@ -544,7 +544,9 @@ To use your organization's identity provider (Keycloak or Microsoft Entra ID) in
 
 ## Upgrade
 
-Unpack the bundle of the new version next to the old one and run its installer with the same settings:
+Back up first (see [Backup and restore](#backup-and-restore)): it is the only way back after the upgrade (see
+[Rollback](#rollback)). Then unpack the bundle of the new version next to the old one and run its installer with the
+same settings:
 
 ```sh
 tar xzf zeroray-<new version>-linux-amd64.tar.gz
@@ -552,11 +554,54 @@ cd zeroray-<new version>-linux-amd64
 sudo DOMAIN=demo.example.com ADMIN_ALLOW=<as before> APPS="<as before>" ./install.sh
 ```
 
+With get.sh, run it again with the new release in `VERSION` and the same settings; it unpacks the new bundle next
+to the old one in `WORKDIR`.
+
 The script imports the new images, upgrades the chart (database migrations run at the control plane start) and
 moves the ray in the cluster to the new image. Keep `DOMAIN`, `APPS`, `ADMIN_ALLOW` and `RAY_GROUP`
 as before. Data, users and applications stay. Rays on other hosts are upgraded as described in
-[rays.md](../../docs/operations/rays.md). To go back, run the installer of the previous bundle; see
-[upgrade.md](../../docs/operations/upgrade.md) for database migrations and rollback.
+[rays.md](../../docs/operations/rays.md); see [upgrade.md](../../docs/operations/upgrade.md) for the details of
+database migrations.
+
+What an upgrade keeps: the database with applications, policies, ray groups, rays and the audit trail; the
+PKCS#11 token on the volume `zeroray-controlplane-token` with the master key and the internal CA, so sealed values
+stay readable and the data plane and the rays keep trusting the control plane; the Secret `zeroray-generated`
+(passwords of the realm users, join and API tokens); the Keycloak data with users and their second factors; the
+recordings in MinIO; and the install state in `/var/lib/zeroray-install`.
+
+**Tested path.** The nightly job `single-node-upgrade` installs the previous release (v0.1.0) with its signed
+bundle through get.sh, runs the installer of the commit over it and requires that the internal CA, the master key,
+ray groups, rays, identity providers, Keycloak users and audit events are still there and that every migration ran,
+then runs the single-node feature tour on the upgraded installation ([ci/README.md](../../ci/README.md), issue
+#260). Upgrades that skip a release, or start from a release candidate, are not tested; go through each release in
+turn if you can.
+
+### Rollback
+
+There is no downgrade. Database migrations only go forward: they have no down steps, and nothing undoes them, so
+neither the installer of the older bundle nor a `helm rollback` returns the database to the older schema. An older
+control plane starts on a newer schema (it logs "database has migrations newer than this binary"), but it may
+refuse or misread what the newer version wrote. Running the older installer over a newer installation is therefore
+not supported.
+
+To go back to the older version, restore the backup you took before the upgrade, with the installer of the older
+version (a restore needs the installer of the version that made the backup):
+
+```sh
+sudo UNINSTALL=1 UNINSTALL_DATA=1 ./install.sh                 # the newer installer; deletes the data
+cd ../zeroray-<old version>-linux-amd64
+sudo DOMAIN=demo.example.com ... RESTORE_DATA_DIR=/mnt/backup-a/zeroray-data \
+  RESTORE_SECRETS_DIR=/mnt/backup-b/zeroray-secrets ./install.sh
+```
+
+**From v0.1.0.** The v0.1.0 installer has no `RESTORE_DATA_DIR` and `RESTORE_SECRETS_DIR`, so the restore above
+cannot bring back a v0.1.0 installation. Before you upgrade from v0.1.0, take a VM snapshot of the host (or the
+backup by hand that the v0.1.0 guide describes); going back then means restoring that snapshot.
+
+Everything written after the backup is lost: audit events, recordings, users who signed in for the first time,
+changed settings and second factors set up since. Export audit events to a SIEM destination first if you need
+them. A failed upgrade that ran no migration yet (the control plane did not start) can also be retried: fix the
+cause and run the newer installer again.
 
 Never change chart objects by hand (`kubectl edit`, `kubectl set image`): the next run of the script would
 conflict with them. Put changes in an `EXTRA_VALUES` file. Helm replaces lists instead of merging them: if
