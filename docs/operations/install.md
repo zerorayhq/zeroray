@@ -53,7 +53,7 @@ v3 (the release uses v3.1.6, pinned in `deploy/supply-chain/tools.sh`):
 
 ```sh
 cosign verify ghcr.io/zerorayhq/zeroray/controlplane@sha256:<index digest> \
-  --certificate-identity-regexp '^https://github\.com/zerorayhq/zeroray/\.github/workflows/release\.yml@refs/(tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?|heads/main)$' \
+  --certificate-identity-regexp '^https://github\.com/zerorayhq/zeroray/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
@@ -61,9 +61,14 @@ cosign verify ghcr.io/zerorayhq/zeroray/controlplane@sha256:<index digest> \
   digest>`, and `ghcr.io/zerorayhq/zeroray/charts/zeroray-operator@sha256:<chart digest>` when you install the
   Kubernetes operator chart on its own).
 - The stricter check for one release replaces the expression with that release's identity, for example
-  `--certificate-identity 'https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@refs/tags/v0.1.0'`
-  (a release started by hand from the Actions tab is signed as `...release.yml@refs/heads/main`; the release
-  notes print which).
+  `--certificate-identity 'https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@refs/tags/v1.0.0'`;
+  the release notes print it.
+- v0.1.0-rc.3, v0.1.0-rc.4 and v0.1.0 were started from the Actions tab and are signed as the run on `main`.
+  Verify them with
+  `--certificate-identity 'https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@refs/heads/main'`
+  (or `deploy/supply-chain/verify.sh --release v0.1.0 ...`). Every later release runs only from its tag and
+  carries the tag identity (ADR-0079, amendment of 2026-12-23); the main identity is accepted for no other
+  release.
 - The SBOMs are in the release asset `supply-chain.tar.gz`, each with a Sigstore bundle. Verify one with
   `cosign verify-blob --bundle <file>.sigstore.json <file>` and the same two flags. `images.txt` (also signed)
   maps each SBOM file and its sha256 to its image's index and platform digest; check the file's hash against it
@@ -96,9 +101,9 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
 sha256sum -c --ignore-missing SHA256SUMS      # one "OK" line per downloaded asset
 ```
 
-A release started by hand from the Actions tab is signed as `...release.yml@refs/heads/main` instead; v0.1.0
-was. Use that identity for such a release (the release notes print which), or accept both with
-`--certificate-identity-regexp '^https://github\.com/zerorayhq/zeroray/\.github/workflows/release\.yml@refs/(tags/v<version>|heads/main)$'`.
+v0.1.0-rc.4 and v0.1.0 were started from the Actions tab and are signed as
+`...release.yml@refs/heads/main` instead (their release notes print it); use that identity for exactly these
+releases. No later release is signed that way.
 Without network access to Sigstore, add `--trusted-root trusted_root.json` with a current copy of Sigstore's
 trusted root: the Sigstore bundle carries the Rekor entry and its inclusion proof, so cosign then contacts no
 Sigstore service.
@@ -106,15 +111,16 @@ Sigstore service.
 `sha256sum -c` alone shows that a download is intact; only the signature check shows that the list comes from
 the release workflow. `deploy/supply-chain/verify.sh --sums <dir>/SHA256SUMS` does both: it checks the bundle
 against the release policy above and every listed asset that is present in the same directory, and skips (and
-counts) the ones you did not download. Releases up to v0.1.0-rc.3 have an unsigned `SHA256SUMS` that covers the
-four static binaries only.
+counts) the ones you did not download. Add `--release v<version>` to accept only that release's identity; for
+v0.1.0-rc.4 and v0.1.0 it is needed, because only then is the run on `main` accepted. Releases up to
+v0.1.0-rc.3 have an unsigned `SHA256SUMS` that covers the four static binaries only.
 
 ### The single-node installer
 
 The single-node quick install `deploy/single-node/get.sh` performs this check itself before it unpacks or runs
 anything (issue #257): it verifies `SHA256SUMS.sigstore.json` with cosign v3.1.6 (from `PATH`, or the released
 binary downloaded into a temporary directory and checked against a pinned sha256) under the identity of the
-release workflow for the requested tag (or `refs/heads/main`), then the bundle archive against the verified
+release workflow at the requested tag (or `refs/heads/main` for the releases signed from `main`, up to v0.1.0), then the bundle archive against the verified
 `SHA256SUMS`, and fails closed otherwise. The bundle's `install.sh` repeats the check when `SHA256SUMS`, its
 Sigstore bundle and the archive are in the directory above the unpacked bundle. `COSIGN_TRUSTED_ROOT` gives
 both a local trusted root; `ZERORAY_SKIP_SIGNATURE=1` turns the check off with a warning, for installs that

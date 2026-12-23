@@ -1,6 +1,6 @@
 # ADR-0079: Keyless signing of the release images and chart
 
-- **Status:** accepted; in use for every release since v0.1.0-rc.3 (`SHA256SUMS` since rc.4)
+- **Status:** accepted; in use for every release since v0.1.0-rc.3 (`SHA256SUMS` since rc.4); releases only from tags since the amendment of 2026-12-23
 - **Date:** 2026-12-05
 - **Workstream:** WS12 (scripts in `deploy/supply-chain/`), with WS0 (release workflow and `ci/scripts/`)
 - **Issue:** #162 (release v0.1.0); threat model finding F2 (`docs/security/threat-model.md`)
@@ -195,3 +195,57 @@ The `SHA256SUMS` of v0.1.0-rc.3 listed only the four static binaries: it was wri
    `SHA256SUMS` lists both chart packages (`zeroray-<version>.tgz`, `zeroray-operator-<version>.tgz`).
 4. The signing dry run pushes and signs two scratch charts, so the path with more than one chart runs before a
    release depends on it.
+
+## Amendment of 2026-12-23: releases are signed only from tags (issue #353)
+
+- **Workstream:** WS12 (platform-engineer), with WS0 (release workflow and `ci/scripts/`)
+- **Issues:** #353 (second external agent review, controls OP-14 and OP-15), #245
+
+The Consequences above make the `v*` tag ruleset the boundary of the release identity, "additionally limited
+by the protection of `main`" for manual runs. Read through the API on 2026-12-23: the tag ruleset "release tags"
+(`refs/tags/v*`; creation, update, deletion and non-fast-forward restricted; only the repository admin role
+bypasses it) has been active since 2026-12-18, after the signed releases v0.1.0-rc.3, rc.4 and v0.1.0; `main`
+had no protection at all. Since the policy accepted `release.yml@refs/heads/main`, write access to `main` was
+enough to obtain a release signature without a tag. And the manual path, which tagged the head of `main` with
+the job's `GITHUB_TOKEN`, would now fail at that step: the token is not a bypass actor of the ruleset.
+
+1. **A release starts only from its tag.** The maintainer pushes the tag `v<SemVer>` (the ruleset allows the
+   admin), which starts `release.yml`. The workflow no longer creates or pushes a tag and has no `tag` input.
+   `workflow_dispatch` stays only to re-run the release of an existing tag, and the run must be started from
+   that tag (`github.ref == refs/tags/<tag>`): the preflight refuses any other ref, and the release job runs only
+   when `github.ref` starts with `refs/tags/v`. Every new signature therefore names
+   `release.yml@refs/tags/v<SemVer>`.
+2. **Tag identities only.** Decision 5's expression becomes
+   `^https://github\.com/zerorayhq/zeroray/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
+   (`sign_plan.py IDENTITY_REGEXP`, the documented commands, `verify.sh`). The single-node `get.sh` and
+   `install.sh` accept `refs/tags/<VERSION>` only; this replaces item 2 of the amendment of 2026-12-10.
+3. **Narrow exception for the releases signed from `main`.** v0.1.0-rc.3, v0.1.0-rc.4 and v0.1.0 were started
+   from the Actions tab and are signed as `release.yml@refs/heads/main` (their release notes print it). They are
+   listed in `sign_plan.py LEGACY_MAIN_RELEASES`, and the main identity is accepted only when the release being
+   verified is named and is one of them: `sign_plan.py policy --release <tag>`, `verify.sh --release <tag>`,
+   and `release_identity_regexp` in `get.sh` and `install.sh`, whose output a test compares with
+   `sign_plan.py` for legacy and other versions. The general expression without a release accepts no main
+   identity, so a signature made from `main` today verifies only as one of those three releases. The residual
+   risk: someone with write access to `main` could sign files claiming to be one of them. That is closed by the
+   protection of `main` (item 4), by the exact digests and the signed `SHA256SUMS` in those releases' notes,
+   and by the Rekor log, where such a signature would be visible with a time after 2026-12-06.
+4. **Repository settings (maintainer).** The tag ruleset as it is, and a branch ruleset on `main`: active,
+   pull request required (zero approvals while there is one maintainer), required status checks (the `CI`
+   jobs), force pushes blocked, deletion restricted.
+5. **Release evidence in the preflight.** `ci/scripts/release_rules.py` reads, with the job's read-only
+   `GITHUB_TOKEN`, `GET /repos/{repo}/rules/branches/main` (the active rules on `main`), `GET
+   /repos/{repo}/rulesets?targets=tag&includes_parents=true` and `GET /repos/{repo}/rulesets/{id}`. It fails
+   unless an active tag ruleset covers the release tag and every `v*` tag and restricts creation, update and
+   deletion, and unless `main` has active `pull_request`, `required_status_checks` (with at least one check),
+   `non_fast_forward` and `deletion` rules. Each missing setting is named; the rules found go to the job
+   summary. Classic branch protection is not accepted, because its details need administration rights to read.
+   Bypass actors are shown when the API returns them but not judged, since GitHub hides them from readers who
+   cannot edit the ruleset.
+6. **Workflow permissions (OP-14).** `ci/scripts/check_workflow_permissions.py`, run in `make test`, fails when a
+   workflow or job grants `contents: write`, `packages: write` or `id-token: write` outside a per-job allow-list:
+   `release.yml` job `release`, `signing-dry-run.yml` job `dry-run`, `website.yml` job `deploy` and
+   `website-demo.yml`. The release workflow's write permissions moved from the workflow level to the `release`
+   job; the preflight and the gates have `contents: read`.
+
+Release steps: `docs/releases/<tag>.md` on `main` through a pull request, then `git tag <tag> <commit> && git
+push origin <tag>` by the maintainer (ci/README.md, "Releases").

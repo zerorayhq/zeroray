@@ -220,7 +220,7 @@ func runGetScript(t *testing.T, script string, cosignOnPath bool, mutate func(re
 // failure, a missing Sigstore bundle or a bundle archive that the signed list
 // does not cover stops the script before anything is unpacked or run.
 func TestSingleNodeGetVerifiesSignature_NFR_OPS_01(t *testing.T) {
-	identity := `--certificate-identity-regexp ^https://github\.com/zerorayhq/zeroray/\.github/workflows/release\.yml@refs/(tags/v0\.9\.0|heads/main)$`
+	identity := `--certificate-identity-regexp ^https://github\.com/zerorayhq/zeroray/\.github/workflows/release\.yml@refs/tags/v0\.9\.0$`
 	t.Run("valid signature: verified, then unpacked and installed", func(t *testing.T) {
 		r := runGet(t, true, nil, "")
 		if r.err != nil {
@@ -489,7 +489,7 @@ func TestSingleNodeInstallVerifiesSignature_NFR_OPS_01(t *testing.T) {
 	t.Run("valid signature", func(t *testing.T) {
 		r := sigInstall(t, nil)
 		passed(t, r)
-		r.has(t, `cosign verify-blob --certificate-identity-regexp ^https://github\.com/zerorayhq/zeroray/\.github/workflows/release\.yml@refs/(tags/v0\.9\.0|heads/main)$ --certificate-oidc-issuer https://token.actions.githubusercontent.com --bundle `,
+		r.has(t, `cosign verify-blob --certificate-identity-regexp ^https://github\.com/zerorayhq/zeroray/\.github/workflows/release\.yml@refs/tags/v0\.9\.0$ --certificate-oidc-issuer https://token.actions.githubusercontent.com --bundle `,
 			"release signature of the bundle verified")
 	})
 	t.Run("signature fails", func(t *testing.T) {
@@ -575,34 +575,54 @@ func TestSingleNodeSignaturePins_NFR_OPS_01(t *testing.T) {
 	}
 
 	needBash(t)
-	policy, err := exec.Command("python3", filepath.Join(root, "deploy/supply-chain/sign_plan.py"), "policy", "--field", "identity-regexp").Output()
-	if err != nil {
-		t.Skipf("python3 sign_plan.py: %v", err)
+	policyFor := func(args ...string) string {
+		out, err := exec.Command("python3", append([]string{filepath.Join(root, "deploy/supply-chain/sign_plan.py"), "policy", "--field", "identity-regexp"}, args...)...).Output()
+		if err != nil {
+			t.Skipf("python3 sign_plan.py: %v", err)
+		}
+		return strings.TrimSpace(string(out))
 	}
-	release := regexp.MustCompile(strings.TrimSpace(string(policy)))
-	for _, script := range []string{"get.sh", "install.sh"} {
-		out, err := exec.Command("bash", "-c", `source "$1" >/dev/null 2>&1; release_identity_regexp "$2"`, "-",
-			filepath.Join(root, "deploy/single-node", script), "0.9.0-rc.1").Output()
-		if err != nil {
-			t.Fatalf("%s: %v", script, err)
-		}
-		re, err := regexp.Compile(string(out))
-		if err != nil {
-			t.Fatalf("%s builds %q: %v", script, out, err)
-		}
-		const id = "https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@refs/"
-		for _, ok := range []string{id + "tags/v0.9.0-rc.1", id + "heads/main"} {
-			if !re.MatchString(ok) || !release.MatchString(ok) {
-				t.Errorf("%s: %q must be accepted by %q and by the release policy", script, ok, out)
+	release := regexp.MustCompile(policyFor())
+	const id = "https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@refs/"
+	// ADR-0079 amendment of 2026-12-23 (issue #353): new releases verify only
+	// with their tag identity; the run on main is accepted for exactly the
+	// releases that were signed from main, and only when that release is
+	// the one being verified.
+	legacy := map[string]bool{"v0.1.0-rc.3": true, "v0.1.0-rc.4": true, "v0.1.0": true}
+	for _, version := range []string{"0.9.0-rc.1", "v0.9.0", "v0.1.0", "0.1.0-rc.3", "v0.1.0-rc.4", "v0.1.0-rc.5", "v0.1.1", "v1.0.0"} {
+		tag := "v" + strings.TrimPrefix(version, "v")
+		want := policyFor("--release", version)
+		for _, script := range []string{"get.sh", "install.sh"} {
+			out, err := exec.Command("bash", "-c", `source "$1" >/dev/null 2>&1; release_identity_regexp "$2"`, "-",
+				filepath.Join(root, "deploy/single-node", script), version).Output()
+			if err != nil {
+				t.Fatalf("%s: %v", script, err)
+			}
+			if string(out) != want {
+				t.Errorf("%s builds %q for %s, sign_plan.py policy --release %q", script, out, version, want)
+			}
+			re, err := regexp.Compile(string(out))
+			if err != nil {
+				t.Fatalf("%s builds %q: %v", script, out, err)
+			}
+			if !re.MatchString(id+"tags/"+tag) || !release.MatchString(id+"tags/"+tag) {
+				t.Errorf("%s: the tag identity of %s must be accepted by %q and by the release policy", script, tag, out)
+			}
+			if got := re.MatchString(id + "heads/main"); got != legacy[tag] {
+				t.Errorf("%s: %s accepts the run on main: %v, want %v (only the releases signed from main)", script, tag, got, legacy[tag])
+			}
+			for _, bad := range []string{id + "tags/" + tag + "0", id + "tags/" + strings.ReplaceAll(tag, ".", "x"), id + "heads/feature",
+				id + "heads/main2", id + "tags/v0.9.9",
+				"https://github.com/zerorayhq/zeroray/.github/workflows/ci.yml@refs/tags/" + tag,
+				"https://github.com/someone/zeroray/.github/workflows/release.yml@refs/tags/" + tag} {
+				if re.MatchString(bad) {
+					t.Errorf("%s: %q accepts %q", script, out, bad)
+				}
 			}
 		}
-		for _, bad := range []string{id + "tags/v0.9.0", id + "tags/v0x9x0-rc.1", id + "tags/v0.9.0-rc.10", id + "heads/feature",
-			"https://github.com/zerorayhq/zeroray/.github/workflows/ci.yml@refs/tags/v0.9.0-rc.1",
-			"https://github.com/someone/zeroray/.github/workflows/release.yml@refs/tags/v0.9.0-rc.1"} {
-			if re.MatchString(bad) {
-				t.Errorf("%s: %q accepts %q", script, out, bad)
-			}
-		}
+	}
+	if release.MatchString(id + "heads/main") {
+		t.Errorf("the release policy without --release accepts the run on main")
 	}
 
 	// The documented one-liners fetch get.sh from main (the current script with

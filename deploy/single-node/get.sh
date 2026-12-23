@@ -18,8 +18,9 @@
 #      downloaded, and cosign checks the Sigstore bundle: a certificate from
 #      Sigstore's public Fulcio for the issuer
 #      https://token.actions.githubusercontent.com whose identity is ZeroRay's
-#      release workflow at the tag VERSION (or on main, for a release started
-#      from the Actions tab), and its entry in the Rekor transparency log.
+#      release workflow at the tag VERSION (for v0.1.0-rc.3, rc.4 and v0.1.0,
+#      which were started from the Actions tab, also on main), and its entry
+#      in the Rekor transparency log.
 #   2. The bundle archive must have the sha256 that the verified SHA256SUMS
 #      lists for it.
 #   3. The installer of the unpacked bundle checks the signature, the archive
@@ -72,12 +73,18 @@ log() { printf 'zeroray-get: %s\n' "$*" >&2; }
 die() { log "FAIL: $*"; exit 1; }
 
 # release_identity_regexp <tag>: the certificate identity of the release
-# workflow for that tag; a release started from the Actions tab is signed as
-# the run on main (ADR-0079; v0.1.0 was). The same expression as in
-# install.sh; deploy/supply-chain/sign_plan.py holds the general policy.
+# workflow at that tag (ADR-0079). Only v0.1.0-rc.3, rc.4 and v0.1.0, which
+# were started from the Actions tab, also accept the run on main. The same
+# expression as in install.sh and as "sign_plan.py policy --release <tag>".
 release_identity_regexp() {
-  local tag=v${1#v}
-  printf '^https://github\\.com/zerorayhq/zeroray/\\.github/workflows/release\\.yml@refs/(tags/%s|heads/main)$' "${tag//./\\.}"
+  local tag=v${1#v} ref
+  ref="tags/${tag//./\\.}"
+  # Signed from main before ADR-0079's amendment of 2026-12-23; the same list
+  # as LEGACY_MAIN_RELEASES in deploy/supply-chain/sign_plan.py.
+  case "$tag" in
+    v0.1.0-rc.3 | v0.1.0-rc.4 | v0.1.0) ref="($ref|heads/main)" ;;
+  esac
+  printf '^https://github\\.com/zerorayhq/zeroray/\\.github/workflows/release\\.yml@refs/%s$' "$ref"
 }
 
 skip_warning() {

@@ -5,7 +5,7 @@
     sign_plan.py compare --scanned <scan images.txt> --sbom <sbom images.txt> --platforms <p1,p2>
     sign_plan.py chart-ref --repo <chart repository>  < helm push output
     sign_plan.py charts --prefix <image prefix> <chart ref>...
-    sign_plan.py policy --field identity-regexp|oidc-issuer
+    sign_plan.py policy --field identity-regexp|oidc-issuer [--release <tag>]
 
 refs     prints "<prefix>/<name>@<index digest>" for every released image, in
          the order of --images (make print-images), taken from the images.txt
@@ -29,6 +29,8 @@ charts   prints the chart references to sign, one per line in the order of
 policy   prints one field of the verification policy (the certificate
          identity's regular expression or the OIDC issuer), for verify.sh;
          the documentation test checks the documented command against it.
+         With --release <tag> the expression accepts that release's tag only,
+         and also the run on main if the tag is one of LEGACY_MAIN_RELEASES.
 
 Python standard library only.
 """
@@ -38,13 +40,21 @@ import re
 import sys
 
 # Keyless signing identity of release.yml (ADR-0079): the certificate's
-# subject alternative name is the workflow file at the ref that started it,
-# a release tag v<SemVer> or, for a manual run from the Actions tab, main.
+# subject alternative name is the workflow file at the ref that started it.
+# Since the amendment of 2026-12-23 (issue #353) a release runs only from its
+# tag v<SemVer>, so the policy accepts tag identities only.
 OIDC_ISSUER = "https://token.actions.githubusercontent.com"
-IDENTITY_REGEXP = (
-    r"^https://github\.com/zerorayhq/zeroray/\.github/workflows/release\.yml"
-    r"@refs/(tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?|heads/main)$"
-)
+IDENTITY_PREFIX = r"^https://github\.com/zerorayhq/zeroray/\.github/workflows/release\.yml@refs/"
+TAG_PATTERN = r"v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?"
+IDENTITY_REGEXP = IDENTITY_PREFIX + "tags/" + TAG_PATTERN + "$"
+
+# The releases that were started from the Actions tab and therefore signed as
+# release.yml@refs/heads/main (their release notes print that identity). They
+# verify with the main identity when, and only when, the release being
+# verified is named explicitly (--release); no other release ever does.
+# Keep in step with release_identity_regexp in deploy/single-node/get.sh and
+# install.sh (TestSingleNodeSignaturePins_NFR_OPS_01 compares them).
+LEGACY_MAIN_RELEASES = ("v0.1.0-rc.3", "v0.1.0-rc.4", "v0.1.0")
 
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 
@@ -56,6 +66,23 @@ CHARTS = ("zeroray", "zeroray-operator")
 
 class PlanError(Exception):
     """The digests to sign do not match what was scanned."""
+
+
+def identity_regexp(release=None):
+    """The certificate identity expression, for all releases or for one tag.
+
+    Without a release: any release tag (IDENTITY_REGEXP). With one: exactly
+    that tag, and additionally refs/heads/main for LEGACY_MAIN_RELEASES.
+    """
+    if release is None:
+        return IDENTITY_REGEXP
+    tag = "v" + release[1:] if release.startswith("v") else "v" + release
+    if not re.fullmatch(TAG_PATTERN, tag):
+        raise PlanError(f"{release!r} is not a release tag v<major>.<minor>.<patch>[-<pre-release>]")
+    escaped = tag.replace(".", r"\.")
+    if tag in LEGACY_MAIN_RELEASES:
+        return f"{IDENTITY_PREFIX}(tags/{escaped}|heads/main)$"
+    return f"{IDENTITY_PREFIX}tags/{escaped}$"
 
 
 def parse_images(text, source):
@@ -178,6 +205,7 @@ def main(argv=None):
     ch.add_argument("refs", nargs="*")
     pol = sub.add_parser("policy")
     pol.add_argument("--field", required=True, choices=["identity-regexp", "oidc-issuer"])
+    pol.add_argument("--release", help="verify one release tag (vX.Y.Z[-pre]) only")
     args = ap.parse_args(argv)
     try:
         if args.cmd == "refs":
@@ -192,7 +220,7 @@ def main(argv=None):
         elif args.cmd == "charts":
             print("\n".join(chart_refs(args.refs, args.prefix)))
         else:
-            print(IDENTITY_REGEXP if args.field == "identity-regexp" else OIDC_ISSUER)
+            print(identity_regexp(args.release) if args.field == "identity-regexp" else OIDC_ISSUER)
     except (PlanError, OSError) as err:
         print(f"sign plan: FAIL: {err}", file=sys.stderr)
         return 1

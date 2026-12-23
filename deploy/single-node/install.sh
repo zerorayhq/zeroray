@@ -390,12 +390,19 @@ json() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 # --- settings and host checks -------------------------------------------
 
 # release_identity_regexp <version>: the certificate identity of the release
-# workflow for that version's tag, or of a release started from the Actions
-# tab (signed as the run on main, ADR-0079). The same expression as in
-# get.sh; deploy/supply-chain/sign_plan.py holds the general policy.
+# workflow at that version's tag (ADR-0079). Only v0.1.0-rc.3, rc.4 and
+# v0.1.0, which were started from the Actions tab, also accept the run on
+# main. The same expression as in get.sh and as "sign_plan.py policy
+# --release <tag>".
 release_identity_regexp() {
-  local tag=v${1#v}
-  printf '^https://github\\.com/zerorayhq/zeroray/\\.github/workflows/release\\.yml@refs/(tags/%s|heads/main)$' "${tag//./\\.}"
+  local tag=v${1#v} ref
+  ref="tags/${tag//./\\.}"
+  # Signed from main before ADR-0079's amendment of 2026-12-23; the same list
+  # as LEGACY_MAIN_RELEASES in deploy/supply-chain/sign_plan.py.
+  case "$tag" in
+    v0.1.0-rc.3 | v0.1.0-rc.4 | v0.1.0) ref="($ref|heads/main)" ;;
+  esac
+  printf '^https://github\\.com/zerorayhq/zeroray/\\.github/workflows/release\\.yml@refs/%s$' "$ref"
 }
 
 signature_skip_warning() {

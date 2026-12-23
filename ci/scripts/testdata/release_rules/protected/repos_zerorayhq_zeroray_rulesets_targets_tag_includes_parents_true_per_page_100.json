@@ -1,0 +1,21 @@
+[
+  {
+    "id": 29888129,
+    "name": "release tags",
+    "target": "tag",
+    "source_type": "Repository",
+    "source": "zerorayhq/zeroray",
+    "enforcement": "active",
+    "node_id": "RRS_lACqUmVwb3NpdG9yec5YPwYvzgHIDoE",
+    "_links": {
+      "self": {
+        "href": "https://api.github.com/repos/zerorayhq/zeroray/rulesets/29888129"
+      },
+      "html": {
+        "href": "https://github.com/zerorayhq/zeroray/rules/29888129"
+      }
+    },
+    "created_at": "2026-12-18T08:50:29.038Z",
+    "updated_at": "2026-12-18T08:50:29.085Z"
+  }
+]

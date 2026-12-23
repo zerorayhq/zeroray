@@ -1,0 +1,1 @@
+Responses of the GitHub REST API for ci/scripts/release_rules.py (test_release_rules.py). unprotected-main: recorded on 2026-12-23 (tag ruleset active, main unprotected). protected: the same tag ruleset, and the rules on main written by hand in the documented response format.
