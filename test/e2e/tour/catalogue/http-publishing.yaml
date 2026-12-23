@@ -186,3 +186,20 @@ features:
     expect:
       - The page loads with the right bundle and fails with an error page with the wrong one, while verification stays on.
     spec: scenarios/http-publishing/upstream-ca-bundle.spec.ts
+
+  - id: http-publishing.target-redirect-rewritten
+    title: A redirect from the target to its own internal address takes the browser to the application's public host
+    requirements: [FR-ACC-02]
+    status: planned
+    level: full
+    roles: [user-allowed]
+    needs: [echo-target]
+    covers: {}
+    given: The profile names the tour kit's echo target (kit echo), published with the default Host (its target host name).
+    steps:
+      - The allowed user opens a path of the echo application that redirects to the Host the target received, over plain HTTP.
+      - The user opens a path that redirects to another host.
+    expect:
+      - The first redirect points at https and the application's public hostname with the same path and query, and the browser lands there.
+      - The redirect to the other host is unchanged.
+    note: The tour kit's echo target (WS13, test/e2e/cmd/tourkit) has no endpoint that redirects to the Host it receives yet. Covered by Go tests until then (TestRewriteURL_FR_ACC_02, TestRewriteHeaders_FR_ACC_02, TestServeRewritesRedirects_FR_ACC_02 and TestRedirectToTargetHostRewritten, ADR-0087).

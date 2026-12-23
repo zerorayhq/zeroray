@@ -5,7 +5,8 @@
 // section 8.3: ZeroRay cookies never reach the target, target cookies stay
 // host-only on the application hostname, client-supplied identity and
 // forwarding headers are replaced, and hop-by-hop headers are dropped.
-// WebSocket upgrades and server-sent events pass through.
+// Redirects to the target's own origin are rewritten to the application's
+// public origin (ADR-0087). WebSocket upgrades and server-sent events pass through.
 package httpproxy
 
 import (
@@ -40,6 +41,11 @@ type Target struct {
 	Transport http.RoundTripper
 	// Host is the Host header sent to the target.
 	Host string
+	// PublicOrigin is the application's public origin,
+	// `https://<application host>[:port]`. When set, absolute URLs in
+	// Location, Content-Location and Refresh that name Host or the
+	// application host are rewritten to it (ADR-0087).
+	PublicOrigin string
 	// MaxRequestBytes limits the request body; 0 means unlimited.
 	MaxRequestBytes int64
 	// Identity, when set, is injected as identity headers.
@@ -57,6 +63,15 @@ func Serve(w http.ResponseWriter, r *http.Request, t Target) {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, t.MaxRequestBytes)
+	}
+	var origins *originRewriter
+	if t.PublicOrigin != "" {
+		pub := strings.TrimPrefix(t.PublicOrigin, "https://")
+		pubHost := pub
+		if a, ok := parseAuthority(pub); ok {
+			pubHost = a.host
+		}
+		origins = newOriginRewriter(t.PublicOrigin, t.Host, pubHost)
 	}
 	rp := &httputil.ReverseProxy{
 		Transport: t.Transport,
@@ -87,6 +102,7 @@ func Serve(w http.ResponseWriter, r *http.Request, t Target) {
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			RewriteSetCookies(resp.Header)
+			origins.rewriteHeaders(resp.Header)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {

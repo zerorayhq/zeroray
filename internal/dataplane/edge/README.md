@@ -14,7 +14,7 @@ proxy into tunnel streams.
 | `portal.go`, `session.go`, `seal.go` | Portal API, cookies, CSRF, handoff tickets (ADR-0022) |
 | `accessrequests.go` | Time-limited access requests (ADR-0069): the four IF-6 operations relayed to the Edge API `AccessRequestService` |
 | `handoff.go` | Handoff binding cookie on application hosts, sealed login state (ADR-0043) |
-| `apphost.go` | Application hostnames, reserved `/.zeroray/` paths, built-in denied and error pages |
+| `apphost.go` | Application hostnames, reserved `/.zeroray/` paths, built-in denied and error pages, the public origin for redirect rewriting (ADR-0087) |
 | `enroll.go` | IF-4 enrollment and renewal relay on the tunnel hostname |
 | `tunnels.go` | `TunnelServer` interface implemented by WS5 |
 | `remote.go` | Mounts the WS6 IF-7 remote session channel (`../remote`) on the portal host under `/remote/v1/` |

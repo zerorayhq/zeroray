@@ -3,6 +3,7 @@ package edge
 import (
 	"errors"
 	"html/template"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -57,10 +58,11 @@ func (e *Edge) serveApplication(w http.ResponseWriter, r *http.Request, cfg *Con
 		return
 	}
 	t := httpproxy.Target{
-		Transport: e.withLatency(g.Transport()),
-		Host:      host,
-		ErrorPage: e.errorPage,
-		Logger:    e.logger,
+		Transport:    e.withLatency(g.Transport()),
+		Host:         host,
+		PublicOrigin: publicOrigin(r, host),
+		ErrorPage:    e.errorPage,
+		Logger:       e.logger,
 	}
 	if h := app.GetHttp(); h != nil {
 		t.MaxRequestBytes = h.GetMaxRequestBytes()
@@ -77,6 +79,20 @@ func (e *Edge) serveApplication(w http.ResponseWriter, r *http.Request, cfg *Con
 		}
 	}
 	httpproxy.Serve(w, r, t)
+}
+
+// publicOrigin is the origin the browser used for the application host:
+// https, the application hostname and the port of the request's Host when
+// it is not 443 (ADR-0087). A port that is not a number from 1 to 65535 is
+// dropped, so a crafted Host header cannot put other text into the origin.
+func publicOrigin(r *http.Request, host string) string {
+	o := "https://" + host
+	if _, p, err := net.SplitHostPort(r.Host); err == nil && p != "" && p != "443" {
+		if n, err := strconv.Atoi(p); err == nil && n >= 1 && n <= 65535 && strconv.Itoa(n) == p {
+			o += ":" + p
+		}
+	}
+	return o
 }
 
 // redirectToPortal sends the browser to the portal host, which logs the

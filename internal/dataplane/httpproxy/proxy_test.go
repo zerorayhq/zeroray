@@ -205,6 +205,52 @@ func TestServeLimits(t *testing.T) {
 	}
 }
 
+// TestServeRewritesRedirects_FR_ACC_02 covers FR-ACC-02 (ADR-0087, #48):
+// a redirect from the target to its own host reaches the browser on the
+// public origin; redirects elsewhere and the body are unchanged.
+func TestServeRewritesRedirects_FR_ACC_02(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/own":
+			// A target that builds its redirect from the Host header.
+			w.Header().Set("Location", "http://"+r.Host+"/login?next=%2Fown")
+			w.WriteHeader(http.StatusFound)
+			_, _ = io.WriteString(w, "see http://"+r.Host+"/login")
+		default:
+			http.Redirect(w, r, "https://idp.example.test/auth", http.StatusFound)
+		}
+	}))
+	defer backend.Close()
+	target := httpproxy.Target{
+		Transport:    hostTransport{addr: backend.Listener.Addr().String()},
+		Host:         "crm.internal.test",
+		PublicOrigin: "https://crm.example.test",
+	}
+
+	rec := httptest.NewRecorder()
+	httpproxy.Serve(rec, httptest.NewRequest(http.MethodGet, "https://crm.example.test/own", nil), target)
+	if got := rec.Header().Get("Location"); got != "https://crm.example.test/login?next=%2Fown" {
+		t.Errorf("own redirect Location = %q", got)
+	}
+	if got := rec.Body.String(); got != "see http://crm.internal.test/login" {
+		t.Errorf("body changed: %q", got)
+	}
+
+	rec = httptest.NewRecorder()
+	httpproxy.Serve(rec, httptest.NewRequest(http.MethodGet, "https://crm.example.test/idp", nil), target)
+	if got := rec.Header().Get("Location"); got != "https://idp.example.test/auth" {
+		t.Errorf("foreign redirect Location = %q", got)
+	}
+
+	// Without a public origin nothing is rewritten.
+	target.PublicOrigin = ""
+	rec = httptest.NewRecorder()
+	httpproxy.Serve(rec, httptest.NewRequest(http.MethodGet, "https://crm.example.test/own", nil), target)
+	if got := rec.Header().Get("Location"); got != "http://crm.internal.test/login?next=%2Fown" {
+		t.Errorf("Location without public origin = %q", got)
+	}
+}
+
 // hostTransport sends every request to addr, like a tunnel stream transport.
 type hostTransport struct{ addr string }
 
