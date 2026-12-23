@@ -148,7 +148,7 @@ base=https://github.com/zerorayhq/zeroray/releases/download/$TAG
 for f in get.sh SHA256SUMS SHA256SUMS.sigstore.json; do curl -fsSLO "$base/$f"; done
 cosign verify-blob --bundle SHA256SUMS.sigstore.json \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp "^https://github\.com/zerorayhq/zeroray/\.github/workflows/release\.yml@refs/(tags/${TAG//./\\.}|heads/main)\$" \
+  --certificate-identity "https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@refs/tags/$TAG" \
   SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS   # must print "get.sh: OK"
 ```
@@ -174,8 +174,9 @@ Before anything is unpacked or run, `get.sh`
 1. downloads the release assets `SHA256SUMS` and `SHA256SUMS.sigstore.json` and checks the Sigstore bundle with
    cosign (ADR-0079): the certificate must come from Sigstore's public Fulcio for the issuer
    `https://token.actions.githubusercontent.com` with the identity of ZeroRay's release workflow at the tag
-   `VERSION` (`https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@refs/tags/<VERSION>`, or
-   `...@refs/heads/main` for a release started from the Actions tab, as v0.1.0 was), and the signature must be
+   `VERSION` (`https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@refs/tags/<VERSION>`; only
+   v0.1.0-rc.3, rc.4 and v0.1.0, which were started from the Actions tab, are signed as `...@refs/heads/main`
+   and accepted with that identity), and the signature must be
    in the public Rekor log;
 2. downloads `zeroray-<version>-linux-<arch>.tar.gz` and checks it against the sha256 that the verified
    `SHA256SUMS` lists for it;
@@ -235,12 +236,15 @@ with the downloaded release files:
 
 ```sh
 cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
-  --certificate-identity-regexp '^https://github\.com/zerorayhq/zeroray/\.github/workflows/release\.yml@refs/(tags/v<version>|heads/main)$' \
+  --certificate-identity 'https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@refs/tags/v<version>' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com    # add --trusted-root trusted_root.json offline
 sha256sum -c --ignore-missing SHA256SUMS
 ```
 
-or, from a checkout of the release tag, `deploy/supply-chain/verify.sh --sums SHA256SUMS`, which does both. To
+v0.1.0 was started from the Actions tab and is signed as
+`https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@refs/heads/main`; use that identity for it
+(ADR-0079, amendment of 2026-12-23). Or, from a checkout of `main` or a later release tag,
+`deploy/supply-chain/verify.sh --release v<version> --sums SHA256SUMS`, which does both and knows that exception. To
 also tie the bundle's ZeroRay images to the signed image digests, see
 [install.md](../../docs/operations/install.md#check-the-images-of-a-single-node-bundle). After that, copy the
 archive to the server and run the installer with `ZERORAY_SKIP_SIGNATURE=1` if the signature files are not

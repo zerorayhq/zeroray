@@ -390,12 +390,32 @@ json() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 # --- settings and host checks -------------------------------------------
 
 # release_identity_regexp <version>: the certificate identity of the release
-# workflow for that version's tag, or of a release started from the Actions
-# tab (signed as the run on main, ADR-0079). The same expression as in
-# get.sh; deploy/supply-chain/sign_plan.py holds the general policy.
+# workflow at that version's tag (ADR-0079). Only v0.1.0-rc.3, rc.4 and
+# v0.1.0, which were started from the Actions tab, also accept the run on
+# main. The same expression as in get.sh and as "sign_plan.py policy
+# --release <tag>".
 release_identity_regexp() {
-  local tag=v${1#v}
-  printf '^https://github\\.com/zerorayhq/zeroray/\\.github/workflows/release\\.yml@refs/(tags/%s|heads/main)$' "${tag//./\\.}"
+  local tag=v${1#v} ref
+  ref="tags/${tag//./\\.}"
+  # Signed from main before ADR-0079's amendment of 2026-12-23; the same list
+  # as LEGACY_MAIN_RELEASES in deploy/supply-chain/sign_plan.py.
+  case "$tag" in
+    v0.1.0-rc.3 | v0.1.0-rc.4 | v0.1.0) ref="($ref|heads/main)" ;;
+  esac
+  printf '^https://github\\.com/zerorayhq/zeroray/\\.github/workflows/release\\.yml@refs/%s$' "$ref"
+}
+
+# legacy_sums_sha256 <version>: the sha256 of the SHA256SUMS that a release
+# signed from main published (ADR-0079, amendment of 2026-12-23), else
+# nothing. Release assets can be replaced, and the run on main is accepted
+# for these releases, so their SHA256SUMS is pinned; the same values as
+# LEGACY_MAIN_SUMS in deploy/supply-chain/sign_plan.py.
+legacy_sums_sha256() {
+  case "v${1#v}" in
+    v0.1.0-rc.3) echo 16895730fbd06d8a23f67e0136aa702f22e379d5064bf2056efe08daf6b15d83 ;;
+    v0.1.0-rc.4) echo af04bc3250e8b6f2abdf8f9e5dc369fadde48fa14b7cfce84d749dbf16f97316 ;;
+    v0.1.0) echo e86670668abd9a6472ca5f01cb09b69eaa31d6651f9af95b5b9622ab6233cd43 ;;
+  esac
 }
 
 signature_skip_warning() {
@@ -409,7 +429,7 @@ signature_skip_warning() {
 # verify_release_signature: the signed release SHA256SUMS next to the
 # unpacked bundle (see the top of this file).
 verify_release_signature() {
-  local rel name sums sig archive version cosign want inner args out
+  local rel name sums sig archive version cosign want inner args out pin
   rel=$(dirname "$HERE")
   name=$(basename "$HERE")
   sums=$rel/SHA256SUMS sig=$rel/SHA256SUMS.sigstore.json archive=$rel/$name.tar.gz
@@ -443,6 +463,9 @@ verify_release_signature() {
   log "checking the release signature of $sums (release workflow of v${version#v})"
   "$cosign" "${args[@]}" "$sums" >&2 \
     || die "$sums has no valid signature of ZeroRay's release workflow (cosign's error above). Without access to tuf-repo-cdn.sigstore.dev, set COSIGN_TRUSTED_ROOT (guide)"
+  pin=$(legacy_sums_sha256 "$version")
+  [[ -z "$pin" || "$(sha256sum "$sums" | cut -d' ' -f1)" == "$pin" ]] \
+    || die "$sums is not the SHA256SUMS that release v${version#v} published (pinned sha256 $pin)"
   want=$(awk -v n="$name.tar.gz" '(NF == 2 && ($2 == n || $2 == "*" n)) { print $1 }' "$sums")
   [[ "$want" =~ ^[0-9a-f]{64}$ ]] || die "the signed $sums does not list $name.tar.gz exactly once"
   [[ "$(sha256sum "$archive" | cut -d' ' -f1)" == "$want" ]] \

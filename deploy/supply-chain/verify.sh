@@ -2,7 +2,7 @@
 # Verifies the keyless signatures of the release images, their SBOMs and other
 # release artifacts such as the Helm chart (ADR-0048, ADR-0079).
 #
-#   deploy/supply-chain/verify.sh [--sboms <dir>] [--sums <SHA256SUMS>] [<image-ref>...] [-- <artifact-ref>...]
+#   deploy/supply-chain/verify.sh [--release <tag>] [--sboms <dir>] [--sums <SHA256SUMS>] [<image-ref>...] [-- <artifact-ref>...]
 #
 # Every <image-ref> must be a multi-platform index: the signature of the index
 # and of every platform image in PLATFORMS is checked. An <artifact-ref> after
@@ -37,8 +37,14 @@
 #
 # The policy: a certificate from Sigstore's public Fulcio for the issuer
 # https://token.actions.githubusercontent.com whose identity is ZeroRay's
-# release workflow (the regular expression of sign_plan.py), and
-# an entry in the public Rekor log, which cosign checks by default.
+# release workflow at a release tag (the regular expression of sign_plan.py),
+# and an entry in the public Rekor log, which cosign checks by default.
+#
+# With --release <tag> only that release's tag identity is accepted. The
+# releases signed from main before ADR-0079's amendment of 2026-12-23
+# (sign_plan.py LEGACY_MAIN_RELEASES: v0.1.0-rc.3, v0.1.0-rc.4, v0.1.0)
+# verify only this way: for them the identity of the run on main is accepted
+# as well.
 #
 #   COSIGN_CERTIFICATE_IDENTITY  exact identity instead of the regular
 #                                expression; the release job sets it to its
@@ -50,17 +56,19 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/tools.sh"
 
 usage() {
-  echo "usage: $0 [--sboms <dir>] [--sums <SHA256SUMS>] [--bundle <dir>] [<image-ref>...] [-- <artifact-ref>...]" >&2
+  echo "usage: $0 [--release <tag>] [--sboms <dir>] [--sums <SHA256SUMS>] [--bundle <dir>] [<image-ref>...] [-- <artifact-ref>...]" >&2
   exit 2
 }
 sboms=
 sums=
 bundle=
-while [[ "${1:-}" == --sboms || "${1:-}" == --sums || "${1:-}" == --bundle ]]; do
+release=
+while [[ "${1:-}" == --sboms || "${1:-}" == --sums || "${1:-}" == --bundle || "${1:-}" == --release ]]; do
   [[ $# -ge 2 ]] || usage
   case "$1" in
     --sboms) sboms=$2 ;;
     --sums) sums=$2 ;;
+    --release) release=$2 ;;
     *) bundle=$2 ;;
   esac
   shift 2
@@ -79,7 +87,8 @@ if [[ -n "$bundle" ]]; then
   [[ -s "$bundle/images/images.txt" && -s "$bundle/SHA256SUMS" ]] \
     || sc_die "$bundle is not an unpacked single-node bundle (images/images.txt or SHA256SUMS missing)"
 fi
-IDENTITY_REGEXP=$(python3 "$SUPPLY_CHAIN_DIR/sign_plan.py" policy --field identity-regexp)
+IDENTITY_REGEXP=$(python3 "$SUPPLY_CHAIN_DIR/sign_plan.py" policy --field identity-regexp ${release:+--release "$release"}) \
+  || sc_die "--release $release is not a release tag"
 OIDC_ISSUER=$(python3 "$SUPPLY_CHAIN_DIR/sign_plan.py" policy --field oidc-issuer)
 if [[ -n "${COSIGN_CERTIFICATE_IDENTITY:-}" ]]; then
   identity=(--certificate-identity "$COSIGN_CERTIFICATE_IDENTITY")
@@ -99,6 +108,14 @@ verify_blob() {
 
 if [[ -n "$sums" ]]; then
   verify_blob "$sums"
+  # A release signed from main must present the SHA256SUMS it published
+  # (sign_plan.py LEGACY_MAIN_SUMS).
+  if [[ -n "$release" ]]; then
+    pin=$(python3 "$SUPPLY_CHAIN_DIR/sign_plan.py" policy --field legacy-sums-sha256 --release "$release") \
+      || sc_die "--release $release is not a release tag"
+    [[ -z "$pin" || "$(sha256sum "$sums" | cut -d' ' -f1)" == "$pin" ]] \
+      || sc_die "$sums is not the SHA256SUMS that $release published (pinned sha256 $pin)"
+  fi
   sums_dir=$(dirname "$sums") sums_name=$(basename "$sums")
   declare -A listed=()
   total=0 checked=0

@@ -41,12 +41,15 @@ verification failure fails the release. Verification policy (what `verify.sh` ap
 
 ```sh
 cosign verify <image>@sha256:<digest> \
-  --certificate-identity-regexp '^https://github\.com/zerorayhq/zeroray/\.github/workflows/release\.yml@refs/(tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?|heads/main)$' \
+  --certificate-identity-regexp '^https://github\.com/zerorayhq/zeroray/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 `COSIGN_CERTIFICATE_IDENTITY` makes `verify.sh` check one exact identity instead; the release job sets it to its
-own.
+own. `verify.sh --release <tag>` accepts only that release's tag identity. Releases run only from their tag
+(ADR-0079, amendment of 2026-12-23); v0.1.0-rc.3, v0.1.0-rc.4 and v0.1.0 were signed as the run on `main` and
+verify only with `--release` naming one of them (`sign_plan.py` `LEGACY_MAIN_RELEASES`), which accepts
+`release.yml@refs/heads/main` for exactly that release.
 
 Release checksums (issue #226): after the last asset exists, the release job moves every file it uploads into
 `bin/release`, `release_sums.py write` writes `SHA256SUMS` over exactly those files (the static binaries, the

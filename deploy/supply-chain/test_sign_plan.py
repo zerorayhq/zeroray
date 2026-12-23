@@ -193,15 +193,66 @@ class PolicyTest(unittest.TestCase):
     def test_identity_regexp_accepts_release_runs_only_supply_chain(self):
         rx = re.compile(sign_plan.IDENTITY_REGEXP)
         base = "https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@"
-        for ok in ("refs/tags/v0.1.0", "refs/tags/v1.2.3-rc.1", "refs/heads/main"):
+        for ok in ("refs/tags/v0.1.0", "refs/tags/v1.2.3-rc.1"):
             self.assertTrue(rx.match(base + ok), ok)
         for bad in (base + "refs/heads/feature", base + "refs/tags/x0.1.0", base + "refs/tags/v0.1",
-                    base + "refs/pull/1/merge", base + "refs/heads/main2",
+                    base + "refs/pull/1/merge", base + "refs/heads/main2", base + "refs/heads/main",
                     "https://github.com/zerorayhq/zeroray/.github/workflows/ci.yml@refs/heads/main",
                     "https://github.com/other/zeroray/.github/workflows/release.yml@refs/tags/v0.1.0",
                     "https://github.com/zerorayhq/zerorayXgithub/workflows/release.yml@refs/tags/v0.1.0",
                     "https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@refs/tags/v0.1.0x/y z"):
             self.assertIsNone(rx.match(bad), bad)
+
+    def test_main_identity_only_for_named_legacy_releases_ADR_0079(self):
+        # ADR-0079 amendment of 2026-12-23 (issue #353): releases run only from
+        # their tag; the three releases signed from main verify with the main
+        # identity only when the release being verified is named.
+        base = "https://github.com/zerorayhq/zeroray/.github/workflows/release.yml@refs/"
+        self.assertEqual(sign_plan.LEGACY_MAIN_RELEASES, ("v0.1.0-rc.3", "v0.1.0-rc.4", "v0.1.0"))
+        self.assertEqual(sign_plan.identity_regexp(), sign_plan.IDENTITY_REGEXP)
+        for release in ("v0.1.0", "0.1.0", "v0.1.0-rc.3", "v0.1.0-rc.4"):
+            rx = re.compile(sign_plan.identity_regexp(release))
+            tag = "v" + release.lstrip("v")
+            self.assertTrue(rx.match(base + "tags/" + tag), release)
+            self.assertTrue(rx.match(base + "heads/main"), release)
+            self.assertIsNone(rx.match(base + "tags/v0.1.1"), release)
+        for release in ("v0.1.0-rc.1", "v0.1.0-rc.5", "v0.1.1", "v1.0.0", "v1.0.0-rc.1", "v0.1.0-rc.30"):
+            rx = re.compile(sign_plan.identity_regexp(release))
+            self.assertTrue(rx.match(base + "tags/" + release), release)
+            for bad in ("heads/main", "tags/v0.1.0", "tags/" + release + "x", "tags/" + release.replace(".", "x")):
+                self.assertIsNone(rx.match(base + bad), f"{release}: {bad}")
+        for bad in ("main", "v1.0", "v1.0.0+build", "v1.0.0 ", "refs/tags/v1.0.0", ""):
+            with self.assertRaises(sign_plan.PlanError, msg=bad):
+                sign_plan.identity_regexp(bad)
+
+    def test_legacy_sums_pinned_for_main_releases_only_ADR_0079(self):
+        # A release signed from main must present the SHA256SUMS it published:
+        # assets can be replaced and the main identity is accepted for it.
+        self.assertEqual(set(sign_plan.LEGACY_MAIN_SUMS), set(sign_plan.LEGACY_MAIN_RELEASES))
+        for tag, pin in sign_plan.LEGACY_MAIN_SUMS.items():
+            self.assertRegex(pin, r"^[0-9a-f]{64}$")
+            self.assertEqual(sign_plan.legacy_sums_sha256(tag), pin)
+            self.assertEqual(sign_plan.legacy_sums_sha256(tag[1:]), pin)
+        for tag in ("v0.1.1", "v1.0.0", "v0.1.0-rc.5"):
+            self.assertEqual(sign_plan.legacy_sums_sha256(tag), "")
+        with self.assertRaises(sign_plan.PlanError):
+            sign_plan.legacy_sums_sha256("main")
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = sign_plan.main(["policy", "--field", "legacy-sums-sha256"])
+        self.assertEqual(rc, 1)
+        self.assertIn("needs --release", err.getvalue())
+
+    def test_policy_cli_release_ADR_0079(self):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = sign_plan.main(["policy", "--field", "identity-regexp", "--release", "v0.1.0"])
+        self.assertEqual((rc, out.getvalue()), (0, sign_plan.identity_regexp("v0.1.0") + "\n"), err.getvalue())
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = sign_plan.main(["policy", "--field", "identity-regexp", "--release", "main"])
+        self.assertEqual((rc, out.getvalue()), (1, ""))
+        self.assertIn("is not a release tag", err.getvalue())
 
     def test_documented_command_matches_policy(self):
         # The operator documentation and the README show the exact policy
@@ -391,6 +442,36 @@ class ScriptsTest(unittest.TestCase):
         self.assertEqual(cos[0][6:], ["--bundle", os.path.join(d, "images.txt.sigstore.json"),
                                       os.path.join(d, "images.txt")])
         self.assertEqual(cos[-1][-1], self.chart)
+
+    def test_verify_release_narrows_identity_and_allows_main_for_legacy_only_ADR_0079(self):
+        d = self.verified_sboms()
+        for release in ("v0.1.0", "v0.2.0-rc.1"):
+            if os.path.exists(self.calls):
+                os.remove(self.calls)
+            res = self.run_script("verify.sh", "--release", release, "--sboms", d, f"{PREFIX}/ray:0.1.0")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            cos = [c for c in self.calls_made() if c[0] == "cosign"]
+            self.assertTrue(cos)
+            for c in cos:
+                self.assertEqual(c[2:4], ["--certificate-identity-regexp", sign_plan.identity_regexp(release)])
+        res = self.run_script("verify.sh", "--release", "main", "--sboms", d, f"{PREFIX}/ray:0.1.0")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("not a release tag", res.stderr)
+
+    def test_verify_sums_of_legacy_release_must_be_the_published_one_ADR_0079(self):
+        d = tempfile.mkdtemp(dir=self.tmp.name)
+        sums = os.path.join(d, "SHA256SUMS")
+        with open(os.path.join(d, "a.tar.gz"), "w") as fh:
+            fh.write("a\n")
+        with open(sums, "w") as fh:
+            fh.write(digest("a\n").split(":", 1)[1] + "  a.tar.gz\n")
+        with open(sums + ".sigstore.json", "w") as fh:
+            fh.write("{}\n")
+        res = self.run_script("verify.sh", "--release", "v0.1.0", "--sums", sums)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("is not the SHA256SUMS that v0.1.0 published", res.stderr)
+        res = self.run_script("verify.sh", "--release", "v0.2.0", "--sums", sums)
+        self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_verify_swapped_sboms_fail_although_each_has_a_bundle_supply_chain(self):
         # Swapping two SBOM files together with their bundles keeps every

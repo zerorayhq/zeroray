@@ -5,24 +5,21 @@
 # docs/releases/<tag>.md.
 name: Release
 
+# A release starts only when a maintainer pushes its tag v<SemVer>; the tag
+# ruleset lets only the repository admin create, move or delete v* tags. The
+# workflow never creates a tag. workflow_dispatch only re-runs the release of
+# an existing tag and must be started from that tag (choose the tag, not a
+# branch, in "Use workflow from"), so the signing identity is always
+# release.yml@refs/tags/v<SemVer> (ADR-0079, amendment of 2026-12-23).
 on:
   push:
     tags: ["v*"]
-  # A maintainer can also start a release from the Actions tab: the job tags
-  # the head of main with the given tag first. A tag pushed by the job itself
-  # does not start a second run.
   workflow_dispatch:
-    inputs:
-      tag:
-        description: Release tag on the head of main, for example v0.1.0
-        required: true
 
+# Only the release job gets write access (control OP-14,
+# ci/scripts/check_workflow_permissions.py).
 permissions:
-  contents: write
-  packages: write
-  # Keyless signing (ADR-0079): cosign exchanges the job's OpenID Connect
-  # token for a short-lived Sigstore certificate of this workflow's identity.
-  id-token: write
+  contents: read
 
 env:
   REGISTRY: ghcr.io
@@ -30,9 +27,9 @@ env:
 
 jobs:
   # The checks the release job repeats, before the release gate spends two
-  # hours on a run that would be refused anyway: a valid tag, a manual run
-  # from main, an existing tag on the commit the gate will test, release
-  # notes, and the commit on main.
+  # hours on a run that would be refused anyway: a run from a valid tag,
+  # release notes, the commit on main, and the repository rules that bound
+  # the signing identity (the v* tag ruleset and the protection of main).
   preflight:
     name: Release preflight
     runs-on: ubuntu-24.04
@@ -43,23 +40,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Check tag, branch, notes and main
-        env:
-          TAG: ${{ inputs.tag || github.ref_name }}
+      - name: Check tag, notes and main
         run: |
+          [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF" = "refs/tags/$GITHUB_REF_NAME" ] || {
+            echo "::error::A release runs only from its tag: push the tag v<version>, or re-run an existing tag by starting the workflow from that tag (not from $GITHUB_REF)."; exit 1; }
+          TAG=$GITHUB_REF_NAME
           ci/scripts/release_meta.py "$TAG" >/dev/null
           . <(ci/scripts/release_meta.py "$TAG")
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            [ "$GITHUB_REF_NAME" = main ] || { echo "::error::Start a manual release from main."; exit 1; }
-            if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
-              git fetch --quiet origin "refs/tags/$TAG:refs/tags/$TAG"
-              [ "$(git rev-parse "$TAG^{commit}")" = "$GITHUB_SHA" ] || {
-                echo "::error::tag $TAG points to $(git rev-parse "$TAG^{commit}"), not to the head of main ($GITHUB_SHA); push the tag again to re-run its release"; exit 1; }
-            fi
-          fi
           [ -f "$RELEASE_NOTES" ] || { echo "::error::The tag has no release notes: add $RELEASE_NOTES and tag again."; exit 1; }
           git fetch --quiet origin main
           git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD || { echo "::error::$TAG is not on main"; exit 1; }
+      # Release evidence (issue #353): the active rules on main and on the
+      # tag, read from the public rulesets API with this job's read-only
+      # token. A missing rule fails the run and names the setting.
+      - name: Check the tag ruleset and the protection of main (ADR-0079)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ci/scripts/release_rules.py --repo "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME" --summary "$GITHUB_STEP_SUMMARY"
 
   # Release gate (NFR-QA-02, issue #158): the feature tour on k3d with every
   # non-passing feature failing the run, and the nightly workflow's scoped
@@ -81,9 +78,19 @@ jobs:
 
   release:
     needs: [tour-gate, nightly-gate]
+    # The preflight already refused any other ref; this keeps the signing job
+    # off branches even if the preflight changes (ADR-0079).
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     environment: release
+    permissions:
+      contents: write
+      packages: write
+      # Keyless signing (ADR-0079): cosign exchanges the job's OpenID Connect
+      # token for a short-lived Sigstore certificate of this workflow's
+      # identity, release.yml@refs/tags/<tag>.
+      id-token: write
     steps:
       - name: Free disk space
         # Multi-arch images and two bundles need more than the hosted runner's
@@ -106,38 +113,17 @@ jobs:
           # Pinned: the chart step reads the "Digest:" line of helm push
           # (the same Helm as deploy/single-node/build-bundle.sh).
           version: v3.19.0
-      - name: Tag the head of main (manual runs)
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          TAG: ${{ inputs.tag }}
-        run: |
-          ci/scripts/release_meta.py "$TAG" >/dev/null
-          [ "$GITHUB_REF_NAME" = main ] || { echo "Start a manual release from main."; exit 1; }
-          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
-            # Re-run of a release whose tag exists: build the tagged commit,
-            # but only if it is the commit the release gate just tested.
-            git fetch origin "refs/tags/$TAG:refs/tags/$TAG"
-            if [ "$(git rev-parse "$TAG^{commit}")" != "$GITHUB_SHA" ]; then
-              echo "::error::tag $TAG points to $(git rev-parse "$TAG^{commit}"), not to the head of main ($GITHUB_SHA) that the release gate tested; push the tag again to re-run its release" >&2
-              exit 1
-            fi
-            git checkout --detach "$TAG"
-            echo "REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
-          else
-            git tag "$TAG" "$GITHUB_SHA"
-            git push origin "refs/tags/$TAG"
-          fi
       - name: Release metadata
         id: meta
-        env:
-          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          [ "$GITHUB_REF" = "refs/tags/$GITHUB_REF_NAME" ] || { echo "A release runs only from its tag, not from $GITHUB_REF."; exit 1; }
+          TAG=$GITHUB_REF_NAME
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
           ci/scripts/release_meta.py "$TAG" | tee -a "$GITHUB_ENV"
           . <(ci/scripts/release_meta.py "$TAG")
           [ -f "$RELEASE_NOTES" ] || { echo "The tag has no release notes: add $RELEASE_NOTES and tag again."; exit 1; }
           git fetch --quiet origin main
-          git merge-base --is-ancestor "${REVISION:-$GITHUB_SHA}" FETCH_HEAD || { echo "$TAG is not on main"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD || { echo "$TAG is not on main"; exit 1; }
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -210,7 +196,7 @@ jobs:
           for arch in amd64 arm64; do
             for b in dataplane ray; do
               CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath \
-                -ldflags "-s -w -X main.version=$RELEASE_VERSION -X main.revision=${REVISION:-$GITHUB_SHA}" \
+                -ldflags "-s -w -X main.version=$RELEASE_VERSION -X main.revision=$GITHUB_SHA" \
                 -o "bin/dist/zeroray-$b-linux-$arch" "./cmd/$b"
             done
           done

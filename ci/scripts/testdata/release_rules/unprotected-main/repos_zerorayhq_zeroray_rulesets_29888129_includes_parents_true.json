@@ -1,0 +1,49 @@
+{
+  "id": 29888129,
+  "name": "release tags",
+  "target": "tag",
+  "source_type": "Repository",
+  "source": "zerorayhq/zeroray",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "exclude": [],
+      "include": [
+        "refs/tags/v*"
+      ]
+    }
+  },
+  "rules": [
+    {
+      "type": "creation"
+    },
+    {
+      "type": "update"
+    },
+    {
+      "type": "deletion"
+    },
+    {
+      "type": "non_fast_forward"
+    }
+  ],
+  "node_id": "RRS_lACqUmVwb3NpdG9yec5YPwYvzgHIDoE",
+  "created_at": "2026-12-18T08:50:29.038Z",
+  "updated_at": "2026-12-18T08:50:29.085Z",
+  "bypass_actors": [
+    {
+      "actor_id": 5,
+      "actor_type": "RepositoryRole",
+      "bypass_mode": "always"
+    }
+  ],
+  "current_user_can_bypass": "always",
+  "_links": {
+    "self": {
+      "href": "https://api.github.com/repos/zerorayhq/zeroray/rulesets/29888129"
+    },
+    "html": {
+      "href": "https://github.com/zerorayhq/zeroray/rules/29888129"
+    }
+  }
+}
