@@ -33,11 +33,11 @@ copied in" without changing code.
 ## Decision
 
 1. **Base.** The control plane runtime is `gcr.io/distroless/cc-debian13:nonroot`, pinned by tag and the digest
-   of its multi-platform index (ADR-0048 decision 7) in `RUNTIME_IMAGE`. It provides glibc, libgcc, libstdc++,
+   of its multi-platform index (ADR-0048 decision 7) in the runtime stage's `FROM` line. It provides glibc, libgcc, libstdc++,
    OpenSSL 3 (`libssl3t64`), CA certificates, tzdata and the `nonroot` user (UID and GID 65532), and no shell or
    package manager. `base-debian13` was not chosen because it lacks libstdc++, which SoftHSM2 needs.
 2. **SoftHSM2 module from Debian, registered for the scan.** A build stage on `debian:trixie-slim`
-   (`SOFTHSM_IMAGE`, digest-pinned, not part of the image) installs `libsofthsm2` after `apt-get upgrade`, so
+   (Debian slim, digest-pinned, not part of the image) installs `libsofthsm2` after `apt-get upgrade`, so
    the module follows trixie's security updates at build time as before. It copies into the image the module
    (`/usr/lib/softhsm/libsofthsm2.so` and its target) and every shared library that `ldd` reports and the
    distroless base does not contain (today none: the base has all of them). For each Debian package that owns
@@ -75,7 +75,7 @@ copied in" without changing code.
    other image needs a shell for the drill. The restore script's `IMAGE` override must name a control plane
    image of this release or later.
 6. **No in-place upgrades of base packages.** The distroless base cannot run `apt-get upgrade`. A fixed
-   vulnerability in one of its packages needs a new `RUNTIME_IMAGE` digest (distroless images are rebuilt with
+   vulnerability in one of its packages needs a new digest of the distroless base (distroless images are rebuilt with
    Debian's security updates); until then the release scan blocks on a fixable HIGH or CRITICAL finding as
    ADR-0078 decides. The SoftHSM2 module itself still comes from an upgraded trixie stage.
 
@@ -93,8 +93,17 @@ copied in" without changing code.
   digest-pinned cc-debian13, if a chart container or a backup pod runs anything but the two programs from the
   control plane image, or if the ray image regains `apk`. `deploy/cmd/zeroray-tools` has its own tests,
   including a token initialization against a real SoftHSM2 when one is installed.
-- Base updates are a digest bump of `RUNTIME_IMAGE` (and of `SOFTHSM_IMAGE` for the module); no automation
-  proposes them yet.
+- Base updates are a digest bump of the distroless runtime stage (and of the Debian stage for the module).
+  Dependabot proposes them weekly (`.github/dependabot.yml`, ecosystem `docker`): every base image is written by
+  tag and digest in its `FROM` line, where Dependabot can read it (amendment of 2026-12-23).
 - The private ACME CA image (`deploy/acme-ca`, ADR-0056) keeps its Debian slim base: step-ca's init script and
   its ConfigMap update need a shell and curl. It is not part of finding F2's scope (the specification's
   release images of the three runtime components); hardening it the same way is possible later.
+
+## Amendment 2026-12-23: base images in FROM lines
+
+Dependabot's `docker` updates were configured for the image directories but never proposed an update: they
+read `FROM` lines and did not resolve the `*_IMAGE` build arguments that named the bases. Every Dockerfile now
+writes its base images by tag and digest directly in the `FROM` line, and `deploy` `TestImagesPinnedByDigest_SupplyChain` fails on a
+base image in a build argument or without tag and digest. The operator image and the tour kit image joined the
+Dependabot directories.

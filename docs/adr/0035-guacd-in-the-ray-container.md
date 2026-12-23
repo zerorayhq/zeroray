@@ -63,7 +63,7 @@ say how the two processes share one container, which base image carries guacd, o
 The upstream guacd 1.6.0 image is based on Alpine 3.18, which is past its end of life, with OpenSSL 1.1. The
 ray image no longer starts from it. `deploy/ray/Dockerfile` now builds guacd itself:
 
-- The base is a current Alpine release pinned by tag and digest (`ALPINE_IMAGE`); a base past its end of life
+- The base is a current Alpine release pinned by tag and digest in the `FROM` lines; a base past its end of life
   fails the release vulnerability scan (ADR-0078), because the end-of-life exception for `ray` is removed.
 - guacamole-server 1.6.0 is downloaded from the Apache release archive and checked against a pinned SHA-256.
   Alpine's FreeRDP 2, libssh2, libvncserver, Pango and OpenSSL 3 packages provide the protocol libraries.
@@ -84,7 +84,7 @@ ray image no longer starts from it. `deploy/ray/Dockerfile` now builds guacd its
   guacamole-server 1.6.0 supports, is follow-up issue #298.
 
 A new guacd release means new version and digest ARGs in the Dockerfile; a new Alpine release means a new
-`ALPINE_IMAGE` digest. Both are re-verified before they are changed.
+Alpine tag and digest in the `FROM` lines (Dependabot proposes them, ADR-0086 amendment of 2026-12-23). Both are re-verified before they are changed.
 
 ## Amendment of 2026-12-23: minimal runtime, not distroless (issue #255, threat model F2)
 

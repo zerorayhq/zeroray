@@ -17,9 +17,8 @@
 # The SSH, telnet and RDP daemons need root to switch to the logged-in user;
 # the VNC target drops to "demo" before it starts the display.
 
-ARG UBUNTU_IMAGE=docker.io/library/ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
 
-FROM ${UBUNTU_IMAGE} AS base
+FROM docker.io/library/ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b AS base
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 RUN useradd --create-home --shell /bin/bash --uid 1001 demo
 COPY --chmod=0555 target-entrypoint.sh /usr/local/bin/target-entrypoint

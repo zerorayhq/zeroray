@@ -41,8 +41,10 @@ updates:
       # Node.js type definitions follow the Node.js major used by the project (22).
       - dependency-name: "@types/node"
         update-types: [version-update:semver-major]
+  # Base images are written by tag and digest in the FROM lines, which is
+  # where Dependabot reads them (ADR-0086 amendment 2026-12-23).
   - package-ecosystem: docker
-    directories: [/cmd/controlplane, /cmd/dataplane, /cmd/ray, /deploy/acme-ca, /deploy/ray, /deploy/targets]
+    directories: [/cmd/controlplane, /cmd/dataplane, /cmd/operator, /cmd/ray, /deploy/acme-ca, /deploy/ray, /deploy/targets, /test/e2e/tour/kit]
     schedule: {interval: weekly}
     groups:
       base-images:

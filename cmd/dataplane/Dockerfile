@@ -6,12 +6,11 @@
 #
 #   docker buildx build -f cmd/dataplane/Dockerfile --platform linux/amd64,linux/arm64 .
 
-# Base images are pinned by tag and digest (ADR-0048 decision 7); update both
+# Base images are pinned by tag and digest in their FROM lines, where
+# Dependabot updates them (ADR-0048 decision 7); update both
 # together, the digest being that of the multi-platform image index.
-ARG GO_IMAGE=docker.io/library/golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50
-ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
-FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS build
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS build
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
@@ -36,7 +35,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 # (issue #40, ADR-0048).
 RUN --mount=type=cache,target=/go/pkg/mod ./image-licences.sh /out/licenses /out/dataplane
 
-FROM ${RUNTIME_IMAGE}
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 COPY --from=build /out/dataplane /usr/local/bin/dataplane
 COPY --from=build /out/licenses/ /licenses/
 USER nonroot:nonroot

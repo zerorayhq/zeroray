@@ -248,22 +248,14 @@ func TestDistrolessImages_NFR_OPS_01(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := string(b)
-	pinned := regexp.MustCompile(`(?m)^ARG RUNTIME_IMAGE=gcr\.io/distroless/cc-debian13:nonroot@sha256:[0-9a-f]{64}$`)
+	pinned := regexp.MustCompile(`(?m)^FROM gcr\.io/distroless/cc-debian13:nonroot@sha256:[0-9a-f]{64} AS runtime-base$`)
 	if !pinned.MatchString(d) {
-		t.Error("control plane RUNTIME_IMAGE is not gcr.io/distroless/cc-debian13:nonroot pinned by digest")
+		t.Error("the runtime-base stage is not gcr.io/distroless/cc-debian13:nonroot pinned by digest")
 	}
-	if !regexp.MustCompile(`(?m)^ARG SOFTHSM_IMAGE=\S+@sha256:[0-9a-f]{64}$`).MatchString(d) {
-		t.Error("SOFTHSM_IMAGE is not pinned by digest")
+	if !regexp.MustCompile(`(?m)^FROM \S+@sha256:[0-9a-f]{64} AS softhsm$`).MatchString(d) {
+		t.Error("the SoftHSM2 stage is not pinned by digest")
 	}
-	fromRE := regexp.MustCompile(`(?m)^FROM (?:--platform=\S+ )?(\S+)`)
-	for _, fm := range fromRE.FindAllStringSubmatch(d, -1) {
-		if !strings.HasPrefix(fm[1], "${") && strings.ContainsAny(fm[1], "/:@") {
-			t.Errorf("control plane Dockerfile: FROM %s is a literal image", fm[1])
-		}
-	}
-	if !strings.Contains(d, "FROM ${RUNTIME_IMAGE} AS runtime-base") {
-		t.Error("the runtime-base stage is not the distroless RUNTIME_IMAGE")
-	}
+	checkFromPinned(t, "cmd/controlplane/Dockerfile", d)
 	i := strings.LastIndex(d, "\nFROM ")
 	final := d[i:]
 	if !strings.HasPrefix(final, "\nFROM runtime-base\n") {
@@ -779,7 +771,7 @@ func TestRayImageGuacd_FR_CON_01(t *testing.T) {
 	// guacd is built from the pinned source release on a pinned, supported
 	// Alpine base (issue #256, threat model F13), not on the end-of-life
 	// upstream guacd image.
-	if !regexp.MustCompile(`ARG ALPINE_IMAGE=docker\.io/library/alpine:3\.\d+@sha256:[0-9a-f]{64}`).MatchString(d) {
+	if !regexp.MustCompile(`(?m)^FROM docker\.io/library/alpine:3\.\d+@sha256:[0-9a-f]{64} AS guacd-build$`).MatchString(d) {
 		t.Error("the guacd base is not pinned to an Alpine release and digest")
 	}
 	if !regexp.MustCompile(`ARG GUACAMOLE_SERVER_SHA256=[0-9a-f]{64}`).MatchString(d) || !regexp.MustCompile(`ARG LIBTELNET_SHA256=[0-9a-f]{64}`).MatchString(d) ||
@@ -2566,29 +2558,43 @@ func TestImagesPinnedByDigest_SupplyChain(t *testing.T) {
 	if _, err := render(t, "--set", "database.bundled.enabled=true", "--set", "images.postgresql.digest=sha256:short"); err == nil {
 		t.Error("malformed digest rendered, want an error")
 	}
-	argRE := regexp.MustCompile(`(?m)^ARG [A-Z_]+_IMAGE=(\S+)$`)
-	// Every FROM names a base image ARG or an earlier stage, never a literal
-	// image that could escape the digest check.
-	fromRE := regexp.MustCompile(`(?m)^FROM (?:--platform=\S+ )?(\S+)`)
-	for _, f := range []string{"deploy/acme-ca/Dockerfile", "deploy/ray/Dockerfile", "deploy/targets/Dockerfile"} {
+	// Every FROM names a base image by tag and digest, in the FROM line itself
+	// so that Dependabot can update it, or an earlier stage or build argument.
+	for _, f := range []string{"cmd/controlplane/Dockerfile", "cmd/dataplane/Dockerfile", "cmd/operator/Dockerfile",
+		"cmd/ray/Dockerfile", "deploy/acme-ca/Dockerfile", "deploy/ray/Dockerfile", "deploy/targets/Dockerfile",
+		"test/e2e/tour/kit/Dockerfile"} {
 		b, err := os.ReadFile(filepath.Join(root, f))
 		if err != nil {
 			t.Fatal(err)
 		}
-		m := argRE.FindAllStringSubmatch(string(b), -1)
-		if len(m) == 0 {
-			t.Errorf("%s: no base image ARG found", f)
-		}
-		for _, fm := range fromRE.FindAllStringSubmatch(string(b), -1) {
-			if !strings.HasPrefix(fm[1], "${") && strings.ContainsAny(fm[1], "/:@") {
-				t.Errorf("%s: FROM %s is a literal image; name it in a digest-pinned *_IMAGE ARG", f, fm[1])
+		checkFromPinned(t, f, string(b))
+	}
+}
+
+// checkFromPinned fails when a FROM line names a registry image without a
+// tag and a digest, or hides a base image in a build argument that
+// Dependabot cannot update (ADR-0048 decision 7).
+func checkFromPinned(t *testing.T, file, d string) {
+	t.Helper()
+	fromRE := regexp.MustCompile(`(?m)^FROM (?:--platform=\S+ )?(\S+)`)
+	pinnedRE := regexp.MustCompile(`^[a-z0-9.-]+/[a-z0-9._/-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$`)
+	n := 0
+	for _, fm := range fromRE.FindAllStringSubmatch(d, -1) {
+		img := fm[1]
+		switch {
+		case img == "${RAY_BASE}":
+			// The static ray image built in the same pipeline (deploy/ray).
+		case strings.HasPrefix(img, "${"):
+			t.Errorf("%s: FROM %s names a base image in a build argument; write it in the FROM line", file, img)
+		case strings.ContainsAny(img, "/:@"):
+			n++
+			if !pinnedRE.MatchString(img) {
+				t.Errorf("%s: FROM %s is not pinned by tag and digest", file, img)
 			}
 		}
-		for _, a := range m {
-			if !regexp.MustCompile(`@sha256:[0-9a-f]{64}$`).MatchString(a[1]) {
-				t.Errorf("%s: %s is not pinned by digest", f, a[1])
-			}
-		}
+	}
+	if n == 0 {
+		t.Errorf("%s: no pinned base image found", file)
 	}
 }
 
