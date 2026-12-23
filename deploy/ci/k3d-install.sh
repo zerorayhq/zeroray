@@ -243,8 +243,14 @@ build_images() {
   # (deploy/ray/Dockerfile, ADR-0035).
   log "building zeroray/ray:$IMAGE_TAG (with guacd)"
   docker build -q -f "$ROOT/cmd/ray/Dockerfile" -t "zeroray/ray-static:$IMAGE_TAG" "$ROOT" >/dev/null
-  docker build -q -f "$ROOT/deploy/ray/Dockerfile" --build-arg "RAY_BASE=zeroray/ray-static:$IMAGE_TAG" \
-    -t "zeroray/ray:$IMAGE_TAG" "$ROOT/deploy/ray" >/dev/null
+  # The guacd build compiles C against distribution packages; on failure show
+  # the end of its output, which -q would hide.
+  local ray_log="$WORK/ray-image-build.log"
+  if ! docker build --progress=plain -f "$ROOT/deploy/ray/Dockerfile" --build-arg "RAY_BASE=zeroray/ray-static:$IMAGE_TAG" \
+    -t "zeroray/ray:$IMAGE_TAG" "$ROOT/deploy/ray" >"$ray_log" 2>&1; then
+    tail -n 150 "$ray_log" >&2
+    die "building zeroray/ray:$IMAGE_TAG failed"
+  fi
   # Private ACME CA: step-ca (HSM build) with SoftHSM2 (ADR-0056).
   log "building zeroray/acme-ca:$IMAGE_TAG"
   docker build -q -f "$ROOT/deploy/acme-ca/Dockerfile" -t "zeroray/acme-ca:$IMAGE_TAG" "$ROOT/deploy/acme-ca" >/dev/null

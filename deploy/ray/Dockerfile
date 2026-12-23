@@ -71,7 +71,7 @@ RUN set -e; cd guacamole-server; \
     make -j"$(nproc)"; make install; \
     test -x /opt/guacamole/sbin/guacd; \
     for p in rdp ssh telnet vnc; do test -e /opt/guacamole/lib/libguac-client-$p.so.0; done; \
-    ! ls /opt/guacamole/lib/libguac-client-kubernetes* >/dev/null 2>&1; \
+    if ls /opt/guacamole/lib/libguac-client-kubernetes* >/dev/null 2>&1; then exit 1; fi; \
     mkdir -p /opt/guacamole/freerdp2; cp -a /usr/lib/freerdp2/*guac*.so /opt/guacamole/freerdp2/; \
     sh src/guacd-docker/bin/list-dependencies.sh /opt/guacamole/sbin/guacd /opt/guacamole/lib/libguac-client-*.so \
       /opt/guacamole/freerdp2/*guac*.so > /opt/guacamole/DEPENDENCIES; \
