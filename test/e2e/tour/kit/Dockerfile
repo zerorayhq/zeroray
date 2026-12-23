@@ -9,8 +9,7 @@
 #   docker build -f test/e2e/tour/kit/Dockerfile -t zeroray/tourkit:ci <dir>
 
 # Same pinned runtime base as the data plane image (ADR-0048 decision 7).
-ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
-FROM ${RUNTIME_IMAGE}
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 COPY tourkit /usr/local/bin/tourkit
 USER nonroot:nonroot
 ENTRYPOINT ["/usr/local/bin/tourkit"]

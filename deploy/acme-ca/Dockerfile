@@ -16,13 +16,12 @@
 #
 #   docker buildx build -f deploy/acme-ca/Dockerfile --platform linux/amd64,linux/arm64 deploy/acme-ca
 
-# Base images are pinned by tag and digest (ADR-0048 decision 7); update both
+# Base images are pinned by tag and digest in their FROM lines, where
+# Dependabot updates them (ADR-0048 decision 7); update both
 # together, the digest being that of the multi-platform image index. Same
 # images as cmd/controlplane/Dockerfile.
-ARG GO_IMAGE=docker.io/library/golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50
-ARG RUNTIME_IMAGE=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
-FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS build
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS build
 ARG BUILDARCH
 ARG TARGETOS
 ARG TARGETARCH
@@ -63,7 +62,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.Version=${STEP_CLI_VERSION}" \
       -o /out/step github.com/smallstep/cli/cmd/step
 
-FROM ${RUNTIME_IMAGE}
+FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 # The runtime base is pinned by digest; the build applies the Debian security
 # updates published since that digest (apt-get upgrade), so the package
 # versions follow Debian trixie at build time (the SBOM records them) and a

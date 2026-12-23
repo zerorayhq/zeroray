@@ -18,15 +18,13 @@
 #
 #   docker buildx build -f cmd/controlplane/Dockerfile --platform linux/amd64,linux/arm64 .
 
-# Base images are pinned by tag and digest (ADR-0048 decision 7); update both
+# Base images are pinned by tag and digest in their FROM lines, where
+# Dependabot updates them (ADR-0048 decision 7); update both
 # together, the digest being that of the multi-platform image index.
-ARG GO_IMAGE=docker.io/library/golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50
-# SOFTHSM_IMAGE only supplies the SoftHSM2 module and is not part of the
-# image; RUNTIME_IMAGE is the distroless base (glibc, libstdc++, OpenSSL 3).
-ARG SOFTHSM_IMAGE=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
-ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
+# The debian:trixie-slim stage only supplies the SoftHSM2 module and is not
+# part of the image; the runtime base is distroless (glibc, libstdc++, OpenSSL 3).
 
-FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS build
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS build
 ARG BUILDARCH
 ARG TARGETOS
 ARG TARGETARCH
@@ -72,7 +70,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 # github.com/miekg/pkcs11, which the control plane binary links as well.
 RUN --mount=type=cache,target=/go/pkg/mod ./image-licences.sh /out/licenses /out/controlplane
 
-FROM ${RUNTIME_IMAGE} AS runtime-base
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS runtime-base
 
 # The SoftHSM2 module for the target architecture (this stage runs on the
 # target platform). Debian's security updates are applied first, as the
@@ -84,7 +82,7 @@ FROM ${RUNTIME_IMAGE} AS runtime-base
 # (base, binaries and /out/rootfs) under chroot as UID 65532: the loader must
 # resolve every library of the control plane, zeroray-tools and the module,
 # and token-init must create a token through the module and find it again.
-FROM ${SOFTHSM_IMAGE} AS softhsm
+FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS softhsm
 ARG TARGETARCH
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
@@ -134,7 +132,7 @@ RUN set -eu; \
 
 FROM runtime-base
 # The distroless base cannot be upgraded in place (no package manager): a
-# fixed vulnerability in one of its packages needs a new RUNTIME_IMAGE digest
+# fixed vulnerability in one of its packages needs a new distroless digest
 # (ADR-0086). Its nonroot user is UID and GID 65532.
 COPY --from=softhsm /out/rootfs/ /
 COPY --from=build /out/controlplane /usr/local/bin/controlplane
