@@ -35,7 +35,7 @@ ARG LIBTELNET_SHA256=d2f01a9dc0cc01777844b6d27f0f836dad9a4b9a32a31c7bbde07624802
 
 # Build stage: libtelnet (not packaged for Alpine) and guacamole-server into
 # /opt/guacamole, the prefix of the upstream image, so paths stay the same.
-FROM docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS guacd-build
+FROM docker.io/library/alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS guacd-build
 ARG GUACAMOLE_SERVER_VERSION
 ARG GUACAMOLE_SERVER_SHA256
 ARG LIBTELNET_VERSION
@@ -81,7 +81,7 @@ RUN set -e; cd guacamole-server; \
 # the health check. apk upgrade brings the base image's own packages
 # (busybox, OpenSSL) to the fixed releases between digest bumps, so the
 # image scan (ADR-0078) sees the current Alpine 3.24 packages.
-FROM docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS guacd
+FROM docker.io/library/alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS guacd
 COPY --from=guacd-build /opt/guacamole /opt/guacamole
 RUN apk upgrade --no-cache \
  && apk add --no-cache ca-certificates ghostscript netcat-openbsd terminus-font ttf-dejavu ttf-liberation \
