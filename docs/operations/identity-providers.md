@@ -144,8 +144,8 @@ shows the session's `amr`.
 ## Status
 
 - Microsoft Graph group resolution on overage is implemented and tested against a recorded Entra ID fixture
-  (`internal/controlplane/identity` `TestEntraGroupOverage`); no live Entra ID tenant runs in CI. The test against a real tenant is a
-  [manual protocol](../testing/manual-protocols.md).
+  (`internal/controlplane/identity` `TestEntraGroupOverage`); no live Entra ID tenant runs in CI.
+  The test against a real tenant is a [manual protocol](../testing/manual-protocols.md).
 - Admin login through the identity provider (`admin_client`) and IdP group to role mappings
   (`/admin-role-mappings`, admin guide section 6) are on `main` (`TestAdminOIDCLogin`, `TestAdminRoleMappings`;
   tour feature `admin-roles.role-mappings`).

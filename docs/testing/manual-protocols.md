@@ -5,8 +5,8 @@ ADR-0018, ADR-0045, ADR-0053, issue #269. Maintained by WS13.
 
 CI checks both integrations against stand-ins only: ACME against Pebble with a mock DNS server, Entra ID against
 recorded fixtures. A person runs the two protocols below against the real services, on the release candidate of
-every major release and after a change to `internal/controlplane/pki/acme.go`, `dns_google.go` or
-`internal/controlplane/identity/entra.go`.
+every major release and after a change to `acme.go` or `dns_google.go` in `internal/controlplane/pki/`, or to
+`entra.go`, `login.go`, `refresh.go` or `oidc.go` in `internal/controlplane/identity/`.
 
 Record each run on the release's test issue with the template at the end. Never record tokens, client secrets,
 key files, tenant IDs, real user names or real host names in the repository.
@@ -22,9 +22,7 @@ and `graph.microsoft.com`.
 2. Prepare a DNS zone used by nothing else, delegated from its parent, for example `le-test.example.com`, with
    `*.le-test.example.com` pointing at the cluster's load balancer. A private address is fine.
 3. Create a Google service account with `roles/dns.admin` **on that managed zone only**, and a key file for it.
-4. Store the key in the control plane namespace:
-   `kubectl -n zeroray-controlplane create secret generic acme-dns --from-file=key.json=<key file>`.
-5. Install the chart with these values. The data plane gets no `dataplane.tls` value on purpose: its public
+4. Install the chart with these values. The data plane gets no `dataplane.tls` value on purpose: its public
    listener then serves only certificates from the control plane, so what a browser sees comes from the ACME order.
 
    ```yaml
@@ -46,9 +44,28 @@ and `graph.microsoft.com`.
      bundled: {enabled: true}
    ```
 
-6. Join the data plane ([install.md, step 2](../operations/install.md#step-2-join-the-data-plane)). The Admin API
-   is reached through `kubectl port-forward`; `$ADMIN` and `$TOKEN` are as in the
-   [operator guide](../operations/README.md).
+5. The chart has now created the namespaces. Store the key, for which the control plane pod is waiting in
+   `ContainerCreating`:
+
+   ```sh
+   kubectl -n zeroray-controlplane create secret generic acme-dns --from-file=key.json=<key file>
+   kubectl -n zeroray-controlplane rollout status deployment/zeroray-controlplane
+   ```
+
+6. Reach the Admin API through a port-forward. Its self-signed certificate names `localhost`:
+
+   ```sh
+   kubectl -n zeroray-controlplane port-forward svc/zeroray-controlplane 18444:443 &
+   ADMIN=https://localhost:18444/api/admin/v1
+   kubectl -n zeroray-controlplane get secret zeroray-controlplane-api-tls -o jsonpath='{.data.tls\.crt}' \
+     | base64 -d > admin-ca.pem                           # curl --cacert admin-ca.pem
+   ```
+
+   `$TOKEN` is at first the break-glass token (key `break-glass-token` of the Secret `zeroray-generated`). Create
+   API tokens for the roles you need with it.
+7. Do items 1 to 3 of [install.md, step 2](../operations/install.md#step-2-join-the-data-plane). Do **not** wait
+   for the data plane rollout yet: without `dataplane.tls`, a replica becomes ready only once the control plane
+   holds a certificate for the portal host, which L1 to L3 provide.
 
 ## Protocol 1: Let's Encrypt with DNS-01 on Google Cloud DNS (FR-CRT-02)
 
@@ -58,13 +75,19 @@ per week.
 | Step | Action | Expected |
 | --- | --- | --- |
 | L1 | `POST $ADMIN/certificates` with the body below and the staging directory | 201, `status` `pending` |
-| L2 | During the order, list the zone's TXT records | `_acme-challenge.<base-domain>.` exists while the order runs and is gone afterwards |
-| L3 | Poll `GET $ADMIN/certificates/{id}` | `valid` within five minutes, both host names listed, no *Last error* |
-| L4 | `openssl s_client -connect portal.<base-domain>:443 -servername portal.<base-domain>` | A staging issuer, without a data plane restart |
-| L5 | `PATCH` the certificate's `acme` settings (with `If-Match`) to the production directory | A new order starts and ends `valid`; a browser opens `https://portal.<base-domain>/` without a warning |
-| L6 | Note the serial, then `POST $ADMIN/certificates/{id}:renew` | `valid` with a new serial; new connections serve only the new one, without a data plane restart |
+| L2 | During the order, repeat `gcloud dns record-sets list --zone=<zone> --name=_acme-challenge.<base-domain>. --type=TXT` | The record appears during the order (it may disappear briefly between the two names) and is gone afterwards |
+| L3 | Poll `GET $ADMIN/certificates/{id}` | `valid` within five minutes, both host names listed, `last_error` null |
+| L4 | Wait for `kubectl -n zeroray-dataplane rollout status deployment/zeroray-dataplane`, then `openssl s_client -connect portal.<base-domain>:443 -servername portal.<base-domain>` | The rollout completes; a staging issuer is served |
+| L5 | `PATCH` the certificate's `acme` settings (with `If-Match`) to the production directory | `last_renewed_at`, serial and issuer change and `last_error` is null; a browser opens `https://portal.<base-domain>/` without a warning, without a data plane restart |
+| L6 | Note the serial, then `POST $ADMIN/certificates/{id}:renew` | A new serial and `last_renewed_at`; new connections serve only the new certificate, without a data plane restart |
 | L7 | `GET $ADMIN/audit-events?class=system&action=certificate_issue`, and the same with `certificate_renew` | Events for the first issue and for the renewals |
-| L8 | Take the service account's role on the zone away, renew, then give the role back | The order fails with a readable *Last error*, the old certificate stays in service, and a renewal after the role is back succeeds |
+| L8 | Take the service account's role on the zone away and wait a few minutes for it to take effect. Then `PATCH` the staging directory **and** another `acme.account_email` | `last_error` names the DNS failure, a `certificate_failure` event exists, and the production certificate stays in service |
+| L9 | Give the role back, wait again, and `PATCH` the production directory and the first account email back | `last_error` null, a new serial from the production issuer |
+
+An issued certificate stays `valid` during a later order and after a failed one, so judge L5 to L9 by
+`last_renewed_at`, `last_error` and the serial, not by `status`. Let's Encrypt can reuse an authorization that the
+account validated recently and then asks for no new DNS record. L6 therefore proves renewal, not DNS-01, and L8
+needs a new account to force the DNS step.
 
 ```json
 {
@@ -84,14 +107,19 @@ The production directory is `https://acme-v02.api.letsencrypt.org/directory`.
 
 ## Protocol 2: Microsoft Entra ID (FR-IDN-01 to FR-IDN-04)
 
-Run it after protocol 1, because the redirect URI needs a host with a trusted certificate.
+Run it after protocol 1, because the redirect URI needs a host with a trusted certificate. It replaces the
+former `internal/controlplane/identity/ENTRA_MANUAL_TEST.md`.
 
 Prepare in a test tenant that holds no real users:
 
 - users `tester-allowed` and `tester-denied`, and a security group `zeroray-test` with only `tester-allowed` in it;
+- a second factor for `tester-allowed`, required by Conditional Access, security defaults or the per-user setting;
 - the app registration described in [identity-providers.md](../operations/identity-providers.md#microsoft-entra-id),
   steps 1 to 4, followed literally: this run also tests that guide;
-- the client secret in a file, never on a command line.
+- for E12 and E13, a second registration with the same claims and permissions and the redirect URI
+  `https://localhost:18444/api/admin/v1/auth/callback`, and `controlplane.identity.adminURL`
+  `https://localhost:18444` in the chart values;
+- the client secrets in files, never on a command line.
 
 Publish one HTTP application through a ray and assign a policy that requires the group's **object ID**
 ([rays.md](../operations/rays.md), [admin guide](../manuals/admin-guide.md)).
@@ -100,19 +128,26 @@ Publish one HTTP application through a ray and assign a policy that requires the
 | --- | --- | --- |
 | E1 | Register the provider as in step 5 of the guide | 201, `enabled`, `client_secret_set: true`, no secret in the answer |
 | E2 | Sign in to the portal as `tester-allowed` and open the application | The application is listed and opens |
-| E3 | `GET $ADMIN/sessions?user_id=<user ID>`, then the session | The session belongs to the Entra ID provider; note its `amr` values |
+| E3 | `GET $ADMIN/sessions?user_id=<user ID>`, then the session | The session belongs to the Entra ID provider and its `amr` contains `mfa`. An empty `amr` is a deviation from the guide's MFA section |
 | E4 | Sign in as `tester-denied` in a private window and open the application's address directly | The portal does not list it, the address answers *Access denied*, and the audit log has an `access` event with the denial |
-| E5 | Add an MFA condition with the `amr` value from E3, then change it to a value the tenant does not send | Allowed with the first, denied with the second |
-| E6 | Remove `tester-allowed` from the group and keep the session open | Access ends without a new sign-in after the next claim refresh (every 15 minutes) |
-| E7 | Add the user back, wait for a refresh, then block sign-in for the user in Entra ID | The session does not outlive the refresh that Entra ID refuses |
-| E8 | Sign out in the portal | Entra ID returns to `https://portal.<base-domain>/logged-out` |
-| E9 | Put `tester-allowed` into more than 200 security groups, `zeroray-test` among them, and sign in | Group overage is resolved through Microsoft Graph: the application still opens |
+| E5 | Add an MFA condition with the `amr` value from E3, then change it to a value the tenant does not send (skip if E3 found none) | Allowed with the first, denied with the second |
+| E6 | Remove `tester-allowed` from the group and keep the session open. Add the user back afterwards | Access ends without a new sign-in after the next claim refresh (every 15 minutes) |
+| E7 | Sign out in the portal | The session ends with reason `logout`; after Entra ID's sign-out page, which may ask for the account, the browser returns to `https://portal.<base-domain>/logged-out` |
+| E8 | Put `tester-allowed` into more than 200 security groups, `zeroray-test` among them, and sign in | Group overage is resolved through Microsoft Graph: the application still opens. If it fails, repeat with `https://graph.microsoft.com/GroupMember.Read.All` added to `scopes` and record that the guide needs it |
+| E9 | Revoke the consent to `GroupMember.Read.All` and sign in again as in E8. Restore the consent afterwards | The login fails, audited with reason `group_resolution_failed`; no session exists |
+| E10 | Set `entra.tenant_id` to another tenant ID and sign in. Set it back afterwards | The login fails, audited with reason `tenant_mismatch` |
+| E11 | `PATCH` the provider with `scopes` without `profile` | 422 that names `/scopes`; the provider is unchanged |
+| E12 | Add the second registration as `admin_client`, map a group to the role *Auditor*, and sign in to the admin UI as a member and as a non-member | The member has the Auditor role only; the non-member is refused |
+| E13 | (Priority L, ADR-0069.) After E2 and E12 with the same user, read `SELECT subject, person_key FROM users WHERE idp_id = '<provider ID>'` | Two rows with different `subject` and the same `person_key` |
+| E14 | Sign in as `tester-allowed`, then block sign-in for the user in Entra ID | At the next refresh the session ends with reason `refresh_failed` |
+| E15 | Search the control plane logs of the run for the client secrets and for `eyJ` (tokens) | No match |
 
-E9 needs a script that creates the groups; delete them afterwards.
+E8 needs a script that creates the groups; delete them afterwards.
 
 ## Clean up
 
-Uninstall the test installation and its volumes, delete the service account key, the service account, the DNS zone
+Uninstall the chart and delete its namespaces, because `helm uninstall` keeps them with the token volume and the
+generated Secret. Delete the service account key, the service account, the DNS zone
 and its delegation, and in Entra ID the app registration, the test users and the groups.
 
 ## Result template
@@ -121,7 +156,7 @@ and its delegation, and in Entra ID the app registration, the test users and the
 Version and image digests:
 Date and tester:
 Cluster (distribution, version, architecture):
-L1 ... L8: pass / fail / not run, with the serials and issuers of L4 to L6
-E1 ... E9: pass / fail / not run, with the amr values of E3
+L1 ... L9: pass / fail / not run, with the serials and issuers of L4 to L9
+E1 ... E15: pass / fail / not run, with the amr values of E3
 Deviations and the issues opened for them:
 ```

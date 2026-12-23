@@ -11,4 +11,4 @@ replaced by the test servers at run time.
   `GET /v1.0/me/transitiveMemberOf/microsoft.graph.group?$select=id`.
 - `graph_after_removal.json`: the same call after the user was removed from two groups.
 
-The manual protocol against a real tenant is in `../../ENTRA_MANUAL_TEST.md`.
+The manual protocol against a real tenant is in `docs/testing/manual-protocols.md`.
