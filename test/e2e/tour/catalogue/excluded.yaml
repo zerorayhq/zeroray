@@ -3,7 +3,7 @@
 # V1 requirement that is neither in a catalogue feature nor listed here.
 excluded:
   - id: FR-MON-01
-    reason: Structured JSON logs on stdout are not visible from the browser; the component tests check the log format (WS0 platform library, WS10).
+    reason: Structured JSON logs on stdout are not visible from the browser; the component tests check the log format (WS0 platform library, WS10), and test/e2e/requestid_test.go follows one request ID through the logs of all three components on k3d.
   - id: FR-MON-02
     reason: Metrics and health endpoints are not published to users; the k3d install job and WS10 tests scrape them.
   - id: FR-MON-03

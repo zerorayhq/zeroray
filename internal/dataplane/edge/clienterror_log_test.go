@@ -92,3 +92,42 @@ func hasLine(logs string, parts ...string) bool {
 	}
 	return false
 }
+
+// TestTunnelStreamLogged_FR_MON_01 checks that the edge logs every tunnel
+// stream it opens with the request ID the browser saw, the same ID it puts
+// into StreamOpen.request_id for the ray, so one request can be followed
+// from the edge into the ray (FR-MON-01, api/spec/observability.md section
+// 4.1), and that the record never carries the access grant (section 4.2).
+func TestTunnelStreamLogged_FR_MON_01(t *testing.T) {
+	logs := &syncBuffer{}
+	h := newHarness(t, func(h *harness, o *edge.Options) {
+		o.Logger = slog.New(slog.NewTextHandler(logs, nil))
+	})
+	h.tunnels.backends[crmID] = echoBackend("crm")
+	c := h.client(false)
+	login(c, aliceToken)
+	resp, body := get(t, c, "https://"+crmHost+"/reports")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d: %s", resp.StatusCode, body)
+	}
+	rid := resp.Header.Get("X-Request-ID")
+	if rid == "" {
+		t.Fatal("no X-Request-ID on the application response")
+	}
+	h.tunnels.mu.Lock()
+	var sent, token string
+	if n := len(h.tunnels.opens); n > 0 {
+		sent, token = h.tunnels.opens[n-1].GetRequestId(), h.tunnels.opens[n-1].GetAccessGrant()
+	}
+	h.tunnels.mu.Unlock()
+	if sent != rid {
+		t.Fatalf("StreamOpen.request_id %q, want the browser's X-Request-ID %q", sent, rid)
+	}
+	if !hasLine(logs.String(), "level=INFO", `msg="tunnel stream opened"`, "request_id="+rid,
+		"application_id="+crmID, "ray_group="+groupID, "ray_id="+rayID, "grant_jti=") {
+		t.Fatalf("no Info record of the tunnel stream with request ID %s:\n%s", rid, logs.String())
+	}
+	if token == "" || strings.Contains(logs.String(), token) {
+		t.Fatalf("access grant logged:\n%s", logs.String())
+	}
+}

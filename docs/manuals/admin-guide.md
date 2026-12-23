@@ -856,6 +856,57 @@ Start with the user's **request ID** and time: search the audit log for it.
 | SIEM *Events not yet sent* grows | Check the receiver, the TLS settings and *Last error*. Nothing is lost; delivery resumes. |
 | *The chain is broken* | Treat it as a security incident: secure the database, compare with the SIEM copy, and restore from a known good backup if needed. |
 
+### Follow one request
+
+Every component writes one JSON object per line to stdout, and every record that belongs to a request carries
+its ID in the field `request_id` (FR-MON-01, [`api/spec/observability.md`](../../api/spec/observability.md)
+section 4). The data plane creates the ID when a browser request arrives and returns it in the response header
+`X-Request-ID`; error pages show it at the bottom. It travels with the request to the control plane and, in
+`StreamOpen.request_id`, to the ray, and audit events carry the same `request_id`.
+
+1. **Get the ID.** Ask the user for the code on the error page, or read `X-Request-ID` in the browser's developer
+   tools (*Network*, response headers). Note the time as well.
+2. **Data plane.** Search every replica; the request was served by one of them:
+
+   ```sh
+   ID=0193a6f0-0000-7000-8000-00000000a267
+   kubectl -n zeroray-dataplane logs -l app.kubernetes.io/name=zeroray,app.kubernetes.io/component=dataplane \
+     -c dataplane --since=1h --prefix --tail=-1 | grep "\"request_id\":\"$ID\""
+   ```
+
+3. **Control plane.** The same with `-n zeroray-controlplane`, `component=controlplane` and `-c controlplane`.
+4. **Ray.** On the ray host, in the directory of its `compose.yaml`:
+
+   ```sh
+   docker compose logs --since 1h ray | grep "\"request_id\":\"$ID\""
+   ```
+
+5. **Audit log.** The access decision of the request is an audit event (*Audit* in the admin UI, or
+   `GET $ADMIN/audit-events`) whose `request_id` is the same ID and whose details carry the `decision_id` of the
+   control plane record.
+
+What each component logs for a request through a ray:
+
+| Component | Record (`msg`) | Level | When | Further fields |
+| --- | --- | --- | --- | --- |
+| Data plane | `client error answered` | info (debug for 401) | The data plane itself answered 4xx (denied, invalid ticket, ...) | `status`, `code`, `detail`, `path` |
+| Data plane | `tunnel stream opened` | info | A new tunnel stream to the ray was opened for the request | `application_id`, `ray_group`, `ray_id`, `grant_jti` |
+| Data plane | `authorization unavailable` | warn | The control plane could not decide | `application_id`, `error` |
+| Control plane | `access decision` | info | The control plane decided on access for the session and application | `decision_id`, `application_id`, `session_id`, `allowed`, `reason` |
+| Ray | `stream accepted` | info | The ray accepted the stream and connected to the target | `application_id`, `grant_jti`, `stream_type` |
+| Ray | `target unreachable`, `stream rejected` | info | The ray could not reach the target, or refused the stream | `application_id`, `code`, `error` |
+
+Not every request appears in all three logs. The data plane keeps the access grant of a session for an
+application and reuses open streams to the ray, so only the request that needed a new decision (the first one
+after sign-in, after a grant expired or after a policy or application change) has a control plane record, and
+only a request that opened a new stream has ray records. Later requests of the same session are in the data plane
+log only when they failed; follow them through `session_id`, `application_id` and `grant_jti` instead. The
+`grant_jti` field links the data plane and ray records to the grant of that decision.
+
+Logs never contain tokens, cookies or the grant itself (section 4.2 of the observability contract). The end-to-end
+test `TestRequestIDInAllLogs_FR_MON_01` checks on every run of the k3d job that one request ID reaches all three
+logs.
+
 ## 22. Time-limited access requests
 
 Users can ask in the portal for access to an application for a limited time; a person with the **Access

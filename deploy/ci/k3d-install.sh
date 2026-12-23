@@ -1291,6 +1291,8 @@ ZERORAY_E2E_DATAPLANE_REPLICAS=2
 ENV
     # Scrape hook of the metrics check (test/e2e/metrics_test.go, FR-MON-05).
     echo "ZERORAY_E2E_SCRAPE_CMD=$ROOT/ci/scripts/k3d-scrape-metrics.sh" >> "$tmp"
+    # Log hook of the request ID check (test/e2e/requestid_test.go, FR-MON-01).
+    echo "ZERORAY_E2E_LOGS_CMD=$ROOT/deploy/ci/e2e-logs.sh" >> "$tmp"
     # NFR-HA-03 drill hook: kills the CloudNativePG primary.
     if [[ "$K3D_DATABASE" == "cloudnativepg" ]]; then
       echo "ZERORAY_E2E_DATABASE_KILL_CMD=$ROOT/deploy/ci/e2e-database-kill.sh" >> "$tmp"
