@@ -607,7 +607,8 @@ status 200, not an error.
 | Exported classes | Which classes to send (default all four) |
 
 Delivery is at least once: after an outage the export continues where it stopped. The list shows *Events not
-yet sent*, the last delivery and the last error. More detail: [siem.md](../operations/siem.md).
+yet sent*, the last delivery and the last error. More detail: [siem.md](../operations/siem.md); receiver setup
+and verification, including the signed checkpoints: [siem-integration.md](../operations/siem-integration.md).
 
 ## 15. Session recordings
 

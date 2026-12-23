@@ -19,6 +19,7 @@ state which of those gaps the release still has.
 | [identity-providers.md](identity-providers.md) | Keycloak and Microsoft Entra ID as identity providers, groups, home realm discovery, MFA |
 | [monitoring.md](monitoring.md) | The observability listener, Prometheus and Grafana, Zabbix, the built-in dashboard |
 | [siem.md](siem.md) | The audit log, chain verification, SIEM export over syslog |
+| [siem-integration.md](siem-integration.md) | Setting up a syslog receiver over TLS (syslog-ng, rsyslog), connecting it, verifying delivery and the audit checkpoints |
 | [data-plane-join-tokens.md](data-plane-join-tokens.md) | Data plane join tokens and recovering from a compromised replica |
 | [Kubernetes operator guide](../manuals/kubernetes-operator.md) | The Kubernetes operator: install, API tokens, custom resources, in-cluster rays, ownership and drift, the Ingress adapter, troubleshooting |
 
