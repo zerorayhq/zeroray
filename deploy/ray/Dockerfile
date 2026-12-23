@@ -128,7 +128,7 @@ RUN set -e; \
 # (ADR-0035 decision 2).
 FROM guacd AS guacd-runtime
 RUN apk --no-cache del apk-tools \
- && ! command -v apk \
+ && ! test -e /sbin/apk && ! test -e /usr/sbin/apk \
  && { test -s /lib/apk/db/installed || test -s /usr/lib/apk/db/installed; }
 
 FROM guacd-runtime
