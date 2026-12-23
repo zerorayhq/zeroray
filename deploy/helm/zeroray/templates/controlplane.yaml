@@ -230,25 +230,25 @@ spec:
       initContainers:
         {{- if $softhsm }}
         # Initializes the SoftHSM2 token on first start; a no-op afterwards.
+        # zeroray-tools replaces the former shell script: the image is
+        # distroless and has no shell or softhsm2-util (ADR-0086).
         - name: token-init
           image: {{ include "zeroray.image" (dict "root" . "image" .Values.images.controlplane) }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
-          command: ["/bin/sh", "-ec"]
-          args:
-            - |
-              if softhsm2-util --show-slots | grep -Eq "Label: +${TOKEN_LABEL} *$"; then
-                echo "token ${TOKEN_LABEL} already initialized"
-                exit 0
-              fi
-              softhsm2-util --init-token --free --label "${TOKEN_LABEL}" \
-                --pin "$(cat /etc/zeroray/secrets/pkcs11-pin)" \
-                --so-pin "$(cat /etc/zeroray/secrets/pkcs11-so-pin)" >/dev/null
-              echo "token ${TOKEN_LABEL} initialized"
+          command:
+            - /usr/local/bin/zeroray-tools
+            - token-init
+            - -module
+            - {{ $cp.pkcs11.modulePath | quote }}
+            - -label
+            - {{ $cp.pkcs11.tokenLabel | quote }}
+            - -pin-file
+            - /etc/zeroray/secrets/pkcs11-pin
+            - -so-pin-file
+            - /etc/zeroray/secrets/pkcs11-so-pin
           env:
             - name: SOFTHSM2_CONF
               value: /etc/zeroray/softhsm/softhsm2.conf
-            - name: TOKEN_LABEL
-              value: {{ $cp.pkcs11.tokenLabel | quote }}
           securityContext:
             {{- include "zeroray.containerSecurityContext" . | nindent 12 }}
           resources:
@@ -274,15 +274,12 @@ spec:
         - name: wait-for-database
           image: {{ include "zeroray.image" (dict "root" . "image" .Values.images.controlplane) }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
-          command: ["/bin/bash", "-c"]
-          args:
-            - |
-              for i in $(seq 1 150); do
-                if timeout 2 bash -c "exec 3<>/dev/tcp/{{ include "zeroray.database.host" . }}/5432" 2>/dev/null; then exit 0; fi
-                sleep 2
-              done
-              echo "database not reachable" >&2
-              exit 1
+          command:
+            - /usr/local/bin/zeroray-tools
+            - wait-tcp
+            - -timeout
+            - 300s
+            - {{ printf "%s:5432" (include "zeroray.database.host" .) | quote }}
           securityContext:
             {{- include "zeroray.containerSecurityContext" . | nindent 12 }}
           resources:

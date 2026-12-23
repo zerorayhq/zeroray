@@ -291,7 +291,9 @@ check_dmz_ready() {
 # pod that tries a TCP connection to each host:port and prints
 # "REACHABLE <t>" or "blocked <t>". Prints the pod log.
 probe_pod() {
-  local ns=$1 name=$2 labels=$3 addrs=$4
+  local ns=$1 name=$2 labels=$3 addrs=$4 probe_args="" t
+  for t in $addrs; do probe_args+="\"$t\", "; done
+  probe_args=${probe_args%, }
   "$KUBECTL" -n "$ns" delete pod "$name" --ignore-not-found --wait >/dev/null
   "$KUBECTL" -n "$ns" apply -f - >/dev/null <<EOF
 apiVersion: v1
@@ -312,21 +314,13 @@ spec:
     - name: probe
       image: zeroray/controlplane:$IMAGE_TAG
       imagePullPolicy: Never
-      command: ["/bin/bash", "-c"]
-      args:
-        - |
-          # K3s enforces NetworkPolicies with its embedded controller, which
-          # adds a new pod's rules shortly after the pod starts; the first
-          # CI run (PR #349) saw the very first connection of a new probe
-          # pod get through. Probe once the rules are in place.
-          sleep 15
-          for t in $addrs; do
-            if timeout 5 bash -c "exec 3<>/dev/tcp/\${t%:*}/\${t##*:}" 2>/dev/null; then
-              echo "REACHABLE \$t"
-            else
-              echo "blocked \$t"
-            fi
-          done
+      # K3s enforces NetworkPolicies with its embedded controller, which
+      # adds a new pod's rules shortly after the pod starts; the first CI
+      # run (PR #349) saw the very first connection of a new probe pod get
+      # through. Probe once the rules are in place (-delay). The image is
+      # distroless (ADR-0086): zeroray-tools probes.
+      command: ["/usr/local/bin/zeroray-tools", "tcp-probe", "-delay", "15s"]
+      args: [${probe_args}]
       securityContext:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true

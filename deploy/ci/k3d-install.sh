@@ -723,10 +723,9 @@ stop_admin_api() {
 register_idp() {
   log "identity provider: bundled Keycloak realm ($OIDC_ISSUER)"
   local probe
-  # shellcheck disable=SC2016 # expanded by the shell in the container
-  probe=$("$KUBECTL" -n "$CP_NS" exec deploy/zeroray-controlplane -c controlplane -- bash -c \
-    'exec 3<>"/dev/tcp/$1/$2" && printf "GET %s HTTP/1.0\r\nHost: %s:%s\r\n\r\n" "$3" "$1" "$2" >&3 && timeout 10 cat <&3' \
-    probe "$KEYCLOAK_HOST" "$KEYCLOAK_PORT" "/realms/$REALM_NAME/.well-known/openid-configuration" 2>&1) \
+  # The image is distroless (ADR-0086): zeroray-tools sends the request.
+  probe=$("$KUBECTL" -n "$CP_NS" exec deploy/zeroray-controlplane -c controlplane -- /usr/local/bin/zeroray-tools \
+    http-get "http://$KEYCLOAK_HOST:$KEYCLOAK_PORT/realms/$REALM_NAME/.well-known/openid-configuration" 2>&1) \
     || die "the control plane cannot reach $KEYCLOAK_HOST:$KEYCLOAK_PORT: $probe"
   grep -q "\"issuer\":\"$OIDC_ISSUER\"" <<<"$probe" \
     || die "no discovery document with issuer $OIDC_ISSUER: $(head -c 300 <<<"$probe")"
@@ -949,7 +948,9 @@ check_network_policies() {
 # pod in the namespace that tries a TCP connection to every target; fails
 # when one connects or does not resolve.
 probe_blocked() {
-  local ns=$1 targets=$2 extra=$3
+  local ns=$1 targets=$2 extra=$3 probe_args="" t
+  for t in $targets; do probe_args+="\"$t\", "; done
+  probe_args=${probe_args%, }
   "$KUBECTL" -n "$ns" delete pod netpol-probe --ignore-not-found --wait=true --timeout=60s >/dev/null || return 1
   "$KUBECTL" -n "$ns" apply -f - >/dev/null <<EOF || return 1
 apiVersion: v1
@@ -971,22 +972,9 @@ spec:
     - name: probe
       image: zeroray/controlplane:$IMAGE_TAG
       imagePullPolicy: Never
-      command: ["/bin/bash", "-c"]
-      args:
-        - |
-          rc=0
-          for t in $targets; do
-            host=\${t%:*}; port=\${t##*:}
-            if ! getent hosts "\$host" >/dev/null; then
-              echo "DNS FAILED \$host"; rc=1; continue
-            fi
-            if timeout 5 bash -c "exec 3<>/dev/tcp/\$host/\$port" 2>/dev/null; then
-              echo "REACHABLE \$t"; rc=1
-            else
-              echo "blocked \$t"
-            fi
-          done
-          exit \$rc
+      # The image is distroless (ADR-0086): zeroray-tools probes.
+      command: ["/usr/local/bin/zeroray-tools", "tcp-probe", "-require-blocked"]
+      args: [${probe_args}]
       securityContext:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true
@@ -1011,10 +999,8 @@ check_minio_from_controlplane() {
   log "check: control plane reaches the bundled MinIO"
   local status=""
   for _ in $(seq 1 10); do
-    # shellcheck disable=SC2016 # expanded by the shell in the container
-    status=$("$KUBECTL" -n "$CP_NS" exec deploy/zeroray-controlplane -c controlplane -- bash -c \
-      'exec 3<>"/dev/tcp/$1/9000" && printf "GET /minio/health/ready HTTP/1.0\r\nHost: %s\r\n\r\n" "$1" >&3 && timeout 10 cat <&3' \
-      probe "zeroray-minio.$CP_NS.svc.cluster.local" 2>/dev/null | head -n1 | tr -d '\r') || true
+    status=$("$KUBECTL" -n "$CP_NS" exec deploy/zeroray-controlplane -c controlplane -- /usr/local/bin/zeroray-tools \
+      http-get "http://zeroray-minio.$CP_NS.svc.cluster.local:9000/minio/health/ready" 2>/dev/null | head -n1 | tr -d '\r') || true
     [[ "$status" == *" 200"* ]] && return 0
     sleep 3
   done
@@ -1408,7 +1394,7 @@ check_acme_ca() {
   printf '%s\n' "$root" > "$WORK/acme-root.crt"
   local mounted
   mounted=$("$KUBECTL" -n "$CP_NS" exec deploy/zeroray-controlplane -c controlplane -- \
-    cat /etc/zeroray/upstream-trust/private-ca.crt) || die "control plane has no upstream trust file"
+    /usr/local/bin/zeroray-tools cat /etc/zeroray/upstream-trust/private-ca.crt) || die "control plane has no upstream trust file"
   [[ "$mounted" == "$root" ]] || die "control plane upstream trust differs from the ACME CA root"
   host="web.$ns.svc.cluster.local"
   "$KUBECTL" delete namespace "$ns" --ignore-not-found --wait >/dev/null

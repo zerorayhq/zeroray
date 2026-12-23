@@ -22,7 +22,8 @@
 #                                         cluster in the split topology)
 #   RELEASE, RELEASE_NS                   Helm release that adopts the namespaces
 #                                         (default zeroray / zeroray)
-#   IMAGE                                 image of the token restore pod (default:
+#   IMAGE                                 image of the volume restore pods, a control
+#                                         plane image with zeroray-tools (default:
 #                                         the control plane deployment's image)
 set -euo pipefail
 here=$(dirname "${BASH_SOURCE[0]}")
@@ -96,18 +97,14 @@ restore_secrets() {
   done
 }
 
-# extract_cmd <dir>: shell for a volume pod that replaces the contents of
-# <dir> with the archive on stdin. The volume root belongs to root (or to the
-# fsGroup), so tar must never touch the "." member: GNU tar in the image
-# chmods it even with --no-overwrite-dir. Extract into a staging directory
-# inside the volume and move the entries up.
-# A second argument z reads a gzip archive (the default); an empty one a
-# plain tar archive.
-extract_cmd() {
-  printf '%s' "find '$1' -mindepth 1 -delete; s=\$(mktemp -d '$1/.restore.XXXXXX'); tar -C \"\$s\" --no-same-permissions -m -x${2-z}f -; find \"\$s\" -mindepth 1 -maxdepth 1 -exec mv {} '$1/' \; ; rmdir \"\$s\""
-}
+# The volume pods run the control plane image (distroless, ADR-0086), whose
+# "zeroray-tools extract [-z] <dir>" replaces the contents of <dir> with the
+# archive on stdin: it removes the old entries, unpacks into a staging
+# directory inside the volume and moves the entries up, so the volume root
+# (owned by root or the fsGroup) is never changed; modes less the umask,
+# owners and times not restored, members outside <dir> refused.
 
-# restore_volume <namespace> <kind/name> <pod selector> <pvc> <uid> <image> <archive> <z or empty>:
+# restore_volume <namespace> <kind/name> <pod selector> <pvc> <uid> <image> <archive> <-z or empty>:
 # stops a workload of the new installation, replaces its volume's contents
 # with the archive from a volume pod that runs as the workload's user, and
 # starts the workload again.
@@ -117,7 +114,8 @@ restore_volume() {
   stop_workload "$ns" "$wl" "$sel"
   volume_pod zeroray-restore-volume "$pvc" "$VOLUME_DIR" "$image" "$uid" "$ns" "$(pull_secrets "$ns" "$wl")"
   bk_log "$wl: $(basename "$archive") into $pvc"
-  kube -n "$ns" exec -i zeroray-restore-volume -- /bin/sh -ec "$(extract_cmd "$VOLUME_DIR" "$z")" \
+  # shellcheck disable=SC2086 # z is -z or empty
+  kube -n "$ns" exec -i zeroray-restore-volume -- /usr/local/bin/zeroray-tools extract $z "$VOLUME_DIR" \
     < "$archive" || bk_die "restore of $pvc failed"
   volume_pod_delete zeroray-restore-volume "$ns"
   kube -n "$ns" scale "$wl" --replicas="${replicas:-1}" >/dev/null
@@ -167,7 +165,7 @@ restore_data() {
   if [[ -s "$dir/token.tar.gz" ]]; then
     volume_pod zeroray-token-restore "$TOKEN_PVC" "$TOKEN_DIR" "$image" 65532 "$CP_NS" "$(pull_secrets "$CP_NS" "deploy/$CP_DEPLOY")"
     bk_log "keys: token directory into $TOKEN_PVC"
-    kube -n "$CP_NS" exec -i zeroray-token-restore -- /bin/sh -ec "$(extract_cmd "$TOKEN_DIR")" \
+    kube -n "$CP_NS" exec -i zeroray-token-restore -- /usr/local/bin/zeroray-tools extract -z "$TOKEN_DIR" \
       < "$dir/token.tar.gz" || bk_die "token restore failed"
     volume_pod_delete zeroray-token-restore
   else
@@ -183,10 +181,10 @@ restore_data() {
     kube -n "$CP_NS" wait --for=delete pod -l "$ACME_PODS" --timeout=120s >/dev/null 2>&1 \
       || [[ -z "$(kube -n "$CP_NS" get pods -l "$ACME_PODS" -o name)" ]] \
       || bk_die "the private ACME CA pod is still running"
-    volume_pod zeroray-acme-ca-restore "$ACME_PVC" "$ACME_DIR" "$(deploy_image "$ACME_DEPLOY")" 1000 "$CP_NS" \
+    volume_pod zeroray-acme-ca-restore "$ACME_PVC" "$ACME_DIR" "$image" 1000 "$CP_NS" \
       "$(pull_secrets "$CP_NS" "deploy/$ACME_DEPLOY")"
     bk_log "private ACME CA: token, certificates and database into $ACME_PVC"
-    kube -n "$CP_NS" exec -i zeroray-acme-ca-restore -- /bin/sh -ec "$(extract_cmd "$ACME_DIR")" \
+    kube -n "$CP_NS" exec -i zeroray-acme-ca-restore -- /usr/local/bin/zeroray-tools extract -z "$ACME_DIR" \
       < "$dir/acme-ca.tar.gz" || bk_die "private ACME CA restore failed"
     volume_pod_delete zeroray-acme-ca-restore
   fi
@@ -195,7 +193,7 @@ restore_data() {
     restore_volume "$CP_NS" "statefulset/$MINIO_STS" "$MINIO_PODS" "$MINIO_PVC" 1000 "$image" "$dir/recordings.tar" ""
   fi
   if [[ -n "$kc_claim" ]]; then
-    restore_volume "$IDP_NS" "deploy/$KEYCLOAK_DEPLOY" "$KEYCLOAK_PODS" "$kc_claim" 1000 "$image" "$dir/keycloak.tar.gz" z
+    restore_volume "$IDP_NS" "deploy/$KEYCLOAK_DEPLOY" "$KEYCLOAK_PODS" "$kc_claim" 1000 "$image" "$dir/keycloak.tar.gz" -z
   fi
   bk_log "restored database, keys and volumes; now helm upgrade with controlplane.replicas=1 (and acmeCA.replicas=1)"
 }

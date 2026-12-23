@@ -135,3 +135,10 @@ health semantics; this ADR follows it.
 - If a Go file in `db/migrations/` becomes acceptable to the ownership map, the runner can switch to an
   embedded `fs.FS` without changing the migration format.
 - Revisit item 6 if a hardware HSM without `CKM_AES_GCM` is chosen; `CKM_AES_KEY_WRAP_PAD` is the fallback.
+
+## Amendment of 2026-12-23: distroless control plane image (issue #255)
+
+Decision 11's control plane runtime is replaced by ADR-0086: `gcr.io/distroless/cc-debian13:nonroot` pinned by
+digest, with Debian trixie's SoftHSM2 module copied in, registered in the package database and checked at build
+time, and the shell tasks of the chart and the backup scripts moved to `zeroray-tools`. The cgo build, UID
+65532 and the mounted hardware HSM module stay as decided here; no control plane code changed.

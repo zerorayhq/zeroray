@@ -85,3 +85,27 @@ ray image no longer starts from it. `deploy/ray/Dockerfile` now builds guacd its
 
 A new guacd release means new version and digest ARGs in the Dockerfile; a new Alpine release means a new
 `ALPINE_IMAGE` digest. Both are re-verified before they are changed.
+
+## Amendment of 2026-12-23: minimal runtime, not distroless (issue #255, threat model F2)
+
+Section 8.4 asks for distroless bases. The ray release image stays on the digest-pinned Alpine base of the
+amendment above, which is minimal but not distroless, and this is the decided deviation:
+
+- guacd is a C program linked against musl and some forty Alpine library packages (FreeRDP 2, libssh2,
+  LibVNCServer, Pango, Cairo, OpenSSL 3, fonts, Ghostscript). A distroless image would mean copying that closure
+  by hand without a package database, which the SBOM and the vulnerability scan (ADR-0078) rely on; a glibc
+  distroless base would mean rebuilding guacd and its dependency tree against Debian. Neither is reasonable
+  for the residual gain.
+- The entry point (decision 2) is a busybox shell script that supervises guacd and the ray; its health check
+  uses netcat. Replacing it with a Go supervisor is possible but would change the contract between the two
+  processes that ADR-0029 and the k3d checks rely on; it is not done here.
+- What is removed: the runtime has no package manager. The final stage starts from a `guacd-runtime` stage that
+  runs `apk del apk-tools` and checks that `apk` is gone and the package database is kept for the SBOM and the
+  scan. The compiler of the host key preference library stays in its own stage (`TestRayImageHostKeyPref_FR_ACC_03`).
+- Unchanged: UID 65532, read-only root filesystem with a tmpfs or emptyDir on `/tmp`, no capabilities and
+  guacd on loopback only. The Compose file sets them (`TestRayCompose_FR_CON_01` checks the user, the read-only
+  root filesystem and the dropped capabilities), and so does the Kubernetes example
+  `deploy/kubernetes/ray.yaml` (`runAsNonRoot`, `readOnlyRootFilesystem`, an emptyDir on `/tmp`).
+
+`TestDistrolessImages_NFR_OPS_01` fails if the final stage stops starting from `guacd-runtime` or that stage
+stops removing apk-tools.
