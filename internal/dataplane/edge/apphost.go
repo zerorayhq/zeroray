@@ -83,11 +83,14 @@ func (e *Edge) serveApplication(w http.ResponseWriter, r *http.Request, cfg *Con
 
 // publicOrigin is the origin the browser used for the application host:
 // https, the application hostname and the port of the request's Host when
-// it is not 443 (ADR-0087).
+// it is not 443 (ADR-0087). A port that is not a number from 1 to 65535 is
+// dropped, so a crafted Host header cannot put other text into the origin.
 func publicOrigin(r *http.Request, host string) string {
 	o := "https://" + host
 	if _, p, err := net.SplitHostPort(r.Host); err == nil && p != "" && p != "443" {
-		o += ":" + p
+		if n, err := strconv.Atoi(p); err == nil && n >= 1 && n <= 65535 && strconv.Itoa(n) == p {
+			o += ":" + p
+		}
 	}
 	return o
 }
