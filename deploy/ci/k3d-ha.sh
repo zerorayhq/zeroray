@@ -84,17 +84,16 @@ prepare_hsm() {
 pre_install() {
   [[ -n "${HSM_WORK:-}" && -s "$HSM_WORK/pin" ]] || die "HSM_WORK is not prepared; run deploy/ci/k3d-ha.sh without arguments"
   log "stand-in HSM: initializing token $HSM_TOKEN_LABEL in $HSM_WORK/token"
-  # The control plane image has softhsm2-util; it runs as the control plane's
-  # UID, so the token files belong to the user that opens them later. The PIN
-  # reaches the container on standard input (the file is the runner user's
-  # and mode 0600, which UID 65532 cannot read).
+  # The control plane image's zeroray-tools initializes the token (a no-op
+  # when it exists, ADR-0086); it runs as the control plane's UID, so the
+  # token files belong to the user that opens them later. The PIN reaches the
+  # container on standard input (the file is the runner user's and mode 0600,
+  # which UID 65532 cannot read) and serves as both PINs.
   docker run --rm -i --user 65532:65532 --network none \
     -v "$HSM_WORK/token:/opt/pkcs11" \
-    -e SOFTHSM2_CONF=/opt/pkcs11/softhsm2.conf -e TOKEN_LABEL="$HSM_TOKEN_LABEL" \
-    --entrypoint /bin/sh "zeroray/controlplane:$IMAGE_TAG" -ec '
-      if softhsm2-util --show-slots | grep -Eq "Label: +${TOKEN_LABEL} *$"; then exit 0; fi
-      pin=$(cat)
-      softhsm2-util --init-token --free --label "$TOKEN_LABEL" --pin "$pin" --so-pin "$pin" >/dev/null' \
+    -e SOFTHSM2_CONF=/opt/pkcs11/softhsm2.conf \
+    --entrypoint /usr/local/bin/zeroray-tools "zeroray/controlplane:$IMAGE_TAG" \
+    token-init -module /usr/lib/softhsm/libsofthsm2.so -label "$HSM_TOKEN_LABEL" -pin-file - -so-pin-file - \
     < "$HSM_WORK/pin" || die "cannot initialize the stand-in token"
   # The release adopts a namespace that carries Helm's ownership marks.
   "$KUBECTL" apply -f - >/dev/null <<YAML || die "cannot create namespace $CP_NS"

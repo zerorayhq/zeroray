@@ -79,7 +79,8 @@ db_target() {
 }
 
 # volume_pod <pod> <pvc> <mount path> <image> <uid> [namespace [pull secrets]]:
-# starts a short-lived pod (restricted Pod Security level) that mounts the
+# starts a short-lived pod from the control plane image (its zeroray-tools
+# keeps the pod alive and archives or extracts the volume, ADR-0086) (restricted Pod Security level) that mounts the
 # volume, and waits until it runs. The caller removes it (volume_pod_delete)
 # on every exit, because it holds a ReadWriteOnce volume. The namespace
 # defaults to the control plane's; pull secrets are space-separated Secret
@@ -111,7 +112,7 @@ $pull
     - name: volume
       image: $image
       imagePullPolicy: IfNotPresent
-      command: ["/bin/sh", "-c", "sleep 600"]
+      command: ["/usr/local/bin/zeroray-tools", "sleep", "600"]
       securityContext:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true

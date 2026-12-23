@@ -79,7 +79,10 @@ if [[ -z "$(kube -n "$CP_NS" get "deploy/$CP_DEPLOY" -o jsonpath='{.spec.templat
   bk_log "keys: the control plane has no SoftHSM2 token volume; with a network HSM, back up its partition with the vendor's tools"
 else
   bk_log "keys: SoftHSM2 token directory from deployment/$CP_DEPLOY"
-  kube -n "$CP_NS" exec "deploy/$CP_DEPLOY" -c controlplane -- tar -C "$TOKEN_DIR" -czf - . > "$data/token.tar.gz" \
+  # The control plane image is distroless (ADR-0086): zeroray-tools writes
+  # the tar archive.
+  kube -n "$CP_NS" exec "deploy/$CP_DEPLOY" -c controlplane -- /usr/local/bin/zeroray-tools archive -z "$TOKEN_DIR" \
+    > "$data/token.tar.gz" \
     || bk_die "cannot archive the token directory (controlplane.pkcs11.enabled?)"
   [[ "$(tar -tzf "$data/token.tar.gz" | grep -c '\.object$')" != "0" ]] || bk_die "the token archive holds no token objects"
   token_file=token.tar.gz
@@ -100,18 +103,19 @@ on_exit() {
 trap on_exit EXIT
 cp_image=$(deploy_image "$CP_DEPLOY")
 
-# cold_copy <namespace> <kind/name> <pod selector> <pvc> <uid> <image> <out> <tar options...>:
-# stops the workload, archives its volume from a volume pod that runs as the
-# workload's user, and starts the workload again.
+# cold_copy <namespace> <kind/name> <pod selector> <pvc> <uid> <out> <archive options...>:
+# stops the workload, archives its volume from a volume pod (control plane
+# image, zeroray-tools archive, ADR-0086) that runs as the workload's user,
+# and starts the workload again.
 cold_copy() {
-  local ns=$1 wl=$2 sel=$3 pvc=$4 uid=$5 image=$6 out=$7 replicas
-  shift 7
+  local ns=$1 wl=$2 sel=$3 pvc=$4 uid=$5 out=$6 replicas
+  shift 6
   replicas=$(kube -n "$ns" get "$wl" -o jsonpath='{.spec.replicas}')
   stopped+=("$ns $wl $replicas")
   bk_log "$wl: stopping for a cold copy of volume $pvc"
   stop_workload "$ns" "$wl" "$sel"
-  volume_pod zeroray-backup-volume "$pvc" "$VOLUME_DIR" "$image" "$uid" "$ns" "$(pull_secrets "$ns" "$wl")"
-  kube -n "$ns" exec zeroray-backup-volume -- tar -C "$VOLUME_DIR" "$@" -f - . > "$out" \
+  volume_pod zeroray-backup-volume "$pvc" "$VOLUME_DIR" "$cp_image" "$uid" "$ns" "$(pull_secrets "$ns" "$wl")"
+  kube -n "$ns" exec zeroray-backup-volume -- /usr/local/bin/zeroray-tools archive "$@" "$VOLUME_DIR" > "$out" \
     || bk_die "cannot archive volume $pvc"
   volume_pod_delete zeroray-backup-volume "$ns"
   kube -n "$ns" scale "$wl" --replicas="$replicas" >/dev/null
@@ -123,8 +127,7 @@ cold_copy() {
 # its database (BadgerDB has no online backup in step-ca); ACME clients retry.
 extra_files=()
 if exists "$CP_NS" "deploy/$ACME_DEPLOY"; then
-  cold_copy "$CP_NS" "deploy/$ACME_DEPLOY" "$ACME_PODS" "$ACME_PVC" 1000 "$(deploy_image "$ACME_DEPLOY")" \
-    "$data/acme-ca.tar.gz" -cz
+  cold_copy "$CP_NS" "deploy/$ACME_DEPLOY" "$ACME_PODS" "$ACME_PVC" 1000 "$data/acme-ca.tar.gz" -z
   [[ "$(tar -tzf "$data/acme-ca.tar.gz" | grep -c 'certs/root_ca\.crt$')" != "0" ]] \
     || bk_die "the private ACME CA archive holds no root certificate"
   extra_files+=(acme-ca.tar.gz)
@@ -132,9 +135,9 @@ fi
 
 # Session recordings in the bundled MinIO: its whole data directory (the
 # bucket and MinIO's own configuration). The chunks are encrypted, so the
-# archive is not compressed. The control plane image provides tar.
+# archive is not compressed.
 if exists "$CP_NS" "statefulset/$MINIO_STS"; then
-  cold_copy "$CP_NS" "statefulset/$MINIO_STS" "$MINIO_PODS" "$MINIO_PVC" 1000 "$cp_image" "$data/recordings.tar" -c
+  cold_copy "$CP_NS" "statefulset/$MINIO_STS" "$MINIO_PODS" "$MINIO_PVC" 1000 "$data/recordings.tar"
   extra_files+=(recordings.tar)
 else
   bk_log "recordings: no bundled MinIO; back up your recordings bucket with its own tools"
@@ -144,8 +147,8 @@ fi
 # import directory is mounted from a ConfigMap and left out.
 kc_claim=$(keycloak_claim)
 if [[ -n "$kc_claim" ]]; then
-  cold_copy "$IDP_NS" "deploy/$KEYCLOAK_DEPLOY" "$KEYCLOAK_PODS" "$kc_claim" 1000 "$cp_image" "$data/keycloak.tar.gz" \
-    --exclude=./import -cz
+  cold_copy "$IDP_NS" "deploy/$KEYCLOAK_DEPLOY" "$KEYCLOAK_PODS" "$kc_claim" 1000 "$data/keycloak.tar.gz" \
+    -z -exclude ./import
   extra_files+=(keycloak.tar.gz)
 else
   bk_log "keycloak: no bundled Keycloak with a data volume; nothing to copy"

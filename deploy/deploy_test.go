@@ -231,6 +231,156 @@ func TestZeroRayContainersHardened_NFR_OPS_01(t *testing.T) {
 	}
 }
 
+// TestDistrolessImages_NFR_OPS_01 covers section 8.4 (supply chain:
+// distroless base, non-root, read-only root filesystem) and threat model
+// finding F2 (ADR-0086, ADR-0035 amendment of 2026-12-23). The control plane
+// image is distroless with glibc: its base is pinned by digest, the final
+// stage runs nothing (there is no shell to run it), the SoftHSM2 module is
+// checked at build time in the final file tree, and it runs as UID 65532.
+// No container of the chart, no backup or restore volume pod and no exec of
+// the backup scripts may need a shell or a Debian tool from that image: they
+// call the control plane binary or zeroray-tools. The ray release image
+// stays on Alpine for guacd but has no package manager.
+func TestDistrolessImages_NFR_OPS_01(t *testing.T) {
+	root := repoRoot(t)
+	b, err := os.ReadFile(filepath.Join(root, "cmd/controlplane/Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := string(b)
+	pinned := regexp.MustCompile(`(?m)^ARG RUNTIME_IMAGE=gcr\.io/distroless/cc-debian13:nonroot@sha256:[0-9a-f]{64}$`)
+	if !pinned.MatchString(d) {
+		t.Error("control plane RUNTIME_IMAGE is not gcr.io/distroless/cc-debian13:nonroot pinned by digest")
+	}
+	if !regexp.MustCompile(`(?m)^ARG SOFTHSM_IMAGE=\S+@sha256:[0-9a-f]{64}$`).MatchString(d) {
+		t.Error("SOFTHSM_IMAGE is not pinned by digest")
+	}
+	fromRE := regexp.MustCompile(`(?m)^FROM (?:--platform=\S+ )?(\S+)`)
+	for _, fm := range fromRE.FindAllStringSubmatch(d, -1) {
+		if !strings.HasPrefix(fm[1], "${") && strings.ContainsAny(fm[1], "/:@") {
+			t.Errorf("control plane Dockerfile: FROM %s is a literal image", fm[1])
+		}
+	}
+	if !strings.Contains(d, "FROM ${RUNTIME_IMAGE} AS runtime-base") {
+		t.Error("the runtime-base stage is not the distroless RUNTIME_IMAGE")
+	}
+	i := strings.LastIndex(d, "\nFROM ")
+	final := d[i:]
+	if !strings.HasPrefix(final, "\nFROM runtime-base\n") {
+		t.Errorf("final stage does not start from the distroless base: %q", strings.SplitN(final[1:], "\n", 2)[0])
+	}
+	if regexp.MustCompile(`(?m)^RUN `).MatchString(final) {
+		t.Error("final control plane stage has a RUN instruction; the distroless base has no shell")
+	}
+	for _, want := range []string{"USER 65532:65532", "COPY --from=softhsm /out/rootfs/ /",
+		"COPY --from=build /out/zeroray-tools /usr/local/bin/zeroray-tools", `ENTRYPOINT ["/usr/local/bin/controlplane"]`} {
+		if !strings.Contains(final, want) {
+			t.Errorf("final control plane stage lacks %q", want)
+		}
+	}
+	// Build-time check of the module in the final file tree, and the
+	// package database entries for the SBOM and the scan.
+	for _, want := range []string{`chroot /verify "$ld" --list`, "chroot --userspec=65532:65532 /verify",
+		"zeroray-tools token-init", "/var/lib/dpkg/status.d/$pkg", "go build -trimpath -tags pkcs11 -ldflags \"-s -w\" -o /out/zeroray-tools ./deploy/cmd/zeroray-tools"} {
+		if !strings.Contains(d, want) {
+			t.Errorf("control plane Dockerfile lacks %q", want)
+		}
+	}
+
+	// Every container of the chart that runs the control plane image calls
+	// one of its two programs.
+	cpImage := "ghcr.io/zerorayhq/zeroray/controlplane"
+	objs := renderK3d(t, "--set", "database.bundled.enabled=true")
+	seen := map[string]bool{}
+	for _, o := range objs {
+		spec := podSpec(o)
+		if spec == nil {
+			continue
+		}
+		for _, c := range append(list(spec, "initContainers"), list(spec, "containers")...) {
+			if !strings.Contains(str(c, "image"), "/controlplane") {
+				continue
+			}
+			seen[str(c, "name")] = true
+			cmd := list(c, "command")
+			if len(cmd) == 0 {
+				continue // the image's entry point, the control plane binary
+			}
+			if p, _ := cmd[0].(string); p != "/usr/local/bin/controlplane" && p != "/usr/local/bin/zeroray-tools" {
+				t.Errorf("%s/%s runs %v; the distroless control plane image has only controlplane and zeroray-tools", str(o, "metadata", "name"), str(c, "name"), cmd)
+			}
+			if get(c, "securityContext", "readOnlyRootFilesystem") != true || get(c, "securityContext", "runAsNonRoot") != true {
+				t.Errorf("%s/%s: not non-root with a read-only root filesystem", str(o, "metadata", "name"), str(c, "name"))
+			}
+		}
+	}
+	for _, name := range []string{"token-init", "wait-for-database", "migrate", "controlplane"} {
+		if !seen[name] {
+			t.Errorf("no %s container with the control plane image (%s) rendered", name, cpImage)
+		}
+	}
+
+	// The backup and restore scripts exec only zeroray-tools in pods of the
+	// control plane image.
+	for _, f := range []string{"deploy/backup/backup.sh", "deploy/backup/restore.sh", "deploy/backup/lib.sh"} {
+		b, err := os.ReadFile(filepath.Join(root, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, banned := range []string{`"/bin/sh"`, "-- /bin/sh", "-- tar ", "-- bash"} {
+			if strings.Contains(string(b), banned) {
+				t.Errorf("%s still runs %q in a pod", f, banned)
+			}
+		}
+	}
+
+	// The ray release image: Alpine for guacd, without apk at run time.
+	b, err = os.ReadFile(filepath.Join(root, "deploy/ray/Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := string(b)
+	if !strings.Contains(r, "FROM guacd AS guacd-runtime\nRUN apk --no-cache del apk-tools") {
+		t.Error("the ray image's runtime stage does not remove apk-tools")
+	}
+	if !strings.Contains(r[strings.LastIndex(r, "\nFROM "):], "\nFROM guacd-runtime\n") {
+		t.Error("the final ray stage does not start from guacd-runtime")
+	}
+	// The Kubernetes example runs it non-root with a read-only root
+	// filesystem and an emptyDir on /tmp (HOME and TMPDIR of guacd).
+	raw, err := os.ReadFile(filepath.Join(root, "deploy/kubernetes/ray.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	found := false
+	for {
+		var o map[string]any
+		if err := dec.Decode(&o); err != nil {
+			break
+		}
+		if o["kind"] != "Deployment" {
+			continue
+		}
+		found = true
+		spec := podSpec(o)
+		c := list(spec, "containers")[0]
+		if get(spec, "securityContext", "runAsNonRoot") != true || get(c, "securityContext", "readOnlyRootFilesystem") != true {
+			t.Error("deploy/kubernetes/ray.yaml: ray not non-root with a read-only root filesystem")
+		}
+		tmp := false
+		for _, m := range list(c, "volumeMounts") {
+			tmp = tmp || str(m, "mountPath") == "/tmp"
+		}
+		if !tmp {
+			t.Error("deploy/kubernetes/ray.yaml: no writable /tmp for guacd")
+		}
+	}
+	if !found {
+		t.Error("deploy/kubernetes/ray.yaml has no Deployment")
+	}
+}
+
 // TestNetworkPolicies_NFR_SEC_05 checks that the policies allow only the
 // flows of section 4.1: every chart namespace denies by default, the data
 // plane may only resolve names and reach its peers, and PostgreSQL accepts

@@ -147,3 +147,10 @@ leave `extra-components.json`, which lists only the two source builds (guacamole
 `COPYING` added because Alpine's runtime package does not ship it; they are updated with those versions and when
 the Alpine packages change their licence. The Alpine 3.18 risk named above is gone.
 
+
+## Amendment of 2026-12-23: distroless control plane, ray image without apk (issue #255)
+
+The distroless point under Consequences is resolved: the control plane image is distroless with glibc
+(ADR-0086), and the ray release image keeps Alpine for guacd but removes apk-tools from its runtime (ADR-0035
+amendment of 2026-12-23). The SBOM of the control plane image lists the distroless base's packages and
+`libsofthsm2`, whose `status.d` entry the build adds.

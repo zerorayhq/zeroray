@@ -121,7 +121,17 @@ RUN set -e; \
     gcc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared \
       -o /out/zeroray-hostkey-pref.so /src/hostkey_pref.c
 
-FROM guacd
+# No package manager at run time (ADR-0035 amendment of 2026-12-23, threat
+# model F2): the final image starts from this stage, which removes apk-tools
+# and keeps the package database for the SBOM and the vulnerability scan.
+# The busybox shell stays: the entry point supervises guacd and the ray
+# (ADR-0035 decision 2).
+FROM guacd AS guacd-runtime
+RUN apk --no-cache del apk-tools \
+ && ! command -v apk \
+ && { test -s /lib/apk/db/installed || test -s /usr/lib/apk/db/installed; }
+
+FROM guacd-runtime
 COPY --from=ray /usr/local/bin/ray /usr/local/bin/ray
 COPY --from=hostkeypref --chmod=0444 /out/zeroray-hostkey-pref.so /opt/zeroray/lib/zeroray-hostkey-pref.so
 # State volume (key, certificate, configuration and the per-grant RDP drives
