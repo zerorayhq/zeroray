@@ -17,6 +17,7 @@ const (
 	tunnelHost   = "tunnel." + baseDomain
 	revokedRayID = "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a76"
 	unknownRayID = "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a77"
+	controlRayID = "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a78"
 )
 
 // dialTunnel opens a TLS connection to the tunnel hostname of the edge's
@@ -119,17 +120,24 @@ func TestTunnelListenerClientCertificate(t *testing.T) {
 
 // TestTunnelListenerRayStates covers FR-CON-05: once the configuration
 // marks the ray revoked, its still-valid certificate no longer opens a
-// tunnel.
+// tunnel. A second, active ray of the same group is the control: it is
+// admitted, so the refusal cannot come from a broken route.
 func TestTunnelListenerRayStates(t *testing.T) {
 	internal := mtlstest.NewCA(t, "internal CA")
 	active := rayCert(t, internal, mtls.ID{Role: mtls.RoleRay, Name: rayID})
+	control := rayCert(t, internal, mtls.ID{Role: mtls.RoleRay, Name: controlRayID})
 	h := newHarness(t, func(h *harness, _ *edge.Options) {
 		h.snapHook = func(s *edgev1.ConfigSnapshot) {
 			s.TrustBundle = &edgev1.TrustBundle{ComponentCaCertificates: [][]byte{internal.Cert.Raw}}
 			s.RayGroups[0].Rays[0].State = edgev1.RayState_RAY_STATE_REVOKED
+			s.RayGroups[0].Rays = append(s.RayGroups[0].Rays,
+				&edgev1.Ray{RayId: controlRayID, Name: "conn-a3", State: edgev1.RayState_RAY_STATE_ACTIVE})
 		}
 	})
 	waitFor(t, 5*time.Second, func() bool { return h.edge.Store().Load().TrustPool() != nil })
+	if admitted, _ := dialTunnel(t, h, &control); !admitted {
+		t.Fatal("active control ray refused")
+	}
 	if admitted, _ := dialTunnel(t, h, &active); admitted {
 		t.Fatal("ray in state revoked admitted")
 	}
