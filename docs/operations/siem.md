@@ -67,6 +67,9 @@ Plan for these behaviours:
   and its alert in `deploy/grafana/zeroray-alerts.yaml` show this ([monitoring.md](monitoring.md)).
 - **Trust.** The SIEM's server certificate must chain to a CA the control plane trusts.
 
+Step-by-step receiver setup with tested syslog-ng and rsyslog configurations, and how to verify delivery and the
+checkpoints: [siem-integration.md](siem-integration.md).
+
 ### Anchor the audit checkpoints outside the deployment
 
 The hash chain and the checkpoints prove that the audit log was not changed only if you can compare them with a
@@ -142,3 +145,5 @@ For example, two replicas with the defaults need 2 × (16 + 8) = 48 connections 
   (FR-AUD-04, ADR-0037, both formats, signed checkpoints included in the export) are on `main`.
 - The CEF names and severities of the eight time-limited access actions (WS9 #143) are on `main`.
 - The `audit_anchor` issue and `controlplane audit verify-anchors` (issue #279, ADR-0081) are on `main`.
+- The receiver guide [siem-integration.md](siem-integration.md) and its test against syslog-ng and rsyslog over TLS
+  (issue #266) are on `main`.

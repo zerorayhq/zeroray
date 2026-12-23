@@ -78,3 +78,9 @@ receiver through an outage (no loss, order kept), check the class filter, UDP, t
 exporter per destination across two replicas, that destinations retrying an unreachable receiver leave the
 shared pool free, the lock session cap, that waiting for slowly opening lock sessions is not a failure,
 visible lock session failures, and a 5,000-event burst above 1,000 events/s.
+
+`TestRealReceiverTLS_FR_AUD_04` exports to real syslog-ng and rsyslog daemons (upstream images pinned by digest)
+over TLS with the configurations in `testdata/receivers/`, which
+[docs/operations/siem-integration.md](../../../../docs/operations/siem-integration.md) shows: both formats arrive
+in order, the receiver's file anchors the chain (`audit.VerifyAnchors`, as `controlplane audit verify-anchors`),
+a changed copy does not, and a wrong CA or server name delivers nothing.

@@ -69,4 +69,4 @@ features:
     expect:
       - The audit_anchor issue resolves once the sink has the newest checkpoint.
       - The comparison reports valid with the sink's checkpoints anchored; a copy with a changed hash is reported invalid.
-    note: Needs a way to trigger a checkpoint on demand (checkpoints are hourly) and to run a command in the control plane container from the tour kit; both are covered by Go tests until then (TestVerifyAnchors*_FR_AUD_03, TestObservability/audit_anchor).
+    note: Needs a way to trigger a checkpoint on demand (checkpoints are hourly) and to run a command in the control plane container from the tour kit; both are covered by Go tests until then (TestVerifyAnchors*_FR_AUD_03, TestObservability/audit_anchor, and TestRealReceiverTLS_FR_AUD_04 against syslog-ng and rsyslog over TLS).
