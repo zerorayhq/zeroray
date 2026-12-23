@@ -671,6 +671,14 @@ func (e *grantEntry) dial(ctx context.Context) (net.Conn, error) {
 	e.smu.Lock()
 	e.streams[tc] = struct{}{}
 	e.smu.Unlock()
+	// The ray logs the same request ID when it accepts the stream, so one
+	// request can be followed from the edge into the ray (FR-MON-01,
+	// api/spec/observability.md section 4.1). reqID is logged explicitly:
+	// it may have been generated here when the context carried none.
+	if l := e.p.Logger; l != nil {
+		l.Info("tunnel stream opened", "request_id", reqID, "application_id", e.app.GetApplicationId(),
+			"ray_group", g.GetRayGroupId(), "ray_id", tc.ray, "grant_jti", tc.jti)
+	}
 	return tc, nil
 }
 

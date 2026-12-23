@@ -407,6 +407,11 @@ func (a *Agent) HandleStream(t *tunnelclient.Tunnel, conn net.Conn) {
 		return
 	}
 	a.noteGrace(open, claims)
+	// One record per accepted stream with the request ID the data plane
+	// sent, so an operator can follow one request from the data plane into
+	// the ray (FR-MON-01, api/spec/observability.md section 4.1).
+	a.log.Info("stream accepted", "request_id", open.GetRequestId(), "application_id", claims.AppID,
+		"grant_jti", claims.JTI, "stream_type", s.kind)
 	bytes := a.o.Metrics.StreamBytes.WithLabelValues(s.kind)
 	pipe(countingConn{Conn: conn, c: bytes}, target)
 }

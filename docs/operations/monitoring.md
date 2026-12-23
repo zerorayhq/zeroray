@@ -38,7 +38,8 @@ chart then moves the listener to `:9090` with TLS, mounts the certificate, adds 
 a ray, set its listener to a reachable address with a certificate in its configuration.
 
 Every component also logs JSON to stdout with a request ID that follows a request across components (section
-5.11). Collect the logs with your cluster's log pipeline.
+5.11). Collect the logs with your cluster's log pipeline. How to follow one request through the data plane,
+the control plane and the ray: [admin guide, section 21](../manuals/admin-guide.md#follow-one-request).
 
 ## Prometheus and Grafana
 

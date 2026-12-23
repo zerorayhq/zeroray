@@ -7,8 +7,10 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -92,6 +94,8 @@ type harness struct {
 	healthInterval, probeInterval time.Duration
 	// metrics is the agent's metric set when set before start.
 	metrics *metrics.Ray
+	// logger is the agent's logger when set before start.
+	logger *slog.Logger
 }
 
 // enrolledHarness enrolls a ray against the fake IF-4 endpoint.
@@ -136,7 +140,7 @@ func (h *harness) start(t *testing.T, dial func(context.Context) (net.Conn, erro
 		t.Fatal(err)
 	}
 	h.store = store
-	h.agent = agent.New(agent.Options{State: h.state, Config: store, Revocations: agent.NewRevocationList(), Version: "1.0.0", Hostname: "test-ray", DialTarget: h.dialTarget, ProbeInterval: h.probeInterval, Remote: h.remote, Metrics: h.metrics})
+	h.agent = agent.New(agent.Options{State: h.state, Config: store, Revocations: agent.NewRevocationList(), Version: "1.0.0", Hostname: "test-ray", DialTarget: h.dialTarget, ProbeInterval: h.probeInterval, Remote: h.remote, Metrics: h.metrics, Logger: h.logger})
 	h.client, err = tunnelclient.New(tunnelclient.Config{
 		Endpoints:   func() []string { return h.state.Identity().TunnelEndpoints },
 		DialSecured: func(ctx context.Context, _ string) (net.Conn, error) { return dial(ctx) },
@@ -637,5 +641,72 @@ func TestConcurrentConfigApply_FR_CON_04(t *testing.T) {
 	reloaded, err := agent.NewConfigStore(group, roots, path)
 	if err != nil || reloaded.Revision() != n {
 		t.Fatalf("stored revision %d (%v), want %d", reloaded.Revision(), err, n)
+	}
+}
+
+// lockedBuffer is a bytes.Buffer safe for the agent's goroutines to write
+// while the test reads it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// TestStreamAcceptedLogsRequestID_FR_MON_01 checks that the ray logs every
+// accepted stream with the request ID of StreamOpen as request_id, so one
+// request can be followed from the data plane into the ray (FR-MON-01,
+// api/spec/observability.md section 4.1), and that the record carries the
+// grant ID but never the grant itself (section 4.2).
+func TestStreamAcceptedLogsRequestID_FR_MON_01(t *testing.T) {
+	h := enrolledHarness(t)
+	logs := &lockedBuffer{}
+	h.logger = slog.New(slog.NewJSONHandler(logs, nil))
+	dp := fakes.StartTunnelDataPlane(t)
+	h.start(t, dp.Dial)
+	tun := dp.WaitTunnel(wait)
+	sendConfig(t, tun, h.pki.Sign(t, h.pki.Config(5, h.group, h.appEntry())))
+	eventually(t, "configuration", func() bool { return h.store.Revision() == 5 })
+	h.initialRevoke(t, tun)
+
+	const reqID = "0193a6f0-0000-7000-8000-00000000a267"
+	jti := newID(t)
+	grant := h.pki.Grant(t, agenttest.GrantSpec{App: h.app, CG: h.group, JTI: jti})
+	m := h.tcpOpen(grant)
+	m.RequestId = reqID
+	res, conn := open(t, tun, m)
+	if conn == nil {
+		t.Fatalf("stream rejected: %s", res.GetReject().GetMessage())
+	}
+	defer func() { _ = conn.Close() }()
+	echoOK(t, conn)
+
+	var rec map[string]any
+	eventually(t, "stream accepted record", func() bool {
+		for _, line := range strings.Split(logs.String(), "\n") {
+			var r map[string]any
+			if json.Unmarshal([]byte(line), &r) == nil && r["msg"] == "stream accepted" {
+				rec = r
+				return true
+			}
+		}
+		return false
+	})
+	if rec["level"] != "INFO" || rec["request_id"] != reqID || rec["application_id"] != h.app ||
+		rec["grant_jti"] != jti || rec["stream_type"] != "tcp" {
+		t.Errorf("stream accepted record %v, want INFO with request_id %s, application_id %s, grant_jti %s, stream_type tcp", rec, reqID, h.app, jti)
+	}
+	if strings.Contains(logs.String(), grant) {
+		t.Error("the log contains the access grant")
 	}
 }
