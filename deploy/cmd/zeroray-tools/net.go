@@ -36,7 +36,7 @@ func runWaitTCP(ctx context.Context, args []string, _ io.Reader, stdout, stderr 
 		stop()
 		if err == nil {
 			_ = c.Close()
-			fmt.Fprintf(stdout, "%s is reachable\n", addr)
+			_, _ = fmt.Fprintf(stdout, "%s is reachable\n", addr)
 			return nil
 		}
 		last = err
@@ -159,7 +159,7 @@ func runTCPProbe(ctx context.Context, args []string, _ io.Reader, stdout, stderr
 			_, err := net.DefaultResolver.LookupHost(lookup, host)
 			cancel()
 			if err != nil {
-				fmt.Fprintf(stdout, "DNS FAILED %s\n", host)
+				_, _ = fmt.Fprintf(stdout, "DNS FAILED %s\n", host)
 				failed = true
 				continue
 			}
@@ -169,11 +169,11 @@ func runTCPProbe(ctx context.Context, args []string, _ io.Reader, stdout, stderr
 		cancel()
 		if err == nil {
 			_ = c.Close()
-			fmt.Fprintf(stdout, "REACHABLE %s\n", t)
+			_, _ = fmt.Fprintf(stdout, "REACHABLE %s\n", t)
 			failed = true
 			continue
 		}
-		fmt.Fprintf(stdout, "blocked %s\n", t)
+		_, _ = fmt.Fprintf(stdout, "blocked %s\n", t)
 	}
 	if failed && *requireBlocked {
 		return errors.New("a target was reachable or did not resolve")
