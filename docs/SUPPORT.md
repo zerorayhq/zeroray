@@ -6,8 +6,9 @@ what support is available. Prices on [zeroray.io](https://zeroray.io/) are provi
 ## Versions
 
 ZeroRay uses semantic versioning: `MAJOR.MINOR.PATCH`. Patch releases contain fixes only. Before 1.0, minor
-releases may contain breaking changes; the compatibility policy for 1.0 is being written in #258. Upgrades are
-tested from the previous release.
+releases may contain breaking changes. From 1.0, minor and patch releases keep the Admin API v1 and the webhook
+API compatible: nothing is removed or changed incompatibly within a major version
+([ADR-0083](adr/0083-admin-api-v1-compatibility-policy.md)). Upgrades are tested from the previous release.
 
 From 1.0, selected minor releases are designated LTS (long-term support) in their release notes.
 
