@@ -45,6 +45,8 @@ cluster's. The chart's self-signed certificates are saved per component (`self-s
 and `restore.sh` writes each into that component's namespace of the installation it restores (`CP_NS`, `DP_NS`,
 `IDP_NS`), so a restore into other namespace names works. Backups taken before 2026-12-22
 (`self-signed-<namespace>-<name>.json`) restore into the namespace recorded in the file.
+`restore.sh` writes the volumes with short-lived pods from the control plane image, which must contain
+`zeroray-tools` (1.0.0-rc.1 and later): set `IMAGE` only to such a release, otherwise every volume restore fails.
 
 The private ACME CA, MinIO and Keycloak are stopped while their volumes are copied, so the copy is consistent:
 the CA and Keycloak for a few seconds (ACME clients retry, logins wait), MinIO for as long as the recordings take

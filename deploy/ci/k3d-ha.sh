@@ -190,9 +190,12 @@ load_restart() {
 clean() {
   "$K3D" cluster delete "$CLUSTER" >/dev/null 2>&1 || true
   if [[ -n "${HSM_WORK:-}" && -d "$HSM_WORK" ]]; then
-    # The token files belong to UID 65532; remove them with the image.
-    docker run --rm --user 0:0 --network none -v "$HSM_WORK:/w" --entrypoint /bin/sh "zeroray/controlplane:$IMAGE_TAG" \
-      -c 'rm -rf /w/token' >/dev/null 2>&1 || true
+    # The token files belong to UID 65532; empty the token directory with the
+    # image's helper (the image has no shell): extracting an empty archive
+    # removes the directory's contents.
+    docker run --rm -i --user 0:0 --network none -v "$HSM_WORK:/w" \
+      --entrypoint /usr/local/bin/zeroray-tools "zeroray/controlplane:$IMAGE_TAG" \
+      extract /w/token </dev/null >/dev/null 2>&1 || true
     rm -rf -- "$HSM_WORK"
   fi
 }
