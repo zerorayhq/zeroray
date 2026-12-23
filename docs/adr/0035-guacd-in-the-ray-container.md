@@ -85,3 +85,29 @@ ray image no longer starts from it. `deploy/ray/Dockerfile` now builds guacd its
 
 A new guacd release means new version and digest ARGs in the Dockerfile; a new Alpine release means a new
 `ALPINE_IMAGE` digest. Both are re-verified before they are changed.
+
+## Amendment of 2026-12-23: FreeRDP 3 (issue #298, threat model F13)
+
+The residual risk of the amendment of 2026-12-11 is addressed: guacd is built against FreeRDP 3 instead of
+FreeRDP 2. FreeRDP develops only the 3.x line; guacamole-server 1.6.0 supports it (it selects the `freerdp3`,
+`freerdp-client3` and `winpr3` pkg-config modules when they are present).
+
+- The build stage installs Alpine's `freerdp-dev` (the FreeRDP 3 line; Alpine keeps 2.x as the separate
+  `freerdp2` package) and no FreeRDP 2 package. The build fails if configure did not choose FreeRDP 3 or if
+  guacd's runtime dependencies name a FreeRDP 2 package; the runtime stage fails if `freerdp2-libs` is installed.
+  The runtime FreeRDP packages are still derived from the built binaries by `list-dependencies.sh`, so they follow
+  the build and appear in the image SBOM with their versions.
+- guacd's own FreeRDP plugins (`guac-common-svc`, which carries guacd's printing, drive and audio channels, and
+  `guacai` for audio input) are installed into FreeRDP 3's plugin directory `/usr/lib/freerdp3` and copied
+  into the runtime image there.
+- The FreeRDP channels guacd relies on, cliprdr (clipboard), drdynvc, disp (resize), rdpgfx (display) and rdpei,
+  are checked in the build stage by their log tags, in the FreeRDP 3 client library (built-in channels) or in
+  the plugin directory (channel plugins), so a package that drops one fails the build instead of the session.
+- RemoteApp (RAIL) is reported upstream as not working with guacd 1.6.0 and FreeRDP 3, and upstream's own guacd
+  image stays on FreeRDP 2 and calls FreeRDP 3 experimental. ZeroRay does not offer RemoteApp: the
+  `remote-app` parameters are not among the protocol options the ray accepts (`internal/ray/remote/params.go`).
+  If RemoteApp is ever added, this has to be re-checked first.
+- Verification: the RDP rows of the feature tour (display and input, clipboard, files, resize, printing) run
+  against the built image on k3d, together with the SSH host key check of the amendment of 2026-12-11.
+- Residual risk: FreeRDP 3 fixes reach the image through Alpine's stable branch and an image rebuild; the
+  release and nightly image scans (ADR-0078) flag known vulnerabilities with a fix.

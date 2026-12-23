@@ -612,9 +612,10 @@ func TestRayCompose_FR_CON_01(t *testing.T) {
 }
 
 // TestRayImageGuacd_FR_CON_01 checks the ray image with guacd
-// (ADR-0035, FR-ACC-03): guacd comes from a digest-pinned upstream image,
-// listens on the loopback interface only, and the image runs as the same
-// non-root user as the static image.
+// (ADR-0035, FR-ACC-03, threat model F13): guacd is built from a pinned
+// source release on a digest-pinned Alpine base against FreeRDP 3 (issues
+// #256 and #298), listens on the loopback interface only, and the image runs
+// as the same non-root user as the static image.
 func TestRayImageGuacd_FR_CON_01(t *testing.T) {
 	root := repoRoot(t)
 	df, err := os.ReadFile(filepath.Join(root, "deploy/ray/Dockerfile"))
@@ -641,6 +642,20 @@ func TestRayImageGuacd_FR_CON_01(t *testing.T) {
 	}
 	if strings.Contains(d, "guacamole/guacd:") || strings.Contains(d, "openssl1.1") {
 		t.Error("the ray image still uses the upstream guacd image or OpenSSL 1.1")
+	}
+	// RDP uses FreeRDP 3, the line FreeRDP still develops (issue #298,
+	// threat model F13 residual): the build installs freerdp-dev, never
+	// freerdp2-dev, guacd's plugins go to FreeRDP 3's plugin directory, and
+	// the channels guacd needs are checked in the build stage.
+	if strings.Contains(d, "freerdp2-dev") || strings.Contains(d, "/usr/lib/freerdp2") || !strings.Contains(d, " freerdp-dev ") {
+		t.Error("guacd is not built against Alpine's FreeRDP 3 package (freerdp-dev)")
+	}
+	if !strings.Contains(d, "grep -q freerdp3 src/protocols/rdp/Makefile") || !strings.Contains(d, "cp -a /opt/guacamole/freerdp3/. /usr/lib/freerdp3/") ||
+		!strings.Contains(d, "apk info -e freerdp2-libs") {
+		t.Error("the build does not check that guacd uses FreeRDP 3 only")
+	}
+	if !strings.Contains(d, "for c in cliprdr drdynvc disp rdpgfx rdpei; do") || !strings.Contains(d, "*guac-common-svc*.so") || !strings.Contains(d, "*guacai*.so") {
+		t.Error("the build does not check the FreeRDP 3 channels and guacd plugins that RDP needs")
 	}
 	for _, want := range []string{"USER 65532:65532", "COPY --from=ray /usr/local/bin/ray",
 		`ENTRYPOINT ["/usr/local/bin/zeroray-ray-entrypoint"]`} {

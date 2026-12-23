@@ -95,5 +95,6 @@ protocol version (section 6.3).
   connection and refuses a different key from then on; resetting a pinned key is described in the admin guide,
   section 9.
 - The ray image's guacd is built on a supported Alpine release with OpenSSL 3 (#256, ADR-0035 amendment of
-  2026-12-11); its RDP support uses Alpine's FreeRDP 2 package, a release line that FreeRDP itself no longer
-  develops (threat model F13).
+  2026-12-11); its RDP support uses Alpine's FreeRDP 3 package (#298, ADR-0035 amendment of 2026-12-23).
+  RemoteApp (RAIL), which upstream reports as broken with guacd 1.6.0 and FreeRDP 3, is not offered by ZeroRay
+  (threat model F13).

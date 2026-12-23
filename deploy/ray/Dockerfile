@@ -17,10 +17,13 @@
 
 ARG RAY_BASE=zeroray/ray-static:dev
 # guacd is built here from the Apache Guacamole 1.6.0 source release on a
-# supported Alpine Linux base with OpenSSL 3 and the distribution's FreeRDP 2,
-# libssh2, LibVNCServer and libwebsockets packages (issue #256, threat model
-# F13, ADR-0035 amendment); the upstream guacamole/guacd image is still on
-# Alpine 3.18 with OpenSSL 1.1. Base pinned by tag and index digest
+# supported Alpine Linux base with OpenSSL 3 and the distribution's FreeRDP 3,
+# libssh2, LibVNCServer and libwebsockets packages (issues #256 and #298,
+# threat model F13, ADR-0035 amendments); the upstream guacamole/guacd image
+# is still on Alpine 3.18 with OpenSSL 1.1 and FreeRDP 2. Alpine's
+# freerdp-dev is the FreeRDP 3 line (the 2.x line is the freerdp2 package); the build
+# stage below fails if configure picks anything but FreeRDP 3 or if a channel
+# guacd needs is missing. Base pinned by tag and index digest
 # (ADR-0048 decision 7); update both together.
 # Bumping guacd: re-verify deploy/ray/hostkey-pref on the new release (the
 # guacd details listed at the top of hostkey_pref.c, ADR-0050 decision 11)
@@ -41,7 +44,7 @@ ARG GUACAMOLE_SERVER_VERSION
 ARG GUACAMOLE_SERVER_SHA256
 ARG LIBTELNET_VERSION
 ARG LIBTELNET_SHA256
-RUN apk add --no-cache autoconf automake build-base cairo-dev freerdp2-dev grep \
+RUN apk add --no-cache autoconf automake build-base cairo-dev freerdp-dev grep \
       libjpeg-turbo-dev libpng-dev libssh2-dev libtool libvncserver-dev libvorbis-dev libwebp-dev \
       libwebsockets-dev openssl-dev pango-dev pulseaudio-dev util-linux-dev
 ADD https://archive.apache.org/dist/guacamole/${GUACAMOLE_SERVER_VERSION}/source/guacamole-server-${GUACAMOLE_SERVER_VERSION}.tar.gz /src/guacamole-server.tar.gz
@@ -61,25 +64,44 @@ RUN set -e; cd libtelnet; \
     ./configure --prefix=/opt/guacamole --disable-static --disable-util; \
     make -j"$(nproc)"; make install
 # -Wno-error as in the Alpine package: newer compilers warn where 1.6.0 was
-# written for older ones. guaclog and guacenc are not used by the ray.
+# written for older ones, and FreeRDP 3 marks some calls 1.6.0 uses as
+# deprecated. guaclog and guacenc are not used by the ray.
+# FreeRDP 3 (issue #298): configure must have chosen freerdp3/winpr3, and
+# guacd's own channel plugins (guac-common-svc for its printer, drive and
+# audio channels, guacai for audio input) land in FreeRDP 3's plugin
+# directory /usr/lib/freerdp3. The FreeRDP channels guacd uses (cliprdr for
+# the clipboard, drdynvc, disp for resize, rdpgfx for the display, rdpei)
+# are checked by their log tags in the client library or in a plugin of that
+# directory, whichever way the Alpine package builds them. RemoteApp
+# (RAIL), which upstream reports broken with FreeRDP 3, is not offered by
+# ZeroRay (internal/ray/remote/params.go).
 RUN set -e; cd guacamole-server; \
     ./configure --prefix=/opt/guacamole --disable-static --disable-guaclog --disable-guacenc \
       --with-rdp --with-ssh --with-telnet --with-vnc --with-pango --with-terminal --with-webp \
       --disable-kubernetes \
       CPPFLAGS="-I/opt/guacamole/include" LDFLAGS="-L/opt/guacamole/lib -Wl,-rpath,/opt/guacamole/lib" \
       CFLAGS="-O2 -Wno-error"; \
+    grep -q freerdp3 src/protocols/rdp/Makefile; \
     make -j"$(nproc)"; make install; \
     test -x /opt/guacamole/sbin/guacd; \
     for p in rdp ssh telnet vnc; do test -e /opt/guacamole/lib/libguac-client-$p.so.0; done; \
-    ! ls /opt/guacamole/lib/libguac-client-kubernetes* >/dev/null 2>&1; \
-    mkdir -p /opt/guacamole/freerdp2; cp -a /usr/lib/freerdp2/*guac*.so /opt/guacamole/freerdp2/; \
+    if ls /opt/guacamole/lib/libguac-client-kubernetes* >/dev/null 2>&1; then exit 1; fi; \
+    ls /usr/lib/freerdp3/*guac-common-svc*.so /usr/lib/freerdp3/*guacai*.so; \
+    for c in cliprdr drdynvc disp rdpgfx rdpei; do \
+      grep -rqs "com.freerdp.channels.$c.client" /usr/lib/libfreerdp-client3.so* /usr/lib/freerdp3/ \
+        || { echo "FreeRDP 3 channel $c missing"; exit 1; }; \
+    done; \
+    mkdir -p /opt/guacamole/freerdp3; cp -a /usr/lib/freerdp3/*guac*.so /opt/guacamole/freerdp3/; \
     sh src/guacd-docker/bin/list-dependencies.sh /opt/guacamole/sbin/guacd /opt/guacamole/lib/libguac-client-*.so \
-      /opt/guacamole/freerdp2/*guac*.so > /opt/guacamole/DEPENDENCIES; \
-    cat /opt/guacamole/DEPENDENCIES
+      /opt/guacamole/freerdp3/*guac*.so > /opt/guacamole/DEPENDENCIES; \
+    cat /opt/guacamole/DEPENDENCIES; \
+    if grep freerdp2 /opt/guacamole/DEPENDENCIES; then echo "FreeRDP 2 runtime dependency"; exit 1; fi
 
 # guacd runtime: the built tree, its library packages, fonts for the
 # terminal protocols, Ghostscript for RDP printing to PDF, and netcat for
-# the health check. apk upgrade brings the base image's own packages
+# the health check. The library packages come from list-dependencies.sh, so
+# FreeRDP 3's runtime package follows the build; no FreeRDP 2 package may be
+# installed next to it. apk upgrade brings the base image's own packages
 # (busybox, OpenSSL) to the fixed releases between digest bumps, so the
 # image scan (ADR-0078) sees the current Alpine 3.24 packages.
 FROM ${ALPINE_IMAGE} AS guacd
@@ -87,8 +109,9 @@ COPY --from=guacd-build /opt/guacamole /opt/guacamole
 RUN apk upgrade --no-cache \
  && apk add --no-cache ca-certificates ghostscript netcat-openbsd terminus-font ttf-dejavu ttf-liberation \
  && xargs apk add --no-cache < /opt/guacamole/DEPENDENCIES \
- && cp -a /opt/guacamole/freerdp2/. /usr/lib/freerdp2/ \
- && rm -rf /opt/guacamole/include /opt/guacamole/freerdp2 /opt/guacamole/lib/*.la /opt/guacamole/lib/pkgconfig \
+ && if apk info -e freerdp2-libs >/dev/null; then echo "FreeRDP 2 installed"; exit 1; fi \
+ && mkdir -p /usr/lib/freerdp3 && cp -a /opt/guacamole/freerdp3/. /usr/lib/freerdp3/ \
+ && rm -rf /opt/guacamole/include /opt/guacamole/freerdp3 /opt/guacamole/lib/*.la /opt/guacamole/lib/pkgconfig \
       /opt/guacamole/DEPENDENCIES
 ENV LC_ALL=C.UTF-8 \
     LD_LIBRARY_PATH=/opt/guacamole/lib

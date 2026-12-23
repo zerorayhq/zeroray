@@ -9,7 +9,7 @@ This image (`zeroray/ray`) contains, besides the ZeroRay ray binary:
 | guacamole-server (guacd, libguac) | 1.6.0 | Apache-2.0 | https://archive.apache.org/dist/guacamole/1.6.0/source/guacamole-server-1.6.0.tar.gz |
 | libtelnet | 0.23 | LicenseRef-public-domain | https://github.com/seanmiddleditch/libtelnet/releases/download/0.23/libtelnet-0.23.tar.gz |
 
-- the Alpine Linux packages of the base image and of guacd's libraries, among them FreeRDP 2 (Apache-2.0),
+- the Alpine Linux packages of the base image and of guacd's libraries, among them FreeRDP 3 (Apache-2.0),
   LibVNCServer (GPL-2.0-or-later), libssh2 (BSD-3-Clause), libwebsockets (MIT), Ghostscript (AGPL-3.0) and
   other GPL and LGPL packages (for example busybox). Every package with its version and licence is listed in
   the SPDX SBOM attached to each image in the registry and in `THIRD_PARTY_NOTICES.md` of the release
