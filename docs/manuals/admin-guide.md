@@ -312,6 +312,12 @@ Select **New application**:
   applications that use header-based single sign-on.
 - *Send the public hostname as Host*: forwards `wiki.<domain>` instead of the target host name, for
   applications that check the Host header.
+- *Redirects to the target's own address* are rewritten automatically: when the target answers with a
+  `Location`, `Content-Location` or `Refresh` URL naming the host name ZeroRay sends it as Host (or the
+  application's hostname over plain HTTP), the browser gets `https://wiki.<domain>/` with the same path and
+  query instead. URLs for other hosts, URLs on a port other than the default, and page contents are not
+  changed, so a target configured with a base URL such as `http://wiki.internal:8080/` should have its
+  external URL set to `https://wiki.<domain>/` (ADR-0087).
 
 **Remote applications (RDP, VNC, SSH, telnet):**
 
