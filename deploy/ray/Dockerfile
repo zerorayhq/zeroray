@@ -65,7 +65,10 @@ RUN set -e; cd libtelnet; \
     make -j"$(nproc)"; make install
 # -Wno-error as in the Alpine package: newer compilers warn where 1.6.0 was
 # written for older ones, and FreeRDP 3 marks some calls 1.6.0 uses as
-# deprecated. guaclog and guacenc are not used by the ray.
+# deprecated. configure compiles its feature checks with -Werror ahead of
+# CPPFLAGS, so -Wno-deprecated-declarations goes into CPPFLAGS: otherwise a
+# deprecation warning hides the FreeRDP 3 context (FREERDP_HAS_CONTEXT) and
+# the RDP plugin does not compile. guaclog and guacenc are not used by the ray.
 # FreeRDP 3 (issue #298): configure must have chosen freerdp3/winpr3, and
 # guacd's own channel plugins (guac-common-svc for its printer, drive and
 # audio channels, guacai for audio input) land in FreeRDP 3's plugin
@@ -79,9 +82,12 @@ RUN set -e; cd guacamole-server; \
     ./configure --prefix=/opt/guacamole --disable-static --disable-guaclog --disable-guacenc \
       --with-rdp --with-ssh --with-telnet --with-vnc --with-pango --with-terminal --with-webp \
       --disable-kubernetes \
-      CPPFLAGS="-I/opt/guacamole/include" LDFLAGS="-L/opt/guacamole/lib -Wl,-rpath,/opt/guacamole/lib" \
+      CPPFLAGS="-I/opt/guacamole/include -Wno-deprecated-declarations" \
+      LDFLAGS="-L/opt/guacamole/lib -Wl,-rpath,/opt/guacamole/lib" \
       CFLAGS="-O2 -Wno-error"; \
     grep -Eq '^RDP_LIBS = .*-lfreerdp3' src/protocols/rdp/Makefile; \
+    grep -q '^#define FREERDP_HAS_CONTEXT' config.h \
+      || { grep -A40 'whether freerdp structs have a context' config.log; echo "configure did not detect the FreeRDP 3 context"; exit 1; }; \
     make -j"$(nproc)"; make install; \
     test -x /opt/guacamole/sbin/guacd; \
     for p in rdp ssh telnet vnc; do test -e /opt/guacamole/lib/libguac-client-$p.so.0; done; \
