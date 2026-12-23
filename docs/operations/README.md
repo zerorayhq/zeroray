@@ -21,6 +21,7 @@ state which of those gaps the release still has.
 | [siem.md](siem.md) | The audit log, chain verification, SIEM export over syslog |
 | [siem-integration.md](siem-integration.md) | Setting up a syslog receiver over TLS (syslog-ng, rsyslog), connecting it, verifying delivery and the audit checkpoints |
 | [data-plane-join-tokens.md](data-plane-join-tokens.md) | Data plane join tokens and recovering from a compromised replica |
+| [Manual test protocols](../testing/manual-protocols.md) | Release tests that a person runs against the real services: Let's Encrypt with DNS-01 on Cloud DNS, and a Microsoft Entra ID tenant |
 | [Kubernetes operator guide](../manuals/kubernetes-operator.md) | The Kubernetes operator: install, API tokens, custom resources, in-cluster rays, ownership and drift, the Ingress adapter, troubleshooting |
 
 Conventions in these guides:
