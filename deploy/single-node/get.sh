@@ -87,6 +87,19 @@ release_identity_regexp() {
   printf '^https://github\\.com/zerorayhq/zeroray/\\.github/workflows/release\\.yml@refs/%s$' "$ref"
 }
 
+# legacy_sums_sha256 <version>: the sha256 of the SHA256SUMS that a release
+# signed from main published (ADR-0079, amendment of 2026-12-23), else
+# nothing. Release assets can be replaced, and the run on main is accepted
+# for these releases, so their SHA256SUMS is pinned; the same values as
+# LEGACY_MAIN_SUMS in deploy/supply-chain/sign_plan.py.
+legacy_sums_sha256() {
+  case "v${1#v}" in
+    v0.1.0-rc.3) echo 16895730fbd06d8a23f67e0136aa702f22e379d5064bf2056efe08daf6b15d83 ;;
+    v0.1.0-rc.4) echo af04bc3250e8b6f2abdf8f9e5dc369fadde48fa14b7cfce84d749dbf16f97316 ;;
+    v0.1.0) echo e86670668abd9a6472ca5f01cb09b69eaa31d6651f9af95b5b9622ab6233cd43 ;;
+  esac
+}
+
 skip_warning() {
   log "WARNING: ************************************************************************"
   log "WARNING: ZERORAY_SKIP_SIGNATURE=1: the signature of SHA256SUMS is NOT checked."
@@ -133,7 +146,7 @@ listed_sha256() {
 }
 
 main() {
-  local skip="" kind=signed cosign="" tmp name base want rc=0
+  local skip="" kind=signed cosign="" tmp name base want pin rc=0
   WORKDIR=${WORKDIR:-/opt/zeroray}
   : "${DOMAIN:?set DOMAIN to the base domain, for example DOMAIN=zeroray.example.com}"
   case "${ZERORAY_SKIP_SIGNATURE:-}" in
@@ -187,6 +200,9 @@ main() {
     log "checking the signature of SHA256SUMS (release workflow of $VERSION)"
     "$cosign" "${args[@]}" SHA256SUMS >&2 \
       || die "SHA256SUMS of $VERSION has no valid signature of ZeroRay's release workflow (cosign's error above); nothing was unpacked or run. Without access to tuf-repo-cdn.sigstore.dev, set COSIGN_TRUSTED_ROOT (deploy/single-node/README.md)"
+    pin=$(legacy_sums_sha256 "$VERSION")
+    [[ -z "$pin" || "$(sha256sum SHA256SUMS | cut -d' ' -f1)" == "$pin" ]] \
+      || die "SHA256SUMS of $VERSION is not the one this release published (pinned sha256 $pin); nothing was unpacked or run"
   fi
   want=$(listed_sha256 SHA256SUMS "$name.tar.gz") \
     || die "the $kind SHA256SUMS of $VERSION does not list $name.tar.gz exactly once"

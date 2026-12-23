@@ -225,10 +225,15 @@ the job's `GITHUB_TOKEN`, would now fail at that step: the token is not a bypass
    verified is named and is one of them: `sign_plan.py policy --release <tag>`, `verify.sh --release <tag>`,
    and `release_identity_regexp` in `get.sh` and `install.sh`, whose output a test compares with
    `sign_plan.py` for legacy and other versions. The general expression without a release accepts no main
-   identity, so a signature made from `main` today verifies only as one of those three releases. The residual
-   risk: someone with write access to `main` could sign files claiming to be one of them. That is closed by the
-   protection of `main` (item 4), by the exact digests and the signed `SHA256SUMS` in those releases' notes,
-   and by the Rekor log, where such a signature would be visible with a time after 2026-12-06.
+   identity, so a signature made from `main` today verifies only as one of those three releases. Release
+   assets can be replaced and the tag ruleset does not protect them, so someone with write access to `main`
+   could sign a new `SHA256SUMS` from `main` and upload it as one of those releases' assets. Therefore the
+   sha256 of the `SHA256SUMS` each of them published is pinned (`sign_plan.py LEGACY_MAIN_SUMS`, the same
+   values in `legacy_sums_sha256` of `get.sh` and `install.sh`, checked by `verify.sh --release <tag> --sums`;
+   a test compares them): a replaced list is refused even with a valid signature from `main`. What remains
+   for those three releases is the image and chart signatures from `main`, which `verify.sh --release` still
+   accepts; their digests are listed in the pinned `SHA256SUMS` and the release notes, and a later signature
+   would show in the Rekor log with a time after 2026-12-06.
 4. **Repository settings (maintainer).** The tag ruleset as it is, and a branch ruleset on `main`: active,
    pull request required (zero approvals while there is one maintainer), required status checks (the `CI`
    jobs), force pushes blocked, deletion restricted.

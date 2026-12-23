@@ -225,6 +225,24 @@ class PolicyTest(unittest.TestCase):
             with self.assertRaises(sign_plan.PlanError, msg=bad):
                 sign_plan.identity_regexp(bad)
 
+    def test_legacy_sums_pinned_for_main_releases_only_ADR_0079(self):
+        # A release signed from main must present the SHA256SUMS it published:
+        # assets can be replaced and the main identity is accepted for it.
+        self.assertEqual(set(sign_plan.LEGACY_MAIN_SUMS), set(sign_plan.LEGACY_MAIN_RELEASES))
+        for tag, pin in sign_plan.LEGACY_MAIN_SUMS.items():
+            self.assertRegex(pin, r"^[0-9a-f]{64}$")
+            self.assertEqual(sign_plan.legacy_sums_sha256(tag), pin)
+            self.assertEqual(sign_plan.legacy_sums_sha256(tag[1:]), pin)
+        for tag in ("v0.1.1", "v1.0.0", "v0.1.0-rc.5"):
+            self.assertEqual(sign_plan.legacy_sums_sha256(tag), "")
+        with self.assertRaises(sign_plan.PlanError):
+            sign_plan.legacy_sums_sha256("main")
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = sign_plan.main(["policy", "--field", "legacy-sums-sha256"])
+        self.assertEqual(rc, 1)
+        self.assertIn("needs --release", err.getvalue())
+
     def test_policy_cli_release_ADR_0079(self):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
@@ -439,6 +457,21 @@ class ScriptsTest(unittest.TestCase):
         res = self.run_script("verify.sh", "--release", "main", "--sboms", d, f"{PREFIX}/ray:0.1.0")
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("not a release tag", res.stderr)
+
+    def test_verify_sums_of_legacy_release_must_be_the_published_one_ADR_0079(self):
+        d = tempfile.mkdtemp(dir=self.tmp.name)
+        sums = os.path.join(d, "SHA256SUMS")
+        with open(os.path.join(d, "a.tar.gz"), "w") as fh:
+            fh.write("a\n")
+        with open(sums, "w") as fh:
+            fh.write(digest("a\n").split(":", 1)[1] + "  a.tar.gz\n")
+        with open(sums + ".sigstore.json", "w") as fh:
+            fh.write("{}\n")
+        res = self.run_script("verify.sh", "--release", "v0.1.0", "--sums", sums)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("is not the SHA256SUMS that v0.1.0 published", res.stderr)
+        res = self.run_script("verify.sh", "--release", "v0.2.0", "--sums", sums)
+        self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_verify_swapped_sboms_fail_although_each_has_a_bundle_supply_chain(self):
         # Swapping two SBOM files together with their bundles keeps every

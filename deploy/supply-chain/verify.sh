@@ -108,6 +108,14 @@ verify_blob() {
 
 if [[ -n "$sums" ]]; then
   verify_blob "$sums"
+  # A release signed from main must present the SHA256SUMS it published
+  # (sign_plan.py LEGACY_MAIN_SUMS).
+  if [[ -n "$release" ]]; then
+    pin=$(python3 "$SUPPLY_CHAIN_DIR/sign_plan.py" policy --field legacy-sums-sha256 --release "$release") \
+      || sc_die "--release $release is not a release tag"
+    [[ -z "$pin" || "$(sha256sum "$sums" | cut -d' ' -f1)" == "$pin" ]] \
+      || sc_die "$sums is not the SHA256SUMS that $release published (pinned sha256 $pin)"
+  fi
   sums_dir=$(dirname "$sums") sums_name=$(basename "$sums")
   declare -A listed=()
   total=0 checked=0

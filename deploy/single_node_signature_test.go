@@ -50,7 +50,7 @@ while [ $# -gt 0 ]; do
 done
 echo "curl $url" >> "$STUB_LOG"
 case "$url" in
-  https://github.com/zerorayhq/zeroray/releases/download/v0.9.0/*) src=$STUB_RELEASE/${url##*/} ;;
+  https://github.com/zerorayhq/zeroray/releases/download/v0.9.0/*|https://github.com/zerorayhq/zeroray/releases/download/v0.1.0/*) src=$STUB_RELEASE/${url##*/} ;;
   https://github.com/sigstore/cosign/releases/download/*) src=${STUB_COSIGN_DOWNLOAD:-$TEST_DIR/cosign-stub} ;;
   *) exit 22 ;;
 esac
@@ -281,6 +281,14 @@ func TestSingleNodeGetVerifiesSignature_NFR_OPS_01(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(r.workdir, sigTestName, "stale")); err == nil {
 			t.Errorf("a file of an earlier run survived the unpacking")
 		}
+	})
+	t.Run("release signed from main with another SHA256SUMS", func(t *testing.T) {
+		// ADR-0079, amendment of 2026-12-23 (issue #353): the run on main is
+		// accepted for v0.1.0, so its SHA256SUMS is pinned; a list signed
+		// later from main and uploaded in place of the original is refused.
+		r := runGet(t, true, nil, "", "VERSION=v0.1.0")
+		r.failedBeforeUnpack(t, "SHA256SUMS of v0.1.0 is not the one this release published")
+		r.has(t, "cosign verify-blob")
 	})
 	t.Run("version that is not a release tag", func(t *testing.T) {
 		r := runGet(t, true, nil, "", "VERSION=main")
@@ -623,6 +631,28 @@ func TestSingleNodeSignaturePins_NFR_OPS_01(t *testing.T) {
 	}
 	if release.MatchString(id + "heads/main") {
 		t.Errorf("the release policy without --release accepts the run on main")
+	}
+	// The pinned SHA256SUMS digests of those releases agree too.
+	for _, version := range []string{"v0.1.0", "v0.1.0-rc.3", "0.1.0-rc.4", "v0.9.0", "v1.0.0"} {
+		pin, err := exec.Command("python3", filepath.Join(root, "deploy/supply-chain/sign_plan.py"), "policy",
+			"--field", "legacy-sums-sha256", "--release", version).Output()
+		if err != nil {
+			t.Fatalf("sign_plan.py legacy-sums-sha256 %s: %v", version, err)
+		}
+		want := strings.TrimSpace(string(pin))
+		for _, script := range []string{"get.sh", "install.sh"} {
+			out, err := exec.Command("bash", "-c", `source "$1" >/dev/null 2>&1; legacy_sums_sha256 "$2"`, "-",
+				filepath.Join(root, "deploy/single-node", script), version).Output()
+			if err != nil {
+				t.Fatalf("%s: %v", script, err)
+			}
+			if got := strings.TrimSpace(string(out)); got != want {
+				t.Errorf("%s pins %q for %s, sign_plan.py %q", script, got, version, want)
+			}
+			if legacy[`v`+strings.TrimPrefix(version, "v")] != (want != "") {
+				t.Errorf("%s: pin for %s is %q", script, version, want)
+			}
+		}
 	}
 
 	// The documented one-liners fetch get.sh from main (the current script with
