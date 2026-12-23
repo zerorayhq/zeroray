@@ -137,7 +137,8 @@ shows the session's `amr`.
 
 1. `GET $ADMIN/identity-providers` shows it `enabled`.
 2. Log in at `https://portal.<base-domain>/`. The audit log has an `auth` / `login` event with the provider, and
-   `GET $ADMIN/sessions?user_id=<user id>` shows the session with its groups and `amr`.
+   `GET $ADMIN/sessions?user_id=<user id>` shows the session with its `amr`. The `auth` / `refresh`
+   event of the next claim refresh carries the number of groups (`groups_count`).
 3. A failed login is audited with its reason (`auth` / `login` with outcome `failure`). The browser only sees a
    generic error.
 
