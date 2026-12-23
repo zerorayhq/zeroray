@@ -107,7 +107,8 @@ FreeRDP 2. FreeRDP develops only the 3.x line; guacamole-server 1.6.0 supports i
   image stays on FreeRDP 2 and calls FreeRDP 3 experimental. ZeroRay does not offer RemoteApp: the
   `remote-app` parameters are not among the protocol options the ray accepts (`internal/ray/remote/params.go`).
   If RemoteApp is ever added, this has to be re-checked first.
-- Verification: the RDP rows of the feature tour (display and input, clipboard, files, resize, printing) run
-  against the built image on k3d, together with the SSH host key check of the amendment of 2026-12-11.
+- Verification: the RDP rows of the feature tour (drawing and input, clipboard, file transfer) run against the
+  built image on k3d. Resize and printing have no tour row (printing is off in the ray, `enable-printing`), so
+  for them only the channel and plugin checks of the build apply, together with the SSH host key check of the amendment of 2026-12-11.
 - Residual risk: FreeRDP 3 fixes reach the image through Alpine's stable branch and an image rebuild; the
   release and nightly image scans (ADR-0078) flag known vulnerabilities with a fix.

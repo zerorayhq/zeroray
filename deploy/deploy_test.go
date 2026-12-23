@@ -646,15 +646,15 @@ func TestRayImageGuacd_FR_CON_01(t *testing.T) {
 	// RDP uses FreeRDP 3, the line FreeRDP still develops (issue #298,
 	// threat model F13 residual): the build installs freerdp-dev, never
 	// freerdp2-dev, guacd's plugins go to FreeRDP 3's plugin directory, and
-	// the channels guacd needs are checked in the build stage.
+	// the channels guacd needs are checked in the build and runtime stages.
 	if strings.Contains(d, "freerdp2-dev") || strings.Contains(d, "/usr/lib/freerdp2") || !strings.Contains(d, " freerdp-dev ") {
 		t.Error("guacd is not built against Alpine's FreeRDP 3 package (freerdp-dev)")
 	}
-	if !strings.Contains(d, "grep -q freerdp3 src/protocols/rdp/Makefile") || !strings.Contains(d, "cp -a /opt/guacamole/freerdp3/. /usr/lib/freerdp3/") ||
+	if !strings.Contains(d, "-lfreerdp3' src/protocols/rdp/Makefile") || !strings.Contains(d, "cp -a /opt/guacamole/freerdp3/. /usr/lib/freerdp3/") ||
 		!strings.Contains(d, "apk info -e freerdp2-libs") {
 		t.Error("the build does not check that guacd uses FreeRDP 3 only")
 	}
-	if !strings.Contains(d, "for c in cliprdr drdynvc disp rdpgfx rdpei; do") || !strings.Contains(d, "*guac-common-svc*.so") || !strings.Contains(d, "*guacai*.so") {
+	if strings.Count(d, "for c in cliprdr drdynvc disp rdpgfx rdpei; do") != 2 || !strings.Contains(d, "*guac-common-svc*.so") || !strings.Contains(d, "*guacai*.so") {
 		t.Error("the build does not check the FreeRDP 3 channels and guacd plugins that RDP needs")
 	}
 	for _, want := range []string{"USER 65532:65532", "COPY --from=ray /usr/local/bin/ray",

@@ -81,7 +81,7 @@ RUN set -e; cd guacamole-server; \
       --disable-kubernetes \
       CPPFLAGS="-I/opt/guacamole/include" LDFLAGS="-L/opt/guacamole/lib -Wl,-rpath,/opt/guacamole/lib" \
       CFLAGS="-O2 -Wno-error"; \
-    grep -q freerdp3 src/protocols/rdp/Makefile; \
+    grep -Eq '^RDP_LIBS = .*-lfreerdp3' src/protocols/rdp/Makefile; \
     make -j"$(nproc)"; make install; \
     test -x /opt/guacamole/sbin/guacd; \
     for p in rdp ssh telnet vnc; do test -e /opt/guacamole/lib/libguac-client-$p.so.0; done; \
@@ -111,6 +111,10 @@ RUN apk upgrade --no-cache \
  && xargs apk add --no-cache < /opt/guacamole/DEPENDENCIES \
  && if apk info -e freerdp2-libs >/dev/null; then echo "FreeRDP 2 installed"; exit 1; fi \
  && mkdir -p /usr/lib/freerdp3 && cp -a /opt/guacamole/freerdp3/. /usr/lib/freerdp3/ \
+ && for c in cliprdr drdynvc disp rdpgfx rdpei; do \
+      grep -rqs "com.freerdp.channels.$c.client" /usr/lib/libfreerdp-client3.so* /usr/lib/freerdp3/ \
+        || { echo "FreeRDP 3 channel $c missing in the runtime image"; exit 1; }; \
+    done \
  && rm -rf /opt/guacamole/include /opt/guacamole/freerdp3 /opt/guacamole/lib/*.la /opt/guacamole/lib/pkgconfig \
       /opt/guacamole/DEPENDENCIES
 ENV LC_ALL=C.UTF-8 \
