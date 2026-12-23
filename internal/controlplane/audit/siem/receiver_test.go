@@ -289,7 +289,7 @@ func TestRealReceiverTLS_FR_AUD_04(t *testing.T) {
 			// At least once: a redelivery may repeat events, never skip or
 			// reorder them.
 			for format, got := range map[string][]string{"kv": kvIDs, "cef": cefIDs} {
-				if d := slices.Compact(slices.Clone(got)); !slices.Equal(d, ids) {
+				if d := firstOccurrences(got); !slices.Equal(d, ids) {
 					t.Errorf("%s events at the receiver, in order:\n%v\nwant\n%v", format, d, ids)
 				}
 			}
@@ -350,4 +350,19 @@ func hashOf(t *testing.T, line string) string {
 		t.Fatal(errors.Join(err, fmt.Errorf("no hash in %s", line)))
 	}
 	return kv["hash"]
+}
+
+// firstOccurrences keeps the first delivery of each event ID: a redelivery
+// after a reconnect may repeat a whole batch (1 2 3 1 2 3 4), which at least
+// once allows; the first deliveries must still be complete and in order.
+func firstOccurrences(got []string) []string {
+	seen := make(map[string]bool, len(got))
+	out := make([]string, 0, len(got))
+	for _, id := range got {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
 }
