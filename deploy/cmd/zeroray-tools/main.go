@@ -63,25 +63,25 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	c, ok := commands[args[0]]
 	if !ok {
-		fmt.Fprintf(stderr, "zeroray-tools: unknown command %q\n", args[0])
+		_, _ = fmt.Fprintf(stderr, "zeroray-tools: unknown command %q\n", args[0])
 		usage(stderr)
 		return 2
 	}
 	if err := c.run(ctx, args[1:], stdin, stdout, stderr); err != nil {
 		if errors.Is(err, errUsage) {
-			fmt.Fprintf(stderr, "usage: zeroray-tools %s\n", c.usage)
+			_, _ = fmt.Fprintf(stderr, "usage: zeroray-tools %s\n", c.usage)
 			return 2
 		}
-		fmt.Fprintf(stderr, "zeroray-tools %s: %v\n", args[0], err)
+		_, _ = fmt.Fprintf(stderr, "zeroray-tools %s: %v\n", args[0], err)
 		return 1
 	}
 	return 0
 }
 
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "usage: zeroray-tools <command> [arguments]")
+	_, _ = fmt.Fprintln(w, "usage: zeroray-tools <command> [arguments]")
 	for _, name := range []string{"token-init", "wait-tcp", "archive", "extract", "http-get", "tcp-probe", "cat", "sleep"} {
-		fmt.Fprintf(w, "  %s\n", commands[name].usage)
+		_, _ = fmt.Fprintf(w, "  %s\n", commands[name].usage)
 	}
 }
 

@@ -95,7 +95,7 @@ func writeArchive(dir string, gz bool, skip map[string]bool, stdout, stderr io.W
 				return err
 			}
 		default:
-			fmt.Fprintf(stderr, "zeroray-tools archive: %s: %s skipped\n", name, fi.Mode().Type())
+			_, _ = fmt.Fprintf(stderr, "zeroray-tools archive: %s: %s skipped\n", name, fi.Mode().Type())
 			return nil
 		}
 		hdr, err := tar.FileInfoHeader(fi, link)
@@ -114,7 +114,7 @@ func writeArchive(dir string, gz bool, skip map[string]bool, stdout, stderr io.W
 		if !fi.Mode().IsRegular() {
 			return nil
 		}
-		f, err := os.Open(p) // #nosec G304 -- walking the directory the operator named
+		f, err := os.Open(p) // #nosec G304 G122 -- walking the directory the operator named
 		if err != nil {
 			return err
 		}
@@ -173,7 +173,8 @@ func extract(dir string, gz bool, stdin io.Reader, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := unpack(root, tar.NewReader(in), stderr); err != nil {
+	dirs, err := unpack(root, tar.NewReader(in), stderr)
+	if err != nil {
 		_ = root.Close()
 		return err
 	}
@@ -189,7 +190,30 @@ func extract(dir string, gz bool, stdin io.Reader, stderr io.Writer) error {
 			return err
 		}
 	}
-	return os.Remove(staging)
+	if err := os.Remove(staging); err != nil {
+		return err
+	}
+	// Directory modes last: renaming a directory needs write permission on
+	// it, and a read-only directory would also stop its own members from
+	// being written.
+	target, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = target.Close() }()
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if err := target.Chmod(dirs[i].name, dirs[i].perm); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dirMode is a directory of the archive and the permissions it gets once
+// everything is in place.
+type dirMode struct {
+	name string
+	perm fs.FileMode
 }
 
 func memberName(raw string) (string, error) {
@@ -203,30 +227,22 @@ func memberName(raw string) (string, error) {
 	return filepath.FromSlash(name), nil
 }
 
-func unpack(root *os.Root, tr *tar.Reader, stderr io.Writer) error {
-	// Directory modes are applied at the end, so a read-only directory in
-	// the archive does not stop its own members from being written.
-	type dirMode struct {
-		name string
-		perm fs.FileMode
-	}
+// unpack writes the archive below root with every directory writable and
+// returns the directory modes, which extract applies after moving the tree
+// into place.
+func unpack(root *os.Root, tr *tar.Reader, stderr io.Writer) ([]dirMode, error) {
 	var dirs []dirMode
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			for i := len(dirs) - 1; i >= 0; i-- {
-				if err := root.Chmod(dirs[i].name, dirs[i].perm); err != nil {
-					return err
-				}
-			}
-			return nil
+			return dirs, nil
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		name, err := memberName(hdr.Name)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if name == "." {
 			// The archive's root entry: the target directory stays as it is.
@@ -235,41 +251,41 @@ func unpack(root *os.Root, tr *tar.Reader, stderr io.Writer) error {
 		perm := fs.FileMode(hdr.Mode) & fs.ModePerm // #nosec G115 -- masked to the permission bits
 		if dir := filepath.Dir(name); dir != "." {
 			if err := root.MkdirAll(dir, 0o755); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
 			if err := root.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-				return err
+				return nil, err
 			}
 			dirs = append(dirs, dirMode{name, perm &^ umask})
 		case tar.TypeReg:
 			f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			_, err = io.Copy(f, tr) // #nosec G110 -- the operator's own backup archive
 			if cerr := f.Close(); err == nil {
 				err = cerr
 			}
 			if err != nil {
-				return fmt.Errorf("%s: %w", hdr.Name, err)
+				return nil, fmt.Errorf("%s: %w", hdr.Name, err)
 			}
 		case tar.TypeSymlink:
 			if err := root.Symlink(hdr.Linkname, name); err != nil {
-				return err
+				return nil, err
 			}
 		case tar.TypeLink:
 			target, err := memberName(hdr.Linkname)
 			if err != nil || target == "." {
-				return fmt.Errorf("hard link %q points outside the directory", hdr.Linkname)
+				return nil, fmt.Errorf("hard link %q points outside the directory", hdr.Linkname)
 			}
 			if err := root.Link(target, name); err != nil {
-				return err
+				return nil, err
 			}
 		default:
-			fmt.Fprintf(stderr, "zeroray-tools extract: %s: member type %q skipped\n", hdr.Name, hdr.Typeflag)
+			_, _ = fmt.Fprintf(stderr, "zeroray-tools extract: %s: member type %q skipped\n", hdr.Name, hdr.Typeflag)
 		}
 	}
 }

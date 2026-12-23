@@ -92,7 +92,7 @@ func runCat(_ context.Context, args []string, _ io.Reader, stdout, _ io.Writer) 
 		return errUsage
 	}
 	for _, name := range args {
-		f, err := os.Open(name) // #nosec G304 -- the operator names the file
+		f, err := os.Open(name) // #nosec G304 G703 -- the operator names the file
 		if err != nil {
 			return err
 		}
