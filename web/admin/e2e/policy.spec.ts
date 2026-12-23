@@ -122,3 +122,21 @@ test("a stale policy save merges both changes (412)", async ({ page }) => {
   expect(saved.name).toBe("Renamed elsewhere");
   expect(saved.description).toBe("Mine");
 });
+
+// FR-POL-02 and section 7.3 (issue #280): the browser, minimum browser
+// version and OS rules come from User-Agent and Client Hints, which a user
+// can forge, so the editor shows the hygiene notice with each of them and
+// not with a rule the data plane derives itself.
+test("FR-POL-02: browser and OS rules carry the hygiene notice", async ({ page }) => {
+  await page.goto("/policies/new");
+  await ready(page);
+  await expect(page.getByTestId("node_root_all_0")).toBeVisible();
+  const note = page.getByTestId("node_root_all_0").getByTestId("hygiene-note");
+  for (const rule of ["browser", "browser_min_version", "os"]) {
+    await page.getByTestId("type_root_all_0").selectOption(`rule:${rule}`);
+    await expect(note, rule).toBeVisible();
+    await expect(note, rule).toContainText("can be forged");
+  }
+  await page.getByTestId("type_root_all_0").selectOption("rule:country");
+  await expect(note).toHaveCount(0);
+});
