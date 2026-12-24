@@ -582,8 +582,10 @@ component state).
   per session and per user (all sessions of a user share one allowance), access request creation per user, and
   ray enrollment and certificate renewal per client address. A refused request gets *Too many requests* (HTTP
   429) and is let through again within seconds. The first refusal is recorded as an Authentication lockout, or
-  for enrollment and renewal as a System lockout naming the endpoint and the client address, then at most one
-  entry per minute for the same address, session or user. Each replica counts on its own, so with several
+  for enrollment and renewal as a System lockout naming the endpoint, the client address and the failed attempts
+  of the last minute, then at most one entry per minute for the same address, session or user. The control
+  plane limits data plane joins per client address the same way and records a System lockout for the join
+  endpoint. Each replica counts on its own, so with several
   replicas a client can send that many more requests before it is refused.
 
 **Verify the audit chain.** Entries are hash-chained and cannot be changed or deleted by the application.

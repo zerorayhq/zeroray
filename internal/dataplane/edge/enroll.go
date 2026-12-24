@@ -67,8 +67,10 @@ func enrollProblem(err error, renew bool) problemBody {
 
 func rfc3339(t interface{ AsTime() time.Time }) time.Time { return t.AsTime().UTC() }
 
-func (e *Edge) enrollRay(w http.ResponseWriter, r *http.Request) {
-	if e.enrollRateLimited(w, r, "enroll") {
+func (e *Edge) enrollRay(rw http.ResponseWriter, r *http.Request) {
+	w := e.newEnrollAttempt(rw, r, "enroll")
+	defer w.done()
+	if e.enrollRateLimited(w, r) {
 		return
 	}
 	var req enrollapi.EnrollRequest
@@ -107,12 +109,14 @@ func (e *Edge) enrollRay(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (e *Edge) renewRay(w http.ResponseWriter, r *http.Request) {
+func (e *Edge) renewRay(rw http.ResponseWriter, r *http.Request) {
+	w := e.newEnrollAttempt(rw, r, "renew")
+	defer w.done()
 	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
 		writeProblem(w, r, problemBody{Type: "certificate-required", Title: "Client certificate required", Status: http.StatusUnauthorized, Code: "certificate_required"})
 		return
 	}
-	if e.enrollRateLimited(w, r, "renew") {
+	if e.enrollRateLimited(w, r) {
 		return
 	}
 	var req enrollapi.RenewRequest

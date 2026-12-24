@@ -214,11 +214,11 @@ type bucket struct {
 	// auditAfter is when the next refusal may be audited as a lockout
 	// again (lockoutAuditWindow after the last audited one).
 	auditAfter time.Time
-	// windowStart and attempts count the requests of the key in the
-	// current lockoutAuditWindow, granted or refused, for the attempts
-	// detail of a lockout event.
+	// windowStart and failures count the failed attempts of the key in
+	// the current lockoutAuditWindow, refusals included, for the attempts
+	// detail of a system.lockout event (audit-cef-mapping.md section 3).
 	windowStart time.Time
-	attempts    int
+	failures    int
 }
 
 const (
@@ -267,12 +267,39 @@ func (l *rateLimiter) take(key string, now time.Time, audit bool) (ok bool, retr
 	return ok, retry, lockStart
 }
 
-// takeCounted is take that also returns the requests counted for key in
-// the current lockoutAuditWindow, this one included.
-func (l *rateLimiter) takeCounted(key string, now time.Time, audit bool) (ok bool, retry int, lockStart bool, attempts int) {
+// takeCounted is take that also returns the failed attempts counted for
+// key in the current lockoutAuditWindow: a refusal counts, this one
+// included, and so does every failure reported with fail.
+func (l *rateLimiter) takeCounted(key string, now time.Time, audit bool) (ok bool, retry int, lockStart bool, failures int) {
 	perSecond, burst := l.limits()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	b := l.bucketLocked(key, now, burst)
+	b.tokens = min(burst, b.tokens+now.Sub(b.at).Seconds()*perSecond)
+	b.at = now
+	if b.tokens >= 1 {
+		b.tokens--
+		return true, 0, false, b.failures
+	}
+	b.failures++
+	if audit && !now.Before(b.auditAfter) {
+		b.auditAfter = now.Add(lockoutAuditWindow)
+		return false, 1, true, b.failures
+	}
+	return false, 1, false, b.failures
+}
+
+// fail counts a failed attempt of key that the limiter did not refuse.
+func (l *rateLimiter) fail(key string, now time.Time) {
+	_, burst := l.limits()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.bucketLocked(key, now, burst).failures++
+}
+
+// bucketLocked returns the bucket of key with its failure window current,
+// creating it full. l.mu is held.
+func (l *rateLimiter) bucketLocked(key string, now time.Time, burst float64) *bucket {
 	if l.buckets == nil {
 		l.buckets = map[string]*bucket{}
 	}
@@ -290,18 +317,7 @@ func (l *rateLimiter) takeCounted(key string, now time.Time, audit bool) (ok boo
 		l.buckets[key] = b
 	}
 	if now.Sub(b.windowStart) >= lockoutAuditWindow {
-		b.windowStart, b.attempts = now, 0
+		b.windowStart, b.failures = now, 0
 	}
-	b.attempts++
-	b.tokens = min(burst, b.tokens+now.Sub(b.at).Seconds()*perSecond)
-	b.at = now
-	if b.tokens >= 1 {
-		b.tokens--
-		return true, 0, false, b.attempts
-	}
-	if audit && !now.Before(b.auditAfter) {
-		b.auditAfter = now.Add(lockoutAuditWindow)
-		return false, 1, true, b.attempts
-	}
-	return false, 1, false, b.attempts
+	return b
 }

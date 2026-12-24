@@ -180,20 +180,45 @@ func (e *Edge) rateLimited(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// enrollRateLimited applies the per-IP limiter of section 8.3 to the IF-4
-// relay of endpoint ("enroll" or "renew") on the tunnel hostname. Each
-// endpoint has its own bucket per client IP, apart from the portal's, so
-// one system.lockout is written per lockout window of that endpoint
-// (audit-cef-mapping.md section 3).
-func (e *Edge) enrollRateLimited(w http.ResponseWriter, r *http.Request, endpoint string) bool {
-	ok, retry, lockStart, attempts := e.limiter.takeCounted(endpoint+":"+clientIP(r), e.clock(), true)
+// enrollAttempt is the response to one request of the IF-4 relay of
+// endpoint ("enroll" or "renew") on the tunnel hostname. A failed answer
+// counts for the attempts detail of system.lockout (audit-cef-mapping.md
+// section 3: failures counted in the window); a refusal of the per-IP
+// limiter is counted by the limiter itself.
+type enrollAttempt struct {
+	statusRecorder
+	e        *Edge
+	endpoint string
+	key      string
+	limited  bool
+}
+
+func (e *Edge) newEnrollAttempt(w http.ResponseWriter, r *http.Request, endpoint string) *enrollAttempt {
+	return &enrollAttempt{statusRecorder: statusRecorder{ResponseWriter: w}, e: e, endpoint: endpoint, key: endpoint + ":" + clientIP(r)}
+}
+
+// done counts the attempt as failed when it was answered with an error
+// that the limiter did not give. Call it when the handler returns.
+func (a *enrollAttempt) done() {
+	if !a.limited && a.code >= http.StatusBadRequest {
+		a.e.limiter.fail(a.key, a.e.clock())
+	}
+}
+
+// enrollRateLimited applies the per-IP limiter of section 8.3 to the
+// attempt a. Each endpoint has its own bucket per client IP, apart from the
+// portal's, so one system.lockout is written per lockout window of that
+// endpoint (audit-cef-mapping.md section 3).
+func (e *Edge) enrollRateLimited(a *enrollAttempt, r *http.Request) bool {
+	ok, retry, lockStart, failures := e.limiter.takeCounted(a.key, e.clock(), true)
 	if ok {
 		return false
 	}
+	a.limited = true
 	if lockStart {
-		e.enrollmentLockout(r, endpoint, retry, attempts)
+		e.enrollmentLockout(r, a.endpoint, retry, failures)
 	}
-	writeRateLimited(w, r, retry)
+	writeRateLimited(a, r, retry)
 	return true
 }
 

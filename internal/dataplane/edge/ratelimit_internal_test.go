@@ -251,7 +251,7 @@ func TestEnrollmentLockoutAuditedOncePerWindow(t *testing.T) {
 		}
 		d := ev["details"].(map[string]any)
 		if d["retry_after_s"] != float64(1) || d["attempts"] != float64(rateLimitBurst+1) {
-			t.Errorf("details %v, want retry_after_s 1 and the %d requests of the window", d, rateLimitBurst+1)
+			t.Errorf("details %v, want retry_after_s 1 and the %d failed attempts of the window (%d malformed, one refused)", d, rateLimitBurst+1, rateLimitBurst)
 		}
 		seen[key{d["endpoint"].(string), src["ip"].(string)}] = true
 	}
@@ -271,5 +271,35 @@ func TestEnrollmentLockoutAuditedOncePerWindow(t *testing.T) {
 	now = now.Add(time.Duration(rateLimitBurst/rateLimitPerSecond) * time.Second)
 	if w := send("enroll", "192.0.2.77:5000"); w.Code != http.StatusBadRequest {
 		t.Fatalf("after the refill: status %d, want the request to pass the limiter", w.Code)
+	}
+}
+
+// TestEnrollmentLockoutAttemptsCountFailures covers FR-CON-02, FR-AUD-01
+// and IF-8 (audit-cef-mapping.md section 3: attempts are the failures
+// counted in the window): granted requests that succeed do not count,
+// failed ones and refusals do, and a new window starts from zero.
+func TestEnrollmentLockoutAttemptsCountFailures(t *testing.T) {
+	var l rateLimiter
+	now := time.Unix(1_800_000_000, 0)
+	const key = "enroll:192.0.2.80"
+	for i := range rateLimitBurst {
+		if ok, _, _, _ := l.takeCounted(key, now, true); !ok {
+			t.Fatalf("request %d refused inside the burst", i)
+		}
+		if i < 2 {
+			l.fail(key, now)
+		}
+	}
+	ok, _, lockStart, failures := l.takeCounted(key, now, true)
+	if ok || !lockStart || failures != 3 {
+		t.Fatalf("ok %v, lockStart %v, failures %d; want a lockout with 2 failures and the refusal", ok, lockStart, failures)
+	}
+	if _, _, lockStart, failures = l.takeCounted(key, now, true); lockStart || failures != 4 {
+		t.Fatalf("second refusal: lockStart %v, failures %d; want no new lockout and 4", lockStart, failures)
+	}
+	now = now.Add(lockoutAuditWindow)
+	l.fail(key, now)
+	if _, _, _, failures = l.takeCounted(key, now, true); failures != 1 {
+		t.Fatalf("failures %d in a new window after one failure, want 1", failures)
 	}
 }

@@ -97,9 +97,9 @@ func (e *Edge) emitLockout(ev map[string]any, rc *edgev1.RequestContext) {
 // a client of /enroll or /renew: once per key and lockoutAuditWindow, with
 // the client IP as source and as the external actor. The renewing ray's
 // certificate is not verified by the data plane (the control plane checks
-// it), so it is not trusted to name the actor. attempts counts the
-// requests of the client to the endpoint in the window, granted or
-// refused, since every request counts against the token bucket.
+// it), so it is not trusted to name the actor. attempts is the failed
+// attempts of the client at the endpoint in the window, refusals
+// included (audit-cef-mapping.md section 3, enroll.yaml).
 func (e *Edge) enrollmentLockout(r *http.Request, endpoint string, retryAfter, attempts int) {
 	rc := requestContext(r)
 	ip := rc.GetClientIp()
