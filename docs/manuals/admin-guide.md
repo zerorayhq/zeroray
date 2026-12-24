@@ -310,8 +310,9 @@ Select **New application**:
 **Web applications (HTTP, HTTPS):**
 
 - *Verify the target certificate* (HTTPS, on by default). Turning it off is audited. Prefer adding the
-  target's CA under *Trusted CA certificates (PEM)* or setting the *TLS server name*. Without a per-application
-  bundle, the default trust from the settings applies, plus the private ACME CA (section 13).
+  target's CA under *Trusted CA certificates (PEM)* or setting the *TLS server name*. The ray's system roots and
+  the private ACME CA (section 13) are always trusted; without a per-application bundle, the default trust for
+  HTTPS targets from the settings applies as well, and a per-application bundle replaces it for that application.
 - *Request timeout* (default 60 s) and *Maximum request body* (default 100 MiB).
 - *Send identity headers*: passes the user and their groups to the target in request headers, for
   applications that use header-based single sign-on.

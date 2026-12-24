@@ -334,7 +334,7 @@ export const cs: Record<MessageKey, string> = {
   "hint.adminClient": "Samostatný klient pro přihlášení správců přes tohoto poskytovatele. Ponechte prázdné, pokud se správci přes něj přihlašovat nemají.",
   "hint.auditClasses": "Odesílají se jen záznamy těchto tříd.",
   "hint.breakGlass": "Místní účet správce systému pro nouzové situace. Každé použití se audituje.",
-  "hint.caBundle": "Ponechte prázdné pro výchozí důvěru z nastavení.",
+  "hint.caBundle": "Systémové kořeny raye a soukromý kořen ACME jsou vždy důvěryhodné. Prázdné: navíc platí výchozí důvěra pro cíle HTTPS z nastavení; certifikáty zadané zde ji pro tuto aplikaci nahradí.",
   "hint.claimGroups": "Claim, který nese ID skupin uživatele.",
   "hint.credentialsMode": "Volba „Zeptat se uživatele“ si údaje vyžádá pokaždé; uložené údaje se uchovávají šifrovaně a nikdy se nedostanou do prohlížeče.",
   "hint.defaultTtl": "Jak dlouho se uchovává verdikt povolit či zakázat, pokud externí systém nepošle dobu platnosti.",

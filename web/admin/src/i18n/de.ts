@@ -334,7 +334,7 @@ export const de: Record<MessageKey, string> = {
   "hint.adminClient": "Ein separater Client für die Administratoranmeldung über diesen Anbieter. Leer lassen, um sie nicht zu erlauben.",
   "hint.auditClasses": "Nur Einträge dieser Klassen werden gesendet.",
   "hint.breakGlass": "Ein lokales Systemadministratorkonto für Notfälle. Jede Verwendung wird protokolliert.",
-  "hint.caBundle": "Leer lassen, um das Standard-Vertrauen aus den Einstellungen zu verwenden.",
+  "hint.caBundle": "Die Systemwurzeln des Rays und die private ACME-Wurzel sind immer vertrauenswürdig. Leer: zusätzlich gilt das Standard-Vertrauen für HTTPS-Ziele aus den Einstellungen; hier eingetragene Zertifikate ersetzen es für diese Anwendung.",
   "hint.claimGroups": "Der Claim mit den Gruppen-IDs des Benutzers.",
   "hint.credentialsMode": "Abfragen fragt den Benutzer jedes Mal; gespeichert hält verschlüsselte Zugangsdaten, die nie den Browser erreichen.",
   "hint.defaultTtl": "Wie lange ein Erlauben- oder Verweigern-Urteil zwischengespeichert wird, wenn das externe System keine Gültigkeit mitsendet.",

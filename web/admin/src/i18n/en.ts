@@ -334,7 +334,7 @@ export const en = {
   "hint.adminClient": "A separate client for admin login through this provider. Leave empty to disallow admin login.",
   "hint.auditClasses": "Only entries of these classes are sent.",
   "hint.breakGlass": "A local System Administrator account for emergencies. Every use is audited.",
-  "hint.caBundle": "Leave empty to use the default trust from the settings.",
+  "hint.caBundle": "The ray's system roots and the private ACME root are always trusted. Empty: the default trust for HTTPS targets from the settings is trusted as well; certificates entered here replace it for this application.",
   "hint.claimGroups": "The claim that carries the user's group IDs.",
   "hint.credentialsMode": "Prompt asks the user each time; stored keeps encrypted credentials that never reach the browser.",
   "hint.defaultTtl": "How long an allow or deny verdict is cached when the external system sends no lifetime.",
