@@ -140,8 +140,8 @@ type PKIConfig struct {
 // ACMEConfig configures the ACME client and its DNS-01 providers
 // (ADR-0045 decision 7).
 type ACMEConfig struct {
-	// DNSPropagationDelay is waited after a DNS-01 record is presented,
-	// for providers that do not report propagation; zero means none.
+	// DNSPropagationDelay is waited once per order after its DNS-01 records are
+	// presented, for providers that do not report propagation; zero means none.
 	DNSPropagationDelay time.Duration `yaml:"dns_propagation_delay"`
 	// DNSProviders are the DNS-01 providers by the name certificates
 	// select them with (acme.dns_provider). The built-in provider is

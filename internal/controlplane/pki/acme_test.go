@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -281,6 +282,50 @@ func TestACMEDNS01SharedRecord(t *testing.T) {
 	want := []string{"present " + rr, "present " + rr, "validate", "validate", "cleanup " + rr, "cleanup " + rr}
 	if !slices.Equal(dns.log, want) {
 		t.Fatalf("order of DNS changes and validations:\n got %q\nwant %q", dns.log, want)
+	}
+}
+
+// secondFailsDNS publishes the first record and reports an error for the
+// second one although the provider wrote it, as after a timeout.
+type secondFailsDNS struct {
+	mu   sync.Mutex
+	n    int
+	live map[string]bool
+}
+
+func (f *secondFailsDNS) Present(_ context.Context, fqdn, value string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.n++
+	f.live[fqdn+value] = true
+	if f.n == 2 {
+		return errors.New("timed out")
+	}
+	return nil
+}
+
+func (f *secondFailsDNS) CleanUp(ctx context.Context, fqdn, value string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.live, fqdn+value)
+	return ctx.Err()
+}
+
+// TestACMEDNS01CleanUpAfterFailure covers FR-CRT-02: when publishing one of
+// several records fails, the order fails and no value stays in the zone.
+func TestACMEDNS01CleanUpAfterFailure(t *testing.T) {
+	p := startPebble(t)
+	dns := &secondFailsDNS{live: map[string]bool{}}
+	e, _ := acmeEnv(t, p, func(_ *Config, d *Deps) { d.DNSProviders = map[string]DNSProvider{"mock": dns} })
+	if _, err := createACMECert(t, e, []string{"left.example.com", "*.left.example.com"},
+		&acmeBody{DirectoryUrl: p.directory, DnsProvider: ptr("mock")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.RenewDueCertificates(e.ctx); err == nil {
+		t.Fatal("failed order not reported")
+	}
+	if dns.n != 2 || len(dns.live) != 0 {
+		t.Fatalf("%d records published, left behind: %v", dns.n, dns.live)
 	}
 }
 

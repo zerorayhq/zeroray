@@ -92,7 +92,7 @@ No contract change is needed for any of it.
   it never publishes early.
 - Concurrent orders for the same host (for example two certificates naming it, or a renewal racing a host
   name change) replace each other's challenge, because a host holds one challenge at a time. The order that
-  loses fails validation and is retried with back-off.
+  loses fails validation and is retried with back-off. Two orders that share several hosts can both lose.
 - Specification sync through the coordinator, in addition to the items of ADR-0053: section 6.2 names
   `ReportTunnelsRequest.config_revision` as the acknowledgement of a revision. The IF-1 wording of
   `createCertificate` already matches decision 5; it could add that no connected data plane is not refused at

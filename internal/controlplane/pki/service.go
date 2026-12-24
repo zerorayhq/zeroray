@@ -76,8 +76,8 @@ type Config struct {
 	ACMEHTTPClient *http.Client
 	// ACMEAllowInsecureDirectory accepts http ACME directory URLs. Tests only.
 	ACMEAllowInsecureDirectory bool
-	// DNSPropagationDelay is waited after a DNS-01 record is presented and
-	// before the CA is asked to validate it. Zero means no wait: providers
+	// DNSPropagationDelay is waited once per order, after its DNS-01 records are
+	// presented and before the CA is asked to validate them. Zero means no wait: providers
 	// return from Present once their authoritative servers serve the record.
 	DNSPropagationDelay time.Duration
 	// MasterKeySwitchGrace is how long a master key rotation waits before
