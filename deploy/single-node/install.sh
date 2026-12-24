@@ -903,8 +903,17 @@ registry_access() {
     done
     return 0
   fi
-  # Public images: K3s pulls them without credentials.
-  [[ -n "$REGISTRY_TOKEN_FILE" ]] || return 0
+  # Public images: K3s pulls them without credentials. Credentials an
+  # earlier run wrote would only get in the way once their token expires.
+  if [[ -z "$REGISTRY_TOKEN_FILE" ]]; then
+    if [[ -e "$STATE_DIR/$MARK_REGISTRIES" ]]; then
+      log "K3s: removing the registry credentials of an earlier run (REGISTRY_TOKEN_FILE not set)"
+      rm -f -- "$K3S_REGISTRIES" "$STATE_DIR/$MARK_REGISTRIES"
+      systemctl restart k3s
+      wait_node_ready
+    fi
+    return 0
+  fi
   local want=$K3S_REGISTRIES
   # The token file is read by python itself, never put on a command line.
   ( umask 077

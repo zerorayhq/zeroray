@@ -320,9 +320,9 @@ At the end the script prints the URLs.
 bundle. It then pulls the images of `TAG` (default: the first 8 characters of the checkout's commit) from
 `REGISTRY` (default `ghcr.io/zerorayhq/zeroray`), or imports archives (`*.tar`) from `IMAGES_DIR`. Only releases
 publish images, tagged with the version without the leading `v` (`TAG=1.0.0`); for any other commit build the
-images and pass them in `IMAGES_DIR`, as the nightly job does. Pulling needs `REGISTRY_TOKEN_FILE`, a file with
-`<user>:<token>` (for `ghcr.io` a token that may read packages); the script asks for it even for the public
-release images. A checkout also needs `git` when `TAG` is not set.
+images and pass them in `IMAGES_DIR`, as the nightly job does. The public release images need no credentials;
+for a private `REGISTRY` set `REGISTRY_TOKEN_FILE` to a file with `<user>:<token>`. A checkout also needs `git`
+when `TAG` is not set.
 
 ## Without Let's Encrypt
 
@@ -809,7 +809,7 @@ removed: delete it yourself.
 | `K3s registered no node ...` or `K3s node ... not ready` | `sudo journalctl -u k3s`; `sudo kubectl get nodes`. Rerunning the installer is safe. |
 | `K3s has several nodes ...`, or after a restart pods `Pending`/`Unknown` and ports 80 and 443 silent | The host name changed and K3s registered a second node: see [Host name changes](#host-name-changes). |
 | A pod shows `ErrImageNeverPull` | An image of the bundle is missing in K3s: rerun the installer of the bundle, which imports it again. |
-| `cannot pull ...` (checkout without bundle) | `TAG` must exist in the registry (release images only, version without `v`); the token in `REGISTRY_TOKEN_FILE` must be allowed to read the packages. |
+| `cannot pull ...` (checkout without bundle) | `TAG` must exist in the registry (release images only, version without `v`); with a private `REGISTRY`, the token in `REGISTRY_TOKEN_FILE` must be allowed to read its images. |
 | `not answering through the front after 5 minutes: ... (HTTP 000) ...` | No connection, or a certificate that does not verify. With Let's Encrypt, ports 80 and 443 must reach the server from the internet; with `TLS_CERT_FILE`, check it and `TLS_CA_FILE`. `sudo kubectl -n zeroray-front logs deploy/front` shows the errors. |
 | `not answering through the front after 5 minutes: ... (HTTP 5xx or 4xx)` | The front answers with a trusted certificate but the service behind it does not: the pod logs of that host (control plane for portal and admin, Keycloak in `zeroray-idp`) and `sudo kubectl -n zeroray-front logs deploy/front`. |
 | `no trusted certificate on https://keycloak...` | Ports 80 and 443 must reach the server from the internet. `sudo kubectl -n zeroray-front logs deploy/front` shows the Let's Encrypt errors. Let's Encrypt limits failed attempts; fix the cause before retrying. |

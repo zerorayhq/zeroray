@@ -47,6 +47,12 @@ migrations), ADR-0021, specification sections 5.4 and 6.5 (degraded mode).
 - **Backup first with the 0.1.0 scripts** (see step 2 above); on the single-node installation take a VM snapshot
   or the manual backup of the 0.1.0 guide, because the 0.1.0 installer cannot restore
   ([single-node guide](../../deploy/single-node/README.md#rollback)).
+- **Rolling upgrade from 0.1.0 can lose up to 1% of connections.** 0.1.0 data plane replicas stop without
+  the tunnel drain (ADR-0084), so requests through a ray can fail while the old replicas stop. Upgrades from
+  later releases drain the tunnels and lose none.
+- **A proxy in front of the data plane** that is not built on Go `net/http` must reject or normalise requests
+  that carry both `Transfer-Encoding` and `Content-Length` (ADR-0088,
+  [client address](client-address.md)).
 
 ## Upgrade
 
