@@ -10,6 +10,9 @@
 #   single-node.sh build      build the web applications and the images of
 #                             this checkout and save them to $WORK/images
 #                             (the installer's IMAGES_DIR)
+#   single-node.sh build-drill  build the restore drill's SSH target image
+#                             and its client deploy/ci/recordsession into
+#                             $WORK/drill (only for restore-drill)
 #   single-node.sh prepare    private CA, wildcard certificate *.$DOMAIN, a
 #                             second runner address $ADMIN_CLIENT_IP, and
 #                             /etc/hosts entries for the front's host names
@@ -116,14 +119,20 @@ build() {
   for c in controlplane dataplane ray acme-ca; do
     docker save -o "$WORK/images/$c.tar" "$REGISTRY/$c:$TAG"
   done
-  # The SSH target of the restore drill's recorded session (a test
-  # fixture, kept apart from the installer's IMAGES_DIR).
+  ls -la "$WORK/images" >&2
+}
+
+# build_drill: the SSH target of the restore drill's recorded session (a
+# test fixture, kept apart from the installer's IMAGES_DIR) and the drill's
+# client deploy/ci/recordsession; only the job that runs restore-drill
+# needs them.
+build_drill() {
   log "building zeroray/target-ssh:$TAG (restore drill target)"
   mkdir -p "$WORK/drill"
+  chmod 700 "$WORK" "$WORK/drill"
   docker build -q -f "$ROOT/deploy/targets/Dockerfile" --target ssh -t "zeroray/target-ssh:$TAG" "$ROOT/deploy/targets" >/dev/null
   docker save -o "$WORK/drill/target-ssh.tar" "zeroray/target-ssh:$TAG"
   ( cd "$ROOT" && go build -o "$WORK/drill/recordsession" ./deploy/ci/recordsession )
-  ls -la "$WORK/images" >&2
 }
 
 prepare() {
@@ -258,16 +267,48 @@ DRILL_NS=zeroray-drill-target
 DRILL_USER=drill-recorder
 DRILL_APP=drill-recorded-ssh
 
+# drill_break_glass on|off: the installer turns the break-glass token
+# (System Administrator, no MFA) off at the end of every run and deletes it
+# from Secret zeroray-generated (ADR-0058), so the drill turns it on only
+# around its own Admin API calls, the way the installer does: the old key
+# deleted, the release upgraded with controlplane.breakGlassToken.generate
+# (all other values as the installer left them), and after the drill's
+# calls the release upgraded with it off and the key deleted again. The
+# chart rolls the control plane on each change; running sessions are not
+# affected (NFR-HA-02).
+HELM=/usr/local/lib/zeroray/helm
+drill_break_glass() {
+  local k="sudo k3s kubectl" gen
+  case "$1" in on) gen=true ;; off) gen=false ;; *) die "drill_break_glass on|off" ;; esac
+  rm -f "$WORK/admin-auth.header"
+  [[ "$gen" == true ]] && { $k -n zeroray-controlplane patch secret zeroray-generated --type=json \
+    -p '[{"op":"remove","path":"/data/break-glass-token"}]' >/dev/null 2>&1 || true; }
+  log "drill: break-glass token $1"
+  sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml "$HELM" upgrade zeroray "$ROOT/deploy/helm/zeroray" --namespace zeroray \
+    --reuse-values --set "controlplane.breakGlassToken.generate=$gen" --timeout "$TIMEOUT" >/dev/null \
+    || die "drill: cannot turn the break-glass token $1"
+  $k -n zeroray-controlplane rollout status deployment/zeroray-controlplane --timeout "$TIMEOUT" >/dev/null
+  if [[ "$gen" == false ]]; then
+    $k -n zeroray-controlplane patch secret zeroray-generated --type=json \
+      -p '[{"op":"remove","path":"/data/break-glass-token"}]' >/dev/null 2>&1 || true
+    trap - EXIT
+  else
+    # A failed drill leaves no break-glass token behind.
+    trap 'drill_break_glass off || true' EXIT
+  fi
+}
+
 # admin_api <method> <path> [body [if-match]]: the Admin API through the
 # front, from the address ADMIN_ALLOW admits, with the break-glass token
-# (the header comes from a file, so the token is not in the process list).
-# ADMIN_AUTH names another header file (the Policy Administrator token).
+# that drill_break_glass turned on (the header comes from a file, so the
+# token is not in the process list). ADMIN_AUTH names another header file
+# (the Policy Administrator token).
 admin_api() {
   local auth=${ADMIN_AUTH:-$WORK/admin-auth.header}
   if [[ "$auth" == "$WORK/admin-auth.header" && ! -s "$auth" ]]; then
     ( umask 077; printf 'Authorization: Bearer %s\n' "$(sudo k3s kubectl -n zeroray-controlplane get secret zeroray-generated \
         -o jsonpath='{.data.break-glass-token}' | base64 -d)" > "$auth" )
-    grep -q 'Bearer .\{20,\}' "$auth" || die "no break-glass token in Secret zeroray-controlplane/zeroray-generated"
+    grep -q 'Bearer .\{20,\}' "$auth" || die "no break-glass token in Secret zeroray-controlplane/zeroray-generated (drill_break_glass on first)"
   fi
   local args=(-sS --fail-with-body --max-time 120 --cacert "$WORK/tls/ca.crt" -H "@$auth" -X "$1")
   [[ $# -ge 3 ]] && args+=(-H "Content-Type: application/json" --data-binary "$3")
@@ -284,8 +325,8 @@ json() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 random_secret() { ( umask 077; openssl rand -base64 24 | tr -d '/+=\n' > "$1" ); }
 
 record_session() {
-  local d=$WORK/drill k="sudo k3s kubectl" idp group app policy token expires body rec_id deadline
-  [[ -s "$d/target-ssh.tar" && -x "$d/recordsession" ]] || die "run build first (no $d/target-ssh.tar or $d/recordsession)"
+  local d=$WORK/drill k="sudo k3s kubectl" idp group app policy token token_id expires body rec_id deadline
+  [[ -s "$d/target-ssh.tar" && -x "$d/recordsession" ]] || die "run build-drill first (no $d/target-ssh.tar or $d/recordsession)"
   random_secret "$d/target-password"
   random_secret "$d/user-password"
   log "drill: SSH target in namespace $DRILL_NS"
@@ -368,9 +409,13 @@ print(json.dumps({"name": "Restore drill SSH recorded", "slug": sys.argv[1], "pr
   # Policies need the Policy Administrator role (separation of duties), as
   # in the installer's publish_apps: a short-lived token of that role.
   expires=$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)
-  token=$(admin_api POST /api-tokens "{\"name\":\"restore-drill-policy\",\"role\":\"Policy Administrator\",\"expires_at\":\"$expires\"}" | json 'd["token"]') \
-    || die "drill: cannot create a Policy Administrator token"
-  ( umask 077; printf 'Authorization: Bearer %s\n' "$token" > "$d/policy-auth.header" )
+  # One response holds the token and its ID: kept in a 0600 file, never
+  # on a command line.
+  ( umask 077; admin_api POST /api-tokens "{\"name\":\"restore-drill-policy\",\"role\":\"Policy Administrator\",\"expires_at\":\"$expires\"}" \
+      > "$d/policy-token.json" ) || { rm -f "$d/policy-token.json"; die "drill: cannot create a Policy Administrator token"; }
+  token_id=$(json 'd["id"]' < "$d/policy-token.json")
+  ( umask 077; printf 'Authorization: Bearer %s\n' "$(json 'd["token"]' < "$d/policy-token.json")" > "$d/policy-auth.header" )
+  rm -f "$d/policy-token.json"
   token=""
   policy=$(ADMIN_AUTH="$d/policy-auth.header" admin_api POST /policies \
     "{\"name\":\"$DRILL_APP-engineering\",\"kind\":\"policy\",\"enabled\":true,\"document\":{\"schema\":\"zeroray.policy/v1\",\"root\":{\"rule\":\"group\",\"idp\":\"$idp\",\"in\":[\"engineering\"]}}}" \
@@ -378,14 +423,19 @@ print(json.dumps({"name": "Restore drill SSH recorded", "slug": sys.argv[1], "pr
   ADMIN_AUTH="$d/policy-auth.header" admin_api PUT "/applications/$app/policy" "{\"policy_id\":\"$policy\"}" "$(admin_etag "/applications/$app")" >/dev/null \
     || die "drill: policy assignment for $DRILL_APP refused"
   rm -f "$d/policy-auth.header"
+  # Its work is done: revoked at once rather than left to expire.
+  admin_api DELETE "/api-tokens/$token_id" >/dev/null || die "drill: cannot revoke the API token restore-drill-policy ($token_id)"
 
   log "drill: recorded session as $DRILL_USER"
   # The policy reaches the data plane with the next configuration; a few
-  # tries cover that delay.
+  # tries cover that delay. The TOTP secret the first try enrolls stays in
+  # $d/totp for the later ones, which also wait for a TOTP period of their
+  # own (recordsession -totp-file).
   local i ok=0
+  rm -f "$d/totp" "$d/totp.period"
   for i in 1 2 3 4 5 6; do
     if "$d/recordsession" -portal "https://portal.$DOMAIN" -ca "$WORK/tls/ca.crt" -idp "$idp" -app "$app" \
-      -user "$DRILL_USER" -password-file "$d/user-password"; then ok=1; break; fi
+      -user "$DRILL_USER" -password-file "$d/user-password" -totp-file "$d/totp"; then ok=1; break; fi
     log "drill: recorded session attempt $i failed; retrying in 10 seconds"
     sleep 10
   done
@@ -402,7 +452,7 @@ print(next((r["id"] for r in json.load(sys.stdin)["items"] if r["application"]["
   # The target is a test fixture: gone before the backup, so the restore
   # brings back only the installation.
   $k delete namespace "$DRILL_NS" --wait --timeout "$TIMEOUT" >/dev/null
-  rm -f "$d/target-password"
+  rm -f "$d/target-password" "$d/totp" "$d/totp.period"
   log "drill: recording $rec_id complete"
 }
 
@@ -421,10 +471,14 @@ replay_recording() {
 
 restore_drill() {
   local b=$WORK/backup ca_before kc_before ca_after kc_after rec_id
+  drill_break_glass on
   record_session
   rec_id=$(cat "$WORK/drill/recording-id")
   replay_recording "$rec_id" "$WORK/drill/replay-before.bin" || die "drill: replay of recording $rec_id failed before the backup"
   log "drill: replayed recording $rec_id ($(wc -c < "$WORK/drill/replay-before.bin") bytes)"
+  # Off before the backup: it saves the installation as the installer
+  # leaves it, without a break-glass token.
+  drill_break_glass off
   ca_before=$(ca_fingerprint)
   kc_before=$(keycloak_user_id)
   [[ "$ca_before" =~ ^[0-9a-f]{64}$ && -n "$kc_before" ]] || die "cannot read the CA fingerprint or bob's Keycloak user ID before the backup"
@@ -442,14 +496,16 @@ restore_drill() {
   kc_after=$(keycloak_user_id)
   [[ "$ca_after" == "$ca_before" ]] || die "internal CA after the restore ($ca_after) differs from before ($ca_before)"
   [[ "$kc_after" == "$kc_before" ]] || die "Keycloak user bob after the restore ($kc_after) differs from before ($kc_before): the Keycloak data was not restored"
-  # The break-glass token came back with the Secrets; read it again anyway.
-  rm -f "$WORK/admin-auth.header"
+  # The restore's install ended with the break-glass token off and deleted,
+  # like every installer run: on again for the checks of the recording.
+  drill_break_glass on
   replay_recording "$rec_id" "$WORK/drill/replay-after.bin" \
     || die "drill: recording $rec_id from before the backup cannot be replayed after the restore"
   cmp -s "$WORK/drill/replay-before.bin" "$WORK/drill/replay-after.bin" \
     || die "drill: replay of recording $rec_id after the restore differs from before"
   [[ "$(admin_api GET "/recordings/$rec_id" | json 'd["integrity"]["verified"]')" == "True" ]] \
     || die "drill: recording $rec_id does not verify against the audit chain after the restore"
+  drill_break_glass off
   sudo rm -rf -- "$b"
   rm -f "$WORK/drill/replay-before.bin" "$WORK/drill/replay-after.bin"
   log "restore drill passed (same CA, same Keycloak data, recording $rec_id replays with the same bytes and verifies)"
@@ -546,6 +602,7 @@ diagnostics() {
 
 case "${1:-}" in
   build) build ;;
+  build-drill) build_drill ;;
   prepare) prepare ;;
   install) install ;;
   install-previous) install_previous ;;

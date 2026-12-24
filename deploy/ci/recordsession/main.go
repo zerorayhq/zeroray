@@ -17,9 +17,13 @@
 //
 //	go run ./deploy/ci/recordsession -portal https://portal.example.test \
 //	  -ca ca.crt -idp <identity provider ID> -app <application ID> \
-//	  -user drill -password-file pw
+//	  -user drill -password-file pw -totp-file totp
 //
-// The password is read from a file and never printed.
+// The password is read from a file and never printed. The TOTP secret that
+// the first login enrolls is kept in -totp-file (mode 0600), so a retry
+// logs in with it; the 30-second period of the last login is kept next to
+// it (<totp-file>.period), and a retry waits for a later period, so no
+// code is submitted twice.
 package main
 
 import (
@@ -30,6 +34,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -59,13 +64,14 @@ func run(args []string, logw io.Writer) error {
 	appID := fs.String("app", "", "ID of the recorded remote application (required)")
 	user := fs.String("user", "", "user name at the identity provider (required)")
 	pwFile := fs.String("password-file", "", "file holding the user's password (required)")
+	totpFile := fs.String("totp-file", "", "file that keeps the enrolled TOTP secret across runs (required)")
 	hold := fs.Duration("hold", 5*time.Second, "how long the connected session stays open before disconnect")
 	timeout := fs.Duration("timeout", 3*time.Minute, "limit for the whole run")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *portal == "" || *appID == "" || *user == "" || *pwFile == "" {
-		return errors.New("-portal, -app, -user and -password-file are required")
+	if *portal == "" || *appID == "" || *user == "" || *pwFile == "" || *totpFile == "" {
+		return errors.New("-portal, -app, -user, -password-file and -totp-file are required")
 	}
 	app, err := uuid.Parse(*appID)
 	if err != nil {
@@ -84,12 +90,28 @@ func run(args []string, logw io.Writer) error {
 		return err
 	}
 	b := harness.NewBrowser(rt)
-	totp, err := harness.OpenTOTPStore("") // in memory: a new user enrolls on its first login
+	// The first login enrolls; a retry finds the secret in the file.
+	totp, err := harness.OpenTOTPStore(*totpFile)
 	if err != nil {
 		return err
 	}
+	periodFile := *totpFile + ".period"
+	if d := untilFreshPeriod(readPeriod(periodFile), time.Now()); d > 0 {
+		fmt.Fprintf(logw, "recordsession: waiting %s for a TOTP period not used before\n", d.Round(time.Second))
+		select {
+		case <-time.After(d):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	u := harness.User{Username: *user, Password: strings.TrimRight(string(pw), "\r\n")}
-	if err := harness.Login(ctx, b, harness.LoginOptions{PortalURL: base, IdPID: *idp, User: u, TOTP: totp}); err != nil {
+	err = harness.Login(ctx, b, harness.LoginOptions{PortalURL: base, IdPID: *idp, User: u, TOTP: totp})
+	// Every code of this login lies in a period up to now's, whatever the
+	// outcome: the next run starts in a later one.
+	if werr := os.WriteFile(periodFile, []byte(strconv.FormatInt(totpPeriod(time.Now()), 10)), 0o600); werr != nil && err == nil {
+		err = werr
+	}
+	if err != nil {
 		return fmt.Errorf("login as %s: %w", u.Username, err)
 	}
 	fmt.Fprintf(logw, "recordsession: logged in as %s\n", u.Username)
@@ -99,6 +121,33 @@ func run(args []string, logw io.Writer) error {
 		return err
 	}
 	return session(ctx, b, base, wsURL, *hold, logw)
+}
+
+// totpPeriod is the 30-second TOTP period (RFC 6238 time step) of t.
+func totpPeriod(t time.Time) int64 { return t.Unix() / 30 }
+
+// readPeriod returns the period stored in path, or -1 when there is none.
+func readPeriod(path string) int64 {
+	b, err := os.ReadFile(path) //nolint:gosec // operator-supplied path
+	if err != nil {
+		return -1
+	}
+	p, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil {
+		return -1
+	}
+	return p
+}
+
+// untilFreshPeriod is how long to wait at now until a period after last
+// begins (with a margin for clock rounding); zero when now is already in
+// a later period.
+func untilFreshPeriod(last int64, now time.Time) time.Duration {
+	if last < 0 || totpPeriod(now) > last {
+		return 0
+	}
+	next := time.Unix((last+1)*30, 0)
+	return next.Sub(now) + 200*time.Millisecond
 }
 
 // launch authorizes the application for the session (IF-6) with the
@@ -181,8 +230,10 @@ func session(ctx context.Context, b *harness.Browser, origin, wsURL string, hold
 		}
 	}()
 
+	// Keepalive pings start once the size is sent (IF-7 section 2.1).
 	keepalive := time.NewTicker(4 * time.Second)
 	defer keepalive.Stop()
+	var pg pings
 	var (
 		opened, sized, connected, active, disconnected bool
 		frames                                         int
@@ -202,7 +253,10 @@ func session(ctx context.Context, b *harness.Browser, origin, wsURL string, hold
 		case <-ctx.Done():
 			return fmt.Errorf("session did not finish in time (connected %t, recording active %t, frames %d)", connected, active, frames)
 		case <-keepalive.C:
-			if err := send("", "ping", strconv.FormatInt(time.Now().UnixMilli(), 10)); err != nil {
+			if !sized {
+				continue
+			}
+			if err := send(pg.ping(time.Now())...); err != nil {
 				return err
 			}
 			if err := maybeDisconnect(); err != nil {
@@ -228,19 +282,20 @@ func session(ctx context.Context, b *harness.Browser, origin, wsURL string, hold
 			}
 			for _, inst := range ins {
 				switch op := inst[0]; {
-				case op == "" && len(inst) >= 2 && inst[1] != "ping":
+				case op == "" && len(inst) == 2 && !opened:
 					// 0.,36.<channel-id>; opens the channel; the size follows.
 					opened = true
-					if !sized {
-						sized = true
-						if err := send("size", "1024", "768", "96"); err != nil {
+					sized = true
+					if err := send("size", "1024", "768", "96"); err != nil {
+						return err
+					}
+				case op == "" && len(inst) == 3 && inst[1] == "ping":
+					// The answer to an own ping ends there; a ping of the
+					// data plane is echoed once.
+					if echo := pg.answer(inst[2]); echo != nil {
+						if err := send(echo...); err != nil {
 							return err
 						}
-					}
-				case op == "" && len(inst) >= 2:
-					// The data plane's keepalive: answer with the same instruction.
-					if err := send(inst...); err != nil {
-						return err
 					}
 				case op == "zeroray-recording" && len(inst) == 3:
 					switch inst[2] {
@@ -275,6 +330,53 @@ func session(ctx context.Context, b *harness.Browser, origin, wsURL string, hold
 			}
 		}
 	}
+}
+
+// pings tracks the keepalive pings of the channel (IF-7 section 2.1): the
+// data plane answers an own ping with the identical instruction, which must
+// not be echoed back, and a ping of the data plane is echoed exactly once,
+// as the remote client does (web/remote-client/src/tunnel.ts).
+type pings struct {
+	sent, echoed []string
+}
+
+// rememberMax bounds both lists; older timestamps are forgotten.
+const rememberMax = 32
+
+func remember(list []string, ts string) []string {
+	list = append(list, ts)
+	if len(list) > rememberMax {
+		list = list[len(list)-rememberMax:]
+	}
+	return list
+}
+
+// ping returns a new keepalive instruction and records its timestamp. Two
+// pings in the same millisecond get distinct timestamps.
+func (p *pings) ping(now time.Time) []string {
+	ms := now.UnixMilli()
+	ts := strconv.FormatInt(ms, 10)
+	for slices.Contains(p.sent, ts) {
+		ms++
+		ts = strconv.FormatInt(ms, 10)
+	}
+	p.sent = remember(p.sent, ts)
+	return []string{"", "ping", ts}
+}
+
+// answer handles a ping instruction from the data plane with timestamp ts
+// and returns the instruction to send back, or nil: nil for the answer to
+// an own ping and for a ping already echoed.
+func (p *pings) answer(ts string) []string {
+	if i := slices.Index(p.sent, ts); i >= 0 {
+		p.sent = slices.Delete(p.sent, i, i+1)
+		return nil
+	}
+	if slices.Contains(p.echoed, ts) {
+		return nil
+	}
+	p.echoed = remember(p.echoed, ts)
+	return []string{"", "ping", ts}
 }
 
 // Encode writes one Guacamole instruction: each element as

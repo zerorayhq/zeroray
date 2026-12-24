@@ -277,6 +277,8 @@ jobs:
           node-version: 22
       - name: Build the images of this commit
         run: deploy/ci/nightly/single-node.sh build
+      - name: Build the restore drill's target and client
+        run: deploy/ci/nightly/single-node.sh build-drill
       - name: Private CA, certificate and host names
         run: deploy/ci/nightly/single-node.sh prepare
       - name: Install with deploy/single-node/install.sh
