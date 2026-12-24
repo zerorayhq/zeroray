@@ -791,7 +791,7 @@ kubectl -n zeroray-operator logs deploy/zeroray-operator   # JSON logs of the le
 | `Synced=False` `RayGroupNotAllowed` | `rayGroupRef.id` is not listed in `externalRayGroups` for the namespace. | Ask the cluster administrator, or use a RayGroup of the namespace. |
 | `Synced=False` `SecretNotFound` | A `valuesFrom` Secret, ConfigMap or key is missing. | Create it in the custom resource's namespace. |
 | `Synced=False` `OwnershipConflict` | The resource's marker names another tool or reference, or an `adopt-id` annotation is not allowed. Nothing is written. | Decide who owns it; hand it over (section 9) or remove the annotation. |
-| `Synced=False` `ServerUnsupported` | The Admin API does not store the marker (older than 1.1.0). | Upgrade ZeroRay before using the operator. |
+| `Synced=False` `ServerUnsupported` | The Admin API does not store the marker: its contract is older than version 1.1.0 of `api/openapi/admin.yaml` (`info.version`, not the ZeroRay release number). | Upgrade ZeroRay to the release of the operator before using it. |
 | `Ready=False` `NotSynced` | `Synced` is not true. | See the `Synced` reason. |
 | `Ready=False` `NoPolicy` | The Application has no `policyRef`; it is denied. | Add a `policyRef`. |
 | `Ready=False` `Disabled` | The policy has `enabled: false`. | Enable it. |
@@ -820,7 +820,7 @@ kubectl -n zeroray-operator logs deploy/zeroray-operator   # JSON logs of the le
   operator that cannot reach the Admin API. Delete the Applications first, or restore the connection; only as a
   last resort use the manual escape of section 10.
 - **The application is published but users are denied.** Check `Ready` (`NoPolicy`, `PolicyNotAllowed`) and the
-  policy document's groups and identity provider; a dry run in the admin UI (*Policies > Dry run*) shows the
+  policy document's groups and identity provider; a dry run in the admin UI (*Policies*, the policy, **Dry-run**) shows the
   decision.
 - **An admin UI change keeps coming back.** That is drift correction (section 9). Change the custom resource.
 - **An Ingress publishes nothing.** `kubectl describe ingress` shows the `Rejected*` Event; with none, check that

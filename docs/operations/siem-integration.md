@@ -174,7 +174,7 @@ current end of the audit chain: earlier events are not sent.
    ```
 
    `last_sent_at` and `last_event_id` move, `lag_events` drops to 0 and `last_error` is `null`. The admin UI shows
-   the same as *Events not yet sent*, *Last delivery* and *Last error*.
+   the same as *Events not yet sent*, *Last sent* and *Last error*.
 3. On the receiver, the event is in the file:
 
    ```sh
@@ -215,9 +215,12 @@ of the checkpoints outside the deployment is what makes later tampering with the
    control plane container. The file may contain other events and both formats; only the checkpoints are read.
 
    ```sh
-   kubectl -n zeroray-controlplane exec -i deploy/zeroray-controlplane -- \
+   kubectl -n zeroray-controlplane exec -i deploy/zeroray-controlplane -c controlplane -- \
      controlplane audit verify-anchors - < siem.log
    ```
+
+   The control plane image is distroless and has no shell (ADR-0086): run the binary directly and feed the file
+   on standard input as shown; `kubectl cp` and `sh -c` do not work.
 
    The command prints a JSON report and exits with status 0 only when the copy anchors the chain:
 

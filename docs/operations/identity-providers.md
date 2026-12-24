@@ -37,6 +37,30 @@ the login page lists every enabled provider by `display_name`.
 Claim mapping defaults: `preferred_username` for the user name, `email`, `name` for the display name, and
 `groups` for the groups. Change them with `claims` if your provider uses other names.
 
+## Admin login through the provider
+
+Administrators sign in to the admin UI through an identity provider too (section 5.2, ADR-0044). That needs a
+second client at the provider, separate from the portal client, and two settings in ZeroRay:
+
+1. The admin origin in the chart, `controlplane.identity.adminURL` (for example `https://admin.example.com`, an
+   origin without a path). Without it, admin login through OIDC is off; API tokens and the break-glass token keep
+   working.
+2. At the provider, a confidential client (for example `zeroray-admin`) with the same settings as the portal client
+   and the redirect URI `<adminURL>/api/admin/v1/auth/callback`. It needs no post-logout redirect URI: admin
+   logout returns to the provider's own signed-out page. The groups claim and, for Keycloak, the person identifier
+   (step 5 below) must be configured on this client as well.
+3. In ZeroRay, add the client to the provider (`admin_client` with `client_id` and `client_secret`, or *Admin
+   client ID* and *Admin client secret* in the provider form) and map provider groups to administrator roles:
+
+   ```sh
+   curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     -d '{"idp_id":"<provider ID>","group_id":"zeroray-admins","role":"System Administrator"}' \
+     "$ADMIN/admin-role-mappings"
+   ```
+
+   `role` is `System Administrator`, `Policy Administrator`, `Auditor` or `Access Approver`. A user whose groups
+   map to no role is refused after the sign-in ([admin guide, section 6](../manuals/admin-guide.md#6-administrator-role-mappings-and-api-tokens)).
+
 ## Several providers and access request approvals
 
 Administrators approve and reject access requests only when they signed in through the **approver identity
@@ -51,7 +75,8 @@ setting names it. Details: [admin guide, section 22](../manuals/admin-guide.md#a
 ## Keycloak
 
 1. In the realm, create a client `zeroray`: client authentication on, standard flow on, direct access
-   grants off, PKCE method `S256`, the redirect URI above as "Valid redirect URIs", and the post-logout
+   grants off, PKCE method `S256` (*Advanced > Proof Key for Code Exchange Code Challenge Method*), the redirect
+   URI above as "Valid redirect URIs", and the post-logout
    redirect URI above (or the pattern `https://portal.<base-domain>/*`) as "Valid post logout redirect URIs".
    Without it, Keycloak refuses the logout redirect with "Invalid redirect uri".
 2. Add a **Group Membership** mapper to the client (or a dedicated client scope) with claim name `groups`,
@@ -93,11 +118,12 @@ second factor enforced: a security key (WebAuthn, `amr` `hwk`) by default and TO
 
 ## Microsoft Entra ID
 
-1. In the Entra admin center, register an application (single tenant). Add a **Web** platform with the redirect
-   URI above and the front-channel logout URL `https://portal.<base-domain>/`. Add the post-logout redirect URI
-   `https://portal.<base-domain>/logged-out` as a second redirect URI of the same Web platform: Entra accepts a
-   `post_logout_redirect_uri` only when it is one of the registered redirect URIs, and otherwise stays on its own
-   signed-out page.
+1. In the Entra admin center, register an application (single tenant) for the portal. Add a **Web** platform with
+   the redirect URI above and the front-channel logout URL `https://portal.<base-domain>/`. Add the post-logout
+   redirect URI `https://portal.<base-domain>/logged-out` as a second redirect URI of the same Web platform: Entra
+   accepts a `post_logout_redirect_uri` only when it is one of the registered redirect URIs, and otherwise stays
+   on its own signed-out page. For admin login, register a second application with the admin redirect URI
+   (section "Admin login through the provider") and the same token configuration and permissions.
 2. Create a client secret and note its expiry. ZeroRay does not warn before an IdP client secret expires,
    so put the date in your calendar.
 3. Under **Token configuration**, add the groups claim: "Security groups", emitted in the ID token as Group ID.

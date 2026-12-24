@@ -35,7 +35,11 @@ To scrape the control plane and data plane of a chart install, set `metrics.enab
 `metrics.scrapeFrom` and a listener certificate per component (`metrics.tls`; chart README, "Metrics"): the
 chart then moves the listener to `:9090` with TLS, mounts the certificate, adds a headless Service
 `zeroray-<component>-metrics` and admits port 9090 in the NetworkPolicies only from `metrics.scrapeFrom`. For
-a ray, set its listener to a reachable address with a certificate in its configuration.
+a ray, set its listener to a reachable address with a certificate in its configuration: with Compose, a
+Compose override file of your own that sets `ZERORAY_OBSERVABILITY_LISTEN_ADDR=:9090`,
+`ZERORAY_OBSERVABILITY_TLS_CERT_FILE` and `ZERORAY_OBSERVABILITY_TLS_KEY_FILE` (files mounted read-only, readable
+by UID 65532) and publishes port 9090 to the scraper's network only. This opens an inbound port on the ray host,
+which otherwise has none; restrict it with the host firewall.
 
 Every component also logs JSON to stdout with a request ID that follows a request across components (section
 5.11). Collect the logs with your cluster's log pipeline. How to follow one request through the data plane,
@@ -51,10 +55,13 @@ operator:
 
 1. Scrape `/metrics` of every replica (`https://<pod or host>:9090/metrics`), trusting the CA of the listener
    certificates. Prometheus adds `job` and `instance`. The binaries add no global labels.
-2. Load `deploy/grafana/zeroray-alerts.yaml` as rule file (or wrap its groups in a `PrometheusRule`). It
-   alerts on readiness, certificate expiry, open dashboard issues, edge links and tunnels, the latency targets
-   (data plane added latency p95 20 ms, NFR-PERF-02; policy decision p95 10 ms, NFR-PERF-03), error ratio,
-   webhook failures, SIEM backlog and recording failures.
+2. Load `deploy/grafana/zeroray-alerts.yaml` as rule file (or wrap its groups in a `PrometheusRule`). Its four
+   groups are `zeroray-health` (readiness, certificate expiry, missing or absent control plane and data plane
+   replicas, open dashboard issues), `zeroray-connectivity` (edge links, ray tunnels, streams accepted in degraded
+   grace, ray groups without an online ray), `zeroray-performance` (data plane added latency p95 20 ms,
+   NFR-PERF-02; policy decision p95 10 ms, NFR-PERF-03; error ratio) and `zeroray-integrations` (webhook failures,
+   SIEM backlog, dropped audit events, recording failures). The replica-count alerts compare with the median of
+   the last day, so they settle about a day after the install.
 3. Import `deploy/grafana/zeroray-overview.json` and `deploy/grafana/zeroray-security.json` into Grafana 10
    or later and select the Prometheus data source.
 

@@ -13,10 +13,10 @@ state which of those gaps the release still has.
 | [install.md](install.md) | Prerequisites, the Helm chart, the two-step install with the data plane join, first configuration |
 | [upgrade.md](upgrade.md) | Upgrading and rolling back a release, database migrations |
 | [backup-and-restore.md](backup-and-restore.md) | What to back up (database, PKCS#11 token, generated Secrets), the backup and restore scripts, how to restore |
-| [rays.md](rays.md) | Ray groups, enrollment tokens, running rays with Compose, rollout, revocation |
+| [rays.md](rays.md) | Ray groups, enrollment tokens, running rays with Compose, rays in Kubernetes, rollout, revocation |
 | [client-address.md](client-address.md) | The client address behind a TLS-terminating reverse proxy: trusted `X-Forwarded-For` proxies, the SNI = Host rule, limits |
-| [certificates.md](certificates.md) | Server certificates for the portal, tunnel and application hosts; the internal CA; the private root for targets |
-| [identity-providers.md](identity-providers.md) | Keycloak and Microsoft Entra ID as identity providers, groups, home realm discovery, MFA |
+| [certificates.md](certificates.md) | Server certificates for the portal, tunnel and application hosts (Secret, ACME with DNS-01 or TLS-ALPN-01, upload); the internal CA; rotation; the private root for targets |
+| [identity-providers.md](identity-providers.md) | Keycloak and Microsoft Entra ID as identity providers, admin login, groups, home realm discovery, MFA |
 | [monitoring.md](monitoring.md) | The observability listener, Prometheus and Grafana, Zabbix, the built-in dashboard |
 | [siem.md](siem.md) | The audit log, chain verification, SIEM export over syslog |
 | [siem-integration.md](siem-integration.md) | Setting up a syslog receiver over TLS (syslog-ng, rsyslog), connecting it, verifying delivery and the audit checkpoints |

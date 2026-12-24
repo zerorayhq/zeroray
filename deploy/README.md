@@ -140,9 +140,12 @@ The kill hooks print the deleted pod and return at once. The script's own failov
 
 ```sh
 cd deploy/ray
-cp .env.example .env      # set ZERORAY_DATAPLANE_URL and ZERORAY_ENROLLMENT_TOKEN
+# .env (not shipped; create it, mode 0600): ZERORAY_DATAPLANE_URL=https://tunnel.<base-domain>,
+# ZERORAY_ENROLLMENT_TOKEN=<token> and, for the release you run, ZERORAY_RAY_TAG=<version>
 docker compose up -d
 ```
+
+Step by step, with the enrollment token and the checks: [docs/operations/rays.md](../docs/operations/rays.md).
 
 The ray only dials out (TCP 443 to the data plane) and publishes no port. It runs as UID 65532 with a
 read-only root filesystem and keeps its key and certificate in the `ray-state` volume
