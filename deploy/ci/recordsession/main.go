@@ -97,7 +97,7 @@ func run(args []string, logw io.Writer) error {
 	}
 	periodFile := *totpFile + ".period"
 	if d := untilFreshPeriod(readPeriod(periodFile), time.Now()); d > 0 {
-		fmt.Fprintf(logw, "recordsession: waiting %s for a TOTP period not used before\n", d.Round(time.Second))
+		_, _ = fmt.Fprintf(logw, "recordsession: waiting %s for a TOTP period not used before\n", d.Round(time.Second))
 		select {
 		case <-time.After(d):
 		case <-ctx.Done():
@@ -114,7 +114,7 @@ func run(args []string, logw io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("login as %s: %w", u.Username, err)
 	}
-	fmt.Fprintf(logw, "recordsession: logged in as %s\n", u.Username)
+	_, _ = fmt.Fprintf(logw, "recordsession: logged in as %s\n", u.Username)
 
 	wsURL, err := launch(ctx, b, base, app)
 	if err != nil {
@@ -273,7 +273,7 @@ func session(ctx context.Context, b *harness.Browser, origin, wsURL string, hold
 				if !active || frames == 0 {
 					return fmt.Errorf("session ended without an active recording (%t) or a drawn frame (%d)", active, frames)
 				}
-				fmt.Fprintf(logw, "recordsession: session recorded and ended normally (%d frames)\n", frames)
+				_, _ = fmt.Fprintf(logw, "recordsession: session recorded and ended normally (%d frames)\n", frames)
 				return nil
 			}
 			ins, err := Parse(string(m.data))
@@ -311,7 +311,7 @@ func session(ctx context.Context, b *harness.Browser, origin, wsURL string, hold
 				case op == "zeroray-status" && len(inst) == 2:
 					if inst[1] == "connected" && !connected {
 						connected, connectedAt = true, time.Now()
-						fmt.Fprintln(logw, "recordsession: session connected")
+						_, _ = fmt.Fprintln(logw, "recordsession: session connected")
 					}
 				case op == "sync" && len(inst) >= 2:
 					frames++
