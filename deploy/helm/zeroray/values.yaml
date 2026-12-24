@@ -331,6 +331,11 @@ controlplane:
     # dataplane.tls.existingSecret). K3s rewrites kubernetes.default.svc:443
     # to the node's 6443 before policies apply.
     apiServerEgressPorts: [443, 6443]
+    # CIDRs of the Kubernetes API server (the kubernetes Service address and
+    # the nodes' addresses behind it) for that rule. Empty opens the ports to
+    # any address, which widens a restricted externalEgressTo: set it when
+    # the control plane imports TLS Secrets and egress is restricted.
+    apiServerEgressTo: []
     # topology management: CIDRs of the DMZ replica addresses the control
     # plane dials on the edge port (required with dataplane.edge.enabled).
     edgeTo: []

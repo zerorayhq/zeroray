@@ -28,7 +28,7 @@ func TestKubernetesSecretImport_FR_CRT_03(t *testing.T) {
 			t.Errorf("serviceAccountName = %q without referenced Secrets", sa)
 		}
 		for _, o := range objs {
-			if o.kind() == "Role" && o.name() == "zeroray-controlplane-read-tls-secrets" {
+			if o.kind() == "Role" && o.name() == "zeroray-cp-read-tls-"+cpNS {
 				t.Errorf("Role rendered in %s without referenced Secrets", o.ns())
 			}
 		}
@@ -52,7 +52,7 @@ func TestKubernetesSecretImport_FR_CRT_03(t *testing.T) {
 			t.Error("control plane ServiceAccount automounts its token")
 		}
 		for ns, names := range map[string][]string{dpNS: {"extra-tls", "portal-tls"}, "apps": {"wildcard-tls"}} {
-			role := find(t, objs, "Role", ns, "zeroray-controlplane-read-tls-secrets")
+			role := find(t, objs, "Role", ns, "zeroray-cp-read-tls-"+cpNS)
 			rules := list(role, "rules")
 			if len(rules) != 1 {
 				t.Fatalf("Role %s/ has %d rules, want 1", ns, len(rules))
@@ -61,7 +61,7 @@ func TestKubernetesSecretImport_FR_CRT_03(t *testing.T) {
 				fmt.Sprint(get(rules[0], "resourceNames")) != fmt.Sprint(names) {
 				t.Errorf("Role in %s = %v, want get on secrets %v only", ns, rules[0], names)
 			}
-			rb := find(t, objs, "RoleBinding", ns, "zeroray-controlplane-read-tls-secrets")
+			rb := find(t, objs, "RoleBinding", ns, "zeroray-cp-read-tls-"+cpNS)
 			subj := list(rb, "subjects")
 			if len(subj) != 1 || str(subj[0], "name") != "zeroray-controlplane" || str(subj[0], "namespace") != cpNS {
 				t.Errorf("RoleBinding in %s subjects = %v", ns, subj)
@@ -109,6 +109,25 @@ func TestKubernetesSecretImport_FR_CRT_03(t *testing.T) {
 		}
 		if egressPort(find(t, renderK3d(t), "NetworkPolicy", cpNS, "zeroray-controlplane"), 6443) {
 			t.Error("API server egress opened without referenced Secrets")
+		}
+
+		// apiServerEgressTo limits the rule to the API server's addresses, so
+		// a restricted externalEgressTo is not widened.
+		limited := find(t, renderK3d(t, "--set", "dataplane.tls.existingSecret=portal-tls",
+			"--set-json", `controlplane.networkPolicy.apiServerEgressTo=["10.43.0.1/32","172.18.0.0/24"]`),
+			"NetworkPolicy", cpNS, "zeroray-controlplane")
+		found := false
+		for _, r := range list(limited, "spec", "egress") {
+			if !strings.Contains(fmt.Sprint(get(r, "ports")), "6443") {
+				continue
+			}
+			found = true
+			if got := fmt.Sprint(get(r, "to")); got != "[map[ipBlock:map[cidr:10.43.0.1/32]] map[ipBlock:map[cidr:172.18.0.0/24]]]" {
+				t.Errorf("API server egress to = %s, want the two CIDRs only", got)
+			}
+		}
+		if !found {
+			t.Error("no API server egress rule with apiServerEgressTo")
 		}
 	})
 

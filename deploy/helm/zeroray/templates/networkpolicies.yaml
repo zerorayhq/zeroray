@@ -274,12 +274,20 @@ spec:
     {{- if (include "zeroray.cp.kubernetesSecrets" . | fromJson).refs }}
     {{- with .Values.controlplane.networkPolicy.apiServerEgressPorts }}
     # The Kubernetes API server, to read the imported TLS Secrets
-    # (pki.kubernetes_secrets).
+    # (pki.kubernetes_secrets). Without apiServerEgressTo these ports are
+    # open to any address.
     - ports:
         {{- range . }}
         - protocol: TCP
           port: {{ . }}
         {{- end }}
+      {{- with $.Values.controlplane.networkPolicy.apiServerEgressTo }}
+      to:
+        {{- range . }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      {{- end }}
     {{- end }}
     {{- end }}
     {{- $hsm := .Values.controlplane.pkcs11 }}

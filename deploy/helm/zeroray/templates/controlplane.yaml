@@ -213,7 +213,7 @@ automountServiceAccountToken: false
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: zeroray-controlplane-read-tls-secrets
+  name: {{ printf "zeroray-cp-read-tls-%s" $ns | trunc 63 | trimSuffix "-" }}
   namespace: {{ $secretNs }}
   labels:
     {{- include "zeroray.labels" $labels | nindent 4 }}
@@ -226,14 +226,14 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: zeroray-controlplane-read-tls-secrets
+  name: {{ printf "zeroray-cp-read-tls-%s" $ns | trunc 63 | trimSuffix "-" }}
   namespace: {{ $secretNs }}
   labels:
     {{- include "zeroray.labels" $labels | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: zeroray-controlplane-read-tls-secrets
+  name: {{ printf "zeroray-cp-read-tls-%s" $ns | trunc 63 | trimSuffix "-" }}
 subjects:
   - kind: ServiceAccount
     name: {{ include "zeroray.cp.name" $ }}
