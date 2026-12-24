@@ -77,6 +77,14 @@ listener is enabled (`dataplane.tls` or `dataplane.edge.enabled`).
   For Traefik, keep `forwardedHeaders.trustedIPs` empty on its entry points, as the single-node front does.
 - It must set the TLS server name (SNI) of its connection to the data plane to the host it routes the
   request to, and open one backend connection per routed host. See the next section.
+- It must reject, or normalize to one framing, every request that carries both `Content-Length` and
+  `Transfer-Encoding` (specification section 8.3, [ADR-0088](../adr/0088-request-framing-with-one-http-parser.md)).
+  The data plane accepts such a request with chunked framing winning and keeps the connection open, so a
+  proxy that framed the same bytes by `Content-Length` and reused its backend connection could pass a
+  hidden second request. Proxies built on Go `net/http`, such as the single-node Traefik front, already
+  drop `Content-Length` and write a new framing. Other proxies must be configured to refuse such requests.
+  The data plane itself rejects conflicting or malformed `Content-Length` values and every
+  `Transfer-Encoding` other than a single `chunked`.
 
 ## Why a catch-all CIDR is refused
 
