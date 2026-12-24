@@ -283,7 +283,7 @@ States: **Online**, **Offline** (no tunnel), **Draining** (stopping, takes no ne
 - **Delete** a ray record only after revoking it (or for a ray that never connected); otherwise the delete is
   refused.
 - **Revoke** an unused or leaked enrollment token in *Enrollment tokens* (it stays listed as **Revoked** until it
-  expires). A used token cannot be revoked; if a leaked token was already used, revoke the ray that used it.
+  is pruned after its expiry). A used token cannot be revoked; if a leaked token was already used, revoke the ray that used it.
 - Upgrade rays one at a time per group, after the cluster (see [rays.md](../operations/rays.md)).
 
 Enrollment tokens of kind **Data plane join** are for data plane replicas, not rays. See

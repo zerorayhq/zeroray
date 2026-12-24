@@ -118,13 +118,12 @@ second factor enforced: a security key (WebAuthn, `amr` `hwk`) by default and TO
 
 ## Microsoft Entra ID
 
-1. In the Entra admin center, register an application (single tenant) for the portal. For admin login, register
-   a second application with the admin redirect URI (section "Admin login through the provider") and the same
-   token configuration and permissions. Add a **Web** platform with the redirect
-   URI above and the front-channel logout URL `https://portal.<base-domain>/`. Add the post-logout redirect URI
-   `https://portal.<base-domain>/logged-out` as a second redirect URI of the same Web platform: Entra accepts a
-   `post_logout_redirect_uri` only when it is one of the registered redirect URIs, and otherwise stays on its own
-   signed-out page.
+1. In the Entra admin center, register an application (single tenant) for the portal. Add a **Web** platform with
+   the redirect URI above and the front-channel logout URL `https://portal.<base-domain>/`. Add the post-logout
+   redirect URI `https://portal.<base-domain>/logged-out` as a second redirect URI of the same Web platform: Entra
+   accepts a `post_logout_redirect_uri` only when it is one of the registered redirect URIs, and otherwise stays
+   on its own signed-out page. For admin login, register a second application with the admin redirect URI
+   (section "Admin login through the provider") and the same token configuration and permissions.
 2. Create a client secret and note its expiry. ZeroRay does not warn before an IdP client secret expires,
    so put the date in your calendar.
 3. Under **Token configuration**, add the groups claim: "Security groups", emitted in the ID token as Group ID.

@@ -83,8 +83,9 @@ Two installations run rays inside a cluster instead of with Compose:
   [Kubernetes operator guide, section 6](../manuals/kubernetes-operator.md#raygroup) and
   [In-cluster rays](../../cmd/operator/README.md#in-cluster-rays).
 
-Do not mix the two ways in one group: the operator revokes any ray in an operator-run group that does not report
-the host name of one of its pods (Event `RayRejected`).
+Do not mix the two ways in one group: the operator manages only the rays that enrolled with its own tokens, so
+rays added by hand to an operator-run group are not scaled, replaced or removed with it, and a ray that used one of
+the operator's tokens without reporting the matching pod's host name is revoked (Event `RayRejected`).
 
 ## Upgrade
 

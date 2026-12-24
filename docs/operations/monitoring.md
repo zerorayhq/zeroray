@@ -61,7 +61,7 @@ operator:
    grace, ray groups without an online ray), `zeroray-performance` (data plane added latency p95 20 ms,
    NFR-PERF-02; policy decision p95 10 ms, NFR-PERF-03; error ratio) and `zeroray-integrations` (webhook failures,
    SIEM backlog, dropped audit events, recording failures). The replica-count alerts compare with the median of
-   the last day, so they need a day of history after the install.
+   the last day, so they settle about a day after the install.
 3. Import `deploy/grafana/zeroray-overview.json` and `deploy/grafana/zeroray-security.json` into Grafana 10
    or later and select the Prometheus data source.
 
