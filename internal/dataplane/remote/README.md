@@ -33,6 +33,12 @@ h := remote.NewHandler(remote.Deps{
 // Shutdown or drain: call h.Shutdown() (channels close with 1001).
 ```
 
+The ray enforces revocation too and can close the stream a moment before the data plane applies the same
+revocation; IF-3 carries no reason for that close. A stream that ends without guacd's `disconnect` or an
+`error` therefore waits up to 1 second for a revocation or grant expiry before the channel ends as a target
+close, so the browser sees 4403 (access revoked) whichever side applied the revocation first. A clean target
+end is not delayed, and a revocation that arrives during the wait ends the channel at once.
+
 The handler owns the whole IF-7 lifecycle, including grant renewal for the channel, so the HTTP PEP's grant
 cache is not involved. Tests: `go test -race ./internal/dataplane/remote/...` (contract tests against the
 Edge API fakes; a recorded session takes about 10 seconds because of the `required` timeout case).
