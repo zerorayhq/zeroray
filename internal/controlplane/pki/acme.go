@@ -502,10 +502,8 @@ func (s *Service) orderACME(ctx context.Context, a acmeSettings, hosts []string)
 	if err != nil {
 		return nil, nil, fmt.Errorf("new acme order: %w", err)
 	}
-	for _, u := range order.AuthzURLs {
-		if err := s.authorize(ctx, cl, a, u, hosts); err != nil {
-			return nil, nil, err
-		}
+	if err := s.authorize(ctx, cl, a, order.AuthzURLs, hosts); err != nil {
+		return nil, nil, err
 	}
 	if _, err = cl.WaitOrder(ctx, order.URI); err != nil {
 		return nil, nil, fmt.Errorf("acme order: %w", err)
@@ -544,46 +542,69 @@ func (s *Service) orderACME(ctx context.Context, a acmeSettings, hosts []string)
 	return chain, pkcs8, nil
 }
 
-// authorize completes one authorization with the configured challenge
-// type and removes the published response afterwards.
-func (s *Service) authorize(ctx context.Context, cl *acme.Client, a acmeSettings, authzURL string, hosts []string) error {
-	authz, err := cl.GetAuthorization(ctx, authzURL)
-	if err != nil {
-		return fmt.Errorf("acme authorization: %w", err)
+// pendingAuthz is an authorization of an order whose challenge response is
+// published and that the CA has not validated yet.
+type pendingAuthz struct {
+	url, host string
+	chal      *acme.Challenge
+}
+
+// authorize completes the authorizations of an order with the configured
+// challenge type. It publishes the responses to all of them before it asks
+// the CA to validate the first, and removes them only after the last: a
+// wildcard and its base name share one DNS-01 TXT record, and a resolver of
+// the CA that cached the record with only the first value would refuse the
+// second (FR-CRT-02).
+func (s *Service) authorize(ctx context.Context, cl *acme.Client, a acmeSettings, authzURLs, hosts []string) error {
+	var pending []pendingAuthz
+	for _, u := range authzURLs {
+		authz, err := cl.GetAuthorization(ctx, u)
+		if err != nil {
+			return fmt.Errorf("acme authorization: %w", err)
+		}
+		if authz.Status == acme.StatusValid {
+			continue
+		}
+		domain, host, err := authorizationHost(authz, hosts)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(authz.Challenges, func(c *acme.Challenge) bool { return c.Type == a.Challenge })
+		if i < 0 {
+			return fmt.Errorf("acme: the CA offers no %s challenge for %s", a.Challenge, host)
+		}
+		expires := authz.Expires
+		if expires.IsZero() {
+			// The CA names no expiry: the challenge is needed at most for the
+			// rest of this order.
+			expires = s.now().Add(acmeOrderTimeout)
+		}
+		cleanup, err := s.present(ctx, cl, a, domain, host, authz.Challenges[i], expires)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		pending = append(pending, pendingAuthz{url: u, host: host, chal: authz.Challenges[i]})
 	}
-	if authz.Status == acme.StatusValid {
+	if len(pending) == 0 {
 		return nil
 	}
-	var chal *acme.Challenge
-	for _, c := range authz.Challenges {
-		if c.Type == a.Challenge {
-			chal = c
-			break
+	if d := s.cfg.DNSPropagationDelay; d > 0 && a.Challenge == ChallengeDNS01 {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait for dns-01 propagation: %w", ctx.Err())
+		case <-t.C:
 		}
 	}
-	domain, host, err := authorizationHost(authz, hosts)
-	if err != nil {
-		return err
-	}
-	if chal == nil {
-		return fmt.Errorf("acme: the CA offers no %s challenge for %s", a.Challenge, host)
-	}
-	expires := authz.Expires
-	if expires.IsZero() {
-		// The CA names no expiry: the challenge is needed at most for the
-		// rest of this order.
-		expires = s.now().Add(acmeOrderTimeout)
-	}
-	cleanup, err := s.present(ctx, cl, a, domain, host, chal, expires)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	if _, err := cl.Accept(ctx, chal); err != nil {
-		return fmt.Errorf("acme accept %s for %s: %w", a.Challenge, host, err)
-	}
-	if _, err := cl.WaitAuthorization(ctx, authzURL); err != nil {
-		return fmt.Errorf("acme validation of %s: %w", host, err)
+	for _, p := range pending {
+		if _, err := cl.Accept(ctx, p.chal); err != nil {
+			return fmt.Errorf("acme accept %s for %s: %w", a.Challenge, p.host, err)
+		}
+		if _, err := cl.WaitAuthorization(ctx, p.url); err != nil {
+			return fmt.Errorf("acme validation of %s: %w", p.host, err)
+		}
 	}
 	return nil
 }
@@ -627,14 +648,6 @@ func (s *Service) present(ctx context.Context, cl *acme.Client, a acmeSettings, 
 		fqdn := "_acme-challenge." + domain + "."
 		if err := p.Present(ctx, fqdn, value); err != nil {
 			return nil, fmt.Errorf("dns-01 record for %s: %w", host, err)
-		}
-		if d := s.cfg.DNSPropagationDelay; d > 0 {
-			t := time.NewTimer(d)
-			select {
-			case <-ctx.Done():
-				t.Stop()
-			case <-t.C:
-			}
 		}
 		return func() {
 			cctx, cancel := cleanupCtx()

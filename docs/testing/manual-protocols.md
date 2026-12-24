@@ -78,7 +78,7 @@ per week.
 | Step | Action | Expected |
 | --- | --- | --- |
 | L1 | `POST $ADMIN/certificates` with the body below and the staging directory | 201, `status` `pending` |
-| L2 | During the order, repeat `gcloud dns record-sets list --zone=<zone> --name=_acme-challenge.<base-domain>. --type=TXT` | The record appears during the order (it may disappear briefly between the two names) and is gone afterwards |
+| L2 | During the order, repeat `gcloud dns record-sets list --zone=<zone> --name=_acme-challenge.<base-domain>. --type=TXT` | The record appears during the order, holds one value for each of the two names until both are validated, and is gone afterwards |
 | L3 | Poll `GET $ADMIN/certificates/{id}` | `valid` within five minutes, both host names listed, `last_error` null |
 | L4 | Wait for `kubectl -n zeroray-dataplane rollout status deployment/zeroray-dataplane`, then `openssl s_client -connect portal.<base-domain>:443 -servername portal.<base-domain>` | The rollout completes; a staging issuer is served |
 | L5 | `PATCH` the certificate's `acme` settings (with `If-Match`) to the production directory | `last_renewed_at`, serial and issuer change and `last_error` is null; a browser opens `https://portal.<base-domain>/` without a warning, without a data plane restart |
