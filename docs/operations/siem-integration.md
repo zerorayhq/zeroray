@@ -197,11 +197,12 @@ is reachable. The SIEM backlog metric and its alert show a destination that stay
 
 ## 6. Verify the audit checkpoints
 
-The control plane writes a signed checkpoint (`system.checkpoint`) every hour and after every pruning run. A copy
+The control plane writes a signed checkpoint (`system.checkpoint`) every hour and after every pruning run; the
+interval is the setting `audit.checkpoint_interval` ([siem.md](siem.md#checkpoint-interval)). A copy
 of the checkpoints outside the deployment is what makes later tampering with the stored chain detectable
 (ADR-0081, [siem.md](siem.md#anchor-the-audit-checkpoints-outside-the-deployment)).
 
-1. **Wait for a checkpoint.** Within an hour of creating the destination, the receiver holds one:
+1. **Wait for a checkpoint.** Within one checkpoint interval of creating the destination, the receiver holds one:
 
    ```sh
    grep -c ' system.checkpoint ' /var/log/zeroray/siem.log
@@ -269,7 +270,6 @@ to the tour kit's syslog sink over TLS.
 - Receiver examples for syslog-ng and rsyslog, the delivery and checkpoint checks above, and their automated test
   (issue #266) are on `main`.
 - The checkpoint comparison in a full k3d installation (`siem.checkpoint-anchoring` in the feature tour) is an active
-  feature: it creates a key-value destination to the tour kit's sink, waits up to 8 minutes for the next checkpoint
-  and runs `controlplane audit verify-anchors` on the copy and on an altered copy. Checkpoints are hourly and cannot
-  be triggered on demand, so it passes only once the control plane offers a shorter, configurable checkpoint
-  interval that the k3d installation sets.
+  feature: it creates a key-value destination to the tour kit's sink, waits up to 6 minutes for the next checkpoint
+  and runs `controlplane audit verify-anchors` on the copy and on an altered copy. The k3d installation sets the
+  checkpoint interval to 2 minutes (`controlplane.audit.checkpointInterval`) for it.

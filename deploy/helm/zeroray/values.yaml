@@ -256,6 +256,14 @@ controlplane:
     # minutes; the control plane's own default is 10m. After it, the user
     # sees "sign-in took too long" and starts again.
     loginTTL: 30m
+  audit:
+    # How often the control plane writes a signed audit checkpoint
+    # (audit.checkpoint_interval, FR-AUD-03), which the SIEM export sends to
+    # every destination: whole minutes or hours between 1m and 24h, such as
+    # 15m or 2h. Empty keeps the control plane's default of one hour. A
+    # shorter interval anchors the audit chain in the SIEM sooner and adds
+    # one system.checkpoint entry per interval when the log changed.
+    checkpointInterval: ""
   # WS2's bootstrap bearer token with the System Administrator role
   # (identity.break_glass_token, sent as "Authorization: Bearer <token>"),
   # for CI and the first setup. Off by default: it is a standing admin

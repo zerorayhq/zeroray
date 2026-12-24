@@ -106,6 +106,20 @@
 {{- end }}
 {{- $_ := set $cfg "identity" (merge (dict "login_ttl" .) ($cfg.identity | default dict)) }}
 {{- end }}
+{{- with ($cp.audit | default dict).checkpointInterval }}
+{{- /* audit.checkpoint_interval (FR-AUD-03): the control plane accepts 1m
+     to 24h; fail the render instead of a crash loop. */}}
+{{- $m := regexFind "^[0-9]+(m|h)$" (toString .) }}
+{{- if not $m }}
+{{- fail (printf "controlplane.audit.checkpointInterval: %q must be whole minutes or hours such as 15m or 2h" (toString .)) }}
+{{- end }}
+{{- $minutes := int (trimSuffix "m" (trimSuffix "h" $m)) }}
+{{- if hasSuffix "h" $m }}{{ $minutes = mul $minutes 60 }}{{ end }}
+{{- if or (lt (int $minutes) 1) (gt (int $minutes) 1440) }}
+{{- fail (printf "controlplane.audit.checkpointInterval: %q is not between 1m and 24h" $m) }}
+{{- end }}
+{{- $_ := set $cfg "audit" (dict "checkpoint_interval" $m) }}
+{{- end }}
 {{- $extra := tpl (toYaml $cp.config) . | fromYaml }}
 {{- $cfg = mustMergeOverwrite $cfg $extra }}
 {{- /* The migrate init container (ADR-0073) runs unless controlplane.config

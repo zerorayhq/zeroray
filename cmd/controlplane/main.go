@@ -81,6 +81,33 @@ type Config struct {
 	Recordings Recordings `yaml:"recordings"`
 	// SIEM tunes WS9's SIEM export (FR-AUD-04, ADR-0037).
 	SIEM SIEM `yaml:"siem"`
+	// Audit tunes WS9's audit store jobs (FR-AUD-03, ADR-0033).
+	Audit Audit `yaml:"audit"`
+}
+
+// Bounds of audit.checkpoint_interval.
+const (
+	minCheckpointInterval = time.Minute
+	maxCheckpointInterval = 24 * time.Hour
+)
+
+// Audit tunes the audit store's background jobs of this replica.
+type Audit struct {
+	// CheckpointInterval is how often the replica writes a signed audit
+	// checkpoint (system.checkpoint, ADR-0033), which the SIEM export sends
+	// to every destination. 0 means the default of one hour; otherwise it
+	// is between 1m and 24h (docs/operations/siem.md).
+	CheckpointInterval time.Duration `yaml:"checkpoint_interval"`
+}
+
+func (a Audit) validate() error {
+	if a.CheckpointInterval == 0 {
+		return nil
+	}
+	if a.CheckpointInterval < minCheckpointInterval || a.CheckpointInterval > maxCheckpointInterval {
+		return fmt.Errorf("audit.checkpoint_interval %s is not between %s and %s", a.CheckpointInterval, minCheckpointInterval, maxCheckpointInterval)
+	}
+	return nil
 }
 
 // SIEM tunes the SIEM export of this replica.
@@ -241,6 +268,9 @@ func (c *Config) Validate() error {
 	}
 	if c.SIEM.LockSessions < 0 || c.SIEM.LockSessions > siem.MaxLockSessions {
 		return fmt.Errorf("siem.lock_sessions %d is not between 0 and %d", c.SIEM.LockSessions, siem.MaxLockSessions)
+	}
+	if err := c.Audit.validate(); err != nil {
+		return err
 	}
 	if err := c.Recordings.validate(c.KeyProvider.Type); err != nil {
 		return err

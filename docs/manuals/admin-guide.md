@@ -583,7 +583,9 @@ component state).
 **Verify** checks that no entry was changed, removed or inserted (leave the times empty for the whole log).
 The result is *The chain is intact*, or *The chain is broken* with the first problem. Old entries are pruned
 after the audit retention (section 17); a signed checkpoint keeps the remaining chain verifiable. Verify after
-every restore and upgrade.
+every restore and upgrade. The control plane writes a signed checkpoint every hour; the operator changes the
+interval with the control plane setting `audit.checkpoint_interval` (chart value
+`controlplane.audit.checkpointInterval`, `1m` to `24h`, [siem.md](../operations/siem.md#checkpoint-interval)).
 
 In the Admin API, verification is a read, `GET /audit-events:verify` (System Administrator, Policy Administrator or Auditor; `POST` is answered
 with 405). The optional `from` (inclusive) and `to` (exclusive) bound the check by time; without them it covers

@@ -4,20 +4,27 @@
 // SIEM's copy with the stored chain (docs/operations/siem.md, "Anchor the
 // audit checkpoints outside the deployment").
 //
-// The control plane writes a checkpoint every checkpoint interval (one hour
-// by default) and a new destination starts at the chain head, so the
-// feature waits for the first checkpoint after it created its destination.
-// The installation the tour runs against must therefore write checkpoints
-// at a short interval (see the catalogue entry's note); with the default the
-// wait below times out with a message that says so. The comparison runs in
-// the control plane container through the kit hook (audit-verify-anchors).
+// The control plane writes a checkpoint every audit.checkpoint_interval (one
+// hour by default; Helm value controlplane.audit.checkpointInterval) and a
+// new destination starts at the chain head, so the feature waits for the
+// first checkpoint after it created its destination. The k3d install sets
+// the interval to 2 minutes when it installs the tour kit
+// (deploy/ci/k3d-install.sh); an installation with a longer interval makes
+// the wait below time out with a message that says so. The comparison runs
+// in the control plane container through the kit hook (audit-verify-anchors).
 import { expect, feature } from '../../framework';
 import type { AuditEvent } from '../../framework/api';
 import { KitServices, kitHook, type SyslogMessage } from '../../framework/kit';
 import { sinkDestination } from './sink';
 
-/** How long the feature waits for the next checkpoint after creating its destination. */
-const checkpointWaitMs = 8 * 60_000;
+/** audit.checkpoint_interval of the installation (controlplane.audit.checkpointInterval=2m in k3d-install.sh). */
+const checkpointIntervalMs = 2 * 60_000;
+/**
+ * How long the feature waits for the next checkpoint after creating its
+ * destination: two intervals (the tick after the destination's own audit
+ * entry, one more if a replica's tick just missed it) plus delivery margin.
+ */
+const checkpointWaitMs = 2 * checkpointIntervalMs + 2 * 60_000;
 
 type Issue = { id: string; category?: string; title: string };
 type Destination = { id: string; name: string; enabled: boolean; transport: string };
@@ -86,7 +93,8 @@ feature('siem.checkpoint-anchoring', async ({ admin, profile, name, step, cleanu
       const dest = await sys.api.get<{ delivery?: unknown }>(`/siem-destinations/${id}`).catch((e: unknown) => ({ delivery: String(e) }));
       throw new Error(
         `no checkpoint reached the sink within ${checkpointWaitMs / 60_000} min of creating the destination; newest stored checkpoint ${cp?.time ?? 'none'}; ` +
-          `destination delivery ${JSON.stringify(dest.delivery ?? null)}. The installation must write checkpoints more often than this wait (catalogue note).`,
+          `destination delivery ${JSON.stringify(dest.delivery ?? null)}. The installation must write checkpoints every ` +
+          `${checkpointIntervalMs / 60_000} min (audit.checkpoint_interval, Helm value controlplane.audit.checkpointInterval).`,
         { cause: err },
       );
     }

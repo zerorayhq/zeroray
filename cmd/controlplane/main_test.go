@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/zerorayhq/zeroray/internal/platform/app/apptest"
@@ -259,5 +260,61 @@ func TestPolicyConfigSection(t *testing.T) {
 	}
 	if cfg.Policy.GeoIPDatabase != "/other.mmdb" {
 		t.Fatalf("environment override %q", cfg.Policy.GeoIPDatabase)
+	}
+}
+
+// TestAuditCheckpointIntervalConfig_FR_AUD_03 proves that
+// audit.checkpoint_interval and its environment override reach the audit
+// store's checkpoint job, that leaving it out keeps the default of one hour,
+// and that values outside 1m to 24h are refused (FR-AUD-03, ADR-0033).
+func TestAuditCheckpointIntervalConfig_FR_AUD_03(t *testing.T) {
+	load := func(t *testing.T, file string, env map[string]string) (*Config, error) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "controlplane.yaml")
+		if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg := defaultConfig()
+		return cfg, config.Load(path, config.EnvPrefix, apptest.Env(env), cfg)
+	}
+	ok := map[string]struct {
+		file string
+		env  map[string]string
+		want time.Duration
+	}{
+		"default":              {file: "{}\n", want: 0},
+		"file":                 {file: "audit:\n  checkpoint_interval: 2m\n", want: 2 * time.Minute},
+		"minimum":              {file: "audit:\n  checkpoint_interval: 1m\n", want: time.Minute},
+		"maximum":              {file: "audit:\n  checkpoint_interval: 24h\n", want: 24 * time.Hour},
+		"environment override": {file: "audit:\n  checkpoint_interval: 2m\n", env: map[string]string{"ZERORAY_AUDIT_CHECKPOINT_INTERVAL": "15m"}, want: 15 * time.Minute},
+	}
+	for name, c := range ok {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := load(t, c.file, c.env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := checkpointInterval(cfg); got != c.want {
+				t.Fatalf("checkpoint interval %s, want %s", got, c.want)
+			}
+		})
+	}
+	if checkpointInterval(nil) != 0 {
+		t.Fatal("no configuration must mean the audit store's default")
+	}
+	refused := map[string]string{
+		"below minimum": "audit:\n  checkpoint_interval: 59s\n",
+		"above maximum": "audit:\n  checkpoint_interval: 25h\n",
+		"negative":      "audit:\n  checkpoint_interval: -5m\n",
+	}
+	for name, file := range refused {
+		t.Run(name, func(t *testing.T) {
+			if _, err := load(t, file, nil); err == nil || !strings.Contains(err.Error(), "checkpoint_interval") {
+				t.Fatalf("got %v, want an error naming audit.checkpoint_interval", err)
+			}
+		})
+	}
+	if _, err := load(t, "audit:\n  checkpoint_interval: hourly\n", nil); err == nil {
+		t.Fatal("accepted a checkpoint interval that is not a duration")
 	}
 }
