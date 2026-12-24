@@ -522,6 +522,12 @@ func (p *PEP) decide(ctx context.Context, token string, app *edgev1.Application,
 	if gs.GetContextChanged() {
 		p.dropOtherGrants(ctx, SessionKey(token), app.GetApplicationId(), gs.GetSession())
 	}
+	// The per-user limit needs the user, which only GetSession names, so
+	// it is checked after GetSession has touched the session: a refused
+	// decision still counts as session activity. Checking first would take
+	// a second control plane call (GetSession without touch), which the
+	// limit is there to save; the request is the user's own activity, so
+	// extending the idle timeout for it is correct anyway.
 	if !p.allowUser(ctx, rc, gs.GetSession()) {
 		return nil, nil, nil, errUserRateLimited
 	}

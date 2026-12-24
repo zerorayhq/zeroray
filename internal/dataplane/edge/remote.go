@@ -70,6 +70,18 @@ type verifiedAccess struct {
 // Authorize also applies the per-user decision limiter of the PEP (section
 // 8.3): the session is looked up first, so the user's decisions on the
 // remote channel and on proxied applications share one allowance.
+//
+// The refusal is ResourceExhausted. Authorize runs after the WebSocket
+// upgrade, and IF-7 (remote-channel.md section 5) has no close code for a
+// rate limit after the upgrade (429 exists only before it), so the WS6
+// channel currently ends such a channel with 4500. A dedicated mapping
+// needs a WS6 change or a contract change (#356).
+//
+// RenewGrant is not limited per user: renewals are paced by the grant's
+// renew_after, not by the client, and every grant being renewed was
+// issued by an Authorize that the limiter allowed, so the client cannot
+// raise the renewal rate past what the limit already bounds. Refusing a
+// renewal would end the user's open sessions instead.
 func (a verifiedAccess) Authorize(ctx context.Context, in *edgev1.AuthorizeRequest, opts ...grpc.CallOption) (*edgev1.AuthorizeResponse, error) {
 	sess, err := a.e.auth.GetSession(ctx, &edgev1.GetSessionRequest{SessionToken: in.GetSessionToken(), Context: in.GetContext()})
 	if err != nil {

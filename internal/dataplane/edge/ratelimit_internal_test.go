@@ -303,3 +303,45 @@ func TestEnrollmentLockoutAttemptsCountFailures(t *testing.T) {
 		t.Fatalf("failures %d in a new window after one failure, want 1", failures)
 	}
 }
+
+// TestRemoteAuthorizeSharesUserDecisionLimit covers section 8.3 and
+// FR-POL-01 for the remote channel's Access client (remote.go): the
+// remote channel's Authorize takes from the same per-user allowance as the
+// PEP's decisions for proxied applications, a refused Authorize answers
+// ResourceExhausted after GetSession only (no AccessService.Authorize),
+// and UserLockout is told once.
+func TestRemoteAuthorizeSharesUserDecisionLimit(t *testing.T) {
+	f := newDegradedFixture(t)
+	f.pep.users.perSecond, f.pep.users.burst = 1, 2
+	lockouts := 0
+	f.pep.UserLockout = func(context.Context, *edgev1.RequestContext, *edgev1.Session) { lockouts++ }
+	e := &Edge{auth: f.pep.Auth, pep: f.pep, logger: f.pep.Logger}
+	va := verifiedAccess{AccessServiceClient: f.pep.Access, e: e}
+	remoteAuthorize := func(ua string) error {
+		_, err := va.Authorize(context.Background(), &edgev1.AuthorizeRequest{SessionToken: "alice-session-1",
+			ApplicationId: degradedApp.GetApplicationId(), Context: &edgev1.RequestContext{ClientIp: "198.51.100.7", UserAgent: ua}})
+		return err
+	}
+
+	// One proxied decision and one remote decision use the burst of 2.
+	if _, err := f.authorize("alice-session-2", &edgev1.RequestContext{ClientIp: "198.51.100.7", UserAgent: "agent-proxy"}); err != nil {
+		t.Fatalf("proxied decision within the burst: %v", err)
+	}
+	if err := remoteAuthorize("agent-remote-1"); err != nil {
+		t.Fatalf("remote decision within the burst: %v", err)
+	}
+	before := f.calls.Load()
+	if err := remoteAuthorize("agent-remote-2"); status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("remote decision past the user's burst: %v, want ResourceExhausted", err)
+	}
+	if n := f.calls.Load() - before; n != 1 {
+		t.Fatalf("%d control plane calls for a refused remote decision, want GetSession only", n)
+	}
+	if lockouts != 1 {
+		t.Fatalf("UserLockout called %d times, want once", lockouts)
+	}
+	f.at(time.Second)
+	if err := remoteAuthorize("agent-remote-3"); err != nil {
+		t.Fatalf("remote decision after the refill: %v", err)
+	}
+}
