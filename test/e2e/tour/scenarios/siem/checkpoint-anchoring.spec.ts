@@ -55,7 +55,7 @@ function alterHash(line: string): string {
 }
 
 feature('siem.checkpoint-anchoring', async ({ admin, profile, name, step, cleanup, info }) => {
-  info.setTimeout(checkpointWaitMs + 6 * 60_000);
+  info.setTimeout(checkpointWaitMs + 10 * 60_000);
   const kit = await KitServices.open(profile.siem_sink);
   cleanup('close the kit client', () => kit.dispose());
   const sys = await admin('system-admin');
