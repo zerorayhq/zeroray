@@ -803,7 +803,7 @@ Then delete the DNS records. With cert-manager nothing else is left (the Certifi
 
 | Symptom | Cause and fix |
 | --- | --- |
-| `ErrImagePull` / `ImagePullBackOff` | `kubectl -n <ns> describe pod <pod>` shows the reason. Option A: the pull Secret is missing in that namespace or the token lacks `read_registry`. Option B: wrong `repository` or tag in `my-values.yaml`. |
+| `ErrImagePull` / `ImagePullBackOff` | `kubectl -n <ns> describe pod <pod>` shows the reason. Option A: the image tag does not exist (release versions without `v`), or, with a private mirror, the pull Secret is missing in that namespace or its token may not read the images. Option B: wrong `repository` or tag in `my-values.yaml`. |
 | Pod `Pending` | `kubectl -n <ns> describe pod <pod>`: no default StorageClass (PVC `Pending`), or not enough CPU or memory. |
 | `EXTERNAL-IP` stays `<pending>` | The cluster has no free LoadBalancer address. Ask for two addresses (MetalLB pool, cloud quota). With K3s ServiceLB on one node, port 443 is already taken by the ingress controller: use the single-node guide. |
 | `curl` to `admin.<domain>` times out | Your address is not in `adminIngressFrom`, or the load balancer replaces client addresses (some cloud load balancers in "instance" or proxy mode). Check `kubectl -n zeroray-controlplane logs deploy/zeroray-controlplane` for your requests; add the address the cluster sees. |

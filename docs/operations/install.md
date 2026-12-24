@@ -24,21 +24,24 @@ the `restricted` Pod Security Standard.
   plane Service (`dataplane.service.type=LoadBalancer`; the default is `ClusterIP`): K3s ServiceLB or an
   external one. The data plane needs the real client address for the policy context and the session binding.
   With an external TCP load balancer that adds a PROXY protocol header (v1 or v2), list exactly that load
-  balancer's addresses in `server.proxy_protocol.trusted_cidrs` of the data plane configuration
-  (`dataplane.config`). Only listed peers have a header parsed. Never list a NAT hop, K3s ServiceLB (it adds no
+  balancer's addresses in `dataplane.proxyProtocol.trustedCIDRs` (rendered as `server.proxy_protocol.trusted_cidrs`
+  of the data plane configuration). Only listed peers have a header parsed. Never list a NAT hop, K3s ServiceLB (it adds no
   header) or a range shared with clients, because those could choose their own client address. Prefixes that
   cover every address are refused.
   With a reverse proxy that terminates TLS and reports the client in `X-Forwarded-For` instead, see
-  [client-address.md](client-address.md) (`server.forwarded.trusted_cidrs`, ADR-0059).
+  [client-address.md](client-address.md) (`dataplane.forwarded.trustedCIDRs`, rendered as
+  `server.forwarded.trusted_cidrs`, ADR-0059).
 - DNS for `portal.<base-domain>`, `tunnel.<base-domain>` and `*.<base-domain>` pointing at the data plane
   load balancer. Applications are published as `<slug>.<base-domain>`.
 - Access to the image registry. Release images are public at `ghcr.io/zerorayhq/zeroray/*`; for a mirror
   or private registry, create a pull Secret and set `images.pullSecrets`.
 - A server certificate for the data plane hosts ([certificates.md](certificates.md)) and one for the Admin
   API listener.
-- PostgreSQL: either `database.bundled.enabled=true` (single instance, for tests and demos) or an external
-  PostgreSQL 16 with two roles, a runtime role and a migration role, given as a Secret with `url` and
-  `migrations-url` (`database.external.existingSecret`).
+- PostgreSQL, one of: `database.bundled.enabled=true` (single instance, for tests and demos);
+  `database.cloudnativepg.enabled=true` (a highly available CloudNativePG cluster in the control plane namespace,
+  which needs the CloudNativePG operator 1.30 already running in the cluster); or an external PostgreSQL 16 with
+  two roles, a runtime role and a migration role, given as a Secret with `url` and `migrations-url`
+  (`database.external.existingSecret`).
 - For a highly available control plane (two or more replicas): a network HSM that every control plane node
   reaches, with a partition (token) for ZeroRay and its PKCS#11 client module. See
   [Highly available control plane](#highly-available-control-plane-network-hsm-mode).
@@ -76,8 +79,9 @@ cosign verify ghcr.io/zerorayhq/zeroray/controlplane@sha256:<index digest> \
 - `deploy/supply-chain/verify.sh --sboms <unpacked supply-chain dir> <image>@<index digest>...` runs all of
   these checks for every platform (requirements below).
 - Install what you verified: pull by the verified digest, or mirror the verified digests into your own
-  registry. A tag can be moved after verification; a digest cannot. Image tags are the version without a
-  leading `v` (`0.1.0`).
+  registry. A tag can be moved after verification; a digest cannot. Image tags, chart versions and the
+  `<version>` in asset names are the version without a leading `v` (`1.0.0`, `zeroray-1.0.0.tgz`,
+  `zeroray-1.0.0-linux-amd64.tar.gz`); only the Git tag and the release carry the `v`.
 - Only the digests in the release notes belong to the release. A release run that failed after signing can
   leave signed images that no release lists; a valid signature alone does not make an image a release.
 - On `ghcr.io` the signatures are stored next to the images as tags named after the signed digest
@@ -241,6 +245,11 @@ that pod: list it with a `namespaceSelector` (and `podSelector`), because `ipBlo
 ClusterIPs and are not a portable way to match pod addresses. They take effect only with a CNI that enforces NetworkPolicies, including egress rules (K3s'
 embedded controller, Calico and Cilium do; check yours): without one, every policy of the chart is ignored.
 
+Optional: `controlplane.audit.checkpointInterval` sets how often the control plane writes a signed audit
+checkpoint (`audit.checkpoint_interval`, FR-AUD-03): whole minutes or hours from `1m` to `24h`; empty keeps the
+default of one hour. A shorter interval anchors the audit chain in the SIEM sooner
+([siem-integration.md](siem-integration.md)).
+
 Do not install with `--wait`: the data plane replicas become ready only after step 2.
 
 The first start of the control plane initializes the SoftHSM2 token on its volume and creates the internal
@@ -275,7 +284,10 @@ Prerequisites:
   vendor's procedure: `deploy/backup/backup.sh` has no token archive in this mode.
 - The vendor's PKCS#11 module and its client files (configuration, client certificate) in a volume the pods
   can mount: for example a projected volume of a ConfigMap and a Secret, an image volume, or a `hostPath`
-  prepared on every node. The module must be built for glibc (the control plane image is Debian) and
+  prepared on every node. The control plane image is distroless with glibc (`gcr.io/distroless/cc-debian13`,
+  [ADR-0086](../adr/0086-distroless-control-plane-image.md)): the module must be built for glibc, bring every
+  library it needs beyond glibc, libstdc++ and OpenSSL 3 in the mounted volume (for example with an `RPATH` of
+  `$ORIGIN`), and must not rely on a vendor setup script, because the image has no shell. It must
   support CKM_AES_KEY_GEN and CKM_AES_GCM, CKM_EC_KEY_PAIR_GEN with P-256 and CKM_ECDSA, CKM_EC_EDWARDS_KEY_PAIR_GEN and CKM_EDDSA
   (Ed25519). A PKCS#11 proxy such as p11-kit's RPC does not carry the Ed25519 mechanisms and does not work.
 - A Secret in the control plane namespace with the PIN under the key `pin`.
@@ -336,8 +348,9 @@ load fails no new login.
 The data plane replicas join the control plane with a reusable data plane join token, on connections that
 the control plane dials (section 5.13). This needs two values that exist only after step 1:
 
-1. Read the internal CA fingerprint in the control plane container:
-   `kubectl -n zeroray-controlplane exec deploy/zeroray-controlplane -- controlplane pki trust-bundle -fingerprint`.
+1. Read the internal CA fingerprint with the control plane binary (the image is distroless and has no shell,
+   ADR-0086, so call the binary directly):
+   `kubectl -n zeroray-controlplane exec deploy/zeroray-controlplane -c controlplane -- /usr/local/bin/controlplane pki trust-bundle -fingerprint`.
 2. Create a data plane join token with the Admin API (System Administrator) and store it in a Secret in the
    data plane namespace. The procedure and the token's lifetime are in
    [data-plane-join-tokens.md](data-plane-join-tokens.md).
@@ -351,6 +364,19 @@ the control plane dials (section 5.13). This needs two values that exist only af
 working reference.
 
 ## Step 3: first configuration
+
+The examples write `$ADMIN` for the Admin API base URL, `https://<admin host>/api/admin/v1`. With
+`adminIngressFrom` still empty (the default, `adminIngressDefault: deny`) no network peer reaches the Admin API;
+use a port-forward until you have listed your administrators' networks or front end:
+
+```sh
+kubectl -n zeroray-controlplane port-forward svc/zeroray-controlplane 8443:443
+ADMIN=https://localhost:8443/api/admin/v1
+```
+
+The chart's self-signed Admin API certificate names `localhost`. With your own certificate, keep its host name
+and send the connection to the port-forward instead, for example
+`curl --connect-to <admin host>:443:localhost:8443 https://<admin host>/api/admin/v1/...`.
 
 1. **First administrator.** For the first setup, use the break-glass token
    (`controlplane.breakGlassToken.generate=true`, read from `zeroray-generated`) to call the Admin API.

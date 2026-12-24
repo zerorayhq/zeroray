@@ -6,7 +6,7 @@ single-node installer), specification sections 5.10, 5.12 and 5.14, [`deploy/hel
 
 ## What to back up
 
-Three things belong together. A database backup without the token that matches it cannot be read, and a
+These items belong together. A database backup without the token that matches it cannot be read, and a
 restore of only some of them can leave sealed values unreadable or recordings without their chunks.
 
 | Item | Where | Why |
@@ -39,6 +39,31 @@ header of each script. The single-node bundle ships them in `backup/` (see
 deploy/backup/backup.sh /mnt/backup-a/zeroray-data /mnt/backup-b/zeroray-secrets
 ```
 
+The scripts need bash, `kubectl` with access to the namespaces, `python3`, `sha256sum` and `tar` on the machine
+that runs them, and the control plane image of the installation must contain `zeroray-tools` (1.0.0-rc.2 and
+later, ADR-0086): `backup.sh` archives the token with it inside the running control plane container and runs
+the volume pods from the same image. Back up an older installation (for example 0.1.0 before an upgrade) with
+the scripts of its own release tag. The token is copied from the running control plane; do not run a backup
+while keys are created or rotated.
+
+To restore with the scripts, into a cluster without the installation (the same steps as the CI drill):
+
+```sh
+deploy/backup/restore.sh secrets /mnt/backup-b/zeroray-secrets        # namespaces and saved Secrets
+helm upgrade --install zeroray oci://ghcr.io/zerorayhq/zeroray/charts/zeroray --version <same version> \
+  --namespace zeroray --create-namespace -f my-values.yaml \
+  --set controlplane.replicas=0 --set acmeCA.replicas=0 --timeout 10m   # acmeCA only when installed
+kubectl -n zeroray-controlplane rollout status statefulset/zeroray-postgresql   # bundled database
+deploy/backup/restore.sh data /mnt/backup-a/zeroray-data              # database, token and volumes
+helm upgrade zeroray oci://ghcr.io/zerorayhq/zeroray/charts/zeroray --version <same version> \
+  --namespace zeroray -f my-values.yaml --timeout 10m                 # starts the control plane
+```
+
+`restore.sh data` checks the files against `manifest.txt`, refuses while the control plane (or the private ACME
+CA) has replicas, and refuses a database that already has tables. Use the values the installation ran with
+(`helm get values zeroray -n zeroray` before you remove it), including the data plane join settings. With a
+release name or namespace other than `zeroray`, set `RELEASE` and `RELEASE_NS` for `restore.sh`.
+
 `KUBE_CONTEXT` selects the cluster. In the split topology (ADR-0051) the data plane namespace is in the DMZ
 cluster: set `DP_KUBE_CONTEXT` to that cluster's context for both scripts, and `KUBE_CONTEXT` to the management
 cluster's. The chart's self-signed certificates are saved per component (`self-signed_<cp|dp|idp>_<name>.json`),
@@ -46,7 +71,7 @@ and `restore.sh` writes each into that component's namespace of the installation
 `IDP_NS`), so a restore into other namespace names works. Backups taken before 2026-12-22
 (`self-signed-<namespace>-<name>.json`) restore into the namespace recorded in the file.
 `restore.sh` writes the volumes with short-lived pods from the control plane image, which must contain
-`zeroray-tools` (releases after 1.0.0-rc.1): set `IMAGE` only to such a release, otherwise every volume restore fails.
+`zeroray-tools` (1.0.0-rc.2 and later): set `IMAGE` only to such a release, otherwise every volume restore fails.
 
 The private ACME CA, MinIO and Keycloak are stopped while their volumes are copied, so the copy is consistent:
 the CA and Keycloak for a few seconds (ACME clients retry, logins wait), MinIO for as long as the recordings take
@@ -67,7 +92,9 @@ rotated (first start, CA or grant key rotation, master key rotation), so a token
 next key event. Take one after the first start and after every key rotation, and a database backup on your
 regular schedule.
 
-**Token.** Copy the volume while the control plane is stopped, so SoftHSM2 has no write in progress:
+**Token.** By hand, copy the volume while the control plane is stopped, so SoftHSM2 has no write in progress
+(the control plane image has no shell or `tar`, ADR-0086; use a volume snapshot, or a helper pod of your own
+image that mounts the PVC):
 
 ```sh
 kubectl -n zeroray-controlplane scale deployment/zeroray-controlplane --replicas=0
@@ -115,12 +142,12 @@ The chart reads `zeroray-generated` at install time (Helm `lookup`) and generate
 Secret is missing. So the saved Secret must exist **before** `helm install`, and the control plane must not
 start before the token and the database are back.
 
-1. Create both namespaces with the metadata that lets the chart's install adopt them (the chart renders the
+1. Create the namespaces with the metadata that lets the chart's install adopt them (the chart renders the
    namespaces itself with `namespaces.create=true`, and Helm refuses an existing namespace it does not own),
    then apply the saved Secrets:
 
    ```sh
-   for ns in zeroray-controlplane zeroray-dataplane; do
+   for ns in zeroray-controlplane zeroray-dataplane zeroray-idp; do   # zeroray-idp with the bundled Keycloak
      kubectl create namespace "$ns"
      kubectl label namespace "$ns" app.kubernetes.io/managed-by=Helm
      kubectl annotate namespace "$ns" meta.helm.sh/release-name=zeroray meta.helm.sh/release-namespace=zeroray
@@ -129,12 +156,13 @@ start before the token and the database are back.
    ```
 
    Use your release name and release namespace if they differ. The install then sets the Pod Security labels
-   on the namespaces. Alternatively install with `namespaces.create=false` and create both namespaces yourself
+   on the namespaces. Alternatively install with `namespaces.create=false` and create the namespaces yourself
    with the Pod Security labels of `templates/namespaces.yaml`.
 
 2. Install the chart with the same values, but without a control plane replica, so nothing starts against the
-   empty token: `helm upgrade --install ... -f my-values.yaml --set controlplane.replicas=0`. Never set
-   `secrets.allowRegenerate` for a restore.
+   empty token: `helm upgrade --install ... -f my-values.yaml --set controlplane.replicas=0` (add
+   `--set acmeCA.replicas=0` when the private ACME CA is installed, so it does not create a new CA before its
+   volume is restored). Never set `secrets.allowRegenerate` for a restore.
 3. Restore the token volume contents into the PVC `zeroray-controlplane-token`, for example from a volume
    snapshot, or with a helper pod that mounts the PVC and unpacks your archive.
 4. Restore the database. With the bundled database, once `statefulset/zeroray-postgresql` is ready:
@@ -156,7 +184,7 @@ start before the token and the database are back.
    Restore the recordings too: the scripted restore replaces the bundled MinIO's volume; restore your own
    bucket with its own tools. With the bundled Keycloak on a volume, also restore `zeroray-keycloak-data`
    while Keycloak is scaled to 0.
-5. Start the control plane: `helm upgrade ... -f my-values.yaml` without the `replicas` override. It finds the
+5. Start the control plane: `helm upgrade ... -f my-values.yaml` without the `replicas` overrides. It finds the
    master key marker in the database and requires the key in the token (ADR-0025). If the key is missing, it
    refuses to start and names the key label. That means the token does not match the database: do not delete
    the marker, which would make every sealed value unreadable. Restore the matching token instead.

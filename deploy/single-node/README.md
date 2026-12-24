@@ -5,7 +5,8 @@ Sources: specification section 5.13 (demo environment), [ADR-0058](../../docs/ad
 [`build-bundle.sh`](build-bundle.sh), [`values-single-node.yaml`](../helm/zeroray/values-single-node.yaml).
 
 ZeroRay is delivered as one **installation bundle** per version, for example
-`zeroray-v0.3.0-linux-amd64.tar.gz`. It contains everything a server needs: the installer, the Helm
+`zeroray-1.0.0-linux-amd64.tar.gz` for release `v1.0.0` (the file name carries the version without the
+leading `v`). It contains everything a server needs: the installer, the Helm
 chart, all container images, Helm itself and this guide. You unpack it on **one Ubuntu server with a public DNS
 name** and run one command. The server needs no access to the image registry.
 
@@ -308,6 +309,7 @@ Rerunning the script is safe: finished steps are skipped. Settings are environme
 | `NODE_NAME` | the node of an existing K3s, else the host name | K3s node name, pinned in `/etc/rancher/k3s/config.yaml.d/40-zeroray-node-name.yaml` (see [Host name changes](#host-name-changes)) |
 | `REALM_DISPLAY_NAME` | `ZeroRay` | Name the Keycloak login and account pages show (letters, digits, spaces, `.`, `-`, `_`, parentheses; at most 64). Unset, a rerun replaces only the test fixture's development wording and keeps a name you gave the realm in Keycloak's console; set, it always applies |
 | `STATE_DIR` | `/var/lib/zeroray-install` | Install state (mode 0700) |
+| `TIMEOUT` | `15m` | How long Helm and the rollouts of PostgreSQL and Keycloak may take |
 | `RESTORE_DATA_DIR`, `RESTORE_SECRETS_DIR` | empty | The two parts of a backup made with `backup/backup.sh`: install from them instead of starting empty, see [Backup and restore](#backup-and-restore). Only on a host without an installation |
 | `RESET` | empty | `1` deletes the earlier installation and all its data first |
 | `UNINSTALL` | empty | `1` removes the installation instead of installing; see [Remove or start over](#remove-or-start-over) (with `UNINSTALL_DATA`, `UNINSTALL_K3S`, `UNINSTALL_UNMARKED`, `DRY_RUN`) |
@@ -315,9 +317,12 @@ Rerunning the script is safe: finished steps are skipped. Settings are environme
 At the end the script prints the URLs.
 
 **From a repository checkout** (development): `deploy/single-node/install.sh` works the same way without a
-bundle. It then pulls the images of `TAG` (default: the checkout's commit) from the registry with a deploy
-token (`REGISTRY_TOKEN_FILE`, a file with `<user>:<token>` with `read_registry`), or imports archives from
-`IMAGES_DIR`.
+bundle. It then pulls the images of `TAG` (default: the first 8 characters of the checkout's commit) from
+`REGISTRY` (default `ghcr.io/zerorayhq/zeroray`), or imports archives (`*.tar`) from `IMAGES_DIR`. Only releases
+publish images, tagged with the version without the leading `v` (`TAG=1.0.0`); for any other commit build the
+images and pass them in `IMAGES_DIR`, as the nightly job does. The public release images need no credentials;
+for a private `REGISTRY` set `REGISTRY_TOKEN_FILE` to a file with `<user>:<token>`. A checkout also needs `git`
+when `TAG` is not set.
 
 ## Without Let's Encrypt
 
@@ -548,8 +553,13 @@ To use your organization's identity provider (Keycloak or Microsoft Entra ID) in
 
 ## Upgrade
 
-Back up first (see [Backup and restore](#backup-and-restore); when upgrading from v0.1.0, take a VM snapshot or the
-manual backup of the v0.1.0 guide instead): it is the only way back after the upgrade (see [Rollback](#rollback)).
+Back up first with the `backup/backup.sh` of the bundle that is installed now, not the new one (see
+[Backup and restore](#backup-and-restore); when upgrading from v0.1.0, take a VM snapshot or the manual backup of
+the v0.1.0 guide instead): it is the only way back after the upgrade (see [Rollback](#rollback)). Read the
+"Upgrading" section of the new release's notes ([docs/releases](../../docs/releases/)) first; from v0.1.0 the
+Admin API closes to everything not listed in `controlplane.networkPolicy.adminIngressFrom`, which the installer
+handles for its front, and the control plane image has no shell any more
+([upgrade.md](../../docs/operations/upgrade.md#upgrading-from-010)).
 Then unpack the bundle of the new version next to the old one and run its installer with the
 same settings:
 
@@ -667,7 +677,9 @@ sudo KUBECONFIG=/etc/rancher/k3s/k3s.yaml ./backup/backup.sh /mnt/backup-a/zeror
 ```
 
 The private ACME CA, MinIO and Keycloak are stopped while their volumes are copied; run it in a quiet hour.
-Keep your installer settings with the backup.
+Keep your installer settings with the backup. The two directories must be on different filesystems (the script
+refuses otherwise; `--same-place` overrides that for a part you move away at once). Use the `backup/` of the
+installed bundle: its scripts match the control plane image they run against.
 
 To restore, on a new host or on this one after `UNINSTALL=1 UNINSTALL_DATA=1`, run the installer of the same
 version with the same settings and the two parts:
@@ -797,7 +809,7 @@ removed: delete it yourself.
 | `K3s registered no node ...` or `K3s node ... not ready` | `sudo journalctl -u k3s`; `sudo kubectl get nodes`. Rerunning the installer is safe. |
 | `K3s has several nodes ...`, or after a restart pods `Pending`/`Unknown` and ports 80 and 443 silent | The host name changed and K3s registered a second node: see [Host name changes](#host-name-changes). |
 | A pod shows `ErrImageNeverPull` | An image of the bundle is missing in K3s: rerun the installer of the bundle, which imports it again. |
-| `cannot pull ...` (checkout without bundle) | `TAG` must exist in the registry; the token needs `read_registry`. |
+| `cannot pull ...` (checkout without bundle) | `TAG` must exist in the registry (release images only, version without `v`); with a private `REGISTRY`, the token in `REGISTRY_TOKEN_FILE` must be allowed to read its images. |
 | `not answering through the front after 5 minutes: ... (HTTP 000) ...` | No connection, or a certificate that does not verify. With Let's Encrypt, ports 80 and 443 must reach the server from the internet; with `TLS_CERT_FILE`, check it and `TLS_CA_FILE`. `sudo kubectl -n zeroray-front logs deploy/front` shows the errors. |
 | `not answering through the front after 5 minutes: ... (HTTP 5xx or 4xx)` | The front answers with a trusted certificate but the service behind it does not: the pod logs of that host (control plane for portal and admin, Keycloak in `zeroray-idp`) and `sudo kubectl -n zeroray-front logs deploy/front`. |
 | `no trusted certificate on https://keycloak...` | Ports 80 and 443 must reach the server from the internet. `sudo kubectl -n zeroray-front logs deploy/front` shows the Let's Encrypt errors. Let's Encrypt limits failed attempts; fix the cause before retrying. |
