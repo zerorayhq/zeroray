@@ -91,9 +91,15 @@ elsewhere shows the difference (issue #279, ADR-0081).
    container, which has the database and the token:
 
    ```sh
-   kubectl -n zeroray-controlplane exec -i deploy/zeroray-controlplane -- \
+   kubectl -n zeroray-controlplane exec -i deploy/zeroray-controlplane -c controlplane -- \
      controlplane audit verify-anchors - < checkpoints-from-siem.log
    ```
+
+   The control plane image is distroless (ADR-0086): it has no shell, so call the binary directly as above (it is
+   on the image's `PATH`) and pass the file on standard input with `-i` and `-`; `sh -c`, `cat` or a file copied
+   into the container do not work. With several control plane replicas, any one of them gives the same answer.
+   The command uses the container's own configuration (database URL and token), reads only and writes no
+   checkpoint.
 
    The command prints a JSON report and exits with status 1 unless at least one checkpoint of the copy is still in
    the stored chain unchanged, every other one is either unchanged too or older than both the pruning checkpoint

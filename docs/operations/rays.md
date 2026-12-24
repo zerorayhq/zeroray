@@ -22,7 +22,7 @@ configuration is needed.
 ## Roll out a ray
 
 1. **Group.** A System Administrator creates the group once:
-   `POST $ADMIN/ray-groups` with `{"name": "dc1-web"}`.
+   `POST $ADMIN/ray-groups` with `{"name": "dc1-web"}`. The response's `id` is the group ID used below.
 2. **Token.** Create a single-use enrollment token for the group. It is valid for at most 24 hours (section 4.5):
 
    ```sh
@@ -35,16 +35,33 @@ configuration is needed.
 3. **Start.** On the ray host (Docker with Compose), from [`deploy/ray/`](../../deploy/ray/):
 
    ```sh
-   cp .env.example .env    # set ZERORAY_DATAPLANE_URL=https://tunnel.<base-domain> and ZERORAY_ENROLLMENT_TOKEN
+   umask 077
+   cat > .env <<'ENV'
+   ZERORAY_DATAPLANE_URL=https://tunnel.<base-domain>
+   ZERORAY_ENROLLMENT_TOKEN=<token from step 2>
+   ZERORAY_RAY_TAG=<release version without the leading v, for example 0.1.0>
+   ENV
    docker compose up -d
    ```
 
-   Set `ZERORAY_RAY_IMAGE` and `ZERORAY_RAY_TAG` to the release you run (the images on
-   `ghcr.io` are public; log in first only for a private mirror). If the data plane certificate comes from a private CA, add `compose.server-ca.yaml` and
-   `ZERORAY_SERVER_CA_FILE`.
-4. **Check.** `GET $ADMIN/rays?ray_group_id=<group id>` lists the ray as `online` with its
-   tunnels and certificate. Enrollment is audited (`system` class). After the first start, remove the token
-   from `.env`: it is used up.
+   The directory ships no `.env` template; Compose reads these variables from `.env` next to `compose.yaml`.
+   `ZERORAY_DATAPLANE_URL` must be `https://` plus the tunnel host (an optional port, no path); the ray refuses
+   anything else at start. `ZERORAY_RAY_TAG` defaults to `0.1.0` and `ZERORAY_RAY_IMAGE` to
+   `ghcr.io/zerorayhq/zeroray/ray`; set them to the release you run (the images on `ghcr.io` are public; log in
+   first only for a private mirror). `ZERORAY_LOG_LEVEL` (default `info`) is passed through too. If the data
+   plane certificate comes from a private CA, add the overlay and the CA file:
+
+   ```sh
+   ZERORAY_SERVER_CA_FILE=./dataplane-ca.crt docker compose -f compose.yaml -f compose.server-ca.yaml up -d
+   ```
+
+   The other settings of the ray binary (tunnel count, drain timeout, host name; [`cmd/ray/README.md`](../../cmd/ray/README.md#configuration))
+   are not in the shipped `compose.yaml`; add them under `environment:` in a Compose override file of your own.
+   Without `ZERORAY_RAY_HOSTNAME` (or a Compose `hostname:`) the ray reports the container's host name, which is
+   the short container ID, so set a recognisable name there.
+4. **Check.** `GET $ADMIN/rays?ray_group_id=<group id>` lists the ray as `online` with its host name,
+   tunnels and certificate; the token is `used` in `GET $ADMIN/enrollment-tokens`. Enrollment is audited as
+   `system.ray_enroll`. After the first start, remove the token from `.env`: it is used up.
 
 The ray stores its key and certificate in the `ray-state` volume
 (`/var/lib/zeroray/ray`). It runs as UID 65532 with a read-only root filesystem. Its certificate is
@@ -52,6 +69,22 @@ renewed over the tunnel.
 
 Firewall rules for the ray host: outbound TCP 443 to the data plane load balancer, and outbound to
 the targets it publishes. Nothing inbound.
+
+## Rays in Kubernetes
+
+Two installations run rays inside a cluster instead of with Compose:
+
+- The single-node installer creates the ray group `local` (installer variable `RAY_GROUP`) with one ray in the
+  cluster ([single-node guide](../../deploy/single-node/README.md)).
+- The Kubernetes operator runs and enrolls the rays of a `RayGroup` custom resource with `spec.rays` itself: a
+  StatefulSet `<name>-ray` with one identity volume per ray, single-use enrollment tokens that it issues and
+  stores in the Secret `<name>-ray-enrollment`, and a NetworkPolicy that limits the rays' egress. Scaling down
+  or deleting the RayGroup revokes and deletes the rays it removes. See the
+  [Kubernetes operator guide, section 6](../manuals/kubernetes-operator.md#raygroup) and
+  [In-cluster rays](../../cmd/operator/README.md#in-cluster-rays).
+
+Do not mix the two ways in one group: the operator revokes any ray in an operator-run group that does not report
+the host name of one of its pods (Event `RayRejected`).
 
 ## Upgrade
 
@@ -71,24 +104,35 @@ protocol version (section 6.3).
 
 ## Remove or revoke
 
-- **Planned removal.** Stop the container and delete the ray (`DELETE $ADMIN/rays/{id}` with
-  `If-Match`).
-- **Compromised host.** Revoke the ray at once: `POST $ADMIN/rays/{id}:revoke`. Its certificate
-  is no longer accepted and its tunnels close. Then rebuild the host and enroll a new ray with a new
-  token. Never reuse the old `ray-state` volume.
-- **Leaked enrollment token.** Delete it (`DELETE $ADMIN/enrollment-tokens/{id}`). If it was already used,
-  revoke the ray that enrolled with it.
+- **Planned removal.** Stop the container (`docker compose down -v` also removes the `ray-state` volume), revoke
+  the ray, then delete its record (`DELETE $ADMIN/rays/{id}` with `If-Match`). Delete accepts only a revoked ray
+  or one that never connected, and answers 409 otherwise.
+- **Compromised host.** Revoke the ray at once. The reason is required and goes into the audit entry:
+
+  ```sh
+  curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"reason":"host dc1-web-01 compromised"}' "$ADMIN/rays/<ray id>:revoke"
+  ```
+
+  Its certificate is no longer accepted and its tunnels close within 10 seconds (FR-CON-05); the revoked ray
+  stops and does not reconnect. Then rebuild the host and enroll a new ray with a new token. Never reuse the
+  old `ray-state` volume.
+- **Leaked enrollment token.** Delete it (`DELETE $ADMIN/enrollment-tokens/{id}`): it becomes `revoked` and is
+  refused from then on. A token that was already used answers 409 `token_used`; revoke the ray that enrolled
+  with it instead (`used_by` in the token names it).
 
 ## Troubleshooting
 
 | Symptom | Check |
 | --- | --- |
-| Ray never becomes `online` | Container logs (`docker compose logs`). The token may be expired or used. `ZERORAY_DATAPLANE_URL` must be the tunnel host, and the data plane certificate must be trusted (`compose.server-ca.yaml`). |
+| Ray never becomes `online` | Container logs (`docker compose logs`). The token may be expired or used (`not enrolled and no enrollment token` means the state volume is empty and the token is missing). `ZERORAY_DATAPLANE_URL` must be the tunnel host, and the data plane certificate must be trusted (`compose.server-ca.yaml`). A ray that logs `this ray was revoked` enrolls again only with a new token in `ZERORAY_ENROLLMENT_TOKEN` (after a compromise, rebuild the host instead). |
 | Application answers `target_unreachable` (502) | The group has no online ray, or the ray cannot reach the target. The dashboard issue list (`GET $ADMIN/issues`) reports offline rays and failing target probes. |
 | Remote sessions fail but HTTP works | `guacd` inside the container: the health check covers it, and `docker compose ps` shows the container unhealthy if it stopped. |
 
 ## Status
 
+- The comment at the top of `deploy/ray/compose.yaml` still names a `.env.example` file that the directory does
+  not contain; create `.env` as in step 3.
 - The shipped `deploy/ray/compose.yaml` has no `stop_grace_period`, so Docker cuts the 30-second drain
   short at 10 seconds (requested from WS12 on #116).
 - SSH host keys are pinned on first use (ADR-0050): the ray reports a target's host key at the first SSH

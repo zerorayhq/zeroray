@@ -266,19 +266,24 @@ in it. Run at least two rays per group, on different hosts. The single-node inst
 To roll out a ray:
 
 1. **Ray groups > New ray group**: name it after the network, for example `dc1-web`.
-2. **Enrollment tokens > New enrollment token**: kind **Ray enrollment**, the group, a description and
-   the validity (at most 24 hours). Copy the token; it is shown once and works for one enrollment.
+2. **Enrollment tokens > New enrollment token**: kind **Ray enrollment**, the **Ray group**, a description and
+   **Valid for (seconds)** (at most 86400, which is also the default). Copy the token; it is shown once and
+   works for one enrollment.
 3. Start the ray on a host in that network with Docker Compose from `deploy/ray/`, with
-   `ZERORAY_DATAPLANE_URL=https://tunnel.<domain>` and the token. Details, firewall rules and private CA
-   trust: [rays.md](../operations/rays.md).
+   `ZERORAY_DATAPLANE_URL=https://tunnel.<domain>` and the token in a `.env` file. Details, firewall rules and
+   private CA trust: [rays.md](../operations/rays.md). Rays that the Kubernetes operator runs in a cluster are
+   enrolled by the operator itself ([operator guide](kubernetes-operator.md#raygroup)).
 4. **Rays** shows it **Online** with its version, last contact, tunnels, certificate and open streams.
 
 States: **Online**, **Offline** (no tunnel), **Draining** (stopping, takes no new streams), **Revoked**.
 
-- **Revoke** a ray whose host may be compromised. Its certificate is revoked and its tunnels close at
-  once. Rebuild the host and enroll a new ray with a new token; never reuse the old state volume.
-- Delete an unused or leaked enrollment token. If a leaked token was already used, revoke the ray that
-  used it.
+- **Revoke** a ray whose host may be compromised; a reason is required and recorded in the audit log. Its
+  certificate is revoked and its tunnels close within 10 seconds. Rebuild the host and enroll a new ray with a
+  new token; never reuse the old state volume.
+- **Delete** a ray record only after revoking it (or for a ray that never connected); otherwise the delete is
+  refused.
+- **Revoke** an unused or leaked enrollment token in *Enrollment tokens* (it stays listed as **Revoked** until it
+  expires). A used token cannot be revoked; if a leaked token was already used, revoke the ray that used it.
 - Upgrade rays one at a time per group, after the cluster (see [rays.md](../operations/rays.md)).
 
 Enrollment tokens of kind **Data plane join** are for data plane replicas, not rays. See
@@ -526,23 +531,29 @@ account at the identity provider), and when the client's IP address or browser c
 
 | Kind | Certificates | Handled by |
 | --- | --- | --- |
-| Public | `portal.<domain>`, `tunnel.<domain>`, `*.<domain>` on the data plane; the Admin API host | You: Kubernetes Secret, ACME or upload |
+| Public | `portal.<domain>`, `tunnel.<domain>`, `*.<domain>` on the data plane; the Admin API host | You: for the data plane a Kubernetes Secret, ACME or upload; for the Admin API host a Kubernetes Secret (`controlplane.tls.existingSecret`) |
 | Internal applications | Server certificates of HTTPS targets | Your private CA, or the bundled private ACME CA |
 | ZeroRay components | Mutual TLS between control plane, data planes and rays | The built-in internal CA, automatically |
 
+Certificates of this list (ACME, upload, self-signed) reach every data plane replica in its configuration and
+take precedence over the chart's Secret for the names they cover; the Admin API host always uses its Secret.
 The **Certificates** list shows each certificate's source, host names, status (**Pending**, **Valid**,
 **Expiring soon**, **Expired**, **Failed**) and expiry. A certificate close to expiry also raises an issue on
 the dashboard.
 
 Sources:
 
-- **Kubernetes secret**: the data plane certificate from `dataplane.tls.existingSecret`. Replace the Secret to
-  renew it; it cannot be changed in the UI.
+- **Kubernetes secret**: a certificate imported from a Kubernetes Secret; it cannot be changed in the UI. The
+  chart does not import the data plane's `dataplane.tls.existingSecret` yet, so that certificate is served but
+  not listed here, and no issue warns before it expires ([certificates.md](../operations/certificates.md#status)).
+  Replace the Secret to renew it.
 - **ACME**: ZeroRay obtains and renews the certificate itself. Enter the *Hostnames* (one per line,
   wildcards allowed), the *ACME directory URL* (for example Let's Encrypt
   `https://acme-v02.api.letsencrypt.org/directory`), the *Challenge type* and an *ACME account email*.
   **DNS-01** (default, required for wildcards) needs a *DNS provider* configured on the control plane,
-  currently `google-cloud-dns` (Helm values `controlplane.pki.acme.googleCloudDNS`). **TLS-ALPN-01** is
+  currently `google-cloud-dns` (Helm values `controlplane.pki.acme.googleCloudDNS`, set-up in
+  [certificates.md](../operations/certificates.md#with-acme-lets-encrypt-or-another-acme-ca)). A name and its
+  wildcard share one TXT record; ZeroRay writes both answers before the CA validates them. **TLS-ALPN-01** is
   answered by every data plane replica on port 443, so the ACME server must reach the data plane under each
   host name; no wildcards. While a connected data plane replica runs a version that cannot answer it, the
   order fails and is retried. HTTP-01 is not offered (no inbound port 80); the form answers that the
@@ -620,14 +631,15 @@ status 200, not an error.
 
 | Field | Meaning |
 | --- | --- |
+| Name, Enabled | A name for the destination; clear **Enabled** to pause it |
 | Host, Port | The syslog receiver (default port 6514) |
 | Transport | **TCP with TLS** (recommended) or UDP, which can lose messages |
-| Format | **ArcSight CEF** or **Key-value (Splunk)** |
-| TLS server name, Trusted CA certificates | For the TLS connection |
+| Format | **ArcSight CEF** (preselected) or **Key-value (Splunk)**; choose key-value for the destination that keeps the audit checkpoints |
+| TLS server name, Trusted CA certificates (PEM) | For the TLS connection: the name in the receiver's certificate (default the host) and the CA that issued it; empty trusts the control plane's system roots and `controlplane.extraRootCAs` |
 | Exported classes | Which classes to send (default all four) |
 
 Delivery is at least once: after an outage the export continues where it stopped. The list shows *Events not
-yet sent*, the last delivery and the last error. More detail: [siem.md](../operations/siem.md); receiver setup
+yet sent* per destination; a destination's page adds *Last sent* and, while delivery fails, *Last error*. More detail: [siem.md](../operations/siem.md); receiver setup
 and verification, including the signed checkpoints: [siem-integration.md](../operations/siem-integration.md).
 
 ## 15. Session recordings
@@ -718,7 +730,8 @@ control plane namespace (or all namespaces) for ConfigMaps with the `grafana_das
 can be changed with `monitoring.prometheusRule.namespace` and `monitoring.grafanaDashboards.namespace`.
 
 Rays run outside the chart. To scrape a ray, give its observability listener an address and a certificate in
-its configuration and add it as a static target; the rays also appear in the control plane's
+its configuration ([monitoring.md](../operations/monitoring.md#observability-listener)) and add it as a static
+target; the rays also appear in the control plane's
 `zeroray_controlplane_rays` gauge without that.
 
 **Overview dashboard:** health, open issues, certificate expiry, rays online, traffic and latency, tunnels and
