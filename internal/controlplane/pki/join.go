@@ -28,7 +28,12 @@ const ControlPlaneIDPrefix = "spiffe://zeroray/controlplane/"
 // and hands it here (issue #37, gap 3). Errors are problem errors with the
 // IF-4 types: 400, 401, 409, 422 and 429.
 func (s *Service) Join(ctx context.Context, req enrollapi.JoinRequest, clientIP string) (enrollapi.JoinResponse, error) {
+	limitKey := "join/" + clientIP
+	counted := false
 	fail := func(reason string, tok *enrollmentToken, err error) (enrollapi.JoinResponse, error) {
+		if !counted && reason != "invalid_client_ip" {
+			s.limiter.fail(limitKey)
+		}
 		ev := auditEvent{action: "dataplane_join", outcome: "failure", actor: auditRef{Type: "dataplane", ID: "unknown", Name: truncate(req.Replica, 256)},
 			clientIP: clientIP, details: map[string]any{"reason": reason}}
 		if tok != nil {
@@ -40,7 +45,11 @@ func (s *Service) Join(ctx context.Context, req enrollapi.JoinRequest, clientIP 
 	if _, err := netip.ParseAddr(clientIP); err != nil {
 		return fail("invalid_client_ip", nil, errInvalidClientIP())
 	}
-	if !s.limiter.allow("join/" + clientIP) {
+	if ok, ref := s.limiter.take(limitKey); !ok {
+		counted = true
+		if ref.lockStart {
+			s.auditLockout(ctx, "join", clientIP, "", ref)
+		}
 		return fail("rate_limited", nil, errRateLimited())
 	}
 	if _, err := s.checkToken(ctx, nil, req.Token, TokenKindDataPlane); err != nil {
@@ -151,4 +160,26 @@ func (s *Service) Join(ctx context.Context, req enrollapi.JoinRequest, clientIP 
 		NotAfter:             cert.NotAfter,
 		RenewAfter:           renewAfter(cert),
 	}, nil
+}
+
+// auditLockout records system.lockout (IF-8, audit-cef-mapping.md
+// section 3) when the control plane's per-IP limiter starts refusing a
+// client of /join or of /enroll (relayed by the data plane): once per
+// endpoint, client IP and lockoutWindow, with the client IP as source and
+// as the external actor. The replica name or hostname in the request is
+// not authenticated, so it does not name the actor. attempts is the failed
+// attempts of the client at the endpoint in the window, this refusal
+// included.
+//
+// Each plane audits only its own refusals (ADR-0014): the data plane's
+// bucket for /enroll is far looser than this one, so with the defaults a
+// lockout of /enroll is recorded here; an attacker fast enough to exhaust
+// the data plane's bucket too gets one event from each (component
+// dataplane and controlplane) per window.
+func (s *Service) auditLockout(ctx context.Context, endpoint, clientIP, requestID string, r refusal) {
+	ip := netip.MustParseAddr(clientIP).Unmap().String()
+	s.auditSystem(ctx, auditEvent{action: "lockout", outcome: "failure",
+		actor: auditRef{Type: "external", ID: ip, Name: "unauthenticated"}, clientIP: clientIP, requestID: requestID,
+		details: map[string]any{"endpoint": endpoint, "retry_after_s": r.retryAfter, "attempts": r.failures}})
+	s.log.WarnContext(ctx, "rate limit lockout", "endpoint", endpoint, "client_ip", ip, "attempts", r.failures)
 }

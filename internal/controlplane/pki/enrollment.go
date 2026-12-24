@@ -51,7 +51,12 @@ func (e *EnrollmentServer) Enroll(ctx context.Context, req *edgev1.EnrollRequest
 }
 
 func (s *Service) enroll(ctx context.Context, req *edgev1.EnrollRequest) (*edgev1.EnrollResponse, error) {
+	limitKey := "enroll/" + req.GetClientIp()
+	counted := false
 	fail := func(reason string, tok *enrollmentToken, err error) error {
+		if !counted && reason != "invalid_client_ip" {
+			s.limiter.fail(limitKey)
+		}
 		ev := auditEvent{action: "ray_enroll", outcome: "failure", actor: auditRef{Type: "ray", ID: "unknown", Name: truncate(req.GetHostname(), 256)},
 			clientIP: req.GetClientIp(), requestID: req.GetRequestId(), details: map[string]any{"reason": reason}}
 		if tok != nil {
@@ -68,7 +73,11 @@ func (s *Service) enroll(ctx context.Context, req *edgev1.EnrollRequest) (*edgev
 	if _, err := netip.ParseAddr(req.GetClientIp()); err != nil {
 		return nil, fail("invalid_client_ip", nil, errInvalidClientIP())
 	}
-	if !s.limiter.allow("enroll/" + req.GetClientIp()) {
+	if ok, ref := s.limiter.take(limitKey); !ok {
+		counted = true
+		if ref.lockStart {
+			s.auditLockout(ctx, "enroll", req.GetClientIp(), req.GetRequestId(), ref)
+		}
 		return nil, fail("rate_limited", nil, errRateLimited())
 	}
 	if len(s.cfg.TunnelEndpoints) == 0 {

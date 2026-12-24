@@ -180,7 +180,7 @@ func New(o Options) *Edge {
 	e.events = newEventReporter(o.Conn, o.Links, o.Logger)
 	e.remote = e.newRemote(o)
 	e.pep = &PEP{Access: e.access, Auth: e.auth, Tunnels: e.tunnels, Logger: o.Logger, DegradedMax: e.degradedMax,
-		Keys: e.grantKeys, ExpectedGroup: e.expectedGroup, Lockout: e.sessionLockout}
+		Keys: e.grantKeys, ExpectedGroup: e.expectedGroup, Lockout: e.sessionLockout, UserLockout: e.userLockout}
 	e.store.OnChange(e.configChanged)
 	return e
 }

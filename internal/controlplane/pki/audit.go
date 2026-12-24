@@ -12,7 +12,7 @@ import (
 // auditEvent is a system class event of IF-8 (api/schema/audit-event.json)
 // emitted by the PKI.
 type auditEvent struct {
-	action    string // ray_enroll, dataplane_join, certificate_issue, certificate_renew, certificate_failure, key_rotate
+	action    string // ray_enroll, dataplane_join, lockout, certificate_issue, certificate_renew, certificate_failure, key_rotate
 	outcome   string // success or failure
 	actor     auditRef
 	target    *auditRef

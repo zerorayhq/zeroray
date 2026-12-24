@@ -578,6 +578,18 @@ component state).
   disabled*, *Client context changed*, *Waiting for an external check*, *Evaluation error*) and links to the
   decision trace that shows which rule decided.
 - Users see a **request ID** on error and denial pages. Search for it to find the matching entry.
+- **Lockouts.** The data plane limits sign-in, launches and portal calls per client address, access decisions
+  per session and per user (all sessions of a user share one allowance), access request creation per user, and
+  ray enrollment and certificate renewal per client address. A refused request gets *Too many requests* (HTTP
+  429) and is let through again within seconds. The first refusal is recorded as an Authentication lockout, or
+  for enrollment and renewal as a System lockout naming the endpoint, the client address and the failed attempts
+  counted in the current 60-second window, then at most one entry every 60 seconds for the same address, session or
+  user. The control plane limits data plane joins and ray enrollment per client address too, more strictly
+  (by default one attempt per 10 seconds after a burst of 5), and records its own System lockout for the join
+  and enroll endpoints. Each component records only the refusals it made itself: an enrollment lockout is
+  usually recorded once, by the control plane, but a client that exhausts both limits in the same window
+  produces one entry from the data plane and one from the control plane. Each replica counts on its own, so with several
+  replicas a client can send that many more requests before it is refused.
 
 **Verify the audit chain.** Entries are hash-chained and cannot be changed or deleted by the application.
 **Verify** checks that no entry was changed, removed or inserted (leave the times empty for the whole log).

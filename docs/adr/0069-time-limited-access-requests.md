@@ -120,7 +120,7 @@ the application name for display after the application is deleted.
   60 seconds, leader-safe like the grant expiry job of decision 7) only records the state and writes
   `access.request_expire`.
 - The requester can cancel a pending request. There is no user action on an approved request.
-- Request creation is rate limited per user like launches (section 8.3).
+- Request creation is rate limited per user, across all of the user's sessions and client addresses, in addition to the per-IP limit of portal calls (section 8.3); like every rate limit it is kept per data plane replica.
 
 ### 5. Approvers and RBAC: a fourth role, Access Approver
 

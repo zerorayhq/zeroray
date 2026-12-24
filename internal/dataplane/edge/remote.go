@@ -67,16 +67,34 @@ type verifiedAccess struct {
 	e *Edge
 }
 
+// Authorize also applies the per-user decision limiter of the PEP (section
+// 8.3): the session is looked up first, so the user's decisions on the
+// remote channel and on proxied applications share one allowance.
+//
+// The refusal is ResourceExhausted. Authorize runs after the WebSocket
+// upgrade, and IF-7 (remote-channel.md section 5) has no close code for a
+// rate limit after the upgrade (429 exists only before it), so the WS6
+// channel currently ends such a channel with 4500. A dedicated mapping
+// needs a WS6 change or a contract change (#376).
+//
+// RenewGrant is not limited per user: renewals are paced by the grant's
+// renew_after, not by the client, and every grant being renewed was
+// issued by an Authorize that the limiter allowed, so the client cannot
+// raise the renewal rate past what the limit already bounds. Refusing a
+// renewal would end the user's open sessions instead.
 func (a verifiedAccess) Authorize(ctx context.Context, in *edgev1.AuthorizeRequest, opts ...grpc.CallOption) (*edgev1.AuthorizeResponse, error) {
+	sess, err := a.e.auth.GetSession(ctx, &edgev1.GetSessionRequest{SessionToken: in.GetSessionToken(), Context: in.GetContext()})
+	if err != nil {
+		return nil, err
+	}
+	if !a.e.pep.allowUser(ctx, in.GetContext(), sess.GetSession()) {
+		return nil, errUserRateLimited
+	}
 	res, err := a.AccessServiceClient.Authorize(ctx, in, opts...)
 	if err != nil {
 		return nil, err
 	}
-	refuse, err := a.refuse(ctx, res.GetDecision(), in.GetSessionToken(), in.GetContext(), in.GetApplicationId())
-	if err != nil {
-		return nil, err
-	}
-	if refuse {
+	if a.refuseFor(ctx, res.GetDecision(), sess.GetSession(), in.GetContext(), in.GetApplicationId()) {
 		res = &edgev1.AuthorizeResponse{Decision: refusedDecision()}
 	}
 	return res, nil
@@ -109,12 +127,21 @@ func (a verifiedAccess) refuse(ctx context.Context, d *edgev1.Decision, token st
 	if err != nil {
 		return false, err
 	}
-	app := &edgev1.Application{ApplicationId: appID}
-	if _, err := a.e.pep.checkGrant(g, app, sess.GetSession(), contextHash(rc)); err != nil {
-		a.e.logger.WarnContext(ctx, "remote: grant refused", "application_id", appID, "jti", g.GetJti(), "error", err)
-		return true, nil
+	return a.refuseFor(ctx, d, sess.GetSession(), rc, appID), nil
+}
+
+// refuseFor is refuse with the session already looked up.
+func (a verifiedAccess) refuseFor(ctx context.Context, d *edgev1.Decision, s *edgev1.Session, rc *edgev1.RequestContext, appID string) bool {
+	g := d.GetGrant()
+	if g == nil {
+		return false
 	}
-	return false, nil
+	app := &edgev1.Application{ApplicationId: appID}
+	if _, err := a.e.pep.checkGrant(g, app, s, contextHash(rc)); err != nil {
+		a.e.logger.WarnContext(ctx, "remote: grant refused", "application_id", appID, "jti", g.GetJti(), "error", err)
+		return true
+	}
+	return false
 }
 
 func refusedDecision() *edgev1.Decision {

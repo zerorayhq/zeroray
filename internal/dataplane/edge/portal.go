@@ -165,24 +165,66 @@ func (e *Edge) serveAssets(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>ZeroRay</title></head><body><p>ZeroRay portal</p></body></html>\n")
 }
 
+// rateLimited applies the per-IP limiter of section 8.3 to a portal or
+// application host request, answers 429 when it refuses and audits the
+// start of a lockout as auth.lockout.
 func (e *Edge) rateLimited(w http.ResponseWriter, r *http.Request) bool {
-	return e.rateLimitedAudit(w, r, true)
-}
-
-// rateLimitedAudit is rateLimited with the lockout audit optional:
-// enrollment lockouts belong to the system class (enroll.yaml), which has
-// no lockout action yet, so they are not audited as auth.lockout (#110).
-func (e *Edge) rateLimitedAudit(w http.ResponseWriter, r *http.Request, audit bool) bool {
-	ok, retry, lockStart := e.limiter.take(clientIP(r), e.clock(), audit)
+	ok, retry, lockStart := e.limiter.take(clientIP(r), e.clock(), true)
 	if ok {
 		return false
 	}
 	if lockStart {
 		e.ipLockout(r)
 	}
+	writeRateLimited(w, r, retry)
+	return true
+}
+
+// enrollAttempt is the response to one request of the IF-4 relay of
+// endpoint ("enroll" or "renew") on the tunnel hostname. A failed answer
+// counts for the attempts detail of system.lockout (audit-cef-mapping.md
+// section 3: failures counted in the window); a refusal of the per-IP
+// limiter is counted by the limiter itself.
+type enrollAttempt struct {
+	statusRecorder
+	e        *Edge
+	endpoint string
+	key      string
+	limited  bool
+}
+
+func (e *Edge) newEnrollAttempt(w http.ResponseWriter, r *http.Request, endpoint string) *enrollAttempt {
+	return &enrollAttempt{statusRecorder: statusRecorder{ResponseWriter: w}, e: e, endpoint: endpoint, key: endpoint + ":" + clientIP(r)}
+}
+
+// done counts the attempt as failed when it was answered with an error
+// that the limiter did not give. Call it when the handler returns.
+func (a *enrollAttempt) done() {
+	if !a.limited && a.code >= http.StatusBadRequest {
+		a.e.limiter.fail(a.key, a.e.clock())
+	}
+}
+
+// enrollRateLimited applies the per-IP limiter of section 8.3 to the
+// attempt a. Each endpoint has its own bucket per client IP, apart from the
+// portal's, so one system.lockout is written per lockout window of that
+// endpoint (audit-cef-mapping.md section 3).
+func (e *Edge) enrollRateLimited(a *enrollAttempt, r *http.Request) bool {
+	ok, retry, lockStart, failures := e.limiter.takeCounted(a.key, e.clock(), true)
+	if ok {
+		return false
+	}
+	a.limited = true
+	if lockStart {
+		e.enrollmentLockout(r, a.endpoint, retry, failures)
+	}
+	writeRateLimited(a, r, retry)
+	return true
+}
+
+func writeRateLimited(w http.ResponseWriter, r *http.Request, retry int) {
 	w.Header().Set("Retry-After", strconv.Itoa(retry))
 	writeProblem(w, r, problemBody{Type: "rate-limited", Title: "Too many requests", Status: http.StatusTooManyRequests, Code: "rate_limited"})
-	return true
 }
 
 func (e *Edge) loginOptions(w http.ResponseWriter, r *http.Request, cfg *Config) {
