@@ -9,9 +9,13 @@ migrations), ADR-0021, specification sections 5.4 and 6.5 (degraded mode).
    removed values and known gaps.
 2. Back up the database, the PKCS#11 token volume and the Secret `zeroray-generated`
    ([backup-and-restore.md](backup-and-restore.md)). Migrations are forward only, so the database backup is
-   the only way back across a schema change.
-3. Check that the installation is healthy: `GET $ADMIN/dashboard` shows no open issue that the upgrade could
-   hide, and every component is ready.
+   the only way back across a schema change. Use the backup scripts of the release that is **installed now**
+   (from a checkout of its tag), not those of the target release: the scripts from 1.0.0-rc.2 on run
+   `zeroray-tools` in the control plane image (ADR-0086), which images of 0.1.0 do not have, so they cannot
+   archive the token of a 0.1.0 installation.
+3. Check that the installation is healthy: `GET $ADMIN/dashboard` (`$ADMIN` is the Admin API base URL,
+   `https://<admin host>/api/admin/v1`) shows no open issue that the upgrade could hide, and every component
+   is ready.
 
 ### Upgrading from 0.1.0
 
@@ -24,6 +28,25 @@ migrations), ADR-0021, specification sections 5.4 and 6.5 (degraded mode).
   keep the old rule while you do. The single-node install lists its front automatically; Helm replaces lists
   instead of merging them, so an `EXTRA_VALUES` file that sets `adminIngressFrom` there must keep the
   `zeroray-front` namespace selector.
+- **No shell in the control plane pod** (ADR-0086). The control plane image is distroless: `kubectl exec ...
+  -- sh` (or `bash`, `cat`, `tar`, `softhsm2-util`) in the control plane container fails. Call the binaries
+  directly, for example `kubectl -n zeroray-controlplane exec deploy/zeroray-controlplane -c controlplane --
+  /usr/local/bin/controlplane pki trust-bundle -fingerprint`, and use `kubectl debug` with an ephemeral
+  container of your own image for anything else. A network HSM module that needed further Debian packages of
+  the former image must now bring its libraries in its volume ([install.md](install.md#highly-available-control-plane-network-hsm-mode)).
+  `restore.sh` with `IMAGE` set needs a control plane image of 1.0.0-rc.2 or later.
+- **Per-user decision limit.** The data plane now also limits control plane decisions per user: 10 a second
+  with a burst of 60, shared by all of the user's sessions and the remote channel, per data plane replica.
+  Refused requests get 429. An automated client or a user with many tabs that called applications very often
+  on 0.1.0 can now be limited.
+- **Audit checkpoint interval.** The new optional value `controlplane.audit.checkpointInterval`
+  (`audit.checkpoint_interval`, `1m` to `24h`, empty for the default of one hour) sets how often a signed
+  checkpoint is written. Nothing changes if you leave it empty.
+- **Migrations 0034 to 0037** run at the first start; none builds a large index. Migration 0035 clears the
+  cached webhook verdicts and pending decisions, so each webhook endpoint is called again after the upgrade.
+- **Backup first with the 0.1.0 scripts** (see step 2 above); on the single-node installation take a VM snapshot
+  or the manual backup of the 0.1.0 guide, because the 0.1.0 installer cannot restore
+  ([single-node guide](../../deploy/single-node/README.md#rollback)).
 
 ## Upgrade
 
@@ -163,8 +186,9 @@ kubectl -n zeroray-controlplane delete pod -l app.kubernetes.io/component=contro
 
 A migration that runs outside a transaction and does not only build indexes cannot be resumed this way. If
 one fails, its error says that statements before the failing one may already be applied: compare the
-database with the migration file in `/usr/share/zeroray/migrations` and the release notes before you retry,
-and restore the backup if in doubt.
+database with the migration file and the release notes before you retry, and restore the backup if in doubt.
+The image carries the files in `/usr/share/zeroray/migrations` but has no shell to read them; take the same
+files from `db/migrations/` in a checkout of the release tag.
 
 The `migrate` init container runs whenever the chart configures a database. It sees only the migration
 role's URL. Of `controlplane.extraEnv` it gets every variable except two kinds: those ending in `_FILE`, which
@@ -178,7 +202,8 @@ whatever `database.migrate` says. It needs the configuration's `database.migrati
 
 ```sh
 # From a host that reaches PostgreSQL; the file holds only the migration role's URL.
-docker run --rm -v "$PWD/migrations-url:/run/secrets/migrations-url:ro" \
+# --user: the image runs as UID 65532 otherwise, which cannot read a file of mode 0600 owned by you.
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/migrations-url:/run/secrets/migrations-url:ro" \
   -e ZERORAY_DATABASE_MIGRATIONS_DIR=/usr/share/zeroray/migrations \
   -e ZERORAY_DATABASE_MIGRATIONS_URL_FILE=/run/secrets/migrations-url \
   ghcr.io/zerorayhq/zeroray/controlplane:<new version> migrate
@@ -202,11 +227,14 @@ the new pod is ready.
 `helm rollback zeroray <revision>` restores the previous manifests. It does not undo database migrations.
 
 - If the upgrade ran no migration (the release notes say so), a Helm rollback is enough.
-- If it ran migrations, an older control plane may refuse the newer schema or misread it. Restore the
-  database backup taken before the upgrade, together with the matching token volume and
-  `zeroray-generated`, then roll back ([backup-and-restore.md](backup-and-restore.md)). Audit events written
-  after the backup are lost in that case. Export them first if a SIEM destination does not already hold
-  them.
+- If it ran migrations, an older control plane may refuse the newer schema or misread it. Go back to the
+  backup taken before the upgrade, together with the matching token volume and `zeroray-generated`
+  ([backup-and-restore.md](backup-and-restore.md)): `restore.sh data` refuses a database that already has
+  tables, so remove the release and its namespaces (`helm uninstall`, then delete `zeroray-controlplane`,
+  `zeroray-dataplane` and, with the bundled Keycloak, `zeroray-idp`; this deletes the kept token volume and
+  Secrets too, so check the backup first), and restore into a new installation of the **older** chart version
+  with the restore script of that older release. Audit events written after the backup are lost in that
+  case. Export them first if a SIEM destination does not already hold them.
 
 ## Status
 
