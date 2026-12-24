@@ -52,6 +52,10 @@ type PEP struct {
 	// starts refusing a session (section 8.3, audited). s is the session
 	// of the cached grant, nil when the entry has none.
 	Lockout func(ctx context.Context, rc *edgev1.RequestContext, s *edgev1.Session)
+	// UserLockout, when set, is told when the per-user decision limiter
+	// starts refusing a user (section 8.3, audited). s is the session whose
+	// request was refused.
+	UserLockout func(ctx context.Context, rc *edgev1.RequestContext, s *edgev1.Session)
 
 	now func() time.Time
 	// decisionTimeout overrides defaultDecisionTimeout in tests.
@@ -61,6 +65,11 @@ type PEP struct {
 	// that keeps changing its context cannot flood the control plane
 	// (section 8.3).
 	decisions rateLimiter
+	// users limits control plane decisions per user across all of the
+	// user's sessions (section 8.3), so a user cannot multiply the
+	// per-session allowance by opening sessions. Use userLimiter.
+	users     rateLimiter
+	usersInit sync.Once
 
 	// reached is the clock time (Unix nanoseconds) of the last answer
 	// from the control plane, decision or renewal: a degraded entry stops
@@ -299,6 +308,38 @@ func (p *PEP) Authorize(ctx context.Context, token string, app *edgev1.Applicati
 	return &Grant{e: e}, nil, nil
 }
 
+// errUserRateLimited refuses a decision the per-user limiter does not
+// allow; like the per-session refusal it is ResourceExhausted, never a
+// reason for degraded mode.
+var errUserRateLimited = status.Error(codes.ResourceExhausted, "too many authorization requests for this user")
+
+// userLimiter returns the per-user decision limiter with its limits,
+// userRateLimitPerSecond and userRateLimitBurst unless set before first use
+// (tests lower them).
+func (p *PEP) userLimiter() *rateLimiter {
+	p.usersInit.Do(func() {
+		if p.users.perSecond <= 0 || p.users.burst <= 0 {
+			p.users.perSecond, p.users.burst = userRateLimitPerSecond, userRateLimitBurst
+		}
+	})
+	return &p.users
+}
+
+// allowUser takes a token of the per-user decision limiter for the user of
+// s (section 8.3) and calls UserLockout when the user's lockout starts. A
+// session without a user ID is left to the per-session limiter.
+func (p *PEP) allowUser(ctx context.Context, rc *edgev1.RequestContext, s *edgev1.Session) bool {
+	uid := s.GetUser().GetUserId()
+	if uid == "" {
+		return true
+	}
+	ok, _, lockStart := p.userLimiter().take(uid, p.clock(), p.UserLockout != nil)
+	if lockStart {
+		p.UserLockout(ctx, rc, s)
+	}
+	return ok
+}
+
 // entry returns the cached entry for key, creating one when there is none.
 // A created entry starts not ready, with session as the session identity
 // known so far (nil when none is).
@@ -480,6 +521,9 @@ func (p *PEP) decide(ctx context.Context, token string, app *edgev1.Application,
 	}
 	if gs.GetContextChanged() {
 		p.dropOtherGrants(ctx, SessionKey(token), app.GetApplicationId(), gs.GetSession())
+	}
+	if !p.allowUser(ctx, rc, gs.GetSession()) {
+		return nil, nil, nil, errUserRateLimited
 	}
 	resp, err := p.Access.Authorize(ctx, &edgev1.AuthorizeRequest{SessionToken: token, ApplicationId: app.GetApplicationId(), Context: rc})
 	if err != nil {

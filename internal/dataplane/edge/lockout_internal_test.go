@@ -106,8 +106,8 @@ func TestRateLimiterLockoutSteadyRate(t *testing.T) {
 }
 
 // TestRateLimiterUnauditedRefusals covers section 8.3: refusals taken
-// without audit (enrollment, whose lockout class is still open on #110)
-// never report a lockout and do not start the audit window.
+// without audit never report a lockout and do not
+// start the audit window.
 func TestRateLimiterUnauditedRefusals(t *testing.T) {
 	var l rateLimiter
 	now := time.Unix(1_800_000_000, 0)
@@ -190,7 +190,7 @@ func queuedEvents(t *testing.T, e *Edge) []map[string]any {
 
 func lockoutEdge() *Edge {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return &Edge{logger: log, replica: "dp-a", events: newEventReporter(nil, nil, log)}
+	return &Edge{logger: log, replica: "dp-a", events: newEventReporter(nil, nil, log), pep: &PEP{}}
 }
 
 // TestLockoutEventsConformToIF8 covers section 8.3, FR-AUD-01 and IF-8:

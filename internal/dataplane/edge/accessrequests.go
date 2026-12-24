@@ -313,7 +313,7 @@ func (e *Edge) createAccessRequest(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, *prob)
 		return
 	}
-	// Request creation is rate limited per user like launches (ADR-0069
+	// Request creation is rate limited per user across sessions (ADR-0069
 	// decision 4, section 8.3); the session names the user.
 	sresp, err := e.auth.GetSession(r.Context(), &edgev1.GetSessionRequest{SessionToken: token, Context: req.GetContext(), Touch: true})
 	if err != nil {
@@ -323,7 +323,7 @@ func (e *Edge) createAccessRequest(w http.ResponseWriter, r *http.Request) {
 	s := sresp.GetSession()
 	if ok, retry, lockStart := e.requestLimiter.take("user:"+s.GetUser().GetUserId(), e.clock(), true); !ok {
 		if lockStart {
-			e.auditLockout(r.Context(), req.GetContext(), "user", map[string]any{"operation": "create_access_request"}, s)
+			e.auditLockout(r.Context(), req.GetContext(), "user", map[string]any{"operation": "create_access_request"}, s, &e.requestLimiter)
 		}
 		w.Header().Set("Retry-After", strconv.Itoa(retry))
 		writeProblem(w, r, problemBody{Type: "rate-limited", Title: "Too many requests", Status: http.StatusTooManyRequests, Code: "rate_limited"})

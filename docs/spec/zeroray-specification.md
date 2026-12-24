@@ -614,7 +614,7 @@ The design assumes the internet-facing data plane is the component most likely t
 - Each application has its own origin; ZeroRay cookies are host-only and stripped before requests reach targets, so one published application cannot read another's session.
 - Portal and admin UI ship a strict Content Security Policy (no inline script), `X-Frame-Options: DENY`, HSTS with preload-ready settings, and CSRF tokens on every state-changing call.
 - OIDC uses authorization code flow with PKCE, `state` and `nonce`; redirect URIs are exact-match. Open redirects are prevented by allowing return URLs only for configured application hostnames.
-- Rate limits on login start, callback, enrollment and authorization per client IP and per user; lockout events are audited.
+- Rate limits on login start, callback, enrollment and authorization per client IP and per user; lockout events are audited. Authorization is also limited per session; the per-user limit is shared by all sessions of the user. Limits are kept per replica (control plane and data plane alike), so the effective limit grows with the number of replicas.
 - Request smuggling defenses: one HTTP parser (Go standard library), rejection of ambiguous `Content-Length`/`Transfer-Encoding`, normalized hop-by-hop headers.
 
 ### 8.4 Threats and required mitigations

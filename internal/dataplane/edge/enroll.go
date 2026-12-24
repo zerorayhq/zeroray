@@ -68,7 +68,7 @@ func enrollProblem(err error, renew bool) problemBody {
 func rfc3339(t interface{ AsTime() time.Time }) time.Time { return t.AsTime().UTC() }
 
 func (e *Edge) enrollRay(w http.ResponseWriter, r *http.Request) {
-	if e.rateLimitedAudit(w, r, false) {
+	if e.enrollRateLimited(w, r, "enroll") {
 		return
 	}
 	var req enrollapi.EnrollRequest
@@ -112,7 +112,7 @@ func (e *Edge) renewRay(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, problemBody{Type: "certificate-required", Title: "Client certificate required", Status: http.StatusUnauthorized, Code: "certificate_required"})
 		return
 	}
-	if e.rateLimitedAudit(w, r, false) {
+	if e.enrollRateLimited(w, r, "renew") {
 		return
 	}
 	var req enrollapi.RenewRequest
