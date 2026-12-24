@@ -22,8 +22,11 @@ HTTP/1.1 request that carries both `Content-Length` and `Transfer-Encoding: chun
 
 In the last case the parser deletes `Content-Length` from the header before the handler runs, and
 `Request.ContentLength` is `-1` as for any chunked request, so the handler cannot tell it apart from a plain
-chunked request. The server keeps the connection open afterwards, although RFC 9112 section 6.1 asks a
-server that accepts such a message to close the connection after responding.
+chunked request. The server keeps the connection open afterwards, although RFC 9112 section 6.1 says a
+server that accepts such a message MUST close the connection after responding.
+
+On HTTP/1.0 requests the parser ignores `Transfer-Encoding`, and it answers some unsupported codings
+(`gzip, chunked`) with `501` where RFC 9112 suggests `400`; both still reach the target with one framing.
 
 The target is not exposed: the reverse proxy writes a new request with one framing. The risk is a proxy in
 front of the data plane (ADR-0059) that frames the same bytes by `Content-Length` and reuses its backend
@@ -49,7 +52,7 @@ requirement.
 ## Consequences
 
 - The specification no longer promises rejection of the `Content-Length` plus chunked case; the data plane
-  deviates from the RFC 9112 recommendation to close the connection, and this is stated openly.
+  deviates from the RFC 9112 section 6.1 requirement (MUST) to close the connection, and this is stated openly.
 - Deployments with a non-Go front proxy carry a configuration requirement that the data plane cannot check.
-- If Go `net/http` later rejects the case or closes the connection, the test shows it and section 8.3 can be
+- If Go `net/http` later rejects the case, the test shows it and section 8.3 can be
   tightened again without code in the data plane.
