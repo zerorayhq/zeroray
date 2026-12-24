@@ -1,4 +1,4 @@
-// remote-sessions.forged-handshake (FR-ACC-06, FR-ACC-03, threat model F3,
+// remote-sessions.forged-handshake (FR-ACC-06, threat model F3,
 // issue #354): handshake instructions that a modified client sends on the
 // session's own channel during a live session change neither the target nor
 // the connection parameters. The ray performs the only handshake from the

@@ -62,6 +62,7 @@ export class RawChannel {
       ch.received = [];
       ch.transferStreams.clear();
       ch.socketClosedAt = undefined;
+      ch.closes = [];
       ws.on('framereceived', ({ payload }) => ch.receive(typeof payload === 'string' ? payload : payload.toString('utf8')));
       ws.on('framesent', ({ payload }) => ch.sent(typeof payload === 'string' ? payload : payload.toString('utf8')));
       ws.on('close', () => (ch.socketClosedAt = Date.now()));

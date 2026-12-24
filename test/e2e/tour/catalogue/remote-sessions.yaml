@@ -90,7 +90,7 @@ features:
 
   - id: remote-sessions.forged-handshake
     title: Handshake instructions sent during a live session change neither the target nor the parameters
-    requirements: [FR-ACC-06, FR-ACC-03]
+    requirements: [FR-ACC-06]
     status: active
     level: full
     roles: [system-admin, policy-admin, user-allowed]
