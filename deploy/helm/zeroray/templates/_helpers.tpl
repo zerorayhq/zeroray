@@ -282,6 +282,33 @@ data:
 {{- if .Values.dataplane.tls.existingSecret -}}{{ .Values.dataplane.tls.existingSecret }}{{- else if .Values.dataplane.tls.selfSigned -}}zeroray-dataplane-tls{{- end -}}
 {{- end }}
 
+{{/*
+zeroray.cp.kubernetesSecrets returns, as a JSON object with the list under
+"refs", the "<namespace>/<name>" TLS Secrets the control plane imports as
+server certificates (pki.kubernetes_secrets): it lists them under
+/certificates with source kubernetes_secret and warns before they expire
+(FR-CRT-03, issue #385). These are dataplane.tls.existingSecret when the data
+plane runs in this cluster (topology single; in the split topology it lives
+in the DMZ cluster, whose API the control plane never reaches),
+controlplane.pki.kubernetesSecrets and controlplane.config.pki.kubernetes_secrets.
+The Admin API listener's own Secret is not imported: imported certificates
+are distributed to the data planes, which must not hold its key.
+*/}}
+{{- define "zeroray.cp.kubernetesSecrets" -}}
+{{- $refs := list -}}
+{{- if and (eq .Values.topology "single") .Values.dataplane.tls.existingSecret -}}
+{{- $refs = append $refs (printf "%s/%s" (include "zeroray.dpNamespace" .) .Values.dataplane.tls.existingSecret) -}}
+{{- end -}}
+{{- $refs = concat $refs ((.Values.controlplane.pki | default dict).kubernetesSecrets | default list) -}}
+{{- $refs = concat $refs (((.Values.controlplane.config | default dict).pki | default dict).kubernetes_secrets | default list) -}}
+{{- range $refs -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$" (toString .)) -}}
+{{- fail (printf "controlplane.pki.kubernetesSecrets: %q is not <namespace>/<name> of a Secret" (toString .)) -}}
+{{- end -}}
+{{- end -}}
+{{- dict "refs" (uniq $refs) | toJson -}}
+{{- end }}
+
 {{/* Listener certificate Secret of the observability listener per component (metrics.enabled). */}}
 {{- define "zeroray.cp.metricsTLSSecretName" -}}
 {{- if .Values.metrics.tls.controlplaneSecret -}}{{ .Values.metrics.tls.controlplaneSecret }}{{- else if .Values.metrics.tls.selfSigned -}}zeroray-controlplane-metrics-tls{{- end -}}

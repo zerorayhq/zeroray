@@ -147,6 +147,14 @@ controlplane:
   # rendered into pki.acme only when set. Certificates choose their DNS
   # provider by name ("google-cloud-dns").
   pki:
+    # Further kubernetes.io/tls Secrets ("<namespace>/<name>") the control
+    # plane imports as server certificates (pki.kubernetes_secrets): listed
+    # under /certificates with source kubernetes_secret, distributed to the
+    # data planes like any server certificate, and warned about before they
+    # expire (FR-CRT-03). With topology single, dataplane.tls.existingSecret
+    # is imported without being listed here. The chart creates a Role in
+    # each namespace that lets the control plane get exactly these Secrets.
+    kubernetesSecrets: []
     acme:
       # Wait after presenting the DNS-01 records of an order, for example 30s; empty is none.
       dnsPropagationDelay: ""
@@ -318,6 +326,11 @@ controlplane:
     # names, and are enforced only by a CNI that supports them (for egress
     # too); an egress proxy or the CNI's own policies can limit by name.
     externalEgressTo: []
+    # Ports of the Kubernetes API server, opened only when the control plane
+    # imports TLS Secrets (controlplane.pki.kubernetesSecrets or
+    # dataplane.tls.existingSecret). K3s rewrites kubernetes.default.svc:443
+    # to the node's 6443 before policies apply.
+    apiServerEgressPorts: [443, 6443]
     # topology management: CIDRs of the DMZ replica addresses the control
     # plane dials on the edge port (required with dataplane.edge.enabled).
     edgeTo: []
@@ -482,7 +495,10 @@ dataplane:
     # tunnel and *.<baseDomain>, generated once and kept across upgrades.
     selfSigned: false
     # Existing kubernetes.io/tls Secret in the data plane namespace. Takes
-    # precedence over selfSigned.
+    # precedence over selfSigned. With topology single the control plane
+    # imports it (pki.kubernetes_secrets), so it is listed under
+    # /certificates and warned about before it expires; in the split
+    # topology monitor its expiry outside ZeroRay.
     existingSecret: ""
   edge:
     # The 8443 listener for the edge link from the control plane and the
