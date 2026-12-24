@@ -247,7 +247,7 @@ jobs:
     # resolve only on the runner (/etc/hosts) and a certificate of a private
     # CA made for the run instead of public DNS and Let's Encrypt
     # (deploy/ci/nightly/single-node.sh). Then a backup and restore drill
-    # (issue #261) and the tour with profile single-node on the restored
+    # with a recording made before the backup (issue #261) and the tour with profile single-node on the restored
     # installation, whose scope is what only that installation shows, under
     # the strict gate.
     if: >-
@@ -277,6 +277,8 @@ jobs:
           node-version: 22
       - name: Build the images of this commit
         run: deploy/ci/nightly/single-node.sh build
+      - name: Build the restore drill's target and client
+        run: deploy/ci/nightly/single-node.sh build-drill
       - name: Private CA, certificate and host names
         run: deploy/ci/nightly/single-node.sh prepare
       - name: Install with deploy/single-node/install.sh
@@ -284,9 +286,11 @@ jobs:
         run: |
           deploy/ci/nightly/single-node.sh install || { deploy/ci/nightly/single-node.sh diagnostics; exit 1; }
           deploy/ci/nightly/single-node.sh wait-ready || { deploy/ci/nightly/single-node.sh diagnostics; exit 1; }
-      # Back up, remove the installation with its data, install again from
-      # the backup (RESTORE_DATA_DIR, RESTORE_SECRETS_DIR), so the tour
-      # below runs on the restored installation (ADR-0055, issue #261).
+      # A recorded SSH session first (deploy/ci/recordsession), then back
+      # up, remove the installation with its data, install again from the
+      # backup (RESTORE_DATA_DIR, RESTORE_SECRETS_DIR) and require the same
+      # replay bytes of the recording with a passed integrity check, so the
+      # tour below runs on the restored installation (ADR-0055, issue #261).
       - name: Backup and restore drill of the single-node installation
         id: restore
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
