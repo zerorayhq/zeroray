@@ -109,6 +109,20 @@ elsewhere shows the difference (issue #279, ADR-0081).
    whether an unknown checkpoint was pruned is decided by its signed time, which relies on the control plane's
    clock never having stepped backwards; prefer the key-value format for the anchoring destination.
 
+### Checkpoint interval
+
+Each control plane replica writes a signed checkpoint once per interval when entries were added since the last
+one, and every SIEM destination receives it. A new destination anchors the chain only from the first checkpoint
+after it was created, so the interval is also how long a new copy stays without an anchor.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `audit.checkpoint_interval` (environment `ZERORAY_AUDIT_CHECKPOINT_INTERVAL`, chart value `controlplane.audit.checkpointInterval`) | `1h` | How often a signed checkpoint is written, between `1m` and `24h`; other values stop the control plane at start with an error |
+
+A shorter interval adds one `system.checkpoint` entry, and one signature with the grant signing key, per interval,
+and shortens the part of the chain that no SIEM copy vouches for yet. The test installations of the feature tour
+use `2m`.
+
 ### Database connections
 
 Each control plane replica holds the export lock of every destination it exports on a database connection

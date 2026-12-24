@@ -3929,3 +3929,44 @@ func TestExistingClusterGeoIP_FR_POL_02(t *testing.T) {
 		}
 	}
 }
+
+// TestAuditCheckpointInterval_FR_AUD_03 checks that
+// controlplane.audit.checkpointInterval becomes audit.checkpoint_interval of
+// the control plane configuration, that it is left out by default (the
+// control plane's hourly default), that values outside 1m to 24h or not in
+// whole minutes or hours fail the render, and that the k3d install sets a
+// short interval for the feature tour (siem.checkpoint-anchoring).
+func TestAuditCheckpointInterval_FR_AUD_03(t *testing.T) {
+	cpCfg := func(objs []object) map[string]any {
+		t.Helper()
+		var cfg map[string]any
+		if err := yaml.Unmarshal([]byte(str(find(t, objs, "ConfigMap", cpNS, "zeroray-controlplane"), "data", "config.yaml")), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	if _, ok := cpCfg(renderK3d(t))["audit"]; ok {
+		t.Error("audit section rendered without controlplane.audit.checkpointInterval")
+	}
+	for _, v := range []string{"1m", "2m", "90m", "24h"} {
+		if got := str(cpCfg(renderK3d(t, "--set", "controlplane.audit.checkpointInterval="+v)), "audit", "checkpoint_interval"); got != v {
+			t.Errorf("checkpointInterval=%s: audit.checkpoint_interval = %q", v, got)
+		}
+	}
+	root := repoRoot(t)
+	for _, v := range []string{"0m", "25h", "1441m", "30s", "soon", "1h30m"} {
+		_, err := render(t, "-f", filepath.Join(root, "deploy/helm/zeroray/values-k3d.yaml"),
+			"--set-file", "keycloak.bundled.realmTemplate="+filepath.Join(root, "test/fixtures/keycloak/realm-zeroray-dev.json.tmpl"),
+			"--set", "controlplane.audit.checkpointInterval="+v)
+		if err == nil || !strings.Contains(err.Error(), "checkpointInterval") {
+			t.Errorf("checkpointInterval=%s: err = %v, want a checkpointInterval error", v, err)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(root, "deploy/ci/k3d-install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "--set controlplane.audit.checkpointInterval=2m") {
+		t.Error("k3d-install.sh no longer sets controlplane.audit.checkpointInterval=2m for the feature tour")
+	}
+}

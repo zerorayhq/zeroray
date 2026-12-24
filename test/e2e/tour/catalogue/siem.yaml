@@ -56,12 +56,12 @@ features:
   - id: siem.checkpoint-anchoring
     title: Signed audit checkpoints have a copy in the SIEM that the chain is compared with
     requirements: [FR-AUD-03, FR-AUD-04]
-    status: planned
+    status: active
     level: full
     roles: [system-admin]
-    needs: [siem-sink]
+    needs: [siem-sink, kit-hook]
     covers: {}
-    given: Signed checkpoints exist and the tour kit's syslog sink over TLS is reachable from the control plane.
+    given: Signed checkpoints exist, no enabled TLS SIEM destination exists, the control plane writes checkpoints every 2 minutes (audit.checkpoint_interval), and the tour kit's syslog sink over TLS is reachable from the control plane.
     steps:
       - With no enabled TLS destination, the System Administrator sees the warning issue audit_anchor on the dashboard.
       - System Administrator creates a TLS syslog destination in the key-value format pointing at the sink and waits for the next checkpoint.
@@ -69,4 +69,5 @@ features:
     expect:
       - The audit_anchor issue resolves once the sink has the newest checkpoint.
       - The comparison reports valid with the sink's checkpoints anchored; a copy with a changed hash is reported invalid.
-    note: Needs a way to trigger a checkpoint on demand (checkpoints are hourly) and to run a command in the control plane container from the tour kit; both are covered by Go tests until then (TestVerifyAnchors*_FR_AUD_03, TestObservability/audit_anchor, and TestRealReceiverTLS_FR_AUD_04 against syslog-ng and rsyslog over TLS).
+    note: A new destination starts at the chain head, so the feature waits up to 6 minutes (two checkpoint intervals plus delivery margin) for the next checkpoint. The k3d install sets controlplane.audit.checkpointInterval=2m with the tour kit; the default of one hour is too long for the wait. The kit hook's audit-verify-anchors runs the comparison.
+    spec: scenarios/siem/checkpoint-anchoring.spec.ts

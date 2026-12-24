@@ -1639,6 +1639,10 @@ main() {
     # syslog-over-TLS port, as an operator opens it for a SIEM (values.yaml,
     # controlplane.networkPolicy.externalEgressPorts).
     HELM_ARGS+=(--set-json 'controlplane.networkPolicy.externalEgressPorts=[443,6514]')
+    # siem.checkpoint-anchoring waits for the first signed audit checkpoint
+    # after it creates a SIEM destination: a short checkpoint interval
+    # (FR-AUD-03) instead of the hourly default. Test installations only.
+    HELM_ARGS+=(--set controlplane.audit.checkpointInterval=2m)
   fi
   local extra
   for extra in $EXTRA_VALUES; do

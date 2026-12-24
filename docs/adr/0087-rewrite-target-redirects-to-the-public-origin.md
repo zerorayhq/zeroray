@@ -58,5 +58,5 @@ set) and the application hostname. FR-ACC-02 is the closest requirement; there i
   port (or the target origin) in `HttpOptions`; revisit then. Redirects to internal names other than the one in
   `Host` are not rewritten either.
 - Absolute internal URLs in bodies stay as they are; the target must emit relative URLs or its public URL there.
-- The feature tour has the entry `http-publishing.target-redirect-rewritten` as `planned` until the tour kit's echo
-  target (WS13) has an endpoint that redirects to the `Host` it receives.
+- The feature tour checks the rewrite live in `http-publishing.target-redirect-rewritten`, with endpoints of the tour
+  kit's echo target that redirect to the `Host` they receive and to another host.

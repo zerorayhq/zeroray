@@ -100,6 +100,8 @@ func echoHandler(caPEM, otherPEM []byte) http.Handler {
 	})
 	mux.HandleFunc("/kit/ca.pem", pemHandler(caPEM))
 	mux.HandleFunc("/kit/other-ca.pem", pemHandler(otherPEM))
+	mux.HandleFunc("/kit/redirect/self/", redirectSelf)
+	mux.HandleFunc("/kit/redirect/elsewhere", redirectElsewhere)
 	mux.HandleFunc("/kit/ws", echoWebSocket)
 	mux.HandleFunc("/kit/sse", echoSSE)
 	mux.HandleFunc("/kit/live", func(w http.ResponseWriter, _ *http.Request) {
@@ -120,6 +122,37 @@ func echoHandler(caPEM, otherPEM []byte) http.Handler {
 			"<body><h1>%s</h1><pre data-testid=\"echo\">%s</pre></body></html>\n", EchoTitle, EchoTitle, html.EscapeString(string(b)))
 	})
 	return mux
+}
+
+// ElsewhereURL is where /kit/redirect/elsewhere sends the browser: a host
+// that is not the target's, so the data plane must leave the Location alone
+// (http-publishing.target-redirect-rewritten). The .invalid name never
+// resolves.
+const ElsewhereURL = "https://elsewhere.tour-kit.invalid/kit/landing?from=echo"
+
+// redirectSelf answers /kit/redirect/self/<path>?<query> with a 302 to
+// http://<Host it received>/<path>?<query>: the absolute redirect to its own
+// internal address that an application behind a proxy typically sends. The
+// data plane rewrites it to the public origin (ADR-0087, FR-ACC-02).
+func redirectSelf(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.EscapedPath(), "/kit/redirect/self")
+	if rest == "" || rest[0] != '/' {
+		rest = "/" + rest
+	}
+	loc := "http://" + r.Host + rest
+	if r.URL.RawQuery != "" {
+		loc += "?" + r.URL.RawQuery
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Location", loc)
+	w.WriteHeader(http.StatusFound)
+}
+
+// redirectElsewhere answers with a 302 to ElsewhereURL.
+func redirectElsewhere(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Location", ElsewhereURL)
+	w.WriteHeader(http.StatusFound)
 }
 
 func pemHandler(b []byte) http.HandlerFunc {

@@ -120,9 +120,22 @@ type pluginDeps struct {
 	replica   string
 }
 
-// auditCheckpointInterval is how often WS9 writes a signed checkpoint; zero
-// means its default of one hour. Tests shorten it.
+// auditCheckpointInterval, when not zero, replaces audit.checkpoint_interval
+// of the configuration; tests set it below the configurable minimum.
 var auditCheckpointInterval time.Duration
+
+// checkpointInterval is how often WS9 writes a signed audit checkpoint:
+// audit.checkpoint_interval, or zero for its default of one hour
+// (FR-AUD-03).
+func checkpointInterval(cfg *Config) time.Duration {
+	if auditCheckpointInterval != 0 {
+		return auditCheckpointInterval
+	}
+	if cfg == nil {
+		return 0
+	}
+	return cfg.Audit.CheckpointInterval
+}
 
 // Intervals of the WS11 jobs.
 const (
@@ -139,7 +152,7 @@ func plugged(d pluginDeps) (Plugged, error) {
 	var p Plugged
 	// WS9: the audit store receives the outbox (ADR-0016) and serves the
 	// audit events area of the Admin API.
-	auditOpts := audit.Options{Logger: d.logger.With("subsystem", "audit"), Metrics: d.metrics, CheckpointInterval: auditCheckpointInterval}
+	auditOpts := audit.Options{Logger: d.logger.With("subsystem", "audit"), Metrics: d.metrics, CheckpointInterval: checkpointInterval(d.cfg)}
 	if d.cpMetrics != nil {
 		// WS10's metric set owns the counter (ADR-0030).
 		auditOpts.AuditEvents, auditOpts.Metrics = d.cpMetrics.AuditEvents, nil
