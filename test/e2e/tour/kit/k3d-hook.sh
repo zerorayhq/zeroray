@@ -39,6 +39,13 @@
 #     connectivity.dashboard tolerates exactly those replicas for that long.
 #   k3d-hook.sh restart dataplane|controlplane
 #     Rolling restart of the component; returns once the new pods are ready.
+#   k3d-hook.sh audit-verify-anchors
+#     Runs controlplane audit verify-anchors on standard input (an exported
+#     SIEM copy of the signed audit checkpoints) in the control plane
+#     container, as docs/operations/siem.md tells the operator
+#     (siem.checkpoint-anchoring, FR-AUD-03). Prints "status <exit status>"
+#     and then the command's JSON report; it fails only when the command
+#     printed no report (the comparison could not run).
 #   k3d-hook.sh kit-drive-files
 #     Names of the files on the RDP session drives of the kit ray (its state
 #     volume, /var/lib/zeroray/ray/drive/<grant>/), one per line; nothing
@@ -216,6 +223,20 @@ restart() {
   echo "$1 restarted"
 }
 
+audit_verify_anchors() {
+  local out err rc=0
+  err=$(mktemp)
+  out=$(kube -n "$CP_NS" exec -i deploy/zeroray-controlplane -c controlplane -- \
+    controlplane audit verify-anchors - 2>"$err") || rc=$?
+  if [[ "$out" != "{"* ]]; then
+    tail -n 20 "$err" >&2 || true
+    rm -f "$err"
+    hook_die "audit-verify-anchors: no report (exit status $rc)"
+  fi
+  rm -f "$err"
+  printf 'status %d\n%s\n' "$rc" "$out"
+}
+
 kit_drive_files() {
   # docker cp needs no tools in the (distroless) ray image.
   docker cp zeroray-ray-tour-kit-ray-1:/var/lib/zeroray/ray/drive - 2>/dev/null | tar -tf - 2>/dev/null \
@@ -385,6 +406,7 @@ case "${1:-}" in
   dataplane-add) dataplane_add ;;
   dataplane-remove) shift; dataplane_remove "$@" ;;
   restart) shift; restart "$@" ;;
+  audit-verify-anchors) audit_verify_anchors ;;
   kit-drive-files) kit_drive_files ;;
   k8s-operator-ready) k8s_operator_ready ;;
   k8s-application) shift; k8s_application "$@" ;;
@@ -393,5 +415,5 @@ case "${1:-}" in
   k8s-events) shift; k8s_events "$@" ;;
   k8s-delete) shift; k8s_delete "$@" ;;
   run-end) shift; run_end "$@" ;;
-  *) hook_die "unknown command ${1:-(none)}; known: recording-storage, ray-start, ray-kill, ray-stop, dataplane-add, dataplane-remove, restart, kit-drive-files, k8s-operator-ready, k8s-application, k8s-ingress, k8s-ingress-app, k8s-events, k8s-delete, run-end" ;;
+  *) hook_die "unknown command ${1:-(none)}; known: recording-storage, ray-start, ray-kill, ray-stop, dataplane-add, dataplane-remove, restart, audit-verify-anchors, kit-drive-files, k8s-operator-ready, k8s-application, k8s-ingress, k8s-ingress-app, k8s-events, k8s-delete, run-end" ;;
 esac

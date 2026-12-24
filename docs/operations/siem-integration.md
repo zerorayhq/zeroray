@@ -268,5 +268,8 @@ to the tour kit's syslog sink over TLS.
 
 - Receiver examples for syslog-ng and rsyslog, the delivery and checkpoint checks above, and their automated test
   (issue #266) are on `main`.
-- The checkpoint comparison in a full k3d installation (`siem.checkpoint-anchoring` in the feature tour) is planned:
-  checkpoints are hourly and cannot be triggered on demand yet.
+- The checkpoint comparison in a full k3d installation (`siem.checkpoint-anchoring` in the feature tour) is an active
+  feature: it creates a key-value destination to the tour kit's sink, waits up to 8 minutes for the next checkpoint
+  and runs `controlplane audit verify-anchors` on the copy and on an altered copy. Checkpoints are hourly and cannot
+  be triggered on demand, so it passes only once the control plane offers a shorter, configurable checkpoint
+  interval that the k3d installation sets.

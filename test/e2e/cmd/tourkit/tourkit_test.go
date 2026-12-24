@@ -47,6 +47,24 @@ func TestTourKitEchoReflectsHeadersNFRQA02(t *testing.T) {
 	}
 }
 
+func TestTourKitEchoRedirectsFRACC02(t *testing.T) {
+	h := echoHandler(nil, nil)
+	for _, tc := range []struct{ target, host, want string }{
+		{"/kit/redirect/self/kit/echo.json?a=1&b=two", "tour-echo:8080", "http://tour-echo:8080/kit/echo.json?a=1&b=two"},
+		{"/kit/redirect/self/", "tour-echo", "http://tour-echo/"},
+		{"/kit/redirect/self/a%2Fb", "tour-echo", "http://tour-echo/a%2Fb"},
+		{"/kit/redirect/elsewhere", "tour-echo:8080", ElsewhereURL},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+		req.Host = tc.host
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusFound || rec.Header().Get("Location") != tc.want {
+			t.Errorf("%s (Host %s): %d Location %q, want 302 %q", tc.target, tc.host, rec.Code, rec.Header().Get("Location"), tc.want)
+		}
+	}
+}
+
 func TestTourKitEchoWebSocketAndSSENFRQA02(t *testing.T) {
 	srv := httptest.NewServer(echoHandler(nil, nil))
 	defer srv.Close()

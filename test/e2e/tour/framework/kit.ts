@@ -14,14 +14,19 @@ import type { ExistingApp, Profile } from './profile';
  * Runs the profile's kit hook (kit_cmd, capability kit-hook) with a
  * subcommand and its arguments, from the tour's directory, and returns its
  * standard output. env adds variables for this call only, for values that
- * must not appear in a command line. A failure carries the end of standard
+ * must not appear in a command line; input is written to its standard input
+ * (which is otherwise closed at once). A failure carries the end of standard
  * error, which the hooks keep free of secrets. The hook gets the tour's
  * state directory as UXT_STATE_DIR.
  */
-export function kitHook(profile: Pick<Profile, 'kit_cmd'>, args: string[], opts: { env?: Record<string, string>; timeoutMs?: number } = {}): Promise<string> {
+export function kitHook(
+  profile: Pick<Profile, 'kit_cmd'>,
+  args: string[],
+  opts: { env?: Record<string, string>; timeoutMs?: number; input?: string } = {},
+): Promise<string> {
   if (!profile.kit_cmd || profile.kit_cmd === 'none') return Promise.reject(new Error('the profile has no kit hook (kit_cmd)'));
   return new Promise((resolve, reject) => {
-    execFile(
+    const child = execFile(
       'sh',
       ['-c', `${profile.kit_cmd} "$@"`, 'kit-hook', ...args],
       { cwd: tourRoot, env: { ...process.env, UXT_STATE_DIR: stateDir, ...opts.env }, timeout: opts.timeoutMs ?? 360_000, maxBuffer: 1 << 20 },
@@ -30,6 +35,7 @@ export function kitHook(profile: Pick<Profile, 'kit_cmd'>, args: string[], opts:
         else resolve(String(stdout));
       },
     );
+    child.stdin?.end(opts.input ?? '');
   });
 }
 
@@ -210,6 +216,7 @@ export function echoApp(apps: ExistingApp[]): ExistingApp {
 export interface Reflection {
   method: string;
   path: string;
+  query: string;
   host: string;
   tls: boolean;
   headers: Record<string, string[]>;
