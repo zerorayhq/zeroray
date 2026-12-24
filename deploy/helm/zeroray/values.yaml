@@ -148,7 +148,7 @@ controlplane:
   # provider by name ("google-cloud-dns").
   pki:
     acme:
-      # Wait after presenting a DNS-01 record, for example 30s; empty is none.
+      # Wait after presenting the DNS-01 records of an order, for example 30s; empty is none.
       dnsPropagationDelay: ""
       googleCloudDNS:
         project: ""

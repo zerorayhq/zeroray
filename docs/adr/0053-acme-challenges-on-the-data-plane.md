@@ -72,7 +72,7 @@ Two further constraints apply:
    - it upserts the challenge and publishes a revision;
    - it returns once every connected replica reports that revision, or fails after a timeout;
    - WS11 tells the ACME server that the challenge is ready only after the publisher returns;
-   - WS11 deletes the challenge when the authorization is valid, invalid or expired.
+   - WS11 deletes the challenges of an order when all its authorizations are valid, or when the order fails.
 
    `expires_at` is set to the authorization expiry.
 

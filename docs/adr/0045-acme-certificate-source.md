@@ -73,7 +73,10 @@ certificate, or how HTTP-01 and TLS-ALPN-01 responses reach the data planes, whi
    (`422 dns_provider_unknown` otherwise). The reference provider `google-cloud-dns` uses the Cloud DNS v1 REST
    API with a service account key file or Application Default Credentials (scope
    `ndev.clouddns.readwrite`, `golang.org/x/oauth2/google`, BSD-3-Clause) and waits until each change is
-   `done`. `Config.DNSPropagationDelay` adds a fixed wait for providers without such a signal. The service account
+   `done`. `Config.DNSPropagationDelay` adds one fixed wait per order for providers without such a signal. An order
+   publishes the responses to all its authorizations before the CA validates the first, and removes them after the
+   last: a wildcard and its base name share one TXT record, and a CA resolver that cached the first value alone
+   most likely refused the second (Let's Encrypt staging, issue #378). The service account
    needs record-change rights on the base domain zone only (section 11): a custom role with `dns.changes.create`,
    `dns.changes.get`, `dns.resourceRecordSets.list`, `dns.resourceRecordSets.create`,
    `dns.resourceRecordSets.update` and `dns.resourceRecordSets.delete`, bound on that managed zone, not

@@ -7,7 +7,10 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -235,6 +238,94 @@ func TestACMEHTTP01AndTLSALPN01(t *testing.T) {
 	defer pub.mu.Unlock()
 	if len(pub.present) < 2 || !sameMultiset(pub.present, pub.cleaned) || len(pub.http01) != 0 || len(pub.alpn) != 0 {
 		t.Fatalf("challenges presented %v, cleaned %v", pub.present, pub.cleaned)
+	}
+}
+
+// challengeLog records in dns.log when the ACME client asks Pebble to
+// validate a challenge, between the record changes of the mock provider.
+type challengeLog struct {
+	next http.RoundTripper
+	dns  *mockDNS
+}
+
+func (c challengeLog) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/chalZ/") {
+		c.dns.mu.Lock()
+		c.dns.log = append(c.dns.log, "validate")
+		c.dns.mu.Unlock()
+	}
+	return c.next.RoundTrip(r)
+}
+
+// TestACMEDNS01SharedRecord covers FR-CRT-02: a wildcard and its base name
+// are validated through the same TXT record, so both values are published
+// before the CA validates either and stay until it validated both. A
+// resolver of the CA may otherwise answer the second validation from its
+// cache with the first value only.
+func TestACMEDNS01SharedRecord(t *testing.T) {
+	p := startPebble(t)
+	dns := &mockDNS{mgmt: p.mgmt}
+	e, _ := acmeEnv(t, p, func(c *Config, d *Deps) {
+		d.DNSProviders = map[string]DNSProvider{"mock": dns}
+		hc := *p.client
+		hc.Transport = challengeLog{next: hc.Transport, dns: dns}
+		c.ACMEHTTPClient = &hc
+	})
+	if _, err := createACMECert(t, e, []string{"shared.example.com", "*.shared.example.com"},
+		&acmeBody{DirectoryUrl: p.directory, DnsProvider: ptr("mock")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.RenewDueCertificates(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	const rr = "_acme-challenge.shared.example.com."
+	want := []string{"present " + rr, "present " + rr, "validate", "validate", "cleanup " + rr, "cleanup " + rr}
+	if !slices.Equal(dns.log, want) {
+		t.Fatalf("order of DNS changes and validations:\n got %q\nwant %q", dns.log, want)
+	}
+}
+
+// secondFailsDNS publishes the first record and reports an error for the
+// second one although the provider wrote it, as after a timeout.
+type secondFailsDNS struct {
+	mu   sync.Mutex
+	n    int
+	live map[string]bool
+}
+
+func (f *secondFailsDNS) Present(_ context.Context, fqdn, value string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.n++
+	f.live[fqdn+value] = true
+	if f.n == 2 {
+		return errors.New("timed out")
+	}
+	return nil
+}
+
+func (f *secondFailsDNS) CleanUp(ctx context.Context, fqdn, value string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.live, fqdn+value)
+	return ctx.Err()
+}
+
+// TestACMEDNS01CleanUpAfterFailure covers FR-CRT-02: when publishing one of
+// several records fails, the order fails and no value stays in the zone.
+func TestACMEDNS01CleanUpAfterFailure(t *testing.T) {
+	p := startPebble(t)
+	dns := &secondFailsDNS{live: map[string]bool{}}
+	e, _ := acmeEnv(t, p, func(_ *Config, d *Deps) { d.DNSProviders = map[string]DNSProvider{"mock": dns} })
+	if _, err := createACMECert(t, e, []string{"left.example.com", "*.left.example.com"},
+		&acmeBody{DirectoryUrl: p.directory, DnsProvider: ptr("mock")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.RenewDueCertificates(e.ctx); err == nil {
+		t.Fatal("failed order not reported")
+	}
+	if dns.n != 2 || len(dns.live) != 0 {
+		t.Fatalf("%d records published, left behind: %v", dns.n, dns.live)
 	}
 }
 
