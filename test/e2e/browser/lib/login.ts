@@ -36,10 +36,12 @@ export async function completeIdpLogin(page: Page, user: User, totp: TotpFile, p
         await page.goto(`${here.origin}/api/portal/v1/auth/start?${q.toString()}`, { waitUntil: 'domcontentloaded' });
       } catch (err) {
         // The login page's own forward to a single provider can start
-        // between reading the URL and this navigation (seen in WebKit): it
-        // starts the same sign-in, so the loop goes on from wherever the
-        // browser is now.
-        if (!(err instanceof Error && err.message.includes('interrupted by another navigation'))) throw err;
+        // between reading the URL and this navigation (seen in WebKit, and in
+        // Firefox as NS_BINDING_ABORTED): it starts the same sign-in, so the
+        // loop goes on from wherever the browser is now, and the checks above
+        // still fail a sign-in that does not end in a session.
+        const raced = err instanceof Error && (err.message.includes('interrupted by another navigation') || err.message.includes('NS_BINDING_ABORTED'));
+        if (!raced) throw err;
       }
       started = true;
       lastKind = '';
