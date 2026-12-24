@@ -9,8 +9,7 @@
 # Run it as root on the host, from a checkout of the repository whose
 # commit matches the image tag:
 #
-#   sudo DOMAIN=demo.example.com REGISTRY_TOKEN_FILE=/root/zeroray-registry \
-#     deploy/single-node/install.sh
+#   sudo DOMAIN=demo.example.com deploy/single-node/install.sh
 #
 # Rerunning it with the same settings is safe: finished steps are skipped,
 # and a new checkout plus TAG upgrades the installation.
@@ -22,7 +21,8 @@
 #   PUBLIC_IP            address the names resolve to; default: what
 #                        portal.<DOMAIN> resolves to
 #   TAG                  image tag; default: the first 8 characters of the
-#                        checkout's commit (the tag the image schedule uses)
+#                        checkout's commit (published images exist only for
+#                        releases, so set TAG to a release or use IMAGES_DIR)
 #   REGISTRY             image registry path
 #   REGISTRY_TOKEN_FILE  file with "<user>:<token>" for a private registry
 #                        (not needed for the public ghcr.io images or with
@@ -529,8 +529,9 @@ preflight() {
     command -v git >/dev/null || die "git not found: install it or set TAG"
     TAG=$(git -C "$ROOT" rev-parse --short=8 HEAD 2>/dev/null) || die "set TAG (no git checkout to derive it from)"
   fi
-  if [[ -z "$IMAGES_DIR" ]]; then
-    [[ -s "$REGISTRY_TOKEN_FILE" ]] || die "set REGISTRY_TOKEN_FILE to a file with <user>:<deploy token> (or IMAGES_DIR)"
+  # The public ghcr.io images need no credentials; a private registry does.
+  if [[ -z "$IMAGES_DIR" && -n "$REGISTRY_TOKEN_FILE" ]]; then
+    [[ -s "$REGISTRY_TOKEN_FILE" ]] || die "REGISTRY_TOKEN_FILE $REGISTRY_TOKEN_FILE is missing or empty"
     grep -q '^[^:]\+:.\+' "$REGISTRY_TOKEN_FILE" || die "$REGISTRY_TOKEN_FILE must contain <user>:<token>"
   fi
   KEYCLOAK_URL=https://keycloak.$DOMAIN
@@ -902,6 +903,8 @@ registry_access() {
     done
     return 0
   fi
+  # Public images: K3s pulls them without credentials.
+  [[ -n "$REGISTRY_TOKEN_FILE" ]] || return 0
   local want=$K3S_REGISTRIES
   # The token file is read by python itself, never put on a command line.
   ( umask 077
