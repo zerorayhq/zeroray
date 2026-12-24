@@ -75,7 +75,7 @@ type verifiedAccess struct {
 // upgrade, and IF-7 (remote-channel.md section 5) has no close code for a
 // rate limit after the upgrade (429 exists only before it), so the WS6
 // channel currently ends such a channel with 4500. A dedicated mapping
-// needs a WS6 change or a contract change (#356).
+// needs a WS6 change or a contract change (#376).
 //
 // RenewGrant is not limited per user: renewals are paced by the grant's
 // renew_after, not by the client, and every grant being renewed was

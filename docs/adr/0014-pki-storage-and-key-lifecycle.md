@@ -77,7 +77,9 @@ ADR-0009 rotates, and which certificate extensions each role gets.
    replica (default one per 10 seconds, burst 5), in addition to any limit in the data plane. A request
    without a valid client IP is refused, so callers never share one bucket.
    *Amendment (#356):* the first refusal of a lockout writes `system.lockout` (audit-cef-mapping.md section
-   3), then at most one per endpoint, client IP and fixed 60 s window. Each plane audits only its own
+   3), then at most one per endpoint and client IP every 60 s, counted from the previous event. `attempts`
+   counts failed attempts in a separate fixed 60 s window that starts with the client's first request, so an
+   event can report the attempts of part of a window only. Each plane audits only its own
    refusals: the control plane for `/join` and for `/enroll` (relayed to `EnrollmentServer`), the data plane
    for `/enroll` and `/renew` on the tunnel hostname. With the defaults the control plane's bucket for
    `/enroll` is far stricter than the data plane's (5 per second, burst 30), so an enrollment lockout is
