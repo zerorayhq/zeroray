@@ -76,6 +76,19 @@ ADR-0009 rotates, and which certificate extensions each role gets.
 8. **Rate limit.** Enroll and join attempts are limited per client IP with a token bucket per control plane
    replica (default one per 10 seconds, burst 5), in addition to any limit in the data plane. A request
    without a valid client IP is refused, so callers never share one bucket.
+   *Amendment (#356):* the first refusal of a lockout writes `system.lockout` (audit-cef-mapping.md section
+   3), then at most one per endpoint, client IP and fixed 60 s window. Each plane audits only its own
+   refusals: the control plane for `/join` and for `/enroll` (relayed to `EnrollmentServer`), the data plane
+   for `/enroll` and `/renew` on the tunnel hostname. With the defaults the control plane's bucket for
+   `/enroll` is far stricter than the data plane's (5 per second, burst 30), so an enrollment lockout is
+   normally recorded once, by the control plane; a client fast enough to exhaust the data plane's bucket too
+   gets one event from each component (`dataplane` and `controlplane`) per window, and one more per further
+   replica. The events are not merged across planes, because neither plane sees the other's limiter.
+   On the data plane, `/enroll`, `/renew` and the portal each have their own bucket per client IP, so one
+   address gets up to three times the per-IP allowance across them. This is deliberate: many rays and
+   browsers can share one NAT address, and portal use from that address must not block certificate
+   renewal (which would take rays offline) nor the reverse. The stricter control plane bucket still bounds
+   enrollment attempts, and renewal requires a valid ray certificate.
 9. **Self-signed server certificates** use a software ECDSA P-256 key (a server TLS key, not a CA key, so
    section 5.14 allows it), last 90 days and are renewed at two thirds of their lifetime.
 

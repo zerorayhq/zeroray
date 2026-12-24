@@ -48,7 +48,7 @@ func (s *Service) Join(ctx context.Context, req enrollapi.JoinRequest, clientIP 
 	if ok, ref := s.limiter.take(limitKey); !ok {
 		counted = true
 		if ref.lockStart {
-			s.auditJoinLockout(ctx, clientIP, ref)
+			s.auditLockout(ctx, "join", clientIP, "", ref)
 		}
 		return fail("rate_limited", nil, errRateLimited())
 	}
@@ -162,17 +162,24 @@ func (s *Service) Join(ctx context.Context, req enrollapi.JoinRequest, clientIP 
 	}, nil
 }
 
-// auditJoinLockout records system.lockout (IF-8, audit-cef-mapping.md
-// section 3) when the per-IP limiter starts refusing a client of /join:
-// once per client IP and lockoutWindow, with the client IP as source and
-// as the external actor, like the data plane's events for /enroll and
-// /renew. The replica name in the request is not authenticated, so it
-// does not name the actor. attempts is the failed join attempts of the
-// client in the window, this refusal included.
-func (s *Service) auditJoinLockout(ctx context.Context, clientIP string, r refusal) {
+// auditLockout records system.lockout (IF-8, audit-cef-mapping.md
+// section 3) when the control plane's per-IP limiter starts refusing a
+// client of /join or of /enroll (relayed by the data plane): once per
+// endpoint, client IP and lockoutWindow, with the client IP as source and
+// as the external actor. The replica name or hostname in the request is
+// not authenticated, so it does not name the actor. attempts is the failed
+// attempts of the client at the endpoint in the window, this refusal
+// included.
+//
+// Each plane audits only its own refusals (ADR-0014): the data plane's
+// bucket for /enroll is far looser than this one, so with the defaults a
+// lockout of /enroll is recorded here; an attacker fast enough to exhaust
+// the data plane's bucket too gets one event from each (component
+// dataplane and controlplane) per window.
+func (s *Service) auditLockout(ctx context.Context, endpoint, clientIP, requestID string, r refusal) {
 	ip := netip.MustParseAddr(clientIP).Unmap().String()
 	s.auditSystem(ctx, auditEvent{action: "lockout", outcome: "failure",
-		actor: auditRef{Type: "external", ID: ip, Name: "unauthenticated"}, clientIP: clientIP,
-		details: map[string]any{"endpoint": "join", "retry_after_s": r.retryAfter, "attempts": r.failures}})
-	s.log.WarnContext(ctx, "join rate limit lockout", "client_ip", ip, "attempts", r.failures)
+		actor: auditRef{Type: "external", ID: ip, Name: "unauthenticated"}, clientIP: clientIP, requestID: requestID,
+		details: map[string]any{"endpoint": endpoint, "retry_after_s": r.retryAfter, "attempts": r.failures}})
+	s.log.WarnContext(ctx, "rate limit lockout", "endpoint", endpoint, "client_ip", ip, "attempts", r.failures)
 }

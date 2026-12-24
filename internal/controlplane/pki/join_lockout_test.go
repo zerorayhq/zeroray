@@ -4,6 +4,10 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
 	"github.com/zerorayhq/zeroray/internal/platform/problem"
 )
 
@@ -81,4 +85,56 @@ func TestJoinLockoutAuditedOncePerWindow(t *testing.T) {
 		t.Fatalf("%d lockout events after a lockout in a new window, want 3", len(evs))
 	}
 	check(evs[2], "198.51.100.9", 4)
+}
+
+// TestEnrollLockoutAuditedOncePerWindow covers section 8.3, FR-CON-02,
+// FR-AUD-01 and IF-8 (audit-cef-mapping.md section 3, system.lockout) for
+// the control plane's own per-IP limit of /enroll (ADR-0014 decision 8):
+// with the default limit (one per 10 s, burst 5), a client sending one
+// enrollment per second is refused by the control plane long before the
+// data plane's looser limit, and exactly one system.lockout is written per
+// 60 s window, from the control plane, with endpoint enroll, the request
+// ID, and the failed attempts of the window.
+func TestEnrollLockoutAuditedOncePerWindow(t *testing.T) {
+	// The test environment raises the burst; restore the defaults.
+	e := newEnv(t, func(c *Config, _ *Deps) { c.EnrollRate, c.EnrollBurst = 0, 0 })
+	srv := e.s.EnrollmentServer()
+	req := &edgev1.EnrollRequest{Token: "oset_invalid", ClientIp: "203.0.113.20", RequestId: "req-lockout-1"}
+	lockouts := func() []map[string]any { return e.audit.find("lockout", "failure") }
+	refused := 0
+	for window := 1; window <= 3; window++ {
+		for range 60 {
+			switch _, err := srv.Enroll(e.ctx, req); status.Code(err) {
+			case codes.ResourceExhausted:
+				refused++
+			case codes.Unauthenticated: // allowed, then refused as an invalid token
+			default:
+				t.Fatalf("enroll: %v", err)
+			}
+			e.clock.Add(time.Second)
+		}
+		if evs := lockouts(); len(evs) != window {
+			t.Fatalf("%d lockout events after %d windows at 1 request per second, want %d", len(evs), window, window)
+		}
+	}
+	if refused < 100 {
+		t.Fatalf("%d refusals in 180 s at 1 request per second, want most of them refused", refused)
+	}
+	for i, ev := range lockouts() {
+		if ev["class"] != "system" || ev["component"] != "controlplane" {
+			t.Fatalf("event %v, want system.lockout from the control plane", ev)
+		}
+		a := ev["actor"].(map[string]any)
+		if src := ev["source"].(map[string]any); src["ip"] != "203.0.113.20" || a["type"] != "external" || a["id"] != "203.0.113.20" {
+			t.Errorf("actor %v, source %v, want the client IP as external actor and source", a, src)
+		}
+		if ev["request_id"] != "req-lockout-1" {
+			t.Errorf("request_id %v, want the relayed request ID", ev["request_id"])
+		}
+		d := ev["details"].(map[string]any)
+		// Five invalid tokens from the burst or the refill, then the refusal.
+		if d["endpoint"] != "enroll" || d["attempts"] != float64(6) || d["retry_after_s"].(float64) < 1 {
+			t.Errorf("event %d: details %v, want endpoint enroll, attempts 6 and retry_after_s >= 1", i, d)
+		}
+	}
 }

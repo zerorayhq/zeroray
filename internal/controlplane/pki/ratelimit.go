@@ -53,14 +53,8 @@ func newIPLimiter(every time.Duration, burst int, now func() time.Time) *ipLimit
 	return &ipLimiter{every: every, burst: burst, now: now, buckets: map[string]*bucket{}}
 }
 
-// allow takes one token for key. An empty key shares one bucket.
-func (l *ipLimiter) allow(key string) bool {
-	ok, _ := l.take(key)
-	return ok
-}
-
-// take takes one token for key. When none is available it counts the
-// refusal as a failed attempt and describes it.
+// take takes one token for key; an empty key shares one bucket. When none
+// is available it counts the refusal as a failed attempt and describes it.
 func (l *ipLimiter) take(key string) (bool, refusal) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
