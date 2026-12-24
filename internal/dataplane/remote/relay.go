@@ -257,7 +257,7 @@ func (c *channel) browserLoop() {
 		}
 		if err := c.writeStream(out...); err != nil {
 			if c.ctx.Err() == nil {
-				c.finish(endTargetDown)
+				c.streamEnded(endTargetDown)
 			}
 			return
 		}
@@ -290,9 +290,9 @@ func (c *channel) serverLoop(stream net.Conn) {
 			flush()
 			if c.ctx.Err() == nil {
 				if errors.Is(err, io.EOF) {
-					c.finish(endTargetClosed)
+					c.streamEnded(endTargetClosed)
 				} else {
-					c.finish(endTargetDown)
+					c.streamEnded(endTargetDown)
 				}
 			}
 			return
@@ -317,8 +317,13 @@ func (c *channel) serverLoop(stream net.Conn) {
 			}
 			continue
 		}
-		if in.Opcode == "error" {
+		switch in.Opcode {
+		case "error":
 			c.noteTargetError(in)
+		case "disconnect":
+			c.mu.Lock()
+			c.targetDisconnected = true
+			c.mu.Unlock()
 		}
 		if rec != nil {
 			rec.Server(in)

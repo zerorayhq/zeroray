@@ -52,7 +52,7 @@ features:
     spec: scenarios/remote-sessions/prompted-credentials.spec.ts
 
   - id: remote-sessions.clipboard-and-files
-    title: Clipboard and file transfer follow the application's switches
+    title: Clipboard and file transfer follow the application's switches, also for a modified client
     requirements: [FR-ACC-05]
     status: active
     level: full
@@ -63,8 +63,64 @@ features:
     given: The kit's RDP target with the secrets file's remote_target account stored in the run-scoped application (the RDP target shows its own login screen when no account is given); the kit hook lists the files on the kit ray's session drives (kit-drive-files). The feature runs without a trace.
     steps:
       - System Administrator publishes the kit's RDP target with clipboard and file transfer switched as in the row, and Policy Administrator assigns it the existing application's policy.
-      - The allowed user opens it, sends clipboard text and uploads a file.
+      - The allowed user opens it; with the switches on, sends clipboard text and uploads a file with the portal's controls. In both rows the feature then acts as a modified client on the session's own channel (IF-7) and sends a clipboard stream, a file upload and a put into a shared drive, each with data.
     expect:
-      - With the switches off neither control is offered (dropping instructions a client sends anyway is covered by the data plane's filter tests, TestBrowserFilterDropsDisabledTransfers_FR_ACC_05).
-      - With them on both controls work, the session stays open and the uploaded file arrives on the session drive. The target's clipboard is not read back, because the RDP target image has no clipboard tool.
+      - With the switches off neither control is offered, the data plane refuses each stream the modified client opens with ack 771, neither file reaches a session drive, and the display keeps updating.
+      - With them on both controls work, the session stays open and the uploaded file arrives on the session drive; the file the modified client sent arrives there too, so the sender works (positive control). The target's clipboard is not read back here, because the RDP target image has no clipboard tool (see remote-sessions.clipboard-from-target).
     spec: scenarios/remote-sessions/clipboard-and-files.spec.ts
+
+  - id: remote-sessions.clipboard-from-target
+    title: Text copied on the target reaches the browser only when the clipboard is switched on
+    requirements: [FR-ACC-05]
+    status: active
+    level: full
+    roles: [system-admin, policy-admin, user-allowed]
+    needs: [existing-remote-app, target-account]
+    covers: {}
+    matrix: { switch: [off, on] }
+    given: A run-scoped SSH application on the existing SSH application's target with the secrets file's remote_target account stored. guacd's terminal copies a mouse selection to the clipboard, so the target needs no clipboard tool. The feature runs without a trace.
+    steps:
+      - System Administrator publishes the SSH target with the clipboard switched as in the row and file transfer off, and Policy Administrator assigns it the existing application's policy.
+      - The allowed user opens it, and a marker is typed on the target.
+      - The screen with the marker is selected with the mouse on the session's channel, in both rows the same way.
+    expect:
+      - With the switch on the marker arrives in a clipboard stream and the portal's clipboard panel shows it (positive control).
+      - With it off no clipboard stream reaches the browser, the portal offers no clipboard, and the display keeps updating.
+    spec: scenarios/remote-sessions/clipboard-from-target.spec.ts
+
+  - id: remote-sessions.forged-handshake
+    title: Handshake instructions sent during a live session change neither the target nor the parameters
+    requirements: [FR-ACC-06]
+    status: active
+    level: full
+    roles: [system-admin, policy-admin, user-allowed]
+    needs: [existing-remote-app, target-account]
+    covers: {}
+    given: A run-scoped SSH application on the existing SSH application's target with the remote_target account stored, clipboard on (to read the terminal) and file transfer off. The feature runs without a trace.
+    steps:
+      - System Administrator publishes the SSH target, and Policy Administrator assigns it the existing application's policy.
+      - The allowed user opens it, and the target's host name is printed in the terminal and read back through the clipboard.
+      - As a modified client, the feature sends select, args, a handshake size, audio, video, image, timezone, name and connect to another host on the session's channel, argv streams for hostname and enable-sftp, required and error.
+    expect:
+      - Both argv streams are refused with ack 771, no args, ready, required, error or filesystem instruction follows, the display keeps updating and the channel stays open.
+      - The host name read again after the forgery is the one read before.
+    spec: scenarios/remote-sessions/forged-handshake.spec.ts
+
+  - id: remote-sessions.revocation-ends-session
+    title: Terminating the user's session or changing the policy ends an open remote session within 10 seconds
+    requirements: [FR-IDN-07, FR-POL-07, FR-ACC-03]
+    status: active
+    level: full
+    roles: [system-admin, policy-admin, user-allowed]
+    needs: [existing-remote-app, target-account]
+    covers:
+      operations: [terminateSession, assignApplicationPolicy]
+    matrix: { cause: [terminate, policy-change] }
+    given: A run-scoped SSH application on the existing SSH application's target with the remote_target account stored and the existing application's policy. The time runs from just before the Admin API request to the moment the page reports the channel's close. The feature runs without a trace.
+    steps:
+      - System Administrator publishes the SSH target, and Policy Administrator assigns it the existing application's policy.
+      - The allowed user opens it in a fresh portal session and the display updates.
+      - Through the Admin API, System Administrator terminates the user's portal session (row terminate), or Policy Administrator assigns the application a run-scoped policy that allows nobody (row policy-change).
+    expect:
+      - The channel closes with 4403 (revoked) within 10 seconds of the Admin API call, and the measured time is logged; in row policy-change the portal shows the end reason revoked. The 2-second share from the data plane's receipt of the revocation is covered by TestRevocationEndsSessionWithin2s_FR_ACC_03.
+    spec: scenarios/remote-sessions/revocation-ends-session.spec.ts

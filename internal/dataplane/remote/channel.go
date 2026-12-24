@@ -51,6 +51,9 @@ const (
 	defaultPendingWait    = 10 * time.Second
 	defaultIdleTimeout    = 15 * time.Minute
 	renewRetry            = 5 * time.Second
+	// revocationRace bounds how long a stream that ended without a clean
+	// end waits for a revocation the ray may have applied first.
+	revocationRace = time.Second
 )
 
 // Close codes of IF-7 section 5.
@@ -180,6 +183,9 @@ type channel struct {
 	// ADR-0029 decision 6). A session that then ends is a target failure.
 	targetErr    string
 	targetStatus int
+	// targetDisconnected is set when the ray relayed guacd's `disconnect`:
+	// a stream that closes after it ended normally.
+	targetDisconnected bool
 	// promptLogged is set once a dropped `required` was logged.
 	promptLogged bool
 	ended        chan struct{}
@@ -214,6 +220,31 @@ func (c *channel) finish(e endState) {
 	}
 	c.mu.Unlock()
 	c.cancel()
+}
+
+// streamEnded ends the channel because the ray stream closed or failed.
+// The ray enforces grant revocation too (FR-CON-04) and may close the
+// stream a moment before the data plane applies the same revocation; IF-3
+// carries no reason for that close. So a stream that ends without guacd's
+// `disconnect` or an `error` waits up to revocationRace for a revocation
+// (or a grant expiry) to end the channel first, and the browser sees 4403
+// instead of a target close (IF-7 section 5, FR-ACC-03, FR-POL-07). A
+// revocation applied during the wait ends the channel at once, so the
+// 2 seconds from its receipt still hold.
+func (c *channel) streamEnded(e endState) {
+	c.mu.Lock()
+	clean := c.targetDisconnected || c.targetStatus != 0
+	c.mu.Unlock()
+	if !clean {
+		t := time.NewTimer(revocationRace)
+		defer t.Stop()
+		select {
+		case <-c.ended:
+			return
+		case <-t.C:
+		}
+	}
+	c.finish(e)
 }
 
 func (c *channel) endState() endState {

@@ -284,6 +284,47 @@ func TestRevocationEndsSessionWithin2s_FR_ACC_03(t *testing.T) {
 	}
 }
 
+// The ray enforces the same revocation and can close the stream a moment
+// before the data plane applies it (policy change while a session is
+// open). The channel still ends as revoked (4403), not as a target close,
+// and within 2 seconds of the revocation's receipt (FR-ACC-03, FR-POL-07).
+func TestRevocationAfterRayClosedStreamEndsAsRevoked_FR_ACC_03_FR_POL_07(t *testing.T) {
+	hs := newHarness(t, edgev1.RecordingMode_RECORDING_MODE_OFF)
+	b := hs.connect()
+	hs.conn.close(t)
+	time.Sleep(100 * time.Millisecond)
+	start := time.Now()
+	hs.h.ApplyRevocations([]*edgev1.Revocation{{Target: &edgev1.Revocation_ApplicationId{ApplicationId: testAppID}, Reason: edgev1.RevocationReason_REVOCATION_REASON_POLICY_CHANGED}})
+	ce := b.closed(revocationGrace)
+	if ce.Code != CloseForbidden {
+		t.Fatalf("close %v, want %d", ce, CloseForbidden)
+	}
+	if d := time.Since(start); d > revocationGrace {
+		t.Fatalf("closed after %s", d)
+	}
+	waitFor(t, func() bool { return len(hs.events("session_end")) == 1 })
+	if r := hs.events("session_end")[0]["details"].(map[string]any)["reason"]; r != "revoked" {
+		t.Fatalf("reason %v", r)
+	}
+}
+
+// A target that ends normally (guacd's `disconnect`, then the stream
+// closes) is not held back by the wait for a revocation (FR-ACC-03).
+func TestCleanTargetEndIsNotDelayed_FR_ACC_03(t *testing.T) {
+	hs := newHarness(t, edgev1.RecordingMode_RECORDING_MODE_OFF)
+	b := hs.connect()
+	hs.conn.send(t, guac.New("disconnect"))
+	b.expect("disconnect")
+	start := time.Now()
+	hs.conn.close(t)
+	if ce := b.closed(revocationGrace); ce.Code != CloseNormal {
+		t.Fatalf("close %v, want %d", ce, CloseNormal)
+	}
+	if d := time.Since(start); d >= revocationRace/2 {
+		t.Fatalf("clean close took %s", d)
+	}
+}
+
 // A grant renewal that is denied ends the session with 4403.
 func TestRenewalDenyEndsSession_FR_ACC_03(t *testing.T) {
 	hs := newHarness(t, edgev1.RecordingMode_RECORDING_MODE_OFF)
