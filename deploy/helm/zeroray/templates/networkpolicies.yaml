@@ -11,6 +11,7 @@ and each flow is opened from the side that initiates it:
   CloudNativePG instances  -> each other 5432, Kubernetes API; operator -> instances 8000
   control plane            -> bundled object      9000 (test dependency)
                               store (MinIO)
+  control plane            -> Kubernetes API        only with imported TLS Secrets
   control plane            -> identity provider,  configurable external ports (443)
                               ACME, SIEM, webhooks
   user browser             -> bundled Keycloak    8080 (test dependency)
@@ -269,6 +270,25 @@ spec:
         - podSelector:
             matchLabels:
               {{- $acmeSel | nindent 14 }}
+    {{- end }}
+    {{- if (include "zeroray.cp.kubernetesSecrets" . | fromJson).refs }}
+    {{- with .Values.controlplane.networkPolicy.apiServerEgressPorts }}
+    # The Kubernetes API server, to read the imported TLS Secrets
+    # (pki.kubernetes_secrets). Without apiServerEgressTo these ports are
+    # open to any address.
+    - ports:
+        {{- range . }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+      {{- with $.Values.controlplane.networkPolicy.apiServerEgressTo }}
+      to:
+        {{- range . }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      {{- end }}
+    {{- end }}
     {{- end }}
     {{- $hsm := .Values.controlplane.pkcs11 }}
     {{- if and $hsm.enabled (not $hsm.initSoftHSM) ($hsm.networkEgress | default dict).ports }}

@@ -36,15 +36,14 @@ configuration is needed.
 
    ```sh
    umask 077
-   cat > .env <<'ENV'
-   ZERORAY_DATAPLANE_URL=https://tunnel.<base-domain>
-   ZERORAY_ENROLLMENT_TOKEN=<token from step 2>
-   ZERORAY_RAY_TAG=<release version without the leading v, for example 0.1.0>
-   ENV
+   cp .env.example .env
+   # edit .env: ZERORAY_DATAPLANE_URL=https://tunnel.<base-domain>,
+   # ZERORAY_ENROLLMENT_TOKEN=<token from step 2>, ZERORAY_RAY_TAG=<release version without the leading v>
    docker compose up -d
    ```
 
-   The directory ships no `.env` template; Compose reads these variables from `.env` next to `compose.yaml`.
+   Compose reads these variables from `.env` next to `compose.yaml`; [`.env.example`](../../deploy/ray/.env.example)
+   lists every variable the shipped Compose files use, with placeholders.
    `ZERORAY_DATAPLANE_URL` must be `https://` plus the tunnel host (an optional port, no path); the ray refuses
    anything else at start. `ZERORAY_RAY_TAG` defaults to `0.1.0` and `ZERORAY_RAY_IMAGE` to
    `ghcr.io/zerorayhq/zeroray/ray`; set them to the release you run (the images on `ghcr.io` are public; log in
@@ -132,8 +131,6 @@ protocol version (section 6.3).
 
 ## Status
 
-- The comment at the top of `deploy/ray/compose.yaml` still names a `.env.example` file that the directory does
-  not contain; create `.env` as in step 3.
 - The shipped `deploy/ray/compose.yaml` has no `stop_grace_period`, so Docker cuts the 30-second drain
   short at 10 seconds (requested from WS12 on #116).
 - SSH host keys are pinned on first use (ADR-0050): the ray reports a target's host key at the first SSH

@@ -122,6 +122,15 @@
 {{- end }}
 {{- $extra := tpl (toYaml $cp.config) . | fromYaml }}
 {{- $cfg = mustMergeOverwrite $cfg $extra }}
+{{- /* TLS Secrets imported as server certificates (pki.kubernetes_secrets,
+     FR-CRT-03, issue #385): the control plane reads them through the
+     Kubernetes API with its own service account, allowed to get exactly
+     these Secrets. */}}
+{{- $k8sSecrets := (include "zeroray.cp.kubernetesSecrets" . | fromJson).refs | default list }}
+{{- if $k8sSecrets }}
+{{- if not $cfg.pki }}{{ $_ := set $cfg "pki" dict }}{{ end }}
+{{- $_ := set $cfg.pki "kubernetes_secrets" $k8sSecrets }}
+{{- end }}
 {{- /* The migrate init container (ADR-0073) runs unless controlplane.config
      turns automatic migrations off (database.migrate: false). */}}
 {{- $migrate := and $dbEnabled (get ($cfg.database | default dict) "migrate") }}
@@ -181,6 +190,56 @@ spec:
     requests:
       storage: {{ $cp.pkcs11.storage.size }}
 {{- end }}
+{{- if $k8sSecrets }}
+---
+# Kubernetes API identity of the control plane container, only for
+# pki.kubernetes_secrets (FR-CRT-03): it may get the listed Secrets and
+# nothing else. The token is mounted into that container alone.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "zeroray.cp.name" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+automountServiceAccountToken: false
+{{- $byNs := dict }}
+{{- range $k8sSecrets }}
+{{- $parts := splitList "/" . }}
+{{- $_ := set $byNs (index $parts 0) (append (get $byNs (index $parts 0) | default list) (index $parts 1)) }}
+{{- end }}
+{{- range $secretNs := keys $byNs | sortAlpha }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ printf "zeroray-cp-read-tls-%s" $ns | trunc 63 | trimSuffix "-" }}
+  namespace: {{ $secretNs }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: {{ get $byNs $secretNs | sortAlpha | toJson }}
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ printf "zeroray-cp-read-tls-%s" $ns | trunc 63 | trimSuffix "-" }}
+  namespace: {{ $secretNs }}
+  labels:
+    {{- include "zeroray.labels" $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ printf "zeroray-cp-read-tls-%s" $ns | trunc 63 | trimSuffix "-" }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "zeroray.cp.name" $ }}
+    namespace: {{ $ns }}
+{{- end }}
+{{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -235,6 +294,9 @@ spec:
         checksum/config: {{ print (toYaml $cfg) ($roots.pem | default "") | sha256sum | trunc 16 }}
     spec:
       {{- include "zeroray.imagePullSecrets" . | nindent 6 }}
+      {{- if $k8sSecrets }}
+      serviceAccountName: {{ include "zeroray.cp.name" . }}
+      {{- end }}
       automountServiceAccountToken: false
       enableServiceLinks: false
       terminationGracePeriodSeconds: 30
@@ -471,6 +533,13 @@ spec:
               mountPath: /etc/zeroray/tls/api
               readOnly: true
             {{- end }}
+            {{- if $k8sSecrets }}
+            # Only this container gets Kubernetes API credentials, for
+            # pki.kubernetes_secrets.
+            - name: kube-api-access
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+            {{- end }}
             {{- if $softhsm }}
             - name: config
               mountPath: /etc/zeroray/softhsm/softhsm2.conf
@@ -628,6 +697,20 @@ spec:
           secret:
             secretName: {{ $tlsSecret }}
             defaultMode: 0440
+        {{- end }}
+        {{- if $k8sSecrets }}
+        - name: kube-api-access
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
         {{- end }}
         {{- if $softhsm }}
         - name: token

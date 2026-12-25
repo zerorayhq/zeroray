@@ -1,0 +1,2 @@
+# The repository ignores .env files; the template ships (issue #385).
+!.env.example

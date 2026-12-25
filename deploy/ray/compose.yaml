@@ -3,7 +3,7 @@
 # The ray only dials out: it needs outbound TCP 443 to the data plane
 # and its own network path to the targets of its group. It publishes no port.
 #
-#   cp .env.example .env    # set ZERORAY_DATAPLANE_URL and ZERORAY_ENROLLMENT_TOKEN
+#   umask 077 && cp .env.example .env    # set ZERORAY_DATAPLANE_URL, ZERORAY_ENROLLMENT_TOKEN, ZERORAY_RAY_TAG
 #   docker compose up -d
 #
 # The enrollment token is single use and valid for 24 hours. After the first

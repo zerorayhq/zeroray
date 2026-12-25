@@ -335,7 +335,7 @@ export const roMD: Record<MessageKey, string> = {
   "hint.adminClient": "Un client separat pentru autentificarea administratorilor prin acest furnizor. Lăsați gol pentru a nu permite autentificarea administratorilor.",
   "hint.auditClasses": "Se trimit doar intrările din aceste clase.",
   "hint.breakGlass": "Un cont local de administrator de sistem pentru situații de urgență. Fiecare utilizare este auditată.",
-  "hint.caBundle": "Lăsați gol pentru a folosi încrederea implicită din setări.",
+  "hint.caBundle": "Rădăcinile de sistem ale ray-ului și rădăcina ACME privată sunt întotdeauna de încredere. Gol: se aplică în plus încrederea implicită pentru ținte HTTPS din setări; certificatele introduse aici o înlocuiesc pentru această aplicație.",
   "hint.claimGroups": "Claim-ul care conține ID-urile grupurilor utilizatorului.",
   "hint.credentialsMode": "„Întreabă utilizatorul” le cere de fiecare dată; datele stocate sunt păstrate criptat și nu ajung niciodată în browser.",
   "hint.defaultTtl": "Cât timp este păstrat în cache un verdict de permitere sau refuz când sistemul extern nu trimite o durată.",

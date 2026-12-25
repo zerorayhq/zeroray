@@ -334,7 +334,7 @@ export const it: Record<MessageKey, string> = {
   "hint.adminClient": "Un client separato per l'accesso amministrativo tramite questo provider. Lascia vuoto per non consentire l'accesso amministrativo.",
   "hint.auditClasses": "Vengono inviate solo le voci di queste classi.",
   "hint.breakGlass": "Un account locale di amministratore di sistema per le emergenze. Ogni utilizzo viene registrato nell'audit.",
-  "hint.caBundle": "Lascia vuoto per usare l'attendibilità predefinita delle impostazioni.",
+  "hint.caBundle": "Le radici di sistema del ray e la radice ACME privata sono sempre attendibili. Vuoto: vale anche l'attendibilità predefinita per destinazioni HTTPS delle impostazioni; i certificati inseriti qui la sostituiscono per questa applicazione.",
   "hint.claimGroups": "Il claim che contiene gli ID dei gruppi dell'utente.",
   "hint.credentialsMode": "«Chiedi all'utente» le richiede ogni volta; con le credenziali memorizzate queste vengono conservate cifrate e non raggiungono mai il browser.",
   "hint.defaultTtl": "Per quanto tempo un verdetto di consenso o rifiuto resta in cache se il sistema esterno non invia una durata.",
