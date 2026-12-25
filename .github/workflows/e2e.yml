@@ -269,10 +269,19 @@ jobs:
         continue-on-error: true
         env:
           ZERORAY_REQUIRE_HELM: "1"
+          # Every test removes its own containers (t.Cleanup). The reaper
+          # container (Ryuk) only guards against crashed test binaries, which
+          # an ephemeral runner does not need, and parallel test packages can
+          # race on a reaper that is shutting down ("wait for reaper ...:
+          # unexpected container status removing"), which failed the
+          # v1.0.0-rc.3 release gate.
+          TESTCONTAINERS_RYUK_DISABLED: 'true'
         run: make test TEST_JSON=bin/ci/go-test.json
       - name: PKCS#11 tests against SoftHSM2
         id: pkcs11
         continue-on-error: true
+        env:
+          TESTCONTAINERS_RYUK_DISABLED: 'true'
         run: make test-pkcs11 PKCS11_TEST_JSON=bin/ci/go-test-pkcs11.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

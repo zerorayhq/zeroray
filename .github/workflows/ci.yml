@@ -63,8 +63,18 @@ jobs:
       # CI set, the PostgreSQL tests fail instead of skipping without Docker.
       - name: Unit and contract tests
         run: make test TEST_JSON=bin/ci/go-test.json
+        env:
+        # Every test removes its own containers (t.Cleanup). The reaper
+        # container (Ryuk) only guards against crashed test binaries, which
+        # an ephemeral runner does not need, and parallel test packages can
+        # race on a reaper that is shutting down ("wait for reaper ...:
+        # unexpected container status removing"), which failed the
+        # v1.0.0-rc.3 release gate.
+          TESTCONTAINERS_RYUK_DISABLED: 'true'
       - name: PKCS#11 tests against SoftHSM2
         run: make test-pkcs11 PKCS11_TEST_JSON=bin/ci/go-test-pkcs11.json
+        env:
+          TESTCONTAINERS_RYUK_DISABLED: 'true'
       - name: Build
         run: |
           make build
