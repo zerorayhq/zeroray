@@ -166,20 +166,48 @@ chmod 755 "$B/install.sh"
 
 # pull <archive name> <repository:tag> [pinned index digest]: one platform
 # of the image. The tag names the image after the import; what is packed is
-# checked against the digest: the pin, or for ZeroRay images the digest
-# the tag pointed at when the build started. The config digest of the
-# platform image under that digest must equal the one in the archive, so a
-# tag re-pushed in between fails the build.
+# the digest: the pin, or for ZeroRay images the digest the tag pointed at
+# when the build started. A pinned third-party image is pulled by its pin,
+# never by its tag, because upstream tags are re-pushed when the base image
+# is rebuilt (docker.io/library/postgres:16.16-alpine was, between the
+# v1.0.0-rc.2 tag and its release run). The config digest of the platform
+# image under that digest must equal the one in the archive, so an image
+# that changed while it was pulled fails the build.
 printf '# archive reference manifest-digest config-digest\n' > "$B/images/images.txt"
 pull() {
-  local file=$1 ref=$2 pin=${3:-} digest manifest config packed
-  digest=$(crane digest "$ref") || die "cannot resolve $ref (published tag? registry credentials?)"
-  [[ -z "$pin" || "$digest" == "$pin" ]] || die "$ref is $digest, but the pin is $pin (re-pushed tag?)"
+  local file=$1 ref=$2 pin=${3:-} digest manifest config packed now
+  if [[ -n "$pin" ]]; then
+    digest=$pin
+    now=$(crane digest "$ref" 2>/dev/null) || now=""
+    [[ -z "$now" || "$now" == "$pin" ]] || log "note: $ref now points at $now; packing the pin $pin"
+  else
+    digest=$(crane digest "$ref") || die "cannot resolve $ref (published tag? registry credentials?)"
+  fi
   manifest=$(crane digest --platform "linux/$ARCH" "${ref%:*}@$digest") || die "no linux/$ARCH image in ${ref%:*}@$digest"
   config=$(crane manifest --platform "linux/$ARCH" "${ref%:*}@$digest" | python3 -c 'import json,sys; print(json.load(sys.stdin)["config"]["digest"])') \
     || die "cannot read the manifest of ${ref%:*}@$digest"
   log "image $ref ($ARCH, $manifest)"
-  crane pull --platform "linux/$ARCH" "$ref" "$B/images/$file.tar" || die "cannot pull $ref"
+  crane pull --platform "linux/$ARCH" "${ref%:*}@$digest" "$B/images/$file.tar" || die "cannot pull ${ref%:*}@$digest"
+  # A pull by digest writes no tag into the archive; name it ref, as a pull
+  # by tag would, so that the import names the image ref.
+  python3 - "$B/images/$file.tar" "$ref" <<'PY' || die "cannot tag $file.tar as $ref"
+import io, json, os, sys, tarfile
+path, ref = sys.argv[1], sys.argv[2]
+tmp = path + ".tmp"
+with tarfile.open(path) as src, tarfile.open(tmp, "w", format=tarfile.GNU_FORMAT) as dst:
+    for m in src.getmembers():
+        data = src.extractfile(m) if m.isfile() else None
+        if m.name == "manifest.json":
+            doc = json.load(data)
+            if len(doc) != 1:
+                sys.exit("expected one image in %s, found %d" % (path, len(doc)))
+            doc[0]["RepoTags"] = [ref]
+            raw = json.dumps(doc).encode()
+            m.size = len(raw)
+            data = io.BytesIO(raw)
+        dst.addfile(m, data)
+os.replace(tmp, path)
+PY
   packed=$(tar -xOf "$B/images/$file.tar" manifest.json | python3 -c '
 import json, re, sys
 cfg = json.load(sys.stdin)[0]["Config"]
