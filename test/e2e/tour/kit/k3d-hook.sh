@@ -21,6 +21,8 @@
 #     Prints the host name of that ray's sample web target, the name that
 #     target (traefik/whoami) puts in its answers as "Hostname:", so that an
 #     answer maps to the ray that carried it.
+#   k3d-hook.sh ray-logs <name>
+#     Prints the last 200 lines of that ray's log, for failure reports.
 #   k3d-hook.sh ray-kill <name>
 #     Kills that ray's container at once, as a crash would; its target stays.
 #   k3d-hook.sh ray-stop <name>
@@ -151,6 +153,10 @@ ray() {
       ;;
     target-host)
       docker inspect -f '{{.Config.Hostname}}' "zeroray-ray-$name-target-web-1" || hook_die "no sample web target for ray $name"
+      ;;
+    logs)
+      # The end of the ray's log, for a failure report (tunnel spread, ADR-0080).
+      docker logs --timestamps --tail 200 "zeroray-ray-$name-ray-1" 2>&1 || hook_die "no ray container for $name"
       ;;
     kill)
       docker kill "zeroray-ray-$name-ray-1" >/dev/null || hook_die "could not kill ray $name"
@@ -402,7 +408,7 @@ run_end() {
 
 case "${1:-}" in
   recording-storage) shift; recording_storage "$@" ;;
-  ray-start|ray-kill|ray-stop|ray-target-host) verb=${1#ray-}; shift; ray "$verb" "${1:-}" ;;
+  ray-start|ray-kill|ray-stop|ray-logs|ray-target-host) verb=${1#ray-}; shift; ray "$verb" "${1:-}" ;;
   dataplane-add) dataplane_add ;;
   dataplane-remove) shift; dataplane_remove "$@" ;;
   restart) shift; restart "$@" ;;
@@ -415,5 +421,5 @@ case "${1:-}" in
   k8s-events) shift; k8s_events "$@" ;;
   k8s-delete) shift; k8s_delete "$@" ;;
   run-end) shift; run_end "$@" ;;
-  *) hook_die "unknown command ${1:-(none)}; known: recording-storage, ray-start, ray-kill, ray-stop, dataplane-add, dataplane-remove, restart, audit-verify-anchors, kit-drive-files, k8s-operator-ready, k8s-application, k8s-ingress, k8s-ingress-app, k8s-events, k8s-delete, run-end" ;;
+  *) hook_die "unknown command ${1:-(none)}; known: recording-storage, ray-start, ray-kill, ray-stop, ray-logs, ray-target-host, dataplane-add, dataplane-remove, restart, audit-verify-anchors, kit-drive-files, k8s-operator-ready, k8s-application, k8s-ingress, k8s-ingress-app, k8s-events, k8s-delete, run-end" ;;
 esac

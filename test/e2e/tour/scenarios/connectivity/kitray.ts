@@ -94,12 +94,28 @@ export async function waitOnEveryReplica(api: AdminApi, group: string, n = 1, ti
   let online: Ray[] = [];
   let missing = '';
   let replicas: string[] = [];
-  await expect
+  let polls = 0;
+  let lastError = '';
+  // expect.poll formats its message once, before the first poll, so the
+  // state of the last poll is reported here instead.
+  const poll = expect
     .poll(
       async () => {
-        replicas = (await api.list<{ name: string; state: string }>('/dataplanes')).filter((d) => d.state === 'online').map((d) => d.name);
+        polls++;
+        let reps: string[];
+        let rays: Ray[];
+        try {
+          reps = (await api.list<{ name: string; state: string }>('/dataplanes')).filter((d) => d.state === 'online').map((d) => d.name);
+          rays = (await raysOf(api, group)).filter((r) => r.state === 'online');
+        } catch (e) {
+          lastError = String(e);
+          throw e;
+        }
+        lastError = '';
+        // All of one poll's state is kept together, for the timeout report.
+        replicas = reps;
+        online = rays;
         const need = Math.min(replicas.length, kitRayTunnels);
-        online = (await raysOf(api, group)).filter((r) => r.state === 'online');
         const gaps = online.flatMap((r) => {
           const held = new Set((r.tunnels ?? []).map((t) => t.dataplane_replica).filter((d) => replicas.includes(d)));
           return held.size < need ? [`${r.name} on ${[...held].sort().join(', ') || 'no online replica'} (needs ${need})`] : [];
@@ -107,9 +123,20 @@ export async function waitOnEveryReplica(api: AdminApi, group: string, n = 1, ti
         missing = gaps.join('; ');
         return replicas.length > 0 && online.length >= n && gaps.length === 0;
       },
-      { timeout, intervals: [1_000], message: `online rays of the run-scoped group with tunnels to min(online data plane replicas, ${kitRayTunnels}) distinct replicas (${missing || 'none missing'})` },
+      { timeout, intervals: [1_000], message: `online rays of the run-scoped group with tunnels to min(online data plane replicas, ${kitRayTunnels}) distinct replicas` },
     )
     .toBe(true);
+  try {
+    await poll;
+  } catch (err) {
+    const state = online.map((r) => `${r.name}: ${(r.tunnels ?? []).map((t) => `${t.dataplane_replica} since ${t.connected_since}`).join(', ') || 'no tunnels'}`).join('; ');
+    throw new Error(
+      `last complete of ${polls} polls: online replicas [${[...replicas].sort().join(', ')}], ${online.length} of ${n} rays online` +
+        `${missing ? `, missing: ${missing}` : ''}; tunnels: ${state || 'none'}` +
+        `${lastError ? `\nthe last poll failed: ${lastError}` : ''}\n${(err as Error).message}`,
+      { cause: err },
+    );
+  }
   if (replicas.length > kitRayTunnels) {
     console.log(`tour: ${replicas.length} online data plane replicas, more than the ${kitRayTunnels} tunnels per ray; a replica may not reach every ray of the group`);
   }
