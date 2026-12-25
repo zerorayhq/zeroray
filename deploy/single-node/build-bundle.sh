@@ -188,8 +188,8 @@ pull() {
     || die "cannot read the manifest of ${ref%:*}@$digest"
   log "image $ref ($ARCH, $manifest)"
   crane pull --platform "linux/$ARCH" "${ref%:*}@$digest" "$B/images/$file.tar" || die "cannot pull ${ref%:*}@$digest"
-  # A pull by digest writes no tag into the archive; name it ref, as a pull
-  # by tag would, so that the import names the image ref.
+  # A pull by digest writes no tag, or a placeholder, into the archive; name
+  # it ref, as a pull by tag would, so that the import names the image ref.
   python3 - "$B/images/$file.tar" "$ref" <<'PY' || die "cannot tag $file.tar as $ref"
 import io, json, os, sys, tarfile
 path, ref = sys.argv[1], sys.argv[2]
