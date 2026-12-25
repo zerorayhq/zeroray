@@ -56,7 +56,14 @@ feature('connectivity.ray-failover', async ({ admin, user, apps, profile, name, 
   };
 
   const before = await step(1, async () => {
-    const rays = await waitOnEveryReplica(sys.api, group, 2, 120_000);
+    const rays = await waitOnEveryReplica(sys.api, group, 2, 120_000).catch(async (err: unknown) => {
+      // The rays' own view of their tunnels (redials, refusals) for the report.
+      for (const [label, name] of [['A', rayA], ['B', rayB]] as const) {
+        const log = await kitHook(profile, ['ray-logs', name]).catch((e: Error) => e.message);
+        console.log(`tour: ray ${label} log (end):\n${log.trim()}`);
+      }
+      throw err;
+    });
     console.log(`tour: ray tunnels before the bursts: ${rays.map((r) => `${r.name === rayA ? 'A' : r.name === rayB ? 'B' : r.name} on ${(r.tunnels ?? []).map((t) => t.dataplane_replica).sort().join(', ')}`).join('; ')}`);
     await expect(async () => {
       await u.page.goto(url, { waitUntil: 'domcontentloaded' });
