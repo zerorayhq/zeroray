@@ -59,7 +59,7 @@ feature('connectivity.ray-failover', async ({ admin, user, apps, profile, name, 
     const rays = await waitOnEveryReplica(sys.api, group, 2, 120_000).catch(async (err: unknown) => {
       // The rays' own view of their tunnels (redials, refusals) for the report.
       for (const [label, name] of [['A', rayA], ['B', rayB]] as const) {
-        const log = await kitHook(profile, ['ray-logs', name]).catch((e: Error) => e.message);
+        const log = await kitHook(profile, ['ray-logs', name], { timeoutMs: 30_000 }).catch((e: Error) => e.message);
         console.log(`tour: ray ${label} log (end):\n${log.trim()}`);
       }
       throw err;

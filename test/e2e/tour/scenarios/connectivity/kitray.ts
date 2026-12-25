@@ -95,15 +95,27 @@ export async function waitOnEveryReplica(api: AdminApi, group: string, n = 1, ti
   let missing = '';
   let replicas: string[] = [];
   let polls = 0;
+  let lastError = '';
   // expect.poll formats its message once, before the first poll, so the
   // state of the last poll is reported here instead.
   const poll = expect
     .poll(
       async () => {
         polls++;
-        replicas = (await api.list<{ name: string; state: string }>('/dataplanes')).filter((d) => d.state === 'online').map((d) => d.name);
+        let reps: string[];
+        let rays: Ray[];
+        try {
+          reps = (await api.list<{ name: string; state: string }>('/dataplanes')).filter((d) => d.state === 'online').map((d) => d.name);
+          rays = (await raysOf(api, group)).filter((r) => r.state === 'online');
+        } catch (e) {
+          lastError = String(e);
+          throw e;
+        }
+        lastError = '';
+        // All of one poll's state is kept together, for the timeout report.
+        replicas = reps;
+        online = rays;
         const need = Math.min(replicas.length, kitRayTunnels);
-        online = (await raysOf(api, group)).filter((r) => r.state === 'online');
         const gaps = online.flatMap((r) => {
           const held = new Set((r.tunnels ?? []).map((t) => t.dataplane_replica).filter((d) => replicas.includes(d)));
           return held.size < need ? [`${r.name} on ${[...held].sort().join(', ') || 'no online replica'} (needs ${need})`] : [];
@@ -119,8 +131,9 @@ export async function waitOnEveryReplica(api: AdminApi, group: string, n = 1, ti
   } catch (err) {
     const state = online.map((r) => `${r.name}: ${(r.tunnels ?? []).map((t) => `${t.dataplane_replica} since ${t.connected_since}`).join(', ') || 'no tunnels'}`).join('; ');
     throw new Error(
-      `${(err as Error).message.split('\n')[0]}\nlast of ${polls} polls: online replicas [${replicas.sort().join(', ')}], ${online.length} of ${n} rays online` +
-        `${missing ? `, missing: ${missing}` : ''}; tunnels: ${state || 'none'}`,
+      `last complete of ${polls} polls: online replicas [${[...replicas].sort().join(', ')}], ${online.length} of ${n} rays online` +
+        `${missing ? `, missing: ${missing}` : ''}; tunnels: ${state || 'none'}` +
+        `${lastError ? `\nthe last poll failed: ${lastError}` : ''}\n${(err as Error).message}`,
       { cause: err },
     );
   }

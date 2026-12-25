@@ -421,5 +421,5 @@ case "${1:-}" in
   k8s-events) shift; k8s_events "$@" ;;
   k8s-delete) shift; k8s_delete "$@" ;;
   run-end) shift; run_end "$@" ;;
-  *) hook_die "unknown command ${1:-(none)}; known: recording-storage, ray-start, ray-kill, ray-logs, ray-stop, dataplane-add, dataplane-remove, restart, audit-verify-anchors, kit-drive-files, k8s-operator-ready, k8s-application, k8s-ingress, k8s-ingress-app, k8s-events, k8s-delete, run-end" ;;
+  *) hook_die "unknown command ${1:-(none)}; known: recording-storage, ray-start, ray-kill, ray-stop, ray-logs, ray-target-host, dataplane-add, dataplane-remove, restart, audit-verify-anchors, kit-drive-files, k8s-operator-ready, k8s-application, k8s-ingress, k8s-ingress-app, k8s-events, k8s-delete, run-end" ;;
 esac
