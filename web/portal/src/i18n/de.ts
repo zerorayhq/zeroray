@@ -136,6 +136,7 @@ export const de = {
   "remote.end.revoked": "Der Zugriff auf diese Anwendung wurde entzogen oder Ihre Sitzung wurde beendet.",
   "remote.end.idle_timeout": "Die Sitzung wurde wegen zu langer Inaktivität geschlossen.",
   "remote.end.decision_pending": "Die zusätzliche Prüfung wurde nicht rechtzeitig abgeschlossen. Verbinden Sie sich erneut, um es noch einmal zu versuchen.",
+  "remote.end.rate_limited": "Zu viele Zugriffsanfragen in kurzer Zeit. Warten Sie einige Sekunden und verbinden Sie sich erneut.",
   "remote.end.recording_failed": "Die Sitzung wurde geschlossen, weil sie aufgezeichnet werden muss und die Aufnahme fehlgeschlagen ist.",
   "remote.end.internal_error": "Ein interner Fehler hat die Sitzung beendet. Verbinden Sie sich erneut, um es noch einmal zu versuchen.",
   "remote.end.target_unavailable": "Das Zielsystem ist gerade nicht erreichbar.",

@@ -79,6 +79,25 @@ func TestAuthorizationCloses_FR_ACC_03(t *testing.T) {
 	}
 }
 
+// A refusal of the per-user decision limit (section 8.3) after the upgrade
+// closes with 4429, which the client may retry, not with 4500 (#376).
+func TestRateLimitedAuthorizeCloses4429_FR_POL_01(t *testing.T) {
+	hs := newHarness(t, edgev1.RecordingMode_RECORDING_MODE_OFF)
+	hs.rateLimit.Store(true)
+	b, _, err := hs.dial("?application="+testAppID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.send(guac.New("size", "1280", "720", "96"))
+	ce := b.closed(15 * time.Second)
+	if ce.Code != CloseRateLimited || ce.Reason != "too many requests" {
+		t.Fatalf("close %v, want 4429 too many requests", ce)
+	}
+	if n := hs.conn.openCount(); n != 0 {
+		t.Fatalf("%d streams opened after a rate-limited authorization", n)
+	}
+}
+
 // A full recorded session: notice and acknowledgement before any stream,
 // input reaches the ray, display reaches the browser, and the
 // recording decrypts into a well-formed IF-10 file with offsets that never

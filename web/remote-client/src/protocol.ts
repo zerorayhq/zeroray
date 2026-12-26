@@ -74,6 +74,7 @@ export const CloseCode = {
   idle: 4408,
   pending: 4409,
   recordingRequired: 4412,
+  rateLimited: 4429,
   internal: 4500,
   targetUnavailable: 4502,
   browserUnresponsive: 4504,
@@ -92,6 +93,7 @@ export type EndReason =
   | "idle_timeout"
   | "decision_pending"
   | "recording_failed"
+  | "rate_limited"
   | "internal_error"
   | "target_unavailable"
   | "connection_lost";
@@ -115,6 +117,8 @@ export function endReason(code: number): EndReason {
       return "decision_pending";
     case CloseCode.recordingRequired:
       return "recording_failed";
+    case CloseCode.rateLimited:
+      return "rate_limited";
     case CloseCode.internal:
       return "internal_error";
     case CloseCode.targetUnavailable:
@@ -129,6 +133,7 @@ export function reconnectable(reason: EndReason): boolean {
   return (
     reason === "server_restart" ||
     reason === "decision_pending" ||
+    reason === "rate_limited" ||
     reason === "target_unavailable" ||
     reason === "connection_lost" ||
     reason === "internal_error"

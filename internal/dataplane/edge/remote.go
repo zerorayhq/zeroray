@@ -72,10 +72,8 @@ type verifiedAccess struct {
 // remote channel and on proxied applications share one allowance.
 //
 // The refusal is ResourceExhausted. Authorize runs after the WebSocket
-// upgrade, and IF-7 (remote-channel.md section 5) has no close code for a
-// rate limit after the upgrade (429 exists only before it), so the WS6
-// channel currently ends such a channel with 4500. A dedicated mapping
-// needs a WS6 change or a contract change (#376).
+// upgrade, so the WS6 channel ends such a channel with close code 4429
+// (IF-7 remote-channel.md section 5, issue #376).
 //
 // RenewGrant is not limited per user: renewals are paced by the grant's
 // renew_after, not by the client, and every grant being renewed was

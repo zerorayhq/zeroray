@@ -66,6 +66,7 @@ const (
 	CloseIdle           = websocket.StatusCode(4408)
 	ClosePending        = websocket.StatusCode(4409)
 	CloseRecording      = websocket.StatusCode(4412)
+	CloseRateLimited    = websocket.StatusCode(4429)
 	CloseInternal       = websocket.StatusCode(4500)
 	CloseTargetDown     = websocket.StatusCode(4502)
 	CloseBrowserTimeout = websocket.StatusCode(4504)
@@ -153,11 +154,14 @@ var (
 	endLogout         = endState{CloseForbidden, "logged out", edgev1.RecordingCloseReason_RECORDING_CLOSE_REASON_LOGOUT}
 	endIdle           = endState{CloseIdle, "idle timeout", edgev1.RecordingCloseReason_RECORDING_CLOSE_REASON_IDLE_TIMEOUT}
 	endPending        = endState{ClosePending, "decision pending", edgev1.RecordingCloseReason_RECORDING_CLOSE_REASON_POLICY_DENIED}
-	endRecording      = endState{CloseRecording, "recording required but failed", edgev1.RecordingCloseReason_RECORDING_CLOSE_REASON_RECORDING_FAILED}
-	endInternal       = endState{CloseInternal, "internal error", edgev1.RecordingCloseReason_RECORDING_CLOSE_REASON_ERROR}
-	endTargetDown     = endState{CloseTargetDown, "target unavailable", edgev1.RecordingCloseReason_RECORDING_CLOSE_REASON_RAY_LOST}
-	endCredentials    = endState{CloseTargetDown, "stored credentials unavailable", edgev1.RecordingCloseReason_RECORDING_CLOSE_REASON_ERROR}
-	endBrowserGone    = endState{CloseBrowserTimeout, "browser unresponsive", edgev1.RecordingCloseReason_RECORDING_CLOSE_REASON_ERROR}
+	// endRateLimited: the per-user decision limit (section 8.3) refused
+	// Authorize; no session started, so the recording reason is unused.
+	endRateLimited = endState{CloseRateLimited, "too many requests", edgev1.RecordingCloseReason_RECORDING_CLOSE_REASON_POLICY_DENIED}
+	endRecording   = endState{CloseRecording, "recording required but failed", edgev1.RecordingCloseReason_RECORDING_CLOSE_REASON_RECORDING_FAILED}
+	endInternal    = endState{CloseInternal, "internal error", edgev1.RecordingCloseReason_RECORDING_CLOSE_REASON_ERROR}
+	endTargetDown  = endState{CloseTargetDown, "target unavailable", edgev1.RecordingCloseReason_RECORDING_CLOSE_REASON_RAY_LOST}
+	endCredentials = endState{CloseTargetDown, "stored credentials unavailable", edgev1.RecordingCloseReason_RECORDING_CLOSE_REASON_ERROR}
+	endBrowserGone = endState{CloseBrowserTimeout, "browser unresponsive", edgev1.RecordingCloseReason_RECORDING_CLOSE_REASON_ERROR}
 	// endTargetError: the target or guacd reported an error (for example an
 	// RDP security negotiation the server refused) and the session ended.
 	endTargetError = endState{CloseTargetDown, "target reported an error", edgev1.RecordingCloseReason_RECORDING_CLOSE_REASON_TARGET_CLOSED}

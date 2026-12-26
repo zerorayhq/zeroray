@@ -136,6 +136,7 @@ export const cs = {
   "remote.end.revoked": "Přístup k této aplikaci byl odebrán nebo byla vaše relace ukončena.",
   "remote.end.idle_timeout": "Relace byla zavřena, protože byla příliš dlouho nečinná.",
   "remote.end.decision_pending": "Dodatečná kontrola se včas nedokončila. Pro nový pokus se znovu připojte.",
+  "remote.end.rate_limited": "Příliš mnoho požadavků na přístup v krátké době. Počkejte několik sekund a připojte se znovu.",
   "remote.end.recording_failed": "Relace byla zavřena, protože musí být nahrávána a nahrávání selhalo.",
   "remote.end.internal_error": "Relaci ukončila vnitřní chyba. Pro nový pokus se znovu připojte.",
   "remote.end.target_unavailable": "Cílový systém je momentálně nedostupný.",
