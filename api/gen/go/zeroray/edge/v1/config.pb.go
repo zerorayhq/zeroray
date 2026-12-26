@@ -1074,8 +1074,11 @@ func (x *HttpOptions) GetTargetPort() uint32 {
 }
 
 // Application is the data plane view of a published application. It
-// deliberately omits target host, port and credentials: only rays dial
-// targets (section 8.4, server-side request forgery).
+// deliberately omits credentials and anything the data plane could dial:
+// only rays dial targets, from their signed configuration (section 8.4,
+// server-side request forgery). `HttpOptions` carries the upstream Host
+// value and the target port for request and response rewriting only
+// (ADR-0087).
 type Application struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Application ID.

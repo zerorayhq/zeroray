@@ -70,6 +70,8 @@ rays dial targets, section 8.4); it only adds one more authority to decision 2: 
 to the target together with the target port, when that `Host` value names no port. Ports are compared as in
 decision 2, so a URL on any other port of the same host stays unchanged. With `target_port` 0 (an older control
 plane) the behaviour is as before. The target host itself was already visible to the data plane through
-`upstream_host_header`, so the field adds only the port number. The feature tour covers this case in
+`upstream_host_header`, so the field adds only the port number. This narrows ADR-0003 decision 8, which said the
+data plane view of applications omits target host and port; it now omits credentials and anything the data plane
+could dial. The feature tour covers this case in
 `http-publishing.target-redirect-rewritten` (`/kit/redirect/self-port/<path>`).
 

@@ -90,8 +90,10 @@ contradicts itself:
    portal login options, IF-6) and edge settings (base domain, hostnames, degraded-mode limit, recording
    notice texts). The portal session secret is called `session_token` everywhere; `session_id` always names
    the session record UUID, which may be logged. Revocations name sessions by `session_token_sha256`, since
-   the control plane stores only hashes (section 8.2). The data plane view of applications omits target host, port and credentials; only
-   the signed ray configuration carries targets (section 8.4).
+   the control plane stores only hashes (section 8.2). The data plane view of applications omits credentials and anything the data plane
+   could dial; only the signed ray configuration carries targets (section 8.4). *Amendment (ADR-0087, #367,
+   #368):* `HttpOptions` carries the upstream `Host` value and the target port, used only to rewrite requests
+   and responses, never to dial.
 9. **Stored credentials sealed to rays.** With every CSR (IF-4 enroll and renew) a ray generates
    a P-256 credential key pair and proves possession with an ECDSA signature over a domain label, the public
    key and SHA-256 of the CSR, made by the CSR key on enroll and by the current certificate key on renew; the
