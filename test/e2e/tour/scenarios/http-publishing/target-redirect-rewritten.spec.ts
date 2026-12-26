@@ -1,8 +1,11 @@
 // The echo target's /kit/redirect/self/<path> answers with a 302 to
 // http://<the Host it received>/<path>?<query>, its own internal address;
+// /kit/redirect/self-port/<path> answers with a 302 to the same host on the
+// port the kit was reached on, the application's target port;
 // /kit/redirect/elsewhere answers with a 302 to another host
-// (test/e2e/cmd/tourkit). The data plane rewrites the first to the public
-// origin and leaves the second alone (ADR-0087, FR-ACC-02).
+// (test/e2e/cmd/tourkit). The data plane rewrites the first two to the public
+// origin and leaves the last alone (ADR-0087 and its amendment for #368,
+// FR-ACC-02).
 import { expect, feature } from '../../framework';
 import { echoApp, type Reflection } from '../../framework/kit';
 
@@ -43,11 +46,18 @@ feature('http-publishing.target-redirect-rewritten', async ({ user, apps, name, 
     expect(res.status(), 'the target redirects').toBe(302);
     other = res.headers()['location'] ?? '';
   });
+  let ownPort = '';
+  await step(3, async () => {
+    const res = await u.page.request.get(`${origin}/kit/redirect/self-port/kit/landed?${query}`, { maxRedirects: 0 });
+    expect(res.status(), 'the target redirects').toBe(302);
+    ownPort = res.headers()['location'] ?? '';
+  });
   await step('expect', async () => {
     expect(location, 'Location of the redirect to the target itself').toBe(`${origin}/kit/landed?${query}`);
     expect(landedUrl, 'the browser lands on the public host').toBe(`${origin}/kit/landed?${query}`);
     expect(landed!.path, 'path at the target after the redirect').toBe('/kit/landed');
     expect(landed!.query, 'query at the target after the redirect').toBe(query);
     expect(other, 'Location of the redirect to another host').toBe(elsewhere);
+    expect(ownPort, "Location of the redirect to the target's own port").toBe(`${origin}/kit/landed?${query}`);
   });
 });

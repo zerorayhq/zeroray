@@ -372,6 +372,7 @@ func edgeApplication(a store.Application, reachable bool) (*edgev1.Application, 
 		if h.PreserveHost == nil || !*h.PreserveHost {
 			ho.UpstreamHostHeader = a.TargetHost
 		}
+		ho.TargetPort = port(a.TargetPort)
 		ea.Http = ho
 	}
 	if a.RemoteOptions != nil {

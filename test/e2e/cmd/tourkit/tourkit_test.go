@@ -65,6 +65,25 @@ func TestTourKitEchoRedirectsFRACC02(t *testing.T) {
 	}
 }
 
+// TestTourKitEchoRedirectSelfPortFRACC02: /kit/redirect/self-port/ sends
+// the browser to the Host's host on the port the request arrived on
+// (ADR-0087 amendment, #368).
+func TestTourKitEchoRedirectSelfPortFRACC02(t *testing.T) {
+	srv := httptest.NewServer(echoHandler(nil, nil))
+	defer srv.Close()
+	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/kit/redirect/self-port/kit/landed?a=1", nil)
+	req.Host = "tour-echo"
+	res, err := (&http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if want := "http://tour-echo:" + port + "/kit/landed?a=1"; res.StatusCode != http.StatusFound || res.Header.Get("Location") != want {
+		t.Errorf("%d Location %q, want 302 %q", res.StatusCode, res.Header.Get("Location"), want)
+	}
+}
+
 func TestTourKitEchoWebSocketAndSSENFRQA02(t *testing.T) {
 	srv := httptest.NewServer(echoHandler(nil, nil))
 	defer srv.Close()
