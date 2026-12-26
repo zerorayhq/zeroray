@@ -1,12 +1,18 @@
 package logging
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
+	"net"
 	"strings"
 	"testing"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 // FR-MON-01: the request ID travels in the gRPC metadata key x-request-id
@@ -66,3 +72,44 @@ type fakeServerStream struct {
 }
 
 func (s *fakeServerStream) Context() context.Context { return s.ctx }
+
+// FR-MON-01: over a real gRPC connection the request ID of the client's
+// context reaches the server handler's context, and a log record that
+// already names request_id does not get it twice.
+func TestGRPCRequestIDEndToEnd_FR_MON_01(t *testing.T) {
+	lis := bufconn.Listen(1 << 16)
+	var buf bytes.Buffer
+	logger := slog.New(&contextHandler{Handler: slog.NewJSONHandler(&buf, nil)})
+	srv := grpc.NewServer(grpc.ChainStreamInterceptor(StreamServerInterceptor), grpc.UnknownServiceHandler(func(_ any, ss grpc.ServerStream) error {
+		var in emptypb.Empty
+		if err := ss.RecvMsg(&in); err != nil {
+			return err
+		}
+		logger.InfoContext(ss.Context(), "handled")
+		logger.InfoContext(ss.Context(), "explicit", KeyRequestID, RequestID(ss.Context()))
+		return ss.SendMsg(&emptypb.Empty{})
+	}))
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+	cc, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithChainUnaryInterceptor(UnaryClientInterceptor))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cc.Close() })
+	ctx := WithRequestID(context.Background(), "e2e-req-1")
+	if err := cc.Invoke(ctx, "/zeroray.test.v1.Test/Call", &emptypb.Empty{}, &emptypb.Empty{}); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("log lines: %q", lines)
+	}
+	for _, l := range lines {
+		if n := strings.Count(l, `"request_id":"e2e-req-1"`); n != 1 {
+			t.Errorf("request_id %d times in %s", n, l)
+		}
+	}
+}

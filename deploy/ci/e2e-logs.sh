@@ -35,8 +35,12 @@ pod_logs() {
   for pod in $(kube -n "$ns" get pods -l "app.kubernetes.io/name=zeroray,app.kubernetes.io/component=$comp" \
     --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}'); do
     : >"$out/$comp-$pod.log"
-    # Fails when the container never restarted: nothing to add then.
-    kube -n "$ns" logs "pod/$pod" -c "$comp" --previous --since="${since}s" >>"$out/$comp-$pod.log" 2>/dev/null || true
+    if [[ "$(kube -n "$ns" get "pod/$pod" -o jsonpath="{.status.containerStatuses[?(@.name==\"$comp\")].restartCount}")" != 0 ]]; then
+      kube -n "$ns" logs "pod/$pod" -c "$comp" --previous --since="${since}s" >>"$out/$comp-$pod.log" \
+        || echo "$(basename "$0"): the previous log of $ns/$pod is unavailable" >&2
+      # A run that died mid-line must not merge into the first record.
+      echo >>"$out/$comp-$pod.log"
+    fi
     kube -n "$ns" logs "pod/$pod" -c "$comp" --since="${since}s" >>"$out/$comp-$pod.log" \
       || die "cannot read the logs of $ns/$pod"
     n=$((n + 1))
