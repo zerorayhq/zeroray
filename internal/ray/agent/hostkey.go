@@ -142,7 +142,7 @@ func (a *Agent) checkHostKey(ctx context.Context, sess HostKeySession, open *tun
 	if presented.Equal(pinned) {
 		return presentedRaw, false, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_UNSPECIFIED, ""
 	}
-	a.log.Warn("ssh host key mismatch; stream refused", "application_id", claims.AppID, "jti", claims.JTI,
+	a.log.Warn("ssh host key mismatch; stream refused", "application_id", claims.AppID, "grant_jti", claims.JTI,
 		"presented", presented.Fingerprint(), "pinned", pinned.Fingerprint())
 	a.auditHostKeyMismatch(open, claims, presented, pinned)
 	return "", false, tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_HOST_KEY_MISMATCH, "target host key differs from the pinned key"
@@ -231,7 +231,7 @@ func (a *Agent) reportHostKey(t *tunnelclient.Tunnel, claims *GrantClaims, key s
 		// tunnel that lingers is visible at the default level.
 		if ok, suppressed := a.supersededLog.allow(a.o.Now()); ok {
 			a.log.Info("ssh host key report skipped: tunnel certificate superseded, tunnel rotating",
-				"application_id", claims.AppID, "jti", claims.JTI, "tunnel_id", t.ID,
+				"application_id", claims.AppID, "grant_jti", claims.JTI, "tunnel_id", t.ID,
 				"suppressed_since_last", suppressed)
 		}
 		return
@@ -272,7 +272,7 @@ func (a *Agent) reportHostKey(t *tunnelclient.Tunnel, claims *GrantClaims, key s
 		a.log.Warn("ssh host key report not sent", "application_id", claims.AppID, "error", err)
 		return
 	}
-	a.log.Info("ssh host key learned on first use and reported", "application_id", claims.AppID, "jti", claims.JTI,
+	a.log.Info("ssh host key learned on first use and reported", "application_id", claims.AppID, "grant_jti", claims.JTI,
 		"fingerprint", fingerprintOf(key))
 }
 

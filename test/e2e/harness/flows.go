@@ -238,3 +238,52 @@ func SubjectOf(ctx context.Context, sys System, s *PortalSession) (string, error
 	}
 	return res.JSON200.User.Subject, nil
 }
+
+// DeleteHTTPApp removes app (DELETE /applications/{id} with its current
+// ETag), so tests that run against long-lived installations leave nothing
+// behind. A missing application is not an error.
+func DeleteHTTPApp(ctx context.Context, sys System, app *HTTPApp) error {
+	got, err := sys.Admin().GetApplicationWithResponse(ctx, app.ID)
+	if err != nil {
+		return err
+	}
+	if got.StatusCode() == http.StatusNotFound {
+		return nil
+	}
+	etag := got.HTTPResponse.Header.Get("ETag")
+	if etag == "" {
+		return fmt.Errorf("application %s: status %d without an ETag", app.Slug, got.StatusCode())
+	}
+	del, err := sys.Admin().DeleteApplicationWithResponse(ctx, app.ID, &adminapi.DeleteApplicationParams{IfMatch: etag})
+	if err != nil {
+		return err
+	}
+	if del.StatusCode() != http.StatusNoContent && del.StatusCode() != http.StatusNotFound {
+		return fmt.Errorf("delete application %s: status %d", app.Slug, del.StatusCode())
+	}
+	return nil
+}
+
+// DeletePolicy removes a policy as the Policy Administrator (with its
+// current ETag). A missing policy is not an error.
+func DeletePolicy(ctx context.Context, sys System, id uuid.UUID) error {
+	got, err := sys.PolicyAdmin().GetPolicyWithResponse(ctx, id)
+	if err != nil {
+		return err
+	}
+	if got.StatusCode() == http.StatusNotFound {
+		return nil
+	}
+	etag := got.HTTPResponse.Header.Get("ETag")
+	if etag == "" {
+		return fmt.Errorf("policy %s: status %d without an ETag", id, got.StatusCode())
+	}
+	del, err := sys.PolicyAdmin().DeletePolicyWithResponse(ctx, id, &adminapi.DeletePolicyParams{IfMatch: etag})
+	if err != nil {
+		return err
+	}
+	if del.StatusCode() != http.StatusNoContent && del.StatusCode() != http.StatusNotFound {
+		return fmt.Errorf("delete policy %s: status %d", id, del.StatusCode())
+	}
+	return nil
+}

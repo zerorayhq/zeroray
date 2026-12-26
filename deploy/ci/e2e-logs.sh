@@ -27,12 +27,17 @@ mkdir -p "$out"
 kube() { timeout 60s "$KUBECTL" --context "$ctx" --request-timeout=30s "$@"; }
 
 # pod_logs <namespace> <component>: the component's container in every
-# running replica (the chart names the container after the component).
+# running replica (the chart names the container after the component),
+# with the log of the container's previous run first when it restarted
+# within the window, so records from before a restart are not missed.
 pod_logs() {
   local ns=$1 comp=$2 pod n=0
   for pod in $(kube -n "$ns" get pods -l "app.kubernetes.io/name=zeroray,app.kubernetes.io/component=$comp" \
     --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}'); do
-    kube -n "$ns" logs "pod/$pod" -c "$comp" --since="${since}s" >"$out/$comp-$pod.log" \
+    : >"$out/$comp-$pod.log"
+    # Fails when the container never restarted: nothing to add then.
+    kube -n "$ns" logs "pod/$pod" -c "$comp" --previous --since="${since}s" >>"$out/$comp-$pod.log" 2>/dev/null || true
+    kube -n "$ns" logs "pod/$pod" -c "$comp" --since="${since}s" >>"$out/$comp-$pod.log" \
       || die "cannot read the logs of $ns/$pod"
     n=$((n + 1))
   done

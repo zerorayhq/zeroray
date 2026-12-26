@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/zerorayhq/zeroray/test/e2e/harness"
 )
 
@@ -85,6 +87,20 @@ func TestRequestIDInAllLogs_FR_MON_01(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Cleanups run last in, first out: the application goes before the
+	// policies assigned to it (issue #360).
+	for _, p := range []uuid.UUID{policyA, policyB} {
+		t.Cleanup(func() {
+			if err := harness.DeletePolicy(context.Background(), sys, p); err != nil {
+				t.Logf("cleanup: %v", err)
+			}
+		})
+	}
+	t.Cleanup(func() {
+		if err := harness.DeleteHTTPApp(context.Background(), sys, app); err != nil {
+			t.Logf("cleanup: %v", err)
+		}
+	})
 	if err := harness.AssignPolicy(ctx, sys, app, policyA); err != nil {
 		t.Fatal(err)
 	}
