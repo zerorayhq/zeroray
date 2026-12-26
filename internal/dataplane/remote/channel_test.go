@@ -80,8 +80,9 @@ func TestAuthorizationCloses_FR_ACC_03(t *testing.T) {
 }
 
 // A refusal of the per-user decision limit (section 8.3) after the upgrade
-// closes with 4429, which the client may retry, not with 4500 (#376).
-func TestRateLimitedAuthorizeCloses4429_FR_POL_01(t *testing.T) {
+// closes with 4429, which the client may retry, not with 4500 (#376). No
+// session started, so no session_end is audited.
+func TestRateLimitedAuthorizeCloses4429_FR_ACC_03_FR_POL_01(t *testing.T) {
 	hs := newHarness(t, edgev1.RecordingMode_RECORDING_MODE_OFF)
 	hs.rateLimit.Store(true)
 	b, _, err := hs.dial("?application="+testAppID, nil)
@@ -95,6 +96,13 @@ func TestRateLimitedAuthorizeCloses4429_FR_POL_01(t *testing.T) {
 	}
 	if n := hs.conn.openCount(); n != 0 {
 		t.Fatalf("%d streams opened after a rate-limited authorization", n)
+	}
+	if n := hs.authN.Load(); n != 1 {
+		t.Fatalf("Authorize called %d times, want 1", n)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if ev := hs.events("session_end"); len(ev) != 0 {
+		t.Fatalf("session_end audited for a channel that never started: %v", ev)
 	}
 }
 

@@ -206,6 +206,14 @@ test("FR-IDN-06: a revoked session ends with a message and no reconnect", async 
   await expect(page.getByRole("heading", { name: "Applications" })).toBeVisible();
 });
 
+test("FR-ACC-03: a rate-limited connection ends with its own message and can be retried", async ({ page }) => {
+  await openDesktop(page);
+  await act(page, "close-4429");
+  await expect(page.getByTestId("remote-ended")).toHaveAttribute("data-reason", "rate_limited");
+  await expect(page.getByTestId("remote-ended-reason")).toHaveText("Too many connection attempts in a short time. Wait a few seconds and connect again.");
+  await expect(page.getByTestId("remote-reconnect")).toBeVisible();
+});
+
 test("FR-ACC-03: an unreachable target can be retried, which launches the application again", async ({ page }) => {
   await openDesktop(page);
   const before = (await (await page.request.get("/__e2e/session")).json()).session.launches.length;

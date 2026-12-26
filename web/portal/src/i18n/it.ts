@@ -136,7 +136,7 @@ export const it = {
   "remote.end.revoked": "L'accesso a questa applicazione è stato revocato oppure la tua sessione è stata terminata.",
   "remote.end.idle_timeout": "La sessione è stata chiusa perché è rimasta inattiva troppo a lungo.",
   "remote.end.decision_pending": "Il controllo aggiuntivo non si è concluso in tempo. Connettiti di nuovo per riprovare.",
-  "remote.end.rate_limited": "Troppe richieste di accesso in poco tempo. Attendi qualche secondo e connettiti di nuovo.",
+  "remote.end.rate_limited": "Troppi tentativi di connessione in poco tempo. Attendi qualche secondo e connettiti di nuovo.",
   "remote.end.recording_failed": "La sessione è stata chiusa perché deve essere registrata e la registrazione non è riuscita.",
   "remote.end.internal_error": "Un errore interno ha terminato la sessione. Connettiti di nuovo per riprovare.",
   "remote.end.target_unavailable": "Il sistema di destinazione al momento non è raggiungibile.",

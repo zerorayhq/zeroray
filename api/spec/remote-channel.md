@@ -217,7 +217,7 @@ plane closes the IF-3 stream, ends the recording (`CloseRecording` with the matc
 | `4408` | Idle timeout | No user input for the session idle timeout (FR-IDN-06), or no notice acknowledgement within 120 seconds | `idle_timeout` |
 | `4409` | Decision pending | The decision stayed `pending` past the webhook timeout; the client may reconnect | none (the deny is audited as `access.deny`) |
 | `4412` | Recording required | Mode `required` and the recording could not start or failed during the session | `recording_failed` |
-| `4429` | Too many requests | The per-user decision limit (specification section 8.3) refused `Authorize` after the upgrade; the client may reconnect after a few seconds | none (the start of the user's lockout is audited as `system.lockout`) |
+| `4429` | Too many requests | The per-user decision limit (specification section 8.3) refused `Authorize` after the upgrade; the client may reconnect after a few seconds | none (the start of the user's lockout is audited as `auth.lockout` with `details.scope` `user`) |
 | `4500` | Internal error | Unexpected data plane failure | `error` |
 | `4502` | Target unavailable | No healthy ray, `StreamReject`, target unreachable, tunnel lost during the session, stored credentials unavailable after the retry of section 6.1, SSH host key mismatch (`STREAM_REJECT_CODE_HOST_KEY_MISMATCH`, close reason `SSH host key mismatch`) | `ray_lost` or `target_closed`; `error` for unavailable stored credentials and for a host key mismatch |
 | `4504` | Browser unresponsive | No message from the browser for 20 seconds (keepalive missing) | `error` |

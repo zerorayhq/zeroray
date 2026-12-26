@@ -137,7 +137,7 @@ export const roMD = {
   "remote.end.revoked": "Accesul la această aplicație a fost retras sau sesiunea dumneavoastră a fost încheiată.",
   "remote.end.idle_timeout": "Sesiunea a fost închisă deoarece a fost inactivă prea mult timp.",
   "remote.end.decision_pending": "Verificarea suplimentară nu s-a încheiat la timp. Reconectați-vă pentru a reîncerca.",
-  "remote.end.rate_limited": "Prea multe cereri de acces într-un timp scurt. Așteptați câteva secunde și reconectați-vă.",
+  "remote.end.rate_limited": "Prea multe încercări de conectare într-un timp scurt. Așteptați câteva secunde și reconectați-vă.",
   "remote.end.recording_failed": "Sesiunea a fost închisă deoarece trebuie înregistrată, iar înregistrarea a eșuat.",
   "remote.end.internal_error": "O eroare internă a încheiat sesiunea. Reconectați-vă pentru a reîncerca.",
   "remote.end.target_unavailable": "Sistemul țintă nu poate fi accesat în prezent.",
