@@ -36,9 +36,14 @@ func (c *channel) authorize() (*edgev1.AccessGrant, *commonv1.SignedMessage, boo
 			if c.ctx.Err() != nil {
 				return nil, nil, false
 			}
-			if status.Code(err) == codes.Unauthenticated {
+			switch status.Code(err) {
+			case codes.Unauthenticated:
 				c.finish(endUnauth)
-			} else {
+			case codes.ResourceExhausted:
+				// The PEP's per-user decision limiter (section 8.3) is
+				// the only source of ResourceExhausted on Authorize.
+				c.finish(endRateLimited)
+			default:
 				c.h.log.Warn("remote: authorize failed", "channel_id", c.id, "error", err)
 				c.finish(endInternal)
 			}

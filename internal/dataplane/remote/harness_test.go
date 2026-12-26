@@ -302,6 +302,9 @@ type harness struct {
 	audit     []map[string]any
 	authN     atomic.Int32
 	denyRenew atomic.Bool
+	// rateLimit makes Authorize answer ResourceExhausted, as the PEP's
+	// per-user decision limiter does (section 8.3).
+	rateLimit atomic.Bool
 	renewSoon atomic.Bool
 }
 
@@ -326,6 +329,9 @@ func newHarness(t *testing.T, mode edgev1.RecordingMode) *harness {
 	}))
 	hs.edge.Handle(edgev1.AccessService_Authorize_FullMethodName, fakes.Unary(func(_ context.Context, req *edgev1.AuthorizeRequest) (*edgev1.AuthorizeResponse, error) {
 		hs.authN.Add(1)
+		if hs.rateLimit.Load() {
+			return nil, status.Error(codes.ResourceExhausted, "too many authorization requests for this user")
+		}
 		return hs.allow(req.GetApplicationId()), nil
 	}))
 	hs.edge.Handle(edgev1.AccessService_RenewGrant_FullMethodName, fakes.Unary(func(_ context.Context, req *edgev1.RenewGrantRequest) (*edgev1.RenewGrantResponse, error) {

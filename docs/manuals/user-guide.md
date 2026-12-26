@@ -247,6 +247,7 @@ of the application.
 | The authenticator code is rejected | Check that your phone's clock is set automatically. Use the current code, not one that is about to expire. |
 | The session ends unexpectedly | You were idle too long, reached the maximum session time, switched networks, or an administrator ended it. Sign in again. |
 | A remote session shows *The target system cannot be reached right now.* | The target is down or its network is unreachable. Try again later and tell your administrator if it persists. |
+| A remote session shows *Too many connection attempts in a short time.* | You opened applications very often in a short time. Wait a few seconds and choose **Connect again**. |
 | Keys such as Ctrl+Alt+Del or Windows shortcuts go to your own computer | Use the **Ctrl+Alt+Del** button or the on-screen **Keyboard**. |
 | Paste does not work in a remote session | Use the **Clipboard** panel. If it is not there, clipboard is not allowed for this application. |
 | The browser warns about the certificate | Do not continue. Contact your administrator: in production, ZeroRay uses trusted certificates. |

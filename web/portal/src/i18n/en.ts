@@ -136,6 +136,7 @@ export const en = {
   "remote.end.revoked": "Access to this application was withdrawn or your session was ended.",
   "remote.end.idle_timeout": "The session was closed because it was idle for too long.",
   "remote.end.decision_pending": "The additional check did not finish in time. Connect again to retry.",
+  "remote.end.rate_limited": "Too many connection attempts in a short time. Wait a few seconds and connect again.",
   "remote.end.recording_failed": "The session was closed because it must be recorded and the recording failed.",
   "remote.end.internal_error": "An internal error ended the session. Connect again to retry.",
   "remote.end.target_unavailable": "The target system cannot be reached right now.",

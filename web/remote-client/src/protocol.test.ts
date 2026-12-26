@@ -32,4 +32,7 @@ test("close codes map to end reasons FR-ACC-03", () => {
   assert.equal(endReason(1006), "connection_lost");
   assert.equal(reconnectable(endReason(4502)), true);
   assert.equal(reconnectable(endReason(4403)), false);
+  // #376: a per-user rate limit after the upgrade can be retried.
+  assert.equal(endReason(4429), "rate_limited");
+  assert.equal(reconnectable(endReason(4429)), true);
 });

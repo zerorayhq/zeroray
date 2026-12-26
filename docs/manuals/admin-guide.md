@@ -593,7 +593,7 @@ component state).
 - **Lockouts.** The data plane limits sign-in, launches and portal calls per client address, access decisions
   per session and per user (all sessions of a user share one allowance), access request creation per user, and
   ray enrollment and certificate renewal per client address. A refused request gets *Too many requests* (HTTP
-  429) and is let through again within seconds. The first refusal is recorded as an Authentication lockout, or
+  429; a remote session that is just connecting closes with code 4429) and is let through again within seconds. The first refusal is recorded as an Authentication lockout, or
   for enrollment and renewal as a System lockout naming the endpoint, the client address and the failed attempts
   counted in the current 60-second window, then at most one entry every 60 seconds for the same address, session or
   user. The control plane limits data plane joins and ray enrollment per client address too, more strictly
