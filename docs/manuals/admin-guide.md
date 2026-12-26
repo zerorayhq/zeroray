@@ -321,9 +321,9 @@ Select **New application**:
 - *Redirects to the target's own address* are rewritten automatically: when the target answers with a
   `Location`, `Content-Location` or `Refresh` URL naming the host name ZeroRay sends it as Host (or the
   application's hostname over plain HTTP), the browser gets `https://wiki.<domain>/` with the same path and
-  query instead. URLs for other hosts, URLs on a port other than the default, and page contents are not
-  changed, so a target configured with a base URL such as `http://wiki.internal:8080/` should have its
-  external URL set to `https://wiki.<domain>/` (ADR-0087).
+  query instead. A URL on the target's own port counts too, so a target configured with a base URL such
+  as `http://wiki.internal:8080/` (target port 8080) works without changes. URLs for other hosts, URLs on
+  any other port, and page contents are not changed (ADR-0087).
 
 **Remote applications (RDP, VNC, SSH, telnet):**
 

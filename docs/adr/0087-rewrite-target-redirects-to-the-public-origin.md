@@ -60,3 +60,16 @@ set) and the application hostname. FR-ACC-02 is the closest requirement; there i
 - Absolute internal URLs in bodies stay as they are; the target must emit relative URLs or its public URL there.
 - The feature tour checks the rewrite live in `http-publishing.target-redirect-rewritten`, with endpoints of the tour
   kit's echo target that redirect to the `Host` they receive and to another host.
+
+## Amendment of 2026-12-26: the target port (issue #368)
+
+Targets configured with a base URL on their own port (for example `http://wiki.internal:8080/`) were the common
+case left out above. The Edge API gains an additive field, `HttpOptions.target_port` (field 6, `contract-change`
+issue #368), filled by the control plane with the application's target port. The data plane never dials it (only
+rays dial targets, section 8.4); it only adds one more authority to decision 2: the host of the `Host` value sent
+to the target together with the target port, when that `Host` value names no port. Ports are compared as in
+decision 2, so a URL on any other port of the same host stays unchanged. With `target_port` 0 (an older control
+plane) the behaviour is as before. The target host itself was already visible to the data plane through
+`upstream_host_header`, so the field adds only the port number. The feature tour covers this case in
+`http-publishing.target-redirect-rewritten` (`/kit/redirect/self-port/<path>`).
+

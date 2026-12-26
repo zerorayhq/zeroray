@@ -992,8 +992,13 @@ type HttpOptions struct {
 	// Value of the `Host` header sent to the target; empty keeps the
 	// application hostname.
 	UpstreamHostHeader string `protobuf:"bytes,5,opt,name=upstream_host_header,json=upstreamHostHeader,proto3" json:"upstream_host_header,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// Port of the target. The data plane never dials it (only rays dial
+	// targets, section 8.4); it uses it only to recognise the target's own
+	// absolute URLs on that port in redirects and rewrite them to the
+	// public origin (ADR-0087). 0 means unknown.
+	TargetPort    uint32 `protobuf:"varint,6,opt,name=target_port,json=targetPort,proto3" json:"target_port,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *HttpOptions) Reset() {
@@ -1059,6 +1064,13 @@ func (x *HttpOptions) GetUpstreamHostHeader() string {
 		return x.UpstreamHostHeader
 	}
 	return ""
+}
+
+func (x *HttpOptions) GetTargetPort() uint32 {
+	if x != nil {
+		return x.TargetPort
+	}
+	return 0
 }
 
 // Application is the data plane view of a published application. It
@@ -2077,13 +2089,15 @@ const file_zeroray_edge_v1_config_proto_rawDesc = "" +
 	"\x10recording_notice\x18\x05 \x03(\v22.zeroray.edge.v1.EdgeSettings.RecordingNoticeEntryR\x0frecordingNotice\x1aB\n" +
 	"\x14RecordingNoticeEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xb4\x02\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xd5\x02\n" +
 	"\vHttpOptions\x12*\n" +
 	"\x11max_request_bytes\x18\x01 \x01(\x03R\x0fmaxRequestBytes\x12Q\n" +
 	"\x17response_header_timeout\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\x15responseHeaderTimeout\x12<\n" +
 	"\fidle_timeout\x18\x03 \x01(\v2\x19.google.protobuf.DurationR\vidleTimeout\x126\n" +
 	"\x17inject_identity_headers\x18\x04 \x01(\bR\x15injectIdentityHeaders\x120\n" +
-	"\x14upstream_host_header\x18\x05 \x01(\tR\x12upstreamHostHeader\"\xa0\x03\n" +
+	"\x14upstream_host_header\x18\x05 \x01(\tR\x12upstreamHostHeader\x12\x1f\n" +
+	"\vtarget_port\x18\x06 \x01(\rR\n" +
+	"targetPort\"\xa0\x03\n" +
 	"\vApplication\x12%\n" +
 	"\x0eapplication_id\x18\x01 \x01(\tR\rapplicationId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
