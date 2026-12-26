@@ -929,7 +929,8 @@ What each component logs for a request through a ray:
 | Data plane | `authorization unavailable` | warn | The control plane could not decide | `application_id`, `error` |
 | Control plane | `access decision` | info | The control plane decided on access for the session and application | `decision_id`, `application_id`, `session_id`, `allowed`, `reason` |
 | Ray | `stream accepted` | info | The ray accepted the stream and connected to the target | `application_id`, `grant_jti`, `stream_type` |
-| Ray | `target unreachable`, `stream rejected` | info | The ray could not reach the target, or refused the stream | `application_id`, `code`, `error` |
+| Ray | `target unreachable` | info | The ray could not reach the target (a `stream rejected` record follows) | `application_id`, `error` |
+| Ray | `stream rejected` | info | The ray refused the stream | `application_id`, `code`, `grant_jti` (when the grant was read) |
 
 Not every request appears in all three logs. The data plane keeps the access grant of a session for an
 application and reuses open streams to the ray, so only the request that needed a new decision (the first one

@@ -33,6 +33,7 @@ import (
 	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
 
+	"github.com/zerorayhq/zeroray/internal/platform/logging"
 	"github.com/zerorayhq/zeroray/internal/platform/mtls"
 )
 
@@ -300,8 +301,8 @@ func ServerOptions() []grpc.ServerOption {
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 10 * time.Second, PermitWithoutStream: true}),
 		grpc.KeepaliveParams(keepalive.ServerParameters{Time: ServerPingInterval, Timeout: ServerPingTimeout}),
 		grpc.StatsHandler(linkStats{}),
-		grpc.ChainUnaryInterceptor(unaryIdentity),
-		grpc.ChainStreamInterceptor(streamIdentity),
+		grpc.ChainUnaryInterceptor(unaryIdentity, logging.UnaryServerInterceptor),
+		grpc.ChainStreamInterceptor(streamIdentity, logging.StreamServerInterceptor),
 	}
 }
 

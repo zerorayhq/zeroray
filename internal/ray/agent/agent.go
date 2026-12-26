@@ -489,7 +489,7 @@ func (a *Agent) noteGrace(open *tunnelv1.StreamOpen, claims *GrantClaims) {
 	}
 	a.o.Metrics.GraceStreams.WithLabelValues(streamKind(open)).Inc()
 	newest, _ := a.o.Config.NewestIssuedAt()
-	a.log.Warn("stream accepted in the degraded grace period", "jti", claims.JTI, "application_id", claims.AppID,
+	a.log.Warn("stream accepted in the degraded grace period", "grant_jti", claims.JTI, "application_id", claims.AppID,
 		"request_id", open.GetRequestId(), "grant_expired_at", claims.ExpiresAt, "config_issued_at", newest)
 }
 
@@ -716,7 +716,7 @@ func (a *Agent) reject(conn net.Conn, open *tunnelv1.StreamOpen, claims *GrantCl
 	_ = conn.Close()
 	attrs := []any{"code", code.String(), "request_id", open.GetRequestId(), "application_id", open.GetApplicationId()}
 	if claims != nil {
-		attrs = append(attrs, "jti", claims.JTI)
+		attrs = append(attrs, "grant_jti", claims.JTI)
 	}
 	a.log.Info("stream rejected", attrs...)
 	a.audit(open, claims, code)

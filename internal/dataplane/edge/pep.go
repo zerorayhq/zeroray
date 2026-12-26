@@ -300,7 +300,7 @@ func (p *PEP) Authorize(ctx context.Context, token string, app *edgev1.Applicati
 	claims, err := p.checkGrant(g, app, gs, ch)
 	if err != nil {
 		p.dropLocked(e)
-		p.Logger.WarnContext(ctx, "grant refused", "application_id", app.GetApplicationId(), "jti", g.GetJti(), "error", err)
+		p.Logger.WarnContext(ctx, "grant refused", "application_id", app.GetApplicationId(), "grant_jti", g.GetJti(), "error", err)
 		return nil, &edgev1.Denial{Reason: edgev1.DenyReason_DENY_REASON_ERROR}, nil
 	}
 	e.session, e.grant, e.claims, e.ctxHash, e.lastCtx, e.lastUsed, e.ready = gs, g, claims, ch, rc, now, true
@@ -952,7 +952,7 @@ func (p *PEP) renew(ctx context.Context, e *grantEntry) {
 	}
 	claims, err := p.checkGrant(g, e.app, e.session, e.ctxHash)
 	if err != nil {
-		p.Logger.Warn("renewed grant refused; closing streams", "session_id", e.session.GetSessionId(), "jti", g.GetJti(), "error", err)
+		p.Logger.Warn("renewed grant refused; closing streams", "session_id", e.session.GetSessionId(), "grant_jti", g.GetJti(), "error", err)
 		p.dropLocked(e)
 		return
 	}

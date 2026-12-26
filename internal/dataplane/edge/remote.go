@@ -136,7 +136,7 @@ func (a verifiedAccess) refuseFor(ctx context.Context, d *edgev1.Decision, s *ed
 	}
 	app := &edgev1.Application{ApplicationId: appID}
 	if _, err := a.e.pep.checkGrant(g, app, s, contextHash(rc)); err != nil {
-		a.e.logger.WarnContext(ctx, "remote: grant refused", "application_id", appID, "jti", g.GetJti(), "error", err)
+		a.e.logger.WarnContext(ctx, "remote: grant refused", "application_id", appID, "grant_jti", g.GetJti(), "error", err)
 		return true
 	}
 	return false

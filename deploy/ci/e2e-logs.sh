@@ -27,12 +27,21 @@ mkdir -p "$out"
 kube() { timeout 60s "$KUBECTL" --context "$ctx" --request-timeout=30s "$@"; }
 
 # pod_logs <namespace> <component>: the component's container in every
-# running replica (the chart names the container after the component).
+# running replica (the chart names the container after the component),
+# with the log of the container's previous run first when it restarted
+# within the window, so records from before a restart are not missed.
 pod_logs() {
   local ns=$1 comp=$2 pod n=0
   for pod in $(kube -n "$ns" get pods -l "app.kubernetes.io/name=zeroray,app.kubernetes.io/component=$comp" \
     --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}'); do
-    kube -n "$ns" logs "pod/$pod" -c "$comp" --since="${since}s" >"$out/$comp-$pod.log" \
+    : >"$out/$comp-$pod.log"
+    if [[ "$(kube -n "$ns" get "pod/$pod" -o jsonpath="{.status.containerStatuses[?(@.name==\"$comp\")].restartCount}")" != 0 ]]; then
+      kube -n "$ns" logs "pod/$pod" -c "$comp" --previous --since="${since}s" >>"$out/$comp-$pod.log" \
+        || echo "$(basename "$0"): the previous log of $ns/$pod is unavailable" >&2
+      # A run that died mid-line must not merge into the first record.
+      echo >>"$out/$comp-$pod.log"
+    fi
+    kube -n "$ns" logs "pod/$pod" -c "$comp" --since="${since}s" >>"$out/$comp-$pod.log" \
       || die "cannot read the logs of $ns/$pod"
     n=$((n + 1))
   done

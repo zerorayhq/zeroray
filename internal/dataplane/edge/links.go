@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/status"
 
+	"github.com/zerorayhq/zeroray/internal/platform/logging"
 	"github.com/zerorayhq/zeroray/internal/platform/mtls"
 )
 
@@ -97,6 +98,10 @@ func (l *Links) Add(conn *tls.Conn, peer mtls.ID) error {
 			return lc, nil
 		}),
 		grpc.WithTransportCredentials(linkCredentials{state: conn.ConnectionState()}),
+		// The request ID of a call's context travels as x-request-id
+		// metadata (api/spec/observability.md section 4.1).
+		grpc.WithChainUnaryInterceptor(logging.UnaryClientInterceptor),
+		grpc.WithChainStreamInterceptor(logging.StreamClientInterceptor),
 		// An idle link must stay up: the channel cannot redial it.
 		grpc.WithIdleTimeout(0),
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{

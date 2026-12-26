@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/zerorayhq/zeroray/test/e2e/harness"
 )
 
@@ -76,15 +78,31 @@ func TestRequestIDInAllLogs_FR_MON_01(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// One cleanup, registered right after the application exists, removes
+	// the application and then the policies created so far: a policy still
+	// assigned to an application cannot be deleted (issue #360).
+	var policies []uuid.UUID
+	t.Cleanup(func() {
+		if err := harness.DeleteHTTPApp(context.Background(), sys, app); err != nil {
+			t.Logf("cleanup: %v", err)
+		}
+		for _, p := range policies {
+			if err := harness.DeletePolicy(context.Background(), sys, p); err != nil {
+				t.Logf("cleanup: %v", err)
+			}
+		}
+	})
 	rule := harness.GroupRule(idp, sys.AllowedGroup())
 	policyA, err := harness.CreatePolicy(ctx, sys, "e2e-reqid-a-"+run, rule)
 	if err != nil {
 		t.Fatal(err)
 	}
+	policies = append(policies, policyA)
 	policyB, err := harness.CreatePolicy(ctx, sys, "e2e-reqid-b-"+run, rule)
 	if err != nil {
 		t.Fatal(err)
 	}
+	policies = append(policies, policyB)
 	if err := harness.AssignPolicy(ctx, sys, app, policyA); err != nil {
 		t.Fatal(err)
 	}

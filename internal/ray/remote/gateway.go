@@ -327,7 +327,7 @@ func protocolName(p commonv1.ApplicationProtocol) string {
 func (s *Session) Run(ctx context.Context, conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 	defer s.wipe()
-	log := s.g.o.Logger.With("application_id", s.appID, "jti", s.jti)
+	log := s.g.o.Logger.With("application_id", s.appID, "grant_jti", s.jti)
 	// Revocation (ctx) ends the session at any point, including while the
 	// initial size is read and during the guacd handshake (FR-CON-05).
 	stopConn := context.AfterFunc(ctx, func() { _ = conn.Close() })

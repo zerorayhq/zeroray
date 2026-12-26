@@ -195,13 +195,14 @@ func normalizeKey(k string) string {
 	return strings.ReplaceAll(k, "_", "")
 }
 
-// contextHandler adds request_id from the context to each record.
+// contextHandler adds request_id from the context to each record that does
+// not carry one already, so a record never holds the key twice.
 type contextHandler struct {
 	slog.Handler
 }
 
 func (h *contextHandler) Handle(ctx context.Context, r slog.Record) error {
-	if id := RequestID(ctx); id != "" {
+	if id := RequestID(ctx); id != "" && !hasAttr(r, KeyRequestID) {
 		r.AddAttrs(slog.String(KeyRequestID, id))
 	}
 	return h.Handler.Handle(ctx, r)
@@ -213,4 +214,14 @@ func (h *contextHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 
 func (h *contextHandler) WithGroup(name string) slog.Handler {
 	return &contextHandler{Handler: h.Handler.WithGroup(name)}
+}
+
+// hasAttr reports whether r has a top-level attribute named key.
+func hasAttr(r slog.Record, key string) bool {
+	found := false
+	r.Attrs(func(a slog.Attr) bool {
+		found = a.Key == key
+		return !found
+	})
+	return found
 }

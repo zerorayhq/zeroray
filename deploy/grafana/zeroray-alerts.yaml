@@ -119,7 +119,7 @@ groups:
           severity: warning
         annotations:
           summary: "Ray {{ $labels.instance }} accepts streams in the degraded grace period"
-          description: "The ray accepts grants past their expiry because it has no recent configuration from the control plane, for example after a broken edge link or a data plane that withholds configuration (IF-5 section 2.3, ADR-0042). The stream log carries each jti."
+          description: "The ray accepts grants past their expiry because it has no recent configuration from the control plane, for example after a broken edge link or a data plane that withholds configuration (IF-5 section 2.3, ADR-0042). The stream log carries each grant_jti."
       - alert: ZeroRayRaysOffline
         expr: max by (ray_group) (zeroray_controlplane_rays{outcome="success"}) == 0 and max by (ray_group) (zeroray_controlplane_rays{outcome="failure"}) > 0
         for: 2m
