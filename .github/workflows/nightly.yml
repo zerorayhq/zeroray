@@ -46,6 +46,12 @@ on:
 permissions:
   contents: read
 
+env:
+  # Every k3d call of the deploy/ci scripts goes through the wrapper, which
+  # bounds "k3d image import" and retries it once (ci/scripts/k3d-retry.sh;
+  # an import hung a k3d job for 76 minutes on 2026-12-28, PR #397).
+  K3D: ${{ github.workspace }}/ci/scripts/k3d-retry.sh
+
 jobs:
   prometheus-operator:
     name: Feature tour with the Prometheus Operator (FR-MON-04)
