@@ -127,12 +127,18 @@ second factor enforced: a security key (WebAuthn, `amr` `hwk`) by default and TO
 2. Create a client secret and note its expiry. ZeroRay does not warn before an IdP client secret expires,
    so put the date in your calendar.
 3. Under **Token configuration**, add the groups claim: "Security groups", emitted in the ID token as Group ID.
-   Entra puts group object IDs (GUIDs) in the token, so policies refer to Entra groups by object ID.
-4. API permissions: `openid`, `profile`, `email` and `offline_access` (delegated), and `GroupMember.Read.All`
-   (delegated, Microsoft Graph) for group overage (below). Grant admin consent.
+   Entra puts group object IDs (GUIDs) in the token, so policies refer to Entra groups by object ID. Add two
+   optional claims to the ID token as well: `amr`, which MFA rules need (below), and `login_hint`, so that
+   signing out does not ask which account to use (ADR-0062). If the portal does not list `amr`, add it in the
+   app **Manifest**: `"optionalClaims": {"idToken": [{"name": "groups"}, {"name": "amr"}, {"name": "login_hint"}]}`.
+4. API permissions: `openid`, `profile`, `email` and `offline_access` (delegated), and `User.Read` and
+   `GroupMember.Read.All` (delegated, Microsoft Graph) for group overage (below). Grant admin consent. Do not
+   remove `User.Read`, which Entra adds to a new registration by default: `GroupMember.Read.All` alone is not
+   enough to read the signed-in user's groups.
 5. Register the provider with `type: "entra"`, `issuer` `https://login.microsoftonline.com/<tenant id>/v2.0`, and
    `entra.tenant_id` set to the tenant ID, and `scopes` `["openid","profile","email","offline_access"]`, so that
-   Entra issues the refresh token that the claim refresh every 15 minutes needs (section 5.2).
+   Entra issues the refresh token that the claim refresh every 15 minutes needs (section 5.2). The Microsoft Graph
+   permissions need no scope here: the consent of step 4 is enough.
 
 **Person identifier.** Entra ID issues a different `sub` for each app registration, so ZeroRay identifies a
 person for access requests by `tid` and `oid` from the ID token (ADR-0069). Keep `profile` in the scopes: ZeroRay
@@ -144,8 +150,8 @@ sends a reference to Microsoft Graph instead of the groups. ZeroRay then reads t
 included, from Microsoft Graph (`GET /v1.0/me/transitiveMemberOf`) with the access token of the same login, at
 login and at every claim refresh (section 5.2, FR-IDN-03). For this:
 
-- add the delegated Microsoft Graph permission `GroupMember.Read.All` to the app registration and grant admin
-  consent (step 4);
+- add the delegated Microsoft Graph permissions `User.Read` and `GroupMember.Read.All` to the app registration
+  and grant admin consent (step 4); without `User.Read`, Graph answers 403 and the user cannot sign in;
 - let the control plane reach `graph.microsoft.com` on TCP 443.
 
 If Microsoft Graph cannot be reached or refuses the call, the login fails (audited with its reason); a claim
@@ -155,9 +161,16 @@ warning and the user has no groups, so group rules deny them. Limiting the claim
 application ("Groups assigned to the application" in token configuration) keeps most users under the limit and
 saves the Graph call.
 
-**MFA.** Entra puts `amr` values such as `pwd` and `mfa` in the ID token when Conditional Access requires MFA.
-Write MFA rules with the values your tenant sends: check a test session with `GET $ADMIN/sessions/{id}`, which
-shows the session's `amr`.
+**MFA.** Entra leaves `amr` out of the ID token unless the app registration requests it as an optional claim
+(step 3); without it, every MFA rule denies. With it, `amr` carries `pwd` for a password and `mfa` once the user
+completed a second factor; values for the method, such as `fido`, can come on top. Entra asks for the second
+factor when Conditional Access, the security defaults or the per-user setting require it. Write MFA rules with
+the values your tenant sends: check a test session with `GET $ADMIN/sessions/{id}`, which shows the session's
+`amr`.
+
+**Blocked users and group changes.** ZeroRay learns about them at the next claim refresh, so a user who is blocked
+in Entra ID or removed from a group can keep access for up to 15 minutes. Terminate the user's sessions in the
+admin UI to cut it at once.
 
 ## Check a provider
 

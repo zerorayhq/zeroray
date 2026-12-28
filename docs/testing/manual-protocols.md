@@ -106,6 +106,8 @@ needs a new account to force the DNS step.
 }
 ```
 
+`PATCH` requests need `Content-Type: application/merge-patch+json`; the API answers 422 to `application/json`.
+
 The production directory is `https://acme-v02.api.letsencrypt.org/directory`.
 
 ## Protocol 2: Microsoft Entra ID (FR-IDN-01 to FR-IDN-04)
@@ -135,8 +137,8 @@ Publish one HTTP application through a ray and assign a policy that requires the
 | E5 | Add an MFA condition with the `amr` value from E3, then change it to a value the tenant does not send (skip if E3 found none). Remove the condition afterwards and check that the application opens again | Allowed with the first, denied with the second |
 | E6 | Remove `tester-allowed` from the group and keep the session open. Add the user back afterwards | Access ends without a new sign-in after the next claim refresh (every 15 minutes); the `auth` / `refresh` audit event has `groups_changed: true` |
 | E7 | Sign out in the portal | The session ends with reason `logout`; after Entra ID's sign-out page, which may ask for the account, the browser returns to `https://portal.<base-domain>/logged-out` |
-| E8 | Put `tester-allowed` into more than 200 security groups, `zeroray-test` among them, and sign in | Group overage is resolved through Microsoft Graph: the application still opens, `groups_count` in the next `auth` / `refresh` audit event matches Entra ID (nested groups included), and the control plane log has no overage warning. Then remove the user from `zeroray-test`: access ends after the next refresh. Add the user back. If the sign-in fails, repeat with `https://graph.microsoft.com/GroupMember.Read.All` added to `scopes` and record that the guide needs it |
-| E9 | Revoke the consent to `GroupMember.Read.All` and sign in again as in E8, in a new private window. Restore the consent afterwards | The login fails, audited with reason `group_resolution_failed`; no new session exists |
+| E8 | Put `tester-allowed` into more than 200 security groups, `zeroray-test` among them, and sign in | Group overage is resolved through Microsoft Graph: the application still opens, `groups_count` in the next `auth` / `refresh` audit event matches Entra ID (nested groups included), and the control plane log has no overage warning. Then remove the user from `zeroray-test`: access ends after the next refresh. Add the user back. |
+| E9 | Revoke the consent to `User.Read` and `GroupMember.Read.All` and sign in again as in E8, in a new private window. Restore the consent afterwards | The login fails, audited with reason `group_resolution_failed`; no new session exists |
 | E10 | Set `entra.tenant_id` to another tenant ID and sign in. Set it back afterwards | The login fails, audited with reason `tenant_mismatch` |
 | E11 | `PATCH` the provider with `scopes` without `profile` | 422 that names `/scopes`; the provider is unchanged |
 | E12 | Add the second registration as `admin_client`, map a group to the role *Auditor*, and sign in to the admin UI as a member and as a non-member | The member has the Auditor role only; the non-member is refused with 403 |
