@@ -183,7 +183,14 @@ once.
    `GET $ADMIN/sessions?user_id=<user id>` shows the session with its `amr`. The `auth` / `refresh`
    event of the next claim refresh carries the number of groups (`groups_count`).
 3. A failed login is audited with its reason (`auth` / `login` with outcome `failure`). The browser only sees a
-   generic error.
+   generic error. When the provider's ID token was already verified and comes from the configured tenant
+   (reasons `reauthentication_failed`, `group_resolution_failed`, `no_admin_role`), the event names the user:
+   `actor.name` is the email or user name, `actor.id` the user ID if the user has signed in before through the
+   same client (Entra ID subjects differ per app registration; otherwise `unknown`), and `details.subject` the
+   provider's subject. A token from a foreign tenant (`tenant_mismatch`) names nobody, since that tenant chooses
+   its names. Failure events therefore hold personal data for the audit retention period, as success events do. When Microsoft Graph refuses the group query, the control plane log
+   line `identity: login failed` carries Graph's error code, for example
+   `Microsoft Graph answered 403 (error code Authorization_RequestDenied)`.
 
 ## Status
 

@@ -175,6 +175,9 @@ export const de: Record<MessageKey, string> = {
   "login.signIn": "Anmelden",
   "login.failed": "Anmeldung fehlgeschlagen",
   "login.failedText": "Der Identitätsanbieter hat die Anmeldung nicht abgeschlossen, oder Ihre Gruppen sind keiner Administratorrolle zugeordnet.",
+  "login.failedNoRole": "Ihre Gruppen beim Identitätsanbieter gewähren keine Administratorrolle. Bitten Sie einen Systemadministrator, eine Ihrer Gruppen einer Rolle zuzuordnen, und melden Sie sich dann erneut an.",
+  "login.failedRateLimited": "Zu viele Anmeldeversuche in kurzer Zeit. Warten Sie einige Minuten und melden Sie sich dann erneut an.",
+  "login.requestId": "Anfrage-ID: {id}",
 
   "field.absoluteLifetime": "Maximale Sitzungsdauer",
   "field.accountEmail": "E-Mail des ACME-Kontos",

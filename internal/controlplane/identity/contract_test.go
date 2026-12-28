@@ -16,6 +16,7 @@ import (
 	"github.com/zerorayhq/zeroray/internal/contracts/contracttest"
 	"github.com/zerorayhq/zeroray/internal/contracts/oas"
 	"github.com/zerorayhq/zeroray/internal/contracts/protocheck"
+	"github.com/zerorayhq/zeroray/internal/platform/logging"
 	"github.com/zerorayhq/zeroray/internal/platform/problem"
 )
 
@@ -91,13 +92,15 @@ func adminServer(t *testing.T, h *harness) *httptest.Server {
 		ResponseErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) { problem.Write(w, r, err) },
 	})
 	router := chi.NewRouter()
-	srv := httptest.NewServer(AdminRequestMiddleware(adminapi.HandlerWithOptions(si, adminapi.ChiServerOptions{
+	// logging.Middleware gives every request an ID, as on the real
+	// listeners (internal/platform/app).
+	srv := httptest.NewServer(logging.Middleware(AdminRequestMiddleware(adminapi.HandlerWithOptions(si, adminapi.ChiServerOptions{
 		BaseURL:    "/api/admin/v1",
 		BaseRouter: router,
 		ErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
 			problem.Write(w, r, problem.Wrap(err, problem.KindInvalidArgument, "malformed request"))
 		},
-	})))
+	}))))
 	t.Cleanup(srv.Close)
 	return srv
 }

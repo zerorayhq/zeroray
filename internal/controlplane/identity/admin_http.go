@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/zerorayhq/zeroray/internal/platform/logging"
 )
 
 // Admin UI cookies (ADR-0044). Both are host-only (__Host- prefix: Secure,
@@ -28,8 +30,10 @@ const (
 const adminCallbackPath = "/api/admin/v1/auth/callback"
 
 // defaultAdminReturn is where a completed admin login lands without
-// return_to: the admin UI mount (ADR-0031).
-const defaultAdminReturn = "/ui/"
+// return_to, and where a failed browser login is sent: the admin UI's
+// start page. /ui/ holds only its assets (ADR-0031 item 3) and answers 404
+// to a path without a file, so it must not be used here (#397).
+const defaultAdminReturn = "/"
 
 // adminRequest is the part of an Admin API HTTP request that WS2's
 // handlers need but the generated strict handlers do not pass: cookies,
@@ -40,6 +44,11 @@ type adminRequest struct {
 	sessionCookie string
 	loginCookie   string
 	src           requestSource
+	// navigate is true for a top-level browser navigation (Sec-Fetch-Mode
+	// navigate, or an Accept header that asks for HTML): a failed admin
+	// login callback then ends on the admin UI instead of problem JSON
+	// (#395).
+	navigate bool
 }
 
 type adminRequestKey struct{}
@@ -58,7 +67,10 @@ func AdminRequestMiddleware(next http.Handler) http.Handler {
 		if c, err := r.Cookie(adminLoginCookie); err == nil {
 			ar.loginCookie = c.Value
 		}
-		ar.src = requestSource{ClientIP: peerIP(r), UserAgent: truncate(r.UserAgent(), 1024)}
+		ar.src = requestSource{ClientIP: peerIP(r), UserAgent: truncate(r.UserAgent(), 1024), RequestID: logging.RequestID(r.Context())}
+		dest := r.Header.Get("Sec-Fetch-Dest")
+		ar.navigate = (r.Header.Get("Sec-Fetch-Mode") == "navigate" && (dest == "" || dest == "document")) ||
+			strings.Contains(r.Header.Get("Accept"), "text/html")
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), adminRequestKey{}, ar)))
 	})
 }
@@ -78,6 +90,11 @@ func adminSourceFrom(ctx context.Context) requestSource {
 		}
 		if src.UserAgent == "" {
 			src.UserAgent = ar.src.UserAgent
+		}
+		// Public operations (admin login) run without WS1's RequestSource;
+		// their audit events still carry the request ID (#397 review).
+		if src.RequestID == "" {
+			src.RequestID = ar.src.RequestID
 		}
 	}
 	return src

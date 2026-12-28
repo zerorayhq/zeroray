@@ -175,6 +175,9 @@ export const cs: Record<MessageKey, string> = {
   "login.signIn": "Přihlásit se",
   "login.failed": "Přihlášení selhalo",
   "login.failedText": "Poskytovatel identit přihlášení nedokončil, nebo vaše skupiny neodpovídají žádné roli správce.",
+  "login.failedNoRole": "Vaše skupiny u poskytovatele identit neudělují žádnou roli správce. Požádejte správce systému, aby některou z vašich skupin přiřadil k roli, a pak se přihlaste znovu.",
+  "login.failedRateLimited": "Příliš mnoho pokusů o přihlášení v krátké době. Počkejte několik minut a pak se přihlaste znovu.",
+  "login.requestId": "ID požadavku: {id}",
 
   "field.absoluteLifetime": "Maximální doba trvání relace",
   "field.accountEmail": "E-mail účtu ACME",

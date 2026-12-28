@@ -176,6 +176,9 @@ export const roMD: Record<MessageKey, string> = {
   "login.signIn": "Autentificare",
   "login.failed": "Autentificarea a eșuat",
   "login.failedText": "Furnizorul de identitate nu a finalizat autentificarea sau grupurile dumneavoastră nu corespund niciunui rol de administrator.",
+  "login.failedNoRole": "Grupurile dumneavoastră la furnizorul de identitate nu acordă niciun rol de administrator. Rugați un administrator de sistem să asocieze unul dintre grupurile dumneavoastră unui rol, apoi autentificați-vă din nou.",
+  "login.failedRateLimited": "Prea multe încercări de autentificare într-un timp scurt. Așteptați câteva minute, apoi autentificați-vă din nou.",
+  "login.requestId": "ID cerere: {id}",
 
   "field.absoluteLifetime": "Durata maximă a sesiunii",
   "field.accountEmail": "E-mailul contului ACME",

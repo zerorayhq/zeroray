@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -48,7 +49,10 @@ func (g *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 	removed, down := g.removed, g.down
 	g.mu.Unlock()
 	if down {
+		// A Graph error answer: only error.code may reach the log (#394).
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, `{"error":{"code":"serviceNotAvailable","message":"graph-message-not-for-logs"}}`)
 		return
 	}
 	g.f.mu.Lock()
@@ -198,6 +202,21 @@ func TestEntraGroupOverage(t *testing.T) {
 	if !slices.Contains(reasons, "group_resolution_failed") {
 		t.Errorf("login failure reasons = %v", reasons)
 	}
+	// #394: a failure after the ID token was verified names the user, and
+	// the log keeps Graph's error code but not its message.
+	for _, e := range h.audit.find("auth", "login") {
+		d := e["details"].(map[string]any)
+		if d["reason"] != "group_resolution_failed" {
+			continue
+		}
+		a := e["actor"].(map[string]any)
+		if a["id"] != res.Session.User.UserId || a["name"] != "erin@tenant-a.example" || d["subject"] != u.sub {
+			t.Errorf("group_resolution_failed actor %v details %v", a, d)
+		}
+	}
+	if logs := h.logs.String(); !strings.Contains(logs, "error code serviceNotAvailable") || strings.Contains(logs, "graph-message-not-for-logs") {
+		t.Errorf("Graph failure log lacks the error code or carries the message: %s", logs)
+	}
 	if len(h.audit.find("auth", "logout")) != 1 {
 		t.Error("no logout event")
 	}
@@ -225,7 +244,12 @@ func TestEntraTenantCheck(t *testing.T) {
 	h.flush()
 	failures := h.audit.find("auth", "login")
 	if len(failures) != 1 || failures[0]["details"].(map[string]any)["reason"] != "tenant_mismatch" {
-		t.Errorf("events = %v", failures)
+		t.Fatalf("events = %v", failures)
+	}
+	// #394 review: names from a foreign tenant never reach the audit log.
+	if a, d := failures[0]["actor"].(map[string]any), failures[0]["details"].(map[string]any); a["id"] != "unknown" ||
+		a["name"] != nil || d["subject"] != nil {
+		t.Errorf("tenant_mismatch actor %v details %v", a, d)
 	}
 }
 
@@ -335,6 +359,23 @@ func TestGraphGroupsBounds(t *testing.T) {
 				t.Errorf("requests to another host = %d, want 0", n)
 			}
 		})
+	}
+}
+
+// TestGraphErrorCode covers #394 (FR-IDN-03): only a plain error.code of a
+// Graph error answer is kept for the log.
+func TestGraphErrorCode(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"error":{"code":"Authorization_RequestDenied","message":"Insufficient privileges"}}`: "Authorization_RequestDenied",
+		`{"error":{"code":"InvalidAuthenticationToken"}}`:                                      "InvalidAuthenticationToken",
+		`{"error":{"code":"bad code\nwith newline"}}`:                                          "",
+		`{"error":{"message":"no code"}}`:                                                      "",
+		`not json`:                                                                             "",
+		`{"error":{"code":"` + strings.Repeat("a", 65) + `"}}`:                                 "",
+	} {
+		if got := graphErrorCode([]byte(body)); got != want {
+			t.Errorf("graphErrorCode(%s) = %q, want %q", body, got, want)
+		}
 	}
 }
 
