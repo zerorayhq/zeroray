@@ -142,6 +142,8 @@ LB_PORTS=${LB_PORTS:-443 8080}
 K3D_EXTRA_ARGS=${K3D_EXTRA_ARGS:-}
 # "k3d image import" mode: auto, direct or tools-node.
 K3D_IMPORT_MODE=${K3D_IMPORT_MODE:-auto}
+# Seconds one "k3d image import" attempt may take (two attempts).
+K3D_IMPORT_TIMEOUT=${K3D_IMPORT_TIMEOUT:-600}
 # Database of the install: "bundled" (one PostgreSQL pod, default) or
 # "cloudnativepg" (the operator below and a cluster of
 # CNPG_INSTANCES instances, section 5.13).
@@ -355,7 +357,18 @@ import_images() {
     images+=("$img")
   done
   log "importing ${#images[@]} images into $cluster"
-  "$K3D" image import -c "$cluster" --mode "$K3D_IMPORT_MODE" "${images[@]}" >/dev/null
+  # An import normally takes under a minute. Once (2026-12-28, PR #397) the
+  # tools node's stream broke ("Failed to copy read stream ... use of closed
+  # network connection") and k3d waited until the job timed out 76 minutes
+  # later; bound each attempt and try once more (importing is idempotent).
+  local attempt
+  for attempt in 1 2; do
+    if timeout "$K3D_IMPORT_TIMEOUT" "$K3D" image import -c "$cluster" --mode "$K3D_IMPORT_MODE" "${images[@]}" >/dev/null; then
+      return 0
+    fi
+    log "image import attempt $attempt failed or took longer than ${K3D_IMPORT_TIMEOUT}s"
+  done
+  die "cannot import the images into $cluster"
 }
 
 # lb_port_args sets LB_PORT_ARGS to the k3d -p arguments of the load balancer ports
