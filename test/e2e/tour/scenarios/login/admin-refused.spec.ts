@@ -16,7 +16,7 @@ feature('login.admin-refused', async ({ user, admin, profile, since, step }) => 
     await page.getByTestId('login-provider').first().click();
     await page.waitForURL((url) => url.origin === new URL(profile.admin_url).origin && url.searchParams.has('login_error'), { timeout: 60_000 });
     const landed = new URL(page.url());
-    expect(landed.pathname, 'the browser is back in the admin UI').toMatch(/^\/ui\//);
+    expect(landed.pathname, "the browser is back on the admin UI's start page").toBe('/');
     expect(landed.searchParams.get('login_error')).toBe('no_admin_role');
     requestId = landed.searchParams.get('request_id') ?? '';
     await expect(page.getByTestId('login-error')).toContainText('grant no administrator role');

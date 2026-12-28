@@ -30,8 +30,10 @@ const (
 const adminCallbackPath = "/api/admin/v1/auth/callback"
 
 // defaultAdminReturn is where a completed admin login lands without
-// return_to: the admin UI mount (ADR-0031).
-const defaultAdminReturn = "/ui/"
+// return_to, and where a failed browser login is sent: the admin UI's
+// start page. /ui/ holds only its assets (ADR-0031 item 3) and answers 404
+// to a path without a file, so it must not be used here (#397).
+const defaultAdminReturn = "/"
 
 // adminRequest is the part of an Admin API HTTP request that WS2's
 // handlers need but the generated strict handlers do not pass: cookies,

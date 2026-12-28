@@ -248,7 +248,7 @@ func TestAdminOIDCLogin(t *testing.T) {
 	for _, hdrs := range [][]string{{"Sec-Fetch-Mode", "navigate"}, {"Accept", "text/html,application/xhtml+xml"}} {
 		code, body, hdr := adminLogin(t, srv.URL, f, idpA, "bob", "", hdrs...)
 		loc, _ := url.Parse(hdr.Get("Location"))
-		if code != http.StatusFound || loc == nil || loc.Scheme+"://"+loc.Host+loc.Path != testAdminURL+"/ui/" ||
+		if code != http.StatusFound || loc == nil || loc.Scheme+"://"+loc.Host+loc.Path != testAdminURL+"/" ||
 			loc.Query().Get("login_error") != "no_admin_role" {
 			t.Errorf("browser login without mapped group (%s) = %d %v Location %q", hdrs[0], code, body, hdr.Get("Location"))
 		}

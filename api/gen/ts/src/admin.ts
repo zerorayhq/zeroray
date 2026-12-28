@@ -330,7 +330,7 @@ export type paths = {
         };
         /**
          * Complete an admin login
-         * @description Returns 403 when the user's groups map to no admin role. A top-level browser navigation (`Sec-Fetch-Mode: navigate`, or an `Accept` header that names `text/html`) gets a 302 to the admin UI instead of a 400, 403 or 429 problem: `/ui/?login_error=<code>&request_id=<request id>` with `login_error` one of `login_failed`, `no_admin_role` and `rate_limited`, and the login cookie cleared.
+         * @description Returns 403 when the user's groups map to no admin role. A top-level browser navigation (`Sec-Fetch-Mode: navigate`, or an `Accept` header that names `text/html`) gets a 302 to the admin UI instead of a 400, 403 or 429 problem: `/?login_error=<code>&request_id=<request id>` with `login_error` one of `login_failed`, `no_admin_role` and `rate_limited`, and the login cookie cleared.
          */
         get: operations["completeAdminLogin"];
         put?: never;
