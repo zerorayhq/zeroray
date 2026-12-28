@@ -158,8 +158,8 @@ same `helm upgrade` while full logins through the identity provider, login start
 session keep going (`deploy/ci/hacheck`). None of them may fail, also while each new replica runs its
 `migrate` init container and the old replicas serve on the new schema. Afterwards both replicas must run the
 new image and report the same internal CA, and every migration of the new version must be applied. The
-migrations it runs are the ones added since the previous release: when there are none (as from 1.0.0-rc.3 to
-1.0.0), the job covers the rollout but no schema change; its log names the count.
+migrations it runs are the ones added since the previous release: when there are none (as from 1.0.0-rc.3 when this was
+written), the job covers the rollout but no schema change; its log names the count.
 
 ## Interrupted migrations
 
