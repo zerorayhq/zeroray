@@ -251,6 +251,49 @@ func TestServeRewritesRedirects_FR_ACC_02(t *testing.T) {
 	}
 }
 
+// TestServeRewritesRedirectsToTargetPort_FR_ACC_02 covers FR-ACC-02
+// (ADR-0087 amendment, #368): a target configured with its own base URL on a
+// non-default port redirects to that port; with the target port known the
+// redirect reaches the browser on the public origin. Other ports of the same
+// host stay unchanged, and without a target port nothing changes.
+func TestServeRewritesRedirectsToTargetPort_FR_ACC_02(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/own-port":
+			http.Redirect(w, r, "http://wiki.internal.test:8080/start?x=1", http.StatusFound)
+		case "/other-port":
+			http.Redirect(w, r, "http://wiki.internal.test:9090/start", http.StatusFound)
+		default:
+			http.Redirect(w, r, "http://"+r.Host+"/plain", http.StatusFound)
+		}
+	}))
+	defer backend.Close()
+	target := httpproxy.Target{
+		Transport:    hostTransport{addr: backend.Listener.Addr().String()},
+		Host:         "wiki.internal.test",
+		PublicOrigin: "https://wiki.example.test",
+		TargetPort:   8080,
+	}
+	for path, want := range map[string]string{
+		"/own-port":   "https://wiki.example.test/start?x=1",
+		"/other-port": "http://wiki.internal.test:9090/start",
+		"/plain":      "https://wiki.example.test/plain",
+	} {
+		rec := httptest.NewRecorder()
+		httpproxy.Serve(rec, httptest.NewRequest(http.MethodGet, "https://wiki.example.test"+path, nil), target)
+		if got := rec.Header().Get("Location"); got != want {
+			t.Errorf("%s: Location = %q, want %q", path, got, want)
+		}
+	}
+
+	target.TargetPort = 0
+	rec := httptest.NewRecorder()
+	httpproxy.Serve(rec, httptest.NewRequest(http.MethodGet, "https://wiki.example.test/own-port", nil), target)
+	if got := rec.Header().Get("Location"); got != "http://wiki.internal.test:8080/start?x=1" {
+		t.Errorf("without target port: Location = %q", got)
+	}
+}
+
 // hostTransport sends every request to addr, like a tunnel stream transport.
 type hostTransport struct{ addr string }
 

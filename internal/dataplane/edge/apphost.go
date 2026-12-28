@@ -69,6 +69,7 @@ func (e *Edge) serveApplication(w http.ResponseWriter, r *http.Request, cfg *Con
 		if h.GetUpstreamHostHeader() != "" {
 			t.Host = h.GetUpstreamHostHeader()
 		}
+		t.TargetPort = h.GetTargetPort()
 		if h.GetInjectIdentityHeaders() {
 			s := g.Session()
 			id := &httpproxy.Identity{User: s.GetUser().GetDisplayName()}

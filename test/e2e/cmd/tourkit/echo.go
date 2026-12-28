@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"log"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -101,6 +102,7 @@ func echoHandler(caPEM, otherPEM []byte) http.Handler {
 	mux.HandleFunc("/kit/ca.pem", pemHandler(caPEM))
 	mux.HandleFunc("/kit/other-ca.pem", pemHandler(otherPEM))
 	mux.HandleFunc("/kit/redirect/self/", redirectSelf)
+	mux.HandleFunc("/kit/redirect/self-port/", redirectSelfPort)
 	mux.HandleFunc("/kit/redirect/elsewhere", redirectElsewhere)
 	mux.HandleFunc("/kit/ws", echoWebSocket)
 	mux.HandleFunc("/kit/sse", echoSSE)
@@ -140,6 +142,35 @@ func redirectSelf(w http.ResponseWriter, r *http.Request) {
 		rest = "/" + rest
 	}
 	loc := "http://" + r.Host + rest
+	if r.URL.RawQuery != "" {
+		loc += "?" + r.URL.RawQuery
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Location", loc)
+	w.WriteHeader(http.StatusFound)
+}
+
+// redirectSelfPort answers /kit/redirect/self-port/<path>?<query> with a
+// 302 to http://<host of the Host it received>:<port it was reached
+// on>/<path>?<query>: the redirect of a target configured with a base URL on
+// its own port. The data plane rewrites it to the public origin when that
+// port is the application's target port (ADR-0087 amendment, #368).
+func redirectSelfPort(w http.ResponseWriter, r *http.Request) {
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	port := "80"
+	if a, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
+		if _, p, err := net.SplitHostPort(a.String()); err == nil {
+			port = p
+		}
+	}
+	rest := strings.TrimPrefix(r.URL.EscapedPath(), "/kit/redirect/self-port")
+	if rest == "" || rest[0] != '/' {
+		rest = "/" + rest
+	}
+	loc := "http://" + net.JoinHostPort(host, port) + rest
 	if r.URL.RawQuery != "" {
 		loc += "?" + r.URL.RawQuery
 	}

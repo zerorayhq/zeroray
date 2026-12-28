@@ -12,9 +12,11 @@ package httpproxy
 import (
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -46,6 +48,10 @@ type Target struct {
 	// Location, Content-Location and Refresh that name Host or the
 	// application host are rewritten to it (ADR-0087).
 	PublicOrigin string
+	// TargetPort is the target's port, or 0 when unknown. With PublicOrigin
+	// set, absolute URLs that name Host with this port are rewritten too
+	// (ADR-0087 amendment, #368). It is never dialled.
+	TargetPort uint32
 	// MaxRequestBytes limits the request body; 0 means unlimited.
 	MaxRequestBytes int64
 	// Identity, when set, is injected as identity headers.
@@ -71,7 +77,11 @@ func Serve(w http.ResponseWriter, r *http.Request, t Target) {
 		if a, ok := parseAuthority(pub); ok {
 			pubHost = a.host
 		}
-		origins = newOriginRewriter(t.PublicOrigin, t.Host, pubHost)
+		hosts := []string{t.Host, pubHost}
+		if a, ok := parseAuthority(t.Host); ok && a.port == "" && t.TargetPort > 0 && t.TargetPort <= 65535 {
+			hosts = append(hosts, net.JoinHostPort(a.host, strconv.FormatUint(uint64(t.TargetPort), 10)))
+		}
+		origins = newOriginRewriter(t.PublicOrigin, hosts...)
 	}
 	rp := &httputil.ReverseProxy{
 		Transport: t.Transport,

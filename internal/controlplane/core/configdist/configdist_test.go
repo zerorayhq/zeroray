@@ -234,6 +234,28 @@ func TestWatchConfigDeliversApplicationChange(t *testing.T) {
 	}
 }
 
+// TestEdgeHTTPOptionsCarryTargetPort_FR_ACC_02 covers FR-ACC-02 (ADR-0087
+// amendment, #368): the data plane view of an HTTP application carries the
+// target port, so redirects to the target's own port can be rewritten,
+// while the target address itself stays with the rays.
+func TestEdgeHTTPOptionsCarryTargetPort_FR_ACC_02(t *testing.T) {
+	e := setup(t)
+	first := <-receive(e.watch(t))
+	if first.err != nil {
+		t.Fatal(first.err)
+	}
+	a := application(first.resp.GetSnapshot(), appID)
+	if a == nil {
+		t.Fatalf("snapshot without the application: %v", first.resp)
+	}
+	if got := a.GetHttp().GetTargetPort(); got != 443 {
+		t.Errorf("target_port = %d, want 443", got)
+	}
+	if got := a.GetHttp().GetUpstreamHostHeader(); got != "crm.internal.example.com" {
+		t.Errorf("upstream_host_header = %q", got)
+	}
+}
+
 // TestUnreachableWithoutEnabledPolicy proves that an application is
 // distributed as reachable only with an assigned, existing, enabled policy
 // of kind policy, and that a policy change announced through the

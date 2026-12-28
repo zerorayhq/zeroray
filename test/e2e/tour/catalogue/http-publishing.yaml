@@ -195,11 +195,13 @@ features:
     roles: [user-allowed]
     needs: [echo-target]
     covers: {}
-    given: The profile names the tour kit's echo target (kit echo), published with the default Host (its target host name); /kit/redirect/self/<path> redirects to http://<the Host it received>/<path>?<query> and /kit/redirect/elsewhere to another host.
+    given: The profile names the tour kit's echo target (kit echo), published with the default Host (its target host name) and the port the kit listens on as target port; /kit/redirect/self/<path> redirects to http://<the Host it received>/<path>?<query>, /kit/redirect/self-port/<path> to the same host on the port the request arrived on, and /kit/redirect/elsewhere to another host.
     steps:
       - The allowed user opens a path of the echo application that redirects to the Host the target received, over plain HTTP.
       - The user opens a path that redirects to another host.
+      - The user opens a path that redirects to the target's host on its own port, as a target configured with a base URL such as http://wiki.internal:8080/ does.
     expect:
       - The first redirect points at https and the application's public hostname with the same path and query, and the browser lands there.
       - The redirect to the other host is unchanged.
+      - The redirect to the target's own port also points at the application's public hostname with the same path and query.
     spec: scenarios/http-publishing/target-redirect-rewritten.spec.ts
