@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/zerorayhq/zeroray/internal/platform/config"
+	"github.com/zerorayhq/zeroray/internal/platform/logging"
 	"github.com/zerorayhq/zeroray/internal/platform/telemetry"
 )
 
@@ -110,5 +111,57 @@ func TestComponentObservability(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestListenerReplacesClientRequestID_FR_MON_01 covers FR-MON-01 and
+// observability.md section 4.1 (#398): a listener that App serves gives every
+// request a request ID of its own and never adopts the client's
+// X-Request-ID, which no configured trusted proxy vouches for.
+func TestListenerReplacesClientRequestID_FR_MON_01(t *testing.T) {
+	common := config.DefaultCommon()
+	common.Observability = config.Observability{ListenAddr: "127.0.0.1:0"}
+	if err := common.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	a, err := New("controlplane", common, telemetry.BuildInfo{Version: "test"}, &lockedBuffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := make(chan string, 1)
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- logging.RequestID(r.Context())
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- a.Run(ctx, []Listener{{Name: "api", Addr: "127.0.0.1:0", Handler: h}}, time.Second,
+			func(m map[string]net.Addr) { ready <- m["api"].String() })
+	}()
+	var addr string
+	select {
+	case addr = <-ready:
+	case err := <-done:
+		t.Fatal(err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("listener not ready within 5s")
+	}
+	const chosen = "client-chosen-request-id"
+	req, _ := http.NewRequest(http.MethodGet, "http://"+addr+"/", nil)
+	req.Header.Set(logging.HeaderRequestID, chosen)
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	got := <-seen
+	if got == "" || got == chosen || resp.Header.Get(logging.HeaderRequestID) != got {
+		t.Errorf("request ID in the handler %q, in the response %q; want a fresh one, not %q", got, resp.Header.Get(logging.HeaderRequestID), chosen)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
