@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/zerorayhq/zeroray/internal/platform/logging"
 )
 
 // Admin UI cookies (ADR-0044). Both are host-only (__Host- prefix: Secure,
@@ -63,8 +65,10 @@ func AdminRequestMiddleware(next http.Handler) http.Handler {
 		if c, err := r.Cookie(adminLoginCookie); err == nil {
 			ar.loginCookie = c.Value
 		}
-		ar.src = requestSource{ClientIP: peerIP(r), UserAgent: truncate(r.UserAgent(), 1024)}
-		ar.navigate = r.Header.Get("Sec-Fetch-Mode") == "navigate" || strings.Contains(r.Header.Get("Accept"), "text/html")
+		ar.src = requestSource{ClientIP: peerIP(r), UserAgent: truncate(r.UserAgent(), 1024), RequestID: logging.RequestID(r.Context())}
+		dest := r.Header.Get("Sec-Fetch-Dest")
+		ar.navigate = (r.Header.Get("Sec-Fetch-Mode") == "navigate" && (dest == "" || dest == "document")) ||
+			strings.Contains(r.Header.Get("Accept"), "text/html")
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), adminRequestKey{}, ar)))
 	})
 }
@@ -84,6 +88,11 @@ func adminSourceFrom(ctx context.Context) requestSource {
 		}
 		if src.UserAgent == "" {
 			src.UserAgent = ar.src.UserAgent
+		}
+		// Public operations (admin login) run without WS1's RequestSource;
+		// their audit events still carry the request ID (#397 review).
+		if src.RequestID == "" {
+			src.RequestID = ar.src.RequestID
 		}
 	}
 	return src

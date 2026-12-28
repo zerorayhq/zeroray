@@ -27,7 +27,9 @@ export function Login() {
   const returnTo = path.startsWith("/") && !path.startsWith("//") ? `${path}${kept.toString() ? `?${kept.toString()}` : ""}` : "/";
   // Set by the admin login callback when a browser's login failed (#395).
   const loginError = query.get("login_error");
-  const requestId = query.get("request_id");
+  // Only a value shaped like a request ID is shown (observability.md 4.1).
+  const rawRequestId = query.get("request_id");
+  const requestId = rawRequestId && /^[A-Za-z0-9._:-]{1,128}$/.test(rawRequestId) ? rawRequestId : null;
 
   const breakGlass = async (e: FormEvent) => {
     e.preventDefault();

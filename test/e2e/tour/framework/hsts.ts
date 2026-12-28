@@ -75,8 +75,9 @@ export function notesHstsDespiteCertificateErrors(browser: Browser): boolean {
  * redirect chain through the identity provider (the sign-in callback) still
  * carries the header. That is enough: it comes after the last identity
  * provider page of a sign-in, every sign-in runs in a browser of its own
- * (idp.ts), and no feature navigates from the admin UI to the identity
- * provider in a test context, which starts signed in.
+ * (idp.ts), and the one feature that navigates from the admin UI to the
+ * identity provider in a test context (login.admin-refused, single sign-on
+ * without a provider page) ends on the admin UI too.
  */
 export async function keepPlainHttpIdpReachable(context: BrowserContext, profile: Profile, browser: Browser): Promise<void> {
   if (!notesHstsDespiteCertificateErrors(browser)) return;

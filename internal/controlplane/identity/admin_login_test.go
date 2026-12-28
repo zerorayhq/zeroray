@@ -228,16 +228,20 @@ func TestAdminOIDCLogin(t *testing.T) {
 	// #394: the refusal names the user (never stored, so the ID is unknown).
 	h.flush()
 	refused := 0
+	var refusedRequestIDs []string
 	for _, e := range h.audit.find("auth", "login") {
 		if d := e["details"].(map[string]any); d["reason"] == "no_admin_role" {
 			refused++
+			if id, _ := e["request_id"].(string); id != "" {
+				refusedRequestIDs = append(refusedRequestIDs, id)
+			}
 			if a := e["actor"].(map[string]any); a["id"] != "unknown" || a["name"] != "bob" || d["subject"] != "sub-bob" {
 				t.Errorf("no_admin_role actor %v details %v", a, d)
 			}
 		}
 	}
-	if refused != 1 {
-		t.Errorf("no_admin_role events = %d, want 1", refused)
+	if refused != 1 || len(refusedRequestIDs) != 1 {
+		t.Errorf("no_admin_role events = %d with request IDs %v, want 1 with one", refused, refusedRequestIDs)
 	}
 	// #395: a browser navigation ends on the admin UI's sign-in page with
 	// the reason, not on problem JSON, and the login cookie is cleared.
@@ -250,6 +254,21 @@ func TestAdminOIDCLogin(t *testing.T) {
 		}
 		if !slices.ContainsFunc(hdr.Values("Set-Cookie"), func(c string) bool { return strings.HasPrefix(c, adminLoginCookie+"=;") }) {
 			t.Errorf("browser login failure kept the login cookie: %v", hdr.Values("Set-Cookie"))
+		}
+		// The request ID on the page is the one of the audit event (#397 review).
+		if loc == nil {
+			continue
+		}
+		rid := loc.Query().Get("request_id")
+		h.flush()
+		found := false
+		for _, e := range h.audit.find("auth", "login") {
+			if e["details"].(map[string]any)["reason"] == "no_admin_role" && e["request_id"] == rid {
+				found = true
+			}
+		}
+		if rid == "" || !found {
+			t.Errorf("browser login failure request_id %q has no no_admin_role audit event with it", rid)
 		}
 	}
 	// A callback that fails before the provider (unknown state) says login_failed.

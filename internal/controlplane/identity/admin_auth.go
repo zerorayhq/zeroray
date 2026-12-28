@@ -135,7 +135,7 @@ func (h *adminAuthHandlers) CompleteAdminLogin(ctx context.Context, r adminapi.C
 	}
 	if err != nil {
 		if ar.navigate {
-			return completeAdminLoginRedirect{s.adminLoginFailedRedirect(ctx, err)}, nil
+			return completeAdminLoginRedirect{s.adminLoginFailedRedirect(err, src.RequestID)}, nil
 		}
 		return nil, err
 	}
@@ -148,10 +148,10 @@ func (h *adminAuthHandlers) CompleteAdminLogin(ctx context.Context, r adminapi.C
 // adminLoginFailedRedirect sends a browser whose admin login failed to the
 // admin UI's sign-in page with the reason and the request ID (#395,
 // FR-ADM-02): login_error is no_admin_role (403), rate_limited (429) or
-// login_failed (anything else); request_id is the request's ID, which the
-// audit event and the log carry too. The login cookie is cleared, so the
+// login_failed (anything else); request_id is the request's ID from the
+// same request source as the audit event, so the two match. The login cookie is cleared, so the
 // next attempt starts afresh. API clients keep the problem answer.
-func (s *Service) adminLoginFailedRedirect(ctx context.Context, err error) redirectResponse {
+func (s *Service) adminLoginFailedRedirect(err error, requestID string) redirectResponse {
 	code := "login_failed"
 	switch problem.KindOf(err) {
 	case problem.KindPermissionDenied:
@@ -162,8 +162,8 @@ func (s *Service) adminLoginFailedRedirect(ctx context.Context, err error) redir
 		s.log.Error("identity: admin login failed", slog.Any("error", err))
 	}
 	q := url.Values{"login_error": {code}}
-	if id := logging.RequestID(ctx); id != "" {
-		q.Set("request_id", id)
+	if requestID != "" && logging.ValidRequestID(requestID) {
+		q.Set("request_id", requestID)
 	}
 	return redirectResponse{
 		location: s.adminOrigin() + defaultAdminReturn + "?" + q.Encode(),

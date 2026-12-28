@@ -522,7 +522,7 @@ func (s *server) handler(op *oas.Operation) fakes.RESTHandler {
 			code := strings.TrimPrefix(r.Query.Get("code"), "role-")
 			i, err := strconv.Atoi(code)
 			if r.Query.Get("error") != "" || err != nil || i < 0 || i >= len(roleNames) {
-				// Like the control plane for a browser navigation (#395).
+				// The query of the control plane for a browser navigation (#395).
 				return redirect("/login?login_error=login_failed&request_id=fake-request-1")
 			}
 			resp := redirect(back)
