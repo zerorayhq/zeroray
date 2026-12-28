@@ -64,7 +64,8 @@ tracked on issue #278 and follows this ADR.
 ## Consequences
 
 - With option 1, the nightly upgrade job (#259) gets a variant with two control plane replicas behind the
-  stand-in network HSM, where new logins must not fail during the upgrade either.
+  stand-in network HSM, where new logins must not fail during the upgrade either. Done 2026-12-28: nightly job
+  `upgrade-ha` (issue #307), from 1.0.0-rc.3.
 - Option 1 makes an HSM a prerequisite of a highly available control plane; the commercial terms should say so.
 
 ## Implementation notes (2026-12-11)

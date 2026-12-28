@@ -29,7 +29,9 @@
 # plane image). The previous release needs the network HSM mode
 # (v1.0.0-rc.3 or later). The upgrade keeps those values, so the control
 # plane rolls with maxUnavailable 0: each new replica runs its migrate init
-# container while the old replicas serve on the new schema.
+# container while the old replicas serve on the new schema. The migrations
+# applied are those this checkout adds since PREV_VERSION, none when it adds
+# none; the step logs how many and requires all of this checkout's.
 #
 # The end-to-end test TestUpgradeUnderLoad_NFR_OPS_01 (test/e2e) runs
 # "upgrade" as ZERORAY_E2E_UPGRADE_CMD while sessions send requests, so
@@ -137,7 +139,11 @@ restart_dataplane() {
 upgrade_under_login_load() {
   [[ "$UPGRADE_HA" == "1" ]] || die "upgrade-under-login-load needs UPGRADE_HA=1"
   [[ -n "${E2E_ENV_FILE:-}" && -s "$E2E_ENV_FILE" ]] || die "upgrade-under-login-load needs E2E_ENV_FILE from install-previous"
-  log "load: upgrade of two control plane replicas under login load"
+  [[ "${K3D_DATABASE:-bundled}" != "cloudnativepg" ]] || die "upgrade-under-login-load counts migrations in the bundled PostgreSQL only"
+  local migs_before migs_after want
+  migs_before=$(db_query "SELECT count(*) FROM schema_migrations") || die "cannot count the applied migrations"
+  want=$(find "$ROOT/db/migrations" -name '*.sql' | wc -l)
+  log "load: upgrade of two control plane replicas under login load ($migs_before migrations applied, this checkout has $want)"
   local cmd
   printf -v cmd 'UPGRADE_HA=1 %q upgrade' "$here/k3d-upgrade.sh"
   ( set -a
@@ -149,10 +155,29 @@ upgrade_under_login_load() {
       -min-logins-during "$HA_MIN_LOGINS_DURING"
   ) || die "new logins or portal requests failed during the upgrade of the control plane"
   "$here/k3d-ha.sh" check
-  local want
-  want=$("$KUBECTL" -n "$CP_NS" get deployment/zeroray-controlplane -o jsonpath='{.spec.template.spec.containers[?(@.name=="controlplane")].image}')
-  [[ "$want" == *":$IMAGE_TAG" ]] || die "the control plane runs $want after the upgrade, want tag $IMAGE_TAG"
-  log "upgrade under login load passed"
+  # The pods' own images; an old pod can still be terminating for a while.
+  local images i
+  for i in $(seq 1 30); do
+    images=$("$KUBECTL" -n "$CP_NS" get pods -l app.kubernetes.io/component=controlplane \
+      -o jsonpath='{range .items[*]}{.spec.containers[?(@.name=="controlplane")].image}{"\n"}{end}')
+    if [[ "$(grep -c . <<<"$images")" == "2" ]] && ! grep -qv ":$IMAGE_TAG\$" <<<"$images"; then
+      break
+    fi
+    (( i < 30 )) || die "control plane pods after the upgrade run: $(paste -sd ' ' <<<"$images"), want two with tag $IMAGE_TAG"
+    sleep 2
+  done
+  migs_after=$(db_query "SELECT count(*) FROM schema_migrations") || die "cannot count the applied migrations"
+  [[ "$migs_after" == "$want" ]] || die "$migs_after migrations applied after the upgrade, this checkout has $want"
+  # A previous release with every migration of this checkout makes the
+  # migrate init containers apply nothing: say so, the job then covers the
+  # rollout only.
+  log "upgrade under login load passed; $((migs_after - migs_before)) migrations applied during it"
+}
+
+# db_query: one SQL query in the bundled PostgreSQL, unaligned output.
+db_query() {
+  "$KUBECTL" -n "$CP_NS" exec statefulset/zeroray-postgresql -c postgresql -- \
+    psql -U postgres -d zeroray -XAtq -v ON_ERROR_STOP=1 -c "$1"
 }
 
 # prev_lb_ports: some GitHub-hosted runners run a proxy listening on

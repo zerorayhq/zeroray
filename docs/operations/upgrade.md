@@ -76,7 +76,7 @@ What happens:
   schema version; ADR-0073 is to be revisited for more than one replica). The
   nightly job `controlplane-ha` (`deploy/ci/k3d-ha.sh`) checks that a rolling restart of two replicas fails no
   new login, and the nightly job `upgrade-ha` checks the same for the upgrade from the previous release,
-  migrations included (see [Tested upgrade path](#tested-upgrade-path)).
+  with the migrations added since then (see [Tested upgrade path](#tested-upgrade-path)).
 - **Control plane with the SoftHSM2 token** (the default). The token is on a ReadWriteOnce volume, so the
   Deployment uses `Recreate`: the old pod stops before the new one starts. The new pod's `migrate` init container applies the pending
   database migrations with the migration role, then the control plane starts and serves. The init container
@@ -156,8 +156,10 @@ mode. It installs the previous release (now 1.0.0-rc.3, the first release with t
 plane replicas and a shared SoftHSM2 token as the stand-in HSM, as the job `controlplane-ha` does, then runs the
 same `helm upgrade` while full logins through the identity provider, login starts and requests of a portal
 session keep going (`deploy/ci/hacheck`). None of them may fail, also while each new replica runs its
-`migrate` init container and the old replica serves on the new schema. Afterwards both replicas must run the
-new image and report the same internal CA.
+`migrate` init container and the old replicas serve on the new schema. Afterwards both replicas must run the
+new image and report the same internal CA, and every migration of the new version must be applied. The
+migrations it runs are the ones added since the previous release: when there are none (as from 1.0.0-rc.3 to
+1.0.0), the job covers the rollout but no schema change; its log names the count.
 
 ## Interrupted migrations
 

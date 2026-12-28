@@ -112,3 +112,7 @@ The nightly upgrade job is to get a variant with two control plane replicas behi
 new logins must not fail during the upgrade, migration included (ADR-0082, Consequences; issue #307). It needs
 a previous release that has the network HSM mode, so it starts with the first release after v0.1.0; until then
 the nightly job `controlplane-ha` covers rolling restarts of two replicas under login load.
+
+Note (2026-12-28): the nightly job `upgrade-ha` (`deploy/ci/k3d-upgrade.sh` with `UPGRADE_HA=1`, PR #402) is
+that variant, from 1.0.0-rc.3. It applies the migrations added since the previous release; from 1.0.0-rc.3
+there are none yet, so the first schema change after it is the first one this job tests under load.

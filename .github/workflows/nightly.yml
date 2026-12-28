@@ -506,8 +506,9 @@ jobs:
     # network HSM mode, as in the job controlplane-ha, then upgraded to this
     # commit while deploy/ci/hacheck runs logins: no new login, login start
     # or portal session request may fail, including while the new replicas
-    # run their migrations (deploy/ci/k3d-upgrade.sh UPGRADE_HA=1, issue
-    # #307). Its own label "upgrade-ha" runs only this job on a pull request.
+    # run the migrations the commit adds since PREV_VERSION (none when it
+    # adds none; the step logs the count) (deploy/ci/k3d-upgrade.sh
+    # UPGRADE_HA=1, issue #307). Its own label "upgrade-ha" runs only this job on a pull request.
     if: >-
       github.event_name != 'pull_request' ||
       ((contains(github.event.pull_request.labels.*.name, 'nightly-e2e') ||
@@ -518,7 +519,7 @@ jobs:
       group: nightly-upgrade-ha-${{ github.workflow }}-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 90
     env:
       KEEP_CLUSTER: "1"
       E2E_ENV_FILE: /tmp/e2e/e2e.env
@@ -546,7 +547,7 @@ jobs:
           mkdir -p /tmp/e2e
           deploy/ci/k3d-upgrade.sh install-previous || { ci/scripts/k3d-diagnostics.sh install-previous; exit 1; }
       - name: Build and import the images of this commit
-        run: deploy/ci/k3d-upgrade.sh prepare
+        run: deploy/ci/k3d-upgrade.sh prepare || { ci/scripts/k3d-diagnostics.sh prepare-ha; exit 1; }
       - name: Upgrade under login load
         run: deploy/ci/k3d-upgrade.sh upgrade-under-login-load || { ci/scripts/k3d-diagnostics.sh upgrade-ha; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
