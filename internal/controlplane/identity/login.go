@@ -332,13 +332,19 @@ func (s *Service) completeLogin(ctx context.Context, kind, code, state, binding,
 	if claims.Subject == "" {
 		return nil, fail(p.ID, "invalid_id_token", nil)
 	}
-	verified = &claims
+	// Only claims from the configured tenant name a refused user: a token
+	// of a foreign tenant carries whatever names that tenant chose, which
+	// would let it put any name into the audit log (#394 review).
+	tenantErr := checkTenant(p, claims)
+	if tenantErr == nil {
+		verified = &claims
+	}
 	if lt.PromptLogin && !reauthenticated(raw, lt.CreatedAt) {
 		// The provider reused an earlier authentication (it ignored
 		// prompt=login and max_age=0): no session; the previous one stays.
 		return nil, failWith(errReauthenticationFailed, p.ID, "reauthentication_failed", nil)
 	}
-	if err := checkTenant(p, claims); err != nil {
+	if tenantErr != nil {
 		return nil, fail(p.ID, "tenant_mismatch", nil)
 	}
 	if err := s.resolveOverage(ctx, p, &claims, tok.AccessToken); err != nil {
@@ -490,10 +496,11 @@ func (s *Service) upsertUser(ctx context.Context, tx *txn, idpID string, c idCla
 }
 
 // nameFailedLogin fills the actor of a login failure that happened after
-// the ID token was verified (#394, FR-IDN-03): the ID of the stored user if
-// the provider's subject is known, else "unknown", the user's email or user
-// name as name, and the subject in the details, so an administrator can
-// tell who was refused. A store error only leaves the ID "unknown".
+// the ID token was verified and its tenant checked (#394, FR-IDN-03): the
+// ID of the stored user if the provider's subject is known, else "unknown",
+// the email or user name as name (as sessionActor names the user of a
+// successful login), and the subject in the details, so an administrator
+// can tell who was refused. A store error only leaves the ID "unknown".
 func (s *Service) nameFailedLogin(ctx context.Context, a *auditActor, details map[string]any, idpID string, c idClaims) {
 	if validResourceID(idpID) {
 		var id string
@@ -501,7 +508,7 @@ func (s *Service) nameFailedLogin(ctx context.Context, a *auditActor, details ma
 			a.ID = id
 		}
 	}
-	for _, v := range []string{c.Email, c.Username, c.DisplayName} {
+	for _, v := range []string{c.Email, c.Username} {
 		if v != "" {
 			a.Name = truncate(v, 256)
 			break

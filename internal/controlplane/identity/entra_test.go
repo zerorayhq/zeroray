@@ -246,9 +246,9 @@ func TestEntraTenantCheck(t *testing.T) {
 	if len(failures) != 1 || failures[0]["details"].(map[string]any)["reason"] != "tenant_mismatch" {
 		t.Fatalf("events = %v", failures)
 	}
-	// #394: the refused user is named; never stored, so the ID stays unknown.
+	// #394 review: names from a foreign tenant never reach the audit log.
 	if a, d := failures[0]["actor"].(map[string]any), failures[0]["details"].(map[string]any); a["id"] != "unknown" ||
-		a["name"] != "mallory" || d["subject"] != "sub-mallory" {
+		a["name"] != nil || d["subject"] != nil {
 		t.Errorf("tenant_mismatch actor %v details %v", a, d)
 	}
 }
@@ -362,9 +362,6 @@ func TestGraphGroupsBounds(t *testing.T) {
 	}
 }
 
-// TestGraphLinkAllowed covers section 8.3 for the nextLink check with
-// literal URLs: only links below the Graph endpoint pass, not a host whose
-// name starts with the Graph host, nor links with user information.
 // TestGraphErrorCode covers #394 (FR-IDN-03): only a plain error.code of a
 // Graph error answer is kept for the log.
 func TestGraphErrorCode(t *testing.T) {
@@ -382,6 +379,9 @@ func TestGraphErrorCode(t *testing.T) {
 	}
 }
 
+// TestGraphLinkAllowed covers section 8.3 for the nextLink check with
+// literal URLs: only links below the Graph endpoint pass, not a host whose
+// name starts with the Graph host, nor links with user information.
 func TestGraphLinkAllowed(t *testing.T) {
 	const base = "https://graph.microsoft.com"
 	for link, want := range map[string]bool{

@@ -98,6 +98,10 @@ func TestPromptLoginReauthentication_FR_IDN_04(t *testing.T) {
 	for _, ev := range h.audit.find("auth", "login") {
 		if d, _ := ev["details"].(map[string]any); ev["outcome"] == "failure" && d["reason"] == "reauthentication_failed" {
 			failures++
+			// #394: the user signed in before, so the event names the stored user.
+			if a, _ := ev["actor"].(map[string]any); a["id"] != first.Session.User.UserId || a["name"] != "alice" || d["subject"] != "sub-alice" {
+				t.Errorf("reauthentication_failed actor %v details %v", a, d)
+			}
 		}
 	}
 	if failures != 2 {
