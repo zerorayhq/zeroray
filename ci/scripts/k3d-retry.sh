@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# k3d with a time limit on "k3d image import" (ci/README.md). The "Helm
-# install on k3d" job sets K3D to this script for deploy/ci/k3d-install.sh.
+# k3d with a time limit on "k3d image import" (ci/README.md). The k3d
+# workflows set K3D to this script for the deploy/ci scripts.
 # An import that hangs (seen as "use of closed network connection" followed
 # by nothing for 50 minutes) is stopped after K3D_IMPORT_TIMEOUT seconds and
 # tried once more; every other k3d command runs unchanged.
