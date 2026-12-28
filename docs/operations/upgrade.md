@@ -75,7 +75,8 @@ What happens:
   schema, so a migration must stay readable by the previous version's replicas (ADR-0006 tolerates a newer
   schema version; ADR-0073 is to be revisited for more than one replica). The
   nightly job `controlplane-ha` (`deploy/ci/k3d-ha.sh`) checks that a rolling restart of two replicas fails no
-  new login.
+  new login, and the nightly job `upgrade-ha` checks the same for the upgrade from the previous release,
+  migrations included (see [Tested upgrade path](#tested-upgrade-path)).
 - **Control plane with the SoftHSM2 token** (the default). The token is on a ReadWriteOnce volume, so the
   Deployment uses `Recreate`: the old pod stops before the new one starts. The new pod's `migrate` init container applies the pending
   database migrations with the migration role, then the control plane starts and serves. The init container
@@ -147,7 +148,16 @@ upgrade from the previous release on k3d the way this page describes it, and so 
 
 The rays of the previous release stay as they are during the job, so it also checks that the new data plane
 serves rays one version behind. New logins during the control plane's restart are not part of the zero-failure
-requirement: they fail closed until it is back (see Control plane above, issue #278).
+requirement of this job: its control plane has one replica with the SoftHSM2 token, so new logins fail closed
+until it is back (see Control plane above, issue #278).
+
+The nightly job `upgrade-ha` (`deploy/ci/k3d-upgrade.sh` with `UPGRADE_HA=1`, issue #307) covers the network HSM
+mode. It installs the previous release (now 1.0.0-rc.3, the first release with that mode) with two control
+plane replicas and a shared SoftHSM2 token as the stand-in HSM, as the job `controlplane-ha` does, then runs the
+same `helm upgrade` while full logins through the identity provider, login starts and requests of a portal
+session keep going (`deploy/ci/hacheck`). None of them may fail, also while each new replica runs its
+`migrate` init container and the old replica serves on the new schema. Afterwards both replicas must run the
+new image and report the same internal CA.
 
 ## Interrupted migrations
 
