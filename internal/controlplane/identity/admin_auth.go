@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"log/slog"
 	"net/url"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 
 	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
 	"github.com/zerorayhq/zeroray/internal/contracts"
+	"github.com/zerorayhq/zeroray/internal/platform/logging"
 	"github.com/zerorayhq/zeroray/internal/platform/problem"
 )
 
@@ -129,15 +131,44 @@ func (h *adminAuthHandlers) CompleteAdminLogin(ctx context.Context, r adminapi.C
 	res, err := s.completeLogin(ctx, sessionKindAdmin, deref(r.Params.Code), r.Params.State, ar.loginCookie,
 		deref(r.Params.Error), deref(r.Params.ErrorDescription), "", src, adminContextHash(src))
 	if errors.Is(err, errLoginFailed) {
-		return nil, problem.New(problem.KindInvalidArgument, "login failed")
+		err = problem.New(problem.KindInvalidArgument, "login failed")
 	}
 	if err != nil {
+		if ar.navigate {
+			return completeAdminLoginRedirect{s.adminLoginFailedRedirect(ctx, err)}, nil
+		}
 		return nil, err
 	}
 	return completeAdminLoginRedirect{redirectResponse{
 		location: res.ReturnURL,
 		cookies:  []string{sessionCookie(res.Token, res.Row.ExpiresAt), clearCookie(adminLoginCookie)},
 	}}, nil
+}
+
+// adminLoginFailedRedirect sends a browser whose admin login failed to the
+// admin UI's sign-in page with the reason and the request ID (#395,
+// FR-ADM-02): login_error is no_admin_role (403), rate_limited (429) or
+// login_failed (anything else); request_id is the request's ID, which the
+// audit event and the log carry too. The login cookie is cleared, so the
+// next attempt starts afresh. API clients keep the problem answer.
+func (s *Service) adminLoginFailedRedirect(ctx context.Context, err error) redirectResponse {
+	code := "login_failed"
+	switch problem.KindOf(err) {
+	case problem.KindPermissionDenied:
+		code = "no_admin_role"
+	case problem.KindTooManyRequests:
+		code = "rate_limited"
+	case problem.KindInternal:
+		s.log.Error("identity: admin login failed", slog.Any("error", err))
+	}
+	q := url.Values{"login_error": {code}}
+	if id := logging.RequestID(ctx); id != "" {
+		q.Set("request_id", id)
+	}
+	return redirectResponse{
+		location: s.adminOrigin() + defaultAdminReturn + "?" + q.Encode(),
+		cookies:  []string{clearCookie(adminLoginCookie)},
+	}
 }
 
 func (h *adminAuthHandlers) BreakGlassLogin(ctx context.Context, r adminapi.BreakGlassLoginRequestObject) (adminapi.BreakGlassLoginResponseObject, error) {

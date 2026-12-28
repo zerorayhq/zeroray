@@ -23,6 +23,18 @@ test.describe("signed out", () => {
     await page.getByTestId("login-provider").click();
     await page.getByRole("link", { name: "Cancel" }).click();
     await expect(page.getByTestId("login-error")).toBeVisible();
+    await expect(page.getByTestId("login-error-request-id")).toHaveText("Request ID: fake-request-1");
+  });
+
+  test("a refused sign-in names the reason and the request ID (#395, FR-ADM-02)", async ({ page }) => {
+    await page.goto("/?login_error=no_admin_role&request_id=req-395");
+    await expect(page.getByTestId("login-error")).toContainText("grant no administrator role");
+    await expect(page.getByTestId("login-error-request-id")).toHaveText("Request ID: req-395");
+    // The next attempt does not carry the failure along.
+    const href = await page.getByTestId("login-provider").getAttribute("href");
+    expect(decodeURIComponent(href ?? "")).not.toContain("login_error");
+    await page.getByTestId("language").selectOption("cs");
+    await expect(page.getByTestId("login-error")).toContainText("neudělují žádnou roli správce");
   });
 
   test("the login page is available in German", async ({ page }) => {

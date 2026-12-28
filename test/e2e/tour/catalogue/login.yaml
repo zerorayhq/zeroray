@@ -221,6 +221,24 @@ features:
       - The Admin API answers 401 for that session afterwards.
     spec: scenarios/login/admin-logout.spec.ts
 
+  - id: login.admin-refused
+    title: A user whose groups grant no administrator role is refused with a readable page and named in the audit log
+    requirements: [FR-ADM-02, FR-IDN-03]
+    owner: { ws: 2, agent: identity-engineer }
+    status: active
+    level: full
+    roles: [user-allowed, auditor]
+    covers:
+      operations: [startAdminLogin, completeAdminLogin, listAuditEvents]
+    given: The allowed user's groups map to no admin role; the user has signed in to the portal, so the identity provider session and the user record exist.
+    steps:
+      - The allowed user opens the admin UI in the same browser and signs in through the identity provider.
+      - The Auditor looks up the failed admin login in the audit log.
+    expect:
+      - The browser ends on the admin UI's sign-in page (not on problem JSON) with the reason that the groups grant no administrator role and the request ID.
+      - The auth / login failure with reason no_admin_role names the user (user ID, name, provider subject) and carries the same request ID.
+    spec: scenarios/login/admin-refused.spec.ts
+
   - id: login.break-glass
     title: The break-glass account signs in when the identity provider is down
     requirements: [FR-ADM-02]

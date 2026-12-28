@@ -330,7 +330,7 @@ export type paths = {
         };
         /**
          * Complete an admin login
-         * @description Returns 403 when the user's groups map to no admin role.
+         * @description Returns 403 when the user's groups map to no admin role. A top-level browser navigation (`Sec-Fetch-Mode: navigate`, or an `Accept` header that names `text/html`) gets a 302 to the admin UI instead of a 400, 403 or 429 problem: `/ui/?login_error=<code>&request_id=<request id>` with `login_error` one of `login_failed`, `no_admin_role` and `rate_limited`, and the login cookie cleared.
          */
         get: operations["completeAdminLogin"];
         put?: never;
@@ -4659,7 +4659,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Session created; redirect into the admin UI. */
+            /** @description Session created; redirect into the admin UI. For a browser navigation, also a failed login; redirect to the admin UI's sign-in page with `login_error` and `request_id`. */
             302: {
                 headers: {
                     Location: components["headers"]["Location"];

@@ -175,6 +175,9 @@ export const en = {
   "login.signIn": "Sign in",
   "login.failed": "Login failed",
   "login.failedText": "The identity provider did not complete the login, or your groups map to no administrator role.",
+  "login.failedNoRole": "Your groups at the identity provider grant no administrator role. Ask a System Administrator to map one of your groups to a role, then sign in again.",
+  "login.failedRateLimited": "Too many login attempts in a short time. Wait a few minutes, then sign in again.",
+  "login.requestId": "Request ID: {id}",
 
   "field.absoluteLifetime": "Absolute session lifetime",
   "field.accountEmail": "ACME account email",

@@ -111,9 +111,12 @@ public front end should add an IP allow list.
    (section 6). They are recomputed on every request, so removing a group or a mapping takes effect without a
    new login (group changes at the identity provider after the next claim refresh, at most 15 minutes).
 
-If you see **Login failed** with *The identity provider did not complete the login, or your groups map to no
-administrator role.*, either the sign-in at the identity provider failed or your account is in no group that
-is mapped to a role.
+If a login fails, the browser comes back to the admin login page with **Login failed** and the reason:
+*Your groups at the identity provider grant no administrator role* when your account is in no group that is
+mapped to a role, *Too many login attempts in a short time* after repeated attempts, otherwise *The identity
+provider did not complete the login…*. The page also shows a **Request ID**; give it to the administrator, who
+finds the failed `auth` / `login` event with that `request_id` in the audit log. The event names the user once
+the identity provider has verified the sign-in.
 
 With the single-node install, the bundled Keycloak imports the realm `zeroray-dev` with the group
 `zeroray-admins` and the first administrator account `alice` in that group, and the installer maps the group
@@ -878,7 +881,7 @@ Start with the user's **request ID** and time: search the audit log for it.
 | Access denied with *No policy assigned* | Assign a policy (Policy Administrator). |
 | Access denied with *Denied by the policy* | Open the audit entry and its decision trace to see which condition failed. Common causes: missing group, no MFA in `amr` (for example the first login that set up a second factor, in your own realm without the setup step of ADR-0072), time window time zone, country without GeoIP data. |
 | Users lose access when switching networks | Expected: sessions are bound to the client IP address and browser. |
-| Admin login: *your groups map to no administrator role* | Add a role mapping for one of the user's groups, with the group ID exactly as in the groups claim. |
+| Admin login: *your groups at the identity provider grant no administrator role* | Add a role mapping for one of the user's groups, with the group ID exactly as in the groups claim. |
 | Admin login page offers no provider | Set `controlplane.identity.adminURL` and the provider's admin client, and register the admin redirect URI at the identity provider. |
 | A web application shows an error page, or a remote session says *The target system cannot be reached right now.* | Its ray group has no online ray, or the ray cannot reach the target. Check *Rays* and *Issues*. |
 | SSH application suddenly unreachable | Look for `system.host_key_mismatch` in the audit log (section 9). |

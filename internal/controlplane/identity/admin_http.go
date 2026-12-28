@@ -40,6 +40,11 @@ type adminRequest struct {
 	sessionCookie string
 	loginCookie   string
 	src           requestSource
+	// navigate is true for a top-level browser navigation (Sec-Fetch-Mode
+	// navigate, or an Accept header that asks for HTML): a failed admin
+	// login callback then ends on the admin UI instead of problem JSON
+	// (#395).
+	navigate bool
 }
 
 type adminRequestKey struct{}
@@ -59,6 +64,7 @@ func AdminRequestMiddleware(next http.Handler) http.Handler {
 			ar.loginCookie = c.Value
 		}
 		ar.src = requestSource{ClientIP: peerIP(r), UserAgent: truncate(r.UserAgent(), 1024)}
+		ar.navigate = r.Header.Get("Sec-Fetch-Mode") == "navigate" || strings.Contains(r.Header.Get("Accept"), "text/html")
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), adminRequestKey{}, ar)))
 	})
 }

@@ -20,8 +20,14 @@ export function Login() {
   const [totp, setTotp] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const returnTo = path.startsWith("/") && !path.startsWith("//") ? `${path}${query.toString() ? `?${query.toString()}` : ""}` : "/";
+  // The next attempt returns to the same page, without the failure's parameters.
+  const kept = new URLSearchParams(query);
+  kept.delete("login_error");
+  kept.delete("request_id");
+  const returnTo = path.startsWith("/") && !path.startsWith("//") ? `${path}${kept.toString() ? `?${kept.toString()}` : ""}` : "/";
+  // Set by the admin login callback when a browser's login failed (#395).
   const loginError = query.get("login_error");
+  const requestId = query.get("request_id");
 
   const breakGlass = async (e: FormEvent) => {
     e.preventDefault();
@@ -59,7 +65,10 @@ export function Login() {
         <p>{t("login.lead")}</p>
         {loginError ? (
           <Alert tone="danger" title={t("login.failed")} testId="login-error">
-            <p>{t("login.failedText")}</p>
+            <p data-reason={loginError}>
+              {loginError === "no_admin_role" ? t("login.failedNoRole") : loginError === "rate_limited" ? t("login.failedRateLimited") : t("login.failedText")}
+            </p>
+            {requestId ? <p data-testid="login-error-request-id">{t("login.requestId", { id: requestId })}</p> : null}
           </Alert>
         ) : null}
         {options.isPending ? <Spinner label={t("common.loading")} /> : null}

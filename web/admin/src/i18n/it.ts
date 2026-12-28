@@ -175,6 +175,9 @@ export const it: Record<MessageKey, string> = {
   "login.signIn": "Accedi",
   "login.failed": "Accesso non riuscito",
   "login.failedText": "Il provider di identità non ha completato l'accesso oppure i tuoi gruppi non corrispondono ad alcun ruolo amministrativo.",
+  "login.failedNoRole": "I tuoi gruppi presso il provider di identità non concedono alcun ruolo amministrativo. Chiedi a un amministratore di sistema di associare uno dei tuoi gruppi a un ruolo, poi accedi di nuovo.",
+  "login.failedRateLimited": "Troppi tentativi di accesso in poco tempo. Attendi qualche minuto, poi accedi di nuovo.",
+  "login.requestId": "ID richiesta: {id}",
 
   "field.absoluteLifetime": "Durata massima della sessione",
   "field.accountEmail": "Email dell'account ACME",
