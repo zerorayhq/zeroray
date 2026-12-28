@@ -9,6 +9,12 @@
 #   deploy/ci/k3d-ha.sh             build, create the cluster, install, check (the cluster is kept)
 #   deploy/ci/k3d-ha.sh clean       delete the cluster and the stand-in token directory
 #   SKIP_BUILD=1 deploy/ci/k3d-ha.sh   reuse existing zeroray/*:ci images
+#   HSM_WORK=<dir> deploy/ci/k3d-ha.sh prepare-hsm   only prepare the stand-in token directory
+#   deploy/ci/k3d-ha.sh check       only the checks of a running installation (no load)
+#
+# deploy/ci/k3d-upgrade.sh (UPGRADE_HA=1) uses prepare-hsm, pre-install and
+# check to install the previous release this way and upgrade it under the
+# same login load (issue #307).
 #
 # Stand-in for the network HSM: one SoftHSM2 token in a host directory
 # (HSM_WORK, default a new directory under RUNNER_TEMP or /tmp) that k3d
@@ -219,6 +225,10 @@ main() {
 case "${1:-}" in
   "") main ;;
   pre-install) pre_install ;;
+  prepare-hsm)
+    [[ -n "${HSM_WORK:-}" ]] || die "prepare-hsm needs HSM_WORK (the caller passes it to pre-install too)"
+    prepare_hsm ;;
+  check) check_ha ;;
   clean) clean ;;
-  *) echo "usage: $0 [pre-install|clean]" >&2; exit 2 ;;
+  *) echo "usage: $0 [pre-install|prepare-hsm|check|clean]" >&2; exit 2 ;;
 esac
