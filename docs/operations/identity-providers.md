@@ -129,8 +129,9 @@ second factor enforced: a security key (WebAuthn, `amr` `hwk`) by default and TO
 3. Under **Token configuration**, add the groups claim: "Security groups", emitted in the ID token as Group ID.
    Entra puts group object IDs (GUIDs) in the token, so policies refer to Entra groups by object ID. Add two
    optional claims to the ID token as well: `amr`, which MFA rules need (below), and `login_hint`, so that
-   signing out does not ask which account to use (ADR-0062). If the portal does not list `amr`, add it in the
-   app **Manifest**: `"optionalClaims": {"idToken": [{"name": "groups"}, {"name": "amr"}, {"name": "login_hint"}]}`.
+   signing out does not ask which account to use (ADR-0062). If the portal does not list `amr`, add
+   `{"name": "amr"}` to the existing `idToken` list in the app **Manifest**, which then reads
+   `"optionalClaims": {"idToken": [{"name": "groups"}, {"name": "amr"}, {"name": "login_hint"}]}`.
 4. API permissions: `openid`, `profile`, `email` and `offline_access` (delegated), and `User.Read` and
    `GroupMember.Read.All` (delegated, Microsoft Graph) for group overage (below). Grant admin consent. Do not
    remove `User.Read`, which Entra adds to a new registration by default: `GroupMember.Read.All` alone is not
@@ -151,26 +152,29 @@ included, from Microsoft Graph (`GET /v1.0/me/transitiveMemberOf`) with the acce
 login and at every claim refresh (section 5.2, FR-IDN-03). For this:
 
 - add the delegated Microsoft Graph permissions `User.Read` and `GroupMember.Read.All` to the app registration
-  and grant admin consent (step 4); without `User.Read`, Graph answers 403 and the user cannot sign in;
+  and grant admin consent (step 4); without `User.Read`, Graph answers 403 and such a user cannot sign in;
 - let the control plane reach `graph.microsoft.com` on TCP 443.
 
 If Microsoft Graph cannot be reached or refuses the call, the login fails (audited with its reason); a claim
-refresh keeps the previous groups and tries again at the next refresh. Resolution is on by default
-(`entra.resolve_group_overage`, *Resolve group overage* in the provider form). With it off, ZeroRay logs a
-warning and the user has no groups, so group rules deny them. Limiting the claim to the groups assigned to the
-application ("Groups assigned to the application" in token configuration) keeps most users under the limit and
-saves the Graph call.
+refresh keeps the previous groups and tries again every minute, and the session ends when no refresh has
+succeeded for 30 minutes. Resolution is on by default (`entra.resolve_group_overage`, *Resolve group overage*
+in the provider form). With it off, ZeroRay logs a warning and the user has no groups, so group rules deny
+them. Limiting the claim to the groups assigned to the application ("Groups assigned to the application" in
+token configuration) keeps most users under the limit and saves the Graph call.
 
 **MFA.** Entra leaves `amr` out of the ID token unless the app registration requests it as an optional claim
-(step 3); without it, every MFA rule denies. With it, `amr` carries `pwd` for a password and `mfa` once the user
-completed a second factor; values for the method, such as `fido`, can come on top. Entra asks for the second
-factor when Conditional Access, the security defaults or the per-user setting require it. Write MFA rules with
-the values your tenant sends: check a test session with `GET $ADMIN/sessions/{id}`, which shows the session's
-`amr`.
+(step 3); without it, every MFA rule that checks `amr` denies. With it, `amr` carries `pwd` for a password and
+`mfa` once the user completed a second factor; values for the method, such as `totp` or `fido`, can come on
+top. Entra asks for the second factor when Conditional Access, the security defaults or the per-user setting
+require it. Write MFA rules with the values your tenant sends: check a test session with `GET
+$ADMIN/sessions/{id}`, which shows the session's `amr`. For most tenants that is `mfa`: the values that the
+admin UI fills in by default, `otp` and `hwk`, do not match it.
 
-**Blocked users and group changes.** ZeroRay learns about them at the next claim refresh, so a user who is blocked
-in Entra ID or removed from a group can keep access for up to 15 minutes. Terminate the user's sessions in the
-admin UI to cut it at once.
+**Blocked users and group changes.** ZeroRay learns about them at the next claim refresh, so a user who is
+blocked in Entra ID or removed from a group can keep access for up to 15 minutes, or up to 30 minutes while
+Entra ID or Microsoft Graph cannot be reached. This needs the refresh token of `offline_access` (step 5);
+without it, access lasts until the session ends. Terminate the user's sessions in the admin UI to cut it at
+once.
 
 ## Check a provider
 

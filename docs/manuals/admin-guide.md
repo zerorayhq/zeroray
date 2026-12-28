@@ -193,8 +193,8 @@ alternative, and configures its realm to send `pwd` plus `hwk` for a security-ke
 `hwk` unless the WebAuthn step is given that reference value. The chart's bundled realm has the same setup
 (`keycloak.bundled.secondFactor`, default `webauthn`; the k3d profile keeps the test realm's own flow, TOTP by default). A new MFA rule in
 the admin UI accepts both `otp` and `hwk`, so either second factor passes; remove a value only if you want to
-require one specific kind. Check the values your provider actually sends in a session's *Authentication
-methods*.
+require one specific kind. Entra ID sends neither: use `mfa` there. Check the values your provider actually
+sends in a session's *Authentication methods*.
 
 Provider set-up steps on the Keycloak and Entra ID side are in
 [identity-providers.md](../operations/identity-providers.md).
