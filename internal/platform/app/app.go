@@ -134,7 +134,12 @@ func (a *App) Run(ctx context.Context, listeners []Listener, shutdownTimeout tim
 		}
 		h := l.Handler
 		if l.Name != ObservabilityListener {
-			h = logging.Middleware(h)
+			// The listeners served here take requests from browsers, API
+			// clients and webhook systems, none of which is a configured
+			// trusted proxy: every request gets a request ID of its own and
+			// an incoming X-Request-ID is never adopted (observability.md
+			// section 4.1, #398).
+			h = logging.TrustedMiddleware(nil, h)
 		}
 		srv := &http.Server{
 			Handler:           h,
