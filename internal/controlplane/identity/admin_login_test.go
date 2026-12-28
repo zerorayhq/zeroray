@@ -224,6 +224,20 @@ func TestAdminOIDCLogin(t *testing.T) {
 	if err := h.db.QueryRow(context.Background(), `SELECT count(*) FROM sessions WHERE kind = 'admin'`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("admin sessions after refused login = %d %v", n, err)
 	}
+	// #394: the refusal names the user (never stored, so the ID is unknown).
+	h.flush()
+	refused := 0
+	for _, e := range h.audit.find("auth", "login") {
+		if d := e["details"].(map[string]any); d["reason"] == "no_admin_role" {
+			refused++
+			if a := e["actor"].(map[string]any); a["id"] != "unknown" || a["name"] != "bob" || d["subject"] != "sub-bob" {
+				t.Errorf("no_admin_role actor %v details %v", a, d)
+			}
+		}
+	}
+	if refused != 1 {
+		t.Errorf("no_admin_role events = %d, want 1", refused)
+	}
 
 	// Open redirects are refused.
 	if code, _, _ := rawCall(t, srv.URL, "GET", "/auth/start?idp="+idpA+"&return_to=//evil.example", nil, nil); code != 400 {

@@ -49,8 +49,8 @@ func checkTenant(p *idpRow, c idClaims) error {
 // group overage (_claim_names.groups: the user is in more groups than fit
 // into the token) with the user's transitive group memberships from
 // Microsoft Graph (section 5.2, FR-IDN-03). The access token of the same
-// token response is used; it needs the delegated permission
-// GroupMember.Read.All. Without overage, or for Keycloak, the claim stands.
+// token response is used; it needs the delegated permissions User.Read
+// and GroupMember.Read.All. Without overage, or for Keycloak, the claim stands.
 func (s *Service) resolveOverage(ctx context.Context, p *idpRow, c *idClaims, accessToken string) error {
 	if p.Type != providerEntra || !c.Overage {
 		return nil
@@ -105,7 +105,11 @@ func (s *Service) graphGroups(ctx context.Context, accessToken string) ([]string
 			return nil, err
 		}
 		if resp.StatusCode != http.StatusOK {
-			// The body may echo request details; only the status is kept.
+			// The body may echo request details; only the status and the
+			// error code are kept (#394).
+			if code := graphErrorCode(body); code != "" {
+				return nil, fmt.Errorf("identity: Microsoft Graph answered %d (error code %s)", resp.StatusCode, code)
+			}
 			return nil, fmt.Errorf("identity: Microsoft Graph answered %d", resp.StatusCode)
 		}
 		var res struct {
@@ -128,6 +132,32 @@ func (s *Service) graphGroups(ctx context.Context, accessToken string) ([]string
 		out = []string{}
 	}
 	return out, nil
+}
+
+// graphErrorCode returns error.code of a Microsoft Graph error answer (for
+// example Authorization_RequestDenied), or "" when the body has none or the
+// code is not a plain identifier. The message and the rest of the body are
+// never returned: they may echo request details.
+func graphErrorCode(body []byte) string {
+	var e struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &e) != nil {
+		return ""
+	}
+	c := e.Error.Code
+	if c == "" || len(c) > 64 {
+		return ""
+	}
+	for _, r := range c {
+		plain := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '.' || r == '-'
+		if !plain {
+			return ""
+		}
+	}
+	return c
 }
 
 // graphLinkAllowed reports whether next is a URL below base (the Graph

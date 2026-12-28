@@ -229,6 +229,9 @@ func (s *Service) completeLogin(ctx context.Context, kind, code, state, binding,
 		failed = "rate_limited"
 		return nil, problem.New(problem.KindTooManyRequests, "too many login attempts")
 	}
+	// verified holds the claims of a verified ID token; failures after
+	// that point name the user (#394).
+	var verified *idClaims
 	// failWith audits a failed login (the reason goes to the audit log
 	// only) and returns ret.
 	failWith := func(ret error, idpID, reason string, cause error) error {
@@ -239,6 +242,9 @@ func (s *Service) completeLogin(ctx context.Context, kind, code, state, binding,
 		ev := s.newEvent(classAuth, "login", outcomeFailure, auditActor{Type: actorUser, ID: "unknown"}, src)
 		if validResourceID(idpID) {
 			ev.Actor.IdP = idpID
+		}
+		if verified != nil {
+			s.nameFailedLogin(ctx, &ev.Actor, ev.Details, idpID, *verified)
 		}
 		ev.Details["reason"] = reason
 		if err := s.inTx(ctx, func(tx *txn) error { return tx.event(ctx, ev) }); err != nil {
@@ -326,6 +332,7 @@ func (s *Service) completeLogin(ctx context.Context, kind, code, state, binding,
 	if claims.Subject == "" {
 		return nil, fail(p.ID, "invalid_id_token", nil)
 	}
+	verified = &claims
 	if lt.PromptLogin && !reauthenticated(raw, lt.CreatedAt) {
 		// The provider reused an earlier authentication (it ignored
 		// prompt=login and max_age=0): no session; the previous one stays.
@@ -480,6 +487,27 @@ func (s *Service) upsertUser(ctx context.Context, tx *txn, idpID string, c idCla
 		RETURNING id`,
 		newID(), idpID, c.Subject, c.Username, displayName(c), c.Email, now, c.PersonKey).Scan(&id)
 	return id, err
+}
+
+// nameFailedLogin fills the actor of a login failure that happened after
+// the ID token was verified (#394, FR-IDN-03): the ID of the stored user if
+// the provider's subject is known, else "unknown", the user's email or user
+// name as name, and the subject in the details, so an administrator can
+// tell who was refused. A store error only leaves the ID "unknown".
+func (s *Service) nameFailedLogin(ctx context.Context, a *auditActor, details map[string]any, idpID string, c idClaims) {
+	if validResourceID(idpID) {
+		var id string
+		if err := s.db.QueryRow(ctx, `SELECT id FROM users WHERE idp_id = $1 AND subject = $2`, idpID, c.Subject).Scan(&id); err == nil {
+			a.ID = id
+		}
+	}
+	for _, v := range []string{c.Email, c.Username, c.DisplayName} {
+		if v != "" {
+			a.Name = truncate(v, 256)
+			break
+		}
+	}
+	details["subject"] = truncate(c.Subject, 256)
 }
 
 func displayName(c idClaims) string {
