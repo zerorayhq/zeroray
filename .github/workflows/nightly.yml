@@ -598,8 +598,6 @@ jobs:
       LOAD_DURATION: 2m
       # Below the NFR-PERF-01 sizing on purpose: only the sizing check may fail.
       LOAD_SCALED_DOWN: "1"
-      # k3d's load balancer has no health checks: Cluster instead of Local.
-      HA_EXTRA_VALUES: ${{ github.workspace }}/deploy/ci/nightly/values-k3d-three-servers.yaml
     steps:
       - name: Free disk space
         run: |

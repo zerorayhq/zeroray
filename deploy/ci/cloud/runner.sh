@@ -232,13 +232,27 @@ verify() {
     cd "$ROOT"
     ZERORAY_E2E_DRILLS=1 go test -count=1 -timeout 60m -v \
       -run 'TestFlowA_|TestFlowC_|TestDrill_DataPlaneReplicaLoss|TestDrill_DatabasePrimaryLoss|TestDrill_ControlPlaneUnreachable' \
-      ./test/e2e/ ) 2>&1 | tee "$RESULTS/verify.log"
-  [[ "${PIPESTATUS[0]}" == "0" ]] && return 0
+      ./test/e2e/ ) 2>&1 | tee "$RESULTS/verify.log" && return 0
   # The job log is all a reader of a failed CI run gets: the data plane pods,
-  # their recent events and endpoints.
+  # endpoints and recent events, and the warnings and errors of the data
+  # plane and ray logs (deploy/ci/e2e-logs.sh, all files in RESULTS/logs).
   "$KUBECTL" get pods -A -o wide -l app.kubernetes.io/component=dataplane || true
   "$KUBECTL" get endpointslices -A -l kubernetes.io/service-name=zeroray-dataplane-edge -o wide || true
   "$KUBECTL" get events -A --sort-by=.lastTimestamp | tail -n 40 || true
+  ( e2e_env
+    ZERORAY_E2E_LOGS_DIR="$RESULTS/logs" ZERORAY_E2E_LOGS_SINCE=1200 ZERORAY_E2E_RAY_NAME=ci \
+      "$ROOT/deploy/ci/e2e-logs.sh" ) || true
+  local f c
+  mkdir -p "$RESULTS/logs"
+  # Every ray container, including those a drill started.
+  for c in $(docker ps -aq --filter label=com.docker.compose.service=ray); do
+    docker logs --since 20m "$c" >"$RESULTS/logs/ray-$c.log" 2>&1 || true
+  done
+  for f in "$RESULTS"/logs/dataplane-*.log "$RESULTS"/logs/ray-*.log; do
+    [[ -f "$f" ]] || continue
+    echo "== $(basename "$f"): warnings and errors (last 80)"
+    grep -iE 'level=(warn|error)|"level":"(warn|error)"' "$f" | tail -n 80 || true
+  done
   die "end-to-end flows or drills failed (verify.log)"
 }
 
