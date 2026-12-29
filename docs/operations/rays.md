@@ -16,6 +16,17 @@ Rays belong to a **ray group**. An application names one group, and the data pla
 stream to the least-loaded healthy ray of that group. Run at least two rays per group, on
 different hosts, so that one can be upgraded or fail without an outage.
 
+**Tunnels per ray and data plane replicas.** Each data plane replica balances new streams over the rays it
+holds a tunnel to; it hands a stream to another replica only when it holds no tunnel to the group at all
+(section 5.4 of the specification). A ray spreads its tunnels over distinct replicas
+([ADR-0080](../adr/0080-ray-tunnels-on-distinct-replicas.md)), so with at least as many tunnels as data plane
+replicas every replica reaches every ray and the whole group shares the load. The default of two tunnels
+covers the chart's default of two replicas. With more replicas (three with
+[`values-ha.yaml`](../../deploy/helm/zeroray/values-ha.yaml)), set `ZERORAY_RAY_TUNNELS` (Compose, `.env`) or
+`ray.tunnels` to at least the replica count, at most 8. With fewer tunnels the group still works and fails
+over, but a replica sends its streams only to the rays it holds tunnels to, so the load across the group can
+be uneven (issue #290).
+
 The ray image also runs `guacd` on its loopback for RDP, VNC, SSH and telnet (ADR-0035). No extra
 configuration is needed.
 

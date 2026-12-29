@@ -20,6 +20,9 @@
 #   PRE_INSTALL_HOOK="<command>" deploy/ci/k3d-install.sh  run a shell command once the cluster exists,
 #                                       before the chart is installed (the nightly workflow installs
 #                                       the Prometheus Operator with deploy/ci/nightly/monitoring.sh)
+#   CLUSTER_KIND=k3s deploy/ci/k3d-install.sh  install on the existing K3s cluster of the current
+#                                       kubectl context instead of creating a k3d cluster
+#                                       (issues #262 and #264, see use_existing_cluster)
 #   TARGETS_REGISTRY=<repo> deploy/ci/k3d-install.sh  pull the sample target images from
 #                                       <repo>/target-<name>:<content tag of deploy/targets> and build and
 #                                       push them only when missing (default when CI_REGISTRY_IMAGE is set:
@@ -85,6 +88,25 @@ AGENTS=${K3D_AGENTS:-${AGENTS:-1}}
 # 180 s. A duration with a unit, for example 360s or 10m.
 K3D_CREATE_TIMEOUT=${K3D_CREATE_TIMEOUT:-360s}
 IMAGE_TAG=${IMAGE_TAG:-ci}
+# CLUSTER_KIND=k3d (default) creates a k3d cluster, builds the images and
+# imports them. CLUSTER_KIND=k3s uses the cluster of the current kubectl
+# context as it is (use_existing_cluster): a K3s cluster with at least
+# K3S_MIN_NODES ready nodes, Traefik disabled and ServiceLB on, whose
+# ports 443 and 8080 reach this host as 127.0.0.1 (a TCP load balancer in
+# front of the nodes, or k3d's), and images under IMAGE_REPO that the nodes
+# can pull (or that are already on them).
+CLUSTER_KIND=${CLUSTER_KIND:-k3d}
+case "$CLUSTER_KIND" in k3d|k3s) ;; *) echo "CLUSTER_KIND must be k3d or k3s" >&2; exit 2 ;; esac
+K3S_MIN_NODES=${K3S_MIN_NODES:-3}
+# Repository prefix of the ZeroRay images (controlplane, dataplane,
+# acme-ca, ray): zeroray (the local build) or, with CLUSTER_KIND=k3s, a
+# registry such as ghcr.io/zerorayhq/zeroray with IMAGE_TAG a release
+# version without "v".
+IMAGE_REPO=${IMAGE_REPO:-zeroray}
+# Further sources of connections to Keycloak's port 8080 (word-split IPv4
+# addresses), for example the load balancer in front of the nodes; they
+# join the node addresses in keycloak_lb_sources.
+KEYCLOAK_EXTRA_SOURCES=${KEYCLOAK_EXTRA_SOURCES:-}
 RELEASE=${RELEASE:-zeroray}
 RELEASE_NS=${RELEASE_NS:-zeroray}
 CP_NS=zeroray-controlplane
@@ -112,6 +134,10 @@ E2E_ENV_FILE=${E2E_ENV_FILE:-}
 # release, pinned by digest.
 ACME_CLIENT_IMAGE=${ACME_CLIENT_IMAGE:-docker.io/goacme/lego:v4.26.0@sha256:39e65153badce8c67fa16caed2f89ebb15db5747ffbbd502603ce0bbaf2ed218}
 PORT_FORWARD_PID=""
+# The probe pod of check_network_policies runs the control plane image:
+# imported on k3d (Never), pulled on an existing cluster.
+PROBE_PULL_POLICY=Never
+[[ "$CLUSTER_KIND" == "k3d" ]] || PROBE_PULL_POLICY=IfNotPresent
 KUBECTL=${KUBECTL:-kubectl}
 HELM=${HELM:-helm}
 K3D=${K3D:-k3d}
@@ -188,13 +214,15 @@ cleanup() {
       "$ROOT/deploy/ci/e2e-ray.sh" stop >/dev/null 2>&1 || true
     rm -rf -- "$WORK"
   fi
-  if [[ "${KEEP_CLUSTER:-0}" != "1" ]]; then
+  if [[ "${KEEP_CLUSTER:-0}" != "1" && "$CLUSTER_KIND" == "k3d" ]]; then
     "$K3D" cluster delete "$CLUSTER" >/dev/null 2>&1 || true
   fi
   exit "$rc"
 }
 
-for tool in docker "$K3D" "$HELM" "$KUBECTL" go python3 curl; do
+tools=(docker "$HELM" "$KUBECTL" go python3 curl)
+[[ "$CLUSTER_KIND" == "k3d" ]] && tools+=("$K3D")
+for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || die "$tool not found"
 done
 docker compose version >/dev/null 2>&1 || die "the docker compose plugin is required"
@@ -420,6 +448,35 @@ create_cluster() {
   keycloak_lb_sources
 }
 
+# use_existing_cluster: CLUSTER_KIND=k3s, the cluster of the current kubectl
+# context instead of a new k3d cluster (issue #262: a fresh three-node K3s
+# cluster; issue #264: the load test on it). Nothing is imported: the nodes
+# pull the images (IMAGE_REPO) themselves.
+use_existing_cluster() {
+  local ctx nodes
+  ctx=$("$KUBECTL" config current-context) || die "no current kubectl context"
+  log "existing cluster: context $ctx"
+  "$KUBECTL" wait --for=condition=Ready nodes --all --timeout="$K3D_CREATE_TIMEOUT" >/dev/null \
+    || die "not every node of $ctx is ready"
+  nodes=$("$KUBECTL" get nodes --no-headers | wc -l)
+  (( nodes >= K3S_MIN_NODES )) || die "$ctx has $nodes ready nodes, want at least $K3S_MIN_NODES"
+  log "existing cluster: $nodes nodes ($("$KUBECTL" get nodes -o jsonpath='{range .items[*]}{.status.nodeInfo.osImage}, {.status.nodeInfo.kubeletVersion}{"\n"}{end}' | sort | uniq -c | sed 's/^ *//' | paste -sd ';'))"
+  if "$KUBECTL" -n kube-system get deployment/traefik >/dev/null 2>&1; then
+    die "Traefik runs in $ctx; install K3s with --disable=traefik (section 11.1)"
+  fi
+  configure_cluster_dns
+  keycloak_lb_sources
+}
+
+# kube_context: the kubectl context of the installation, for the e2e hooks.
+kube_context() {
+  if [[ "$CLUSTER_KIND" == "k3s" ]]; then
+    "$KUBECTL" config current-context
+  else
+    echo "k3d-$CLUSTER"
+  fi
+}
+
 # keycloak_lb_sources: k3d's load balancer reaches Keycloak through K3s
 # ServiceLB and the node port, which replace the browser's address with an
 # svclb pod address (admitted by loadBalancerSources.k3sServiceLB in
@@ -438,6 +495,7 @@ keycloak_lb_sources() {
   local ips lb
   # Empty without a load balancer (K3D_EXTRA_ARGS=--no-lb).
   lb=$(docker inspect -f "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}" "k3d-$CLUSTER-serverlb" 2>/dev/null || true)
+  lb="$lb $KEYCLOAK_EXTRA_SOURCES"
   ips=$("$KUBECTL" get nodes -o json | LB_ADDRESSES="$lb" python3 -c '
 import ipaddress, json, os, sys
 out = [a for a in os.environ["LB_ADDRESSES"].split() if ipaddress.ip_address(a).version == 4]
@@ -487,6 +545,19 @@ YAML
 }
 
 HELM_ARGS=()
+
+# third_party_digests: "images.<name>.digest=<digest>" for every image of
+# values.yaml whose digest values-k3d.yaml empties.
+third_party_digests() {
+  python3 - "$CHART/values.yaml" "$VALUES" <<'PY'
+import sys, yaml
+base = yaml.safe_load(open(sys.argv[1]))["images"]
+k3d = yaml.safe_load(open(sys.argv[2])).get("images", {})
+for name, v in sorted(k3d.items()):
+    if isinstance(v, dict) and v.get("digest") == "" and base.get(name, {}).get("digest"):
+        print(f"images.{name}.digest={base[name]['digest']}")
+PY
+}
 
 # fetch_cnpg_manifest: download the pinned operator manifest, check its
 # checksum, and use the imported operator image instead of pulling it on
@@ -847,11 +918,17 @@ check_rolling_restart() {
   log "check: data plane rolling restart"
   "$KUBECTL" -n "$DP_NS" rollout restart deployment/zeroray-dataplane >/dev/null
   "$KUBECTL" -n "$DP_NS" rollout status deployment/zeroray-dataplane --timeout "$TIMEOUT"
-  [[ "$(ready_replicas "$DP_NS" deployment/zeroray-dataplane)" == "2" ]] \
-    || die "data plane does not have 2 ready replicas after a rolling restart"
+  [[ "$(ready_replicas "$DP_NS" deployment/zeroray-dataplane)" == "$(dataplane_want)" ]] \
+    || die "data plane does not have $(dataplane_want) ready replicas after a rolling restart"
 }
 
 # ready_replicas <namespace> <kind/name>
+# dataplane_want: the data plane Deployment's replicas (2 in values-k3d.yaml,
+# more with an extra values file such as values-ha.yaml).
+dataplane_want() {
+  "$KUBECTL" -n "$DP_NS" get deployment/zeroray-dataplane -o jsonpath='{.spec.replicas}'
+}
+
 ready_replicas() {
   "$KUBECTL" -n "$1" get "$2" -o jsonpath='{.status.readyReplicas}'
 }
@@ -864,13 +941,13 @@ check_ready() {
   cp_want=$("$KUBECTL" -n "$CP_NS" get deployment/zeroray-controlplane -o jsonpath='{.spec.replicas}')
   [[ "$(ready_replicas "$CP_NS" deployment/zeroray-controlplane)" == "$cp_want" ]] || die "control plane not ready ($cp_want replicas)"
   if [[ "$REQUIRE_DATAPLANE_READY" == "1" ]]; then
-    [[ "$(ready_replicas "$DP_NS" deployment/zeroray-dataplane)" == "2" ]] || die "data plane does not have 2 ready replicas"
+    [[ "$(ready_replicas "$DP_NS" deployment/zeroray-dataplane)" == "$(dataplane_want)" ]] || die "data plane does not have $(dataplane_want) ready replicas"
   else
     local running
     running=$("$KUBECTL" -n "$DP_NS" get pods -l app.kubernetes.io/component=dataplane \
       -o jsonpath='{range .items[*]}{.status.containerStatuses[0].started}{" "}{.status.containerStatuses[0].restartCount}{"\n"}{end}')
-    [[ "$(grep -c '^true 0$' <<<"$running")" == "2" ]] || die "data plane does not have 2 running replicas without restarts: $running"
-    log "data plane: 2 replicas running; readiness waits for the control plane's edge link (REQUIRE_DATAPLANE_READY=0)"
+    [[ "$(grep -c '^true 0$' <<<"$running")" == "$(dataplane_want)" ]] || die "data plane does not have $(dataplane_want) running replicas without restarts: $running"
+    log "data plane: $(dataplane_want) replicas running; readiness waits for the control plane's edge link (REQUIRE_DATAPLANE_READY=0)"
   fi
   check_database
   [[ "$(ready_replicas "$IDP_NS" deployment/zeroray-keycloak)" == "1" ]] || die "Keycloak not ready"
@@ -970,8 +1047,8 @@ spec:
       type: RuntimeDefault
   containers:
     - name: probe
-      image: zeroray/controlplane:$IMAGE_TAG
-      imagePullPolicy: Never
+      image: $IMAGE_REPO/controlplane:$IMAGE_TAG
+      imagePullPolicy: $PROBE_PULL_POLICY
       # The image is distroless (ADR-0086): zeroray-tools probes.
       command: ["/usr/local/bin/zeroray-tools", "tcp-probe", "-require-blocked"]
       args: [${probe_args}]
@@ -1025,7 +1102,7 @@ check_ray_compose() {
   export ZERORAY_SERVER_CA_FILE="$WORK/dataplane-ca.crt"
   export_dataplane_ca "$ZERORAY_SERVER_CA_FILE"
   local helper="$ROOT/deploy/ci/e2e-ray.sh"
-  RAY_IMAGE="zeroray/ray:$IMAGE_TAG" ZERORAY_E2E_RAY_NAME=ci \
+  RAY_IMAGE="$IMAGE_REPO/ray:$IMAGE_TAG" ZERORAY_E2E_RAY_NAME=ci \
     ZERORAY_E2E_ENROLLMENT_TOKEN=ci-placeholder-token "$helper" start >"$WORK/compose-start.log" 2>&1 \
     || { cat "$WORK/compose-start.log" >&2; die "docker compose could not start the ray"; }
   sleep 15
@@ -1263,7 +1340,7 @@ ZERORAY_E2E_TOTP_FILE=$dir/totp.env
 ZERORAY_E2E_RAY_CMD=$ROOT/deploy/ci/e2e-ray.sh
 ZERORAY_E2E_RAY_STOP_CMD=$ROOT/deploy/ci/e2e-ray-stop.sh
 ZERORAY_SERVER_CA_FILE=$dir/dataplane-ca.crt
-RAY_IMAGE=zeroray/ray:$IMAGE_TAG
+RAY_IMAGE=$IMAGE_REPO/ray:$IMAGE_TAG
 ZERORAY_E2E_TARGET_HOST=target-web
 ZERORAY_E2E_TARGET_PORT=8080
 ZERORAY_E2E_REMOTE_TARGETS=ssh=target-ssh:22,telnet=target-telnet:23,vnc=target-vnc:5900,rdp=target-rdp:3389
@@ -1274,12 +1351,12 @@ ENV
     # Fault injection hooks of the WS13 drills (test/e2e/README.md, "Fault
     # injection drills"); each is a script without arguments.
     cat >> "$tmp" <<ENV
-ZERORAY_E2E_KUBE_CONTEXT=k3d-$CLUSTER
+ZERORAY_E2E_KUBE_CONTEXT=$(kube_context)
 ZERORAY_E2E_HOOK_DIR=$dir
 ZERORAY_E2E_CONTROLPLANE_STOP_CMD=$ROOT/deploy/ci/e2e-controlplane-stop.sh
 ZERORAY_E2E_CONTROLPLANE_START_CMD=$ROOT/deploy/ci/e2e-controlplane-start.sh
 ZERORAY_E2E_DATAPLANE_KILL_CMD=$ROOT/deploy/ci/e2e-dataplane-kill.sh
-ZERORAY_E2E_DATAPLANE_REPLICAS=2
+ZERORAY_E2E_DATAPLANE_REPLICAS=$(dataplane_want)
 ENV
     # Scrape hook of the metrics check (test/e2e/metrics_test.go, FR-MON-05).
     echo "ZERORAY_E2E_SCRAPE_CMD=$ROOT/ci/scripts/k3d-scrape-metrics.sh" >> "$tmp"
@@ -1463,7 +1540,7 @@ YAML
   fi
   "$KUBECTL" -n "$ns" logs job/acme-check | sed -n '/BEGIN CERTIFICATE/,/END CERTIFICATE/p' > "$WORK/acme-leaf.crt"
   docker run --rm -v "$WORK/acme-leaf.crt:/leaf.crt:ro" -v "$WORK/acme-root.crt:/root.crt:ro" \
-    --entrypoint step "zeroray/acme-ca:$IMAGE_TAG" certificate verify /leaf.crt --roots /root.crt --host "$host" \
+    --entrypoint step "$IMAGE_REPO/acme-ca:$IMAGE_TAG" certificate verify /leaf.crt --roots /root.crt --host "$host" \
     || die "target certificate does not chain to the private ACME root"
   log "target certificate for $host issued by the private ACME CA and verified against its root"
   "$KUBECTL" delete namespace "$ns" --wait=false >/dev/null
@@ -1548,8 +1625,8 @@ json.dump(s, sys.stdout)' > "$tour_secret" )
   [[ "$fp_after" == "$fp_before" ]] || die "internal CA after restore ($fp_after) differs from before ($fp_before)"
   if [[ "$REQUIRE_DATAPLANE_READY" == "1" ]]; then
     "$KUBECTL" -n "$DP_NS" rollout status deployment/zeroray-dataplane --timeout "$TIMEOUT" >/dev/null
-    [[ "$(ready_replicas "$DP_NS" deployment/zeroray-dataplane)" == "2" ]] \
-      || die "data plane does not have 2 ready replicas after the restore"
+    [[ "$(ready_replicas "$DP_NS" deployment/zeroray-dataplane)" == "$(dataplane_want)" ]] \
+      || die "data plane does not have $(dataplane_want) ready replicas after the restore"
   fi
   rm -f "$WORK/admin-auth.header"
   start_admin_api
@@ -1630,7 +1707,12 @@ main() {
   # feature tour use: the Admin API port-forward on localhost:$ADMIN_PORT
   # (write_e2e_env). The realm's admin client registers the same callback.
   [[ "$ADMIN_PORT" =~ ^[0-9]+$ ]] || die "ADMIN_PORT must be a port number: $ADMIN_PORT"
+  if [[ "$CLUSTER_KIND" == "k3s" ]]; then
+    [[ "$TOUR_KIT" == "0" ]] || die "CLUSTER_KIND=k3s needs TOUR_KIT=0 (the tour kit image is built and imported on k3d only)"
+  fi
   HELM_ARGS=(-f "$VALUES"
+    --set "images.controlplane.repository=$IMAGE_REPO/controlplane" --set "images.dataplane.repository=$IMAGE_REPO/dataplane"
+    --set "images.acmeCA.repository=$IMAGE_REPO/acme-ca"
     --set "images.controlplane.tag=$IMAGE_TAG" --set "images.dataplane.tag=$IMAGE_TAG" --set "images.acmeCA.tag=$IMAGE_TAG"
     --set "controlplane.identity.adminURL=https://localhost:$ADMIN_PORT"
     --set-file "keycloak.bundled.realmTemplate=$REALM")
@@ -1643,6 +1725,13 @@ main() {
     # after it creates a SIEM destination: a short checkpoint interval
     # (FR-AUD-03) instead of the hourly default. Test installations only.
     HELM_ARGS+=(--set controlplane.audit.checkpointInterval=2m)
+  fi
+  if [[ "$CLUSTER_KIND" == "k3s" ]]; then
+    # values-k3d.yaml drops the digests of the third-party images because
+    # k3d imports them by tag; nodes that pull them get the pins of
+    # values.yaml back (ADR-0048).
+    local pin
+    while read -r pin; do HELM_ARGS+=(--set "$pin"); done < <(third_party_digests)
   fi
   local extra
   for extra in $EXTRA_VALUES; do
@@ -1659,9 +1748,14 @@ main() {
   log "helm lint and chart tests"
   "$HELM" lint "$CHART" "${HELM_ARGS[@]}" >/dev/null
   (cd "$ROOT" && ZERORAY_REQUIRE_HELM=1 go test -count=1 ./deploy/...)
-  build_images
+  if [[ "$CLUSTER_KIND" == "k3d" ]]; then
+    build_images
+  else
+    # The ray check (check_ray_compose) starts the sample targets on this host.
+    sample_target_images
+  fi
   if [[ "$K3D_DATABASE" == "cloudnativepg" ]]; then fetch_cnpg_manifest; fi
-  create_cluster
+  if [[ "$CLUSTER_KIND" == "k3d" ]]; then create_cluster; else use_existing_cluster; fi
   if [[ "$K3D_DATABASE" == "cloudnativepg" ]]; then install_cnpg_operator; fi
   if [[ -n "$PRE_INSTALL_HOOK" ]]; then
     log "pre-install hook: $PRE_INSTALL_HOOK"

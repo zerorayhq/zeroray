@@ -67,3 +67,13 @@ one replica takes both tunnels down at once.
 - The feature tour waits until both rays of `connectivity.ray-failover` hold tunnels to min(online data
   plane replicas, tunnels per ray) distinct replicas, which is every replica on k3d, before it measures the
   spread of requests.
+
+## Amendment (2026-12-29, issue #290: more replicas than tunnels)
+
+The follow-up decision named above is taken: the owner chose to document the rule for 1.0 instead of changing
+the data plane. Operators give every ray at least as many tunnels as data plane replicas (`ray.tunnels`, in
+Compose `ZERORAY_RAY_TUNNELS`, at most 8); with this decision's spreading, every replica then holds a tunnel to
+every ray. Section 5.5 and FR-CON-03 of the specification state the condition, `docs/operations/rays.md`
+explains it, and `values-ha.yaml` (three replicas) points to it. With fewer tunnels the group keeps working and
+failing over, only the balance across the group can be uneven. Opening a tunnel to every replica
+automatically, or balancing over rays reached through peers, stays open for a later release.

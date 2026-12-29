@@ -117,7 +117,7 @@ Kubernetes-native management (FR-ADM-08, FR-ADM-09, section 3.9) was added by ow
 | --- | --- | --- |
 | FR-CON-01 | Rays run as a Docker container on amd64 Linux (Docker 23.0 or higher) and need outbound TCP 443 only. | M |
 | FR-CON-02 | Enrollment uses a one-time token; afterwards the ray holds an auto-rotated client certificate. | M |
-| FR-CON-03 | Ray groups run active-active; traffic is balanced across healthy members and fails over within 5 seconds. | V1 |
+| FR-CON-03 | Ray groups run active-active; traffic is balanced across healthy members (with at least as many tunnels per ray as data plane replicas, section 5.5) and fails over within 5 seconds. | V1 |
 | FR-CON-04 | A ray only opens connections to targets of applications assigned to its group. | M |
 | FR-CON-05 | Admins can revoke a ray; revocation takes effect within 10 seconds. | V1 |
 
@@ -323,7 +323,7 @@ The three runtime components break down into eleven modules; each module below b
 - One Go binary (`zeroray-ray`) in a container image, configured by environment variables; state (key, certificate) in a mounted volume.
 - Opens two tunnels by default through the load balancer, reconnects with exponential backoff and jitter, and keeps going on existing configuration when the data plane is unreachable.
 - Enforces the target allow-list from its signed configuration and verifies the access grant on every stream (FR-CON-04, NFR-SEC-03).
-- Reports health, version, load (open streams) and per-target reachability probes every 10 seconds; the data plane balances new streams to the least-loaded healthy ray in the group.
+- Reports health, version, load (open streams) and per-target reachability probes every 10 seconds; the data plane balances new streams to the least-loaded healthy ray in the group. Each replica balances over the rays it holds a tunnel to (section 5.4), so balancing across the whole group needs at least as many tunnels per ray (`ray.tunnels`, default 2, at most 8) as data plane replicas; the operator documentation states this rule (ADR-0080, issue #290).
 - Graceful drain on SIGTERM: stops accepting new streams, keeps existing ones up to a configurable period.
 
 ### 5.6 Remote access gateway
