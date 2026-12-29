@@ -218,7 +218,7 @@ install_zeroray() {
   # CloudNativePG (K3D_DATABASE installs the operator).
   CLUSTER_KIND=k3s IMAGE_REPO=$IMAGE_REPO IMAGE_TAG=$IMAGE_TAG TOUR_KIT=0 BACKUP_DRILL=0 \
     KEEP_CLUSTER=1 E2E_ENV_FILE=$E2E_ENV_FILE K3D_DATABASE=cloudnativepg \
-    EXTRA_VALUES="$ROOT/deploy/helm/zeroray/values-ha.yaml ${HA_EXTRA_VALUES:-}" KEYCLOAK_EXTRA_SOURCES=${LB_IP:-} \
+    EXTRA_VALUES="$ROOT/deploy/helm/zeroray/values-ha.yaml $ROOT/deploy/ci/cloud/values-runner.yaml ${HA_EXTRA_VALUES:-}" KEYCLOAK_EXTRA_SOURCES=${LB_IP:-} \
     "$ROOT/deploy/ci/k3d-install.sh" 2>&1 | tee "$RESULTS/install.log" || die "install failed (install.log)"
   haproxy_local_health
 }

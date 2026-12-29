@@ -1,0 +1,12 @@
+# Values of the three-node runs (deploy/ci/cloud/runner.sh install), after
+# values-ha.yaml. Every user, ray and login of a run comes from the runner,
+# one client address (HAProxy, or k3d's load balancer in the nightly job).
+controlplane:
+  config:
+    identity:
+      # The load test logs in up to 500 sessions from that one address; the
+      # default of 30 login requests (start and completion) per minute,
+      # client address and replica would allow about 15 logins a minute.
+      # Only the login phase depends on it; the measured requests do not.
+      # deploy/ci/nightly/controlplane-ha.yaml does the same.
+      login_rate_per_minute: 1000

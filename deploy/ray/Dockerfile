@@ -43,7 +43,16 @@ ARG LIBTELNET_SHA256
 RUN apk add --no-cache autoconf automake build-base cairo-dev freerdp2-dev grep \
       libjpeg-turbo-dev libpng-dev libssh2-dev libtool libvncserver-dev libvorbis-dev libwebp-dev \
       libwebsockets-dev openssl-dev pango-dev pulseaudio-dev util-linux-dev
-ADD https://archive.apache.org/dist/guacamole/${GUACAMOLE_SERVER_VERSION}/source/guacamole-server-${GUACAMOLE_SERVER_VERSION}.tar.gz /src/guacamole-server.tar.gz
+# archive.apache.org keeps every release but times out now and then (an
+# image scan and the first three-node cloud run, #406); the release is also
+# on Apache's current-release mirror while it is the latest. The pinned
+# SHA-256 below checks whichever answered.
+RUN set -e; mkdir -p /src; \
+    for base in https://archive.apache.org/dist https://dlcdn.apache.org https://downloads.apache.org; do \
+      wget -q -T 60 -O /src/guacamole-server.tar.gz \
+        "$base/guacamole/${GUACAMOLE_SERVER_VERSION}/source/guacamole-server-${GUACAMOLE_SERVER_VERSION}.tar.gz" && exit 0; \
+      echo "guacamole-server download from $base failed"; rm -f /src/guacamole-server.tar.gz; \
+    done; exit 1
 ADD https://github.com/seanmiddleditch/libtelnet/releases/download/${LIBTELNET_VERSION}/libtelnet-${LIBTELNET_VERSION}.tar.gz /src/libtelnet.tar.gz
 WORKDIR /src
 # Both archives are checked against the pinned SHA-256 before anything is
