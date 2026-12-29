@@ -74,18 +74,41 @@ func parseInto(out families, r io.Reader) error {
 			out[name] = h
 		}
 		for _, m := range mf.GetMetric() {
-			hasInf := false
-			for _, b := range m.GetHistogram().GetBucket() {
-				h[b.GetUpperBound()] += b.GetCumulativeCount()
-				hasInf = hasInf || math.IsInf(b.GetUpperBound(), 1)
-			}
-			if !hasInf {
-				h[math.Inf(1)] += m.GetHistogram().GetSampleCount()
+			addHistogram(h, m)
+			// A histogram with a phase label is also kept per phase
+			// (zeroray_controlplane_policy_decision_phase_duration_seconds,
+			// ADR-0090 decision 3).
+			for _, lp := range m.GetLabel() {
+				if lp.GetName() == "phase" {
+					key := phaseKey(name, lp.GetValue())
+					if out[key] == nil {
+						out[key] = histogram{}
+					}
+					addHistogram(out[key], m)
+				}
 			}
 		}
 	}
 	return nil
 }
+
+func addHistogram(h histogram, m *dto.Metric) {
+	hasInf := false
+	for _, b := range m.GetHistogram().GetBucket() {
+		h[b.GetUpperBound()] += b.GetCumulativeCount()
+		hasInf = hasInf || math.IsInf(b.GetUpperBound(), 1)
+	}
+	if !hasInf {
+		h[math.Inf(1)] += m.GetHistogram().GetSampleCount()
+	}
+}
+
+// phaseKey names the histogram of one phase of a phase-labelled metric in
+// families.
+func phaseKey(name, phase string) string { return name + `{phase="` + phase + `"}` }
+
+// count is the number of observations of a cumulative histogram.
+func (h histogram) count() uint64 { return h[math.Inf(1)] }
 
 // delta returns the bucket counts of name observed between before and f. A
 // counter reset (a restarted replica) gives a negative difference, which is

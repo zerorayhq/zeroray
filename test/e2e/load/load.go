@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/uuid"
 
+	platformmetrics "github.com/zerorayhq/zeroray/internal/platform/metrics"
 	"github.com/zerorayhq/zeroray/test/e2e/harness"
 )
 
@@ -36,6 +37,9 @@ const (
 const (
 	MetricAddedLatency = "zeroray_dataplane_http_request_duration_seconds"
 	MetricDecisionTime = "zeroray_controlplane_policy_decision_duration_seconds"
+	// MetricDecisionPhase times the phases of a decision (ADR-0090
+	// decision 3); the report shows its p95 per phase, for information.
+	MetricDecisionPhase = "zeroray_controlplane_policy_decision_phase_duration_seconds"
 )
 
 // Thresholds are the pass criteria.
@@ -155,6 +159,18 @@ type Report struct {
 	AddedBucket, DecisionBucket [2]time.Duration
 	FailureSamples              []string
 	Thresholds                  Thresholds
+	// DecisionPhases is the p95 of each decision phase that moved during
+	// the run, in the order of platformmetrics.DecisionPhases; informational,
+	// not a check (NFR-PERF-03, ADR-0090 decision 3).
+	DecisionPhases []PhaseP95
+}
+
+// PhaseP95 is the p95 of one decision phase.
+type PhaseP95 struct {
+	Phase   string
+	P95     time.Duration
+	Bucket  [2]time.Duration
+	Samples uint64
 }
 
 // Offered is the request rate the schedule asks for, per second.
@@ -266,6 +282,13 @@ func (r *Report) Markdown() string {
 		}
 		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", c.Name, c.Value, c.Limit, res)
 	}
+	if len(r.DecisionPhases) > 0 {
+		b.WriteString("\nNFR-PERF-03 decision phases (informational, not a check; phases may overlap, see ADR-0090):\n\n")
+		b.WriteString("| Phase | p95 | Bucket | Decisions |\n| --- | --- | --- | --- |\n")
+		for _, ph := range r.DecisionPhases {
+			fmt.Fprintf(&b, "| %s | %s | %s to %s | %d |\n", ph.Phase, ph.P95, ph.Bucket[0], ph.Bucket[1], ph.Samples)
+		}
+	}
 	fmt.Fprintf(&b, "\nClient latency, including the network and the target: p50 %s, p95 %s, p99 %s over %d requests.\n",
 		r.ClientP50, r.ClientP95, r.ClientP99, r.Requests)
 	fmt.Fprintf(&b, "\nThe p95 values are interpolated inside the histogram bucket shown, as Prometheus' histogram_quantile does; "+
@@ -370,8 +393,25 @@ func Run(ctx context.Context, sys harness.System, cfg Config) (*Report, error) {
 	}
 	if len(cfg.ControlPlaneMetrics) > 0 {
 		r.DecisionP95, r.DecisionBucket = quantileBucket(after.cp.delta(before.cp, MetricDecisionTime), 0.95)
+		r.DecisionPhases = decisionPhases(before.cp, after.cp)
 	}
 	return r, nil
+}
+
+// decisionPhases is the p95 of every decision phase observed between
+// before and after.
+func decisionPhases(before, after families) []PhaseP95 {
+	var out []PhaseP95
+	for _, ph := range platformmetrics.DecisionPhases {
+		key := phaseKey(MetricDecisionPhase, ph)
+		d := after.delta(before, key)
+		p95, bucket := quantileBucket(d, 0.95)
+		if p95 < 0 {
+			continue
+		}
+		out = append(out, PhaseP95{Phase: ph, P95: p95, Bucket: bucket, Samples: d.count()})
+	}
+	return out
 }
 
 // login opens cfg.Sessions sessions, users in parallel, each user's logins

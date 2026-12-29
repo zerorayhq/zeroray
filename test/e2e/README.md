@@ -224,7 +224,10 @@ can pass. A run without metrics URLs is at best incomplete, which is not evidenc
 interpolated inside a histogram bucket like Prometheus' `histogram_quantile`, and the report prints the bucket
 bounds (20 ms falls in the 10 to 25 ms bucket of the contract), so a borderline pass is visible. The report also
 lists the client latency (p50, p95, p99), which includes the network and the target, and states that the 2,000
-named users of NFR-PERF-01 are not covered.
+named users of NFR-PERF-01 are not covered. With `-controlplane-metrics` it also prints the p95 of each
+decision phase (`zeroray_controlplane_policy_decision_phase_duration_seconds`: session, read, evaluate,
+previous_grant, sign, persist, ADR-0090) next to the NFR-PERF-03 check, for information only; it does not change
+the result.
 
 Each login needs a fresh TOTP code, so the logins of one user run 30 seconds apart. Give many users in
 `ZERORAY_LOAD_USERS_FILE` (one `username:password` per line, all in the allowed group, never printed): with
