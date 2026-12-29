@@ -569,8 +569,13 @@ func TestSingleNodeInstallMarksStateDir_NFR_OPS_01(t *testing.T) {
 func TestSingleNodeUninstallUnmarkedK3s_NFR_OPS_01(t *testing.T) {
 	rc2 := stateWith("join-ca-fingerprint", "realm.json.tmpl", "ray-group")
 	r := runUninstallDryRun(t, rc2, "UNINSTALL_DATA=1", "UNINSTALL_K3S=1")
-	r.expect(t, "K3s v1.31.5+k3s1 carry no marker of this installer but match an installer before markers; UNINSTALL_UNMARKED is not set",
-		"kept K3s v1.31.5+k3s1: no marker of this installer; if an installer before v0.1.0 (rc.1, rc.2) installed it, rerun with UNINSTALL_UNMARKED=1")
+	// The line names the host's own /usr/local/bin/helm too when that is an
+	// unmarked Helm version (HELM_BIN is fixed): a host with Helm v3.19.0
+	// there, such as the cloud runner, must pass as well.
+	if !regexp.MustCompile(`K3s v1\.31\.5\+k3s1( and /usr/local/bin/helm \S+)? carry no marker of this installer but match an installer before markers; UNINSTALL_UNMARKED is not set`).MatchString(r.out) {
+		t.Errorf("output lacks the unmarked K3s notice\n%s", r.out)
+	}
+	r.expect(t, "kept K3s v1.31.5+k3s1: no marker of this installer; if an installer before v0.1.0 (rc.1, rc.2) installed it, rerun with UNINSTALL_UNMARKED=1")
 	r.reject(t, "uninstall K3s", "it goes too")
 
 	r = runUninstallDryRun(t, rc2, "UNINSTALL_DATA=1", "UNINSTALL_K3S=1", "UNINSTALL_UNMARKED=1")
