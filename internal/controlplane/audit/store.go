@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -196,10 +197,35 @@ func (s *Store) Append(ctx context.Context, records []*commonv1.AuditRecord) err
 	return s.appendRecords(ctx, records, false)
 }
 
+// AppendWith is Append, and also runs the statements queued in writes in
+// the transaction that stores the records, before them, so that a change
+// and its audit event commit together with one commit (ADR-0089 decision
+// 5): the policy engine records an issued grant this way. The statements
+// run only when every record is valid; a RejectedError means that neither
+// they nor any record ran. A statement that fails fails only this call
+// (its group is then written batch by batch), and nothing of the call is
+// stored. Only the SQL and arguments of the queued queries are used.
+// Statements must be short: they run under the chain lock.
+func (s *Store) AppendWith(ctx context.Context, records []*commonv1.AuditRecord, writes *pgx.Batch) error {
+	var w []write
+	if writes != nil {
+		for _, q := range writes.QueuedQueries {
+			w = append(w, write{sql: q.SQL, args: q.Arguments})
+		}
+	}
+	return s.appendIn(ctx, nil, records, false, w)
+}
+
+// write is a statement that a group transaction runs for its caller.
+type write struct {
+	sql  string
+	args []any
+}
+
 // appendRecords is Append; allowCheckpoints lets tests store the IF-8
 // example checkpoint as given.
 func (s *Store) appendRecords(ctx context.Context, records []*commonv1.AuditRecord, allowCheckpoints bool) error {
-	return s.appendIn(ctx, nil, records, allowCheckpoints)
+	return s.appendIn(ctx, nil, records, allowCheckpoints, nil)
 }
 
 // AppendTx appends records like Append, but inside the caller's
@@ -214,10 +240,10 @@ func (s *Store) AppendTx(ctx context.Context, tx pgx.Tx, records []*commonv1.Aud
 	if tx == nil {
 		return errors.New("audit: AppendTx without a transaction")
 	}
-	return s.appendIn(ctx, tx, records, false)
+	return s.appendIn(ctx, tx, records, false, nil)
 }
 
-func (s *Store) appendIn(ctx context.Context, tx pgx.Tx, records []*commonv1.AuditRecord, allowCheckpoints bool) error {
+func (s *Store) appendIn(ctx context.Context, tx pgx.Tx, records []*commonv1.AuditRecord, allowCheckpoints bool, writes []write) error {
 	var rejected []Rejection
 	var batch []pending
 	seen := map[string]bool{}
@@ -241,7 +267,15 @@ func (s *Store) appendIn(ctx context.Context, tx pgx.Tx, records []*commonv1.Aud
 		seen[id] = true
 		batch = append(batch, pending{id: id, ev: ev})
 	}
-	if len(batch) > 0 {
+	if len(writes) > 0 && len(rejected) > 0 {
+		// The caller's change must not commit without its audit events.
+		for _, r := range rejected {
+			s.rejected.Inc()
+			s.log.WarnContext(ctx, "audit event rejected", "event_id", r.EventID, "violations", r.Err.Violations)
+		}
+		return &RejectedError{Rejected: rejected}
+	}
+	if len(batch) > 0 || len(writes) > 0 {
 		var n int
 		var err error
 		if tx != nil {
@@ -251,7 +285,7 @@ func (s *Store) appendIn(ctx context.Context, tx pgx.Tx, records []*commonv1.Aud
 			}
 		} else {
 			// The group commit counts the events it writes.
-			err = s.commitGrouped(ctx, batch)
+			err = s.commitGrouped(ctx, batch, writes)
 		}
 		if err != nil {
 			// Nothing stored, except a batch abandoned while its group
@@ -286,22 +320,164 @@ func parseRecord(r *commonv1.AuditRecord) (map[string]any, error) {
 	return ev, nil
 }
 
-// insert appends the batch under the chain lock and returns how many
-// events were new.
-func (s *Store) insert(ctx context.Context, batch []pending) (int, error) {
-	tx, err := s.pool.Begin(ctx)
+// insert runs writes and appends the batch under the chain lock in one
+// transaction and returns how many events were new. It takes two database
+// round trips (ADR-0089 decision 5): one pipeline opens the transaction,
+// takes the lock, runs the writes and reads the stored IDs and the chain
+// head; a second inserts the new events in chain order and commits.
+func (s *Store) insert(ctx context.Context, batch []pending, writes []write) (n int, err error) {
+	conn, err := s.pool.Acquire(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("audit: begin: %w", err)
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	n, err := insertTx(ctx, tx, batch)
-	if err != nil || n == 0 {
+	defer conn.Release()
+	open := false
+	defer func() {
+		if open {
+			// Also ends a transaction left by a failed COMMIT pipeline.
+			if _, rerr := conn.Exec(context.Background(), "ROLLBACK"); rerr != nil {
+				_ = conn.Conn().Close(context.Background())
+			}
+		}
+	}()
+	ids := make([]string, len(batch))
+	for i, p := range batch {
+		ids[i] = p.id
+	}
+	b := &pgx.Batch{}
+	b.Queue("BEGIN")
+	b.Queue("SELECT pg_advisory_xact_lock($1)", ChainLockKey)
+	for _, w := range writes {
+		b.Queue(w.sql, w.args...)
+	}
+	b.Queue("SELECT id::text FROM audit_events WHERE id = ANY($1::uuid[])", ids)
+	b.Queue("SELECT hash FROM audit_events ORDER BY seq DESC LIMIT 1")
+	open = true
+	br := conn.SendBatch(ctx, b)
+	stored, prev, err := readHead(br, len(writes))
+	if cerr := br.Close(); err == nil && cerr != nil {
+		err = fmt.Errorf("audit: chain lock: %w", cerr)
+	}
+	if err != nil {
 		return 0, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+
+	out := newColumns(len(batch))
+	for _, p := range batch {
+		if stored[p.id] {
+			continue
+		}
+		row, hash, err := chainRow(p.ev, prev)
+		if err != nil {
+			return 0, &chainError{err: err}
+		}
+		out.add(row)
+		prev = hash
+	}
+	b = &pgx.Batch{}
+	if out.n > 0 {
+		b.Queue(insertUnnestSQL, out.args()...)
+	}
+	b.Queue("COMMIT")
+	br = conn.SendBatch(ctx, b)
+	if out.n > 0 {
+		if _, err := br.Exec(); err != nil {
+			_ = br.Close()
+			return 0, fmt.Errorf("audit: insert: %w", err)
+		}
+	}
+	if _, err := br.Exec(); err != nil {
+		_ = br.Close()
 		return 0, fmt.Errorf("audit: commit: %w", err)
 	}
-	return n, nil
+	if err := br.Close(); err != nil {
+		return 0, fmt.Errorf("audit: commit: %w", err)
+	}
+	open = false
+	return out.n, nil
+}
+
+// readHead reads the results of insert's first pipeline: the lock, the
+// writes, the stored IDs and the chain head.
+func readHead(br pgx.BatchResults, writes int) (map[string]bool, string, error) {
+	if _, err := br.Exec(); err != nil {
+		return nil, "", fmt.Errorf("audit: begin: %w", err)
+	}
+	if _, err := br.Exec(); err != nil {
+		return nil, "", fmt.Errorf("audit: chain lock: %w", err)
+	}
+	for range writes {
+		if _, err := br.Exec(); err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) {
+				// The caller's statement failed, not the database: it
+				// fails only that caller's batch.
+				return nil, "", &chainError{err: fmt.Errorf("audit: caller statement: %w", err)}
+			}
+			return nil, "", fmt.Errorf("audit: caller statement: %w", err)
+		}
+	}
+	stored := map[string]bool{}
+	rows, err := br.Query()
+	if err != nil {
+		return nil, "", fmt.Errorf("audit: read stored IDs: %w", err)
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, "", fmt.Errorf("audit: read stored IDs: %w", err)
+		}
+		stored[id] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, "", fmt.Errorf("audit: read stored IDs: %w", err)
+	}
+	prev := ZeroHash
+	if err := br.QueryRow().Scan(&prev); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, "", fmt.Errorf("audit: read chain head: %w", err)
+	}
+	return stored, prev, nil
+}
+
+// insertUnnestSQL inserts the rows of columns in array order, which is the
+// chain order: seq is assigned in the order of the sorted SELECT.
+var insertUnnestSQL = `INSERT INTO audit_events (` + strings.Join(insertColumns, ", ") + `)
+	SELECT id, time, class, action, outcome, actor_type, actor_id, target_type, target_id, session_id, request_id, component, prev_hash, hash, event
+	FROM unnest($1::uuid[], $2::timestamptz[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[],
+		$10::uuid[], $11::text[], $12::text[], $13::text[], $14::text[], $15::text[])
+		WITH ORDINALITY AS r(id, time, class, action, outcome, actor_type, actor_id, target_type, target_id, session_id, request_id,
+		component, prev_hash, hash, event, ord)
+	ORDER BY ord`
+
+// columns holds insert rows as one array per column of insertColumns.
+type columns struct {
+	n    int
+	cols [][]any
+}
+
+func newColumns(capacity int) *columns {
+	c := &columns{cols: make([][]any, len(insertColumns))}
+	for i := range c.cols {
+		c.cols[i] = make([]any, 0, capacity)
+	}
+	return c
+}
+
+func (c *columns) add(row []any) {
+	for i, v := range row {
+		c.cols[i] = append(c.cols[i], v)
+	}
+	c.n++
+}
+
+func (c *columns) args() []any {
+	out := make([]any, len(c.cols))
+	for i, col := range c.cols {
+		out[i] = col
+	}
+	return out
 }
 
 // insertTx chains and inserts the batch in tx under the chain lock, which

@@ -114,3 +114,16 @@ which waits for a synchronous replica in the HA profile.
 Decision 4's rule "any other error means that nothing from the batch was stored" now has the exception in
 item 3. `AppendTx`, checkpoints and pruning are unchanged and still take the chain lock in their own
 transaction.
+
+## Amendment of 2026-12-29: two round trips per group and caller statements (#409, ADR-0089)
+
+1. **Two round trips.** A group transaction is one pipeline (`BEGIN`, the chain lock, the callers'
+   statements, the stored IDs, the chain head) and a second one that inserts the new events and commits. The
+   events are inserted with `INSERT ... SELECT FROM unnest(...) WITH ORDINALITY ORDER BY ord`, so `seq`
+   follows chain order as with `COPY` before. `AppendTx` is unchanged.
+2. **`AppendWith`.** A caller may queue statements that run in the group transaction before its events, so
+   a change and its audit event commit together with one commit (the policy engine records issued grants
+   this way, ADR-0089 decision 5). The statements run only when every record of the call is valid. A failing
+   statement is handled like an event that cannot be chained: each batch of the group is written alone, so
+   the failure reaches only its own caller, and nothing of that call is stored. A caller that stopped
+   waiting is not written, statements included (item 3 of the previous amendment).
