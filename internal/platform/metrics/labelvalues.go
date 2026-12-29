@@ -64,6 +64,8 @@ func checkLabelValue(name, value string) error {
 		ok = slices.Contains(StreamTypes, value)
 	case "outcome":
 		ok = slices.Contains(outcomes, value)
+	case "phase":
+		ok = slices.Contains(DecisionPhases, value)
 	case "opcode":
 		ok = value == OtherValue || slices.Contains(remoteOpcodes, value)
 	case "reason", "rule", "check":

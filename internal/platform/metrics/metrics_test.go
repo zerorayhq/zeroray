@@ -28,7 +28,7 @@ func loadSpec(t *testing.T) Spec {
 // metrics, 24 control plane, 12 data plane and 8 ray metrics.
 func TestSpecParsed(t *testing.T) {
 	spec := loadSpec(t)
-	want := map[string]int{ComponentControlPlane: 3 + 24, ComponentDataPlane: 3 + 12, ComponentRay: 3 + 8}
+	want := map[string]int{ComponentControlPlane: 3 + 25, ComponentDataPlane: 3 + 12, ComponentRay: 3 + 8}
 	for c, n := range want {
 		if got := len(spec[c]); got != n {
 			t.Errorf("%s: parsed %d metrics, want %d: %v", c, got, n, spec[c])
@@ -119,6 +119,7 @@ func TestExpositionConforms_FR_MON_02(t *testing.T) {
 			m.Rays.WithLabelValues("0193a6f0-0000-7000-8000-00000000c001", "success").Set(2)
 			m.SIEMBacklog.WithLabelValues("0193a6f0-0000-7000-8000-00000000d001").Set(10)
 			m.PolicyDecisionTime.Observe(0.001)
+			m.PolicyDecisionPhase.WithLabelValues("persist").Observe(0.003)
 		},
 		ComponentDataPlane: func(r prometheus.Registerer) {
 			m := NewDataPlane(r)
@@ -219,6 +220,11 @@ func TestPreinitializedSeries(t *testing.T) {
 	m := NewControlPlane(reg)
 	if n := testutil.CollectAndCount(m.PolicyDecisions); n != 3 {
 		t.Errorf("policy_decisions_total series = %d, want 3 (allow, deny, pending)", n)
+	}
+	// Every decision phase has a series before the first decision
+	// (NFR-PERF-03, ADR-0090 decision 3).
+	if n := testutil.CollectAndCount(m.PolicyDecisionPhase); n != len(DecisionPhases) {
+		t.Errorf("policy_decision_phase_duration_seconds series = %d, want %d", n, len(DecisionPhases))
 	}
 	d := NewDataPlane(prometheus.NewRegistry())
 	if n := testutil.CollectAndCount(d.RemoteSessions); n != 4 {
