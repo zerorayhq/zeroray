@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -60,6 +61,8 @@ type PEP struct {
 	now func() time.Time
 	// decisionTimeout overrides defaultDecisionTimeout in tests.
 	decisionTimeout time.Duration
+	// renewEvery overrides renewInterval in tests.
+	renewEvery time.Duration
 
 	// decisions limits control plane decisions per session, so a client
 	// that keeps changing its context cannot flood the control plane
@@ -849,7 +852,7 @@ func (p *PEP) closeStreamsOfRay(id string) {
 // RenewLoop renews grants before expiry while their session uses them
 // (flow A step 9, section 7.5) and expires unused ones.
 func (p *PEP) RenewLoop(ctx context.Context) {
-	t := time.NewTicker(time.Second)
+	t := time.NewTicker(p.renewTick())
 	defer t.Stop()
 	for {
 		select {
@@ -861,6 +864,32 @@ func (p *PEP) RenewLoop(ctx context.Context) {
 	}
 }
 
+// Renewal pacing (ADR-0090 decision 2, NFR-PERF-03). Grants issued
+// together become due together; starting every due renewal at once queued
+// hundreds of decisions in the control plane in one tick (issue #409).
+const (
+	// renewInterval is the tick of RenewLoop. The renewals that one tick
+	// starts are spread evenly over it.
+	renewInterval = time.Second
+	// maxRenewalStartsPerTick bounds the renewals one tick starts; the
+	// others stay due and start in a later tick, earliest expiry first.
+	maxRenewalStartsPerTick = 50
+	// urgentRenewal exempts a grant from maxRenewalStartsPerTick when it
+	// expires within this time or already has: capped grants (renewed at
+	// their end), grants used in degraded mode, and grants whose renewal
+	// a backlog already delayed. Their renewal attempts start in every tick,
+	// as before, so the degraded-mode limit and expiry still end them on
+	// time (NFR-HA-02).
+	urgentRenewal = 30 * time.Second
+)
+
+func (p *PEP) renewTick() time.Duration {
+	if p.renewEvery > 0 {
+		return p.renewEvery
+	}
+	return renewInterval
+}
+
 func (p *PEP) renewDue(ctx context.Context) {
 	now := p.clock()
 	p.mu.Lock()
@@ -870,6 +899,11 @@ func (p *PEP) renewDue(ctx context.Context) {
 	}
 	p.revs.prune(now)
 	p.mu.Unlock()
+	type dueEntry struct {
+		e   *grantEntry
+		exp time.Time
+	}
+	var due []dueEntry
 	for _, e := range all {
 		e.mu.Lock()
 		if e.closed || !e.ready || e.renewing {
@@ -883,11 +917,60 @@ func (p *PEP) renewDue(ctx context.Context) {
 			// Unused and expired: forget it.
 			p.dropLocked(e)
 		case active && !now.Before(e.renewAt()):
-			e.renewing = true
-			go p.renew(ctx, e)
+			due = append(due, dueEntry{e, exp})
 		}
 		e.mu.Unlock()
 	}
+	// Earliest expiry first, so a backlog delays the grants with the most
+	// time left.
+	slices.SortFunc(due, func(a, b dueEntry) int { return a.exp.Compare(b.exp) })
+	start := make([]*grantEntry, 0, min(len(due), maxRenewalStartsPerTick))
+	for i, d := range due {
+		if i >= maxRenewalStartsPerTick && now.Before(d.exp.Add(-urgentRenewal)) {
+			continue // stays due; a later tick starts it
+		}
+		d.e.mu.Lock()
+		if !d.e.closed && !d.e.renewing {
+			d.e.renewing = true
+			start = append(start, d.e)
+		}
+		d.e.mu.Unlock()
+	}
+	p.startRenewals(ctx, start)
+}
+
+// startRenewals starts the renewals of entries already marked renewing,
+// spread evenly over one tick, so the control plane sees a steady rate
+// instead of a burst at the start of the tick.
+func (p *PEP) startRenewals(ctx context.Context, start []*grantEntry) {
+	switch len(start) {
+	case 0:
+		return
+	case 1:
+		go p.renew(ctx, start[0])
+		return
+	}
+	gap := p.renewTick() / time.Duration(len(start))
+	go func() {
+		t := time.NewTimer(gap)
+		defer t.Stop()
+		for i, e := range start {
+			if i > 0 {
+				select {
+				case <-ctx.Done():
+					for _, rest := range start[i:] {
+						rest.mu.Lock()
+						rest.renewing = false
+						rest.mu.Unlock()
+					}
+					return
+				case <-t.C:
+					t.Reset(gap)
+				}
+			}
+			go p.renew(ctx, e)
+		}
+	}()
 }
 
 func (e *grantEntry) renewAt() time.Time {
