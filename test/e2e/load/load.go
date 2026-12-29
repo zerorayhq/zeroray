@@ -81,7 +81,9 @@ type Config struct {
 	// come from one client address, and the data plane limits requests per
 	// client address (section 8.3), so a run with many users paces its
 	// logins below that limit. Only the login phase is paced; the measured
-	// phase is not.
+	// phase is not. The slot is taken before a login's TOTP wait, so with
+	// fewer users than 30 s / LoginInterval several callbacks can still
+	// reach the data plane together at a TOTP period boundary.
 	LoginInterval time.Duration
 	// DataPlaneMetrics and ControlPlaneMetrics are /metrics URLs; optional.
 	DataPlaneMetrics    []string

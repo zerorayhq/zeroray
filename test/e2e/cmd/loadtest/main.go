@@ -80,9 +80,9 @@ func run(args []string) (int, error) {
 			return 2, err
 		}
 	}
-	logins := loginTime(*sessions, len(users))
+	logins := loginTime(*sessions, len(users), *loginInterval)
 	if logins > maxLoginTime {
-		return 2, fmt.Errorf("%d sessions from %d users need about %s of logins (one TOTP code per user every 30 s), more than %s: list more users in ZERORAY_LOAD_USERS_FILE",
+		return 2, fmt.Errorf("%d sessions from %d users need about %s of logins (one TOTP code per user every 30 s, -login-interval between two starts), more than %s: list more users in ZERORAY_LOAD_USERS_FILE",
 			*sessions, len(users), logins, maxLoginTime)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), logins+*duration+time.Hour)
@@ -114,10 +114,11 @@ func run(args []string) (int, error) {
 const maxLoginTime = time.Hour
 
 // loginTime estimates the login phase: users log in in parallel, each
-// user's sessions one after another, one TOTP code per 30 s.
-func loginTime(sessions, users int) time.Duration {
+// user's sessions one after another, one TOTP code per 30 s, and no two
+// login starts closer than interval.
+func loginTime(sessions, users int, interval time.Duration) time.Duration {
 	perUser := (sessions + users - 1) / users
-	return time.Duration(perUser) * 30 * time.Second
+	return max(time.Duration(perUser)*30*time.Second, time.Duration(sessions)*interval)
 }
 
 func split(s string) []string {
