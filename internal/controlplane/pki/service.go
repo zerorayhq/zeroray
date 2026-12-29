@@ -237,6 +237,8 @@ type Service struct {
 	dpStatus   DataPlaneStatusSource
 	// auditOutbox replaces adminaudit.Append in tests.
 	auditOutbox auditOutboxFunc
+	// signers caches the active signer key (ADR-0089 decision 4).
+	signers signerCache
 }
 
 // New validates the dependencies and returns the service. It does not touch

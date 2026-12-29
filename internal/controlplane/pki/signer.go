@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -112,6 +113,7 @@ func (s *Service) RotateSignerIfDue(ctx context.Context) (bool, error) {
 		}
 	}
 	if rotated || len(expired) > 0 {
+		s.signers.invalidate()
 		s.changed(ctx, "signer key rotation")
 	}
 	return rotated, nil
@@ -217,23 +219,92 @@ func (s *Service) publishedSigners(ctx context.Context) ([]signerKey, error) {
 }
 
 // activeSigner returns the key that signs now: the newest published key
-// whose sign_from has passed.
+// whose sign_from has passed. The published keys and the key store's
+// signer of the chosen key are cached for at most signerCacheTTL, so that
+// signing a grant reads neither the database nor the token's object list
+// (NFR-PERF-03, ADR-0089 decision 4).
 func (s *Service) activeSigner(ctx context.Context) (signerKey, crypto.Signer, error) {
+	now := s.now()
+	if k, signer, ok := s.signers.active(now); ok {
+		return k, signer, nil
+	}
 	keys, err := s.publishedSigners(ctx)
 	if err != nil {
 		return signerKey{}, nil, err
 	}
-	now := s.now()
 	for _, k := range keys {
 		if !now.Before(k.SignFrom) {
 			signer, err := s.keys.Signer(ctx, k.Label)
 			if err != nil {
 				return signerKey{}, nil, err
 			}
+			s.signers.store(now, keys, k.Label, signer)
 			return k, signer, nil
 		}
 	}
 	return signerKey{}, nil, errors.New("pki: no active signer key; call Bootstrap and RotateSignerIfDue")
+}
+
+// signerCacheTTL bounds how long a replica keeps signing with the key it
+// chose after another replica published a newer one (ADR-0089 decision 4).
+// It is far below the propagation delay, so a new key is used here at the
+// latest signerCacheTTL after its sign_from.
+const signerCacheTTL = 10 * time.Second
+
+// signerCache holds the published signer keys and the signer of the active
+// one. The zero value is empty.
+type signerCache struct {
+	mu     sync.Mutex
+	at     time.Time
+	keys   []signerKey
+	label  string
+	signer crypto.Signer
+}
+
+// active returns the cached active key when the cache is younger than
+// signerCacheTTL and the key is usable: its window contains now, and its
+// end is more than a grant lifetime plus the TTL away, so that a key that
+// ends soon is always chosen from a fresh read.
+func (c *signerCache) active(now time.Time) (signerKey, crypto.Signer, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.signer == nil || now.Before(c.at) || now.Sub(c.at) >= signerCacheTTL {
+		return signerKey{}, nil, false
+	}
+	for _, k := range c.keys {
+		if now.Before(k.NotBefore) || !now.Before(k.NotAfter) || now.Before(k.SignFrom) {
+			continue
+		}
+		if k.Label != c.label || k.NotAfter.Before(now.Add(MaxGrantLifetime+signerCacheTTL)) {
+			return signerKey{}, nil, false
+		}
+		return k, c.signer, true
+	}
+	return signerKey{}, nil, false
+}
+
+func (c *signerCache) store(now time.Time, keys []signerKey, label string, signer crypto.Signer) {
+	c.mu.Lock()
+	c.at, c.keys, c.label, c.signer = now, keys, label, signer
+	c.mu.Unlock()
+}
+
+// invalidate drops the cache: after a rotation on this replica, and after
+// a failed signature, so a stale token handle is looked up again.
+func (c *signerCache) invalidate() {
+	c.mu.Lock()
+	c.keys, c.label, c.signer = nil, "", nil
+	c.mu.Unlock()
+}
+
+// sign signs input with the active key's signer and drops the cache when
+// the signature fails.
+func (s *Service) sign(signer crypto.Signer, input []byte) ([]byte, error) {
+	sig, err := signer.Sign(rand.Reader, input, crypto.Hash(0))
+	if err != nil {
+		s.signers.invalidate()
+	}
+	return sig, err
 }
 
 // grantImplicitAssertion is the PASETO implicit assertion of access grants
@@ -265,7 +336,7 @@ func (s *Service) SignGrant(ctx context.Context, payload []byte) (string, string
 		return "", "", err
 	}
 	footer := []byte(`{"kid":"` + k.KeyID + `"}`)
-	sig, err := signer.Sign(rand.Reader, pae([]byte(grantHeader), payload, footer, []byte(grantImplicitAssertion)), crypto.Hash(0))
+	sig, err := s.sign(signer, pae([]byte(grantHeader), payload, footer, []byte(grantImplicitAssertion)))
 	if err != nil {
 		return "", "", err
 	}
@@ -314,7 +385,7 @@ func (s *Service) Sign(ctx context.Context, payloadType string, payload []byte) 
 	input = append(input, payloadType...)
 	input = append(input, 0)
 	input = append(input, payload...)
-	sig, err := signer.Sign(rand.Reader, input, crypto.Hash(0))
+	sig, err := s.sign(signer, input)
 	if err != nil {
 		return nil, err
 	}
@@ -334,7 +405,7 @@ func (s *Service) SignCheckpoint(ctx context.Context, payload []byte) (*contract
 		return nil, err
 	}
 	input := append(append([]byte(checkpointContext), 0), payload...)
-	sig, err := signer.Sign(rand.Reader, input, crypto.Hash(0))
+	sig, err := s.sign(signer, input)
 	if err != nil {
 		return nil, err
 	}

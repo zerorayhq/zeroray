@@ -1,6 +1,7 @@
 package pki
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/x509"
 	"encoding/base64"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zerorayhq/zeroray/internal/platform/envelope"
 	"github.com/zerorayhq/zeroray/internal/platform/mtls"
 )
 
@@ -183,5 +185,83 @@ func TestControlPlaneCertificate(t *testing.T) {
 	}
 	if _, err := e.s.ControlPlaneCertificate(e.ctx, "bad/name"); err == nil {
 		t.Fatal("invalid replica name accepted")
+	}
+}
+
+// TestSignerCache covers the cache of the active signer key (ADR-0089
+// decision 4, NFR-PERF-03, FR-POL-03): a replica signs from its cache for
+// signerCacheTTL; a key another replica published is used after the cache
+// expires; a cached key whose sign_from passes takes over at once; and a
+// key close to the end of its window is never served from the cache.
+func TestSignerCache(t *testing.T) {
+	e := newEnv(t)
+	kp, err := envelope.NewRandomSoftwareProvider("test-master-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	en, err := envelope.New(kp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := New(Config{TunnelEndpoints: []string{"tunnel.access.example.com:443"}, AllowSoftwareKeys: true},
+		Deps{DB: e.db, Keys: e.keys, Envelope: en, Audit: e.audit, Notifier: e.notify, Rays: e.groups, Now: e.clock.Now,
+			Actor: func(context.Context) string { return "admin@example.com" }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _, err := e.s.activeSigner(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k, _, ok := e.s.signers.active(e.clock.Now()); !ok || k.KeyID != first.KeyID {
+		t.Fatal("active signer not cached")
+	}
+
+	// Another replica rotates: within the TTL this replica keeps its key,
+	// after it the new key is read; it signs once its sign_from passes.
+	e.clock.Add(24 * time.Hour)
+	if _, _, err := e.s.activeSigner(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rotated, err := other.RotateSignerIfDue(e.ctx); err != nil || !rotated {
+		t.Fatalf("rotation on the other replica: %v %v", rotated, err)
+	}
+	if k, _, ok := e.s.signers.active(e.clock.Now()); !ok || k.KeyID != first.KeyID {
+		t.Fatal("cache not used within its TTL")
+	}
+	e.clock.Add(signerCacheTTL)
+	if k, _, _ := e.s.activeSigner(e.ctx); k.KeyID != first.KeyID {
+		t.Fatal("new key signs before its sign_from")
+	}
+	// The new key is in the cached list now; when its sign_from passes the
+	// cache gives way at once.
+	e.clock.Add(DefaultSignerPropagation - signerCacheTTL)
+	if _, _, ok := e.s.signers.active(e.clock.Now()); ok {
+		t.Fatal("cache served the old key after the new key's sign_from")
+	}
+	second, _, err := e.s.activeSigner(e.ctx)
+	if err != nil || second.KeyID == first.KeyID {
+		t.Fatalf("new key not used after its sign_from: %v", err)
+	}
+
+	// A local rotation empties the cache.
+	e.clock.Add(24 * time.Hour)
+	if rotated, err := e.s.RotateSignerIfDue(e.ctx); err != nil || !rotated {
+		t.Fatalf("local rotation: %v %v", rotated, err)
+	}
+	if _, _, ok := e.s.signers.active(e.clock.Now()); ok {
+		t.Fatal("cache kept after a local rotation")
+	}
+
+	// A key that ends within a grant lifetime plus the TTL is re-read.
+	k := second
+	k.NotBefore, k.SignFrom, k.NotAfter = e.clock.Now().Add(-time.Hour), e.clock.Now().Add(-time.Hour), e.clock.Now().Add(MaxGrantLifetime)
+	_, signer, err := e.s.activeSigner(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.s.signers.store(e.clock.Now(), []signerKey{k}, k.Label, signer)
+	if _, _, ok := e.s.signers.active(e.clock.Now()); ok {
+		t.Fatal("key ending within a grant lifetime served from the cache")
 	}
 }
