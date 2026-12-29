@@ -49,6 +49,12 @@ type Store struct {
 	// verified is where the periodic verification job stopped (job.go).
 	verifiedMu sync.Mutex
 	verified   *chainState
+
+	// group is the group commit of Append (groupcommit.go).
+	group groupCommit
+	// insertStep, when set (tests only), runs before each group commit
+	// transaction with the number of events it writes.
+	insertStep func(events int)
 }
 
 var (
@@ -240,13 +246,16 @@ func (s *Store) appendIn(ctx context.Context, tx pgx.Tx, records []*commonv1.Aud
 		var err error
 		if tx != nil {
 			n, err = insertTx(ctx, tx, batch)
+			if err == nil {
+				s.appended.Add(float64(n))
+			}
 		} else {
-			n, err = s.insert(ctx, batch)
+			// The group commit counts the events it writes.
+			err = s.commitGrouped(ctx, batch)
 		}
 		if err != nil {
 			return err // nothing stored; the caller retries the batch
 		}
-		s.appended.Add(float64(n))
 	}
 	// Counted only once the batch is settled, so a retried batch does not
 	// count its rejections twice.
@@ -333,7 +342,7 @@ func insertTx(ctx context.Context, tx pgx.Tx, batch []pending) (int, error) {
 		}
 		row, hash, err := chainRow(p.ev, prev)
 		if err != nil {
-			return 0, err
+			return 0, &chainError{err: err}
 		}
 		out = append(out, row)
 		prev = hash
