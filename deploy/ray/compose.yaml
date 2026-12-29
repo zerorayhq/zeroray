@@ -39,6 +39,10 @@ services:
       # the token is worthless and can be removed from .env.
       ZERORAY_ENROLLMENT_TOKEN: ${ZERORAY_ENROLLMENT_TOKEN:-}
       ZERORAY_LOG_LEVEL: ${ZERORAY_LOG_LEVEL:-info}
+      # Tunnels kept open (ray.tunnels, 1 to 8). Set it to at least the
+      # number of data plane replicas, so that every replica balances over
+      # every ray of the group (section 5.5, issue #290).
+      ZERORAY_RAY_TUNNELS: ${ZERORAY_RAY_TUNNELS:-2}
     volumes:
       # Key, certificate, CA bundle and configuration (the image's state
       # directory, owned by the nonroot user), and the per-grant RDP drives

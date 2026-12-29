@@ -1,0 +1,13 @@
+# The existing-cluster job (nightly.yml) after values-ha.yaml. k3d's load
+# balancer is a TCP proxy without health checks. With externalTrafficPolicy
+# Local and entry on every node, a node whose data plane replica was being
+# replaced forwarded to a replica on another node through a node address, so
+# one session's requests reached a replica from two client addresses and
+# were re-authorized on every switch (replica-loss drill on PR #403). The
+# job therefore publishes the ports on the first server only and uses
+# Cluster, as every k3d install does (ADR-0059 amendment): each replica sees
+# one address. The three-node cloud run keeps Local behind HAProxy, which
+# checks the Service's healthCheckNodePort (deploy/ci/cloud/runner.sh).
+dataplane:
+  service:
+    externalTrafficPolicy: Cluster

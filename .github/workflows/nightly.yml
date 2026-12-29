@@ -24,7 +24,10 @@
 # upgrade-ha: the previous release with two control plane replicas in the
 # network HSM mode, upgraded to this commit under login load without a
 # failed new login (NFR-OPS-01, NFR-HA-02, issue #307); on a pull request
-# also with the label "upgrade-ha" alone. Job browsers: the end-to-end job's k3d installation, flows A and B and the
+# also with the label "upgrade-ha" alone. Job existing-cluster: the steps of
+# the three-node cloud run (deploy/ci/cloud/runner.sh, issues #262 and #264)
+# on three k3d servers made beforehand, with a small load test; on a pull
+# request also with the label "existing-cluster" alone. Job browsers: the end-to-end job's k3d installation, flows A and B and the
 # feature tour at level full in Firefox, WebKit and Edge, one browser after
 # another on one cluster (FR-ACC-01, issue #268; Chrome runs in the
 # end-to-end workflow). Job split-topology: the management and DMZ wrapper
@@ -555,6 +558,105 @@ jobs:
         with:
           name: upgrade-ha-nightly
           path: bin/e2e/diagnostics/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  existing-cluster:
+    name: Three-node install on an existing cluster and a small load (NFR-OPS-01, NFR-PERF-01)
+    # The steps of the three-node cloud run (deploy/ci/cloud/runner.sh,
+    # issues #262 and #264) on a k3d cluster of three K3s servers created
+    # beforehand, with k3d's load balancer in place of the runner's HAProxy:
+    # deploy/ci/k3d-install.sh with CLUSTER_KIND=k3s, values-ha.yaml and this
+    # commit's images (imported, so the nodes need not pull them), the live
+    # flows A and C and the
+    # drills, then the load test at a small size. Its own label
+    # "existing-cluster" runs only this job on a pull request.
+    if: >-
+      github.event_name != 'pull_request' ||
+      ((contains(github.event.pull_request.labels.*.name, 'nightly-e2e') ||
+      contains(github.event.pull_request.labels.*.name, 'existing-cluster')) &&
+      (github.event.action != 'labeled' || github.event.label.name == 'nightly-e2e' ||
+      github.event.label.name == 'existing-cluster'))
+    concurrency:
+      group: nightly-existing-cluster-${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CLUSTER: zeroray-k3s
+      IMAGE_SOURCE: build
+      IMAGE_REPO: zeroray
+      IMAGE_TAG: ci
+      K3D_IMPORT_CLUSTER: zeroray-k3s
+      RESULTS: /tmp/results
+      E2E_DIR: /tmp/e2e
+      LOAD_USERS: "5"
+      NAMED_USERS: "20"
+      LOAD_SESSIONS: "20"
+      LOAD_APPS: "10"
+      LOAD_RAYS: "5"
+      LOAD_DURATION: 2m
+      # Below the NFR-PERF-01 sizing on purpose: only the sizing check may fail.
+      LOAD_SCALED_DOWN: "1"
+      # Cluster behind k3d's load balancer (see the cluster step).
+      HA_EXTRA_VALUES: ${{ github.workspace }}/deploy/ci/nightly/values-k3d-three-servers.yaml
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - name: Install k3d
+        run: curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/v5.8.3/install.sh | TAG=v5.8.3 bash
+      - name: Create a cluster of three K3s servers
+        run: |
+          # A port that something on the runner already holds (a proxy on
+          # 127.0.0.2:443 on some hosted runners) is published on 127.0.0.1
+          # and on the Docker bridge gateway, where the rays reach the host,
+          # as deploy/ci/k3d-install.sh does (#305). k3d's load balancer
+          # forwards to the first server only and the data plane Service
+          # uses Cluster (HA_EXTRA_VALUES), as every k3d install does
+          # (ADR-0059 amendment): the load balancer has no health checks, so
+          # with Local and entry on every node a replica loss made one
+          # session's client address change between connections.
+          ports=()
+          for p in 443 8080; do
+            if ss -Htln "sport = :$p" | grep -q .; then
+              gw=$(docker network inspect bridge -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' | awk '{print $1}')
+              ports+=(-p "127.0.0.1:$p:$p@server:0" -p "$gw:$p:$p@server:0")
+            else
+              ports+=(-p "$p:$p@server:0")
+            fi
+          done
+          $K3D cluster create "$CLUSTER" --image docker.io/rancher/k3s:v1.31.5-k3s1 --servers 3 \
+            --k3s-arg "--disable=traefik@server:*" "${ports[@]}" --wait --timeout 600s
+          kubectl get nodes -o wide
+      - name: Build and import the images of this commit
+        run: deploy/ci/cloud/runner.sh build
+      - name: Install with values-ha.yaml on the existing cluster
+        run: deploy/ci/cloud/runner.sh install || { ci/scripts/k3d-diagnostics.sh existing-cluster; exit 1; }
+      - name: Live flows A and C and the drills
+        run: deploy/ci/cloud/runner.sh verify || { ci/scripts/k3d-diagnostics.sh existing-cluster-verify; exit 1; }
+      - name: Load test at a small size
+        run: deploy/ci/cloud/runner.sh load || { ci/scripts/k3d-diagnostics.sh existing-cluster-load; exit 1; }
+      - name: Collect
+        if: always()
+        run: deploy/ci/cloud/runner.sh collect
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: existing-cluster-nightly
+          path: |
+            /tmp/results/
+            bin/e2e/diagnostics/
           if-no-files-found: ignore
           retention-days: 14
 

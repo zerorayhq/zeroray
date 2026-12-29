@@ -1,0 +1,67 @@
+# Highly available installation on a three-node K3s cluster (issue #262,
+# NFR-HA-01, NFR-HA-03, NFR-OPS-01). Apply it on top of your own values
+# file (docs/operations/install.md, "Three-node K3s cluster"):
+#
+#   helm upgrade --install zeroray oci://ghcr.io/zerorayhq/zeroray/charts/zeroray \
+#     --version <chart version> --namespace zeroray --create-namespace \
+#     -f my-values.yaml -f values-ha.yaml --timeout 10m
+#
+# The CloudNativePG operator must be installed first (database.cloudnativepg).
+# deploy/ci/cloud/gcp-three-node.sh installs with it on fresh three-node K3s
+# clusters on Ubuntu 22.04 and 24.04 and runs the load test (issue #264).
+#
+# What it does not cover, because it depends on your environment:
+#   - The control plane keeps one replica on the SoftHSM2 token by default.
+#     Its token volume must be able to move to another node (a storage class
+#     that reattaches, not K3s local-path), or the control plane stays down
+#     with its node; established sessions keep working on cached grants and
+#     the degraded grace, new logins fail closed (NFR-HA-02). Two or more
+#     replicas need a network HSM ("Highly available control plane" in the
+#     install guide).
+#   - Session recordings: point controlplane.recordings.objectStorage at an
+#     S3-compatible store that survives the loss of a node (NFR-HA-03); the
+#     bundled MinIO runs one instance.
+#   - The identity provider, an external one in production.
+
+dataplane:
+  # One replica per node: losing a node drops only the connections of its
+  # replica (NFR-HA-01).
+  replicas: 3
+  # Give every ray at least three tunnels (ZERORAY_RAY_TUNNELS=3), so that
+  # each replica balances over every ray of a group (docs/operations/rays.md,
+  # issue #290).
+  service:
+    # K3s ServiceLB publishes 443 on every node. Local keeps the client's
+    # address (policies, audit, rate limits). A node without a ready replica
+    # still accepts and forwards to another node through a node address,
+    # which changes the session's client address: point the load balancer or
+    # DNS at all three nodes with a health check on this Service's
+    # healthCheckNodePort (GET /healthz), not on TCP 443
+    # (docs/operations/install.md, ADR-0059 amendment of 2026-12-29).
+    type: LoadBalancer
+    externalTrafficPolicy: Local
+  podDisruptionBudget:
+    minAvailable: 2
+  # One replica per node at most (a rolling update's extra replica may join a
+  # node for its duration): losing a node then takes one replica, not two.
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: DoNotSchedule
+      labelSelector:
+        matchLabels:
+          app.kubernetes.io/name: zeroray
+          app.kubernetes.io/component: dataplane
+      matchLabelKeys: [pod-template-hash]
+
+database:
+  bundled:
+    enabled: false
+  # Three PostgreSQL instances with synchronous replication and automatic
+  # failover (NFR-HA-03). K3s local-path volumes are fine here: each
+  # instance has its own, and a lost instance is rebuilt from the others.
+  cloudnativepg:
+    enabled: true
+    instances: 3
+    storage:
+      size: 10Gi

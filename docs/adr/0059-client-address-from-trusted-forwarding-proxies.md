@@ -92,3 +92,19 @@ node; run 47484273213):
   plane now also honours `GetSessionResponse.context_changed` by dropping the session's other cached
   grants.
 - **Keycloak allow-list on k3d.** Keycloak's NetworkPolicy (issue #102) also admits k3d's load balancer address. When Keycloak runs on the server node, the policy sees a host connection before the node port's masquerade, with the load balancer's address. Before this change, k3d's load balancer retried a refused connection on the other node, which hid this case (run 47488302533).
+
+## Amendment (2026-12-29, #262: `Local` behind a load balancer)
+
+The three-node job `existing-cluster` (PR #403) corrects the claim above that `Local` drops connections
+on a node without a ready data plane replica. With K3s ServiceLB, such a node still accepts the
+connection and forwards it to a replica on another node through a node address. In the replica-loss
+drill, one session then reached a surviving replica from two client addresses, so every request was
+re-authorized and concurrent ones failed with `edge: grant revoked`.
+
+- **Production `Local`.** A load balancer in front of the nodes must check the data plane Service's
+  `healthCheckNodePort` (`GET /healthz`, 200 only on a node with a ready local replica), not TCP 443
+  (`docs/operations/install.md`, `values-ha.yaml`). The cloud run's HAProxy does
+  (`deploy/ci/cloud/runner.sh`).
+- **k3d.** k3d's load balancer has no such check, so `existing-cluster` publishes on the first server and
+  uses `Cluster`, as every k3d install does (`deploy/ci/nightly/values-k3d-three-servers.yaml`). The
+  replica-loss drill with `Local` and the health check runs only in the manual cloud run.

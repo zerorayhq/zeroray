@@ -343,6 +343,57 @@ The nightly CI job `controlplane-ha` (`deploy/ci/k3d-ha.sh`) installs two replic
 SoftHSM2 token standing in for the HSM, and requires that a rolling restart of the control plane under login
 load fails no new login.
 
+## Three-node K3s cluster
+
+A highly available installation runs on three K3s nodes (NFR-HA-01, NFR-HA-03, NFR-OPS-01, issue #262), on
+Ubuntu 22.04 or 24.04 LTS:
+
+1. **K3s.** Install the same K3s release on three servers with embedded etcd and Traefik disabled: on the
+   first node `--cluster-init`, on the other two `--server https://<first node>:6443`, all with the same
+   `K3S_TOKEN` and `--disable=traefik` (section 11.1). Three servers keep the Kubernetes API when one node is
+   lost.
+2. **CloudNativePG.** Install the operator release the chart supports (see `database.cloudnativepg` above).
+3. **Chart.** Install with your values file and [`values-ha.yaml`](../../deploy/helm/zeroray/values-ha.yaml)
+   on top:
+
+   ```sh
+   helm upgrade --install zeroray oci://ghcr.io/zerorayhq/zeroray/charts/zeroray \
+     --version <chart version> --namespace zeroray --create-namespace \
+     -f my-values.yaml -f values-ha.yaml --timeout 10m
+   ```
+
+   It runs three data plane replicas, one per node (a topology spread constraint: while one of the three
+   nodes is down or cordoned, the third replica waits as Pending and two serve), behind K3s ServiceLB with `externalTrafficPolicy: Local`
+   (the client address is kept), a PodDisruptionBudget of two, and a three-instance PostgreSQL cluster with
+   synchronous replication and automatic failover.
+4. **Load balancer or DNS.** Send `portal.`, `tunnel.` and `*.<base-domain>` on TCP 443 to all three nodes,
+   with a health check on the data plane Service's health check port
+   (`kubectl -n zeroray-dataplane get service zeroray-dataplane -o jsonpath='{.spec.healthCheckNodePort}'`):
+   `GET /healthz` there answers 200 only on a node with a ready data plane replica. A check on TCP 443 is
+   not enough: with `Local`, ServiceLB still accepts on a node without a ready replica and forwards to a
+   replica on another node through a node address, so the session's client address changes and its
+   requests are re-authorized, and fail, on every switch. A TCP load balancer that adds no PROXY header,
+   or DNS with health checks, both work. `deploy/ci/cloud/runner.sh` shows the HAProxy settings.
+5. **Rays.** Give every ray at least three tunnels (`ZERORAY_RAY_TUNNELS=3`), so that every replica balances
+   over every ray of a group ([rays.md](rays.md#how-rays-work)).
+
+Then continue with step 2 below. What `values-ha.yaml` cannot decide for you:
+
+- **Control plane.** On the SoftHSM2 token it keeps one replica, and its token volume decides where it can run:
+  with K3s local-path the volume, and so the control plane, stays on one node, and a lost node keeps it down
+  until the node is back (established sessions continue on their cached grants and the degraded grace, new
+  logins fail closed, NFR-HA-02). Use a storage class whose volumes can attach on another node, or the network
+  HSM mode above for two or more replicas.
+- **Recordings.** Point `controlplane.recordings.objectStorage` at an S3-compatible store that survives the loss
+  of a node (NFR-HA-03); the bundled MinIO runs one instance.
+- **Identity provider.** Use your own, highly available one; the bundled Keycloak is a test dependency.
+
+`deploy/ci/cloud/gcp-three-node.sh` rehearses this on temporary Google Cloud VMs: three fresh nodes on the
+chosen Ubuntu release, a fourth VM as the TCP load balancer (HAProxy) and client, the installation with
+`values-ha.yaml` and every check of the k3d install, the live end-to-end flows and drills (a data plane replica
+lost under load, the PostgreSQL primary lost, the control plane unreachable) and optionally the load test at
+the sizing of NFR-PERF-01. The nightly job `existing-cluster` runs the same steps on three k3d servers.
+
 ## Step 2: join the data plane
 
 The data plane replicas join the control plane with a reusable data plane join token, on connections that
