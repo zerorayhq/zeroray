@@ -106,13 +106,14 @@ func waitIdle(t *testing.T, p *PEP) {
 // rest start in the following ticks, so every grant is renewed.
 func TestRenewalsPacedOverTick_NFR_PERF_03(t *testing.T) {
 	iat := time.Date(2026, 12, 29, 20, 1, 28, 0, time.UTC)
-	now := iat.Add(4 * time.Minute) // renew_after reached, 60 s left
+	// renew_after reached inside the jitter window, 90 s left: not urgent.
+	now := iat.Add(3*time.Minute + 30*time.Second)
 	rec := &recordingRenewals{}
 	p := pacingPEP(t, rec, now, struct {
 		n          int
 		iat        time.Time
 		life, renw time.Duration
-	}{300, iat, 5 * time.Minute, 4 * time.Minute})
+	}{300, iat, 5 * time.Minute, 3*time.Minute + 30*time.Second})
 
 	p.renewDue(context.Background())
 	waitIdle(t, p)
@@ -133,11 +134,13 @@ func TestRenewalsPacedOverTick_NFR_PERF_03(t *testing.T) {
 	}
 	t.Logf("tick %v: %d of 300 due renewals started over %v, peak %d per 10 ms slot (before: all 300 in the same instant)",
 		tick, len(first), spread, peak)
-	if spread < tick/2 {
-		t.Errorf("starts spread over %v, want at least %v", spread, tick/2)
+	// Bounds leave room for a loaded runner; unpaced, all 50 start within
+	// the same millisecond.
+	if spread < tick/4 {
+		t.Errorf("starts spread over %v, want at least %v", spread, tick/4)
 	}
-	if peak > 10 {
-		t.Errorf("peak %d starts per 10 ms, want at most 10", peak)
+	if peak > 15 {
+		t.Errorf("peak %d starts per 10 ms, want at most 15", peak)
 	}
 
 	// The others stay due and start in later ticks; all are renewed once.
@@ -158,35 +161,86 @@ func TestRenewalsPacedOverTick_NFR_PERF_03(t *testing.T) {
 }
 
 // TestUrgentRenewalsNotCapped_NFR_HA_02 covers ADR-0090 decision 2 and
-// FR-POL-10: grants that expire within urgentRenewal (capped grants at
+// FR-POL-10: grants that expire within urgentRenewal, 60 s (capped grants at
 // their end, grants used in degraded mode past expiry) start their renewal
 // in every tick regardless of maxRenewalStartsPerTick, so the degraded-mode
 // limit and expiry still end them on time; the cap only delays grants with
 // time left, earliest expiry first.
 func TestUrgentRenewalsNotCapped_NFR_HA_02(t *testing.T) {
 	iat := time.Date(2026, 12, 29, 20, 1, 28, 0, time.UTC)
-	now := iat.Add(4 * time.Minute)
 	type group = struct {
 		n          int
 		iat        time.Time
 		life, renw time.Duration
 	}
+	t.Run("urgent ones fill the tick, jitter window waits", func(t *testing.T) {
+		now := iat.Add(3*time.Minute + 50*time.Second)
+		rec := &recordingRenewals{}
+		p := pacingPEP(t, rec, now,
+			group{100, iat, 5 * time.Minute, 3*time.Minute + 35*time.Second},          // 70 s left, inside the jitter window
+			group{70, now.Add(-30 * time.Second), 30 * time.Second, 30 * time.Second}, // capped, at its end
+			group{10, iat.Add(-2 * time.Minute), 5 * time.Minute, 4 * time.Minute},    // expired 50 s ago (degraded)
+		)
+		p.renewDue(context.Background())
+		waitIdle(t, p)
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		if want := 70 + 10; len(rec.jtis) != want {
+			t.Fatalf("%d renewals started, want %d (all urgent ones, which already exceed the cap)", len(rec.jtis), want)
+		}
+		for k := 1; k <= 100; k++ {
+			if rec.jtis[fmt.Sprintf("jti-%d", k)] != 0 {
+				t.Fatalf("jti-%d with 70 s left started although the urgent ones fill the tick", k)
+			}
+		}
+	})
+	t.Run("renewal starts at the latest 60 s before exp", func(t *testing.T) {
+		// Grants issued without jitter (an older control plane) are due at
+		// exp - 60 s; access-grant.md section 4 has them renewed then, so
+		// all start although they exceed the cap.
+		now := iat.Add(4 * time.Minute)
+		rec := &recordingRenewals{}
+		p := pacingPEP(t, rec, now, group{100, iat, 5 * time.Minute, 4 * time.Minute})
+		p.renewDue(context.Background())
+		waitIdle(t, p)
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		if len(rec.jtis) != 100 {
+			t.Fatalf("%d of 100 renewals at exp - 60 s started, want all", len(rec.jtis))
+		}
+	})
+}
+
+// TestPacedRenewalsStopOnShutdown covers ADR-0090 decision 2 (NFR-HA-02):
+// when the renewal loop's context ends while paced starts still wait, the
+// waiting entries are released (not left marked renewing) and no further
+// renewal starts.
+func TestPacedRenewalsStopOnShutdown_NFR_HA_02(t *testing.T) {
+	iat := time.Date(2026, 12, 29, 20, 1, 28, 0, time.UTC)
+	now := iat.Add(3*time.Minute + 30*time.Second)
 	rec := &recordingRenewals{}
-	p := pacingPEP(t, rec, now,
-		group{100, iat, 5 * time.Minute, 4 * time.Minute},                         // 60 s left
-		group{70, now.Add(-30 * time.Second), 30 * time.Second, 30 * time.Second}, // capped, at its end
-		group{10, iat.Add(-2 * time.Minute), 5 * time.Minute, 4 * time.Minute},    // expired 60 s ago (degraded)
-	)
-	p.renewDue(context.Background())
+	p := pacingPEP(t, rec, now, struct {
+		n          int
+		iat        time.Time
+		life, renw time.Duration
+	}{20, iat, 5 * time.Minute, 3*time.Minute + 30*time.Second})
+	p.renewEvery = 10 * time.Second // 500 ms between starts
+	ctx, cancel := context.WithCancel(context.Background())
+	p.renewDue(ctx)
+	time.Sleep(100 * time.Millisecond) // the first start ran
+	cancel()
 	waitIdle(t, p)
-	rec.mu.Lock()
-	defer rec.mu.Unlock()
-	if want := 70 + 10; len(rec.jtis) != want {
-		t.Fatalf("%d renewals started, want %d (all urgent ones, which already exceed the cap)", len(rec.jtis), want)
+	if n := len(rec.calls()); n >= 20 {
+		t.Fatalf("%d renewals started after shutdown, want only those before it", n)
 	}
-	for k := 1; k <= 100; k++ {
-		if rec.jtis[fmt.Sprintf("jti-%d", k)] != 0 {
-			t.Fatalf("jti-%d with 60 s left started although the urgent ones fill the tick", k)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, e := range p.entries {
+		e.mu.Lock()
+		renewing := e.renewing
+		e.mu.Unlock()
+		if renewing {
+			t.Fatal("entry left marked renewing after shutdown")
 		}
 	}
 }

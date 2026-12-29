@@ -33,12 +33,15 @@ the additive metric of decision 3.
    a grant is renewed after 225 seconds instead of 240, about 7 % more renewals.
 2. **Paced renewal starts (WS4).** One `RenewLoop` tick starts at most 50 renewals
    (`maxRenewalStartsPerTick`), earliest expiry first, and spreads their starts evenly over the tick; due
-   renewals beyond the cap stay due and start in later ticks. A grant that expires within 30 seconds
-   (`urgentRenewal`) or already has is exempt from the cap: capped grants at their end and grants used in
-   degraded mode keep starting a renewal attempt in every tick, so the degraded-mode limit (NFR-HA-02),
+   renewals beyond the cap stay due and start in later ticks. A grant that expires within 60 seconds
+   (`urgentRenewal`, the latest renewal start of access-grant.md section 4) or already has is exempt from
+   the cap, so the cap only defers grants inside the jitter window of decision 1. Capped grants at their
+   end, grants issued without jitter (by an older control plane) and grants used in degraded mode keep
+   starting a renewal attempt in every tick, so the degraded-mode limit (NFR-HA-02),
    expiry and renewal denials still end them as before, and revocations do not depend on renewals at all.
    With decision 1 the cap only binds when more than 50 renewals per second per data plane replica are due,
-   and a grant whose renewal it delays still starts at least 30 seconds before expiry.
+   and a grant whose renewal it delays still starts at least 60 seconds before expiry. A grant revoked or
+   closed while its paced start waits makes no control plane call.
 3. **Decision phase histogram (WS10, WS3).** `zeroray_controlplane_policy_decision_phase_duration_seconds`,
    a histogram with the latency buckets and the label `phase`, records once per recorded decision the time
    of each phase it ran: `session` (resolving the session, IF-2 `GetSession` in process), `read` (the
@@ -57,5 +60,6 @@ the additive metric of decision 3.
   the synchronous replica), the signature or the evaluation.
 - Renewal load rises by about 7 % on average, and each grant is used for up to 30 seconds less.
 - A data plane replica serves at most 50 non-urgent renewal starts per second; beyond that renewals start
-  later, at the latest 30 seconds before expiry, and from then on without a cap.
+  later, at the latest 60 seconds before expiry, and from then on without a cap. Grants issued together
+  without jitter (during an upgrade from an older release) are therefore not paced.
 - Revisit when a run shows renewal backlogs on the data plane, or when the grant lifetime changes.

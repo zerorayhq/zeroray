@@ -875,12 +875,14 @@ const (
 	// others stay due and start in a later tick, earliest expiry first.
 	maxRenewalStartsPerTick = 50
 	// urgentRenewal exempts a grant from maxRenewalStartsPerTick when it
-	// expires within this time or already has: capped grants (renewed at
-	// their end), grants used in degraded mode, and grants whose renewal
-	// a backlog already delayed. Their renewal attempts start in every tick,
-	// as before, so the degraded-mode limit and expiry still end them on
-	// time (NFR-HA-02).
-	urgentRenewal = 30 * time.Second
+	// expires within this time or already has: access-grant.md section 4
+	// has the data plane renew at the latest 60 seconds before exp, so
+	// the cap only defers grants inside the control plane's jitter window
+	// (ADR-0090). Capped grants (renewed at their end), grants used in
+	// degraded mode and grants issued without jitter are urgent too; their
+	// renewal attempts start in every tick, as before, so the degraded-mode
+	// limit and expiry still end them on time (NFR-HA-02).
+	urgentRenewal = 60 * time.Second
 )
 
 func (p *PEP) renewTick() time.Duration {
@@ -983,6 +985,13 @@ func (e *grantEntry) renewAt() time.Time {
 
 func (p *PEP) renew(ctx context.Context, e *grantEntry) {
 	e.mu.Lock()
+	if e.closed {
+		// Revoked or closed while its paced start waited (FR-POL-07): no
+		// control plane call for a result that would be discarded.
+		e.renewing = false
+		e.mu.Unlock()
+		return
+	}
 	req := &edgev1.RenewGrantRequest{SessionToken: e.token, ApplicationId: e.key.app, PreviousJti: e.grant.GetJti(), Context: e.lastCtx}
 	e.mu.Unlock()
 	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
