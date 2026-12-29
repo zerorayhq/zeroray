@@ -84,3 +84,33 @@ verification is listed for phase 2, but `contracts.AuditEventsHandlers` already 
   batching through `COPY`. Revisit this decision if the load test shows lock contention.
 - A database restored without the runtime role keeps the runtime role locked out of the audit table until
   the role exists and the grant runs again. That requires a new migration or a manual `GRANT`.
+
+## Amendment of 2026-12-29: group commit of `Append` (#409)
+
+The load test of the three-node installation (#264) showed the lock contention that the consequences above
+warned about. Every policy decision appends one event. With one transaction per `Append`, concurrent
+decisions each held a pool connection while they queued for the chain lock, and each paid a full commit,
+which waits for a synchronous replica in the HA profile.
+
+1. **One writer per store.** `Append` (not `AppendTx`) validates its records as before, then queues the
+   valid batch. A single writer goroutine per `Store`, started when the queue gets work and stopped when it
+   is empty, takes everything queued (at most 1,000 events, never splitting a caller's batch) and stores
+   it in one transaction under the chain lock. That gives one lock hold, one commit and one pool connection
+   per group. Chain order is queue order. An ID that two queued callers deliver is stored once.
+2. **Durability is unchanged.** `Append` returns only after its group commits. A database error reaches
+   every caller of the group, and nothing of the group is stored. If one event cannot be chained (or the
+   writer panics), each batch of the group is written alone, so the failure reaches only its own caller.
+3. **A caller that stops waiting is not written.** A caller whose context ends returns its context error at
+   once. When the writer takes the caller's batch from the queue and finds that context ended, it drops the
+   batch, because the caller has already reported failure: a decision issued no grant, and its "allow" must
+   not appear later (FR-AUD-01). Only a batch abandoned while its group is already committing can still be
+   stored. Its caller's retry then skips the duplicate. This is the same window as a commit interrupted by
+   a cancelled context before.
+4. **Bounded queue.** The writer gives each group its own 30 second timeout, independent of the callers. At
+   most 20,000 events wait (a single larger batch is still accepted into an empty queue). Beyond that, `Append` fails at once with `audit.ErrBusy`, which, like every
+   error but a `RejectedError`, means nothing was stored. A database outage therefore cannot build a
+   backlog that delays every decision after recovery.
+
+Decision 4's rule "any other error means that nothing from the batch was stored" now has the exception in
+item 3. `AppendTx`, checkpoints and pruning are unchanged and still take the chain lock in their own
+transaction.
