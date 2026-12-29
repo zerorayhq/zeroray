@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 
 	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
@@ -138,5 +139,46 @@ func setDocument(t *testing.T, h *harness, id, root string) {
 	}
 	if _, ok := r.(adminapi.UpdatePolicy200JSONResponse); !ok {
 		t.Fatalf("update %s: %+v", id, r)
+	}
+}
+
+// TestDecisionPhaseMetrics_NFR_PERF_03 covers ADR-0090 decision 3: every
+// recorded decision observes the phases it ran once each in
+// zeroray_controlplane_policy_decision_phase_duration_seconds, so a load
+// run shows where decision time goes (NFR-PERF-03). An allow runs session,
+// read, evaluate, sign and persist; a renewal also reads the previous grant.
+func TestDecisionPhaseMetrics_NFR_PERF_03(t *testing.T) {
+	cp := platformmetrics.NewControlPlane(prometheus.NewRegistry())
+	h := newHarnessWith(t, nil, func(c *Config) { c.Metrics = cp })
+	h.seedExamples(t)
+	c := edgev1.NewAccessServiceClient(serve(t, h))
+	if authorize(t, c, exToken, exApp).GetGrant() == nil {
+		t.Fatal("authorize denied")
+	}
+	count := func(phase string) uint64 {
+		var m dto.Metric
+		if err := cp.PolicyDecisionPhase.WithLabelValues(phase).(prometheus.Histogram).Write(&m); err != nil {
+			t.Fatal(err)
+		}
+		return m.GetHistogram().GetSampleCount()
+	}
+	want := map[string]uint64{"session": 1, "read": 1, "evaluate": 1, "previous_grant": 0, "sign": 1, "persist": 1}
+	for _, ph := range platformmetrics.DecisionPhases {
+		if got := count(ph); got != want[ph] {
+			t.Errorf("after Authorize: phase %s observed %d times, want %d", ph, got, want[ph])
+		}
+	}
+	r, err := c.RenewGrant(context.Background(), &edgev1.RenewGrantRequest{
+		SessionToken: exToken, ApplicationId: exApp, PreviousJti: exPrevJTI, Context: reqCtx()})
+	if err != nil || r.GetDecision().GetGrant() == nil {
+		t.Fatalf("renewal: %v %v", r, err)
+	}
+	for _, ph := range platformmetrics.DecisionPhases {
+		if got := count(ph); got != want[ph]+1 {
+			t.Errorf("after RenewGrant: phase %s observed %d times, want %d", ph, got, want[ph]+1)
+		}
+	}
+	if n := testutil.CollectAndCount(cp.PolicyDecisionTime); n != 1 {
+		t.Errorf("decision duration series %d", n)
 	}
 }

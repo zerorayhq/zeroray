@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -43,6 +44,13 @@ type SessionResolver interface {
 // (api/spec/access-grant.md section 4: at the latest 60 seconds before).
 const renewBefore = 60 * time.Second
 
+// renewJitter is the width of the window before exp - renewBefore in which
+// the renew_after of an uncapped grant falls at random (ADR-0090 decision
+// 1), so that grants issued together are not renewed together
+// (NFR-PERF-03). Renewal therefore starts between 90 and 60 seconds before
+// expiry, never later than section 4 of access-grant.md allows.
+const renewJitter = 30 * time.Second
+
 // pendingRetry is the retry_after of a pending decision.
 const pendingRetry = 2 * time.Second
 
@@ -75,6 +83,9 @@ type PDP struct {
 	// appPolicies reads an application's policy by application ID
 	// (PGStore, ADR-0089 decision 6); nil reads it after the application.
 	appPolicies applicationPolicyReader
+	// jitter returns a random duration in [0, n) for renew_after
+	// (renewAfter); nil uses math/rand/v2. Tests set it.
+	jitter func(n time.Duration) time.Duration
 }
 
 // applicationPolicyReader reads the policy assigned to an application.
@@ -500,6 +511,8 @@ func (p *PDP) authorize(ctx context.Context, token, appID string, rc *edgev1.Req
 		decidedAt time.Time
 		appErr    error
 		appRead   = make(chan struct{})
+		// Times of the concurrent reads (phases session and read).
+		appTime, polTime, sessTime time.Duration
 	)
 	// The policy assigned to the application is read concurrently too
 	// when the store can (PGStore); decide reads it again when the
@@ -511,7 +524,9 @@ func (p *PDP) authorize(ctx context.Context, token, appID string, rc *edgev1.Req
 	if token != "" {
 		go func() {
 			defer close(appRead)
+			t0 := time.Now()
 			app, decidedAt, appErr = p.applicationAt(ctx, appID)
+			appTime = time.Since(t0)
 		}()
 	} else {
 		close(appRead)
@@ -519,14 +534,18 @@ func (p *PDP) authorize(ctx context.Context, token, appID string, rc *edgev1.Req
 	if token != "" && p.appPolicies != nil {
 		go func() {
 			defer close(polRead)
+			t0 := time.Now()
 			if r, err := p.appPolicies.applicationPolicy(ctx, appID); err == nil {
 				pol = &r
 			}
+			polTime = time.Since(t0)
 		}()
 	} else {
 		close(polRead)
 	}
+	t0 := time.Now()
 	sr, err := p.resolveSession(ctx, token, rc)
+	sessTime = time.Since(t0)
 	<-appRead
 	<-polRead
 	if err != nil {
@@ -541,6 +560,8 @@ func (p *PDP) authorize(ctx context.Context, token, appID string, rc *edgev1.Req
 	if ip.IsValid() {
 		rec.clientIP = ip.String()
 	}
+	rec.phases.addDuration(phaseSession, sessTime)
+	rec.phases.addDuration(phaseRead, max(appTime, polTime))
 
 	// decidedAt is the database clock before the application is read. It
 	// is recorded as the grant's issued_at, so a grant issued on a
@@ -574,7 +595,10 @@ func (p *PDP) authorize(ctx context.Context, token, appID string, rc *edgev1.Req
 			if attempt == 0 {
 				opts.policy = pol
 			}
-			if d, err = p.decide(ctx, app, sess, rc, readAt, opts); err != nil {
+			t0 := time.Now()
+			d, err = p.decide(ctx, app, sess, rc, readAt, opts)
+			rec.phases.add(phaseEvaluate, t0)
+			if err != nil {
 				return nil, nil, status.Error(codes.Unavailable, "policy store unavailable")
 			}
 		}
@@ -587,7 +611,9 @@ func (p *PDP) authorize(ctx context.Context, token, appID string, rc *edgev1.Req
 			}
 		}
 		if d.reason == "" && previousJTI != nil {
+			t0 := time.Now()
 			prev, err := p.store.GetGrant(ctx, *previousJTI)
+			rec.phases.add(phasePreviousGrant, t0)
 			switch {
 			case errors.Is(err, contracts.ErrNotFound):
 				d.reason = policy.ReasonError
@@ -635,6 +661,7 @@ func (p *PDP) authorize(ctx context.Context, token, appID string, rc *edgev1.Req
 	}
 
 	ar, err := rec.record()
+	persisted := time.Now()
 	if err == nil {
 		if rec.pendingGrant != nil {
 			// The grant's record commits with the decision's audit event
@@ -646,6 +673,7 @@ func (p *PDP) authorize(ctx context.Context, token, appID string, rc *edgev1.Req
 		} else {
 			err = p.audit.Append(ctx, []*commonv1.AuditRecord{ar})
 		}
+		rec.phases.add(phasePersist, persisted)
 	}
 	if err != nil {
 		// Without the audit entry the decision must not take effect
@@ -656,6 +684,7 @@ func (p *PDP) authorize(ctx context.Context, token, appID string, rc *edgev1.Req
 	if p.metrics != nil {
 		p.metrics.decision(rec.reason)
 		p.metrics.decisionDuration.Observe(time.Since(started).Seconds())
+		p.metrics.observePhases(&rec.phases)
 	}
 	p.log.InfoContext(ctx, "access decision", "decision_id", rec.decisionID, "application_id", appID,
 		"session_id", sess.GetSessionId(), "allowed", rec.reason == "", "reason", rec.reason, "request_id", rc.GetRequestId())
@@ -774,7 +803,9 @@ func (p *PDP) issue(ctx context.Context, d decision, sess *edgev1.Session, rec *
 	if err != nil {
 		return nil, false, err
 	}
+	signed := time.Now()
 	token, kid, err := p.signer.SignGrant(ctx, payload)
+	rec.phases.add(phaseSign, signed)
 	if err != nil {
 		return nil, false, fmt.Errorf("sign grant: %w", err)
 	}
@@ -790,7 +821,10 @@ func (p *PDP) issue(ctx context.Context, d decision, sess *edgev1.Session, rec *
 		// Recorded with the audit event of the decision (authorize).
 		rec.pendingGrant = &gr
 	} else if tg == nil {
-		if err := p.store.InsertGrant(ctx, gr); err != nil {
+		t0 := time.Now()
+		err := p.store.InsertGrant(ctx, gr)
+		rec.phases.add(phasePersist, t0)
+		if err != nil {
 			return nil, false, err
 		}
 	} else {
@@ -801,7 +835,9 @@ func (p *PDP) issue(ctx context.Context, d decision, sess *edgev1.Session, rec *
 		if err != nil {
 			return nil, false, err
 		}
+		t0 := time.Now()
 		ok, err := p.temp.insertDependentGrant(ctx, gr, tg.ID, p.now, use)
+		rec.phases.add(phasePersist, t0)
 		if err != nil {
 			return nil, false, err
 		}
@@ -813,17 +849,38 @@ func (p *PDP) issue(ctx context.Context, d decision, sess *edgev1.Session, rec *
 	if p.metrics != nil && rec.pendingGrant == nil {
 		p.metrics.grantsIssued.Inc()
 	}
-	renewAfter := c.EXP.Add(-renewBefore)
-	if capped {
-		// Renewed at most once, at its end (access-grant.md section 2.3).
-		renewAfter = c.EXP
-	}
 	return &edgev1.AccessGrant{
 		Token: token, Jti: c.JTI, ApplicationId: c.App, RayGroupId: c.CG,
 		IssuedAt: timestamppb.New(c.IAT), ExpiresAt: timestamppb.New(c.EXP),
-		RenewAfter: timestamppb.New(renewAfter),
+		RenewAfter: timestamppb.New(p.renewAfter(c.IAT, c.EXP, capped)),
 		Flags:      &commonv1.GrantFlags{Clipboard: c.Flags.Clipboard, FileTransfer: c.Flags.FileTransfer},
 	}, false, nil
+}
+
+// renewAfter is the Edge API renew_after of a grant (access-grant.md
+// sections 2.3 and 4, ADR-0090 decision 1). A capped grant is renewed at
+// most once, at its end, so its renew_after is exp. Any other grant gets a
+// random time in (exp - renewBefore - renewJitter, exp - renewBefore],
+// never before iat: the data plane renews it at the latest renewBefore
+// before expiry, and grants issued in the same second spread their
+// renewals over renewJitter instead of coming back as one burst.
+func (p *PDP) renewAfter(iat, exp time.Time, capped bool) time.Time {
+	if capped {
+		return exp
+	}
+	j := p.jitter
+	if j == nil {
+		j = func(n time.Duration) time.Duration { return rand.N(n) }
+	}
+	d := j(renewJitter)
+	if d < 0 || d >= renewJitter {
+		d = 0
+	}
+	at := exp.Add(-renewBefore - d)
+	if at.Before(iat) {
+		at = iat
+	}
+	return at
 }
 
 // WatchRevocations implements AccessService (section 7.5, FR-POL-07).
