@@ -353,6 +353,9 @@ func (s *Service) completeLogin(ctx context.Context, kind, code, state, binding,
 
 	token := newSecret()
 	var res *loginResult
+	// Read before the transaction, which must not wait for a second pool
+	// connection (#409).
+	idle, absolute := s.sessionLimits(ctx)
 	err = s.inTx(ctx, func(tx *txn) error {
 		userID, err := s.upsertUser(ctx, tx, p.ID, claims)
 		if err != nil {
@@ -387,7 +390,7 @@ func (s *Service) completeLogin(ctx context.Context, kind, code, state, binding,
 				return errNoAdminRole
 			}
 		}
-		x, err := s.createSession(ctx, tx, kind, userID, p, claims, tok, src, contextSHA, token)
+		x, err := s.createSession(ctx, tx, kind, userID, p, claims, tok, src, contextSHA, token, idle, absolute)
 		if err != nil {
 			return err
 		}
@@ -570,9 +573,9 @@ func groupDisplayName(ext string) string {
 }
 
 // createSession inserts a session for a completed login.
-func (s *Service) createSession(ctx context.Context, tx *txn, kind, userID string, p *idpRow, c idClaims, tok *oauth2.Token, src requestSource, contextSHA []byte, token string) (*sessionRow, error) {
+// idle and absolute are the session limits, read before tx (#409).
+func (s *Service) createSession(ctx context.Context, tx *txn, kind, userID string, p *idpRow, c idClaims, tok *oauth2.Token, src requestSource, contextSHA []byte, token string, idle, absolute time.Duration) (*sessionRow, error) {
 	now := s.now()
-	idle, absolute := s.sessionLimits(ctx)
 	x := &sessionRow{
 		ID:            newID(),
 		Kind:          kind,

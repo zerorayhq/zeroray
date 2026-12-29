@@ -180,6 +180,9 @@ func (s *Service) breakGlassLogin(ctx context.Context, username, password, code 
 		expires time.Time
 		outcome error
 	)
+	// Read before the transaction, which must not wait for a second pool
+	// connection (#409).
+	idle, absolute := s.sessionLimits(ctx)
 	err := s.inTx(ctx, func(tx *txn) error {
 		// The row lock serializes attempts across replicas, so parallel
 		// guesses cannot outrun the lockout.
@@ -234,7 +237,6 @@ func (s *Service) breakGlassLogin(ctx context.Context, username, password, code 
 			last_totp_step = $1 WHERE id = 1`, step); err != nil {
 			return err
 		}
-		idle, absolute := s.sessionLimits(ctx)
 		id := newID()
 		token = newSecret()
 		expires = now.Add(absolute)

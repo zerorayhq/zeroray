@@ -88,7 +88,8 @@ func contextHash(rc *edgev1.RequestContext) []byte {
 }
 
 // sessionLimits returns the idle timeout and absolute lifetime from the
-// system settings, or the defaults of section 5.2.
+// system settings, or the defaults of section 5.2. Never call it inside
+// inTx: the settings reader needs a second pool connection (#409).
 func (s *Service) sessionLimits(ctx context.Context) (idle, absolute time.Duration) {
 	idle, absolute = DefaultIdleTimeout, DefaultAbsoluteLifetime
 	st, err := s.settings.GetSettings(ctx)
@@ -209,7 +210,15 @@ func (s *Service) getSession(ctx context.Context, token string, rc *edgev1.Reque
 	if x.EndedAt != nil {
 		return nil, false, errSessionInvalid
 	}
-	if _, _, dirty := s.sessionUpdate(ctx, x, rc, touch); !dirty {
+	// The limits are read before the transaction: the settings reader
+	// takes its own pool connection, so reading them inside inTx holds one
+	// connection while waiting for another, and enough concurrent touches
+	// exhaust the pool for good (#409).
+	var idle time.Duration
+	if touch {
+		idle, _ = s.sessionLimits(ctx)
+	}
+	if _, _, dirty := s.sessionUpdate(x, rc, touch, idle); !dirty {
 		groups, err := s.sessionGroups(ctx, s.db, x.UserID)
 		if err != nil {
 			return nil, false, err
@@ -238,7 +247,7 @@ func (s *Service) getSession(ctx context.Context, token string, rc *edgev1.Reque
 			return s.endSessionTx(ctx, tx, x, reason, endInfo{src: sourceFromContext(rc)})
 		}
 		var dirty bool
-		x, contextChanged, dirty = s.sessionUpdate(ctx, x, rc, touch)
+		x, contextChanged, dirty = s.sessionUpdate(x, rc, touch, idle)
 		if dirty {
 			if _, err := tx.Exec(ctx, `UPDATE sessions SET last_seen_at = $2, idle_expires_at = $3, context_sha256 = $4,
 				client_ip = $5, user_agent = $6 WHERE id = $1`,
@@ -266,9 +275,11 @@ func (s *Service) getSession(ctx context.Context, token string, rc *edgev1.Reque
 }
 
 // sessionUpdate applies a request to a copy of x: a changed request context
-// and, when touch is set and due, a new last use and idle expiry. dirty
-// reports whether the row must be written (or ended, when it is expired).
-func (s *Service) sessionUpdate(ctx context.Context, x *sessionRow, rc *edgev1.RequestContext, touch bool) (*sessionRow, bool, bool) {
+// and, when touch is set and due, a new last use and idle expiry from the
+// idle timeout idle. dirty reports whether the row must be written (or
+// ended, when it is expired). It reads nothing, so it is safe inside a
+// transaction.
+func (s *Service) sessionUpdate(x *sessionRow, rc *edgev1.RequestContext, touch bool, idle time.Duration) (*sessionRow, bool, bool) {
 	now := s.now()
 	if expiredReason(x, now) != "" {
 		return x, false, true
@@ -281,7 +292,6 @@ func (s *Service) sessionUpdate(ctx context.Context, x *sessionRow, rc *edgev1.R
 		y.ClientIP, y.UserAgent = rc.GetClientIp(), rc.GetUserAgent()
 	}
 	if touch {
-		idle, _ := s.sessionLimits(ctx)
 		idleExp := now.Add(idle)
 		if idleExp.After(y.ExpiresAt) {
 			idleExp = y.ExpiresAt

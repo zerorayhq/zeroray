@@ -179,9 +179,19 @@ type fakeSettings struct {
 	approverIdP string
 	// err, when set, is returned by GetSettings.
 	err error
+	// pool, when set, is acquired for every read, as the real settings
+	// reader (WS1) takes a connection from the control plane pool.
+	pool *pgxpool.Pool
 }
 
-func (f *fakeSettings) GetSettings(context.Context) (adminapi.Settings, error) {
+func (f *fakeSettings) GetSettings(ctx context.Context) (adminapi.Settings, error) {
+	if f.pool != nil {
+		c, err := f.pool.Acquire(ctx)
+		if err != nil {
+			return adminapi.Settings{}, err
+		}
+		c.Release()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var s adminapi.Settings
@@ -256,9 +266,24 @@ const testTenant = "8f6c2a3e-1b4d-4e5f-9a6b-7c8d9e0f1a2b"
 // API AuthService server.
 func newHarness(t *testing.T, mod func(*Config)) *harness {
 	t.Helper()
+	return newHarnessPool(t, mod, 0)
+}
+
+// newHarnessPool is newHarness with a pool of at most maxConns
+// connections (0: pgx's default) that the fake settings reader also
+// acquires, as the control plane binary wires it.
+func newHarnessPool(t *testing.T, mod func(*Config), maxConns int32) *harness {
+	t.Helper()
 	dsn := pgtest.Start(t)
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
+	pcfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if maxConns > 0 {
+		pcfg.MaxConns, pcfg.MinConns = maxConns, 0
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, pcfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +301,7 @@ func newHarness(t *testing.T, mod func(*Config)) *harness {
 		clock:    &fakeClock{t: time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)},
 		audit:    newRecordingAudit(t),
 		revoker:  &recordingRevoker{},
-		settings: &fakeSettings{},
+		settings: &fakeSettings{pool: settingsPool(pool, maxConns)},
 		logs:     &syncBuffer{},
 		metrics:  platformmetrics.NewControlPlane(prometheus.NewRegistry()),
 	}
@@ -319,6 +344,15 @@ func newHarness(t *testing.T, mod func(*Config)) *harness {
 	h.conn = conn
 	h.client = edgev1.NewAuthServiceClient(conn)
 	return h
+}
+
+// settingsPool is the pool the fake settings reader acquires: only with a
+// bounded pool, so the other tests keep their behavior.
+func settingsPool(p *pgxpool.Pool, maxConns int32) *pgxpool.Pool {
+	if maxConns > 0 {
+		return p
+	}
+	return nil
 }
 
 // seedIdP inserts a provider with a chosen ID (the API assigns IDs; tests
