@@ -248,12 +248,12 @@ verify() {
   for c in $(docker ps -aq --filter label=com.docker.compose.service=ray); do
     docker logs --since 20m "$c" >"$RESULTS/logs/ray-$c.log" 2>&1 || true
   done
-  for f in "$RESULTS"/logs/dataplane-*.log "$RESULTS"/logs/ray-*.log; do
+  for f in "$RESULTS"/logs/controlplane-*.log "$RESULTS"/logs/dataplane-*.log "$RESULTS"/logs/ray-*.log; do
     [[ -f "$f" ]] || continue
     echo "== $(basename "$f"): warnings and errors (last 80)"
     grep -iE 'level=(warn|error)|"level":"(warn|error)"' "$f" | tail -n 80 || true
-    echo "== $(basename "$f"): context changes, revocations, dropped grants (last 40)"
-    grep -iE 'context|revok|dropp|closing' "$f" | grep -viE '"level":"(warn|error)"' | tail -n 40 || true
+    echo "== $(basename "$f"): edge links, context changes, revocations, dropped grants (last 40)"
+    grep -iE 'context|revok|dropp|closing|edge link' "$f" | grep -viE '"level":"(warn|error)"' | tail -n 40 || true
   done
   die "end-to-end flows or drills failed (verify.log)"
 }
