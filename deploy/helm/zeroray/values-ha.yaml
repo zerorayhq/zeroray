@@ -32,10 +32,12 @@ dataplane:
   # issue #290).
   service:
     # K3s ServiceLB publishes 443 on every node. Local keeps the client's
-    # address (policies, audit, rate limits) and sends traffic only to the
-    # replica on the entry node, so a node without a ready replica drops
-    # the connection: point the load balancer or DNS at all three nodes with
-    # a health check on TCP 443 (ADR-0059).
+    # address (policies, audit, rate limits). A node without a ready replica
+    # still accepts and forwards to another node through a node address,
+    # which changes the session's client address: point the load balancer or
+    # DNS at all three nodes with a health check on this Service's
+    # healthCheckNodePort (GET /healthz), not on TCP 443
+    # (docs/operations/install.md, ADR-0059 amendment of 2026-12-29).
     type: LoadBalancer
     externalTrafficPolicy: Local
   podDisruptionBudget:

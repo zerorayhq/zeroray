@@ -180,8 +180,8 @@ build() {
   # The build functions of k3d-install.sh, in a shell of their own.
   # shellcheck disable=SC2016 # expanded by that shell
   CLUSTER_KIND=k3s IMAGE_TAG=ci TARGET_TAG=ci TOUR_KIT=0 \
-    bash -c '. "$1"; WORK=$(mktemp -d); build_images; rm -rf -- "$WORK"' build "$ROOT/deploy/ci/k3d-install.sh" 2>&1 | tee "$RESULTS/build.log"
-  [[ "${PIPESTATUS[0]}" == "0" ]] || die "image build failed (build.log)"
+    bash -c '. "$1"; WORK=$(mktemp -d); build_images; rm -rf -- "$WORK"' build "$ROOT/deploy/ci/k3d-install.sh" 2>&1 | tee "$RESULTS/build.log" \
+    || die "image build failed (build.log)"
   local c
   if [[ -n "${K3D_IMPORT_CLUSTER:-}" ]]; then
     # The nightly job: import into its k3d cluster (IMAGE_REPO=zeroray,
@@ -210,8 +210,7 @@ install_zeroray() {
   CLUSTER_KIND=k3s IMAGE_REPO=$IMAGE_REPO IMAGE_TAG=$IMAGE_TAG TOUR_KIT=0 BACKUP_DRILL=0 \
     KEEP_CLUSTER=1 E2E_ENV_FILE=$E2E_ENV_FILE K3D_DATABASE=cloudnativepg \
     EXTRA_VALUES="$ROOT/deploy/helm/zeroray/values-ha.yaml ${HA_EXTRA_VALUES:-}" KEYCLOAK_EXTRA_SOURCES=${LB_IP:-} \
-    "$ROOT/deploy/ci/k3d-install.sh" 2>&1 | tee "$RESULTS/install.log"
-  [[ "${PIPESTATUS[0]}" == "0" ]] || die "install failed (install.log)"
+    "$ROOT/deploy/ci/k3d-install.sh" 2>&1 | tee "$RESULTS/install.log" || die "install failed (install.log)"
   haproxy_local_health
 }
 
@@ -229,8 +228,10 @@ haproxy_local_health() {
   port=$("$KUBECTL" -n zeroray-dataplane get service zeroray-dataplane -o jsonpath='{.spec.healthCheckNodePort}')
   [[ "$port" =~ ^[0-9]+$ ]] || die "the data plane Service has no healthCheckNodePort (externalTrafficPolicy Local?)"
   log "HAProxy: 443 backend checks GET /healthz on port $port (healthCheckNodePort)"
-  sudo sed -i -E \
-    -e '/^backend nodes443$/a\    option httpchk GET /healthz' \
+  # Idempotent: a second install replaces the port instead of adding one.
+  grep -q '^    option httpchk GET /healthz$' /etc/haproxy/haproxy.cfg ||
+    sudo sed -i -E '/^backend nodes443$/a\    option httpchk GET /healthz' /etc/haproxy/haproxy.cfg
+  sudo sed -i -E -e "/^    server node[0-9]+ [0-9.]+:443 /s/ check port [0-9]+ / check /" \
     -e "/^    server node[0-9]+ [0-9.]+:443 /s/ check / check port $port /" /etc/haproxy/haproxy.cfg
   sudo haproxy -c -q -f /etc/haproxy/haproxy.cfg || die "HAProxy rejects its configuration"
   sudo systemctl reload haproxy
@@ -272,7 +273,7 @@ verify() {
   # endpoints and recent events, and the warnings and errors of the data
   # plane and ray logs (deploy/ci/e2e-logs.sh, all files in RESULTS/logs).
   "$KUBECTL" get pods -A -o wide -l app.kubernetes.io/component=dataplane || true
-  "$KUBECTL" get endpointslices -A -l kubernetes.io/service-name=zeroray-dataplane-edge -o wide || true
+  "$KUBECTL" get endpointslices -A -l kubernetes.io/service-name=zeroray-dataplane -o wide || true
   "$KUBECTL" get events -A --sort-by=.lastTimestamp | tail -n 40 || true
   ( e2e_env
     ZERORAY_E2E_LOGS_DIR="$RESULTS/logs" ZERORAY_E2E_LOGS_SINCE=1200 ZERORAY_E2E_RAY_NAME=ci \
@@ -341,6 +342,9 @@ load() {
   metrics_forwards zeroray-dataplane dataplane 19100; dp=$METRICS_URLS
   metrics_forwards zeroray-controlplane controlplane 19200; cp=$METRICS_URLS
   log "load test: $LOAD_SESSIONS sessions, $LOAD_APPS applications, $LOAD_RAYS rays, $LOAD_DURATION"
+  # go run exits 1 for any failure, also one before a report is written:
+  # never judge an earlier run's report.
+  rm -f -- "$RESULTS/load-report.md"
   # set -e would end the script at the failing pipeline before rc is read.
   set +e
   ( e2e_env
