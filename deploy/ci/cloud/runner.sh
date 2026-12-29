@@ -228,11 +228,23 @@ e2e_env() {
 verify() {
   env_path
   log "live end-to-end flows A and C and the drills (NFR-HA-01, NFR-HA-02, NFR-HA-03)"
-  ( e2e_env
-    cd "$ROOT"
-    ZERORAY_E2E_DRILLS=1 go test -count=1 -timeout 60m -v \
-      -run 'TestFlowA_|TestFlowC_|TestDrill_DataPlaneReplicaLoss|TestDrill_DatabasePrimaryLoss|TestDrill_ControlPlaneUnreachable' \
-      ./test/e2e/ ) 2>&1 | tee "$RESULTS/verify.log" && return 0
+  : > "$RESULTS/verify.log"
+  # One go test per step, each drill from a steady installation: the drills
+  # inject one fault each (NFR-HA-01 to NFR-HA-03), not a fault on top of the
+  # recovery from the previous one. The control plane outage goes last: it
+  # leaves the data plane unready ("no edge link for over 5 minutes") until
+  # the control plane has linked again.
+  local step
+  for step in 'TestFlowA_|TestFlowC_' '^TestDrill_DataPlaneReplicaLoss$' \
+    '^TestDrill_DatabasePrimaryLoss$' '^TestDrill_ControlPlaneUnreachable$'; do
+    wait_steady || break
+    ( e2e_env
+      cd "$ROOT"
+      ZERORAY_E2E_DRILLS=1 go test -count=1 -timeout 30m -v -run "$step" ./test/e2e/ ) 2>&1 \
+      | tee -a "$RESULTS/verify.log" || break
+    step=""
+  done
+  [[ -z "$step" ]] && return 0
   # The job log is all a reader of a failed CI run gets: the data plane pods,
   # endpoints and recent events, and the warnings and errors of the data
   # plane and ray logs (deploy/ci/e2e-logs.sh, all files in RESULTS/logs).
@@ -256,6 +268,21 @@ verify() {
     grep -iE 'context|revok|dropp|closing|edge link' "$f" | grep -viE '"level":"(warn|error)"' | tail -n 40 || true
   done
   die "end-to-end flows or drills failed (verify.log)"
+}
+
+# wait_steady: every data plane and control plane pod is Ready (a data plane
+# replica is Ready only with an edge link and configuration) and the
+# CloudNativePG cluster has its instances, for at most 5 minutes.
+wait_steady() {
+  log "waiting for a steady installation"
+  if ! { "$KUBECTL" -n zeroray-dataplane rollout status deployment/zeroray-dataplane --timeout=300s &&
+    "$KUBECTL" -n zeroray-controlplane rollout status deployment/zeroray-controlplane --timeout=300s &&
+    "$KUBECTL" -n zeroray-dataplane wait pod -l app.kubernetes.io/component=dataplane --for=condition=Ready --timeout=300s &&
+    "$KUBECTL" -n zeroray-controlplane wait pod -l app.kubernetes.io/component=controlplane --for=condition=Ready --timeout=300s &&
+    "$KUBECTL" wait clusters.postgresql.cnpg.io --all -A --for=condition=Ready --timeout=300s; }; then
+    log "the installation did not become steady"
+    return 1
+  fi
 }
 
 # metrics_forwards <namespace> <component> <first port>: a port-forward to
@@ -291,12 +318,15 @@ load() {
   metrics_forwards zeroray-dataplane dataplane 19100; dp=$METRICS_URLS
   metrics_forwards zeroray-controlplane controlplane 19200; cp=$METRICS_URLS
   log "load test: $LOAD_SESSIONS sessions, $LOAD_APPS applications, $LOAD_RAYS rays, $LOAD_DURATION"
+  # set -e would end the script at the failing pipeline before rc is read.
+  set +e
   ( e2e_env
     cd "$ROOT"
     ZERORAY_LOAD_USERS_FILE=$users go run ./test/e2e/cmd/loadtest -disposable \
       -sessions "$LOAD_SESSIONS" -apps "$LOAD_APPS" -rays "$LOAD_RAYS" -duration "$LOAD_DURATION" \
       -dataplane-metrics "$dp" -controlplane-metrics "$cp" -out "$RESULTS/load-report.md" ) 2>&1 | tee "$RESULTS/load.log"
   local rc=${PIPESTATUS[0]}
+  set -e
   "$KUBECTL" top nodes > "$RESULTS/load-top-nodes.txt" 2>&1 || true
   "$KUBECTL" top pods -A > "$RESULTS/load-top-pods.txt" 2>&1 || true
   [[ "$rc" == "0" ]] && return 0
