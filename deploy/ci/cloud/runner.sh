@@ -252,6 +252,8 @@ verify() {
     [[ -f "$f" ]] || continue
     echo "== $(basename "$f"): warnings and errors (last 80)"
     grep -iE 'level=(warn|error)|"level":"(warn|error)"' "$f" | tail -n 80 || true
+    echo "== $(basename "$f"): context changes, revocations, dropped grants (last 40)"
+    grep -iE 'context|revok|dropp|closing' "$f" | grep -viE '"level":"(warn|error)"' | tail -n 40 || true
   done
   die "end-to-end flows or drills failed (verify.log)"
 }
