@@ -127,13 +127,23 @@ func (r Reader) GetRay(ctx context.Context, id string) (adminapi.Ray, error) {
 	return r.S.rayToAPI(row), nil
 }
 
-// GetSettings implements contracts.SettingsReader. Other workstreams
-// read the settings on hot paths (WS2 on every session touch), so the
-// reader serves a copy cached for at most SettingsCacheTTL. A change made
-// through this server's UpdateSettings is seen at once; a change made on
-// another control plane replica within SettingsCacheTTL (ADR-0089
-// decision 1). The Admin API GET /settings always reads the database.
+// GetSettings implements contracts.SettingsReader. It always reads the
+// database, so a change, also one made on another control plane replica,
+// applies to the next read: break-glass login (section 5.2), the approver
+// identity provider (ADR-0069 decision 5) and every other setting read
+// through the contract act on the stored value.
 func (r Reader) GetSettings(ctx context.Context) (adminapi.Settings, error) {
+	return r.S.GetSettingsValue(ctx)
+}
+
+// GetCachedSettings returns the settings from a copy cached for at most
+// SettingsCacheTTL. It serves only WS2's session limits (idle timeout and
+// absolute lifetime), read on every session touch and not security
+// controls of their own (ADR-0089 decision 1); every other read uses
+// GetSettings. A change made through this server's UpdateSettings is seen
+// at once; a change made on another control plane replica within
+// SettingsCacheTTL.
+func (r Reader) GetCachedSettings(ctx context.Context) (adminapi.Settings, error) {
 	return r.S.settings().get(ctx, r.S.now(), r.S.GetSettingsValue)
 }
 
@@ -150,11 +160,11 @@ func (s *Server) settings() *settingsCache {
 	return s.settingsCache
 }
 
-// SettingsCacheTTL bounds how long Reader.GetSettings serves settings that
+// SettingsCacheTTL bounds how long Reader.GetCachedSettings serves settings that
 // another control plane replica has changed since (ADR-0089 decision 1).
 const SettingsCacheTTL = 2 * time.Second
 
-// settingsCache is the settings copy of Reader.GetSettings. The zero value
+// settingsCache is the settings copy of Reader.GetCachedSettings. The zero value
 // is empty.
 type settingsCache struct {
 	mu      sync.Mutex

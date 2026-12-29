@@ -84,7 +84,7 @@ type Server struct {
 	Logger  *slog.Logger
 
 	contract *oas.Document
-	// settingsCache serves Reader.GetSettings (ADR-0089 decision 1).
+	// settingsCache serves Reader.GetCachedSettings (ADR-0089 decision 1).
 	// It is created on first use, so a Server stays copyable; copies made
 	// after that share it.
 	settingsCache *settingsCache

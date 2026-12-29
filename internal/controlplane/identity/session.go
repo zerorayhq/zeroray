@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
 	"github.com/zerorayhq/zeroray/internal/contracts"
 )
@@ -87,12 +88,24 @@ func contextHash(rc *edgev1.RequestContext) []byte {
 	return h[:]
 }
 
+// cachedSettingsReader is offered by WS1's settings reader: settings from
+// a copy at most a few seconds old (ADR-0089 decision 1). Only the session
+// limits, read on every touch, use it; break-glass login and every other
+// setting read GetSettings, which applies a change at once.
+type cachedSettingsReader interface {
+	GetCachedSettings(ctx context.Context) (adminapi.Settings, error)
+}
+
 // sessionLimits returns the idle timeout and absolute lifetime from the
 // system settings, or the defaults of section 5.2. Never call it inside
 // inTx: the settings reader needs a second pool connection (#409).
 func (s *Service) sessionLimits(ctx context.Context) (idle, absolute time.Duration) {
 	idle, absolute = DefaultIdleTimeout, DefaultAbsoluteLifetime
-	st, err := s.settings.GetSettings(ctx)
+	read := s.settings.GetSettings
+	if c, ok := s.settings.(cachedSettingsReader); ok {
+		read = c.GetCachedSettings
+	}
+	st, err := read(ctx)
 	if err != nil {
 		s.log.Warn("identity: settings unavailable, using default session limits", slog.Any("error", err))
 		return idle, absolute
