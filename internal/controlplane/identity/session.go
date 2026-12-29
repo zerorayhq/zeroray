@@ -139,6 +139,40 @@ func (s *Service) loadPortalSessionByToken(ctx context.Context, q querier, token
 	return scanSession(q.QueryRow(ctx, sql, hashSecret(token)))
 }
 
+// loadPortalSessionWithGroups is loadPortalSessionByToken (without a row
+// lock) and sessionGroups in one statement, so that resolving a session
+// for a decision takes one database round trip (NFR-PERF-03, #409).
+func (s *Service) loadPortalSessionWithGroups(ctx context.Context, token string) (*sessionRow, []*edgev1.Group, error) {
+	var ids, externalIDs, names []string
+	var x sessionRow
+	err := s.db.QueryRow(ctx, `SELECT `+sessionColumns+`,
+		COALESCE(gr.ids, '{}'), COALESCE(gr.external_ids, '{}'), COALESCE(gr.names, '{}')
+		FROM sessions s JOIN users u ON u.id = s.user_id
+		LEFT JOIN LATERAL (SELECT array_agg(g.id::text ORDER BY g.display_name, g.id) AS ids,
+			array_agg(g.external_id ORDER BY g.display_name, g.id) AS external_ids,
+			array_agg(g.display_name ORDER BY g.display_name, g.id) AS names
+			FROM user_groups ug JOIN groups g ON g.id = ug.group_id WHERE ug.user_id = s.user_id) gr ON true
+		WHERE s.token_sha256 = $1 AND s.kind = '`+sessionKindPortal+`'`, hashSecret(token)).Scan(
+		&x.ID, &x.Kind, &x.UserID, &x.IdpID, &x.AMR, &x.ACR, &x.ClientIP, &x.UserAgent, &x.ContextSHA,
+		&x.CreatedAt, &x.LastSeenAt, &x.IdleExpiresAt, &x.ExpiresAt, &x.RefreshSealed, &x.NextRefreshAt,
+		&x.LastRefreshAt, &x.EndedAt, &x.EndedReason, &x.LogoutHint, &x.Subject, &x.Username, &x.DisplayName, &x.Email,
+		&ids, &externalIDs, &names)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, contracts.ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(externalIDs) != len(ids) || len(names) != len(ids) {
+		return nil, nil, errors.New("identity: inconsistent session groups")
+	}
+	groups := make([]*edgev1.Group, len(ids))
+	for i := range ids {
+		groups[i] = &edgev1.Group{GroupId: ids[i], ExternalId: externalIDs[i], DisplayName: names[i]}
+	}
+	return &x, groups, nil
+}
+
 func (s *Service) loadSession(ctx context.Context, q querier, id string) (*sessionRow, error) {
 	return scanSession(q.QueryRow(ctx,
 		`SELECT `+sessionColumns+` FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = $1`, id))
@@ -200,7 +234,7 @@ const touchGranularity = 5 * time.Second
 // changes nothing (no expiry, same context, touch not due) only reads; the
 // session row is locked and written only when something changes.
 func (s *Service) getSession(ctx context.Context, token string, rc *edgev1.RequestContext, touch bool) (*edgev1.Session, bool, error) {
-	x, err := s.loadPortalSessionByToken(ctx, s.db, token, false)
+	x, groups, err := s.loadPortalSessionWithGroups(ctx, token)
 	if errors.Is(err, contracts.ErrNotFound) {
 		return nil, false, errSessionInvalid
 	}
@@ -218,12 +252,13 @@ func (s *Service) getSession(ctx context.Context, token string, rc *edgev1.Reque
 	if touch {
 		idle, _ = s.sessionLimits(ctx)
 	}
-	if _, _, dirty := s.sessionUpdate(x, rc, touch, idle); !dirty {
-		groups, err := s.sessionGroups(ctx, s.db, x.UserID)
-		if err != nil {
-			return nil, false, err
-		}
+	y, changed, dirty := s.sessionUpdate(x, rc, touch, idle)
+	if !dirty {
 		return toEdgeSession(x, groups), false, nil
+	}
+	if now := s.now(); !changed && expiredReason(x, now) == "" && s.deferTouch(x, y, now) {
+		// A plain touch is written by Run (touch.go, ADR-0089 decision 2).
+		return toEdgeSession(y, groups), false, nil
 	}
 	var (
 		out            *edgev1.Session
@@ -390,6 +425,11 @@ const sweepBatch = 500
 // SweepInterval, so a session ends at most that long after its limit
 // (FR-IDN-06). Concurrent sweeps on several replicas skip each other's rows.
 func (s *Service) SweepExpired(ctx context.Context) (int, error) {
+	// This replica's deferred touches are written first, so the sweep
+	// never ends a session whose extension it still holds.
+	if err := s.flushTouches(ctx); err != nil {
+		return 0, err
+	}
 	total := 0
 	for {
 		n := 0
