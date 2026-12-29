@@ -2,6 +2,7 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Deferred session touches (ADR-0089 decision 2, NFR-PERF-03). A data
@@ -83,7 +85,10 @@ func (s *Service) setTouchWriter(active bool) {
 // flushTouches writes the queued touches. A touch never moves
 // last_seen_at back and never touches an ended session; the idle expiry is
 // capped at the absolute expiry as in sessionUpdate. On failure the
-// touches are queued again unless a newer one arrived meanwhile.
+// touches are queued again unless a newer one arrived meanwhile; after a
+// data or integrity error (SQLSTATE class 22 or 23), which would repeat
+// on every attempt and block all later touches, they are dropped and the
+// sessions keep their stored idle expiry (fails safe).
 func (s *Service) flushTouches(ctx context.Context) error {
 	q := &s.touches
 	q.mu.Lock()
@@ -94,6 +99,10 @@ func (s *Service) flushTouches(ctx context.Context) error {
 		return nil
 	}
 	err := s.writeTouches(ctx, pending)
+	if err != nil && permanentTouchError(err) {
+		s.log.WarnContext(ctx, "identity: session touches dropped", "sessions", len(pending), "error", err)
+		return err
+	}
 	if err != nil {
 		q.mu.Lock()
 		if q.pending == nil {
@@ -193,4 +202,14 @@ func (s *Service) runTouches(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// permanentTouchError reports a data or integrity error (SQLSTATE class 22
+// or 23), which a retry of the same touches would repeat.
+func permanentTouchError(err error) bool {
+	var pe *pgconn.PgError
+	if !errors.As(err, &pe) || len(pe.Code) < 2 {
+		return false
+	}
+	return pe.Code[:2] == "22" || pe.Code[:2] == "23"
 }

@@ -71,8 +71,9 @@ named in decisions 1 and 4.
    that cannot be chained), and nothing of that call is stored. Only a data or integrity error (SQLSTATE class
    22 or 23) counts as the caller's own; any other database error (a deadlock, a cancellation such as 57014,
    a read-only database such as 25006, a lost connection) fails the whole group at once, without retrying
-   each caller in turn, and the batch-by-batch retry skips callers that stopped waiting meanwhile, so
-   nothing is recorded for a decision that already failed. A decision whose audit transaction fails answers
+   each caller in turn, and the batch-by-batch retry skips callers that stopped waiting meanwhile. As in
+   the ADR-0020 amendment, only a caller that gives up while its group is already committing can still be
+   recorded; its retry skips the duplicate. A decision whose audit transaction fails answers
    `UNAVAILABLE` and issues no grant, as an audit failure did before; earlier, a failed grant insert was
    answered with a denial (reason error) instead. The data plane (`internal/dataplane/edge/pep.go`,
    `controlPlaneUnreachable`) counts that `UNAVAILABLE` as an unreachable control plane, so an established

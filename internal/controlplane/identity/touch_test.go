@@ -2,11 +2,13 @@ package identity
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -169,8 +171,9 @@ func TestConcurrentTouchWritesDoNotDeadlock(t *testing.T) {
 
 // TestFailedTouchWriteDoesNotStopSweep covers FR-IDN-06 with ADR-0089
 // decision 2: when the touch write before the expiry sweep fails, the
-// failure is logged and the sweep still ends expired sessions; the
-// failed touches stay queued.
+// failure is logged and the sweep still ends expired sessions. The touch
+// fails with a data error (22P02), which would repeat, so it is dropped
+// rather than queued again.
 func TestFailedTouchWriteDoesNotStopSweep(t *testing.T) {
 	h := newHarness(t, nil)
 	h.settings.idleSecs, h.settings.absoluteSec = 600, 7200
@@ -204,8 +207,11 @@ func TestFailedTouchWriteDoesNotStopSweep(t *testing.T) {
 	h.s.touches.mu.Lock()
 	_, queued := h.s.touches.pending["not-a-uuid"]
 	h.s.touches.mu.Unlock()
-	if !queued {
-		t.Error("failed touch not queued again")
+	if queued {
+		t.Error("touch with a data error queued again; it would block every later touch write")
+	}
+	if !strings.Contains(h.logs.String(), "session touches dropped") {
+		t.Errorf("dropped touches not logged: %s", h.logs.String())
 	}
 }
 
@@ -251,5 +257,27 @@ func TestRunTouchesFinalWrite(t *testing.T) {
 	}
 	if seen, idle, user := h.storedTouch(id); !seen.Equal(h.clock.Now()) || !idle.Equal(h.clock.Now().Add(600*time.Second)) || !user.Equal(h.clock.Now()) {
 		t.Errorf("final write: session %v idle %v user %v, want %v", seen, idle, user, h.clock.Now())
+	}
+}
+
+// TestPermanentTouchError covers FR-IDN-06 (ADR-0089 decision 2): touches
+// that fail with a data or integrity error are dropped instead of queued
+// again, so one bad touch cannot block every later touch write; other
+// errors keep them queued.
+func TestPermanentTouchError(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{&pgconn.PgError{Code: "23505"}, true},
+		{&pgconn.PgError{Code: "22P02"}, true},
+		{fmt.Errorf("write: %w", &pgconn.PgError{Code: "23514"}), true},
+		{&pgconn.PgError{Code: "40P01"}, false},
+		{&pgconn.PgError{Code: "57014"}, false},
+		{context.DeadlineExceeded, false},
+	} {
+		if got := permanentTouchError(tc.err); got != tc.want {
+			t.Errorf("permanentTouchError(%v) = %v, want %v", tc.err, got, tc.want)
+		}
 	}
 }
