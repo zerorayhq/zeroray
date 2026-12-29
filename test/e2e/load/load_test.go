@@ -95,3 +95,34 @@ func TestReportResult(t *testing.T) {
 		t.Errorf("0.2%% missed requests: %s", r.Result())
 	}
 }
+
+// TestLoginPacing checks that LoginInterval spaces the login starts of all
+// users: the live load run logs in from one client address, below the data
+// plane's per-address rate limit. It checks the harness and names no
+// requirement for the traceability report.
+//
+//reqtrace:ignore
+func TestLoginPacing(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts the simulated system")
+	}
+	sys := sim.New(t)
+	users := make([]harness.User, 3)
+	for i := range users {
+		users[i] = sys.AddUser(fmt.Sprintf("pace%d", i), sys.AllowedGroup())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	start := time.Now()
+	sessions, err := login(ctx, sys, Config{Sessions: 3, Users: users, LoginInterval: 300 * time.Millisecond, Logf: t.Logf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 3 {
+		t.Fatalf("%d sessions, want 3", len(sessions))
+	}
+	// Three starts 300 ms apart: the last one starts 600 ms after the first.
+	if d := time.Since(start); d < 600*time.Millisecond {
+		t.Errorf("three paced logins took %s, want at least 600ms", d)
+	}
+}

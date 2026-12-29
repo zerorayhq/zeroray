@@ -50,6 +50,7 @@ func run(args []string) (int, error) {
 	perSession := fs.Int("apps-per-session", 4, "applications each session uses")
 	duration := fs.Duration("duration", 5*time.Minute, "measured phase")
 	think := fs.Duration("think", time.Second, "pause between two requests of one session")
+	loginInterval := fs.Duration("login-interval", 1300*time.Millisecond, "least time between two login starts: every login comes from this one client address, below the data plane's per-address rate limit (0: no pacing)")
 	dp := fs.String("dataplane-metrics", "", "comma-separated data plane /metrics URLs (NFR-PERF-02)")
 	cp := fs.String("controlplane-metrics", "", "comma-separated control plane /metrics URLs (NFR-PERF-03)")
 	requestTimeout := fs.Duration("request-timeout", 2*time.Second, "timeout of one request")
@@ -88,7 +89,7 @@ func run(args []string) (int, error) {
 	defer cancel()
 	r, err := load.Run(ctx, sys, load.Config{
 		Sessions: *sessions, Apps: *apps, Rays: *rays, AppsPerSession: *perSession,
-		Duration: *duration, Think: *think, RequestTimeout: *requestTimeout, Users: users,
+		Duration: *duration, Think: *think, LoginInterval: *loginInterval, RequestTimeout: *requestTimeout, Users: users,
 		DataPlaneMetrics: split(*dp), ControlPlaneMetrics: split(*cp),
 		MetricsClient: &http.Client{Transport: sys.Transport(), Timeout: 10 * time.Second},
 		Logf:          func(f string, a ...any) { fmt.Fprintf(os.Stderr, "loadtest: "+f+"\n", a...) },
