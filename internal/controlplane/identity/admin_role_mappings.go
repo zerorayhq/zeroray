@@ -107,8 +107,10 @@ func isUniqueViolation(err error) bool {
 // The caller must hold lockSysAdminMappings, taken before it read the
 // mapping, so that two concurrent changes of the last two System
 // Administrator mappings cannot both pass this check.
-func (s *Service) keepsSystemAdministrator(ctx context.Context, tx *txn, excluded string) (bool, error) {
-	if s.breakGlassEnabled(ctx) {
+//
+// breakGlass is breakGlassEnabled, read by the caller before tx (#409).
+func (s *Service) keepsSystemAdministrator(ctx context.Context, tx *txn, excluded string, breakGlass bool) (bool, error) {
+	if breakGlass {
 		return true, nil
 	}
 	var others bool
@@ -256,6 +258,9 @@ func (h *roleMappingHandlers) UpdateAdminRoleMapping(ctx context.Context, r admi
 		resp   adminapi.UpdateAdminRoleMappingResponseObject
 		result *roleMappingRow
 	)
+	// Read before the transaction, which must not wait for a second pool
+	// connection (#409).
+	breakGlass := h.s.breakGlassEnabled(ctx)
 	err := h.s.inTx(ctx, func(tx *txn) error {
 		if err := lockSysAdminMappings(ctx, tx); err != nil {
 			return err
@@ -307,7 +312,7 @@ func (h *roleMappingHandlers) UpdateAdminRoleMapping(ctx context.Context, r admi
 			return nil
 		}
 		if cur.Role == RoleSystemAdministrator && (m.Role != cur.Role || m.IdpID != cur.IdpID || m.GroupID != cur.GroupID) {
-			ok, err := h.s.keepsSystemAdministrator(ctx, tx, cur.ID)
+			ok, err := h.s.keepsSystemAdministrator(ctx, tx, cur.ID, breakGlass)
 			if err != nil {
 				return err
 			}
@@ -358,6 +363,9 @@ func (h *roleMappingHandlers) DeleteAdminRoleMapping(ctx context.Context, r admi
 		}, nil
 	}
 	var resp adminapi.DeleteAdminRoleMappingResponseObject
+	// Read before the transaction, which must not wait for a second pool
+	// connection (#409).
+	breakGlass := h.s.breakGlassEnabled(ctx)
 	err := h.s.inTx(ctx, func(tx *txn) error {
 		if err := lockSysAdminMappings(ctx, tx); err != nil {
 			return err
@@ -379,7 +387,7 @@ func (h *roleMappingHandlers) DeleteAdminRoleMapping(ctx context.Context, r admi
 			return nil
 		}
 		if cur.Role == RoleSystemAdministrator {
-			ok, err := h.s.keepsSystemAdministrator(ctx, tx, cur.ID)
+			ok, err := h.s.keepsSystemAdministrator(ctx, tx, cur.ID, breakGlass)
 			if err != nil {
 				return err
 			}

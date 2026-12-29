@@ -589,6 +589,9 @@ func (h *idpHandlers) DeleteIdentityProvider(ctx context.Context, r adminapi.Del
 	}
 	var resp adminapi.DeleteIdentityProviderResponseObject
 	id := r.Id.String()
+	// Read before the transaction, which must not wait for a second pool
+	// connection (#409).
+	approver, approverErr := h.s.isApproverIdP(ctx, id)
 	err := h.s.inTx(ctx, func(tx *txn) error {
 		cur, err := scanIdP(tx.QueryRow(ctx, `SELECT `+idpColumns+` FROM identity_providers WHERE id = $1 FOR UPDATE`, id))
 		if errors.Is(err, contracts.ErrNotFound) {
@@ -617,9 +620,8 @@ func (h *idpHandlers) DeleteIdentityProvider(ctx context.Context, r adminapi.Del
 			}
 			return nil
 		}
-		approver, err := h.s.isApproverIdP(ctx, id)
-		if err != nil {
-			return err
+		if approverErr != nil {
+			return approverErr
 		}
 		if approver {
 			resp = adminapi.DeleteIdentityProvider409ApplicationProblemPlusJSONResponse{
