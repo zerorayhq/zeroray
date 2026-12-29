@@ -254,7 +254,10 @@ func (s *Store) appendIn(ctx context.Context, tx pgx.Tx, records []*commonv1.Aud
 			err = s.commitGrouped(ctx, batch)
 		}
 		if err != nil {
-			return err // nothing stored; the caller retries the batch
+			// Nothing stored, except a batch abandoned while its group
+			// was committing; the caller retries and duplicates are
+			// skipped.
+			return err
 		}
 	}
 	// Counted only once the batch is settled, so a retried batch does not

@@ -58,7 +58,7 @@ func TestAppendGroupCommit(t *testing.T) {
 		if err := db.owner.QueryRow(t.Context(), `SELECT count(*) FROM audit_events`).Scan(&n); err != nil || n != workers*each {
 			t.Fatalf("stored %d events, want %d (%v)", n, workers*each, err)
 		}
-		if g := groups.Load(); g >= workers*each/2 {
+		if g := groups.Load(); g > workers*each/4 {
 			t.Errorf("%d transactions for %d concurrent appends, want them grouped", g, workers*each)
 		}
 		if res := db.verify(t); !res.Valid {
@@ -69,10 +69,34 @@ func TestAppendGroupCommit(t *testing.T) {
 		}
 	})
 
-	t.Run("caller stops waiting at its deadline", func(t *testing.T) {
+	// blocked starts an append that holds the writer until release is
+	// closed, so later appends queue behind it.
+	blocked := func(t *testing.T, db *testDB) (release chan struct{}, done chan error) {
+		t.Helper()
+		release, done = make(chan struct{}), make(chan error, 1)
+		var once sync.Once
+		started := make(chan struct{})
+		db.store.insertStep = func(int) {
+			once.Do(func() { close(started); <-release })
+		}
+		go func() {
+			done <- db.store.Append(t.Context(), []*commonv1.AuditRecord{accessEvent(t, "allow", time.Now(), "blocker")})
+		}()
+		<-started
+		return release, done
+	}
+	stored := func(t *testing.T, db *testDB, id string) int {
+		t.Helper()
+		var n int
+		if err := db.owner.QueryRow(t.Context(), `SELECT count(*) FROM audit_events WHERE id = $1`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	t.Run("abandoned batch is not written", func(t *testing.T) {
 		db := c.newDB(t)
-		release := make(chan struct{})
-		db.store.insertStep = func(int) { <-release }
+		release, done := blocked(t, db)
 		r := accessEvent(t, "allow", time.Now(), "alice")
 		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 		defer cancel()
@@ -80,13 +104,90 @@ func TestAppendGroupCommit(t *testing.T) {
 			t.Fatalf("Append past its deadline = %v, want DeadlineExceeded", err)
 		}
 		close(release)
-		// The caller retries; the event is stored once (at-least-once).
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		// The caller reported failure (a decision issued no grant), so the
+		// event must not appear later (FR-AUD-01).
+		if err := db.store.Append(t.Context(), []*commonv1.AuditRecord{accessEvent(t, "allow", time.Now(), "after")}); err != nil {
+			t.Fatal(err)
+		}
+		if n := stored(t, db, r.EventId); n != 0 {
+			t.Fatalf("abandoned event stored %d times", n)
+		}
+		// Its retry stores it once.
 		if err := db.store.Append(t.Context(), []*commonv1.AuditRecord{r}); err != nil {
 			t.Fatal(err)
 		}
-		var n int
-		if err := db.owner.QueryRow(t.Context(), `SELECT count(*) FROM audit_events WHERE id = $1`, r.EventId).Scan(&n); err != nil || n != 1 {
-			t.Fatalf("event stored %d times (%v), want once", n, err)
+		if n := stored(t, db, r.EventId); n != 1 {
+			t.Fatalf("retried event stored %d times, want once", n)
+		}
+	})
+
+	t.Run("same event from two callers is stored once", func(t *testing.T) {
+		db := c.newDB(t)
+		release, done := blocked(t, db)
+		r := accessEvent(t, "allow", time.Now(), "alice")
+		errs := make(chan error, 2)
+		for range 2 {
+			go func() {
+				// Each caller parses its own copy, as two deliveries would.
+				cp := &commonv1.AuditRecord{EventId: r.EventId, EventJson: append([]byte(nil), r.EventJson...)}
+				errs <- db.store.Append(t.Context(), []*commonv1.AuditRecord{cp})
+			}()
+		}
+		time.Sleep(100 * time.Millisecond) // both queued behind the blocker
+		close(release)
+		for range 2 {
+			if err := <-errs; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if n := stored(t, db, r.EventId); n != 1 {
+			t.Fatalf("event stored %d times, want once", n)
+		}
+		if res := db.verify(t); !res.Valid {
+			t.Errorf("chain not valid: %+v", res)
+		}
+	})
+
+	t.Run("full queue fails at once", func(t *testing.T) {
+		db := c.newDB(t)
+		db.store.group.limit = 2
+		release, done := blocked(t, db)
+		queued := make(chan error, 2)
+		for range 2 {
+			go func() {
+				queued <- db.store.Append(t.Context(), []*commonv1.AuditRecord{accessEvent(t, "allow", time.Now(), "q")})
+			}()
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			db.store.group.mu.Lock()
+			n := db.store.group.queued
+			db.store.group.mu.Unlock()
+			if n == 2 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%d events queued, want 2", n)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err := db.store.Append(t.Context(), []*commonv1.AuditRecord{accessEvent(t, "allow", time.Now(), "over")}); !errors.Is(err, ErrBusy) {
+			t.Fatalf("Append on a full queue = %v, want ErrBusy", err)
+		}
+		close(release)
+		for range 2 {
+			if err := <-queued; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
 		}
 	})
 }

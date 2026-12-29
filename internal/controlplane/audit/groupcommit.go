@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -24,18 +25,31 @@ const (
 	// their own context ends; the group is still written, and a retried
 	// batch drops the events already stored (at-least-once delivery).
 	groupTimeout = 30 * time.Second
+	// maxQueuedEvents bounds the events waiting for the writer (default of
+	// groupCommit.limit). Beyond it Append fails at once, so a database
+	// outage cannot build a backlog that delays every decision after
+	// recovery.
+	maxQueuedEvents = 20000
 )
+
+// ErrBusy is returned by Append when the group commit queue is full. Like
+// every error but a RejectedError it means nothing was stored.
+var ErrBusy = errors.New("audit: append queue full")
 
 // groupCommit is the queue of Append batches waiting for the writer.
 type groupCommit struct {
 	mu      sync.Mutex
 	queue   []*groupRequest
+	queued  int // events in queue
 	running bool
+	// limit overrides maxQueuedEvents when set (tests only).
+	limit int
 }
 
 // groupRequest is one caller's validated batch and, once done is closed,
 // its result.
 type groupRequest struct {
+	ctx   context.Context
 	batch []pending
 	err   error
 	done  chan struct{}
@@ -51,10 +65,19 @@ func (e *chainError) Unwrap() error { return e.err }
 // commitGrouped stores batch through the group commit and returns once it
 // is committed, or when ctx ends first.
 func (s *Store) commitGrouped(ctx context.Context, batch []pending) error {
-	r := &groupRequest{batch: batch, done: make(chan struct{})}
+	r := &groupRequest{ctx: ctx, batch: batch, done: make(chan struct{})}
 	g := &s.group
 	g.mu.Lock()
+	limit := maxQueuedEvents
+	if g.limit > 0 {
+		limit = g.limit
+	}
+	if g.queued > 0 && g.queued+len(batch) > limit {
+		g.mu.Unlock()
+		return ErrBusy
+	}
 	g.queue = append(g.queue, r)
+	g.queued += len(batch)
 	if !g.running {
 		g.running = true
 		go s.writeGroups()
@@ -86,8 +109,24 @@ func (s *Store) writeGroups() {
 		}
 		reqs := g.queue[:n:n]
 		g.queue = g.queue[n:]
+		g.queued -= events
 		g.mu.Unlock()
-		s.writeGroup(reqs)
+		// A caller that stopped waiting has already reported failure (for a
+		// decision: no grant was issued), so its batch is not written; it
+		// would record what never took effect (FR-AUD-01). Only a batch
+		// abandoned while its group commits can still be stored.
+		live := reqs[:0:0]
+		for _, r := range reqs {
+			if err := r.ctx.Err(); err != nil {
+				r.err = err
+				close(r.done)
+				continue
+			}
+			live = append(live, r)
+		}
+		if len(live) > 0 {
+			s.writeGroup(live)
+		}
 	}
 }
 
@@ -95,11 +134,11 @@ func (s *Store) writeGroups() {
 // order. When one event cannot be chained, each batch is written alone so
 // that it fails only its own caller.
 func (s *Store) writeGroup(reqs []*groupRequest) {
-	err := s.insertGroup(reqs)
+	err := s.safeInsertGroup(reqs)
 	var ce *chainError
 	if err != nil && len(reqs) > 1 && errors.As(err, &ce) {
 		for _, r := range reqs {
-			r.err = s.insertGroup([]*groupRequest{r})
+			r.err = s.safeInsertGroup([]*groupRequest{r})
 			close(r.done)
 		}
 		return
@@ -108,6 +147,18 @@ func (s *Store) writeGroup(reqs []*groupRequest) {
 		r.err = err
 		close(r.done)
 	}
+}
+
+// safeInsertGroup is insertGroup, with a panic turned into the group's
+// error: the writer runs outside any request's recovery, and its callers
+// must still be answered.
+func (s *Store) safeInsertGroup(reqs []*groupRequest) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = &chainError{err: fmt.Errorf("audit: group commit panic: %v", p)}
+		}
+	}()
+	return s.insertGroup(reqs)
 }
 
 func (s *Store) insertGroup(reqs []*groupRequest) error {
