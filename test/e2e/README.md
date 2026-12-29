@@ -202,7 +202,9 @@ report locally.
 `go run ./test/e2e/cmd/loadtest` runs the load test against a live installation (same `ZERORAY_E2E_*`
 settings). It enrolls `-rays` rays (default 50, one group each, through
 `ZERORAY_E2E_RAY_CMD`), publishes `-apps` applications (default 200) spread over them, logs in
-`-sessions` sessions (default 500), warms each session up on `-apps-per-session` applications through single
+`-sessions` sessions (default 500; login starts at least `-login-interval` apart, default 1.3 s, because every
+login comes from the test's one client address and the data plane limits requests per client address), warms
+each session up on `-apps-per-session` applications through single
 sign-on, and then runs every session on a fixed schedule of one request per `-think` (default 1 s) for
 `-duration` (default 5 minutes). The schedule is open: a request that is due while the session's previous one is
 still in flight is missed and counts as a failure, each request has `-request-timeout` (default 2 s), and requests

@@ -50,6 +50,7 @@ func run(args []string) (int, error) {
 	perSession := fs.Int("apps-per-session", 4, "applications each session uses")
 	duration := fs.Duration("duration", 5*time.Minute, "measured phase")
 	think := fs.Duration("think", time.Second, "pause between two requests of one session")
+	loginInterval := fs.Duration("login-interval", 1300*time.Millisecond, "least time between two login starts: every login comes from this one client address, below the data plane's per-address rate limit (0: no pacing)")
 	dp := fs.String("dataplane-metrics", "", "comma-separated data plane /metrics URLs (NFR-PERF-02)")
 	cp := fs.String("controlplane-metrics", "", "comma-separated control plane /metrics URLs (NFR-PERF-03)")
 	requestTimeout := fs.Duration("request-timeout", 2*time.Second, "timeout of one request")
@@ -79,16 +80,16 @@ func run(args []string) (int, error) {
 			return 2, err
 		}
 	}
-	logins := loginTime(*sessions, len(users))
+	logins := loginTime(*sessions, len(users), *loginInterval)
 	if logins > maxLoginTime {
-		return 2, fmt.Errorf("%d sessions from %d users need about %s of logins (one TOTP code per user every 30 s), more than %s: list more users in ZERORAY_LOAD_USERS_FILE",
+		return 2, fmt.Errorf("%d sessions from %d users need about %s of logins (one TOTP code per user every 30 s, -login-interval between two starts), more than %s: list more users in ZERORAY_LOAD_USERS_FILE",
 			*sessions, len(users), logins, maxLoginTime)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), logins+*duration+time.Hour)
 	defer cancel()
 	r, err := load.Run(ctx, sys, load.Config{
 		Sessions: *sessions, Apps: *apps, Rays: *rays, AppsPerSession: *perSession,
-		Duration: *duration, Think: *think, RequestTimeout: *requestTimeout, Users: users,
+		Duration: *duration, Think: *think, LoginInterval: *loginInterval, RequestTimeout: *requestTimeout, Users: users,
 		DataPlaneMetrics: split(*dp), ControlPlaneMetrics: split(*cp),
 		MetricsClient: &http.Client{Transport: sys.Transport(), Timeout: 10 * time.Second},
 		Logf:          func(f string, a ...any) { fmt.Fprintf(os.Stderr, "loadtest: "+f+"\n", a...) },
@@ -113,10 +114,11 @@ func run(args []string) (int, error) {
 const maxLoginTime = time.Hour
 
 // loginTime estimates the login phase: users log in in parallel, each
-// user's sessions one after another, one TOTP code per 30 s.
-func loginTime(sessions, users int) time.Duration {
+// user's sessions one after another, one TOTP code per 30 s, and no two
+// login starts closer than interval.
+func loginTime(sessions, users int, interval time.Duration) time.Duration {
 	perUser := (sessions + users - 1) / users
-	return time.Duration(perUser) * 30 * time.Second
+	return max(time.Duration(perUser)*30*time.Second, time.Duration(sessions)*interval)
 }
 
 func split(s string) []string {

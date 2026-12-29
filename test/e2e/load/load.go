@@ -76,6 +76,15 @@ type Config struct {
 	// sessions; its logins run one after another because each needs a fresh
 	// TOTP code.
 	Users []harness.User
+	// LoginInterval is the least time between the starts of two logins
+	// across all users (default 0: no pacing). All logins of a load run
+	// come from one client address, and the data plane limits requests per
+	// client address (section 8.3), so a run with many users paces its
+	// logins below that limit. Only the login phase is paced; the measured
+	// phase is not. The slot is taken before a login's TOTP wait, so with
+	// fewer users than 30 s / LoginInterval several callbacks can still
+	// reach the data plane together at a TOTP period boundary.
+	LoginInterval time.Duration
 	// DataPlaneMetrics and ControlPlaneMetrics are /metrics URLs; optional.
 	DataPlaneMetrics    []string
 	ControlPlaneMetrics []string
@@ -375,6 +384,30 @@ func login(ctx context.Context, sys harness.System, cfg Config) ([]*harness.Port
 	}
 	sessions := make([]*harness.PortalSession, cfg.Sessions)
 	errs := make(chan error, len(cfg.Users))
+	var (
+		paceMu sync.Mutex
+		next   time.Time
+	)
+	// pace waits for this login's start slot (cfg.LoginInterval apart).
+	pace := func() error {
+		if cfg.LoginInterval <= 0 {
+			return nil
+		}
+		paceMu.Lock()
+		now := time.Now()
+		slot := next
+		if slot.Before(now) {
+			slot = now
+		}
+		next = slot.Add(cfg.LoginInterval)
+		paceMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Until(slot)):
+			return nil
+		}
+	}
 	var wg sync.WaitGroup
 	for u, idx := range perUser {
 		if len(idx) == 0 {
@@ -384,6 +417,10 @@ func login(ctx context.Context, sys harness.System, cfg Config) ([]*harness.Port
 		go func() {
 			defer wg.Done()
 			for _, i := range idx {
+				if err := pace(); err != nil {
+					errs <- err
+					return
+				}
 				s, err := harness.LoginAs(ctx, sys, cfg.Users[u])
 				if err != nil {
 					errs <- err

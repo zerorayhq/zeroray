@@ -108,3 +108,10 @@ re-authorized and concurrent ones failed with `edge: grant revoked`.
 - **k3d.** k3d's load balancer has no such check, so `existing-cluster` publishes on the first server and
   uses `Cluster`, as every k3d install does (`deploy/ci/nightly/values-k3d-three-servers.yaml`). The
   replica-loss drill with `Local` and the health check runs only in the manual cloud run.
+- **Closing a marked-down node's connections.** Connections opened between the loss and the check
+  marking the node down (about 3 s with a 2 s interval) also keep a node address as client address until
+  they close; the first cloud run's drill failed on them (#406). The load balancer therefore closes a
+  node's connections when it marks it down (HAProxy `on-marked-down shutdown-sessions`, 1 s interval).
+  This trades the graceful drain of a replica that stops in a rolling upgrade (its node's connections
+  close about 2 s after it starts terminating) for NFR-HA-01; an upgrade under load behind such a load
+  balancer is not yet tested (#408).
