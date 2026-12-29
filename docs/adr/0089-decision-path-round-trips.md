@@ -24,21 +24,31 @@ named in decisions 1 and 4.
 
 ## Decision
 
-1. **Settings cache in the WS1 reader.** `adminapi.Reader.GetSettings`, which other workstreams call on hot
-   paths (WS2 on every touch), serves a copy for at most `SettingsCacheTTL` (2 seconds). An update through the
-   same server's `UpdateSettings` invalidates it at once; an update made on another control plane replica is
-   seen there at the latest 2 seconds later. The Admin API `GET /settings` always reads the database. No
-   setting read through the reader needs to apply faster than that: the session limits, approver identity
-   provider and access request timeout all act on time scales of minutes.
+1. **Settings cache in the WS1 reader, for the session limits only.** `adminapi.Reader.GetCachedSettings`
+   serves a copy of the settings for at most `SettingsCacheTTL` (2 seconds). An update through the same
+   server's `UpdateSettings` invalidates it at once; an update made on another control plane replica is seen
+   there at the latest 2 seconds later. Exactly one read uses it: WS2's `sessionLimits` (idle timeout and
+   absolute lifetime), which runs on every session touch and login and is not a security control of its own
+   (a limit lowered on another replica applies to sessions touched there up to 2 seconds later). Every other
+   settings read goes through `contracts.SettingsReader.GetSettings`, which `adminapi.Reader` serves from the
+   database each time: among them WS2's break-glass login switch (`breakGlassEnabled`, section 5.2), whose
+   disablement must apply at once, WS2's portal origin and approver provider delete guard, WS3's approver
+   identity provider (`approver_idp.go`, the self-approval control of ADR-0069) and access request timeout,
+   and WS9's retention settings. The Admin API `GET /settings` always reads the database.
 2. **Deferred session touch (WS2).** A due touch that changes neither the request context nor ends the
    session is queued in memory, answered at once with the extended idle expiry, and written by the
-   identity service's `Run` loop within 1 second, all queued touches of the replica in one statement. A
+   identity service's `Run` loop within 1 second, all queued touches of the replica in one transaction. A
    written touch never moves `last_seen_at` back, never touches an ended session and caps the idle expiry at
    the absolute expiry. A touch is written synchronously as before when the stored idle expiry is less than
    30 seconds away (so no replica's expiry sweep can end a session whose extension is still queued), when the
    request context changed, when the session has expired, and when `Run` is not running. The local expiry
-   sweep writes the queued touches first. A replica that stops abruptly loses at most one second of touches;
-   each lost touch is repeated by the session's next request.
+   sweep writes the queued touches first; when that write fails, the failure is logged and the sweep still
+   runs, so a session whose extension is still queued can only end early, which fails safe. The write locks
+   the sessions and then their users in ID order, so replicas writing overlapping touches at the same time
+   cannot deadlock. A replica that stops abruptly loses at most one second of touches. A lost touch is
+   repeated by the session's next request only when that request comes before the stored idle expiry;
+   otherwise the session ends at the stored idle expiry, earlier than the lost touch would have allowed, and
+   the user has to log in again. That fails safe: a lost touch never extends a session.
 3. **Database clock read with the application (WS1, WS3).** `adminapi.Reader.GetApplicationAt` returns the
    application and `now()` of the same statement. `now()` is taken when the statement starts, before it reads
    the application, so it keeps the guarantee of ADR-0050 decision 5 (the recorded issue time of a grant is a
@@ -58,9 +68,19 @@ named in decisions 1 and 4.
    the store is `PGStore`), so a decision commits once, and a grant record never exists without the audit
    event of its decision (FR-AUD-01). The statements run only when every record of the call is valid; a
    failing statement fails only its own caller (the group is then written batch by batch, as for an event
-   that cannot be chained), and nothing of that call is stored. A decision whose audit transaction fails
-   answers `UNAVAILABLE` and issues no grant, as an audit failure did before; earlier, a failed grant insert
-   was answered with a denial (reason error) instead. Grants that depend on a temporary grant keep their own
+   that cannot be chained), and nothing of that call is stored. Only a data or integrity error (SQLSTATE class
+   22 or 23) counts as the caller's own; any other database error (a deadlock, a cancellation such as 57014,
+   a read-only database such as 25006, a lost connection) fails the whole group at once, without retrying
+   each caller in turn, and the batch-by-batch retry skips callers that stopped waiting meanwhile, so
+   nothing is recorded for a decision that already failed. A decision whose audit transaction fails answers
+   `UNAVAILABLE` and issues no grant, as an audit failure did before; earlier, a failed grant insert was
+   answered with a denial (reason error) instead. The data plane (`internal/dataplane/edge/pep.go`,
+   `controlPlaneUnreachable`) counts that `UNAVAILABLE` as an unreachable control plane, so an established
+   session whose cached grant has the same request context keeps using it in degraded mode (NFR-HA-02) up to
+   the degraded-mode limit, while a request without a grant fails closed. That is acceptable: a grant insert
+   fails only when the database fails, the case degraded mode exists for; an audit failure already answered
+   `UNAVAILABLE`; the grant served was issued by an earlier allow, and revocations still end it through the
+   revocation stream. Grants that depend on a temporary grant keep their own
    transaction (ADR-0069 decision 7).
 
    The group transaction itself now takes two round trips instead of six: one pipeline opens it, takes the
@@ -86,8 +106,8 @@ limits decisions per session and per user (`internal/dataplane/edge/pep.go`), so
   per round trip and 3 ms per commit added, the modeled p95 fell from 18.8 ms (touch not due) and 24.8 ms
   (touch due) to about 9.3 ms and 9.8 ms. The margin under 10 ms is small and depends on the database's own
   statement time; the three-node load test must confirm it.
-- Settings changes made on one replica reach the hot paths of the others within 2 seconds; a new signer key
-  is used within 10 seconds of its `sign_from`; idle expiry extensions are stored within about one second.
+- Session limit changes made on one replica reach the others within 2 seconds, every other setting at once;
+  a new signer key is used within 10 seconds of its `sign_from`; idle expiry extensions are stored within about one second.
 - WS3's `PGStore` reads WS1's `applications` table (decision 6), and WS3 passes SQL to WS9's store (decision
   5). Both are internal to the control plane binary; a change of the `applications.policy_id` column or of
   the audit store's transaction handling must keep them working.

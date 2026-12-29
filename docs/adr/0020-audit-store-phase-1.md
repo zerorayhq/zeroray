@@ -123,7 +123,9 @@ transaction.
    follows chain order as with `COPY` before. `AppendTx` is unchanged.
 2. **`AppendWith`.** A caller may queue statements that run in the group transaction before its events, so
    a change and its audit event commit together with one commit (the policy engine records issued grants
-   this way, ADR-0089 decision 5). The statements run only when every record of the call is valid. A failing
-   statement is handled like an event that cannot be chained: each batch of the group is written alone, so
-   the failure reaches only its own caller, and nothing of that call is stored. A caller that stopped
-   waiting is not written, statements included (item 3 of the previous amendment).
+   this way, ADR-0089 decision 5). The statements run only when every record of the call is valid. A
+   statement that fails with a data or integrity error (SQLSTATE class 22 or 23) is handled like an event
+   that cannot be chained: each batch of the group is written alone, so the failure reaches only its own
+   caller, and nothing of that call is stored. Any other database error fails the whole group without that
+   retry. A caller that stopped waiting is not written, statements included, neither in the group nor in
+   the batch-by-batch retry (item 3 of the previous amendment).
