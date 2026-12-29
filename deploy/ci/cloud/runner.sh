@@ -376,12 +376,16 @@ load() {
   die "load test did not pass (exit $rc, load-report.md)"
 }
 
-# scaled_down_ok REPORT: the check table has rows, every row but the sizing
-# row ends in "pass", and the sizing row is present.
+# scaled_down_ok REPORT: the check table (the table under the "| Check"
+# header; later informational tables such as the decision phases do not
+# count) has rows, every row but the sizing row ends in "pass", and the
+# sizing row is present.
 scaled_down_ok() {
   awk -F'|' '
-    /^\| (Check|---)/ { next }
-    /^\| / { n++; name=$2; res=$5; gsub(/^ +| +$/, "", name); gsub(/[ *]/, "", res)
+    /^\| Check / { checks=1; next }
+    !/^\| / { checks=0; next }
+    !checks || /^\| ---/ { next }
+    { n++; name=$2; res=$5; gsub(/^ +| +$/, "", name); gsub(/[ *]/, "", res)
       if (name == "NFR-PERF-01 sizing") { sizing=1; next }
       if (res != "pass") bad=1 }
     END { exit !(n > 1 && sizing && !bad) }' "$1"

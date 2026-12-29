@@ -111,6 +111,7 @@ zeroray_<component>_<name>_<unit>[_total]
   | `protocol` | `http`, `rdp`, `vnc`, `ssh`, `telnet` |
   | `stream_type` | `tcp`, `remote` |
   | `outcome` | `success`, `failure`, or a decision `allow`, `deny`, `pending` |
+  | `phase` | Phase of a policy decision: `session`, `read`, `evaluate`, `previous_grant`, `sign`, `persist` (ADR-0090) |
   | `reason` | An enumerated reason code from a contract (deny reason, rejection code, close reason), in lower case without the enum prefix, for example `target_unreachable` for `STREAM_REJECT_CODE_TARGET_UNREACHABLE`; a value outside the contract's enum (from a newer or misbehaving peer) is labelled `other` |
   | `rule` | Policy rule type |
   | `opcode` | Guacamole opcode, only from the allow-list of IF-7 plus `other` |
@@ -168,6 +169,7 @@ change, additive).
 | `zeroray_controlplane_edge_links` | gauge | none | Established edge links to data plane replicas |
 | `zeroray_controlplane_policy_decisions_total` | counter | `outcome` | Policy decisions (`allow`, `deny`, `pending`) |
 | `zeroray_controlplane_policy_decision_duration_seconds` | histogram | none | Decision time without webhook waits (NFR-PERF-03) |
+| `zeroray_controlplane_policy_decision_phase_duration_seconds` | histogram | `phase` | Time of each phase of a decision counted in `policy_decision_duration_seconds` (ADR-0090): `session` resolves the session (IF-2 `GetSession` in process), `read` reads the application, the database clock and the assigned policy (concurrent with `session`), `evaluate` compiles and evaluates the policy with its reads, `previous_grant` reads the replaced grant of a renewal, `sign` signs the grant, `persist` stores the audit event with the grant record (one commit, ADR-0089 decision 5) or alone for a denial. Phases may overlap and are observed only for the phases a decision runs |
 | `zeroray_controlplane_policy_denials_total` | counter | `reason` | Policy decisions with outcome `deny`, by IF-2 deny reason: `policy_denied`, `no_policy`, `policy_invalid`, `application_disabled`, `context_changed`, `error`, `second_factor_required` (second-factor denials, ADR-0065). Pending decisions are not denials |
 | `zeroray_controlplane_webhook_calls_total` | counter | `endpoint`, `outcome` | Webhook calls (`success`, `failure`) |
 | `zeroray_controlplane_webhook_verdicts_total` | counter | `endpoint`, `outcome` | Verdicts of webhook endpoints (IF-9): `allow` or `deny` answered or pushed, `pending` for a call answered with 202 |

@@ -87,3 +87,50 @@ func TestQuantileInInfBucket(t *testing.T) {
 		t.Errorf("got %s, want the highest finite bound", got)
 	}
 }
+
+// TestDecisionPhasesReported_NFR_PERF_03 covers ADR-0090 decision 3: the
+// report shows the p95 of each decision phase from the phase-labelled
+// histogram, per phase and summed over replicas, as informational lines
+// that do not change the result.
+func TestDecisionPhasesReported_NFR_PERF_03(t *testing.T) {
+	const phases = `# TYPE zeroray_controlplane_policy_decision_phase_duration_seconds histogram
+zeroray_controlplane_policy_decision_phase_duration_seconds_bucket{phase="session",le="0.001"} 90
+zeroray_controlplane_policy_decision_phase_duration_seconds_bucket{phase="session",le="0.0025"} 100
+zeroray_controlplane_policy_decision_phase_duration_seconds_bucket{phase="session",le="+Inf"} 100
+zeroray_controlplane_policy_decision_phase_duration_seconds_sum{phase="session"} 0.1
+zeroray_controlplane_policy_decision_phase_duration_seconds_count{phase="session"} 100
+zeroray_controlplane_policy_decision_phase_duration_seconds_bucket{phase="persist",le="0.001"} 0
+zeroray_controlplane_policy_decision_phase_duration_seconds_bucket{phase="persist",le="0.0025"} 10
+zeroray_controlplane_policy_decision_phase_duration_seconds_bucket{phase="persist",le="0.005"} 100
+zeroray_controlplane_policy_decision_phase_duration_seconds_bucket{phase="persist",le="+Inf"} 100
+zeroray_controlplane_policy_decision_phase_duration_seconds_sum{phase="persist"} 0.4
+zeroray_controlplane_policy_decision_phase_duration_seconds_count{phase="persist"} 100
+`
+	before, after := families{}, families{}
+	// Two replicas: the counts add up.
+	for range 2 {
+		if err := parseInto(after, strings.NewReader(phases)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := decisionPhases(before, after)
+	if len(got) != 2 || got[0].Phase != "session" || got[1].Phase != "persist" {
+		t.Fatalf("phases %+v, want session and persist in that order", got)
+	}
+	if got[0].Samples != 200 || got[0].Bucket != [2]time.Duration{time.Millisecond, 2500 * time.Microsecond} {
+		t.Errorf("session %+v", got[0])
+	}
+	if got[1].Bucket != [2]time.Duration{2500 * time.Microsecond, 5 * time.Millisecond} {
+		t.Errorf("persist %+v", got[1])
+	}
+	r := &Report{Sessions: SizingSessions, Apps: SizingApps, Rays: SizingRays, Users: 50,
+		Duration: 100 * time.Second, Think: time.Second, Scheduled: 50000, Requests: 50000,
+		AddedP95: 12 * time.Millisecond, DecisionP95: 3 * time.Millisecond, DecisionPhases: got,
+		Thresholds: Thresholds{MaxErrorRate: 0.001, AddedLatencyP95: 20 * time.Millisecond, DecisionP95: 10 * time.Millisecond}}
+	md := r.Markdown()
+	if r.Result() != "pass" || !strings.Contains(md, "NFR-PERF-03 decision phases (informational") ||
+		!strings.Contains(md, "| persist | ") {
+		t.Errorf("report %s:\n%s", r.Result(), md)
+	}
+	t.Log("\n" + md)
+}

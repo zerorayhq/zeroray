@@ -102,6 +102,16 @@ func (s *Service) RefreshSession(ctx context.Context, sessionID string) error {
 		_, eerr := s.endSessionByID(ctx, x.ID, endRefreshFailed, endInfo{})
 		return eerr
 	}
+	// Sealed before the transaction: the envelope may call a key provider
+	// (PKCS#11), and the session row lock is held until commit, so the
+	// seal must not extend it (#409).
+	var newSealed []byte
+	if newRefresh != "" {
+		var err error
+		if newSealed, err = s.sealSecret(ctx, "sessions", x.ID, "refresh_token", newRefresh); err != nil {
+			return err
+		}
+	}
 	return s.inTx(ctx, func(tx *txn) error {
 		cur, err := scanSession(tx.QueryRow(ctx, `SELECT `+sessionColumns+` FROM sessions s JOIN users u ON u.id = s.user_id
 			WHERE s.id = $1 FOR UPDATE OF s`, x.ID))
@@ -131,9 +141,7 @@ func (s *Service) RefreshSession(ctx context.Context, sessionID string) error {
 		}
 		sealed := cur.RefreshSealed
 		if newRefresh != "" {
-			if sealed, err = s.sealSecret(ctx, "sessions", x.ID, "refresh_token", newRefresh); err != nil {
-				return err
-			}
+			sealed = newSealed
 		}
 		// A refreshed Entra ID token may carry a new login_hint; a userinfo
 		// answer or a token without it keeps the previous one.

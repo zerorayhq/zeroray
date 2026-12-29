@@ -283,8 +283,8 @@ func TestGrantVerifies(t *testing.T) {
 		claims.Sub != exampleSession(t).User.UserId || claims.JTI != g.Jti {
 		t.Errorf("claims %+v", claims)
 	}
-	if !g.RenewAfter.AsTime().Equal(g.ExpiresAt.AsTime().Add(-time.Minute)) {
-		t.Errorf("renew_after %v", g.RenewAfter.AsTime())
+	if ra, exp := g.RenewAfter.AsTime(), g.ExpiresAt.AsTime(); ra.After(exp.Add(-renewBefore)) || !ra.After(exp.Add(-renewBefore-renewJitter)) {
+		t.Errorf("renew_after %v, want in (exp-90s, exp-60s] of exp %v", ra, exp)
 	}
 	stranger := &grant.Verifier{Keys: newFakeSigner(t, h.clock.Now()).keys(), ExpectedGroup: v.ExpectedGroup}
 	var rk *grant.RejectError

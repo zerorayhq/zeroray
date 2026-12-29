@@ -56,6 +56,10 @@ var (
 	ResultOutcomes   = []string{"success", "failure"}
 	Protocols        = []string{"http", "rdp", "vnc", "ssh", "telnet"}
 	StreamTypes      = []string{"tcp", "remote"}
+	// DecisionPhases label
+	// zeroray_controlplane_policy_decision_phase_duration_seconds: the
+	// phases of one policy decision (ADR-0090 decision 3).
+	DecisionPhases = []string{"session", "read", "evaluate", "previous_grant", "sign", "persist"}
 )
 
 // Reason values that observability.md section 3.4 names for the control
@@ -217,13 +221,14 @@ type ControlPlane struct {
 	EdgeLinks           prometheus.Gauge
 	PolicyDecisions     *prometheus.CounterVec // outcome: allow, deny, pending
 	PolicyDecisionTime  prometheus.Histogram
-	PolicyDenials       *prometheus.CounterVec // reason: DenyReasons
-	WebhookCalls        *prometheus.CounterVec // endpoint, outcome
-	WebhookVerdicts     *prometheus.CounterVec // endpoint, outcome: allow, deny, pending
-	Logins              *prometheus.CounterVec // outcome: success, failure
-	LoginFailures       *prometheus.CounterVec // reason: LoginFailureReasons
-	AccessRequests      *prometheus.CounterVec // reason: AccessRequestReasons
-	TemporaryGrants     *prometheus.CounterVec // reason: TemporaryGrantReasons
+	PolicyDecisionPhase *prometheus.HistogramVec // phase: DecisionPhases
+	PolicyDenials       *prometheus.CounterVec   // reason: DenyReasons
+	WebhookCalls        *prometheus.CounterVec   // endpoint, outcome
+	WebhookVerdicts     *prometheus.CounterVec   // endpoint, outcome: allow, deny, pending
+	Logins              *prometheus.CounterVec   // outcome: success, failure
+	LoginFailures       *prometheus.CounterVec   // reason: LoginFailureReasons
+	AccessRequests      *prometheus.CounterVec   // reason: AccessRequestReasons
+	TemporaryGrants     *prometheus.CounterVec   // reason: TemporaryGrantReasons
 	GrantsIssued        prometheus.Counter
 	Revocations         *prometheus.CounterVec // reason
 	SessionsActive      prometheus.Gauge
@@ -249,6 +254,7 @@ func NewControlPlane(reg prometheus.Registerer) *ControlPlane {
 	m.EdgeLinks = b.gauge("edge_links", "", "Established edge links to data plane replicas.")
 	m.PolicyDecisions = b.counterVec("policy_decisions", "", "Policy decisions by outcome.", "outcome")
 	m.PolicyDecisionTime = b.histogram("policy_decision_duration", "seconds", "Policy decision time without webhook waits.", LatencyBuckets)
+	m.PolicyDecisionPhase = b.histogramVec("policy_decision_phase_duration", "seconds", "Time of each phase of a policy decision.", LatencyBuckets, "phase")
 	m.PolicyDenials = b.counterVec("policy_denials", "", "Denied policy decisions by deny reason.", "reason")
 	m.WebhookCalls = b.counterVec("webhook_calls", "", "Webhook calls by endpoint and outcome.", "endpoint", "outcome")
 	m.WebhookVerdicts = b.counterVec("webhook_verdicts", "", "Webhook verdicts answered or pushed, by endpoint and verdict.", "endpoint", "outcome")
@@ -268,6 +274,9 @@ func NewControlPlane(reg prometheus.Registerer) *ControlPlane {
 	m.IssuesOpen = b.gauge("issues_open", "", "Open dashboard issues.")
 	for _, o := range DecisionOutcomes {
 		m.PolicyDecisions.WithLabelValues(o)
+	}
+	for _, ph := range DecisionPhases {
+		m.PolicyDecisionPhase.WithLabelValues(ph)
 	}
 	for _, o := range ResultOutcomes {
 		m.AuditEvents.WithLabelValues(o)

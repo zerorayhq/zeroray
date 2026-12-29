@@ -72,6 +72,8 @@ type decisionRecord struct {
 	// pendingGrant is an issued grant whose record is written with the
 	// audit event (ADR-0089 decision 5).
 	pendingGrant *GrantRecord
+	// phases times the phases of the decision (ADR-0090 decision 3).
+	phases phaseTimes
 }
 
 // record builds the IF-8 event of one decision (FR-AUD-01) with the

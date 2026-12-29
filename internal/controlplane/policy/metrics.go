@@ -3,6 +3,7 @@ package policy
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -18,7 +19,8 @@ import (
 type metrics struct {
 	decisions        *prometheus.CounterVec // outcome: allow, deny, pending
 	decisionDuration prometheus.Histogram
-	webhookCalls     *prometheus.CounterVec // endpoint, outcome: success, failure
+	decisionPhase    *prometheus.HistogramVec // phase: platformmetrics.DecisionPhases
+	webhookCalls     *prometheus.CounterVec   // endpoint, outcome: success, failure
 	grantsIssued     prometheus.Counter
 	revocations      *prometheus.CounterVec // reason
 	denials          *prometheus.CounterVec // reason: deny reasons (ADR-0077)
@@ -34,10 +36,48 @@ func newMetrics(cp *platformmetrics.ControlPlane) *metrics {
 		cp = platformmetrics.NewControlPlane(prometheus.NewRegistry())
 	}
 	return &metrics{
-		decisions: cp.PolicyDecisions, decisionDuration: cp.PolicyDecisionTime, webhookCalls: cp.WebhookCalls,
+		decisions: cp.PolicyDecisions, decisionDuration: cp.PolicyDecisionTime, decisionPhase: cp.PolicyDecisionPhase, webhookCalls: cp.WebhookCalls,
 		grantsIssued: cp.GrantsIssued, revocations: cp.Revocations,
 		denials: cp.PolicyDenials, webhookVerdicts: cp.WebhookVerdicts,
 		accessRequests: cp.AccessRequests, temporaryGrants: cp.TemporaryGrants,
+	}
+}
+
+// Decision phases of zeroray_controlplane_policy_decision_phase_duration_seconds
+// (ADR-0090 decision 3), indexes into platformmetrics.DecisionPhases.
+const (
+	phaseSession       = iota // resolve the session (in-process GetSession)
+	phaseRead                 // application, database clock and assigned policy
+	phaseEvaluate             // compile and evaluate the policy, with its reads
+	phasePreviousGrant        // read the grant a renewal replaces
+	phaseSign                 // sign the grant
+	phasePersist              // audit event with the grant record, or the grant record alone
+	numPhases
+)
+
+// phaseTimes accumulates the time of each phase one decision ran.
+type phaseTimes struct {
+	d   [numPhases]time.Duration
+	ran [numPhases]bool
+}
+
+// add adds the time since start to phase ph.
+func (t *phaseTimes) add(ph int, start time.Time) { t.addDuration(ph, time.Since(start)) }
+
+func (t *phaseTimes) addDuration(ph int, d time.Duration) {
+	t.d[ph] += d
+	t.ran[ph] = true
+}
+
+// observePhases records the phases a decision ran, once per decision.
+func (m *metrics) observePhases(t *phaseTimes) {
+	if m == nil || m.decisionPhase == nil {
+		return
+	}
+	for ph := range numPhases {
+		if t.ran[ph] {
+			m.decisionPhase.WithLabelValues(platformmetrics.DecisionPhases[ph]).Observe(t.d[ph].Seconds())
+		}
 	}
 }
 
