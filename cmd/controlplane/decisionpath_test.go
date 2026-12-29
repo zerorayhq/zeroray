@@ -21,6 +21,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	adminv1 "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
@@ -620,4 +622,51 @@ func envDuration(t *testing.T, name string, def time.Duration) time.Duration {
 		t.Fatalf("%s: %v", name, err)
 	}
 	return d
+}
+
+// TestDecisionGrantInsertFails covers ADR-0089 decision 5 (FR-AUD-01,
+// FR-POL-04) with the real WS9 audit store: when the grant insert that
+// the PDP queues in AppendWith fails inside the group transaction, with
+// the caller's own error (SQLSTATE 23514) or a database-wide one (57014),
+// Authorize answers UNAVAILABLE, and neither a grant nor the decision's
+// audit event is stored.
+func TestDecisionGrantInsertFails(t *testing.T) {
+	dp := newDecisionPath(t, 1, 1, 0, 0)
+	ctx := context.Background()
+	count := func(table string) int {
+		t.Helper()
+		var n int
+		if err := dp.setup.QueryRow(ctx, `SELECT count(*) FROM `+table).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, code := range []string{"23514", "57014"} {
+		t.Run(code, func(t *testing.T) {
+			if _, err := dp.setup.Exec(ctx, `CREATE OR REPLACE FUNCTION test_fail_grant() RETURNS trigger LANGUAGE plpgsql AS $$
+				BEGIN RAISE EXCEPTION 'test grant insert failure' USING ERRCODE = '`+code+`'; END $$;
+				DROP TRIGGER IF EXISTS test_fail_grant ON access_grants;
+				CREATE TRIGGER test_fail_grant BEFORE INSERT ON access_grants FOR EACH ROW EXECUTE FUNCTION test_fail_grant()`); err != nil {
+				t.Fatal(err)
+			}
+			rc := decisionContext(0)
+			if _, err := dp.auth.GetSession(ctx, &edgev1.GetSessionRequest{SessionToken: dp.tokens[0], Context: rc, Touch: true}); err != nil {
+				t.Fatal(err)
+			}
+			grants, events := count("access_grants"), count("audit_events")
+			_, err := dp.access.Authorize(ctx, &edgev1.AuthorizeRequest{SessionToken: dp.tokens[0], ApplicationId: dp.apps[0], Context: rc})
+			if status.Code(err) != codes.Unavailable {
+				t.Fatalf("Authorize with a failing grant insert: %v, want Unavailable", err)
+			}
+			if g, e := count("access_grants"), count("audit_events"); g != grants || e != events {
+				t.Errorf("stored %d grants and %d audit events for a failed decision, want none", g-grants, e-events)
+			}
+		})
+	}
+	if _, err := dp.setup.Exec(ctx, `DROP TRIGGER test_fail_grant ON access_grants`); err != nil {
+		t.Fatal(err)
+	}
+	if err := dp.decide(ctx, 0, 0); err != nil {
+		t.Fatalf("decision after the failure: %v", err)
+	}
 }

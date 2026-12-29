@@ -202,9 +202,10 @@ func (s *Store) Append(ctx context.Context, records []*commonv1.AuditRecord) err
 // and its audit event commit together with one commit (ADR-0089 decision
 // 5): the policy engine records an issued grant this way. The statements
 // run only when every record is valid; a RejectedError means that neither
-// they nor any record ran. A statement that fails fails only this call
-// (its group is then written batch by batch), and nothing of the call is
-// stored. Only the SQL and arguments of the queued queries are used.
+// they nor any record ran. A statement that fails with a data or integrity
+// error (SQLSTATE class 22 or 23) fails only this call (its group is then
+// written batch by batch); any other database error fails the whole group.
+// Either way nothing of the call is stored. Only the SQL and arguments of the queued queries are used.
 // Statements must be short: they run under the chain lock.
 func (s *Store) AppendWith(ctx context.Context, records []*commonv1.AuditRecord, writes *pgx.Batch) error {
 	var w []write
@@ -408,13 +409,16 @@ func readHead(br pgx.BatchResults, writes int) (map[string]bool, string, error) 
 	}
 	for range writes {
 		if _, err := br.Exec(); err != nil {
-			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) {
+			err = fmt.Errorf("audit: caller statement: %w", err)
+			if callerError(err) {
 				// The caller's statement failed, not the database: it
 				// fails only that caller's batch.
-				return nil, "", &chainError{err: fmt.Errorf("audit: caller statement: %w", err)}
+				return nil, "", &chainError{err: err}
 			}
-			return nil, "", fmt.Errorf("audit: caller statement: %w", err)
+			// A deadlock, cancellation, read-only database or lost
+			// connection would fail every caller alike: the group fails
+			// without the per-caller retry.
+			return nil, "", err
 		}
 	}
 	stored := map[string]bool{}
@@ -439,6 +443,18 @@ func readHead(br pgx.BatchResults, writes int) (map[string]bool, string, error) 
 		return nil, "", fmt.Errorf("audit: read chain head: %w", err)
 	}
 	return stored, prev, nil
+}
+
+// callerError reports whether err is a fault of a caller's own statement:
+// SQLSTATE class 22 (data exception) or 23 (integrity constraint
+// violation). Only such an error fails just its caller (ADR-0089 decision
+// 5); any other database error fails the whole group.
+func callerError(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	return strings.HasPrefix(pgErr.Code, "22") || strings.HasPrefix(pgErr.Code, "23")
 }
 
 // insertUnnestSQL inserts the rows of columns in array order, which is the

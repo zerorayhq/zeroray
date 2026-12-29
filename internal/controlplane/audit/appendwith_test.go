@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
 )
@@ -16,9 +18,11 @@ import (
 // NFR-PERF-03): a caller's statements commit in the transaction of its
 // audit events, so a recorded change never exists without its event and
 // one decision pays one commit; grouped callers share the transaction; a
-// failing statement fails only its own caller, with nothing of that call
-// stored; a rejected record stops the statements; and the chain stays
-// valid.
+// failing statement with the caller's own error (SQLSTATE class 22 or 23)
+// fails only its own caller, with nothing of that call stored; the
+// per-caller retry skips callers that stopped waiting; any other database
+// error fails the group once, without serial retries; a rejected record
+// stops the statements; and the chain stays valid.
 func TestAppendWith(t *testing.T) {
 	c := startCluster(t)
 	db := c.newDB(t)
@@ -107,6 +111,86 @@ func TestAppendWith(t *testing.T) {
 		}
 		if stored("side_writes", "id", "w-rejected") {
 			t.Error("statement ran although the record was rejected")
+		}
+	})
+
+	// request builds a group request as commitGrouped does.
+	request := func(ctx context.Context, sql string, args ...any) (*groupRequest, *commonv1.AuditRecord) {
+		t.Helper()
+		r := accessEvent(t, "allow", time.Now(), "user-d")
+		ev, err := parseRecord(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &groupRequest{ctx: ctx, batch: []pending{{id: ev["id"].(string), ev: ev}},
+			writes: []write{{sql: sql, args: args}}, done: make(chan struct{})}, r
+	}
+
+	t.Run("fallback skips an abandoned caller", func(t *testing.T) {
+		gone, cancel := context.WithCancel(ctx)
+		failing, rf := request(ctx, `INSERT INTO side_writes (id) VALUES ($1)`, "w-1") // duplicate key, class 23
+		abandoned, ra := request(gone, `INSERT INTO side_writes (id) VALUES ($1)`, "f-abandoned")
+		live, rl := request(ctx, `INSERT INTO side_writes (id) VALUES ($1)`, "f-live")
+		var groups atomic.Int32
+		db.store.insertStep = func(int) {
+			if groups.Add(1) == 1 {
+				cancel() // the caller stops waiting while its group fails
+			}
+		}
+		defer func() { db.store.insertStep = nil }()
+		db.store.writeGroup([]*groupRequest{failing, abandoned, live})
+		if failing.err == nil {
+			t.Error("caller with the failing statement succeeded")
+		}
+		if !errors.Is(abandoned.err, context.Canceled) {
+			t.Errorf("abandoned caller: %v, want context.Canceled", abandoned.err)
+		}
+		if live.err != nil {
+			t.Errorf("live caller: %v", live.err)
+		}
+		if stored("side_writes", "id", "f-abandoned") || stored("audit_events", "id::text", ra.EventId) {
+			t.Error("abandoned caller's statement or event was written by the fallback")
+		}
+		if stored("audit_events", "id::text", rf.EventId) {
+			t.Error("event of the failed call was stored")
+		}
+		if !stored("side_writes", "id", "f-live") || !stored("audit_events", "id::text", rl.EventId) {
+			t.Error("live caller's statement or event missing")
+		}
+		if n := groups.Load(); n != 3 {
+			t.Errorf("%d group transactions, want 3 (the group, then the failing and the live caller)", n)
+		}
+	})
+
+	t.Run("database error fails the group without serial retries", func(t *testing.T) {
+		var groups atomic.Int32
+		db.store.insertStep = func(int) { groups.Add(1) }
+		defer func() { db.store.insertStep = nil }()
+		// A statement that fails as a deadlock does (SQLSTATE 40P01): not
+		// the caller's own fault, so no caller is retried alone.
+		const deadlock = `DO $$ BEGIN RAISE EXCEPTION 'test deadlock' USING ERRCODE = '40P01'; END $$`
+		var reqs []*groupRequest
+		var recs []*commonv1.AuditRecord
+		for i := range 4 {
+			sql, args := `INSERT INTO side_writes (id) VALUES ($1)`, []any{"d-" + string(rune('a'+i))}
+			if i == 1 {
+				sql, args = deadlock, nil
+			}
+			r, rec := request(ctx, sql, args...)
+			reqs, recs = append(reqs, r), append(recs, rec)
+		}
+		db.store.writeGroup(reqs)
+		if n := groups.Load(); n != 1 {
+			t.Errorf("%d group transactions, want 1", n)
+		}
+		for i, r := range reqs {
+			var pgErr *pgconn.PgError
+			if !errors.As(r.err, &pgErr) || pgErr.Code != "40P01" {
+				t.Errorf("caller %d: %v, want the group's 40P01", i, r.err)
+			}
+			if stored("audit_events", "id::text", recs[i].EventId) {
+				t.Errorf("caller %d: event stored although the group failed", i)
+			}
 		}
 	})
 }

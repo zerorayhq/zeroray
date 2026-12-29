@@ -56,9 +56,10 @@ type groupRequest struct {
 	done   chan struct{}
 }
 
-// chainError is an error of linking one event into the chain, or of a
-// caller's statement (AppendWith), not of the database: it fails only the
-// batch that contains the event or statement.
+// chainError is an error of linking one event into the chain, or a data
+// or integrity error (SQLSTATE class 22 or 23) of a caller's statement
+// (AppendWith), not of the database: it fails only the batch that
+// contains the event or statement.
 type chainError struct{ err error }
 
 func (e *chainError) Error() string { return e.err.Error() }
@@ -133,14 +134,21 @@ func (s *Store) writeGroups() {
 }
 
 // writeGroup stores the batches of reqs in one transaction, in queue
-// order. When one event cannot be chained, each batch is written alone so
-// that it fails only its own caller.
+// order. When one event cannot be chained or one caller's statement
+// fails with its own error, each batch whose caller still waits is written
+// alone so that it fails only its own caller.
 func (s *Store) writeGroup(reqs []*groupRequest) {
 	err := s.safeInsertGroup(reqs)
 	var ce *chainError
 	if err != nil && len(reqs) > 1 && errors.As(err, &ce) {
 		for _, r := range reqs {
-			r.err = s.safeInsertGroup([]*groupRequest{r})
+			// A caller that stopped waiting meanwhile has reported
+			// failure; its batch is not written (as in writeGroups).
+			if cerr := r.ctx.Err(); cerr != nil {
+				r.err = cerr
+			} else {
+				r.err = s.safeInsertGroup([]*groupRequest{r})
+			}
 			close(r.done)
 		}
 		return
