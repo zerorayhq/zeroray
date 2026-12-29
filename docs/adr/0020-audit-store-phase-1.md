@@ -107,7 +107,7 @@ which waits for a synchronous replica in the HA profile.
    stored. Its caller's retry then skips the duplicate. This is the same window as a commit interrupted by
    a cancelled context before.
 4. **Bounded queue.** The writer gives each group its own 30 second timeout, independent of the callers. At
-   most 20,000 events wait. Beyond that, `Append` fails at once with `audit.ErrBusy`, which, like every
+   most 20,000 events wait (a single larger batch is still accepted into an empty queue). Beyond that, `Append` fails at once with `audit.ErrBusy`, which, like every
    error but a `RejectedError`, means nothing was stored. A database outage therefore cannot build a
    backlog that delays every decision after recovery.
 
