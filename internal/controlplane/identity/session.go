@@ -426,9 +426,11 @@ const sweepBatch = 500
 // (FR-IDN-06). Concurrent sweeps on several replicas skip each other's rows.
 func (s *Service) SweepExpired(ctx context.Context) (int, error) {
 	// This replica's deferred touches are written first, so the sweep
-	// never ends a session whose extension it still holds.
-	if err := s.flushTouches(ctx); err != nil {
-		return 0, err
+	// never ends a session whose extension it still holds. A failed write
+	// does not stop the sweep: a session whose extension is still queued
+	// then only ends early, which fails safe (ADR-0089 decision 2).
+	if err := s.flushTouches(ctx); err != nil && ctx.Err() == nil {
+		s.log.Warn("identity: session touch write before the sweep failed", slog.Any("error", err))
 	}
 	total := 0
 	for {

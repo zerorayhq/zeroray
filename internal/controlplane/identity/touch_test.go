@@ -2,8 +2,13 @@ package identity
 
 import (
 	"context"
+	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
 )
@@ -112,5 +117,139 @@ func TestDeferredSessionTouch(t *testing.T) {
 	}
 	if seen, idle, _ := h.storedTouch(b.Session.SessionId); !seen.Equal(endedSeen) || !idle.Equal(endedIdle) {
 		t.Errorf("queued touch changed an ended session: %v %v", seen, idle)
+	}
+}
+
+// TestConcurrentTouchWritesDoNotDeadlock covers the lock order of
+// writeTouches (FR-IDN-06, ADR-0089 decision 2): two replicas writing
+// touches of overlapping sessions and users at the same time lock the rows
+// in the same order and never deadlock (SQLSTATE 40P01).
+func TestConcurrentTouchWritesDoNotDeadlock(t *testing.T) {
+	h := newHarness(t, nil)
+	h.settings.idleSecs, h.settings.absoluteSec = 600, 7200
+	f := newFakeIdP(t, "zeroray-portal", "test-client-secret-t", h.clock.Now)
+	h.seedIdP(idpA, f, providerKeycloak)
+	var ids []string
+	for _, name := range []string{"alice", "bob", "carol", "dave"} {
+		f.addUser(&fakeUser{sub: "sub-" + name, username: name})
+		for range 3 {
+			r := h.login(f, idpA, name, "")
+			ids = append(ids, r.Session.SessionId)
+		}
+	}
+	ctx := context.Background()
+	for i := range 40 {
+		h.clock.Add(time.Second)
+		now := h.clock.Now()
+		// Two overlapping halves plus the whole set, in separate maps.
+		sets := [][]string{ids[:len(ids)*2/3], ids[len(ids)/3:], ids}
+		errs := make(chan error, len(sets))
+		var wg sync.WaitGroup
+		for k, set := range sets {
+			pending := map[string]pendingTouch{}
+			for _, id := range set {
+				pending[id] = pendingTouch{lastSeen: now.Add(time.Duration(k) * time.Millisecond), idleExp: now.Add(600 * time.Second)}
+			}
+			wg.Go(func() { errs <- h.s.writeTouches(ctx, pending) })
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("round %d: concurrent touch writes failed: %v", i, err)
+			}
+		}
+	}
+	for _, id := range ids {
+		if seen, _, user := h.storedTouch(id); seen.Before(h.clock.Now()) || user.Before(seen) {
+			t.Errorf("session %s: stored last use %v, user %v, want at least %v", id, seen, user, h.clock.Now())
+		}
+	}
+}
+
+// TestFailedTouchWriteDoesNotStopSweep covers FR-IDN-06 with ADR-0089
+// decision 2: when the touch write before the expiry sweep fails, the
+// failure is logged and the sweep still ends expired sessions; the
+// failed touches stay queued.
+func TestFailedTouchWriteDoesNotStopSweep(t *testing.T) {
+	h := newHarness(t, nil)
+	h.settings.idleSecs, h.settings.absoluteSec = 600, 7200
+	f := newFakeIdP(t, "zeroray-portal", "test-client-secret-t", h.clock.Now)
+	f.addUser(&fakeUser{sub: "sub-alice", username: "alice"})
+	h.seedIdP(idpA, f, providerKeycloak)
+	ctx := context.Background()
+	a := h.login(f, idpA, "alice", "")
+
+	h.s.setTouchWriter(true)
+	defer h.s.setTouchWriter(false)
+	// A touch that PostgreSQL rejects (not a UUID) makes the write fail.
+	h.s.touches.mu.Lock()
+	h.s.touches.pending = map[string]pendingTouch{"not-a-uuid": {lastSeen: h.clock.Now(), idleExp: h.clock.Now()}}
+	h.s.touches.mu.Unlock()
+
+	h.clock.Add(601 * time.Second)
+	n, err := h.s.SweepExpired(ctx)
+	if err != nil {
+		t.Fatalf("sweep failed with the touch write: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("sweep ended %d sessions, want 1", n)
+	}
+	if _, err := h.client.GetSession(ctx, &edgev1.GetSessionRequest{SessionToken: a.SessionToken, Context: testContext}); status.Code(err) != codes.Unauthenticated {
+		t.Errorf("expired session after the sweep: %v, want Unauthenticated", err)
+	}
+	if !strings.Contains(h.logs.String(), "session touch write before the sweep failed") {
+		t.Errorf("failed touch write not logged: %s", h.logs.String())
+	}
+	h.s.touches.mu.Lock()
+	_, queued := h.s.touches.pending["not-a-uuid"]
+	h.s.touches.mu.Unlock()
+	if !queued {
+		t.Error("failed touch not queued again")
+	}
+}
+
+// TestRunTouchesFinalWrite covers runTouches (FR-IDN-06, ADR-0089
+// decision 2): while it runs, a due plain touch is deferred; when its
+// context ends it stops deferring and writes the queued touches.
+func TestRunTouchesFinalWrite(t *testing.T) {
+	h := newHarness(t, nil)
+	h.settings.idleSecs, h.settings.absoluteSec = 600, 7200
+	f := newFakeIdP(t, "zeroray-portal", "test-client-secret-t", h.clock.Now)
+	f.addUser(&fakeUser{sub: "sub-alice", username: "alice"})
+	h.seedIdP(idpA, f, providerKeycloak)
+	a := h.login(f, idpA, "alice", "")
+	id := a.Session.SessionId
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { h.s.runTouches(ctx); close(done) }()
+	active := func() bool { h.s.touches.mu.Lock(); defer h.s.touches.mu.Unlock(); return h.s.touches.active }
+	for deadline := time.Now().Add(5 * time.Second); !active(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("runTouches did not start")
+		}
+	}
+	h.clock.Add(10 * time.Second)
+	if _, err := h.client.GetSession(context.Background(), &edgev1.GetSessionRequest{SessionToken: a.SessionToken, Context: testContext, Touch: true}); err != nil {
+		t.Fatal(err)
+	}
+	h.s.touches.mu.Lock()
+	_, queued := h.s.touches.pending[id]
+	h.s.touches.mu.Unlock()
+	if seen, _, _ := h.storedTouch(id); !queued && !seen.Equal(h.clock.Now()) {
+		t.Fatal("touch neither queued nor written")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("runTouches did not stop")
+	}
+	if active() {
+		t.Error("touches still deferred after runTouches stopped")
+	}
+	if seen, idle, user := h.storedTouch(id); !seen.Equal(h.clock.Now()) || !idle.Equal(h.clock.Now().Add(600*time.Second)) || !user.Equal(h.clock.Now()) {
+		t.Errorf("final write: session %v idle %v user %v, want %v", seen, idle, user, h.clock.Now())
 	}
 }
