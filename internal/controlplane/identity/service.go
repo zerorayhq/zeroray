@@ -20,6 +20,8 @@ import (
 // its background jobs with Run, and hand its parts to WS1 through the
 // accessor methods.
 type Service struct {
+	// touches are the deferred session touches (touch.go).
+	touches  touchQueue
 	cfg      Config
 	db       *pgxpool.Pool
 	env      *envelope.Envelope
@@ -157,6 +159,7 @@ func (s *Service) Run(ctx context.Context) error {
 			}
 		}
 	})
+	wg.Go(func() { s.runTouches(ctx) })
 	s.kick()
 	for {
 		select {

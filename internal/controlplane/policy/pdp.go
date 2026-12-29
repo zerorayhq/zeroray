@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -68,6 +69,17 @@ type PDP struct {
 	// temp is the time-limited access store (ADR-0069); nil turns
 	// temporary_access rules false.
 	temp TemporaryAccessStore
+	// grouped records grants with the decision's audit event when the
+	// audit sink and the store support it (ADR-0089 decision 5).
+	grouped groupedGrants
+	// appPolicies reads an application's policy by application ID
+	// (PGStore, ADR-0089 decision 6); nil reads it after the application.
+	appPolicies applicationPolicyReader
+}
+
+// applicationPolicyReader reads the policy assigned to an application.
+type applicationPolicyReader interface {
+	applicationPolicy(ctx context.Context, appID string) (PolicyRecord, error)
 }
 
 var _ edgev1.AccessServiceServer = (*PDP)(nil)
@@ -143,6 +155,10 @@ type decideOpts struct {
 	// grants found revoked or ended when a dependent grant was recorded
 	// (section 4.4).
 	exclude map[string]bool
+	// policy is the application's policy read concurrently with the
+	// application (ADR-0089 decision 6); used only when it is the policy
+	// the application names, otherwise the policy is read again.
+	policy *PolicyRecord
 }
 
 func denyReason(reason string) edgev1.DenyReason {
@@ -269,7 +285,13 @@ func (p *PDP) decide(ctx context.Context, app adminapi.Application, sess *edgev1
 		return d, nil
 	}
 	d.policyID = app.PolicyId.String()
-	rec, err := p.store.GetPolicy(ctx, d.policyID)
+	var rec PolicyRecord
+	var err error
+	if opts.policy != nil && opts.policy.ID == d.policyID {
+		rec = *opts.policy
+	} else {
+		rec, err = p.store.GetPolicy(ctx, d.policyID)
+	}
 	if errors.Is(err, contracts.ErrNotFound) {
 		d.result, d.reason = policy.NoPolicy(), policy.ReasonNoPolicy
 		return d, nil
@@ -470,7 +492,43 @@ func (p *PDP) authorize(ctx context.Context, token, appID string, rc *edgev1.Req
 	// section 2), so take it before reading the session and policy.
 	started := time.Now()
 	readAt := p.now().UTC().Truncate(time.Second)
+	// The session and the application are independent reads, so they run
+	// concurrently and cost one round trip of latency (ADR-0089 decision
+	// 6).
+	var (
+		app       adminapi.Application
+		decidedAt time.Time
+		appErr    error
+		appRead   = make(chan struct{})
+	)
+	// The policy assigned to the application is read concurrently too
+	// when the store can (PGStore); decide reads it again when the
+	// application turns out to name another one.
+	var (
+		pol     *PolicyRecord
+		polRead = make(chan struct{})
+	)
+	if token != "" {
+		go func() {
+			defer close(appRead)
+			app, decidedAt, appErr = p.applicationAt(ctx, appID)
+		}()
+	} else {
+		close(appRead)
+	}
+	if token != "" && p.appPolicies != nil {
+		go func() {
+			defer close(polRead)
+			if r, err := p.appPolicies.applicationPolicy(ctx, appID); err == nil {
+				pol = &r
+			}
+		}()
+	} else {
+		close(polRead)
+	}
 	sr, err := p.resolveSession(ctx, token, rc)
+	<-appRead
+	<-polRead
 	if err != nil {
 		return nil, nil, err
 	}
@@ -488,11 +546,10 @@ func (p *PDP) authorize(ctx context.Context, token, appID string, rc *edgev1.Req
 	// is recorded as the grant's issued_at, so a grant issued on a
 	// pre-reset read of the application never looks newer than an SSH host
 	// key pin reset stamped by the same clock (ADR-0050 decision 5).
-	decidedAt, err := p.store.Clock(ctx)
-	if err != nil {
+	err = appErr
+	if errors.Is(err, errClock) {
 		return nil, nil, status.Error(codes.Unavailable, "policy store unavailable")
 	}
-	app, err := p.applications.GetApplication(ctx, appID)
 	appFound := true
 	switch {
 	case errors.Is(err, contracts.ErrNotFound):
@@ -513,7 +570,11 @@ func (p *PDP) authorize(ctx context.Context, token, appID string, rc *edgev1.Req
 	for attempt := 0; ; attempt++ {
 		d := decision{result: policy.NoPolicy(), reason: policy.ReasonNoPolicy}
 		if appFound {
-			if d, err = p.decide(ctx, app, sess, rc, readAt, decideOpts{decisionID: rec.decisionID, exclude: exclude}); err != nil {
+			opts := decideOpts{decisionID: rec.decisionID, exclude: exclude}
+			if attempt == 0 {
+				opts.policy = pol
+			}
+			if d, err = p.decide(ctx, app, sess, rc, readAt, opts); err != nil {
 				return nil, nil, status.Error(codes.Unavailable, "policy store unavailable")
 			}
 		}
@@ -564,7 +625,7 @@ func (p *PDP) authorize(ctx context.Context, token, appID string, rc *edgev1.Req
 		}
 		if err != nil {
 			p.log.ErrorContext(ctx, "issue grant", "err", err, "application_id", appID)
-			rec.reason, rec.temporaryGrantID = policy.ReasonError, ""
+			rec.reason, rec.temporaryGrantID, rec.pendingGrant = policy.ReasonError, "", nil
 			out, params = denial(rec.decisionID, policy.ReasonError), nil
 		} else {
 			rec.grantJTI = g.Jti
@@ -575,7 +636,16 @@ func (p *PDP) authorize(ctx context.Context, token, appID string, rc *edgev1.Req
 
 	ar, err := rec.record()
 	if err == nil {
-		err = p.audit.Append(ctx, []*commonv1.AuditRecord{ar})
+		if rec.pendingGrant != nil {
+			// The grant's record commits with the decision's audit event
+			// (ADR-0089 decision 5).
+			err = p.grouped.appendWithGrant(ctx, ar, *rec.pendingGrant)
+			if err == nil && p.metrics != nil {
+				p.metrics.grantsIssued.Inc()
+			}
+		} else {
+			err = p.audit.Append(ctx, []*commonv1.AuditRecord{ar})
+		}
 	}
 	if err != nil {
 		// Without the audit entry the decision must not take effect
@@ -590,6 +660,71 @@ func (p *PDP) authorize(ctx context.Context, token, appID string, rc *edgev1.Req
 	p.log.InfoContext(ctx, "access decision", "decision_id", rec.decisionID, "application_id", appID,
 		"session_id", sess.GetSessionId(), "allowed", rec.reason == "", "reason", rec.reason, "request_id", rc.GetRequestId())
 	return out, params, nil
+}
+
+// errClock reports that the database clock could not be read.
+var errClock = errors.New("policy: database clock unavailable")
+
+// applicationClock is WS1's application reader that also returns a
+// database clock reading taken before the application is read, in the
+// same statement (adminapi.Reader, ADR-0089 decision 3).
+type applicationClock interface {
+	GetApplicationAt(ctx context.Context, id string) (adminapi.Application, time.Time, error)
+}
+
+// applicationAt reads the application and the database clock before it
+// (ADR-0050 decision 5): in one statement when the reader offers it,
+// otherwise with Store.Clock first. A clock failure is errClock.
+func (p *PDP) applicationAt(ctx context.Context, appID string) (adminapi.Application, time.Time, error) {
+	if r, ok := p.applications.(applicationClock); ok {
+		return r.GetApplicationAt(ctx, appID)
+	}
+	at, err := p.store.Clock(ctx)
+	if err != nil {
+		return adminapi.Application{}, at, errClock
+	}
+	app, err := p.applications.GetApplication(ctx, appID)
+	return app, at, err
+}
+
+// groupedAuditSink is WS9's audit store, which runs statements in the
+// transaction that stores the audit records (audit.Store.AppendWith).
+type groupedAuditSink interface {
+	AppendWith(ctx context.Context, records []*commonv1.AuditRecord, writes *pgx.Batch) error
+}
+
+// grantStatement is the store that can give its grant insert as a
+// statement (PGStore).
+type grantStatement interface {
+	insertGrantStatement(g GrantRecord) (string, []any)
+}
+
+// groupedGrants records an issued grant in the transaction of the
+// decision's audit event, so that a decision commits once (ADR-0089
+// decision 5). The zero value is off.
+type groupedGrants struct {
+	sink  groupedAuditSink
+	store grantStatement
+}
+
+// newGroupedGrants turns grouped recording on when the audit sink and
+// the store support it.
+func newGroupedGrants(sink contracts.AuditSink, st Store) groupedGrants {
+	gs, ok1 := sink.(groupedAuditSink)
+	ss, ok2 := st.(grantStatement)
+	if !ok1 || !ok2 {
+		return groupedGrants{}
+	}
+	return groupedGrants{sink: gs, store: ss}
+}
+
+func (g groupedGrants) ok() bool { return g.sink != nil }
+
+func (g groupedGrants) appendWithGrant(ctx context.Context, ar *commonv1.AuditRecord, gr GrantRecord) error {
+	sql, args := g.store.insertGrantStatement(gr)
+	b := &pgx.Batch{}
+	b.Queue(sql, args...)
+	return g.sink.AppendWith(ctx, []*commonv1.AuditRecord{ar}, b)
 }
 
 func denial(decisionID, reason string) *edgev1.Decision {
@@ -651,7 +786,10 @@ func (p *PDP) issue(ctx context.Context, d decision, sess *edgev1.Session, rec *
 		Ctx: c.Ctx, IssuedAt: c.IAT, ExpiresAt: c.EXP, DecidedAt: decidedAt,
 		IDPID: sess.GetUser().GetIdpId(), Subject: sess.GetUser().GetSubject(),
 	}
-	if tg == nil {
+	if tg == nil && p.grouped.ok() {
+		// Recorded with the audit event of the decision (authorize).
+		rec.pendingGrant = &gr
+	} else if tg == nil {
 		if err := p.store.InsertGrant(ctx, gr); err != nil {
 			return nil, false, err
 		}
@@ -672,7 +810,7 @@ func (p *PDP) issue(ctx context.Context, d decision, sess *edgev1.Session, rec *
 		}
 		rec.temporaryGrantID = tg.ID
 	}
-	if p.metrics != nil {
+	if p.metrics != nil && rec.pendingGrant == nil {
 		p.metrics.grantsIssued.Inc()
 	}
 	renewAfter := c.EXP.Add(-renewBefore)

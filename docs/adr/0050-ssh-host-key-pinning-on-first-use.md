@@ -219,3 +219,11 @@ the relay must not be trusted with the report's content or its attribution.
   Decision 12 (enforced since #123) closes both windows for reports that carry `config_revision`: a ray that dials
   the old target runs a configuration older than the reset revision, whatever the grant's issue time. They stay
   open for rays that do not send the field yet.
+
+## Amendment of 2026-12-29: clock read with the application (#409, ADR-0089 decision 3)
+
+The database clock reading of decision 5 is now `now()` of the statement that reads the application
+(`adminapi.Reader.GetApplicationAt`) instead of a separate `SELECT now()` before it. `now()` is taken when
+that statement starts, before it reads the application row, so the recorded issue time is still a database
+clock reading taken before the decision read the application, and the comparison with the reset time keeps
+needing no skew allowance.

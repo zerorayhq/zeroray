@@ -69,6 +69,9 @@ type decisionRecord struct {
 	// temporaryGrantID is set when the allow depends on a temporary grant
 	// (ADR-0069 decision 6).
 	temporaryGrantID string
+	// pendingGrant is an issued grant whose record is written with the
+	// audit event (ADR-0089 decision 5).
+	pendingGrant *GrantRecord
 }
 
 // record builds the IF-8 event of one decision (FR-AUD-01) with the

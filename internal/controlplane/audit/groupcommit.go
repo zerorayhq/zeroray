@@ -49,14 +49,17 @@ type groupCommit struct {
 // groupRequest is one caller's validated batch and, once done is closed,
 // its result.
 type groupRequest struct {
-	ctx   context.Context
-	batch []pending
-	err   error
-	done  chan struct{}
+	ctx    context.Context
+	batch  []pending
+	writes []write
+	err    error
+	done   chan struct{}
 }
 
-// chainError is an error of linking one event into the chain (not of the
-// database): it fails only the batch that contains the event.
+// chainError is an error of linking one event into the chain, or a data
+// or integrity error (SQLSTATE class 22 or 23) of a caller's statement
+// (AppendWith), not of the database: it fails only the batch that
+// contains the event or statement.
 type chainError struct{ err error }
 
 func (e *chainError) Error() string { return e.err.Error() }
@@ -64,8 +67,8 @@ func (e *chainError) Unwrap() error { return e.err }
 
 // commitGrouped stores batch through the group commit and returns once it
 // is committed, or when ctx ends first.
-func (s *Store) commitGrouped(ctx context.Context, batch []pending) error {
-	r := &groupRequest{ctx: ctx, batch: batch, done: make(chan struct{})}
+func (s *Store) commitGrouped(ctx context.Context, batch []pending, writes []write) error {
+	r := &groupRequest{ctx: ctx, batch: batch, writes: writes, done: make(chan struct{})}
 	g := &s.group
 	g.mu.Lock()
 	limit := maxQueuedEvents
@@ -131,14 +134,21 @@ func (s *Store) writeGroups() {
 }
 
 // writeGroup stores the batches of reqs in one transaction, in queue
-// order. When one event cannot be chained, each batch is written alone so
-// that it fails only its own caller.
+// order. When one event cannot be chained or one caller's statement
+// fails with its own error, each batch whose caller still waits is written
+// alone so that it fails only its own caller.
 func (s *Store) writeGroup(reqs []*groupRequest) {
 	err := s.safeInsertGroup(reqs)
 	var ce *chainError
 	if err != nil && len(reqs) > 1 && errors.As(err, &ce) {
 		for _, r := range reqs {
-			r.err = s.safeInsertGroup([]*groupRequest{r})
+			// A caller that stopped waiting meanwhile has reported
+			// failure; its batch is not written (as in writeGroups).
+			if cerr := r.ctx.Err(); cerr != nil {
+				r.err = cerr
+			} else {
+				r.err = s.safeInsertGroup([]*groupRequest{r})
+			}
 			close(r.done)
 		}
 		return
@@ -163,8 +173,10 @@ func (s *Store) safeInsertGroup(reqs []*groupRequest) (err error) {
 
 func (s *Store) insertGroup(reqs []*groupRequest) error {
 	var batch []pending
+	var writes []write
 	seen := map[string]bool{}
 	for _, r := range reqs {
+		writes = append(writes, r.writes...)
 		for _, p := range r.batch {
 			if !seen[p.id] { // two callers may deliver the same event
 				seen[p.id] = true
@@ -177,7 +189,7 @@ func (s *Store) insertGroup(reqs []*groupRequest) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), groupTimeout)
 	defer cancel()
-	n, err := s.insert(ctx, batch)
+	n, err := s.insert(ctx, batch, writes)
 	if err != nil {
 		return err
 	}

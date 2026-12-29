@@ -153,6 +153,8 @@ func New(cfg Config) (*Service, error) {
 		}
 	}
 	temp, _ := cfg.Store.(TemporaryAccessStore)
+	grouped := newGroupedGrants(cfg.Audit, cfg.Store)
+	appPolicies, _ := cfg.Store.(applicationPolicyReader)
 	m := newMetrics(cfg.Metrics)
 	cfg.Store = countingStore{Store: cfg.Store, m: m}
 	var geo *GeoIP
@@ -198,7 +200,7 @@ func New(cfg Config) (*Service, error) {
 		store: cfg.Store, applications: cfg.Applications, sessions: cfg.Sessions, audit: cfg.Audit,
 		signer: cfg.Signer, revocations: s.revocations, now: cfg.Now, log: cfg.Logger, docs: newDocumentCache(),
 		enrich: s.enrich, webhooks: s.webhooks, metrics: m, degradedGrace: cfg.GrantDegradedGrace,
-		remote: rp, temp: temp,
+		remote: rp, temp: temp, grouped: grouped, appPolicies: appPolicies,
 	}
 	return s, nil
 }

@@ -77,6 +77,19 @@ func (s *PGStore) GetPolicy(ctx context.Context, id string) (PolicyRecord, error
 	return p, notFoundIf(err)
 }
 
+// applicationPolicy reads the policy currently assigned to an application
+// (applications.policy_id, WS1's table), so that the PDP can read it
+// concurrently with the application itself (ADR-0089 decision 6). The
+// caller uses it only when its ID is the one of the application it read;
+// ErrNotFound when the application has no policy.
+func (s *PGStore) applicationPolicy(ctx context.Context, appID string) (PolicyRecord, error) {
+	if !resourceIDPattern.MatchString(appID) {
+		return PolicyRecord{}, contracts.ErrNotFound
+	}
+	p, err := scanPolicy(s.Pool.QueryRow(ctx, policySelect+` JOIN applications a ON a.policy_id = p.id WHERE a.id = $1`, appID))
+	return p, notFoundIf(err)
+}
+
 // ListPolicies implements Store.
 func (s *PGStore) ListPolicies(ctx context.Context, f PolicyFilter, after string, limit int) ([]PolicyRecord, error) {
 	rows, err := s.Pool.Query(ctx, policySelect+`
@@ -278,6 +291,15 @@ func (s *PGStore) Clock(ctx context.Context) (time.Time, error) {
 // database stamps, such as an SSH host key pin reset (ADR-0050 decision
 // 5): g.DecidedAt when set, else now() of the inserting transaction.
 func (s *PGStore) InsertGrant(ctx context.Context, g GrantRecord) error {
+	sql, args := s.insertGrantStatement(g)
+	_, err := s.Pool.Exec(ctx, sql, args...)
+	return err
+}
+
+// insertGrantStatement returns InsertGrant's statement, which the PDP
+// runs in the transaction of the decision's audit event (ADR-0089
+// decision 5).
+func (s *PGStore) insertGrantStatement(g GrantRecord) (string, []any) {
 	var idp, subject *string
 	if g.IDPID != "" {
 		idp, subject = &g.IDPID, &g.Subject
@@ -286,10 +308,9 @@ func (s *PGStore) InsertGrant(ctx context.Context, g GrantRecord) error {
 	if !g.DecidedAt.IsZero() {
 		decidedAt = &g.DecidedAt
 	}
-	_, err := s.Pool.Exec(ctx, `INSERT INTO access_grants (jti, session_id, user_id, application_id, ray_group_id, ctx, issued_at, expires_at,
+	return `INSERT INTO access_grants (jti, session_id, user_id, application_id, ray_group_id, ctx, issued_at, expires_at,
 		idp_id, subject) VALUES ($1, $2, $3, $4, $5, $6, COALESCE($10, now()), $7, $8, $9)`,
-		g.JTI, g.SessionID, g.UserID, g.ApplicationID, g.RayGroupID, g.Ctx, g.ExpiresAt, idp, subject, decidedAt)
-	return err
+		[]any{g.JTI, g.SessionID, g.UserID, g.ApplicationID, g.RayGroupID, g.Ctx, g.ExpiresAt, idp, subject, decidedAt}
 }
 
 // GetGrant implements Store.
