@@ -21,16 +21,27 @@
 # safety net, even if "down" is never run. The network and firewall rules
 # cost nothing but are only removed by "down".
 #
+# Needs: the Compute Engine and Identity-Aware Proxy APIs enabled, the roles
+# to create VMs, networks and firewall rules, IAP TCP forwarding
+# (roles/iap.tunnelResourceAccessor) and OS Login (roles/compute.osAdminLogin;
+# a project owner has all of them), and an organization policy that allows
+# external IPv4 addresses (the VMs reach the internet through them; the
+# firewall admits no connection from outside). Pass the same REGION and ZONE
+# to "status" and "down" as to "up".
+#
 # Settings (environment): PROJECT (default: gcloud's project), REGION
 # (europe-west3), ZONE (<REGION>-a), NODE_TYPE (e2-standard-4), RUNNER_TYPE
-# (e2-standard-8 with the load test, e2-standard-2 without), SPOT (1: Spot
+# (e2-standard-8 with the load test, e2-standard-4 without), SPOT (1: Spot
 # VMs, about 60% cheaper, may be reclaimed; 0: standard), MAX_RUN (6h),
 # REPO_URL and REF (the checkout the runner uses, default main of
-# github.com/zerorayhq/zeroray), IMAGE_TAG (published images, default
-# 1.0.0-rc.3), K3S_VERSION, and runner.sh's LOAD_* settings.
+# github.com/zerorayhq/zeroray), IMAGE_SOURCE (build: the runner builds the
+# checkout's images, the default; published: a release's images, with
+# IMAGE_TAG and REF set to that release's tag), K3S_VERSION, and runner.sh's
+# LOAD_* settings.
 #
-# The K3s join token is random per run and travels in the node VMs'
-# metadata; the run's test passwords stay on the runner.
+# The VMs run without a service account. The K3s join token is random per
+# run and is removed from the node VMs' metadata once the cluster is up; the
+# run's test passwords stay on the runner.
 set -euo pipefail
 
 PROJECT=${PROJECT:-$(gcloud config get-value project 2>/dev/null)}
@@ -41,7 +52,8 @@ SPOT=${SPOT:-1}
 MAX_RUN=${MAX_RUN:-6h}
 REPO_URL=${REPO_URL:-https://github.com/zerorayhq/zeroray.git}
 REF=${REF:-main}
-IMAGE_TAG=${IMAGE_TAG:-1.0.0-rc.3}
+IMAGE_SOURCE=${IMAGE_SOURCE:-build}
+IMAGE_TAG=${IMAGE_TAG:-}
 K3S_VERSION=${K3S_VERSION:-v1.31.5+k3s1}
 SUBNET_RANGE=10.240.0.0/24
 RUNNER_IP=10.240.0.10
@@ -79,13 +91,17 @@ vcpus() { gc compute machine-types describe "$1" --zone "$ZONE" --format='value(
 
 node_startup() {
   local first=${NODE_IPS%% *}
-  cat <<'SCRIPT' | sed "s|@K3S_VERSION@|$K3S_VERSION|; s|@FIRST@|$first|"
+  cat <<'SCRIPT' | sed "s|@K3S_VERSION@|$K3S_VERSION|g; s|@FIRST@|$first|g; s|@RUNNER@|$RUNNER_IP|g"
 #!/bin/bash
 # K3s server (issue #262): the first node starts the embedded etcd cluster,
 # the others join it. Traefik is disabled (specification section 11.1).
 set -euo pipefail
 [ -f /var/lib/zeroray-k3s-installed ] && exit 0
 md() { curl -fsS -H 'Metadata-Flavor: Google' "http://metadata.google.internal/computeMetadata/v1/instance/$1"; }
+# The runner's registry (runner.sh setup): images named localhost:5000/...
+# come from it over the internal network.
+mkdir -p /etc/rancher/k3s
+printf 'mirrors:\n  "localhost:5000":\n    endpoint:\n      - "http://@RUNNER@:5000"\n' > /etc/rancher/k3s/registries.yaml
 ip=$(md network-interfaces/0/ip)
 token=$(md attributes/k3s-token)
 curl -fsSL --retry 5 -o /tmp/k3s-install.sh "https://raw.githubusercontent.com/k3s-io/k3s/@K3S_VERSION@/install.sh"
@@ -109,15 +125,18 @@ up() {
   [[ -n "$PROJECT" ]] || die "no project: set PROJECT or run gcloud config set project <id>"
   local family; family=$(image_family "$ubuntu")
   local runner_type=${RUNNER_TYPE:-}
-  [[ -n "$runner_type" ]] || { if (( load )); then runner_type=e2-standard-8; else runner_type=e2-standard-2; fi; }
+  [[ -n "$runner_type" ]] || { if (( load )); then runner_type=e2-standard-8; else runner_type=e2-standard-4; fi; }
   local run
   run="zr-${ubuntu//./}-$(date -u +%m%d%H%M)"
   log "run $run: project $PROJECT, $ZONE, 3 x $NODE_TYPE on Ubuntu $ubuntu, runner $runner_type, load test: $load, spot: $SPOT"
   check_quota $(( 3 * $(vcpus "$NODE_TYPE") + $(vcpus "$runner_type") ))
   local common=(--zone "$ZONE" --labels "$LABEL=$run" --max-run-duration "$MAX_RUN" --instance-termination-action DELETE
-    --subnet "$run" --boot-disk-type pd-balanced --shielded-secure-boot)
+    --subnet "$run" --boot-disk-type pd-balanced --shielded-secure-boot --no-service-account --no-scopes)
   (( SPOT )) && common+=(--provisioning-model SPOT)
 
+  [[ "$IMAGE_SOURCE" == "build" || -n "$IMAGE_TAG" ]] || die "IMAGE_SOURCE=$IMAGE_SOURCE needs IMAGE_TAG"
+  # shellcheck disable=SC2064 # run is fixed for this trap
+  trap "rc=\$?; (( rc == 0 )) || log \"up failed; remove what it created with: $0 down $run\"" EXIT
   log "network $run ($SUBNET_RANGE), ingress from inside and SSH through IAP only"
   gc compute networks create "$run" --subnet-mode custom >/dev/null
   gc compute networks subnets create "$run" --network "$run" --region "$REGION" --range "$SUBNET_RANGE" >/dev/null
@@ -151,6 +170,9 @@ up() {
     sleep 15
   done
   [[ "$n" == "3" ]] || die "K3s did not get three ready nodes (run $0 down $run to clean up)"
+  for i in 1 2 3; do
+    gc compute instances remove-metadata "$run-node$i" --zone "$ZONE" --keys k3s-token >/dev/null
+  done
   local first=${NODE_IPS%% *} kubeconfig
   kubeconfig=$(ssh_to "$run-node1" "sudo cat /etc/rancher/k3s/k3s.yaml" | sed "s|https://127.0.0.1:6443|https://$first:6443|")
   ssh_to "$run-runner" "umask 077; mkdir -p ~/.kube && cat > ~/.kube/config" <<<"$kubeconfig"
@@ -160,12 +182,12 @@ up() {
   ssh_to "$run-runner" "set -e; git init -q zeroray && cd zeroray && git fetch -q --depth 1 '$REPO_URL' '$REF' && git checkout -q FETCH_HEAD && git log -1 --format='%h %s'"
   ssh_to "$run-runner" "cd zeroray && NODE_IPS='$NODE_IPS' deploy/ci/cloud/runner.sh setup"
 
-  local steps="runner.sh install && runner.sh verify"
+  local steps="runner.sh build && runner.sh install && runner.sh verify"
   (( load )) && steps="$steps && runner.sh load"
-  local envs="export IMAGE_TAG='$IMAGE_TAG' LB_IP='$RUNNER_IP'"
-  local v
-  for v in LOAD_USERS NAMED_USERS LOAD_DURATION LOAD_SESSIONS LOAD_APPS LOAD_RAYS; do
-    if [[ -n "${!v:-}" ]]; then envs="$envs $v='${!v}'"; fi
+  local envs v
+  printf -v envs 'export LB_IP=%q IMAGE_SOURCE=%q' "$RUNNER_IP" "$IMAGE_SOURCE"
+  for v in IMAGE_REPO IMAGE_TAG LOAD_USERS NAMED_USERS LOAD_DURATION LOAD_SESSIONS LOAD_APPS LOAD_RAYS; do
+    if [[ -n "${!v:-}" ]]; then printf -v envs '%s %s=%q' "$envs" "$v" "${!v}"; fi
   done
   # The run script goes over stdin; a new SSH session picks up the docker
   # group of setup, and setsid detaches the run so that "up" can return.
@@ -179,6 +201,7 @@ echo "run exit \$?"
 runner.sh collect
 RUN
   ssh_to "$run-runner" "setsid nohup bash ~/run.sh > ~/run.log 2>&1 < /dev/null &"
+  trap - EXIT
   log "run $run started; check it with: $0 status $run"
   log "when it reports \"run exit\", or after about $( (( load )) && echo '2 hours' || echo '75 minutes'): $0 down $run"
   echo "$run"

@@ -15,7 +15,9 @@ test/e2e/cmd/loadtest. Nothing secret is printed.
 --named adds users that only exist (no group, no login), so that the realm
 holds the named users of the sizing (2,000) while only --count of them log
 in. Running it again gives the users new passwords (partial import with
-OVERWRITE). Test realms only.
+OVERWRITE) and the CONFIGURE_TOTP action again, so the harness's TOTP file
+of an earlier run no longer matches: use a fresh ZERORAY_E2E_TOTP_FILE.
+Test realms only.
 """
 import argparse
 import http.client
@@ -70,9 +72,12 @@ def main():
     if a.count < 1 or a.named < 0:
         raise SystemExit("--count must be at least 1 and --named at least 0")
     admin_password = sys.stdin.readline().rstrip("\n")
-    tok = request(a.connect, a.base_url, "POST", "/realms/master/protocol/openid-connect/token",
-                  {"grant_type": "password", "client_id": "admin-cli",
-                   "username": a.admin_user, "password": admin_password}, form=True)["access_token"]
+
+    def token():
+        # A new token per batch: the master realm's tokens live one minute.
+        return request(a.connect, a.base_url, "POST", "/realms/master/protocol/openid-connect/token",
+                       {"grant_type": "password", "client_id": "admin-cli",
+                        "username": a.admin_user, "password": admin_password}, form=True)["access_token"]
     users, lines = [], []
     for i in range(a.count + a.named):
         name = f"{a.prefix}{i:04d}"
@@ -86,7 +91,7 @@ def main():
         users.append(u)
     for start in range(0, len(users), 500):
         request(a.connect, a.base_url, "POST", f"/admin/realms/{urllib.parse.quote(a.realm)}/partialImport",
-                {"ifResourceExists": "OVERWRITE", "users": users[start:start + 500]}, token=tok)
+                {"ifResourceExists": "OVERWRITE", "users": users[start:start + 500]}, token=token())
     fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         f.write("\n".join(lines) + "\n")

@@ -5,8 +5,16 @@
 # (HAProxy on 443 and 8080 to the three nodes), the users' and rays' side of
 # the test, and keeps the results.
 #
-#   runner.sh setup     packages (Docker, HAProxy), pinned Go, Helm, kubectl;
-#                       HAProxy for NODE_IPS; needs sudo
+#   runner.sh setup     packages (Docker, HAProxy), pinned Go, Node.js, Helm,
+#                       kubectl; HAProxy for NODE_IPS; a local registry on port
+#                       5000 (the nodes pull localhost:5000/... from it through
+#                       their K3s registry mirror); needs sudo
+#   runner.sh build     builds this checkout's images and pushes them to the
+#                       local registry as localhost:5000/zeroray/*:<commit>
+#                       (IMAGE_SOURCE=build, the default; IMAGE_SOURCE=published
+#                       uses IMAGE_REPO and IMAGE_TAG as they are); with
+#                       K3D_IMPORT_CLUSTER it imports them into that k3d cluster
+#                       instead (the nightly job)
 #   runner.sh install   deploy/ci/k3d-install.sh on the existing cluster
 #                       (CLUSTER_KIND=k3s) with values-ha.yaml: the fresh install
 #                       of issue #262 and every check of the k3d job that does
@@ -25,8 +33,11 @@
 # so the steps stay working between cloud runs.
 #
 # Environment: NODE_IPS (setup: the nodes' internal addresses), LB_IP (this
-# VM's internal address, a source of connections to Keycloak's port 8080), IMAGE_REPO and IMAGE_TAG (default the published
-# images of 1.0.0-rc.3), RESULTS (default ~/results), LOAD_USERS (users that
+# VM's internal address, a source of connections to Keycloak's port 8080),
+# IMAGE_SOURCE (build or published), IMAGE_REPO and IMAGE_TAG (published:
+# a release's images, for example ghcr.io/zerorayhq/zeroray and 1.0.0; the
+# checkout should then be that release's tag, so that the chart, the
+# scripts and the images are one version), RESULTS (default ~/results), LOAD_USERS (users that
 # log in, default 100), NAMED_USERS (further users that only exist, default
 # 1900, so the realm holds the 2,000 named users of NFR-PERF-01),
 # LOAD_DURATION (default 10m), LOAD_SESSIONS, LOAD_APPS, LOAD_RAYS (default the
@@ -40,8 +51,19 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 RESULTS=${RESULTS:-$HOME/results}
 E2E_DIR=${E2E_DIR:-$HOME/e2e}
 E2E_ENV_FILE=$E2E_DIR/e2e.env
-IMAGE_REPO=${IMAGE_REPO:-ghcr.io/zerorayhq/zeroray}
-IMAGE_TAG=${IMAGE_TAG:-1.0.0-rc.3}
+IMAGE_SOURCE=${IMAGE_SOURCE:-build}
+case "$IMAGE_SOURCE" in
+  build)
+    IMAGE_REPO=${IMAGE_REPO:-localhost:5000/zeroray}
+    IMAGE_TAG=${IMAGE_TAG:-$(git -C "$ROOT" rev-parse --short=12 HEAD)} ;;
+  published)
+    IMAGE_REPO=${IMAGE_REPO:-ghcr.io/zerorayhq/zeroray}
+    IMAGE_TAG=${IMAGE_TAG:?IMAGE_SOURCE=published needs IMAGE_TAG} ;;
+  *) echo "IMAGE_SOURCE must be build or published" >&2; exit 2 ;;
+esac
+# Local registry (setup), pinned like the nightly image scan's.
+REGISTRY_IMAGE=docker.io/library/registry:3.1.1@sha256:325b4b29b041e82803abeb703e201655e4e23ab83264ec1a7c9ddb0a5b14a6e0
+NODE_MAJOR=${NODE_MAJOR:-22}
 LOAD_USERS=${LOAD_USERS:-100}
 NAMED_USERS=${NAMED_USERS:-1900}
 LOAD_DURATION=${LOAD_DURATION:-10m}
@@ -86,6 +108,13 @@ setup() {
     [[ "$(sha256sum "$tmp/go.tgz" | awk '{print $1}')" == "$sum" ]] || die "checksum of Go $go_version"
     sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf "$tmp/go.tgz"
   fi
+  log "Node.js $NODE_MAJOR (newest release, checked against SHASUMS256.txt)"
+  local node_version
+  node_version=$(curl -fsSL --retry 3 https://nodejs.org/dist/index.json | python3 -c 'import json,sys; m=sys.argv[1]; print(next(r["version"] for r in json.load(sys.stdin) if r["version"].startswith("v"+m+".")))' "$NODE_MAJOR")
+  curl -fsSL --retry 3 -o "$tmp/node.tar.xz" "https://nodejs.org/dist/$node_version/node-$node_version-linux-x64.tar.xz"
+  [[ "$(curl -fsSL --retry 3 "https://nodejs.org/dist/$node_version/SHASUMS256.txt" | awk -v f="node-$node_version-linux-x64.tar.xz" '$2==f {print $1}')" == "$(sha256sum "$tmp/node.tar.xz" | awk '{print $1}')" ]] \
+    || die "checksum of Node.js $node_version"
+  sudo rm -rf /usr/local/node && sudo mkdir -p /usr/local/node && sudo tar -C /usr/local/node --strip-components 1 -xJf "$tmp/node.tar.xz"
   log "Helm $HELM_VERSION, kubectl $KUBECTL_VERSION"
   fetch_checked "https://get.helm.sh/helm-$HELM_VERSION-linux-amd64.tar.gz" \
     "https://get.helm.sh/helm-$HELM_VERSION-linux-amd64.tar.gz.sha256sum" "$tmp/helm.tgz"
@@ -108,9 +137,14 @@ global
 defaults
     mode tcp
     log global
-    timeout connect 5s
+    timeout connect 3s
+    timeout check 2s
     timeout client 1h
     timeout server 1h
+    # A node whose data plane replica is not ready drops the connection
+    # (externalTrafficPolicy Local): try another node instead.
+    retries 2
+    option redispatch
 frontend https
     bind :443
     default_backend nodes443
@@ -125,12 +159,41 @@ backend nodes8080
 $servers8080
 CFG
   sudo systemctl restart haproxy
+  log "local registry on port 5000"
+  sudo docker rm -f zeroray-registry >/dev/null 2>&1 || true
+  sudo docker run -d --restart=always --name zeroray-registry -p 5000:5000 "$REGISTRY_IMAGE" >/dev/null
   mkdir -p "$RESULTS" "$E2E_DIR"
   chmod 0700 "$E2E_DIR"
   log "setup done"
 }
 
-env_path() { export PATH="/usr/local/go/bin:$HOME/go/bin:$PATH"; }
+env_path() { export PATH="/usr/local/go/bin:/usr/local/node/bin:$HOME/go/bin:$PATH"; }
+
+build() {
+  env_path
+  [[ "$IMAGE_SOURCE" == "build" ]] || { log "IMAGE_SOURCE=$IMAGE_SOURCE: nothing to build"; return 0; }
+  mkdir -p "$RESULTS"
+  log "building the images of $IMAGE_TAG"
+  # The build functions of k3d-install.sh, in a shell of their own.
+  # shellcheck disable=SC2016 # expanded by that shell
+  CLUSTER_KIND=k3s IMAGE_TAG=ci TARGET_TAG=ci TOUR_KIT=0 \
+    bash -c '. "$1"; WORK=$(mktemp -d); build_images; rm -rf -- "$WORK"' build "$ROOT/deploy/ci/k3d-install.sh" 2>&1 | tee "$RESULTS/build.log"
+  [[ "${PIPESTATUS[0]}" == "0" ]] || die "image build failed (build.log)"
+  local c
+  if [[ -n "${K3D_IMPORT_CLUSTER:-}" ]]; then
+    # The nightly job: import into its k3d cluster (IMAGE_REPO=zeroray,
+    # IMAGE_TAG=ci) instead of the registry.
+    "${K3D:-k3d}" image import -c "$K3D_IMPORT_CLUSTER" zeroray/controlplane:ci zeroray/dataplane:ci zeroray/acme-ca:ci >/dev/null \
+      || die "cannot import the images into k3d cluster $K3D_IMPORT_CLUSTER"
+    log "imported zeroray/{controlplane,dataplane,acme-ca}:ci into $K3D_IMPORT_CLUSTER"
+    return 0
+  fi
+  for c in controlplane dataplane acme-ca ray; do
+    docker tag "zeroray/$c:ci" "$IMAGE_REPO/$c:$IMAGE_TAG"
+    docker push -q "$IMAGE_REPO/$c:$IMAGE_TAG" >/dev/null || die "cannot push $IMAGE_REPO/$c:$IMAGE_TAG"
+  done
+  log "pushed $IMAGE_REPO/{controlplane,dataplane,acme-ca,ray}:$IMAGE_TAG"
+}
 
 install_zeroray() {
   env_path
@@ -171,17 +234,21 @@ verify() {
 }
 
 # metrics_forwards <namespace> <component> <first port>: a port-forward to
-# the observability listener (pod loopback, port 9090) of every pod of the
-# component; prints the URLs comma-separated.
+# the observability listener (pod loopback, port 9090, plain HTTP) of every
+# pod of the component, waited for until it forwards; sets METRICS_URLS
+# (comma-separated) and adds the PIDs to PF_PIDS.
 metrics_forwards() {
-  local ns=$1 comp=$2 port=$3 pod urls=""
+  local ns=$1 comp=$2 port=$3 pod log
+  METRICS_URLS=""
   for pod in $("$KUBECTL" -n "$ns" get pods -l "app.kubernetes.io/component=$comp" -o name); do
-    "$KUBECTL" -n "$ns" port-forward "$pod" "$port:9090" >"$E2E_DIR/pf-$comp-$port.log" 2>&1 &
+    log="$E2E_DIR/pf-$comp-$port.log"
+    "$KUBECTL" -n "$ns" port-forward "$pod" "$port:9090" >"$log" 2>&1 &
     PF_PIDS+=("$!")
-    urls+="${urls:+,}http://127.0.0.1:$port/metrics"
+    for _ in $(seq 1 20); do grep -q '^Forwarding from' "$log" && break; sleep 1; done
+    grep -q '^Forwarding from' "$log" || die "no port-forward to $pod:9090 ($(cat "$log"))"
+    METRICS_URLS+="${METRICS_URLS:+,}http://127.0.0.1:$port/metrics"
     port=$((port + 1))
   done
-  echo "$urls"
 }
 
 load() {
@@ -196,9 +263,8 @@ load() {
     --connect 127.0.0.1:8080 --realm zeroray-dev --count "$LOAD_USERS" --named "$NAMED_USERS" \
     --out "$users" <<<"$kc_pw" | tee "$RESULTS/load-users.log"
   local dp cp
-  dp=$(metrics_forwards zeroray-dataplane dataplane 19100)
-  cp=$(metrics_forwards zeroray-controlplane controlplane 19200)
-  sleep 3
+  metrics_forwards zeroray-dataplane dataplane 19100; dp=$METRICS_URLS
+  metrics_forwards zeroray-controlplane controlplane 19200; cp=$METRICS_URLS
   log "load test: $LOAD_SESSIONS sessions, $LOAD_APPS applications, $LOAD_RAYS rays, $LOAD_DURATION"
   ( e2e_env
     cd "$ROOT"
@@ -224,14 +290,15 @@ collect() {
   # hold no passwords in this setup (k3d-install.sh passes none on the command line).
   helm get values zeroray -n zeroray -o yaml > "$RESULTS/helm-values.yaml" 2>&1 || true
   "$KUBECTL" top nodes > "$RESULTS/top-nodes.txt" 2>&1 || true
-  X
+  log "results in $RESULTS: $(find "$RESULTS" -maxdepth 1 -type f -printf '%f ')"
 }
 
 case "${1:-}" in
   setup) setup ;;
+  build) build ;;
   install) install_zeroray ;;
   verify) verify ;;
   load) load ;;
   collect) collect ;;
-  *) echo "usage: $0 setup|install|verify|load|collect" >&2; exit 2 ;;
+  *) echo "usage: $0 setup|build|install|verify|load|collect" >&2; exit 2 ;;
 esac

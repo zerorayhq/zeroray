@@ -566,8 +566,9 @@ jobs:
     # The steps of the three-node cloud run (deploy/ci/cloud/runner.sh,
     # issues #262 and #264) on a k3d cluster of three K3s servers created
     # beforehand, with k3d's load balancer in place of the runner's HAProxy:
-    # deploy/ci/k3d-install.sh with CLUSTER_KIND=k3s, values-ha.yaml and the
-    # published images of PREV_VERSION, the live flows A and C and the
+    # deploy/ci/k3d-install.sh with CLUSTER_KIND=k3s, values-ha.yaml and this
+    # commit's images (imported, so the nodes need not pull them), the live
+    # flows A and C and the
     # drills, then the load test at a small size. Its own label
     # "existing-cluster" runs only this job on a pull request.
     if: >-
@@ -583,7 +584,10 @@ jobs:
     timeout-minutes: 90
     env:
       CLUSTER: zeroray-k3s
-      IMAGE_TAG: "1.0.0-rc.3"
+      IMAGE_SOURCE: build
+      IMAGE_REPO: zeroray
+      IMAGE_TAG: ci
+      K3D_IMPORT_CLUSTER: zeroray-k3s
       RESULTS: /tmp/results
       E2E_DIR: /tmp/e2e
       LOAD_USERS: "5"
@@ -602,15 +606,32 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - name: Install k3d
         run: curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/v5.8.3/install.sh | TAG=v5.8.3 bash
       - name: Create a cluster of three K3s servers
         run: |
+          # A port that something on the runner already holds (a proxy on
+          # 127.0.0.2:443 on some hosted runners) is published on 127.0.0.1
+          # and on the Docker bridge gateway, where the rays reach the host,
+          # as deploy/ci/k3d-install.sh does (#305).
+          ports=()
+          for p in 443 8080; do
+            if ss -Htln "sport = :$p" | grep -q .; then
+              gw=$(docker network inspect bridge -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' | awk '{print $1}')
+              ports+=(-p "127.0.0.1:$p:$p@loadbalancer" -p "$gw:$p:$p@loadbalancer")
+            else
+              ports+=(-p "$p:$p@loadbalancer")
+            fi
+          done
           $K3D cluster create "$CLUSTER" --image docker.io/rancher/k3s:v1.31.5-k3s1 --servers 3 \
-            --k3s-arg "--disable=traefik@server:*" -p "443:443@loadbalancer" -p "8080:8080@loadbalancer" \
-            --wait --timeout 600s
+            --k3s-arg "--disable=traefik@server:*" "${ports[@]}" --wait --timeout 600s
           kubectl get nodes -o wide
+      - name: Build and import the images of this commit
+        run: deploy/ci/cloud/runner.sh build
       - name: Install with values-ha.yaml on the existing cluster
         run: deploy/ci/cloud/runner.sh install || { ci/scripts/k3d-diagnostics.sh existing-cluster; exit 1; }
       - name: Live flows A and C and the drills

@@ -29,7 +29,7 @@
 #                                       $CI_REGISTRY_IMAGE/targets, pushing only from protected refs;
 #                                       empty: always build; TARGETS_PUSH=0|1 overrides)
 #
-# Needs docker, k3d, helm, kubectl, go, python3, curl and Node.js (20.19 or
+# Needs docker, k3d (not with CLUSTER_KIND=k3s), helm, kubectl, go, python3, curl and Node.js (20.19 or
 # later, with npm) for the portal build. Before the cluster is
 # created it runs helm lint and the chart tests in deploy/ (go test).
 #
@@ -94,10 +94,15 @@ IMAGE_TAG=${IMAGE_TAG:-ci}
 # K3S_MIN_NODES ready nodes, Traefik disabled and ServiceLB on, whose
 # ports 443 and 8080 reach this host as 127.0.0.1 (a TCP load balancer in
 # front of the nodes, or k3d's), and images under IMAGE_REPO that the nodes
-# can pull (or that are already on them).
+# can pull (or that are already on them). It changes the cluster's CoreDNS
+# (configure_cluster_dns, kube-system/coredns-custom) like on k3d, so use it
+# only on a cluster made for the test (deploy/ci/cloud/gcp-three-node.sh).
 CLUSTER_KIND=${CLUSTER_KIND:-k3d}
 case "$CLUSTER_KIND" in k3d|k3s) ;; *) echo "CLUSTER_KIND must be k3d or k3s" >&2; exit 2 ;; esac
 K3S_MIN_NODES=${K3S_MIN_NODES:-3}
+# Tag of the sample target images (zeroray/target-*) that sample_target_images
+# builds and the ray Compose files start (deploy/ci/e2e-ray.sh).
+TARGET_TAG=${TARGET_TAG:-$IMAGE_TAG}
 # Repository prefix of the ZeroRay images (controlplane, dataplane,
 # acme-ca, ray): zeroray (the local build) or, with CLUSTER_KIND=k3s, a
 # registry such as ghcr.io/zerorayhq/zeroray with IMAGE_TAG a release
@@ -341,13 +346,13 @@ sample_target_images() {
     remote="$registry/target-$b:$tag"
     if [[ -n "$registry" ]] && docker pull -q "$remote" >/dev/null 2>&1; then
       log "sample target $b: pulled $remote"
-      docker tag "$remote" "zeroray/target-$b:$IMAGE_TAG"
+      docker tag "$remote" "zeroray/target-$b:$TARGET_TAG"
       continue
     fi
-    log "building zeroray/target-$b:$IMAGE_TAG${registry:+ ($remote not in the registry)}"
-    docker build -q -f "$ROOT/deploy/targets/Dockerfile" --target "$b" -t "zeroray/target-$b:$IMAGE_TAG" "$ROOT/deploy/targets" >/dev/null
+    log "building zeroray/target-$b:$TARGET_TAG${registry:+ ($remote not in the registry)}"
+    docker build -q -f "$ROOT/deploy/targets/Dockerfile" --target "$b" -t "zeroray/target-$b:$TARGET_TAG" "$ROOT/deploy/targets" >/dev/null
     if [[ -n "$registry" && "$push" == "1" ]]; then
-      docker tag "zeroray/target-$b:$IMAGE_TAG" "$remote"
+      docker tag "zeroray/target-$b:$TARGET_TAG" "$remote"
       if docker push -q "$remote" >/dev/null 2>&1; then
         log "sample target $b: pushed $remote"
       else
@@ -1102,7 +1107,7 @@ check_ray_compose() {
   export ZERORAY_SERVER_CA_FILE="$WORK/dataplane-ca.crt"
   export_dataplane_ca "$ZERORAY_SERVER_CA_FILE"
   local helper="$ROOT/deploy/ci/e2e-ray.sh"
-  RAY_IMAGE="$IMAGE_REPO/ray:$IMAGE_TAG" ZERORAY_E2E_RAY_NAME=ci \
+  RAY_IMAGE="$IMAGE_REPO/ray:$IMAGE_TAG" TARGET_TAG=$TARGET_TAG ZERORAY_E2E_RAY_NAME=ci \
     ZERORAY_E2E_ENROLLMENT_TOKEN=ci-placeholder-token "$helper" start >"$WORK/compose-start.log" 2>&1 \
     || { cat "$WORK/compose-start.log" >&2; die "docker compose could not start the ray"; }
   sleep 15
@@ -1341,6 +1346,7 @@ ZERORAY_E2E_RAY_CMD=$ROOT/deploy/ci/e2e-ray.sh
 ZERORAY_E2E_RAY_STOP_CMD=$ROOT/deploy/ci/e2e-ray-stop.sh
 ZERORAY_SERVER_CA_FILE=$dir/dataplane-ca.crt
 RAY_IMAGE=$IMAGE_REPO/ray:$IMAGE_TAG
+TARGET_TAG=$TARGET_TAG
 ZERORAY_E2E_TARGET_HOST=target-web
 ZERORAY_E2E_TARGET_PORT=8080
 ZERORAY_E2E_REMOTE_TARGETS=ssh=target-ssh:22,telnet=target-telnet:23,vnc=target-vnc:5900,rdp=target-rdp:3389
@@ -1358,6 +1364,12 @@ ZERORAY_E2E_CONTROLPLANE_START_CMD=$ROOT/deploy/ci/e2e-controlplane-start.sh
 ZERORAY_E2E_DATAPLANE_KILL_CMD=$ROOT/deploy/ci/e2e-dataplane-kill.sh
 ZERORAY_E2E_DATAPLANE_REPLICAS=$(dataplane_want)
 ENV
+    # On an existing cluster the hooks (which source this script) need its
+    # kind and images, and run against a context that is not k3d-* on
+    # purpose: the cluster was made for the test (deploy/ci/cloud).
+    if [[ "$CLUSTER_KIND" == "k3s" ]]; then
+      printf 'CLUSTER_KIND=k3s\nIMAGE_REPO=%s\nIMAGE_TAG=%s\nZERORAY_E2E_HOOKS_ALLOW_ANY_CONTEXT=1\n' "$IMAGE_REPO" "$IMAGE_TAG" >> "$tmp"
+    fi
     # Scrape hook of the metrics check (test/e2e/metrics_test.go, FR-MON-05).
     echo "ZERORAY_E2E_SCRAPE_CMD=$ROOT/ci/scripts/k3d-scrape-metrics.sh" >> "$tmp"
     # Log hook of the request ID check (test/e2e/requestid_test.go, FR-MON-01).

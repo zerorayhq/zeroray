@@ -362,11 +362,11 @@ Ubuntu 22.04 or 24.04 LTS:
      -f my-values.yaml -f values-ha.yaml --timeout 10m
    ```
 
-   It runs three data plane replicas, one per node, behind K3s ServiceLB with `externalTrafficPolicy: Local`
+   It runs three data plane replicas, one per node (a topology spread constraint), behind K3s ServiceLB with `externalTrafficPolicy: Local`
    (the client address is kept), a PodDisruptionBudget of two, and a three-instance PostgreSQL cluster with
    synchronous replication and automatic failover.
 4. **Load balancer or DNS.** Send `portal.`, `tunnel.` and `*.<base-domain>` on TCP 443 to all three nodes,
-   with a health check on TCP 443: with `Local`, a node whose data plane replica is not ready refuses the
+   with a health check on TCP 443: with `Local`, a node whose data plane replica is not ready drops the
    connection instead of forwarding it. A TCP load balancer that adds no PROXY header, or DNS with health
    checks, both work.
 5. **Rays.** Give every ray at least three tunnels (`ZERORAY_RAY_TUNNELS=3`), so that every replica balances

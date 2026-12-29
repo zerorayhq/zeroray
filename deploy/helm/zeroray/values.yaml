@@ -559,6 +559,9 @@ dataplane:
   tolerations: []
   # Empty means: prefer spreading replicas over nodes.
   affinity: {}
+  # Pod topologySpreadConstraints, rendered as given; values-ha.yaml uses
+  # them to keep one replica per node.
+  topologySpreadConstraints: []
 
 # Opt-in scraping of the observability listener (/metrics, /readyz,
 # /healthz; api/spec/observability.md section 1). Off: the listener stays on

@@ -25,7 +25,7 @@
 
 dataplane:
   # One replica per node: losing a node drops only the connections of its
-  # replica (NFR-HA-01). The chart prefers spreading the replicas over nodes.
+  # replica (NFR-HA-01).
   replicas: 3
   # Give every ray at least three tunnels (ZERORAY_RAY_TUNNELS=3), so that
   # each replica balances over every ray of a group (docs/operations/rays.md,
@@ -33,13 +33,24 @@ dataplane:
   service:
     # K3s ServiceLB publishes 443 on every node. Local keeps the client's
     # address (policies, audit, rate limits) and sends traffic only to the
-    # replica on the entry node, so a node without a ready replica refuses
+    # replica on the entry node, so a node without a ready replica drops
     # the connection: point the load balancer or DNS at all three nodes with
     # a health check on TCP 443 (ADR-0059).
     type: LoadBalancer
     externalTrafficPolicy: Local
   podDisruptionBudget:
     minAvailable: 2
+  # One replica per node at most (a rolling update's extra replica may join a
+  # node for its duration): losing a node then takes one replica, not two.
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: DoNotSchedule
+      labelSelector:
+        matchLabels:
+          app.kubernetes.io/name: zeroray
+          app.kubernetes.io/component: dataplane
+      matchLabelKeys: [pod-template-hash]
 
 database:
   bundled:
