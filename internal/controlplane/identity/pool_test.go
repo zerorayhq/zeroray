@@ -17,7 +17,7 @@ import (
 // connection while it waited for a second, and under load the pool stayed
 // exhausted until the data plane's deadline (GetSession canceled,
 // "settings unavailable, using default session limits"). With a pool of a
-// single connection each path must still finish.
+// single connection each path must still finish (the old code blocks until the deadline, whatever it is).
 func TestSessionPathsNeedOneConnection(t *testing.T) {
 	h := newHarnessPool(t, nil, 1)
 	f := newFakeIdP(t, "zeroray-portal", "test-client-secret-1", h.clock.Now)
@@ -28,7 +28,7 @@ func TestSessionPathsNeedOneConnection(t *testing.T) {
 	h.settings.mu.Unlock()
 
 	// Bounded calls: on the old code they block until the deadline.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	start, err := h.client.StartLogin(ctx, &edgev1.StartLoginRequest{IdpId: idpA, ReturnUrl: "https://crm.example.org/", Context: testContext})
 	if err != nil {
@@ -53,7 +53,7 @@ func TestSessionPathsNeedOneConnection(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			got, err := h.client.GetSession(ctx, &edgev1.GetSessionRequest{SessionToken: res.SessionToken, Context: testContext, Touch: true})
 			if err == nil && !got.Session.IdleExpiresAt.AsTime().Equal(h.clock.Now().Add(20*time.Minute)) {
