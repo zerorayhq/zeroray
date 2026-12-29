@@ -276,7 +276,26 @@ load() {
   local rc=${PIPESTATUS[0]}
   "$KUBECTL" top nodes > "$RESULTS/load-top-nodes.txt" 2>&1 || true
   "$KUBECTL" top pods -A > "$RESULTS/load-top-pods.txt" 2>&1 || true
-  [[ "$rc" == "0" ]] || die "load test did not pass (exit $rc, load-report.md)"
+  [[ "$rc" == "0" ]] && return 0
+  # A scaled-down run (the nightly job) never passes the NFR-PERF-01 sizing
+  # check by design. LOAD_SCALED_DOWN=1 accepts exactly that: every other
+  # check of the report must pass, and the sizing row is the only failure.
+  if [[ "${LOAD_SCALED_DOWN:-0}" == "1" && "$rc" == "1" ]] && scaled_down_ok "$RESULTS/load-report.md"; then
+    log "scaled-down load run: every check but the NFR-PERF-01 sizing passed"
+    return 0
+  fi
+  die "load test did not pass (exit $rc, load-report.md)"
+}
+
+# scaled_down_ok REPORT: the check table has rows, every row but the sizing
+# row ends in "pass", and the sizing row is present.
+scaled_down_ok() {
+  awk -F'|' '
+    /^\| (Check|---)/ { next }
+    /^\| / { n++; name=$2; res=$5; gsub(/^ +| +$/, "", name); gsub(/[ *]/, "", res)
+      if (name == "NFR-PERF-01 sizing") { sizing=1; next }
+      if (res != "pass") bad=1 }
+    END { exit !(n > 1 && sizing && !bad) }' "$1"
 }
 
 collect() {

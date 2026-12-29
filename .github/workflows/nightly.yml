@@ -596,6 +596,8 @@ jobs:
       LOAD_APPS: "10"
       LOAD_RAYS: "5"
       LOAD_DURATION: 2m
+      # Below the NFR-PERF-01 sizing on purpose: only the sizing check may fail.
+      LOAD_SCALED_DOWN: "1"
     steps:
       - name: Free disk space
         run: |
