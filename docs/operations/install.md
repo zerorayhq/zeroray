@@ -373,7 +373,10 @@ Ubuntu 22.04 or 24.04 LTS:
    not enough: with `Local`, ServiceLB still accepts on a node without a ready replica and forwards to a
    replica on another node through a node address, so the session's client address changes and its
    requests are re-authorized, and fail, on every switch. A TCP load balancer that adds no PROXY header,
-   or DNS with health checks, both work. `deploy/ci/cloud/runner.sh` shows the HAProxy settings.
+   or DNS with health checks, both work. Let the load balancer also close the connections of a node it
+   marks down (HAProxy: `on-marked-down shutdown-sessions`): connections opened in the seconds before
+   the check noticed the lost replica keep the node address as client address until they close.
+   `deploy/ci/cloud/runner.sh` shows the HAProxy settings.
 5. **Rays.** Give every ray at least three tunnels (`ZERORAY_RAY_TUNNELS=3`), so that every replica balances
    over every ray of a group ([rays.md](rays.md#how-rays-work)).
 

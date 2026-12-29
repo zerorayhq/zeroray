@@ -95,6 +95,11 @@ setup() {
   sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker.io docker-compose-v2 docker-buildx make haproxy python3-yaml jq git curl >/dev/null
   sudo usermod -aG docker "$USER"
+  # Every ray of the load test is a Compose project with a network of its
+  # own; Docker's default pools run out after about 30 (LOAD_RAYS is 50).
+  # 10.200.0.0/14 in /24s leaves the run's subnet 10.240.0.0/24 alone.
+  printf '%s\n' '{"default-address-pools":[{"base":"10.200.0.0/14","size":24}]}' | sudo tee /etc/docker/daemon.json >/dev/null
+  sudo systemctl restart docker
   # The image Dockerfiles need BuildKit (RUN --mount).
   sudo docker buildx version >/dev/null || die "docker buildx is missing"
   local tmp; tmp=$(mktemp -d)
@@ -129,7 +134,11 @@ setup() {
   local ip servers443="" servers8080="" i=0
   for ip in $NODE_IPS; do
     i=$((i + 1))
-    servers443+="    server node$i $ip:443 check inter 2s fall 2 rise 2"$'\n'
+    # on-marked-down shutdown-sessions: connections opened in the seconds
+    # before a node is marked down went through it to a replica elsewhere
+    # with a node address as client address; closing them makes the
+    # clients reconnect through a healthy node (haproxy_local_health).
+    servers443+="    server node$i $ip:443 check inter 1s fall 2 rise 2 on-marked-down shutdown-sessions"$'\n'
     servers8080+="    server node$i $ip:8080 check inter 2s fall 2 rise 2"$'\n'
   done
   sudo tee /etc/haproxy/haproxy.cfg >/dev/null <<CFG
