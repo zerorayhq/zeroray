@@ -203,11 +203,12 @@ install_zeroray() {
   log "installing $IMAGE_REPO:$IMAGE_TAG with values-ha.yaml on $("$KUBECTL" config current-context)"
   # The bundled Keycloak and MinIO of values-k3d.yaml stay: test
   # dependencies. values-ha.yaml switches the data plane to three replicas
-  # behind ServiceLB with externalTrafficPolicy Local and the database to
+  # behind ServiceLB with externalTrafficPolicy Local (HA_EXTRA_VALUES: further
+  # values files after it) and the database to
   # CloudNativePG (K3D_DATABASE installs the operator).
   CLUSTER_KIND=k3s IMAGE_REPO=$IMAGE_REPO IMAGE_TAG=$IMAGE_TAG TOUR_KIT=0 BACKUP_DRILL=0 \
     KEEP_CLUSTER=1 E2E_ENV_FILE=$E2E_ENV_FILE K3D_DATABASE=cloudnativepg \
-    EXTRA_VALUES="$ROOT/deploy/helm/zeroray/values-ha.yaml" KEYCLOAK_EXTRA_SOURCES=${LB_IP:-} \
+    EXTRA_VALUES="$ROOT/deploy/helm/zeroray/values-ha.yaml ${HA_EXTRA_VALUES:-}" KEYCLOAK_EXTRA_SOURCES=${LB_IP:-} \
     "$ROOT/deploy/ci/k3d-install.sh" 2>&1 | tee "$RESULTS/install.log"
   [[ "${PIPESTATUS[0]}" == "0" ]] || die "install failed (install.log)"
 }
@@ -232,7 +233,13 @@ verify() {
     ZERORAY_E2E_DRILLS=1 go test -count=1 -timeout 60m -v \
       -run 'TestFlowA_|TestFlowC_|TestDrill_DataPlaneReplicaLoss|TestDrill_DatabasePrimaryLoss|TestDrill_ControlPlaneUnreachable' \
       ./test/e2e/ ) 2>&1 | tee "$RESULTS/verify.log"
-  [[ "${PIPESTATUS[0]}" == "0" ]] || die "end-to-end flows or drills failed (verify.log)"
+  [[ "${PIPESTATUS[0]}" == "0" ]] && return 0
+  # The job log is all a reader of a failed CI run gets: the data plane pods,
+  # their recent events and endpoints.
+  "$KUBECTL" get pods -A -o wide -l app.kubernetes.io/component=dataplane || true
+  "$KUBECTL" get endpointslices -A -l kubernetes.io/service-name=zeroray-dataplane-edge -o wide || true
+  "$KUBECTL" get events -A --sort-by=.lastTimestamp | tail -n 40 || true
+  die "end-to-end flows or drills failed (verify.log)"
 }
 
 # metrics_forwards <namespace> <component> <first port>: a port-forward to
