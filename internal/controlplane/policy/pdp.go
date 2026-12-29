@@ -870,7 +870,7 @@ func (p *PDP) renewAfter(iat, exp time.Time, capped bool) time.Time {
 	}
 	j := p.jitter
 	if j == nil {
-		j = func(n time.Duration) time.Duration { return rand.N(n) }
+		j = func(n time.Duration) time.Duration { return rand.N(n) } // #nosec G404 -- renewal jitter, not security relevant.
 	}
 	d := j(renewJitter)
 	if d < 0 || d >= renewJitter {
