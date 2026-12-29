@@ -85,6 +85,30 @@ func GetApplication(ctx context.Context, q Querier, id string, forUpdate bool) (
 	return scanApplication(q.QueryRow(ctx, sql, id))
 }
 
+// GetApplicationWithClock is GetApplication (without a row lock) that
+// also returns now() of the reading statement: a database clock reading
+// taken before the statement reads the application, as a separate
+// SELECT now() before it would be, in the same round trip (ADR-0050
+// decision 5 as amended by ADR-0089 decision 3).
+func GetApplicationWithClock(ctx context.Context, q Querier, id string) (Application, time.Time, error) {
+	var at time.Time
+	if !ValidID(id) {
+		return Application{}, at, ErrNotFound
+	}
+	a, err := scanApplication(clockRow{Row: q.QueryRow(ctx, `SELECT now(), `+applicationColumns+` FROM applications WHERE id = $1`, id), at: &at})
+	return a, at, err
+}
+
+// clockRow scans a leading now() column into at.
+type clockRow struct {
+	pgx.Row
+	at *time.Time
+}
+
+func (r clockRow) Scan(dest ...any) error {
+	return r.Row.Scan(append([]any{r.at}, dest...)...)
+}
+
 // ApplicationFilter narrows ListApplications.
 type ApplicationFilter struct {
 	Protocol   string

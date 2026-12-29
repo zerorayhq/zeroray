@@ -147,6 +147,8 @@ func (s *Server) UpdateSettings(ctx context.Context, req adminapi.UpdateSettings
 		}
 		return adminaudit.Append(ctx, tx, ev)
 	})
+	// Also after a failed commit, whose outcome may be unknown.
+	s.settings().invalidate()
 	if err != nil {
 		return nil, err
 	}
