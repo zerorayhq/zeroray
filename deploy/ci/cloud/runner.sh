@@ -143,8 +143,9 @@ defaults
     timeout check 2s
     timeout client 1h
     timeout server 1h
-    # A node whose data plane replica is not ready drops the connection
-    # (externalTrafficPolicy Local): try another node instead.
+    # A connection to a node that fails (a node or replica going away
+    # between two checks) is tried on another node. The 443 backend checks
+    # the healthCheckNodePort once it is installed (haproxy_local_health).
     retries 2
     option redispatch
 frontend https
@@ -211,6 +212,28 @@ install_zeroray() {
     EXTRA_VALUES="$ROOT/deploy/helm/zeroray/values-ha.yaml ${HA_EXTRA_VALUES:-}" KEYCLOAK_EXTRA_SOURCES=${LB_IP:-} \
     "$ROOT/deploy/ci/k3d-install.sh" 2>&1 | tee "$RESULTS/install.log"
   [[ "${PIPESTATUS[0]}" == "0" ]] || die "install failed (install.log)"
+  haproxy_local_health
+}
+
+# haproxy_local_health: with externalTrafficPolicy Local, a TCP check on 443
+# cannot tell a node without a ready data plane replica: ServiceLB still
+# accepts there and forwards to a replica on another node through a node
+# address, so the data plane sees the session's client address change and
+# re-authorizes it on every switch (seen in the existing-cluster job's
+# replica-loss drill). kube-proxy answers GET /healthz on the Service's
+# healthCheckNodePort with 200 only on a node with a ready local replica, so
+# the 443 backend checks that. Nothing to do without this script's HAProxy.
+haproxy_local_health() {
+  grep -qs '^backend nodes443' /etc/haproxy/haproxy.cfg || return 0
+  local port
+  port=$("$KUBECTL" -n zeroray-dataplane get service zeroray-dataplane -o jsonpath='{.spec.healthCheckNodePort}')
+  [[ "$port" =~ ^[0-9]+$ ]] || die "the data plane Service has no healthCheckNodePort (externalTrafficPolicy Local?)"
+  log "HAProxy: 443 backend checks GET /healthz on port $port (healthCheckNodePort)"
+  sudo sed -i -E \
+    -e '/^backend nodes443$/a\    option httpchk GET /healthz' \
+    -e "/^    server node[0-9]+ [0-9.]+:443 /s/ check / check port $port /" /etc/haproxy/haproxy.cfg
+  sudo haproxy -c -q -f /etc/haproxy/haproxy.cfg || die "HAProxy rejects its configuration"
+  sudo systemctl reload haproxy
 }
 
 e2e_env() {

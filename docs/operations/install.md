@@ -368,9 +368,13 @@ Ubuntu 22.04 or 24.04 LTS:
    (the client address is kept), a PodDisruptionBudget of two, and a three-instance PostgreSQL cluster with
    synchronous replication and automatic failover.
 4. **Load balancer or DNS.** Send `portal.`, `tunnel.` and `*.<base-domain>` on TCP 443 to all three nodes,
-   with a health check on TCP 443: with `Local`, a node whose data plane replica is not ready drops the
-   connection instead of forwarding it. A TCP load balancer that adds no PROXY header, or DNS with health
-   checks, both work.
+   with a health check on the data plane Service's health check port
+   (`kubectl -n zeroray-dataplane get service zeroray-dataplane -o jsonpath='{.spec.healthCheckNodePort}'`):
+   `GET /healthz` there answers 200 only on a node with a ready data plane replica. A check on TCP 443 is
+   not enough: with `Local`, ServiceLB still accepts on a node without a ready replica and forwards to a
+   replica on another node through a node address, so the session's client address changes and its
+   requests are re-authorized, and fail, on every switch. A TCP load balancer that adds no PROXY header,
+   or DNS with health checks, both work. `deploy/ci/cloud/runner.sh` shows the HAProxy settings.
 5. **Rays.** Give every ray at least three tunnels (`ZERORAY_RAY_TUNNELS=3`), so that every replica balances
    over every ray of a group ([rays.md](rays.md#how-rays-work)).
 

@@ -598,6 +598,8 @@ jobs:
       LOAD_DURATION: 2m
       # Below the NFR-PERF-01 sizing on purpose: only the sizing check may fail.
       LOAD_SCALED_DOWN: "1"
+      # Cluster behind k3d's load balancer (see the cluster step).
+      HA_EXTRA_VALUES: ${{ github.workspace }}/deploy/ci/nightly/values-k3d-three-servers.yaml
     steps:
       - name: Free disk space
         run: |
@@ -619,14 +621,19 @@ jobs:
           # A port that something on the runner already holds (a proxy on
           # 127.0.0.2:443 on some hosted runners) is published on 127.0.0.1
           # and on the Docker bridge gateway, where the rays reach the host,
-          # as deploy/ci/k3d-install.sh does (#305).
+          # as deploy/ci/k3d-install.sh does (#305). k3d's load balancer
+          # forwards to the first server only and the data plane Service
+          # uses Cluster (HA_EXTRA_VALUES), as every k3d install does
+          # (ADR-0059 amendment): the load balancer has no health checks, so
+          # with Local and entry on every node a replica loss made one
+          # session's client address change between connections.
           ports=()
           for p in 443 8080; do
             if ss -Htln "sport = :$p" | grep -q .; then
               gw=$(docker network inspect bridge -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' | awk '{print $1}')
-              ports+=(-p "127.0.0.1:$p:$p@loadbalancer" -p "$gw:$p:$p@loadbalancer")
+              ports+=(-p "127.0.0.1:$p:$p@server:0" -p "$gw:$p:$p@server:0")
             else
-              ports+=(-p "$p:$p@loadbalancer")
+              ports+=(-p "$p:$p@server:0")
             fi
           done
           $K3D cluster create "$CLUSTER" --image docker.io/rancher/k3s:v1.31.5-k3s1 --servers 3 \
