@@ -362,7 +362,9 @@ Ubuntu 22.04 or 24.04 LTS:
      -f my-values.yaml -f values-ha.yaml --timeout 10m
    ```
 
-   It runs three data plane replicas, one per node (a topology spread constraint), behind K3s ServiceLB with `externalTrafficPolicy: Local`
+   It runs three data plane replicas, one per node (a topology spread constraint: while a node is down or
+   drained, the third replica waits as Pending and two serve; with fewer than three schedulable nodes
+   `helm upgrade --wait` does not finish), behind K3s ServiceLB with `externalTrafficPolicy: Local`
    (the client address is kept), a PodDisruptionBudget of two, and a three-instance PostgreSQL cluster with
    synchronous replication and automatic failover.
 4. **Load balancer or DNS.** Send `portal.`, `tunnel.` and `*.<base-domain>` on TCP 443 to all three nodes,

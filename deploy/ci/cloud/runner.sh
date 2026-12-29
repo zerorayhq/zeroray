@@ -93,8 +93,10 @@ setup() {
   [[ -n "${NODE_IPS:-}" ]] || die "setup needs NODE_IPS"
   log "packages"
   sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker.io docker-compose-v2 haproxy python3-yaml jq git curl >/dev/null
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker.io docker-compose-v2 docker-buildx make haproxy python3-yaml jq git curl >/dev/null
   sudo usermod -aG docker "$USER"
+  # The image Dockerfiles need BuildKit (RUN --mount).
+  sudo docker buildx version >/dev/null || die "docker buildx is missing"
   local tmp; tmp=$(mktemp -d)
   local go_version
   go_version=$(sed -n 's/^toolchain go//p' "$ROOT/go.mod")
