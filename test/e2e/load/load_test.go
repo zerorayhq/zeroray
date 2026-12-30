@@ -73,8 +73,9 @@ func TestReportResult(t *testing.T) {
 	full := func() *Report {
 		return &Report{Sessions: SizingSessions, Apps: SizingApps, Rays: SizingRays, Users: 50,
 			Duration: 100 * time.Second, Think: time.Second, Scheduled: 50000, Requests: 50000,
-			AddedP95: 12 * time.Millisecond, DecisionP95: 3 * time.Millisecond,
-			Thresholds: Thresholds{MaxErrorRate: 0.001, AddedLatencyP95: 20 * time.Millisecond, DecisionP95: 10 * time.Millisecond}}
+			AddedP95: 12 * time.Millisecond, EvaluationP95: time.Millisecond, DecisionP95: 30 * time.Millisecond,
+			Thresholds: Thresholds{MaxErrorRate: 0.001, AddedLatencyP95: 20 * time.Millisecond,
+				EvaluationP95: 10 * time.Millisecond, DecisionP95: 50 * time.Millisecond}}
 	}
 	if r := full(); r.Result() != "pass" {
 		t.Errorf("complete run: %s", r.Result())

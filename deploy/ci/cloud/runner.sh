@@ -25,7 +25,7 @@
 #                       control plane unreachable (NFR-HA-02)
 #   runner.sh load      the load test at the NFR-PERF-01 sizing
 #                       (test/e2e/cmd/loadtest) with the data plane's and the
-#                       control plane's histograms (NFR-PERF-02, NFR-PERF-03)
+#                       control plane's histograms (NFR-PERF-02, NFR-PERF-03, NFR-PERF-04)
 #   runner.sh collect   nodes, pods, resource use and the Helm values into RESULTS
 #
 # The nightly job existing-cluster runs install, verify and a small load on
