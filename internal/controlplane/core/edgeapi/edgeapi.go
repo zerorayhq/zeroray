@@ -308,6 +308,11 @@ func (s *TunnelRegistryService) ReportTunnels(stream edgev1.TunnelRegistryServic
 			ReplicaID: replica, PeerAddress: edgelink.PeerAddress(ctx), Report: raw, ControlPlaneReplica: s.Replica,
 			ConfigRevision: req.GetConfigRevision(),
 		}); err != nil {
+			if errors.Is(err, store.ErrTunnelReportUnannounced) {
+				// The row exists: expire it at stream end as usual
+				// (section 6.2 grace), not only after TunnelReportMaxAge.
+				stored = true
+			}
 			return unavailable("edgeapi: tunnel report not stored")
 		}
 		stored = true

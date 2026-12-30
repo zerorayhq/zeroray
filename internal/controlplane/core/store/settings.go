@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"math"
 	"time"
 
@@ -82,9 +84,16 @@ func PutTunnelReport(ctx context.Context, q Querier, r TunnelReport) error {
 		r.ReplicaID, r.PeerAddress, r.Report, r.ControlPlaneReplica, int64(min(r.ConfigRevision, math.MaxInt64))); err != nil {
 		return err
 	}
-	_, err := q.Exec(ctx, `SELECT nextval('tunnel_map_generation'), pg_notify($1, $2)`, TunnelChannel, r.ReplicaID)
-	return err
+	if _, err := q.Exec(ctx, `SELECT nextval('tunnel_map_generation'), pg_notify($1, $2)`, TunnelChannel, r.ReplicaID); err != nil {
+		return fmt.Errorf("%w: %w", ErrTunnelReportUnannounced, err)
+	}
+	return nil
 }
+
+// ErrTunnelReportUnannounced is returned by PutTunnelReport when the report
+// was stored but the new map generation and its notification failed; the
+// periodic rebuild distributes the stored report.
+var ErrTunnelReportUnannounced = errors.New("store: tunnel report stored, map generation not announced")
 
 // DeleteStaleTunnelReports removes reports older than maxAge and reports
 // whether any row was removed (the map generation is then bumped).
