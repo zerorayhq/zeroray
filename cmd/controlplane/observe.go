@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/status"
@@ -237,4 +238,21 @@ func newControlPlaneMetrics(reg prometheus.Registerer) *metrics.ControlPlane {
 		skip[n] = true
 	}
 	return metrics.NewControlPlane(skipRegisterer{reg: reg, skip: skip})
+}
+
+// poolStats copies the statistics of the control plane's database pool
+// into WS10's pool collector (#409).
+func poolStats(st *pgxpool.Stat) metrics.PoolStats {
+	return metrics.PoolStats{
+		AcquireCount:         st.AcquireCount(),
+		AcquireDuration:      st.AcquireDuration(),
+		EmptyAcquireCount:    st.EmptyAcquireCount(),
+		EmptyAcquireWaitTime: st.EmptyAcquireWaitTime(),
+		CanceledAcquireCount: st.CanceledAcquireCount(),
+		AcquiredConns:        st.AcquiredConns(),
+		IdleConns:            st.IdleConns(),
+		ConstructingConns:    st.ConstructingConns(),
+		TotalConns:           st.TotalConns(),
+		MaxConns:             st.MaxConns(),
+	}
 }
