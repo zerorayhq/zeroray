@@ -88,3 +88,21 @@ a health message changes only the health time and the open stream count, which n
   plane stores changes would cut the remaining read load further; that is a data plane (WS4) change and is
   not part of this decision.
 - No contract in `api/` or `internal/contracts/` changes.
+
+## Amendment of 2026-12-30: open stream counts wait for the refresh
+
+The fourth three-node load run (#409, 500 sessions) showed that the tunnel report skip hardly worked under load:
+the open stream count of some tunnel changes with nearly every request, so about 10 reports a second were still
+stored, each rewriting the whole report (mostly its TOAST rows). They made up about 56% of the WAL records in the
+measured phase.
+
+The tunnel registry service now treats a report whose only change is an open stream count like an unchanged
+one: it is stored with the next refresh (`DefaultTunnelReportRefresh`, 4 s), and that store carries the current
+counts. A change of a tunnel's state, status, membership, ray, group or connection time is still stored at
+once.
+
+The counts in the tunnel map are a load hint: peer relay orders the other replicas by them (ADR-0039 decision
+5), and the Admin API shows them for a ray. Each replica balances its own new streams over its own tunnels with
+the counts from the rays' health messages (section 5.4), which this amendment does not touch. A stored count can
+now be up to the refresh plus one report interval (14 s) old; for a hint that orders relay candidates this is
+acceptable, and the first candidate still has to answer the relay. No contract changes.
