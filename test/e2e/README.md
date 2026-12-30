@@ -139,7 +139,7 @@ point of view:
   plane goes away. For the outage hold (5 minutes by default) the session keeps reaching that application, while a
   new login and the session's first request to a second application fail closed. After the control plane returns,
   a new login works again.
-- `TestDrill_DataPlaneReplicaLoss` (NFR-HA-01): one session sends requests over eight kept-alive connections,
+- `TestDrill_DataPlaneReplicaLoss` (NFR-HA-01): one session sends requests over 24 kept-alive connections,
   which the load balancer spreads over the replicas, and one replica is killed. At least one connection must carry
   on without an error or a reconnect, at least one must break (otherwise the run is inconclusive: every connection
   was on the surviving replica, or the hook killed nothing), and every request later than 30 seconds after the kill
