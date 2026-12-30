@@ -18,7 +18,7 @@
 # the VNC target drops to "demo" before it starts the display.
 
 
-FROM docker.io/library/ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b AS base
+FROM docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS base
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 RUN useradd --create-home --shell /bin/bash --uid 1001 demo
 COPY --chmod=0555 target-entrypoint.sh /usr/local/bin/target-entrypoint
