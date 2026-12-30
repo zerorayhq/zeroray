@@ -102,7 +102,7 @@ spec:
       labels:
         {{- include "zeroray.labels" $labels | nindent 8 }}
       annotations:
-        checksum/realm: {{ $realm | sha256sum | trunc 16 }}
+        checksum/realm: {{ $realm | sha256sum | trunc 16 | quote }}
     spec:
       {{- include "zeroray.imagePullSecrets" . | nindent 6 }}
       automountServiceAccountToken: false

@@ -291,7 +291,7 @@ spec:
       labels:
         {{- include "zeroray.labels" $labels | nindent 8 }}
       annotations:
-        checksum/config: {{ print (toYaml $cfg) ($roots.pem | default "") | sha256sum | trunc 16 }}
+        checksum/config: {{ print (toYaml $cfg) ($roots.pem | default "") | sha256sum | trunc 16 | quote }}
     spec:
       {{- include "zeroray.imagePullSecrets" . | nindent 6 }}
       {{- if $k8sSecrets }}

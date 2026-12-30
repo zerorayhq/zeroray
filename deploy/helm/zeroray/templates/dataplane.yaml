@@ -167,7 +167,7 @@ spec:
         {{- include "zeroray.labels" $labels | nindent 8 }}
         {{ include "zeroray.networkRoleLabel" . }}: dataplane
       annotations:
-        checksum/config: {{ toYaml $cfg | sha256sum | trunc 16 }}
+        checksum/config: {{ toYaml $cfg | sha256sum | trunc 16 | quote }}
     spec:
       {{- include "zeroray.imagePullSecrets" . | nindent 6 }}
       automountServiceAccountToken: false
