@@ -21,8 +21,8 @@ The three-node run of `deploy/ci/cloud/gcp-three-node.sh up 24.04 load`, on main
 | Load | 500 sessions of 100 logged-in users (2,000 named users in the identity provider), 200 applications, 50 rays, one request per session per second for 10 minutes after warm-up |
 | Client | `test/e2e/cmd/loadtest` on the fourth VM (8 vCPU) |
 
-A clean install on Ubuntu 22.04 with the same script and drills passed on 2026-12-29 (an earlier commit, without
-the load test); the install on 24.04 passed in every run.
+A clean install on Ubuntu 22.04 of the same commit, with the same script and drills but without the load test,
+passed on 2026-12-30 (install 12 minutes).
 
 ### Results
 
