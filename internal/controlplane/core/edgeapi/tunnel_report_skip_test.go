@@ -21,8 +21,8 @@ import (
 // report which changes nothing in the tunnel map (only the observation time
 // and the tunnels' health times, as after every ray health message) is not
 // stored again and bumps no map generation, while every report still
-// reaches the component registry; a changed stream count is stored at once
-// (#409, ADR-0091).
+// reaches the component registry. A change of the open stream count alone
+// also waits for the refresh (#409, ADR-0091 amendment of 2026-12-30).
 func TestTunnelReportsSkipUnchanged_FR_CON_03_NFR_PERF_03(t *testing.T) {
 	ca := newCA(t)
 	dp := startDataPlane(t, ca, mtls.ID{Role: mtls.RoleDataPlane, Name: "dataplane-0"}, edgelink.ALPN)
@@ -74,8 +74,8 @@ func TestTunnelReportsSkipUnchanged_FR_CON_03_NFR_PERF_03(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if got := generation() - before; got != 2 {
-		t.Errorf("tunnel map generation advanced by %d for 5 reports with 2 distinct maps, want 2", got)
+	if got := generation() - before; got != 1 {
+		t.Errorf("tunnel map generation advanced by %d for 5 reports that differ only in health times and stream counts, want 1", got)
 	}
 	resp, err := s.CloseAndRecv()
 	if err != nil {
@@ -117,6 +117,81 @@ func storedReport(t *testing.T, ctx context.Context, cp *controlPlane) (uint64, 
 		}
 	}
 	return gen, &rep, time.Duration(age * float64(time.Second))
+}
+
+// TestTunnelReportStreamCountsOnRefresh_FR_CON_03_NFR_PERF_03 proves that
+// a report whose only change is the open stream count is not stored within
+// the refresh, and that the next store after the refresh carries the
+// current count, so peer relay's load hint is at most one refresh plus one
+// report interval old (ADR-0091 amendment of 2026-12-30).
+func TestTunnelReportStreamCountsOnRefresh_FR_CON_03_NFR_PERF_03(t *testing.T) {
+	const refresh = time.Second
+	ca := newCA(t)
+	dp := startDataPlane(t, ca, mtls.ID{Role: mtls.RoleDataPlane, Name: "dataplane-0"}, edgelink.ALPN)
+	cp := startControlPlaneRefresh(t, ca, refresh, dp.addr())
+	conn, _ := dp.link(t)
+	<-cp.dist.Ready()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	before, _, _ := storedReport(t, ctx, cp)
+	s, err := edgev1.NewTunnelRegistryServiceClient(conn).ReportTunnels(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitRegistry := func(n int) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			cp.states.mu.Lock()
+			got := len(cp.states.reports)
+			cp.states.mu.Unlock()
+			if got == n {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%d of %d reports reached the component registry", got, n)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	// start is before the first store and firstSeen after it, so the
+	// service's refresh clock (taken at the store) lies between them.
+	start := time.Now()
+	var firstSeen time.Time
+	for i, streams := range []uint32{1, 2, 3} {
+		if err := s.Send(tunnelReport(edgev1.TunnelState_TUNNEL_STATE_CONNECTED, streams)); err != nil {
+			t.Fatal(err)
+		}
+		waitRegistry(i + 1)
+		if i == 0 {
+			firstSeen = time.Now()
+		}
+	}
+	if time.Since(start) >= refresh {
+		t.Fatalf("3 reports took %s, longer than the %s refresh", time.Since(start), refresh)
+	}
+	gen, rep, _ := storedReport(t, ctx, cp)
+	if got := gen - before; got != 1 {
+		t.Errorf("3 reports differing only in stream counts within the refresh stored %d times, want 1", got)
+	}
+	if got := rep.GetTunnels()[0].GetOpenStreams(); got != 1 {
+		t.Errorf("stored open streams %d within the refresh, want 1 (the first report)", got)
+	}
+	time.Sleep(refresh - time.Since(firstSeen) + 250*time.Millisecond)
+	if err := s.Send(tunnelReport(edgev1.TunnelState_TUNNEL_STATE_CONNECTED, 4)); err != nil {
+		t.Fatal(err)
+	}
+	waitRegistry(4)
+	gen, rep, _ = storedReport(t, ctx, cp)
+	if got := gen - before; got != 2 {
+		t.Errorf("report after the refresh: %d stores in all, want 2", got)
+	}
+	if got := rep.GetTunnels()[0].GetOpenStreams(); got != 4 {
+		t.Errorf("stored open streams %d after the refresh, want the current 4", got)
+	}
+	if _, err := s.CloseAndRecv(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // TestTunnelReportRefreshKeepsGrace_FR_CON_03_NFR_HA_02 proves that an

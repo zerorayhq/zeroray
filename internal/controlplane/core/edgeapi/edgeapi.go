@@ -339,14 +339,19 @@ func (s *TunnelRegistryService) ReportTunnels(stream edgev1.TunnelRegistryServic
 }
 
 // sameTunnelMap reports whether two merged full reports differ only in
-// what nothing reads from the stored report: the observation time and the
-// tunnels' last health times.
+// what nothing reads from the stored report, the observation time and the
+// tunnels' last health times, or in the open stream counts. The counts are
+// a load hint for peer relay (ADR-0039 decision 5) and the Admin API, and
+// change with nearly every request under load; a count-only change is
+// stored with the next refresh, so a stored count is at most the refresh
+// plus one report interval old (ADR-0091 amendment of 2026-12-30).
 func sameTunnelMap(a, b *edgev1.ReportTunnelsRequest) bool {
 	strip := func(r *edgev1.ReportTunnelsRequest) *edgev1.ReportTunnelsRequest {
 		c := proto.Clone(r).(*edgev1.ReportTunnelsRequest)
 		c.ObservedAt = nil
 		for _, t := range c.Tunnels {
 			t.LastHealthAt = nil
+			t.OpenStreams = 0
 		}
 		return c
 	}
