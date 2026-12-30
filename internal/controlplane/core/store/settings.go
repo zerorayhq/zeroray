@@ -67,17 +67,16 @@ type TunnelReport struct {
 // PutTunnelReport stores the latest full tunnel state of a data plane
 // replica, bumps the tunnel map generation and announces it (ADR-0017).
 func PutTunnelReport(ctx context.Context, q Querier, r TunnelReport) error {
-	if _, err := q.Exec(ctx, `INSERT INTO dataplane_tunnel_reports (replica_id, peer_address, report, controlplane_replica, config_revision, updated_at)
+	// One statement, so one round trip and one commit: three autocommit
+	// statements each waited for a synchronous replica (#409).
+	_, err := q.Exec(ctx, `WITH put AS (
+	INSERT INTO dataplane_tunnel_reports (replica_id, peer_address, report, controlplane_replica, config_revision, updated_at)
 		VALUES ($1, $2, $3, $4, $5, now())
 		ON CONFLICT (replica_id) DO UPDATE SET peer_address = EXCLUDED.peer_address, report = EXCLUDED.report,
-			controlplane_replica = EXCLUDED.controlplane_replica, config_revision = EXCLUDED.config_revision, updated_at = now()`,
-		r.ReplicaID, r.PeerAddress, r.Report, r.ControlPlaneReplica, int64(min(r.ConfigRevision, math.MaxInt64))); err != nil {
-		return err
-	}
-	if _, err := q.Exec(ctx, `SELECT nextval('tunnel_map_generation')`); err != nil {
-		return err
-	}
-	_, err := q.Exec(ctx, `SELECT pg_notify($1, $2)`, TunnelChannel, r.ReplicaID)
+			controlplane_replica = EXCLUDED.controlplane_replica, config_revision = EXCLUDED.config_revision, updated_at = now()
+		RETURNING replica_id)
+	SELECT nextval('tunnel_map_generation'), pg_notify($6, replica_id) FROM put`,
+		r.ReplicaID, r.PeerAddress, r.Report, r.ControlPlaneReplica, int64(min(r.ConfigRevision, math.MaxInt64)), TunnelChannel)
 	return err
 }
 
