@@ -34,6 +34,11 @@ type Store struct {
 	appended prometheus.Counter
 	rejected prometheus.Counter
 
+	// Group commit metrics (#409); never nil, no-ops when not configured.
+	groupEvents    prometheus.Observer
+	groupQueueWait prometheus.Observer
+	groupCommit    prometheus.Observer
+
 	signer             contracts.CheckpointSigner
 	trustAnchors       func(context.Context) (*x509.CertPool, error)
 	checkpointInterval time.Duration
@@ -75,6 +80,15 @@ type Options struct {
 	// Metrics registers the store's own counter when AuditEvents is nil
 	// (tests and hosts without the WS10 metric set). Nil registers nothing.
 	Metrics prometheus.Registerer
+	// GroupEvents, GroupQueueWait and GroupCommit observe the group commit
+	// of Append (#409): events per group transaction, the seconds a
+	// caller's batch waited in the queue until its group started, and the
+	// seconds of a group transaction (acquiring the connection, the chain
+	// lock, the inserts and the commit). They come from WS10's metric set
+	// (metrics.ControlPlane.AuditGroup*); nil observes nothing.
+	GroupEvents    prometheus.Observer
+	GroupQueueWait prometheus.Observer
+	GroupCommit    prometheus.Observer
 
 	// Signer signs checkpoints (ADR-0009). Without it WriteCheckpoint
 	// returns ErrNoSigner and Run writes no checkpoints.
@@ -132,6 +146,9 @@ func New(pool *pgxpool.Pool, opts Options) (*Store, error) {
 		log:                log,
 		appended:           total.WithLabelValues(OutcomeSuccess),
 		rejected:           total.WithLabelValues(OutcomeFailure),
+		groupEvents:        observerOrNop(opts.GroupEvents),
+		groupQueueWait:     observerOrNop(opts.GroupQueueWait),
+		groupCommit:        observerOrNop(opts.GroupCommit),
 		signer:             opts.Signer,
 		trustAnchors:       opts.TrustAnchors,
 		checkpointInterval: opts.CheckpointInterval,
@@ -154,6 +171,17 @@ func New(pool *pgxpool.Pool, opts Options) (*Store, error) {
 		st.now = time.Now
 	}
 	return st, nil
+}
+
+type nopObserver struct{}
+
+func (nopObserver) Observe(float64) {}
+
+func observerOrNop(o prometheus.Observer) prometheus.Observer {
+	if o == nil {
+		return nopObserver{}
+	}
+	return o
 }
 
 // RejectedError reports the records of an Append batch that were not

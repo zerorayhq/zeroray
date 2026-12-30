@@ -156,6 +156,9 @@ func plugged(d pluginDeps) (Plugged, error) {
 	if d.cpMetrics != nil {
 		// WS10's metric set owns the counter (ADR-0030).
 		auditOpts.AuditEvents, auditOpts.Metrics = d.cpMetrics.AuditEvents, nil
+		auditOpts.GroupEvents = d.cpMetrics.AuditGroupEvents
+		auditOpts.GroupQueueWait = d.cpMetrics.AuditGroupQueueWait
+		auditOpts.GroupCommit = d.cpMetrics.AuditGroupCommit
 	}
 	auditStore, err := audit.New(d.pool, auditOpts)
 	if err != nil {

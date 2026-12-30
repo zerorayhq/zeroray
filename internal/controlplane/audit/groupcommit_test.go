@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
+
 	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
 )
 
@@ -190,4 +193,73 @@ func TestAppendGroupCommit(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// TestGroupCommitMetrics covers NFR-PERF-03 (#409): the group commit
+// observes the events of each group transaction, the queue wait of each
+// caller's batch and the time of each transaction, so a burst shows where
+// an append waited.
+func TestGroupCommitMetrics(t *testing.T) {
+	c := startCluster(t)
+	newHist := func(name string, buckets []float64) prometheus.Histogram {
+		return prometheus.NewHistogram(prometheus.HistogramOpts{Name: name, Buckets: buckets})
+	}
+	events := newHist("events", []float64{1, 2, 5, 10, 20, 50, 100})
+	wait := newHist("wait_seconds", prometheus.DefBuckets)
+	commit := newHist("commit_seconds", prometheus.DefBuckets)
+	db := c.newDBWith(t, func(o *Options) {
+		o.GroupEvents, o.GroupQueueWait, o.GroupCommit = events, wait, commit
+	})
+	var groups atomic.Int32
+	db.store.insertStep = func(int) {
+		if groups.Add(1) == 1 {
+			time.Sleep(100 * time.Millisecond) // let the others queue
+		}
+	}
+	const workers = 8
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if w > 0 {
+				time.Sleep(20 * time.Millisecond) // queue behind the first
+			}
+			r := accessEvent(t, "allow", time.Now(), "user-"+string(rune('a'+w)))
+			if err := db.store.Append(t.Context(), []*commonv1.AuditRecord{r}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	g := uint64(groups.Load())
+	ev, wt, cm := histogramOf(t, events), histogramOf(t, wait), histogramOf(t, commit)
+	if ev.GetSampleCount() != g || cm.GetSampleCount() != g {
+		t.Fatalf("observed %d group sizes and %d commits, want %d each", ev.GetSampleCount(), cm.GetSampleCount(), g)
+	}
+	if ev.GetSampleSum() != workers {
+		t.Errorf("group sizes sum to %v, want %d events", ev.GetSampleSum(), workers)
+	}
+	if g >= workers {
+		t.Errorf("%d groups for %d appends, want them grouped", g, workers)
+	}
+	if wt.GetSampleCount() != workers {
+		t.Errorf("observed %d queue waits, want one per append (%d)", wt.GetSampleCount(), workers)
+	}
+	// The appends queued behind the first group waited for its commit.
+	if wt.GetSampleSum() < 0.05 {
+		t.Errorf("queue waits sum to %vs, want the wait behind the first group", wt.GetSampleSum())
+	}
+	if cm.GetSampleSum() < 0.1 {
+		t.Errorf("commit times sum to %vs, want at least the held first group", cm.GetSampleSum())
+	}
+}
+
+func histogramOf(t *testing.T, h prometheus.Histogram) *dto.Histogram {
+	t.Helper()
+	var m dto.Metric
+	if err := h.Write(&m); err != nil {
+		t.Fatal(err)
+	}
+	return m.GetHistogram()
 }
