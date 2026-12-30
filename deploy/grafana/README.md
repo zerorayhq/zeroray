@@ -16,8 +16,8 @@ Prometheus and Grafana" in the [administrator guide](../../docs/manuals/admin-gu
   applications (`api/spec/observability.md` section 3.2, ADR-0077): the recent denials per application are
   on the admin UI dashboard, and allows, denials and sessions per application are in the audit log.
 - `zeroray-alerts.yaml`: Prometheus alerting rules for readiness, certificate expiry, open dashboard
-  issues, edge links and tunnels, the latency targets NFR-PERF-02 (20 ms) and NFR-PERF-03 (10 ms), error
-  ratio, webhook failures, SIEM backlog and recording failures. Load it through `rule_files`, or wrap the
+  issues, edge links and tunnels, the latency targets NFR-PERF-02 (20 ms) and NFR-PERF-04 (50 ms for the
+  whole policy decision, ADR-0093), error ratio, webhook failures, SIEM backlog and recording failures. Load it through `rule_files`, or wrap the
   `groups` in a `PrometheusRule` resource for the Prometheus Operator (the chart does this).
 - `metrics-after-event.yaml`: the metrics the dashboards and rules use that a scrape shows only after an
   event (a webhook call or verdict, a configured SIEM destination, a stream reject), with that event. Panels that

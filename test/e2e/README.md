@@ -17,7 +17,7 @@ flow A, and the requirement traceability report for gate M1 (NFR-QA-01). Design:
 | `cmd/e2eprepare/` | Prepares a live installation for the browser suite |
 | `cmd/tracereport/` | Traceability report: every requirement of a gate with its passing tests |
 | `traceability/` | Report logic and its tests |
-| `load/`, `cmd/loadtest/` | Load test at the NFR-PERF-01 sizing with the NFR-PERF-02 and NFR-PERF-03 checks |
+| `load/`, `cmd/loadtest/` | Load test at the NFR-PERF-01 sizing with the NFR-PERF-02, NFR-PERF-03 and NFR-PERF-04 checks |
 
 ## Simulated runs
 
@@ -216,7 +216,8 @@ requests. Requests do not follow redirects, so a session that loses its applicat
 | Achieved request rate | client | at least 95 % of sessions / think |
 | Error rate | client: failed, timed out and missed requests over all scheduled ones | at most 0.1 % |
 | Added latency p95 (NFR-PERF-02) | `zeroray_dataplane_http_request_duration_seconds` from `-dataplane-metrics`, difference between the scrapes before and after the measured phase | under 20 ms |
-| Policy decision p95 (NFR-PERF-03) | `zeroray_controlplane_policy_decision_duration_seconds` from `-controlplane-metrics` | under 10 ms |
+| Policy evaluation p95 (NFR-PERF-03) | phase `evaluate` of `zeroray_controlplane_policy_decision_phase_duration_seconds` from `-controlplane-metrics` | under 10 ms |
+| Policy decision p95 (NFR-PERF-04) | `zeroray_controlplane_policy_decision_duration_seconds` from `-controlplane-metrics`: the whole decision, including the session lookup, signing and the durable commit of the grant with its audit event | under 50 ms |
 | Sizing (NFR-PERF-01) | the run's own parameters | at least 500 sessions, 200 applications, 50 rays |
 
 The result is pass, incomplete or fail. A scaled-down run always fails the sizing check, so only a full-size run
@@ -226,8 +227,8 @@ bounds (20 ms falls in the 10 to 25 ms bucket of the contract), so a borderline 
 lists the client latency (p50, p95, p99), which includes the network and the target, and states that the 2,000
 named users of NFR-PERF-01 are not covered. With `-controlplane-metrics` it also prints the p95 of each
 decision phase (`zeroray_controlplane_policy_decision_phase_duration_seconds`: session, read, evaluate,
-previous_grant, sign, persist, ADR-0090) next to the NFR-PERF-03 check, for information only; it does not change
-the result.
+previous_grant, sign, persist, ADR-0090) under the check table, for information only; only the evaluate phase is
+a check (NFR-PERF-03). The two control plane limits follow the owner decision recorded in ADR-0093.
 
 Each login needs a fresh TOTP code, so the logins of one user run 30 seconds apart. Give many users in
 `ZERORAY_LOAD_USERS_FILE` (one `username:password` per line, all in the allowed group, never printed): with
