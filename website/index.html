@@ -497,6 +497,10 @@
         <p>Not without your own judgement. ZeroRay is pre-1.0, has not had an independent security audit and has not yet run in production anywhere. The feature set is implemented and covered by unit, contract, end-to-end and browser tests. A guided pilot is the safest way to find out whether it fits. See the <a href="security.html">security page</a>.</p>
       </details>
       <details>
+        <summary>How large an installation have you tested?</summary>
+        <p>Three Kubernetes nodes with 4 vCPUs and 16 GB each, Ubuntu 22.04 and 24.04: 500 concurrent sessions, 200 applications and 50 rays at 500 requests per second for ten minutes, with no failed request. ZeroRay added 0.5 ms per request at the 95th percentile, and a whole access decision, durably recorded, took 19 ms. Losing a data plane replica or the database primary is covered within 30 seconds; with the control plane down, open sessions keep working for at least five minutes. The single-server installation has no high availability. Machines, results and what the test does not cover are in the <a href="https://github.com/zerorayhq/zeroray/blob/main/docs/operations/limits.md">limits guide</a>.</p>
+      </details>
+      <details>
         <summary>Does ZeroRay make us NIS2 or DORA compliant?</summary>
         <p>No product does that on its own. ZeroRay helps you meet the access-control and logging duties those rules contain: controlled access for staff and third parties, multi-factor authentication through your identity provider, recordings and a verifiable audit log. It holds no certification.</p>
       </details>
