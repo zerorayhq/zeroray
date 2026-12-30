@@ -66,17 +66,23 @@ type TunnelReport struct {
 
 // PutTunnelReport stores the latest full tunnel state of a data plane
 // replica, bumps the tunnel map generation and announces it (ADR-0017).
+//
+// The upsert commits before the generation is drawn: nextval is not
+// transactional, so a generation drawn in the same transaction would be
+// visible to other replicas before the report it stands for, and they
+// could build two different maps under one generation (IF-4
+// TunnelMap.generation increases with every change). Two statements, so
+// two round trips and two commits; there were three before (#409,
+// ADR-0091). q must therefore not be a transaction.
 func PutTunnelReport(ctx context.Context, q Querier, r TunnelReport) error {
-	// One statement, so one round trip and one commit: three autocommit
-	// statements each waited for a synchronous replica (#409).
-	_, err := q.Exec(ctx, `WITH put AS (
-	INSERT INTO dataplane_tunnel_reports (replica_id, peer_address, report, controlplane_replica, config_revision, updated_at)
+	if _, err := q.Exec(ctx, `INSERT INTO dataplane_tunnel_reports (replica_id, peer_address, report, controlplane_replica, config_revision, updated_at)
 		VALUES ($1, $2, $3, $4, $5, now())
 		ON CONFLICT (replica_id) DO UPDATE SET peer_address = EXCLUDED.peer_address, report = EXCLUDED.report,
-			controlplane_replica = EXCLUDED.controlplane_replica, config_revision = EXCLUDED.config_revision, updated_at = now()
-		RETURNING replica_id)
-	SELECT nextval('tunnel_map_generation'), pg_notify($6, replica_id) FROM put`,
-		r.ReplicaID, r.PeerAddress, r.Report, r.ControlPlaneReplica, int64(min(r.ConfigRevision, math.MaxInt64)), TunnelChannel)
+			controlplane_replica = EXCLUDED.controlplane_replica, config_revision = EXCLUDED.config_revision, updated_at = now()`,
+		r.ReplicaID, r.PeerAddress, r.Report, r.ControlPlaneReplica, int64(min(r.ConfigRevision, math.MaxInt64))); err != nil {
+		return err
+	}
+	_, err := q.Exec(ctx, `SELECT nextval('tunnel_map_generation'), pg_notify($1, $2)`, TunnelChannel, r.ReplicaID)
 	return err
 }
 

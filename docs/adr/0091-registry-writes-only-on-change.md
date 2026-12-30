@@ -1,9 +1,10 @@
 # ADR-0091: Component registry and tunnel report writes only on change
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-30
 - **Workstream:** WS10 (component registry), with WS1 (tunnel registry service)
 - **Issue:** #409 (three-node load test of #264)
+- **Amends:** ADR-0017 decision 1 (every write takes `nextval`)
 
 ## Context
 
@@ -39,24 +40,50 @@ a health message changes only the health time and the open stream count, which n
    one global order (kind, external key; tunnel ID), so the deadlock fix of #289 holds.
 2. **`last_seen_at` granularity (WS10).** An otherwise unchanged component's `last_seen_at` is rewritten
    only when it is older than `ReportStale / 6` (5 s by default). A replica that reports at least every 10 s
-   therefore never has a `last_seen_at` older than about 10 s, well within `ReportStale` (30 s), so
-   freshness, down detection and replacement matching (ADR-0030) see no difference. Rays already count as
-   fresh by their tunnels, not by `last_seen_at`. `component_tunnels.updated_at` is not read; it now means
-   the time of the last change.
+   therefore never has a `last_seen_at` older than about 15 s, well within `ReportStale` (30 s), so
+   freshness, down detection and replacement matching (ADR-0030) see no difference. The control plane's own
+   row is written every `PublishInterval`, so `PublishInterval` must stay below five sixths of `ReportStale`;
+   the observability service refuses other thresholds at start. Rays already count as fresh by their
+   tunnels, not by `last_seen_at`. `component_tunnels.updated_at` is not read; it now means the time of the
+   last change.
+
+   The pre-read that decides whether a row changed takes no lock and runs under READ COMMITTED. Two
+   concurrent reports for the same component can therefore both see the old row: one writes its change, the
+   other sees no difference to the old row and skips, although its own value is the newer one (a lost
+   update). The stored row then holds the older report's status, version or revision until the next write of
+   that row, at the latest the next `last_seen_at` refresh, which writes every reported field. The error
+   heals itself within `ReportStale / 6` plus one report interval. Locking the rows to rule it out would
+   bring back the lock and write load this decision removes. Concurrent reports for one component are rare:
+   a data plane replica reports over one stream, and a ray's state arrives from the replicas it has tunnels
+   to.
 3. **Skip unchanged tunnel reports (WS1).** A report stream stores its merged full report only when it differs
    from the last one it stored in more than the observation time and the tunnels' health times, or when the
-   last store is 5 s old. The stored row then stays younger than `TunnelReportMaxAge - StreamEndGrace`
-   (15 s), so the expiry at the end of the stream still leaves the full 30 s grace of section 6.2. Every
-   report is still forwarded to the component registry. The store itself is one statement (upsert,
-   `nextval` and `pg_notify` in one CTE) instead of three autocommits.
+   last store is at least the refresh old. The refresh is `TunnelReportMaxAge - StreamEndGrace` minus the
+   longest report interval (10 s, section 5.5) minus a one-second margin, so 4 s. The stored row is then at
+   most 14 s old when the stream ends, younger than `TunnelReportMaxAge - StreamEndGrace` (15 s), so the
+   expiry at the end of the stream still leaves the full 30 s grace of section 6.2. The refresh is timed from
+   before the store, so the row's `updated_at` is never older than the stream assumes. Every report is still
+   forwarded to the component registry.
+4. **Generation after commit (WS1), amending ADR-0017 decision 1.** ADR-0017 had every write of a report take
+   `nextval('tunnel_map_generation')`; with this decision a report that is skipped takes none, since it
+   changes nothing in the map. A stored report is written with two autocommit statements instead of three:
+   the upsert, then `SELECT nextval(...), pg_notify(...)`. `nextval` is not transactional, so it must not
+   run in the transaction of the upsert: other replicas would see the new generation before the report it
+   stands for is committed and could build two maps under one generation (ADR-0017 decision 2, IF-4
+   `TunnelMap.generation`). After the upsert commits, a new generation is visible only with its data. A
+   replica that rebuilds between the two statements may still distribute the new data under the previous
+   generation, as before this decision; the next generation follows within one round trip and the
+   notification triggers the rebuild.
 
 ## Consequences
 
-- A repeated report costs one read-only round trip in the registry and none in the tunnel registry service.
+- A repeated report costs one read-only round trip in the registry and none in the tunnel registry service; a
+  stored report costs two commits instead of three.
   At the sizing above the row writes fall from about 110,000 to about 650 a minute (each component's
   `last_seen_at` every 5 s) plus real changes. Tunnel reports whose open stream counts change are still
   stored, since the tunnel map carries them.
-- The dashboard's `last_seen_at` of a component may lag by up to `ReportStale / 6` plus one report interval.
+- The dashboard's `last_seen_at` of a component may lag by up to `ReportStale / 6` plus one report interval,
+  and after concurrent reports a stored field may lag the same way (decision 2).
 - The data plane still sends a report after every health message. Reporting only when a field the control
   plane stores changes would cut the remaining read load further; that is a data plane (WS4) change and is
   not part of this decision.

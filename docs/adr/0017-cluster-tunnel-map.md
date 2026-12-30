@@ -20,6 +20,9 @@ share the reports, nor what the `TunnelMap.generation` counts.
    incremental reports into the full state of the stream, so the first report on a stream must be full.
    Closed tunnels are dropped after being reported once. Every write takes `nextval('tunnel_map_generation')`
    and sends `NOTIFY zeroray_tunnels`.
+   *Amendment (ADR-0091, #409):* a report stream skips reports that change nothing in the map, so only
+   stored reports take `nextval`, and `nextval` and `NOTIFY` run in a statement after the upsert has
+   committed, so a new generation is never visible before its data.
 2. Every control plane replica listens on that channel, and also polls every 5 seconds. It rebuilds the map
    from all rows and pushes it as a `ReplaceTunnelMap` delta that keeps the configuration revision. The map
    generation is the sequence value, so every control plane replica distributes the same generation for the
