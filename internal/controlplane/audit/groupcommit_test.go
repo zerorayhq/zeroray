@@ -255,6 +255,47 @@ func TestGroupCommitMetrics(t *testing.T) {
 	}
 }
 
+// TestGroupCommitMetricsSkipFailedGroups: a group that fails with one
+// caller's statement is written again batch by batch; only the committed
+// transactions are observed, so the group sizes add up to the events
+// stored, not to twice as many (review of #416, NFR-PERF-03).
+func TestGroupCommitMetricsSkipFailedGroups(t *testing.T) {
+	c := startCluster(t)
+	events := prometheus.NewHistogram(prometheus.HistogramOpts{Name: "events", Buckets: []float64{1, 2, 5, 10}})
+	commit := prometheus.NewHistogram(prometheus.HistogramOpts{Name: "commit_seconds", Buckets: prometheus.DefBuckets})
+	db := c.newDBWith(t, func(o *Options) { o.GroupEvents, o.GroupCommit = events, commit })
+	ctx := t.Context()
+	if _, err := db.owner.Exec(ctx, `CREATE TABLE side_writes (id text PRIMARY KEY);
+		GRANT INSERT, SELECT ON side_writes TO zeroray_app;
+		INSERT INTO side_writes (id) VALUES ('taken')`); err != nil {
+		t.Fatal(err)
+	}
+	request := func(id string) *groupRequest {
+		t.Helper()
+		ev, err := parseRecord(accessEvent(t, "allow", time.Now(), "user-"+id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &groupRequest{ctx: ctx, batch: []pending{{id: ev["id"].(string), ev: ev}},
+			writes: []write{{sql: `INSERT INTO side_writes (id) VALUES ($1)`, args: []any{id}}}, done: make(chan struct{})}
+	}
+	reqs := []*groupRequest{request("a"), request("taken"), request("b")} // "taken": duplicate key, class 23
+	db.store.writeGroup(reqs)
+	for i, r := range reqs {
+		<-r.done
+		if (r.err != nil) != (i == 1) {
+			t.Fatalf("request %d: err %v", i, r.err)
+		}
+	}
+	ev, cm := histogramOf(t, events), histogramOf(t, commit)
+	if ev.GetSampleCount() != 2 || ev.GetSampleSum() != 2 {
+		t.Errorf("observed %d groups with %v events, want the 2 committed single-batch groups with 2 events", ev.GetSampleCount(), ev.GetSampleSum())
+	}
+	if cm.GetSampleCount() != 2 {
+		t.Errorf("observed %d commit durations, want 2", cm.GetSampleCount())
+	}
+}
+
 func histogramOf(t *testing.T, h prometheus.Histogram) *dto.Histogram {
 	t.Helper()
 	var m dto.Metric

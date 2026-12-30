@@ -46,8 +46,14 @@ must not be shared between calls.
    counts as success. After the token rejected the PIN (`CKR_PIN_INCORRECT`, `_LOCKED`, `_EXPIRED`,
    `_INVALID`, `_LEN_RANGE`) the store never tries to log in again, so retries cannot use up a hardware HSM's
    PIN retry counter (as the envelope provider, #145). The PIN stays in memory until `Close`, as in the
-   envelope provider. When opening a session fails while others are lent (for example `CKR_SESSION_COUNT`), the
-   caller waits for a returned one; the error is returned only when no session is open.
+   envelope provider. Sessions are opened one at a time. A failed open (for example `CKR_SESSION_COUNT`,
+   or an unreachable network HSM) starts a backoff of 1 s that doubles up to 1 min, like the envelope
+   provider's reopen backoff (#145), and a successful open resets it. While the backoff runs the pool opens
+   nothing: callers wait for a lent session if one is open, and otherwise fail at once with the last error. So
+   a burst against a token that refuses more sessions never repeats `C_OpenSession` in a loop, and an
+   unreachable HSM makes decisions fail fast instead of queueing behind network timeouts. An open that hangs
+   for more than a minute lets the next caller try a second one. A handle that is returned twice is kept
+   once, so a stale holder cannot make the pool lend one session twice.
 4. **Recovery.** A call that fails with `CKR_SESSION_HANDLE_INVALID`, `CKR_SESSION_CLOSED`,
    `CKR_DEVICE_REMOVED`, `CKR_DEVICE_ERROR`, `CKR_TOKEN_NOT_PRESENT` or `CKR_USER_NOT_LOGGED_IN` closes its
    session and every idle one, which a token reset or removal has invalidated too, and read-only calls
@@ -55,7 +61,9 @@ must not be shared between calls.
    token (generate, destroy) do not retry, because their effect after such a fault is unknown; the next call
    gets a fresh session. A signer whose key handle the token no longer knows (`CKR_KEY_HANDLE_INVALID`,
    `CKR_OBJECT_HANDLE_INVALID`, after a reset) looks the key up again by label. A token that stays away fails
-   each call after one retry, never forever: the next call tries again.
+   each call after one retry, never forever: the first call after the open backoff of decision 3 tries again,
+   so after a token outage calls that need a new session can fail for up to one backoff wait (at most 1 min)
+   after the token is back.
 5. **Close.** `Close` refuses new loans, closes idle sessions and waits until every lent session is back
    before it finalizes the module (only when this store initialized it; the envelope provider shares the
    process-wide library state and is closed last, as before).

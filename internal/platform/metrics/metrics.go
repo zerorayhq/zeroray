@@ -288,7 +288,7 @@ func NewControlPlane(reg prometheus.Registerer) *ControlPlane {
 	m.DBPool = b.poolCollector()
 	m.AuditGroupEvents = b.histogram("audit_group_commit_events", "", "Audit events per committed group transaction.", CountBuckets)
 	m.AuditGroupQueueWait = b.histogram("audit_group_commit_queue_wait", "seconds", "Time an audit append waited in the group commit queue until its group started.", LatencyBuckets)
-	m.AuditGroupCommit = b.histogram("audit_group_commit_duration", "seconds", "Time of one audit group commit transaction, from acquiring a connection to the commit.", LatencyBuckets)
+	m.AuditGroupCommit = b.histogram("audit_group_commit_duration", "seconds", "Time of one committed audit group transaction, from acquiring a connection to the commit.", LatencyBuckets)
 	for _, o := range DecisionOutcomes {
 		m.PolicyDecisions.WithLabelValues(o)
 	}
