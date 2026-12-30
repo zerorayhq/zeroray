@@ -25,6 +25,7 @@ Before G0 is passed, only `contracts-architect` works. After G0, build against t
 - A traceability report maps every M and V1 requirement ID to at least one passing automated test (NFR-QA-01).
 - End-to-end scenarios cover flows A, B and C of section 4 on the real components, in four browsers.
 - Load test at the NFR-PERF-01 sizing passes and its report is stored with the release.
+- In that load test, measured from the control plane's histograms, the policy evaluation phase stays under 10 ms at p95 (NFR-PERF-03) and the whole policy decision under 50 ms at p95 (NFR-PERF-04).
 - Every threat in section 8.4 has a test or a documented manual procedure; all high findings of the security pass are fixed or accepted in writing by the owner.
 - Operator guide covers install, upgrade, backup, ray rollout, certificate setup, IdP setup for Entra ID and Keycloak, SIEM and monitoring integration.
 - The feature tour (ADR-0061) runs against any installation: WS13 owns its framework, catalogue schema and the `tour-coverage` CI check, and reviews the scenarios that other workstreams add.

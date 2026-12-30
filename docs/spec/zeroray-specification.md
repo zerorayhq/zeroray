@@ -152,10 +152,13 @@ Kubernetes-native management (FR-ADM-08, FR-ADM-09, section 3.9) was added by ow
 | NFR-HA-02 | Control plane restart does not interrupt established application sessions for at least 5 minutes. |
 | NFR-PERF-01 | Assumed sizing target: 2,000 named users, 500 concurrent sessions, 50 rays, 200 applications on a 3-node K3s cluster. |
 | NFR-PERF-02 | Added latency for proxied HTTP requests is under 20 ms at the 95th percentile, excluding network distance. |
-| NFR-PERF-03 | Policy decision takes under 10 ms at the 95th percentile, webhook rules excluded. |
+| NFR-PERF-03 | Policy evaluation, matching a request against the rules of its policy, takes under 10 ms at the 95th percentile, webhook rules excluded. |
+| NFR-PERF-04 | A whole policy decision, including the session lookup, signing the grant and its durable record with the audit event, takes under 50 ms at the 95th percentile at the NFR-PERF-01 sizing, webhook waits excluded. |
 | NFR-OPS-01 | Installation is one Helm chart on K3s (Ubuntu 22.04 and 24.04 LTS); upgrades are rolling and schema migrations are automatic. |
 | NFR-OPS-02 | The system runs fully offline from vendor services; no telemetry leaves the installation. |
 | NFR-QA-01 | Every requirement marked M or V1 is covered by at least one automated test that names its ID. |
+
+NFR-PERF-03 was narrowed to policy evaluation and NFR-PERF-04 was added by owner decision on 30 Dec 2026 (#409, [ADR-0093](../adr/0093-policy-evaluation-and-decision-latency-limits.md)): the durable commit of a grant and its audit event to a synchronous database replica cannot reliably fit in 10 ms, so the whole decision has a limit of its own.
 
 ### 3.7 Requirements added by owner decisions on 23 Nov 2026
 
@@ -793,7 +796,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - Grant test vectors in `api/spec/access-grant.md` verify in Go; expired, wrong-application and wrong-key grants are rejected.
 - Policy change revokes affected grants on a fake data plane within 10 seconds (FR-POL-07).
 - Webhook: allow, deny, 202 with callback, timeout and pushed deny are each covered against a mock external system; defaults deny on error.
-- p95 decision time under 10 ms for a 50-node policy on the reference machine (NFR-PERF-03).
+- p95 policy evaluation time under 10 ms for a 50-node policy on the reference machine (NFR-PERF-03).
 - Priority L (ADR-0069, outside gates M1 to M3): the engine passes `api/spec/testdata/policy-evaluation-temporary-access.json`; requests, approvals and temporary grants follow ADR-0069, including the self-decision rule by user record, person identifier and same-provider email or username, no requests or decisions for users without a person identifier, decisions refused after the decision deadline, and approval refused for an application that is no longer requestable; dependent access grants are serialised against revocation and expiry so that none escapes revocation, and their expiry (whole seconds) never passes the temporary grant's end, with `renew_after` equal to the expiry when it is capped; a revoked or expired temporary grant ends the dependent streams on a fake data plane within 10 seconds (FR-POL-08 to FR-POL-10, FR-ADM-05, FR-AUD-05).
 
 ### WS4 Data plane edge and HTTP proxy
@@ -923,6 +926,7 @@ The "Needs" column lists hard dependencies only. Integration between parallel wo
 - A traceability report maps every M and V1 requirement ID to at least one passing automated test (NFR-QA-01).
 - End-to-end scenarios cover flows A, B and C of section 4 on the real components, in four browsers.
 - Load test at the NFR-PERF-01 sizing passes and its report is stored with the release.
+- In that load test, measured from the control plane's histograms, the policy evaluation phase stays under 10 ms at p95 (NFR-PERF-03) and the whole policy decision under 50 ms at p95 (NFR-PERF-04).
 - Every threat in section 8.4 has a test or a documented manual procedure; all high findings of the security pass are fixed or accepted in writing by the owner.
 - Operator guide covers install, upgrade, backup, ray rollout, certificate setup, IdP setup for Entra ID and Keycloak, SIEM and monitoring integration.
 - The feature tour (ADR-0061) runs against any installation: WS13 owns its framework, catalogue schema and the `tour-coverage` CI check, and reviews the scenarios that other workstreams add.

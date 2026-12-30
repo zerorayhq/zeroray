@@ -63,3 +63,11 @@ the additive metric of decision 3.
   later, at the latest 60 seconds before expiry, and from then on without a cap. Grants issued together
   without jitter (during an upgrade from an older release) are therefore not paced.
 - Revisit when a run shows renewal backlogs on the data plane, or when the grant lifetime changes.
+
+## Amendment of 2026-12-30 (ADR-0093)
+
+The 10 ms of NFR-PERF-03 cited above was then read as the whole decision. By owner decision of 2026-12-30
+(#409, ADR-0093) NFR-PERF-03 covers policy evaluation only, measured by the `evaluate` phase of the histogram
+of decision 3, and the whole decision (`zeroray_controlplane_policy_decision_duration_seconds`) is NFR-PERF-04
+with a limit of 50 ms at p95. The load test report now checks the `evaluate` phase against NFR-PERF-03 and the
+whole decision against NFR-PERF-04; the table of all phases stays informational.
