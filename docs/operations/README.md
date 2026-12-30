@@ -17,6 +17,7 @@ state which of those gaps the release still has.
 | [client-address.md](client-address.md) | The client address behind a TLS-terminating reverse proxy: trusted `X-Forwarded-For` proxies, the SNI = Host rule, limits |
 | [certificates.md](certificates.md) | Server certificates for the portal, tunnel and application hosts (Secret, ACME with DNS-01 or TLS-ALPN-01, upload); the internal CA; rotation; the private root for targets |
 | [identity-providers.md](identity-providers.md) | Keycloak and Microsoft Entra ID as identity providers, admin login, groups, home realm discovery, MFA |
+| [limits.md](limits.md) | Tested sizing and latency on three nodes, what the run does not show, recommendations (load balancer, tunnels, login and enrollment rates, database), metrics to watch |
 | [monitoring.md](monitoring.md) | The observability listener, Prometheus and Grafana, Zabbix, the built-in dashboard |
 | [siem.md](siem.md) | The audit log, chain verification, SIEM export over syslog |
 | [siem-integration.md](siem-integration.md) | Setting up a syslog receiver over TLS (syslog-ng, rsyslog), connecting it, verifying delivery and the audit checkpoints |
