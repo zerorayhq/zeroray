@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
@@ -38,8 +39,8 @@ func componentID(key string) (uuid.UUID, error) {
 	return uuid.NewV7()
 }
 
-// upsertComponent records that a component reported. Fields left at their
-// zero value keep the stored value, except last_seen_at.
+// componentReport is one component's report. Fields left at their zero
+// value keep the stored value, except last_seen_at.
 type componentReport struct {
 	kind, key, name, version, status string
 	revision                         uint64
@@ -47,28 +48,92 @@ type componentReport struct {
 	seen                             time.Time
 }
 
-func upsertComponent(ctx context.Context, q pgx.Tx, r componentReport) error {
-	id, err := componentID(r.key)
+// upsertComponentsSQL writes the given components, sorted by kind and key
+// (componentReports.sorted), in one statement. A row is written only when
+// it is new, when a reported field differs from the stored one, or when
+// its last_seen_at is older than seenGranularity: data plane replicas
+// report every few seconds and repeat unchanged rows, and rewriting them
+// every time dominated the database's write load under the NFR-PERF-01
+// load (#409, ADR-0091). Rows are read without a lock to decide, so an
+// unchanged report locks and writes nothing; the rows that are written
+// are inserted in input order (ORDER BY ord), so concurrent reports lock
+// them in one global order (#289).
+//
+// An empty status is passed as 'unspecified', which no reporter sends
+// (statusName is used only for a specified status), so it keeps the
+// stored status like an empty version, revision 0 or no ray group.
+func upsertComponentsSQL(reports []componentReport, seenGranularity time.Duration) (string, []any, error) {
+	n := len(reports)
+	ids := make([]pgtype.UUID, n)
+	kinds := make([]string, n)
+	keys := make([]string, n)
+	names := make([]string, n)
+	versions := make([]string, n)
+	statuses := make([]string, n)
+	revisions := make([]int64, n)
+	groups := make([]pgtype.UUID, n)
+	seen := make([]time.Time, n)
+	for i, r := range reports {
+		id, err := componentID(r.key)
+		if err != nil {
+			return "", nil, err
+		}
+		ids[i] = pgtype.UUID{Bytes: id, Valid: true}
+		kinds[i], keys[i], names[i], versions[i] = r.kind, r.key, r.name, r.version
+		if names[i] == "" {
+			names[i] = r.key
+		}
+		statuses[i] = r.status
+		if statuses[i] == "" {
+			statuses[i] = statusUnspecified
+		}
+		revisions[i] = int64(min(r.revision, math.MaxInt64))
+		if g, err := uuid.Parse(r.group); err == nil {
+			groups[i] = pgtype.UUID{Bytes: g, Valid: true}
+		}
+		seen[i] = r.seen
+	}
+	return `
+INSERT INTO components AS c (id, kind, external_key, name, version, status, config_revision, ray_group, first_seen_at, last_seen_at)
+SELECT u.id, u.kind, u.key, u.name, u.version, u.status, u.rev, u.grp, u.seen, u.seen
+FROM unnest($1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::bigint[], $8::uuid[], $9::timestamptz[])
+     WITH ORDINALITY AS u(id, kind, key, name, version, status, rev, grp, seen, ord)
+LEFT JOIN components o ON o.kind = u.kind AND o.external_key = u.key
+WHERE o.id IS NULL
+   OR (u.version <> '' AND u.version <> o.version)
+   OR (u.status <> 'unspecified' AND u.status <> o.status)
+   OR (u.rev <> 0 AND u.rev <> o.config_revision)
+   OR (u.grp IS NOT NULL AND u.grp IS DISTINCT FROM o.ray_group)
+   OR o.last_seen_at < u.seen - make_interval(secs => $10::double precision)
+ORDER BY u.ord
+ON CONFLICT (kind, external_key) DO UPDATE SET
+    version         = coalesce(nullif(EXCLUDED.version, ''), c.version),
+    status          = CASE WHEN EXCLUDED.status = 'unspecified' THEN c.status ELSE EXCLUDED.status END,
+    config_revision = CASE WHEN EXCLUDED.config_revision = 0 THEN c.config_revision ELSE EXCLUDED.config_revision END,
+    ray_group       = coalesce(EXCLUDED.ray_group, c.ray_group),
+    last_seen_at    = greatest(c.last_seen_at, EXCLUDED.last_seen_at)`,
+		[]any{ids, kinds, keys, names, versions, statuses, revisions, groups, seen, seenGranularity.Seconds()}, nil
+}
+
+// statusUnspecified is the stored status of a component that never
+// reported one.
+const statusUnspecified = "unspecified"
+
+// seenGranularity bounds how often an unchanged component's last_seen_at
+// is rewritten: a sixth of ReportStale (5 s by default), so a component
+// that keeps reporting never looks stale for want of a write (ADR-0091).
+func (s *Service) seenGranularity() time.Duration {
+	return s.th.ReportStale / 6
+}
+
+// upsertComponent records that one component reported (see
+// upsertComponentsSQL).
+func (s *Service) upsertComponent(ctx context.Context, q pgx.Tx, r componentReport) error {
+	sql, args, err := upsertComponentsSQL([]componentReport{r}, s.seenGranularity())
 	if err != nil {
 		return err
 	}
-	if r.name == "" {
-		r.name = r.key
-	}
-	var group *uuid.UUID
-	if g, err := uuid.Parse(r.group); err == nil {
-		group = &g
-	}
-	_, err = q.Exec(ctx, `
-INSERT INTO components (id, kind, external_key, name, version, status, config_revision, ray_group, first_seen_at, last_seen_at)
-VALUES ($1, $2, $3, $4, $5, coalesce(nullif($6, ''), 'unspecified'), $7, $8, $9, $9)
-ON CONFLICT (kind, external_key) DO UPDATE SET
-    version         = coalesce(nullif(EXCLUDED.version, ''), components.version),
-    status          = CASE WHEN $6 = '' THEN components.status ELSE EXCLUDED.status END,
-    config_revision = CASE WHEN $7 = 0 THEN components.config_revision ELSE EXCLUDED.config_revision END,
-    ray_group = coalesce(EXCLUDED.ray_group, components.ray_group),
-    last_seen_at    = greatest(components.last_seen_at, EXCLUDED.last_seen_at)`,
-		id, r.kind, r.key, r.name, r.version, r.status, int64(min(r.revision, math.MaxInt64)), group, r.seen)
+	_, err = q.Exec(ctx, sql, args...)
 	return err
 }
 
@@ -78,40 +143,44 @@ func (s *Service) inTx(ctx context.Context, fn func(pgx.Tx) error) error {
 
 // ReportComponentState records ComponentState events relayed by WS1's
 // TelemetryService (contracts.ComponentStateSink). The receive time, not
-// the reporter's clock, counts as last seen.
+// the reporter's clock, counts as last seen. One statement, so no explicit
+// transaction (see upsertComponentsSQL).
 func (s *Service) ReportComponentState(ctx context.Context, states []*edgev1.ComponentState) error {
 	now := s.now()
-	return s.inTx(ctx, func(tx pgx.Tx) error {
-		var reports componentReports
-		for _, st := range states {
-			var kind string
-			switch st.GetKind() {
-			case edgev1.ComponentKind_COMPONENT_KIND_DATA_PLANE:
-				kind = kindDataPlane
-			case edgev1.ComponentKind_COMPONENT_KIND_RAY:
-				kind = kindRay
-			default:
-				continue
-			}
-			if st.GetComponentId() == "" {
-				continue
-			}
-			status := ""
-			if st.GetStatus() != commonv1.ComponentStatus_COMPONENT_STATUS_UNSPECIFIED {
-				status = statusName(st.GetStatus())
-			}
-			reports.add(componentReport{
-				kind: kind, key: st.GetComponentId(), version: st.GetVersion(),
-				status: status, revision: st.GetConfigRevision(), seen: now,
-			})
+	var reports componentReports
+	for _, st := range states {
+		var kind string
+		switch st.GetKind() {
+		case edgev1.ComponentKind_COMPONENT_KIND_DATA_PLANE:
+			kind = kindDataPlane
+		case edgev1.ComponentKind_COMPONENT_KIND_RAY:
+			kind = kindRay
+		default:
+			continue
 		}
-		for _, r := range reports.sorted() {
-			if err := upsertComponent(ctx, tx, r); err != nil {
-				return fmt.Errorf("observability: record component state: %w", err)
-			}
+		if st.GetComponentId() == "" {
+			continue
 		}
+		status := ""
+		if st.GetStatus() != commonv1.ComponentStatus_COMPONENT_STATUS_UNSPECIFIED {
+			status = statusName(st.GetStatus())
+		}
+		reports.add(componentReport{
+			kind: kind, key: st.GetComponentId(), version: st.GetVersion(),
+			status: status, revision: st.GetConfigRevision(), seen: now,
+		})
+	}
+	if len(reports.byKey) == 0 {
 		return nil
-	})
+	}
+	sql, args, err := upsertComponentsSQL(reports.sorted(), s.seenGranularity())
+	if err != nil {
+		return err
+	}
+	if _, err := s.o.Pool.Exec(ctx, sql, args...); err != nil {
+		return fmt.Errorf("observability: record component state: %w", err)
+	}
+	return nil
 }
 
 // ReportTunnels records a data plane replica's tunnel report (WS1's
@@ -119,70 +188,107 @@ func (s *Service) ReportComponentState(ctx context.Context, states []*edgev1.Com
 // as seen, a full report replaces its tunnel list, a partial one updates the
 // listed tunnels, and every ray with an open tunnel counts as seen
 // with the version, status and revision from its latest health message.
+//
+// A replica reports at least every 10 s and after every ray health
+// message, mostly repeating the previous report. The report is written
+// with three statements in one round trip and one implicit transaction
+// (pgx.Batch): the components, the tunnels that left, and the tunnels
+// that are new or changed. Unchanged rows are neither locked nor
+// rewritten, so a repeated report writes nothing (#409, ADR-0091).
 func (s *Service) ReportTunnels(ctx context.Context, replicaID string, report *edgev1.ReportTunnelsRequest) error {
 	if replicaID == "" {
 		return nil
 	}
 	now := s.now()
-	return s.inTx(ctx, func(tx pgx.Tx) error {
-		if err := upsertComponent(ctx, tx, componentReport{
-			kind: kindDataPlane, key: replicaID, status: statusName(commonv1.ComponentStatus_COMPONENT_STATUS_READY),
-			revision: report.GetConfigRevision(), seen: now,
-		}); err != nil {
-			return fmt.Errorf("observability: record data plane: %w", err)
+	var comps componentReports
+	comps.add(componentReport{
+		kind: kindDataPlane, key: replicaID, status: statusName(commonv1.ComponentStatus_COMPONENT_STATUS_READY),
+		revision: report.GetConfigRevision(), seen: now,
+	})
+	// The last entry of a tunnel wins, as consecutive statements would
+	// leave it.
+	type tunnelRow struct {
+		ray, state  string
+		connectedAt pgtype.Timestamptz
+	}
+	open := map[string]tunnelRow{}
+	closed := map[string]bool{}
+	for _, t := range report.GetTunnels() {
+		if t.GetTunnelId() == "" || t.GetRayId() == "" {
+			continue
 		}
-		var rays componentReports
-		if report.GetFull() {
-			if _, err := tx.Exec(ctx, `DELETE FROM component_tunnels WHERE replica_key = $1`, replicaID); err != nil {
-				return err
-			}
+		var state string
+		switch t.GetState() {
+		case edgev1.TunnelState_TUNNEL_STATE_CONNECTED:
+			state = "connected"
+		case edgev1.TunnelState_TUNNEL_STATE_DRAINING:
+			state = "draining"
+		default:
+			delete(open, t.GetTunnelId())
+			closed[t.GetTunnelId()] = true
+			continue
 		}
-		for _, t := range report.GetTunnels() {
-			if t.GetTunnelId() == "" || t.GetRayId() == "" {
-				continue
-			}
-			var state string
-			switch t.GetState() {
-			case edgev1.TunnelState_TUNNEL_STATE_CONNECTED:
-				state = "connected"
-			case edgev1.TunnelState_TUNNEL_STATE_DRAINING:
-				state = "draining"
-			default:
-				if _, err := tx.Exec(ctx, `DELETE FROM component_tunnels WHERE replica_key = $1 AND tunnel_id = $2`, replicaID, t.GetTunnelId()); err != nil {
-					return err
-				}
-				continue
-			}
-			var connectedAt *time.Time
-			if t.GetConnectedAt() != nil {
-				c := t.GetConnectedAt().AsTime()
-				connectedAt = &c
-			}
-			if _, err := tx.Exec(ctx, `
-INSERT INTO component_tunnels (replica_key, tunnel_id, ray_key, state, connected_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6)
+		delete(closed, t.GetTunnelId())
+		row := tunnelRow{ray: t.GetRayId(), state: state}
+		if t.GetConnectedAt() != nil {
+			row.connectedAt = pgtype.Timestamptz{Time: t.GetConnectedAt().AsTime(), Valid: true}
+		}
+		open[t.GetTunnelId()] = row
+		status := ""
+		if t.GetStatus() != commonv1.ComponentStatus_COMPONENT_STATUS_UNSPECIFIED {
+			status = statusName(t.GetStatus())
+		}
+		comps.add(componentReport{
+			kind: kindRay, key: t.GetRayId(), version: t.GetRayVersion(),
+			status: status, revision: t.GetRayConfigRevision(), group: t.GetRayGroupId(), seen: now,
+		})
+	}
+	openIDs := make([]string, 0, len(open))
+	for id := range open {
+		openIDs = append(openIDs, id)
+	}
+	sort.Strings(openIDs)
+	closedIDs := make([]string, 0, len(closed))
+	for id := range closed {
+		closedIDs = append(closedIDs, id)
+	}
+	sort.Strings(closedIDs)
+	rays := make([]string, len(openIDs))
+	states := make([]string, len(openIDs))
+	connected := make([]pgtype.Timestamptz, len(openIDs))
+	for i, id := range openIDs {
+		r := open[id]
+		rays[i], states[i], connected[i] = r.ray, r.state, r.connectedAt
+	}
+
+	compSQL, compArgs, err := upsertComponentsSQL(comps.sorted(), s.seenGranularity())
+	if err != nil {
+		return err
+	}
+	b := &pgx.Batch{}
+	// Data plane before rays: the global (kind, external key) order.
+	b.Queue(compSQL, compArgs...)
+	// A full report replaces the replica's list: tunnels it no longer
+	// lists go, as do the ones reported closed.
+	b.Queue(`
+DELETE FROM component_tunnels
+WHERE replica_key = $1 AND (tunnel_id = ANY($2::text[]) OR ($3::boolean AND tunnel_id <> ALL($4::text[])))`,
+		replicaID, closedIDs, report.GetFull(), openIDs)
+	b.Queue(`
+INSERT INTO component_tunnels AS c (replica_key, tunnel_id, ray_key, state, connected_at, updated_at)
+SELECT $1, u.tunnel_id, u.ray_key, u.state, u.connected_at, $5
+FROM unnest($2::text[], $3::text[], $4::text[], $6::timestamptz[]) AS u(tunnel_id, ray_key, state, connected_at)
+LEFT JOIN component_tunnels o ON o.replica_key = $1 AND o.tunnel_id = u.tunnel_id
+WHERE o.tunnel_id IS NULL OR (o.ray_key, o.state, o.connected_at) IS DISTINCT FROM (u.ray_key, u.state, u.connected_at)
+ORDER BY u.tunnel_id
 ON CONFLICT (replica_key, tunnel_id) DO UPDATE SET
     ray_key = EXCLUDED.ray_key, state = EXCLUDED.state,
     connected_at = EXCLUDED.connected_at, updated_at = EXCLUDED.updated_at`,
-				replicaID, t.GetTunnelId(), t.GetRayId(), state, connectedAt, now); err != nil {
-				return err
-			}
-			status := ""
-			if t.GetStatus() != commonv1.ComponentStatus_COMPONENT_STATUS_UNSPECIFIED {
-				status = statusName(t.GetStatus())
-			}
-			rays.add(componentReport{
-				kind: kindRay, key: t.GetRayId(), version: t.GetRayVersion(),
-				status: status, revision: t.GetRayConfigRevision(), group: t.GetRayGroupId(), seen: now,
-			})
-		}
-		for _, r := range rays.sorted() {
-			if err := upsertComponent(ctx, tx, r); err != nil {
-				return fmt.Errorf("observability: record ray: %w", err)
-			}
-		}
-		return nil
-	})
+		replicaID, openIDs, rays, states, now, connected)
+	if err := s.o.Pool.SendBatch(ctx, b).Close(); err != nil {
+		return fmt.Errorf("observability: record tunnel report: %w", err)
+	}
+	return nil
 }
 
 // componentReports collects the component rows a transaction writes so

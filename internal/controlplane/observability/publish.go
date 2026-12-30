@@ -106,7 +106,7 @@ func (s *Service) PublishOnce(ctx context.Context) (err error) {
 		samples = shared(mfs)
 	}
 	err = s.inTx(ctx, func(tx pgx.Tx) error {
-		if err := upsertComponent(ctx, tx, componentReport{
+		if err := s.upsertComponent(ctx, tx, componentReport{
 			kind: kindControlPlane, key: s.o.Replica, version: s.o.Version,
 			status: statusName(commonv1.ComponentStatus_COMPONENT_STATUS_READY), seen: now,
 		}); err != nil {
