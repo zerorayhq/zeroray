@@ -56,9 +56,9 @@ What the drills require, and so what an operator should plan for:
 
 | Failure | During the failover | After it |
 | --- | --- | --- |
-| A data plane replica is lost (NFR-HA-01) | The connections it carried break; clients reconnect through the load balancer. Requests may fail for up to 30 seconds. | Every request succeeds; connections on the other replicas never break. |
+| A data plane replica is lost (NFR-HA-01) | The connections it carried break; clients reconnect through the load balancer. Requests may fail for up to 30 seconds. | Every request succeeds. Connections on the other replicas are not dropped (NFR-HA-01; the drill checks that at least one survives). |
 | The PostgreSQL primary is lost (NFR-HA-03) | A standby is promoted. Logins and decisions that need the database may fail for up to 30 seconds. | Every login succeeds. |
-| The control plane is unreachable (NFR-HA-02) | Established sessions keep working for at least 5 minutes: on their grants until they expire (at most 5 minutes), then for the degraded grace (`grant_degraded_grace`, default 5 minutes, section 6.5); new logins and first requests to another application fail closed. | New logins work again; all sessions re-authorize together (see the start burst). |
+| The control plane is unreachable (NFR-HA-02) | With `grant_degraded_grace` above 0, established sessions keep working for at least 5 minutes: on their grants until they expire (at most 5 minutes), then for the degraded grace (`grant_degraded_grace`, default 5 minutes, section 6.5); new logins and first requests to another application fail closed. | New logins work again; all sessions re-authorize together (see the start burst). |
 
 ## The single-node installation
 
