@@ -103,6 +103,7 @@ once.
 
 The counts in the tunnel map are a load hint: peer relay orders the other replicas by them (ADR-0039 decision
 5), and the Admin API shows them for a ray. Each replica balances its own new streams over its own tunnels with
-the counts from the rays' health messages (section 5.4), which this amendment does not touch. A stored count can
+the counts from the rays' health messages (section 5.5), which this amendment does not touch. A stored count can
 now be up to the refresh plus one report interval (14 s) old; for a hint that orders relay candidates this is
-acceptable, and the first candidate still has to answer the relay. No contract changes.
+acceptable, and the first candidate still has to answer the relay. The rays themselves report their counts every
+10 s (section 5.5), so the hint was never fresher than that. No contract changes.

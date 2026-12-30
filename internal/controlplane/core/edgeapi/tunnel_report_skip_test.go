@@ -154,12 +154,18 @@ func TestTunnelReportStreamCountsOnRefresh_FR_CON_03_NFR_PERF_03(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
+	// start is before the first store and firstSeen after it, so the
+	// service's refresh clock (taken at the store) lies between them.
 	start := time.Now()
+	var firstSeen time.Time
 	for i, streams := range []uint32{1, 2, 3} {
 		if err := s.Send(tunnelReport(edgev1.TunnelState_TUNNEL_STATE_CONNECTED, streams)); err != nil {
 			t.Fatal(err)
 		}
 		waitRegistry(i + 1)
+		if i == 0 {
+			firstSeen = time.Now()
+		}
 	}
 	if time.Since(start) >= refresh {
 		t.Fatalf("3 reports took %s, longer than the %s refresh", time.Since(start), refresh)
@@ -171,7 +177,7 @@ func TestTunnelReportStreamCountsOnRefresh_FR_CON_03_NFR_PERF_03(t *testing.T) {
 	if got := rep.GetTunnels()[0].GetOpenStreams(); got != 1 {
 		t.Errorf("stored open streams %d within the refresh, want 1 (the first report)", got)
 	}
-	time.Sleep(refresh - time.Since(start) + 50*time.Millisecond)
+	time.Sleep(refresh - time.Since(firstSeen) + 250*time.Millisecond)
 	if err := s.Send(tunnelReport(edgev1.TunnelState_TUNNEL_STATE_CONNECTED, 4)); err != nil {
 		t.Fatal(err)
 	}
