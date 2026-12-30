@@ -276,6 +276,8 @@ func checkBuckets(name string, h *dto.Histogram) error {
 		sets = [][]float64{LatencyBuckets, DurationBuckets}
 	case strings.HasSuffix(name, "_bytes"):
 		sets = [][]float64{SizeBuckets}
+	default:
+		sets = [][]float64{CountBuckets}
 	}
 	for _, s := range sets {
 		if slices.Equal(bounds, s) {

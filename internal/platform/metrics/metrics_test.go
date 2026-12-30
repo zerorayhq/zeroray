@@ -25,10 +25,11 @@ func loadSpec(t *testing.T) Spec {
 }
 
 // TestSpecParsed guards the parser: the tables of section 3.4 list 3 common
-// metrics, 24 control plane, 12 data plane and 8 ray metrics.
+// metrics, 38 control plane (25 plus 10 database pool and 3 audit group
+// commit metrics, #409), 12 data plane and 8 ray metrics.
 func TestSpecParsed(t *testing.T) {
 	spec := loadSpec(t)
-	want := map[string]int{ComponentControlPlane: 3 + 25, ComponentDataPlane: 3 + 12, ComponentRay: 3 + 8}
+	want := map[string]int{ComponentControlPlane: 3 + 25 + 13, ComponentDataPlane: 3 + 12, ComponentRay: 3 + 8}
 	for c, n := range want {
 		if got := len(spec[c]); got != n {
 			t.Errorf("%s: parsed %d metrics, want %d: %v", c, got, n, spec[c])
@@ -120,6 +121,10 @@ func TestExpositionConforms_FR_MON_02(t *testing.T) {
 			m.SIEMBacklog.WithLabelValues("0193a6f0-0000-7000-8000-00000000d001").Set(10)
 			m.PolicyDecisionTime.Observe(0.001)
 			m.PolicyDecisionPhase.WithLabelValues("persist").Observe(0.003)
+			m.DBPool.SetSource(func() PoolStats { return PoolStats{AcquireCount: 3, MaxConns: 16} })
+			m.AuditGroupEvents.Observe(12)
+			m.AuditGroupQueueWait.Observe(0.004)
+			m.AuditGroupCommit.Observe(0.006)
 		},
 		ComponentDataPlane: func(r prometheus.Registerer) {
 			m := NewDataPlane(r)

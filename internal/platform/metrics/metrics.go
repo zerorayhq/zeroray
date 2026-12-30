@@ -47,6 +47,9 @@ var (
 	DurationBuckets = []float64{1, 10, 60, 300, 900, 1800, 3600, 7200, 14400, 28800}
 	// SizeBuckets are for sizes in bytes.
 	SizeBuckets = []float64{256, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 16777216, 67108864}
+	// CountBuckets are for counts of things without a unit, such as the
+	// events of one audit group commit.
+	CountBuckets = []float64{1, 2, 5, 10, 20, 50, 100, 200, 500, 1000}
 )
 
 // Bounded label values from the specification, used to pre-initialize
@@ -239,6 +242,16 @@ type ControlPlane struct {
 	RecordingBytes      prometheus.Counter
 	RecordingIntegrity  prometheus.Counter // integrity check failures (recording.md section 5)
 	IssuesOpen          prometheus.Gauge
+	// DBPool exposes the database pool statistics (#409); the binary sets
+	// its source once the pool exists.
+	DBPool *PoolCollector
+	// AuditGroupEvents, AuditGroupQueueWait and AuditGroupCommit describe
+	// the audit group commit (#409, ADR-0089 decision 5): events per group
+	// transaction, the wait of each caller's batch until its group starts,
+	// and the time of the group transaction.
+	AuditGroupEvents    prometheus.Histogram
+	AuditGroupQueueWait prometheus.Histogram
+	AuditGroupCommit    prometheus.Histogram
 
 	defs []Definition
 }
@@ -272,6 +285,10 @@ func NewControlPlane(reg prometheus.Registerer) *ControlPlane {
 	m.RecordingBytes = b.counter("recording", "bytes", "Ciphertext bytes of recordings stored.")
 	m.RecordingIntegrity = b.counter("recording_integrity_failures", "", "Recording integrity check failures on replay, stream or export.")
 	m.IssuesOpen = b.gauge("issues_open", "", "Open dashboard issues.")
+	m.DBPool = b.poolCollector()
+	m.AuditGroupEvents = b.histogram("audit_group_commit_events", "", "Audit events per committed group transaction.", CountBuckets)
+	m.AuditGroupQueueWait = b.histogram("audit_group_commit_queue_wait", "seconds", "Time an audit append waited in the group commit queue until its group started.", LatencyBuckets)
+	m.AuditGroupCommit = b.histogram("audit_group_commit_duration", "seconds", "Time of one committed audit group transaction, from acquiring a connection to the commit.", LatencyBuckets)
 	for _, o := range DecisionOutcomes {
 		m.PolicyDecisions.WithLabelValues(o)
 	}

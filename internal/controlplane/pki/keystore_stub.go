@@ -21,6 +21,18 @@ func NewPKCS11KeyStore(envelope.PKCS11Config) (*PKCS11KeyStore, error) {
 	return nil, envelope.ErrPKCS11NotBuilt
 }
 
+// PKCS11Options tunes a token key store.
+type PKCS11Options struct {
+	// Sessions is the most PKCS#11 sessions the store holds open at once.
+	Sessions int
+}
+
+// NewPKCS11KeyStoreWithOptions fails in binaries built without the "pkcs11"
+// tag.
+func NewPKCS11KeyStoreWithOptions(envelope.PKCS11Config, PKCS11Options) (*PKCS11KeyStore, error) {
+	return nil, envelope.ErrPKCS11NotBuilt
+}
+
 // Generate implements KeyStore.
 func (*PKCS11KeyStore) Generate(context.Context, string, KeyAlgorithm) (crypto.Signer, error) {
 	return nil, envelope.ErrPKCS11NotBuilt

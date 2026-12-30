@@ -11,8 +11,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/miekg/pkcs11"
 
 	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
 	"github.com/zerorayhq/zeroray/internal/platform/envelope"
@@ -182,4 +188,126 @@ func TestServiceWithToken(t *testing.T) {
 func adminCreateSelfSigned() adminapi.CreateCertificateRequestObject {
 	return adminapi.CreateCertificateRequestObject{Body: &adminapi.CertificateCreate{
 		Name: "dev", Source: SourceSelfSigned, Hostnames: []string{"portal.access.example.com"}}}
+}
+
+// TestPKCS11ParallelSign_NFR_PERF_03 covers NFR-PERF-03 and FR-CRT-04
+// against SoftHSM2: signatures run on several pooled sessions at once
+// (ADR-0092), not one after another, and every signature verifies.
+func TestPKCS11ParallelSign_NFR_PERF_03(t *testing.T) {
+	const sessions = 4
+	ks, err := NewPKCS11KeyStoreWithOptions(pkcs11Config(t), PKCS11Options{Sessions: sessions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ks.Close() })
+	var inFlight, peak atomic.Int32
+	ks.signHook = func() {
+		n := inFlight.Add(1)
+		for {
+			old := peak.Load()
+			if n <= old || peak.CompareAndSwap(old, n) {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+		inFlight.Add(-1)
+	}
+	ctx := context.Background()
+	for _, alg := range []KeyAlgorithm{AlgECDSAP256, AlgEd25519} {
+		t.Run(alg.String(), func(t *testing.T) {
+			peak.Store(0)
+			label := randomLabel("par")
+			signer, err := ks.Generate(ctx, label, alg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = ks.Destroy(ctx, label) })
+			var wg sync.WaitGroup
+			for i := range 4 * sessions {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					verifySign(t, signer, []byte(fmt.Sprintf("message %d", i)))
+				}()
+			}
+			wg.Wait()
+			if got := peak.Load(); got != sessions {
+				t.Fatalf("peak concurrent C_Sign calls %d, want %d", got, sessions)
+			}
+		})
+	}
+}
+
+// TestPKCS11SignReplacesInvalidSession_FR_CRT_04 covers FR-CRT-04 against
+// SoftHSM2: when the pooled sessions become invalid behind the store's back
+// (closed, as after a token reset, which also drops the login), a signature
+// discards them, opens and logs in a fresh session, and succeeds.
+func TestPKCS11SignReplacesInvalidSession_FR_CRT_04(t *testing.T) {
+	ks, err := NewPKCS11KeyStoreWithOptions(pkcs11Config(t), PKCS11Options{Sessions: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ks.Close() })
+	ctx := context.Background()
+	label := randomLabel("inv")
+	signer, err := ks.Generate(ctx, label, AlgEd25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ks.Destroy(ctx, label) })
+	// Fill the pool with three sessions.
+	var lent []pkcs11.SessionHandle
+	for range 3 {
+		h, err := ks.pool.get()
+		if err != nil {
+			t.Fatal(err)
+		}
+		lent = append(lent, h)
+	}
+	for _, h := range lent {
+		ks.pool.put(h)
+	}
+	// Close them in the module only; the pool still lists them as idle.
+	for _, h := range lent {
+		if err := ks.ctx.CloseSession(h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	verifySign(t, signer, []byte("after invalidation"))
+	ks.pool.mu.Lock()
+	open, idle := ks.pool.open, len(ks.pool.idle)
+	ks.pool.mu.Unlock()
+	if open != 1 || idle != 1 {
+		t.Fatalf("pool open=%d idle=%d after recovery, want 1 and 1", open, idle)
+	}
+	if _, err := ks.Signer(ctx, label); err != nil {
+		t.Fatalf("key lookup after recovery: %v", err)
+	}
+}
+
+func verifySign(t *testing.T, s crypto.Signer, msg []byte) {
+	t.Helper()
+	switch pub := s.Public().(type) {
+	case *ecdsa.PublicKey:
+		d := sha256.Sum256(msg)
+		sig, err := s.Sign(rand.Reader, d[:], crypto.SHA256)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if !ecdsa.VerifyASN1(pub, d[:], sig) {
+			t.Error("ECDSA signature does not verify")
+		}
+	case ed25519.PublicKey:
+		sig, err := s.Sign(rand.Reader, msg, crypto.Hash(0))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if !ed25519.Verify(pub, msg, sig) {
+			t.Error("Ed25519 signature does not verify")
+		}
+	default:
+		t.Errorf("public key type %T", pub)
+	}
 }

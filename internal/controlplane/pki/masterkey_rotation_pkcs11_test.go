@@ -18,14 +18,19 @@ func secretKeyState(t *testing.T, ks *PKCS11KeyStore, label string) (found, sens
 	t.Helper()
 	ks.mu.Lock()
 	defer ks.mu.Unlock()
-	objs, err := ks.findLocked(pkcs11.CKO_SECRET_KEY, label)
+	h, err := ks.pool.get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ks.pool.put(h)
+	objs, err := ks.find(h, pkcs11.CKO_SECRET_KEY, label)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(objs) == 0 {
 		return false, false, false
 	}
-	attrs, err := ks.ctx.GetAttributeValue(ks.session, objs[0], []*pkcs11.Attribute{
+	attrs, err := ks.ctx.GetAttributeValue(h, objs[0], []*pkcs11.Attribute{
 		pkcs11.NewAttribute(pkcs11.CKA_SENSITIVE, nil),
 		pkcs11.NewAttribute(pkcs11.CKA_EXTRACTABLE, nil),
 	})

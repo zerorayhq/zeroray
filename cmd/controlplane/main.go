@@ -40,6 +40,7 @@ import (
 	"github.com/zerorayhq/zeroray/internal/platform/config"
 	"github.com/zerorayhq/zeroray/internal/platform/envelope"
 	"github.com/zerorayhq/zeroray/internal/platform/health"
+	"github.com/zerorayhq/zeroray/internal/platform/metrics"
 	"github.com/zerorayhq/zeroray/internal/platform/migrate"
 	"github.com/zerorayhq/zeroray/internal/platform/telemetry"
 )
@@ -417,6 +418,8 @@ func run(ctx context.Context, args []string, lookupEnv func(string) (string, boo
 			}
 		}
 		a.Health.Register("database", databaseCheck(pool, known))
+		// Pool waits of the decision path are visible at scrape time (#409).
+		cpm.DBPool.SetSource(func() metrics.PoolStats { return poolStats(pool.Stat()) })
 		core, err := newCore(cfg, pool, env, tok, a.Logger, a.Metrics, cpm)
 		if err != nil {
 			return err

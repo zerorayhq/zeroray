@@ -141,6 +141,7 @@ Histograms use classic buckets from these fixed sets, chosen by unit:
 | Request and decision latency (seconds) | `0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10` |
 | Long durations: sessions, connections (seconds) | `1, 10, 60, 300, 900, 1800, 3600, 7200, 14400, 28800` |
 | Sizes (bytes) | `256, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 16777216, 67108864` |
+| Counts of things (no unit) | `1, 2, 5, 10, 20, 50, 100, 200, 500, 1000` |
 
 The latency set resolves the NFR-PERF-02 (20 ms) and NFR-PERF-03 (10 ms) targets.
 
@@ -187,6 +188,19 @@ change, additive).
 | `zeroray_controlplane_recording_bytes_total` | counter | none | Ciphertext bytes stored |
 | `zeroray_controlplane_recording_integrity_failures_total` | counter | none | Recording integrity check failures on replay, stream or export (hash, chunk list or GCM authentication mismatch) |
 | `zeroray_controlplane_issues_open` | gauge | none | Open dashboard issues |
+| `zeroray_controlplane_db_pool_acquires_total` | counter | none | Successful connection acquires from the control plane's database pool (#409) |
+| `zeroray_controlplane_db_pool_acquire_seconds_total` | counter | none | Total time of those acquires, waits included |
+| `zeroray_controlplane_db_pool_empty_acquires_total` | counter | none | Successful acquires that waited because no connection was idle |
+| `zeroray_controlplane_db_pool_empty_acquire_wait_seconds_total` | counter | none | Total time acquires waited because no connection was idle |
+| `zeroray_controlplane_db_pool_canceled_acquires_total` | counter | none | Acquires that ended with their context before getting a connection |
+| `zeroray_controlplane_db_pool_acquired_connections` | gauge | none | Pool connections in use |
+| `zeroray_controlplane_db_pool_idle_connections` | gauge | none | Idle pool connections |
+| `zeroray_controlplane_db_pool_constructing_connections` | gauge | none | Pool connections being opened |
+| `zeroray_controlplane_db_pool_connections` | gauge | none | Open pool connections: acquired, idle and constructing |
+| `zeroray_controlplane_db_pool_max_connections` | gauge | none | Largest number of connections the pool opens. The `db_pool_*` metrics are read from the pool at scrape time and appear only when `database.url` is set |
+| `zeroray_controlplane_audit_group_commit_events` | histogram | none | Audit events per committed group transaction of the audit store (ADR-0089 decision 5, #409); failed transactions are not observed; count buckets of section 3.3 |
+| `zeroray_controlplane_audit_group_commit_queue_wait_seconds` | histogram | none | Time each audit append waited in the group commit queue until its group transaction started |
+| `zeroray_controlplane_audit_group_commit_duration_seconds` | histogram | none | Time of one committed group transaction: acquiring a pool connection, the chain lock, the inserts and the commit; failed transactions are not observed |
 
 **Data plane:**
 

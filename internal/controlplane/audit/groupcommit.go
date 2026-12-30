@@ -54,6 +54,7 @@ type groupRequest struct {
 	writes []write
 	err    error
 	done   chan struct{}
+	queued time.Time // when the batch entered the queue
 }
 
 // chainError is an error of linking one event into the chain, or a data
@@ -68,7 +69,7 @@ func (e *chainError) Unwrap() error { return e.err }
 // commitGrouped stores batch through the group commit and returns once it
 // is committed, or when ctx ends first.
 func (s *Store) commitGrouped(ctx context.Context, batch []pending, writes []write) error {
-	r := &groupRequest{ctx: ctx, batch: batch, writes: writes, done: make(chan struct{})}
+	r := &groupRequest{ctx: ctx, batch: batch, writes: writes, done: make(chan struct{}), queued: time.Now()}
 	g := &s.group
 	g.mu.Lock()
 	limit := maxQueuedEvents
@@ -128,6 +129,10 @@ func (s *Store) writeGroups() {
 			live = append(live, r)
 		}
 		if len(live) > 0 {
+			start := time.Now()
+			for _, r := range live {
+				s.groupQueueWait.Observe(start.Sub(r.queued).Seconds())
+			}
 			s.writeGroup(live)
 		}
 	}
@@ -184,6 +189,7 @@ func (s *Store) insertGroup(reqs []*groupRequest) error {
 			}
 		}
 	}
+	start := time.Now()
 	if s.insertStep != nil {
 		s.insertStep(len(batch))
 	}
@@ -191,8 +197,12 @@ func (s *Store) insertGroup(reqs []*groupRequest) error {
 	defer cancel()
 	n, err := s.insert(ctx, batch, writes)
 	if err != nil {
+		// A failed group is written again batch by batch (writeGroup);
+		// only committed groups are observed, so no event counts twice.
 		return err
 	}
+	s.groupCommit.Observe(time.Since(start).Seconds())
+	s.groupEvents.Observe(float64(len(batch)))
 	s.appended.Add(float64(n))
 	return nil
 }
