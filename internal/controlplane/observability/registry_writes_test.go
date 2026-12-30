@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
@@ -216,4 +217,91 @@ func sameSet(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// TestReportingComponentNeverStale_FR_ADM_04_NFR_HA_02: last_seen_at is
+// rewritten only when it is older than seenGranularity (ADR-0091), so a
+// data plane replica that reports at the slowest allowed rate (every 10 s,
+// section 5.5) and the control plane replica that publishes every
+// PublishInterval must still never be shown stale, however long they keep
+// reporting. A draining data plane replica is stored at once.
+func TestReportingComponentNeverStale_FR_ADM_04_NFR_HA_02(t *testing.T) {
+	c := startCluster(t)
+	e := c.newEnv(t)
+	ctx := t.Context()
+	const replica, reportEvery, step = "dataplane-a", 10 * time.Second, time.Second
+	ray := uuid.NewString()
+	report := func() {
+		t.Helper()
+		e.report(replica, 3, tunnel{id: "t-1", ray: ray, group: uuid.NewString()})
+	}
+	status := func() string {
+		t.Helper()
+		var s string
+		if err := e.owner.QueryRow(ctx, `SELECT status FROM components WHERE kind = 'dataplane' AND external_key = $1`, replica).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	report()
+	if err := e.svc.PublishOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var sinceReport, sincePublish time.Duration
+	for elapsed := time.Duration(0); elapsed < 4*e.svc.th.ReportStale; elapsed += step {
+		e.clock.Advance(step)
+		sinceReport += step
+		sincePublish += step
+		if sinceReport >= reportEvery {
+			sinceReport = 0
+			report()
+		}
+		if sincePublish >= e.svc.th.PublishInterval {
+			sincePublish = 0
+			if err := e.svc.PublishOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Checked just before each report too: the oldest a
+		// last_seen_at gets.
+		comps, err := e.svc.loadComponents(ctx, e.clock.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(comps) != 3 {
+			t.Fatalf("%d components, want the control plane, the data plane and the ray", len(comps))
+		}
+		for _, cr := range comps {
+			if !e.svc.fresh(cr, e.clock.Now()) {
+				t.Fatalf("after %s of reports %s %s shown stale (last seen %s ago)", elapsed+step, cr.kind, cr.key, e.clock.Now().Sub(cr.lastSeen))
+			}
+		}
+	}
+
+	// Within seenGranularity of the last write, a draining replica is
+	// written at once.
+	if err := e.svc.ReportComponentState(ctx, []*edgev1.ComponentState{{Kind: edgev1.ComponentKind_COMPONENT_KIND_DATA_PLANE,
+		ComponentId: replica, Status: commonv1.ComponentStatus_COMPONENT_STATUS_DRAINING}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := status(); got != "draining" {
+		t.Fatalf("data plane status %q right after a draining report, want draining", got)
+	}
+}
+
+// TestPublishIntervalValidated: the control plane's own last_seen_at can
+// be PublishInterval plus seenGranularity old (ADR-0091), so New refuses a
+// PublishInterval that would let it look stale.
+func TestPublishIntervalValidated(t *testing.T) {
+	pool, err := pgxpool.New(t.Context(), "postgres://observability@127.0.0.1:1/none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := New(Options{Pool: pool, Replica: "controlplane-0", Thresholds: Thresholds{PublishInterval: 25 * time.Second, ReportStale: 30 * time.Second}}); err == nil {
+		t.Error("New accepted PublishInterval 25 s with ReportStale 30 s")
+	}
+	if _, err := New(Options{Pool: pool, Replica: "controlplane-0", Thresholds: Thresholds{PublishInterval: 24 * time.Second, ReportStale: 30 * time.Second}}); err != nil {
+		t.Errorf("PublishInterval 24 s with ReportStale 30 s rejected: %v", err)
+	}
 }

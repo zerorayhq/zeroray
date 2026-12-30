@@ -57,7 +57,10 @@ type componentReport struct {
 // load (#409, ADR-0091). Rows are read without a lock to decide, so an
 // unchanged report locks and writes nothing; the rows that are written
 // are inserted in input order (ORDER BY ord), so concurrent reports lock
-// them in one global order (#289).
+// them in one global order (#289). Under READ COMMITTED two concurrent
+// reports can both read the old row, and the one whose value is newer may
+// then skip as unchanged: a lost update that heals at the row's next write,
+// at the latest the next last_seen_at refresh (ADR-0091 decision 2).
 //
 // An empty status is passed as 'unspecified', which no reporter sends
 // (statusName is used only for a specified status), so it keeps the
