@@ -114,3 +114,10 @@ limits decisions per session and per user (`internal/dataplane/edge/pep.go`), so
   the audit store's transaction handling must keep them working.
 - Revisit when a decision must also be cheaper under the touch-near-expiry and context-change paths, which
   still commit synchronously, or when the reference machine of NFR-PERF-03 is measured.
+
+## Amendment of 2026-12-30 (ADR-0093)
+
+This ADR reads NFR-PERF-03 as the whole decision, including the synchronous commit of the grant and its audit
+event. By owner decision of 2026-12-30 (#409, ADR-0093) NFR-PERF-03 now covers policy evaluation only (10 ms
+at p95), and the whole decision this ADR budgets is NFR-PERF-04 (50 ms at p95 at the NFR-PERF-01 sizing). The
+decisions above stand; the round-trip and commit budget of `TestDecisionPathRoundTrips` now serves NFR-PERF-04.

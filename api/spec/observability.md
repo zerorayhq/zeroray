@@ -143,7 +143,7 @@ Histograms use classic buckets from these fixed sets, chosen by unit:
 | Sizes (bytes) | `256, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 16777216, 67108864` |
 | Counts of things (no unit) | `1, 2, 5, 10, 20, 50, 100, 200, 500, 1000` |
 
-The latency set resolves the NFR-PERF-02 (20 ms) and NFR-PERF-03 (10 ms) targets.
+The latency set resolves the NFR-PERF-02 (20 ms), NFR-PERF-03 (10 ms, the `evaluate` phase of a decision) and NFR-PERF-04 (50 ms, the whole decision) targets.
 
 ### 3.4 Required metrics
 
@@ -169,8 +169,8 @@ change, additive).
 | `zeroray_controlplane_grpc_request_duration_seconds` | histogram | `grpc_service`, `grpc_method` | Edge API unary latency |
 | `zeroray_controlplane_edge_links` | gauge | none | Established edge links to data plane replicas |
 | `zeroray_controlplane_policy_decisions_total` | counter | `outcome` | Policy decisions (`allow`, `deny`, `pending`) |
-| `zeroray_controlplane_policy_decision_duration_seconds` | histogram | none | Decision time without webhook waits (NFR-PERF-03) |
-| `zeroray_controlplane_policy_decision_phase_duration_seconds` | histogram | `phase` | Time of each phase of a decision counted in `policy_decision_duration_seconds` (ADR-0090): `session` resolves the session (IF-2 `GetSession` in process), `read` reads the application, the database clock and the assigned policy (concurrent with `session`), `evaluate` compiles and evaluates the policy with its reads, `previous_grant` reads the replaced grant of a renewal, `sign` signs the grant, `persist` stores the audit event with the grant record (one commit, ADR-0089 decision 5) or alone for a denial. Phases may overlap and are observed only for the phases a decision runs |
+| `zeroray_controlplane_policy_decision_duration_seconds` | histogram | none | Whole decision time without webhook waits (NFR-PERF-04; ADR-0093) |
+| `zeroray_controlplane_policy_decision_phase_duration_seconds` | histogram | `phase` | Time of each phase of a decision counted in `policy_decision_duration_seconds` (ADR-0090): `session` resolves the session (IF-2 `GetSession` in process), `read` reads the application, the database clock and the assigned policy (concurrent with `session`), `evaluate` compiles and evaluates the policy with its reads (NFR-PERF-03), `previous_grant` reads the replaced grant of a renewal, `sign` signs the grant, `persist` stores the audit event with the grant record (one commit, ADR-0089 decision 5) or alone for a denial. Phases may overlap and are observed only for the phases a decision runs |
 | `zeroray_controlplane_policy_denials_total` | counter | `reason` | Policy decisions with outcome `deny`, by IF-2 deny reason: `policy_denied`, `no_policy`, `policy_invalid`, `application_disabled`, `context_changed`, `error`, `second_factor_required` (second-factor denials, ADR-0065). Pending decisions are not denials |
 | `zeroray_controlplane_webhook_calls_total` | counter | `endpoint`, `outcome` | Webhook calls (`success`, `failure`) |
 | `zeroray_controlplane_webhook_verdicts_total` | counter | `endpoint`, `outcome` | Verdicts of webhook endpoints (IF-9): `allow` or `deny` answered or pushed, `pending` for a call answered with 202 |

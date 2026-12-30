@@ -125,10 +125,11 @@ zeroray_controlplane_policy_decision_phase_duration_seconds_count{phase="persist
 	}
 	r := &Report{Sessions: SizingSessions, Apps: SizingApps, Rays: SizingRays, Users: 50,
 		Duration: 100 * time.Second, Think: time.Second, Scheduled: 50000, Requests: 50000,
-		AddedP95: 12 * time.Millisecond, DecisionP95: 3 * time.Millisecond, DecisionPhases: got,
-		Thresholds: Thresholds{MaxErrorRate: 0.001, AddedLatencyP95: 20 * time.Millisecond, DecisionP95: 10 * time.Millisecond}}
+		AddedP95: 12 * time.Millisecond, EvaluationP95: time.Millisecond, DecisionP95: 3 * time.Millisecond, DecisionPhases: got,
+		Thresholds: Thresholds{MaxErrorRate: 0.001, AddedLatencyP95: 20 * time.Millisecond,
+			EvaluationP95: 10 * time.Millisecond, DecisionP95: 50 * time.Millisecond}}
 	md := r.Markdown()
-	if r.Result() != "pass" || !strings.Contains(md, "NFR-PERF-03 decision phases (informational") ||
+	if r.Result() != "pass" || !strings.Contains(md, "Decision phases (informational") ||
 		!strings.Contains(md, "| persist | ") {
 		t.Errorf("report %s:\n%s", r.Result(), md)
 	}

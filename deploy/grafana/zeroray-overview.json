@@ -411,7 +411,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "Policy decision time (p95, p99)",
-      "description": "Decision time without webhook waits; NFR-PERF-03 targets 10 ms.",
+      "description": "Whole decision time without webhook waits, including the session lookup, signing and the durable commit; NFR-PERF-04 targets 50 ms. Policy evaluation alone (NFR-PERF-03, 10 ms) is the evaluate phase of zeroray_controlplane_policy_decision_phase_duration_seconds.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

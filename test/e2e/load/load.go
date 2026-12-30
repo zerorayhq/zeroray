@@ -1,9 +1,10 @@
 // Package load is the load test of WS13 (NFR-PERF-01 sizing, NFR-PERF-02
-// added latency, NFR-PERF-03 decision time): it publishes applications
+// added latency, NFR-PERF-03 policy evaluation time, NFR-PERF-04 policy
+// decision time): it publishes applications
 // behind rays, logs in many sessions and lets every session open
 // applications for a fixed time, then reports client latency, errors and,
 // when metrics URLs are given, the data plane's added latency and the control
-// plane's decision time from their Prometheus histograms
+// plane's evaluation and decision times from their Prometheus histograms
 // (api/spec/observability.md). It runs against harness.System, so the same
 // code drives a live installation (cmd/loadtest) and the simulated system
 // (the smoke test).
@@ -36,10 +37,15 @@ const (
 // Metric names from api/spec/observability.md.
 const (
 	MetricAddedLatency = "zeroray_dataplane_http_request_duration_seconds"
+	// MetricDecisionTime times the whole policy decision (NFR-PERF-04).
 	MetricDecisionTime = "zeroray_controlplane_policy_decision_duration_seconds"
 	// MetricDecisionPhase times the phases of a decision (ADR-0090
-	// decision 3); the report shows its p95 per phase, for information.
+	// decision 3); the report shows its p95 per phase, for information,
+	// and checks the evaluate phase against NFR-PERF-03 (ADR-0093).
 	MetricDecisionPhase = "zeroray_controlplane_policy_decision_phase_duration_seconds"
+	// PhaseEvaluate is the phase of MetricDecisionPhase that NFR-PERF-03
+	// bounds: matching the request against the rules of its policy.
+	PhaseEvaluate = "evaluate"
 )
 
 // Thresholds are the pass criteria.
@@ -49,8 +55,13 @@ type Thresholds struct {
 	// AddedLatencyP95 bounds the data plane's added latency (NFR-PERF-02,
 	// default 20 ms); checked only with a data plane metrics URL.
 	AddedLatencyP95 time.Duration
-	// DecisionP95 bounds the policy decision time (NFR-PERF-03, default
-	// 10 ms); checked only with a control plane metrics URL.
+	// EvaluationP95 bounds the policy evaluation time, the evaluate phase
+	// of a decision (NFR-PERF-03, default 10 ms); checked only with a
+	// control plane metrics URL.
+	EvaluationP95 time.Duration
+	// DecisionP95 bounds the whole policy decision time (NFR-PERF-04,
+	// default 50 ms, ADR-0093); checked only with a control plane metrics
+	// URL.
 	DecisionP95 time.Duration
 }
 
@@ -131,8 +142,11 @@ func (c *Config) defaults() error {
 	if c.Thresholds.AddedLatencyP95 == 0 {
 		c.Thresholds.AddedLatencyP95 = 20 * time.Millisecond
 	}
+	if c.Thresholds.EvaluationP95 == 0 {
+		c.Thresholds.EvaluationP95 = 10 * time.Millisecond
+	}
 	if c.Thresholds.DecisionP95 == 0 {
-		c.Thresholds.DecisionP95 = 10 * time.Millisecond
+		c.Thresholds.DecisionP95 = 50 * time.Millisecond
 	}
 	if c.Logf == nil {
 		c.Logf = func(string, ...any) {}
@@ -152,16 +166,17 @@ type Report struct {
 	Scheduled, Requests, Missed     int
 	Failures                        int
 	ClientP50, ClientP95, ClientP99 time.Duration
-	// AddedP95 and DecisionP95 are -1 when no metrics URL was given or the
-	// histogram did not move; the Bucket fields hold the histogram bucket
-	// bounds the p95 falls between.
-	AddedP95, DecisionP95       time.Duration
-	AddedBucket, DecisionBucket [2]time.Duration
-	FailureSamples              []string
-	Thresholds                  Thresholds
+	// AddedP95, EvaluationP95 and DecisionP95 are -1 when no metrics URL
+	// was given or the histogram did not move; the Bucket fields hold the
+	// histogram bucket bounds the p95 falls between.
+	AddedP95, EvaluationP95, DecisionP95          time.Duration
+	AddedBucket, EvaluationBucket, DecisionBucket [2]time.Duration
+	FailureSamples                                []string
+	Thresholds                                    Thresholds
 	// DecisionPhases is the p95 of each decision phase that moved during
 	// the run, in the order of platformmetrics.DecisionPhases; informational,
-	// not a check (NFR-PERF-03, ADR-0090 decision 3).
+	// not a check (ADR-0090 decision 3); the evaluate phase is checked
+	// separately as EvaluationP95 (NFR-PERF-03).
 	DecisionPhases []PhaseP95
 }
 
@@ -221,7 +236,8 @@ func (r *Report) Checks() []Check {
 			Value: fmt.Sprintf("%s (bucket %s to %s)", got, bucket[0], bucket[1])})
 	}
 	add("NFR-PERF-02 added latency p95 (data plane metric)", r.AddedP95, r.AddedBucket, r.Thresholds.AddedLatencyP95)
-	add("NFR-PERF-03 policy decision p95 (control plane metric)", r.DecisionP95, r.DecisionBucket, r.Thresholds.DecisionP95)
+	add(CheckEvaluation, r.EvaluationP95, r.EvaluationBucket, r.Thresholds.EvaluationP95)
+	add(CheckDecision, r.DecisionP95, r.DecisionBucket, r.Thresholds.DecisionP95)
 	c = append(c, Check{
 		Name: "NFR-PERF-01 sizing", Pass: r.Sessions >= SizingSessions && r.Apps >= SizingApps && r.Rays >= SizingRays,
 		Value: fmt.Sprintf("%d sessions, %d applications, %d rays", r.Sessions, r.Apps, r.Rays),
@@ -229,6 +245,13 @@ func (r *Report) Checks() []Check {
 	})
 	return c
 }
+
+// Names of the control plane checks in the report's check table
+// (ADR-0093).
+const (
+	CheckEvaluation = "NFR-PERF-03 policy evaluation p95 (control plane metric, phase evaluate)"
+	CheckDecision   = "NFR-PERF-04 policy decision p95 (control plane metric)"
+)
 
 // Result is "pass" when every check ran and passed, "incomplete" when none
 // failed but one was not measured, and "fail" otherwise. Only "pass" is
@@ -283,7 +306,7 @@ func (r *Report) Markdown() string {
 		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", c.Name, c.Value, c.Limit, res)
 	}
 	if len(r.DecisionPhases) > 0 {
-		b.WriteString("\nNFR-PERF-03 decision phases (informational, not a check; phases may overlap, see ADR-0090):\n\n")
+		b.WriteString("\nDecision phases (informational, not a check; phases may overlap, see ADR-0090; NFR-PERF-03 checks the evaluate phase above):\n\n")
 		b.WriteString("| Phase | p95 | Bucket | Decisions |\n| --- | --- | --- | --- |\n")
 		for _, ph := range r.DecisionPhases {
 			fmt.Fprintf(&b, "| %s | %s | %s to %s | %d |\n", ph.Phase, ph.P95, ph.Bucket[0], ph.Bucket[1], ph.Samples)
@@ -385,17 +408,25 @@ func Run(ctx context.Context, sys harness.System, cfg Config) (*Report, error) {
 	r := &Report{Mode: sys.Mode(), Sessions: len(sessions), Apps: cfg.Apps, Rays: cfg.Rays,
 		Users: min(len(cfg.Users), cfg.Sessions), Duration: cfg.Duration, Think: cfg.Think, Thresholds: cfg.Thresholds,
 		Scheduled: res.scheduled, Requests: res.launched, Missed: res.missed, Failures: res.failures, FailureSamples: res.samples,
-		AddedP95: -1, DecisionP95: -1}
+		AddedP95: -1, EvaluationP95: -1, DecisionP95: -1}
 	sort.Slice(res.latencies, func(i, j int) bool { return res.latencies[i] < res.latencies[j] })
 	r.ClientP50, r.ClientP95, r.ClientP99 = pct(res.latencies, 0.50), pct(res.latencies, 0.95), pct(res.latencies, 0.99)
 	if len(cfg.DataPlaneMetrics) > 0 {
 		r.AddedP95, r.AddedBucket = quantileBucket(after.dp.delta(before.dp, MetricAddedLatency), 0.95)
 	}
 	if len(cfg.ControlPlaneMetrics) > 0 {
-		r.DecisionP95, r.DecisionBucket = quantileBucket(after.cp.delta(before.cp, MetricDecisionTime), 0.95)
-		r.DecisionPhases = decisionPhases(before.cp, after.cp)
+		r.controlPlane(before.cp, after.cp)
 	}
 	return r, nil
+}
+
+// controlPlane fills the control plane's results from two scrapes: the
+// whole decision (NFR-PERF-04), its evaluate phase (NFR-PERF-03) and the
+// informational table of all phases.
+func (r *Report) controlPlane(before, after families) {
+	r.DecisionP95, r.DecisionBucket = quantileBucket(after.delta(before, MetricDecisionTime), 0.95)
+	r.EvaluationP95, r.EvaluationBucket = quantileBucket(after.delta(before, phaseKey(MetricDecisionPhase, PhaseEvaluate)), 0.95)
+	r.DecisionPhases = decisionPhases(before, after)
 }
 
 // decisionPhases is the p95 of every decision phase observed between

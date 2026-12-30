@@ -52,7 +52,7 @@ func run(args []string) (int, error) {
 	think := fs.Duration("think", time.Second, "pause between two requests of one session")
 	loginInterval := fs.Duration("login-interval", 1300*time.Millisecond, "least time between two login starts: every login comes from this one client address, below the data plane's per-address rate limit (0: no pacing)")
 	dp := fs.String("dataplane-metrics", "", "comma-separated data plane /metrics URLs (NFR-PERF-02)")
-	cp := fs.String("controlplane-metrics", "", "comma-separated control plane /metrics URLs (NFR-PERF-03)")
+	cp := fs.String("controlplane-metrics", "", "comma-separated control plane /metrics URLs (NFR-PERF-03 evaluation, NFR-PERF-04 decision)")
 	requestTimeout := fs.Duration("request-timeout", 2*time.Second, "timeout of one request")
 	out := fs.String("out", "", "write the Markdown report here as well as to stdout")
 	disposable := fs.Bool("disposable", false, "confirm that the target is a test installation: the run leaves its applications, ray groups and allow policy behind")
