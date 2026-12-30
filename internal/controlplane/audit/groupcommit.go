@@ -196,11 +196,13 @@ func (s *Store) insertGroup(reqs []*groupRequest) error {
 	ctx, cancel := context.WithTimeout(context.Background(), groupTimeout)
 	defer cancel()
 	n, err := s.insert(ctx, batch, writes)
-	s.groupCommit.Observe(time.Since(start).Seconds())
-	s.groupEvents.Observe(float64(len(batch)))
 	if err != nil {
+		// A failed group is written again batch by batch (writeGroup);
+		// only committed groups are observed, so no event counts twice.
 		return err
 	}
+	s.groupCommit.Observe(time.Since(start).Seconds())
+	s.groupEvents.Observe(float64(len(batch)))
 	s.appended.Add(float64(n))
 	return nil
 }

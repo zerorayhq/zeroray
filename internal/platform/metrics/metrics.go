@@ -286,7 +286,7 @@ func NewControlPlane(reg prometheus.Registerer) *ControlPlane {
 	m.RecordingIntegrity = b.counter("recording_integrity_failures", "", "Recording integrity check failures on replay, stream or export.")
 	m.IssuesOpen = b.gauge("issues_open", "", "Open dashboard issues.")
 	m.DBPool = b.poolCollector()
-	m.AuditGroupEvents = b.histogram("audit_group_commit_events", "", "Audit events stored per group commit transaction.", CountBuckets)
+	m.AuditGroupEvents = b.histogram("audit_group_commit_events", "", "Audit events per committed group transaction.", CountBuckets)
 	m.AuditGroupQueueWait = b.histogram("audit_group_commit_queue_wait", "seconds", "Time an audit append waited in the group commit queue until its group started.", LatencyBuckets)
 	m.AuditGroupCommit = b.histogram("audit_group_commit_duration", "seconds", "Time of one audit group commit transaction, from acquiring a connection to the commit.", LatencyBuckets)
 	for _, o := range DecisionOutcomes {

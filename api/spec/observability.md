@@ -198,9 +198,9 @@ change, additive).
 | `zeroray_controlplane_db_pool_constructing_connections` | gauge | none | Pool connections being opened |
 | `zeroray_controlplane_db_pool_connections` | gauge | none | Open pool connections: acquired, idle and constructing |
 | `zeroray_controlplane_db_pool_max_connections` | gauge | none | Largest number of connections the pool opens. The `db_pool_*` metrics are read from the pool at scrape time and appear only when `database.url` is set |
-| `zeroray_controlplane_audit_group_commit_events` | histogram | none | Audit events stored per group commit transaction of the audit store (ADR-0089 decision 5, #409); count buckets of section 3.3 |
+| `zeroray_controlplane_audit_group_commit_events` | histogram | none | Audit events per committed group transaction of the audit store (ADR-0089 decision 5, #409); failed transactions are not observed; count buckets of section 3.3 |
 | `zeroray_controlplane_audit_group_commit_queue_wait_seconds` | histogram | none | Time each audit append waited in the group commit queue until its group transaction started |
-| `zeroray_controlplane_audit_group_commit_duration_seconds` | histogram | none | Time of one group commit transaction: acquiring a pool connection, the chain lock, the inserts and the commit |
+| `zeroray_controlplane_audit_group_commit_duration_seconds` | histogram | none | Time of one committed group transaction: acquiring a pool connection, the chain lock, the inserts and the commit; failed transactions are not observed |
 
 **Data plane:**
 
