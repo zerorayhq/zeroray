@@ -244,7 +244,12 @@ func TestDrill_DataPlaneReplicaLoss(t *testing.T) {
 	}
 	waitTarget(t, sys, user.Browser, app.URL, expect)
 
-	const lanes = 8
+	// The load balancer spreads the lanes' connections over the replicas
+	// at random and the kill hook picks a ready replica without knowing
+	// them, so with r replicas all lanes miss the killed one with
+	// probability ((r-1)/r)^lanes: 3.9% for 8 lanes on 3 replicas (seen
+	// on #415), 0.006% for 24.
+	const lanes = 24
 	browsers := make([]*harness.Browser, lanes)
 	for i := range browsers {
 		rt := base.Clone()
