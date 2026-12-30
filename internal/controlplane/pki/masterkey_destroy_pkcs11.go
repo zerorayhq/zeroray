@@ -4,7 +4,6 @@ package pki
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/miekg/pkcs11"
@@ -16,17 +15,19 @@ import (
 func (s *PKCS11KeyStore) DestroyMasterKey(_ context.Context, label string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ctx == nil {
-		return errors.New("pki: key store closed")
+	if s.closed {
+		return errPoolClosed
 	}
-	objs, err := s.findLocked(pkcs11.CKO_SECRET_KEY, label)
-	if err != nil {
-		return err
-	}
-	for _, o := range objs {
-		if err := s.ctx.DestroyObject(s.session, o); err != nil {
-			return fmt.Errorf("pki: destroy master key %q: %w", label, err)
+	return s.withSession(false, func(h pkcs11.SessionHandle) error {
+		objs, err := s.find(h, pkcs11.CKO_SECRET_KEY, label)
+		if err != nil {
+			return err
 		}
-	}
-	return nil
+		for _, o := range objs {
+			if err := s.ctx.DestroyObject(h, o); err != nil {
+				return fmt.Errorf("pki: destroy master key %q: %w", label, err)
+			}
+		}
+		return nil
+	})
 }
