@@ -158,6 +158,13 @@ var _ contracts.ComponentStateSink = (*recordingStates)(nil)
 // one control plane replica against targets.
 func startControlPlane(t *testing.T, ca *mtlstest.CA, targets ...string) *controlPlane {
 	t.Helper()
+	return startControlPlaneRefresh(t, ca, 0, targets...)
+}
+
+// startControlPlaneRefresh starts a control plane whose tunnel registry
+// stores unchanged reports again after refresh (0: the default).
+func startControlPlaneRefresh(t *testing.T, ca *mtlstest.CA, refresh time.Duration, targets ...string) *controlPlane {
+	t.Helper()
 	pool := coretest.StartDB(t)
 	st := store.New(pool)
 	srv := &adminapi.Server{Store: st, BaseDomain: "access.example.com"}
@@ -179,7 +186,7 @@ func startControlPlane(t *testing.T, ca *mtlstest.CA, targets ...string) *contro
 	gs := grpc.NewServer(edgelink.ServerOptions()...)
 	edgeapi.Register(gs, &configdist.ConfigService{D: d},
 		&edgeapi.TelemetryService{Store: st, States: cp.states, Persisted: func() { cp.audit <- struct{}{} }, HostKeys: cp.keys},
-		&edgeapi.TunnelRegistryService{Store: st, Replica: "cp-0", States: cp.states, Changed: func() { d.Trigger(false) }},
+		&edgeapi.TunnelRegistryService{Store: st, Replica: "cp-0", States: cp.states, Changed: func() { d.Trigger(false) }, ReportRefresh: refresh},
 		contracts.EdgeImplementations{AccessRequests: stubAccessRequests{}})
 	wg.Add(1)
 	go func() { defer wg.Done(); _ = gs.Serve(lis) }()

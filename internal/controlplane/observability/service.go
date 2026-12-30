@@ -95,7 +95,9 @@ type SessionCounter interface {
 type Thresholds struct {
 	// DetectInterval is the period of DetectJob. Default 15 s.
 	DetectInterval time.Duration
-	// PublishInterval is the period of Publish. Default 10 s.
+	// PublishInterval is the period of Publish. Default 10 s. It must
+	// stay below five sixths of ReportStale (ADR-0091); New refuses
+	// longer intervals.
 	PublishInterval time.Duration
 	// ReportStale marks a data plane or control plane replica down when it
 	// has not reported for this long, and stops counting its tunnels and
@@ -269,6 +271,13 @@ func New(o Options) (*Service, error) {
 	s := &Service{o: o, th: o.Thresholds.withDefaults(), log: o.Logger}
 	if s.th.ReplicaRetention <= s.th.ReportStale {
 		return nil, fmt.Errorf("observability: ReplicaRetention (%s) must exceed ReportStale (%s)", s.th.ReplicaRetention, s.th.ReportStale)
+	}
+	// An unchanged component's last_seen_at is rewritten only when it is
+	// older than seenGranularity (ADR-0091), so the control plane's own row,
+	// reported every PublishInterval, can be PublishInterval plus
+	// seenGranularity old; it must stay younger than ReportStale.
+	if s.th.PublishInterval+s.seenGranularity() >= s.th.ReportStale {
+		return nil, fmt.Errorf("observability: PublishInterval (%s) must stay below ReportStale (%s) minus a sixth of it", s.th.PublishInterval, s.th.ReportStale)
 	}
 	s.det = newDetector()
 	return s, nil

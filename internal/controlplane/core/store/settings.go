@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"math"
 	"time"
 
@@ -66,6 +68,14 @@ type TunnelReport struct {
 
 // PutTunnelReport stores the latest full tunnel state of a data plane
 // replica, bumps the tunnel map generation and announces it (ADR-0017).
+//
+// The upsert commits before the generation is drawn: nextval is not
+// transactional, so a generation drawn in the same transaction would be
+// visible to other replicas before the report it stands for, and they
+// could build two different maps under one generation (IF-4
+// TunnelMap.generation increases with every change). Two statements, so
+// two round trips and two commits; there were three before (#409,
+// ADR-0091). q must therefore not be a transaction.
 func PutTunnelReport(ctx context.Context, q Querier, r TunnelReport) error {
 	if _, err := q.Exec(ctx, `INSERT INTO dataplane_tunnel_reports (replica_id, peer_address, report, controlplane_replica, config_revision, updated_at)
 		VALUES ($1, $2, $3, $4, $5, now())
@@ -74,12 +84,16 @@ func PutTunnelReport(ctx context.Context, q Querier, r TunnelReport) error {
 		r.ReplicaID, r.PeerAddress, r.Report, r.ControlPlaneReplica, int64(min(r.ConfigRevision, math.MaxInt64))); err != nil {
 		return err
 	}
-	if _, err := q.Exec(ctx, `SELECT nextval('tunnel_map_generation')`); err != nil {
-		return err
+	if _, err := q.Exec(ctx, `SELECT nextval('tunnel_map_generation'), pg_notify($1, $2)`, TunnelChannel, r.ReplicaID); err != nil {
+		return fmt.Errorf("%w: %w", ErrTunnelReportUnannounced, err)
 	}
-	_, err := q.Exec(ctx, `SELECT pg_notify($1, $2)`, TunnelChannel, r.ReplicaID)
-	return err
+	return nil
 }
+
+// ErrTunnelReportUnannounced is returned by PutTunnelReport when the report
+// was stored but the new map generation and its notification failed; the
+// periodic rebuild distributes the stored report.
+var ErrTunnelReportUnannounced = errors.New("store: tunnel report stored, map generation not announced")
 
 // DeleteStaleTunnelReports removes reports older than maxAge and reports
 // whether any row was removed (the map generation is then bumped).

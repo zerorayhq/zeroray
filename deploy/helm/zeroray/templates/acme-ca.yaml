@@ -168,7 +168,7 @@ spec:
       labels:
         {{- include "zeroray.labels" $labels | nindent 8 }}
       annotations:
-        checksum/config: {{ toPrettyJson $caJSON | sha256sum }}
+        checksum/config: {{ toPrettyJson $caJSON | sha256sum | quote }}
     spec:
       serviceAccountName: {{ $name }}
       automountServiceAccountToken: false

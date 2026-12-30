@@ -31,6 +31,22 @@ import (
 // unknown after 30 seconds").
 const StreamEndGrace = 30 * time.Second
 
+// dataPlaneReportInterval is the longest a data plane replica waits
+// between two tunnel reports (section 5.5).
+const dataPlaneReportInterval = 10 * time.Second
+
+// DefaultTunnelReportRefresh is how long a stream may skip storing a report
+// whose tunnel map content did not change (sameTunnelMap). Data plane
+// replicas report after every ray health message, which changes only the
+// health time (#409, ADR-0091). The next report after the refresh is stored,
+// so the stored row can be up to the refresh plus one report interval old
+// when the stream ends. ExpireTunnelReport backdates only a row younger than
+// configdist.TunnelReportMaxAge - StreamEndGrace (15 s); an older row would
+// expire earlier and cut the 30 s grace of section 6.2. The refresh keeps a
+// one-second margin below that bound for the time between the commit and
+// the expiry (4 s).
+const DefaultTunnelReportRefresh = configdist.TunnelReportMaxAge - StreamEndGrace - dataPlaneReportInterval - time.Second
+
 // Register registers the Edge API services on s: the WS1 services and
 // the implementations of other workstreams that are plugged in.
 func Register(s *grpc.Server, config *configdist.ConfigService, telemetry *TelemetryService, tunnels *TunnelRegistryService, others contracts.EdgeImplementations) {
@@ -191,6 +207,8 @@ type TunnelRegistryService struct {
 	// Changed is called after a report was stored; may be nil.
 	Changed func()
 	Logger  *slog.Logger
+	// ReportRefresh overrides DefaultTunnelReportRefresh (tests).
+	ReportRefresh time.Duration
 }
 
 // ReportTunnels implements the client stream.
@@ -222,6 +240,13 @@ func (s *TunnelRegistryService) ReportTunnels(stream edgev1.TunnelRegistryServic
 	merged := map[string]*edgev1.TunnelStatus{}
 	var order []string
 	first := true
+	// The last stored report of this stream and when it was stored.
+	var lastFull *edgev1.ReportTunnelsRequest
+	var lastPut time.Time
+	refresh := s.ReportRefresh
+	if refresh <= 0 {
+		refresh = DefaultTunnelReportRefresh
+	}
 	for {
 		req, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
@@ -259,17 +284,39 @@ func (s *TunnelRegistryService) ReportTunnels(stream edgev1.TunnelRegistryServic
 			full.Tunnels = append(full.Tunnels, t)
 		}
 		order = kept
+		if lastFull != nil && sameTunnelMap(lastFull, full) && time.Since(lastPut) < refresh {
+			// Nothing for the tunnel map, the rays' last_seen_at (minute
+			// granularity) or the ACME publisher; the registry still
+			// learns that the replica reported.
+			if s.States != nil {
+				if err := s.States.ReportTunnels(ctx, replica, req); err != nil {
+					logger.WarnContext(ctx, "tunnel report not forwarded to the component registry", "replica", replica, "error", err)
+				}
+			}
+			processed++
+			continue
+		}
 		raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(full)
 		if err != nil {
 			return status.Error(codes.Internal, err.Error())
 		}
+		// Taken before the store, so that the row's updated_at (now() in
+		// the upsert) is never older than lastPut and the refresh bounds
+		// the row's age.
+		putAt := time.Now()
 		if err := store.PutTunnelReport(ctx, s.Store.Pool, store.TunnelReport{
 			ReplicaID: replica, PeerAddress: edgelink.PeerAddress(ctx), Report: raw, ControlPlaneReplica: s.Replica,
 			ConfigRevision: req.GetConfigRevision(),
 		}); err != nil {
+			if errors.Is(err, store.ErrTunnelReportUnannounced) {
+				// The row exists: expire it at stream end as usual
+				// (section 6.2 grace), not only after TunnelReportMaxAge.
+				stored = true
+			}
 			return unavailable("edgeapi: tunnel report not stored")
 		}
 		stored = true
+		lastFull, lastPut = full, putAt
 		// Rays with a tunnel in the report were seen now; the Admin
 		// API shows it as last_seen_at (IF-1).
 		seen := make([]string, 0, len(full.Tunnels))
@@ -289,4 +336,19 @@ func (s *TunnelRegistryService) ReportTunnels(stream edgev1.TunnelRegistryServic
 		}
 		processed++
 	}
+}
+
+// sameTunnelMap reports whether two merged full reports differ only in
+// what nothing reads from the stored report: the observation time and the
+// tunnels' last health times.
+func sameTunnelMap(a, b *edgev1.ReportTunnelsRequest) bool {
+	strip := func(r *edgev1.ReportTunnelsRequest) *edgev1.ReportTunnelsRequest {
+		c := proto.Clone(r).(*edgev1.ReportTunnelsRequest)
+		c.ObservedAt = nil
+		for _, t := range c.Tunnels {
+			t.LastHealthAt = nil
+		}
+		return c
+	}
+	return proto.Equal(strip(a), strip(b))
 }
