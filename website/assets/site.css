@@ -96,16 +96,30 @@ p { margin: 0 0 1em; }
 .site-header .wrap { display: flex; align-items: center; gap: 24px; height: 64px; }
 .brand { display: flex; align-items: center; flex: none; }
 .brand img { height: 30px; width: auto; }
-.nav { display: flex; gap: 22px; margin-left: auto; align-items: center; }
-.nav a { color: #c9cff5; text-decoration: none; font-size: 0.95rem; font-weight: 550; }
+.nav { display: flex; gap: 20px; margin-left: auto; align-items: center; }
+.nav a { color: #c9cff5; text-decoration: none; font-size: 0.95rem; font-weight: 550; white-space: nowrap; }
 .nav a:hover, .nav a[aria-current="page"] { color: #fff; }
 .nav .btn { margin-left: 4px; }
-@media (max-width: 860px) {
-  .nav a:not(.btn):not(.nav-gh) { display: none; }
+.nav-toggle { display: none; margin-left: auto; width: 44px; height: 44px; border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 10px; background: transparent; cursor: pointer; position: relative; }
+.nav-toggle .bars, .nav-toggle .bars::before, .nav-toggle .bars::after { position: absolute; left: 12px; width: 18px; height: 2px; background: #fff; content: ""; transition: transform 0.15s ease; }
+.nav-toggle .bars { top: 21px; }
+.nav-toggle .bars::before { left: 0; top: -6px; }
+.nav-toggle .bars::after { left: 0; top: 6px; }
+.nav-toggle[aria-expanded="true"] .bars { background: transparent; }
+.nav-toggle[aria-expanded="true"] .bars::before { transform: translateY(6px) rotate(45deg); }
+.nav-toggle[aria-expanded="true"] .bars::after { transform: translateY(-6px) rotate(-45deg); }
+@media (max-width: 1080px) {
+  /* Without JavaScript the toggle stays hidden and the links stay in a row that may wrap below the bar. */
+  .js .nav-toggle { display: block; }
+  .js .nav { display: none; position: absolute; top: 64px; left: 0; right: 0; flex-direction: column; align-items: stretch; gap: 0;
+    padding: 8px 16px 16px; background: #01042a; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
+  .js .nav.open { display: flex; }
+  .js .nav a { padding: 12px 8px; font-size: 1rem; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
+  .js .nav .btn { margin: 12px 0 0; border-bottom: 0; }
+  html:not(.js) .site-header .wrap { flex-wrap: wrap; height: auto; padding-top: 12px; padding-bottom: 12px; }
+  html:not(.js) .nav { flex-wrap: wrap; gap: 8px 16px; }
 }
-@media (max-width: 420px) {
-  .nav .nav-gh { display: none; }
-}
+@media (prefers-reduced-motion: reduce) { .nav-toggle .bars, .nav-toggle .bars::before, .nav-toggle .bars::after { transition: none; } }
 
 /* Buttons */
 .btn {
