@@ -26,7 +26,8 @@
 #   runner.sh load      the load test at the NFR-PERF-01 sizing
 #                       (test/e2e/cmd/loadtest) with the data plane's and the
 #                       control plane's histograms (NFR-PERF-02, NFR-PERF-03, NFR-PERF-04)
-#   runner.sh rolling   rolling restarts of the data plane under load behind
+#   runner.sh rolling   rolling restarts of the data plane and a node losing
+#                       its only replica gracefully, under load behind
 #                       this VM's HAProxy (NFR-OPS-01, issue #408), once with
 #                       the load balancer closing a marked-down node's
 #                       connections (on-marked-down shutdown-sessions, the
@@ -416,9 +417,10 @@ haproxy_close_on_down() {
 # drills enabled, its output in RESULTS/rolling-<label>.log and its result
 # as a line of RESULTS/rolling-summary.txt; never ends the script.
 rolling_test() {
-  local label=$1 pattern=$2 rc
+  local label=$1 pattern=$2 rc since
   shift 2
   wait_steady || { echo "$label: not run, the installation was not steady" >> "$RESULTS/rolling-summary.txt"; return 0; }
+  since=$(date +%s)
   set +e
   ( e2e_env
     cd "$ROOT"
@@ -427,26 +429,37 @@ rolling_test() {
   rc=${PIPESTATUS[0]}
   set -e
   { printf '%s: %s\n' "$label" "$([[ "$rc" == "0" ]] && echo pass || echo "FAIL (exit $rc)")"
-    grep -E 'requests, [0-9]+ failed|^\s+--- (PASS|FAIL)' "$RESULTS/rolling-$label.log" | sed 's/^/    /' || true
+    grep -E 'requests over [0-9]+ connections, [0-9]+ failed|requests after the failover window failed|^\s+--- (PASS|FAIL)' "$RESULTS/rolling-$label.log" | sed 's/^/    /' || true
+    # Whether the load balancer marked a node down during the step: only
+    # then do the two settings differ.
+    printf '    HAProxy marked a 443 server down %s times\n' \
+      "$(sudo journalctl -u haproxy --since "@$since" --no-pager 2>/dev/null | grep -c 'nodes443/node[0-9]* is DOWN' || true)"
   } >> "$RESULTS/rolling-summary.txt"
 }
 
 # rolling: issue #408. The documented load balancer setting closes a node's
 # connections when the node is marked down, which the replica-loss drill
-# needs (ADR-0059) but which also cuts the graceful drain of a replica that
-# stops in a rolling upgrade. Three rolling restarts of the data plane under
-# the load of TestUpgradeUnderLoad (no request may fail) with each setting,
-# then the replica-loss drill with the setting that drains.
+# needs (ADR-0059) but which may also cut the graceful drain of a replica
+# that stops. Under the load of TestUpgradeUnderLoad (no request may fail),
+# with each setting: three rolling restarts of the data plane, then a node
+# that loses its only replica gracefully (cordoned, its replica deleted
+# with the normal grace period, uncordoned 30 s later), the case in which
+# the load balancer marks the node down while the replica still drains.
+# Then the replica-loss drill with the setting that drains.
 rolling() {
   env_path
   mkdir -p "$RESULTS"
   : > "$RESULTS/rolling-summary.txt"
-  local restart
-  printf -v restart 'for i in 1 2 3; do %q -n zeroray-dataplane rollout restart deployment/zeroray-dataplane && %q -n zeroray-dataplane rollout status deployment/zeroray-dataplane --timeout 10m || exit 1; sleep 20; done' "$KUBECTL" "$KUBECTL"
+  local restart nodestop k
+  printf -v k '%q' "$KUBECTL"
+  restart="for i in 1 2 3; do $k -n zeroray-dataplane rollout restart deployment/zeroray-dataplane && $k -n zeroray-dataplane rollout status deployment/zeroray-dataplane --timeout 10m || exit 1; sleep 20; done"
+  nodestop="pod=\$($k -n zeroray-dataplane get pods -l app.kubernetes.io/component=dataplane -o jsonpath='{.items[0].metadata.name}') && node=\$($k -n zeroray-dataplane get pod \"\$pod\" -o jsonpath='{.spec.nodeName}') && echo \"stopping \$pod on \$node\" && $k cordon \"\$node\" && $k -n zeroray-dataplane delete pod \"\$pod\" --wait=true; rc=\$?; sleep 30; $k uncordon \"\$node\"; [ \$rc = 0 ] && $k -n zeroray-dataplane rollout status deployment/zeroray-dataplane --timeout 10m"
   haproxy_close_on_down 1
   rolling_test restart-close '^TestUpgradeUnderLoad_NFR_OPS_01$' "ZERORAY_E2E_UPGRADE_CMD=$restart"
+  rolling_test nodestop-close '^TestUpgradeUnderLoad_NFR_OPS_01$' "ZERORAY_E2E_UPGRADE_CMD=$nodestop"
   haproxy_close_on_down 0
   rolling_test restart-drain '^TestUpgradeUnderLoad_NFR_OPS_01$' "ZERORAY_E2E_UPGRADE_CMD=$restart"
+  rolling_test nodestop-drain '^TestUpgradeUnderLoad_NFR_OPS_01$' "ZERORAY_E2E_UPGRADE_CMD=$nodestop"
   rolling_test drill-drain '^TestDrill_DataPlaneReplicaLoss$'
   haproxy_close_on_down 1
   cat "$RESULTS/rolling-summary.txt"
