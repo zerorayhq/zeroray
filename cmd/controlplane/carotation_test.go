@@ -12,6 +12,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -23,7 +24,6 @@ import (
 	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
 	"github.com/zerorayhq/zeroray/internal/controlplane/audit"
-	"github.com/zerorayhq/zeroray/internal/controlplane/core/configdist"
 	"github.com/zerorayhq/zeroray/internal/controlplane/core/edgelink"
 	"github.com/zerorayhq/zeroray/internal/controlplane/core/store"
 	"github.com/zerorayhq/zeroray/internal/controlplane/pki"
@@ -195,7 +195,7 @@ func bundleOf(t *testing.T, svc *pki.Service) *x509.CertPool {
 // root from a relayed renewal (ADR-0015 decision 7, NFR-SEC-03), so it
 // refuses its first renewal after the switch and has to enroll again. The
 // test pins that behaviour until signed root rotation for rays (#26 item
-// 3) lands; ADR-0047 amendment 1 records the gap.
+// 3) lands; the ADR-0047 amendment of 2026-12-31 records the gap.
 func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 	if edgeLinkCheckInterval < time.Minute {
 		t.Fatalf("check interval %v; this test needs the default", edgeLinkCheckInterval)
@@ -240,9 +240,25 @@ func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 		t.Cleanup(func() { stop(); <-done })
 	}
 
-	// The operator's `controlplane pki` runs against the replica's WS11
-	// service; opsSvc lets the retirement run at retire_after.
-	var opsSvc componentCAs = f.svc
+	// The operator's `controlplane pki` runs out of process: its own WS11
+	// service over the same database and key store, with the dependencies
+	// openComponentCAs builds (caCommandDeps). opsSvc is replaced by one
+	// whose clock is at retire_after for the retirement.
+	sink, err := audit.New(f.pool, audit.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	commandService := func(now func() time.Time) componentCAs {
+		t.Helper()
+		deps := caCommandDeps(f.pool, f.keys, sink, slog.New(slog.DiscardHandler))
+		deps.Now = now
+		svc, err := pki.New(cfg, deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return svc
+	}
+	opsSvc := commandService(nil)
 	open := openComponentCAs
 	openComponentCAs = func(context.Context, string, string, func(string) (string, bool)) (componentCAs, func(), error) {
 		return opsSvc, func() {}, nil
@@ -306,13 +322,26 @@ func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 		t.Fatal("ray certificate before the rotation does not chain to the root")
 	}
 
+	revision := func() uint64 {
+		t.Helper()
+		rev, err := store.CurrentRevision(ctx, f.pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rev
+	}
+
 	// Publish. The operator flags are required.
 	if _, err := cli(rotateCACommand); err == nil || !strings.Contains(err.Error(), "-operator and -reason are required") {
 		t.Fatalf("rotate-ca without operator: %v", err)
 	}
+	beforeRotate := revision()
 	out, err := cli(rotateCACommand, "-operator", "ops@example.com", "-reason", "planned rotation test")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if rev := revision(); rev <= beforeRotate {
+		t.Fatalf("rotate-ca published no configuration revision (%d, was %d)", rev, beforeRotate)
 	}
 	cas := roots()
 	if len(cas) != 2 || cas[0].Phase != pki.CAPhasePublished || cas[1].ID != oldRoot.ID || cas[1].Phase != pki.CAPhaseCurrent {
@@ -355,6 +384,9 @@ func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 	// A ray enrolled again inside the publish window anchors on both roots
 	// (the operator's way through the rotation until #26 item 3).
 	rayAgain := enrollTestRay(t, f.svc, rayToken())
+	if !poolHas(rayAgain.state.CAPool(), oldRoot) || !poolHas(rayAgain.state.CAPool(), newRoot) {
+		t.Fatal("ray enrolled inside the publish window does not anchor on both roots")
+	}
 	if !chainsTo(ray.leaf(), rootPool(t, oldRoot), x509.ExtKeyUsageClientAuth) {
 		t.Fatal("ray renewal during the publish window does not chain to the old root")
 	}
@@ -387,7 +419,7 @@ func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 		t.Fatal("ray's old-root certificate refused by the trust bundle before retirement")
 	}
 	if err := ray.renew(); !errors.Is(err, agent.ErrUntrustedCertificate) {
-		t.Fatalf("ray renewal after the switch: %v; if signed root rotation for rays (#26 item 3) landed, update this test and ADR-0047 amendment 1", err)
+		t.Fatalf("ray renewal after the switch: %v; if signed root rotation for rays (#26 item 3) landed, update this test and the ADR-0047 amendment of 2026-12-31", err)
 	}
 	if err := rayAgain.renew(); err != nil || !chainsTo(rayAgain.leaf(), newPool, x509.ExtKeyUsageClientAuth) {
 		t.Fatalf("renewal after the switch of a ray enrolled inside the publish window: %v", err)
@@ -423,18 +455,16 @@ func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 	// retire_after; the replica's service keeps real time.
 	retireAt := *roots()[1].RetireAfter
 	shift := time.Until(retireAt) + time.Second
-	sink, err := audit.New(f.pool, audit.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	later, err := pki.New(cfg, pki.Deps{DB: f.pool, Keys: f.keys, Audit: sink, Notifier: configdist.Notifier{Store: store.New(f.pool)},
-		Now: func() time.Time { return time.Now().Add(shift) }})
-	if err != nil {
-		t.Fatal(err)
-	}
-	opsSvc = later
-	if out, err := retire(); err != nil || !strings.Contains(out, "retired") {
+	opsSvc = commandService(func() time.Time { return time.Now().Add(shift) })
+	beforeRetire := revision()
+	if out, err := retire(); err != nil || !strings.Contains(out, "retired; its key is destroyed") {
 		t.Fatalf("retire-ca at retire_after: %v %s", err, out)
+	}
+	if rev := revision(); rev <= beforeRetire {
+		t.Fatalf("retire-ca published no configuration revision (%d, was %d)", rev, beforeRetire)
+	}
+	if out, err := retire(); err != nil || !strings.Contains(out, "already retired; nothing changed") {
+		t.Fatalf("retire-ca of a retired root: %v %s", err, out)
 	}
 	if cas := roots(); cas[1].Phase != pki.CAPhaseRetired {
 		t.Fatalf("old root after retire-ca: %+v", cas[1])

@@ -6,13 +6,17 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"text/tabwriter"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/zerorayhq/zeroray/internal/contracts"
 	"github.com/zerorayhq/zeroray/internal/controlplane/audit"
+	"github.com/zerorayhq/zeroray/internal/controlplane/core/configdist"
+	"github.com/zerorayhq/zeroray/internal/controlplane/core/store"
 	"github.com/zerorayhq/zeroray/internal/controlplane/pki"
 	"github.com/zerorayhq/zeroray/internal/platform/problem"
 )
@@ -37,8 +41,13 @@ import (
 // both into the key_rotate audit event, whose actor is the operator. Flags
 // may come before or after the root ID. Operators run the subcommands in a
 // control plane container, which has the configuration, the database URL
-// and the token; the running replicas follow the change without a restart
-// (ADR-0047).
+// and the token. The subcommands run out of process: they change the roots
+// in the database and the token and publish a configuration revision, and
+// the running replicas pick up the roots on their own (edgeLinkTrustTTL),
+// but each replica keeps its cached control plane certificate until its
+// regular renewal. After an emergency rotation every replica therefore has
+// to be restarted before the compromised root is retired (ADR-0047
+// amendment of 2026-12-31).
 const (
 	caStatusCommand = "ca-status"
 	rotateCACommand = "rotate-ca"
@@ -78,12 +87,20 @@ var openComponentCAs = func(ctx context.Context, name, path string, lookupEnv fu
 	}
 	// The same WS11 configuration as a control plane replica's (core.go
 	// sets no CA lifetimes), so the publish window and retire_after match.
-	svc, err := pki.New(pki.Config{}, pki.Deps{DB: pool, Keys: keys, Audit: sink, Logger: cliLogger(name)})
+	svc, err := pki.New(pki.Config{}, caCommandDeps(pool, keys, sink, cliLogger(name)))
 	if err != nil {
 		closeAll()
 		return nil, nil, err
 	}
 	return svc, closeAll, nil
+}
+
+// caCommandDeps are the WS11 dependencies of the CA subcommands: like a
+// replica's, a change publishes a configuration revision (ADR-0047
+// decisions 2 and 4), so data planes get the new trust bundle at once.
+func caCommandDeps(pool *pgxpool.Pool, keys pki.KeyStore, sink contracts.AuditSink, logger *slog.Logger) pki.Deps {
+	return pki.Deps{DB: pool, Keys: keys, Audit: sink, Logger: logger,
+		Notifier: configdist.Notifier{Store: store.New(pool)}}
 }
 
 // caFlagValues are the flags of the CA subcommands; the operator flags are
@@ -185,15 +202,21 @@ func runRotateCA(ctx context.Context, args []string, lookupEnv func(string) (str
 			return err
 		}
 		if *f.emergency {
-			_, err = fmt.Fprintf(stdout, `The new root signs now. Next steps (ADR-0047 decision 7):
-  1. Set dataplane.edge.joinCAFingerprint to the fingerprint above and run helm upgrade.
-  2. Retire the compromised root: %[1]s pki %[2]s <id> -force -confirm-fingerprint <fingerprint> -operator <name> -reason <text>.
-  3. Restart the other control plane replicas; enroll the rays again.
+			_, err = fmt.Fprintf(stdout, `The new root signs now. Next steps, in this order (ADR-0047 decision 7):
+  1. Restart ALL control plane replicas (kubectl rollout restart), so they drop their certificates of the compromised root.
+     This command ran out of process and could not do that for them.
+  2. Set dataplane.edge.joinCAFingerprint to the fingerprint above and run helm upgrade.
+  3. Retire the compromised root: %[1]s pki %[2]s <id> -force -confirm-fingerprint <fingerprint> -operator <name> -reason <text>.
+  4. Enroll every ray again.
 `, component, retireCACommand)
 			return err
 		}
-		_, err = fmt.Fprintf(stdout, `Every replica, data plane and enrollment response trusts the new root from now on; it signs from the time above.
-Set dataplane.edge.joinCAFingerprint to the fingerprint above before the old root retires. Follow the rotation with %s pki %s.
+		_, err = fmt.Fprintf(stdout, `The new root is in the trust bundle now and signs from the time above. Control plane replicas read it within a
+minute, data planes get it with the configuration revision published now and at their next renewal, and
+enrollment responses carry it. Rays do not learn it from a renewal: enroll every ray again before the switch.
+Change dataplane.edge.joinCAFingerprint to the fingerprint above not during the publish window, but after the switch
+plus 7 days (or after a rolling restart of all control plane replicas once the switch has passed) and before the old
+root's retire_after. Follow the rotation with %s pki %s.
 `, component, caStatusCommand)
 		return err
 	})
@@ -209,12 +232,22 @@ func runRetireCA(ctx context.Context, args []string, lookupEnv func(string) (str
 		return fmt.Errorf("pki %s: %q is not a root ID from %s", retireCACommand, rest[0], caStatusCommand)
 	}
 	return withComponentCAs(ctx, retireCACommand, f, lookupEnv, func(svc componentCAs) error {
+		cas, err := liveRoots(ctx, svc, retireCACommand)
+		if err != nil {
+			return err
+		}
+		for _, c := range cas {
+			if c.ID == id && c.Phase == pki.CAPhaseRetired {
+				_, err := fmt.Fprintf(stdout, "component CA root %s is already retired; nothing changed\n", id)
+				return err
+			}
+		}
 		opts := pki.RetireCAOptions{CAOperatorAction: pki.CAOperatorAction{Operator: *f.operator, Reason: *f.reason},
 			Force: *f.force, ConfirmFingerprint: strings.TrimSpace(*f.confirm)}
 		if err := svc.RetireComponentCA(ctx, id, opts); err != nil {
 			return caError(retireCACommand, err)
 		}
-		_, err := fmt.Fprintf(stdout, "component CA root %s retired; its key is destroyed and it leaves the trust bundle\n", id)
+		_, err = fmt.Fprintf(stdout, "component CA root %s retired; its key is destroyed and it leaves the trust bundle\n", id)
 		return err
 	})
 }

@@ -181,7 +181,7 @@ func TestComponentCARotationCLI_FR_CRT_04(t *testing.T) {
 		}
 	}
 	if emergency.id == "" || !strings.HasPrefix(out, emergency.fingerprint+"\n") || byID[old.id].phase != pki.CAPhasePrevious || byID[published.id].phase != pki.CAPhaseRetired ||
-		!strings.Contains(out, "-force -confirm-fingerprint") {
+		!strings.Contains(out, "-force -confirm-fingerprint") || !strings.Contains(out, "Restart ALL control plane replicas") {
 		t.Fatalf("after the emergency rotation: %+v\n%s", rows, out)
 	}
 	if n := audited("publish", emergency.fingerprint, "key compromise drill"); n != 1 {
@@ -225,6 +225,9 @@ func TestComponentCARotationCLI_FR_CRT_04(t *testing.T) {
 	}
 	if _, err := keys.Signer(ctx, old.keyLabel); !errors.Is(err, pki.ErrKeyNotFound) {
 		t.Fatalf("retired root key still in the token: %v", err)
+	}
+	if out, err := cli(retireCACommand, old.id, "-operator", "ops@example.com", "-reason", "again"); err != nil || !strings.Contains(out, "already retired") {
+		t.Fatalf("retire-ca of a retired root: %v %s", err, out)
 	}
 	if n := audited("retire", old.fingerprint, "compromised"); n != 1 {
 		t.Fatalf("%d retire audit events naming the operator", n)
