@@ -7,6 +7,9 @@
 #
 #   deploy/ci/cloud/gcp-three-node.sh up 24.04 load   create, start the run in the background, print RUN
 #   deploy/ci/cloud/gcp-three-node.sh up 22.04        the same without the load test
+#   deploy/ci/cloud/gcp-three-node.sh up 24.04 rolling   instead of the load test, rolling
+#                                                     restarts under load with both load
+#                                                     balancer settings (issue #408)
 #   deploy/ci/cloud/gcp-three-node.sh status RUN      the end of the run's log
 #   deploy/ci/cloud/gcp-three-node.sh down RUN        copy the results to ./zeroray-cloud-results/RUN,
 #                                                     delete the VMs, firewall rules and network
@@ -119,8 +122,9 @@ SCRIPT
 }
 
 up() {
-  local ubuntu=${1:-} load=0
+  local ubuntu=${1:-} load=0 rolling=0
   [[ "${2:-}" == "load" ]] && load=1
+  [[ "${2:-}" == "rolling" ]] && rolling=1
   [[ -n "$ubuntu" ]] || die "usage: $0 up 22.04|24.04 [load]"
   [[ -n "$PROJECT" ]] || die "no project: set PROJECT or run gcloud config set project <id>"
   local family; family=$(image_family "$ubuntu")
@@ -184,6 +188,7 @@ up() {
 
   local steps="runner.sh build && runner.sh install && runner.sh verify"
   (( load )) && steps="$steps && runner.sh load"
+  (( rolling )) && steps="$steps && runner.sh rolling"
   local envs v
   printf -v envs 'export LB_IP=%q IMAGE_SOURCE=%q' "$RUNNER_IP" "$IMAGE_SOURCE"
   for v in IMAGE_REPO IMAGE_TAG LOAD_USERS NAMED_USERS LOAD_DURATION LOAD_SESSIONS LOAD_APPS LOAD_RAYS; do
@@ -238,5 +243,5 @@ case "${1:-}" in
   up) shift; up "$@" ;;
   status) shift; status "$@" ;;
   down) shift; down "$@" ;;
-  *) echo "usage: $0 up 22.04|24.04 [load] | status RUN | down RUN" >&2; exit 2 ;;
+  *) echo "usage: $0 up 22.04|24.04 [load|rolling] | status RUN | down RUN" >&2; exit 2 ;;
 esac
