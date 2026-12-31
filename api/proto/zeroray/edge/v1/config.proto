@@ -367,6 +367,18 @@ message TrustBundle {
   // Serial numbers (lower-case hex) of revoked component certificates that
   // have not expired yet.
   repeated string revoked_certificate_serials = 2;
+  // Control-plane-signed root rotation messages for rays: SignedMessage
+  // envelopes with payload type `zeroray.tunnel.v1.RootRotation` (IF-3,
+  // ADR-0094). The control plane lists one message per rotation from its
+  // publish phase until 30 days after the previous root retired or the new
+  // root was withdrawn (the longest ray certificate lifetime, so every ray
+  // that can still connect sees the last phase), and replaces each message
+  // with a newly signed one with every signing key rotation and every phase
+  // change. The data plane does not interpret them: it relays the whole list
+  // unchanged in a tunnel `TrustUpdate` to every ray that announced the
+  // capability `trust.root-rotation`, right after HelloAck and whenever the
+  // list changes. Empty when no rotation is listed.
+  repeated zeroray.common.v1.SignedMessage ray_root_rotations = 3;
 }
 
 // GrantKeySet is the set of valid grant verification keys (IF-5).

@@ -5,14 +5,17 @@ import (
 	"encoding/binary"
 	"errors"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
 	"google.golang.org/protobuf/proto"
 
+	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
 	tunnelv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/tunnel/v1"
 	"github.com/zerorayhq/zeroray/internal/contracts/fakes"
 	"github.com/zerorayhq/zeroray/internal/contracts/protocheck"
+	"github.com/zerorayhq/zeroray/internal/contracts/raytrust"
 	"github.com/zerorayhq/zeroray/internal/contracts/tunnelframe"
 )
 
@@ -26,12 +29,20 @@ type TunnelDataPlaneTarget struct {
 	// Hello is the ray's first frame; it must name the ray the
 	// client certificate belongs to. Nil uses fakes.ExampleHello.
 	Hello *tunnelv1.Hello
+	// RootRotations, when set, are the signed RootRotation messages the
+	// endpoint holds in its Edge API TrustBundle.ray_root_rotations
+	// (ADR-0094). The suite then checks that a ray announcing
+	// `trust.root-rotation` gets them unchanged in a TrustUpdate before any
+	// ConfigUpdate or Revoke, and a ray without the capability gets no
+	// TrustUpdate.
+	RootRotations []*commonv1.SignedMessage
 }
 
 // RunTunnelDataPlane runs the IF-3 conformance suite against a data plane
 // tunnel endpoint: handshake and HelloAck fields, Ping answered with the
 // same nonce, Close with CLOSE_CODE_VERSION_UNSUPPORTED without a common
-// version, and the tunnel closed after an oversized control frame.
+// version, the tunnel closed after an oversized control frame and, with
+// RootRotations, the TrustUpdate relay of ADR-0094.
 func RunTunnelDataPlane(t *testing.T, target TunnelDataPlaneTarget) {
 	t.Helper()
 	hello := func() *tunnelv1.Hello {
@@ -83,6 +94,49 @@ func RunTunnelDataPlane(t *testing.T, target TunnelDataPlaneTarget) {
 			t.Fatalf("handshake with version 99: %v; want Close CLOSE_CODE_VERSION_UNSUPPORTED", err)
 		}
 	})
+	if len(target.RootRotations) > 0 {
+		t.Run("NFR-SEC-03 trust update relayed first to capable rays", func(t *testing.T) {
+			h := hello()
+			h.Capabilities = append(h.Capabilities, raytrust.Capability)
+			c, err := connect(t, h)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := c.WaitFor(tunnelWait, func(m *tunnelv1.ControlMessage) bool { return m.GetTrustUpdate() != nil })
+			for _, m := range c.Received() {
+				if m == got {
+					break
+				}
+				if m.GetConfigUpdate() != nil || m.GetRevoke() != nil {
+					t.Fatalf("%T arrived before the TrustUpdate", m.GetMessage())
+				}
+			}
+			want := &tunnelv1.TrustUpdate{RootRotations: target.RootRotations}
+			if !proto.Equal(got.GetTrustUpdate(), want) {
+				t.Errorf("TrustUpdate does not carry the root rotations unchanged")
+			}
+		})
+		t.Run("NFR-OPS-01 no trust update without the capability", func(t *testing.T) {
+			h := hello()
+			h.Capabilities = slices.DeleteFunc(h.Capabilities, func(s string) bool { return s == raytrust.Capability })
+			c, err := connect(t, h)
+			if err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().Add(time.Second)
+			for time.Now().Before(deadline) {
+				for _, m := range c.Received() {
+					if m.GetTrustUpdate() != nil {
+						t.Fatal("TrustUpdate sent to a ray without the capability; such a ray closes the tunnel")
+					}
+					if m.GetRevoke() != nil {
+						return // the initial Revoke ends the handshake sequence
+					}
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		})
+	}
 	t.Run("oversized frame", func(t *testing.T) {
 		c, err := connect(t, hello())
 		if err != nil {

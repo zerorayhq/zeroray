@@ -843,8 +843,22 @@ export interface operations {
     appHostDenied: {
         parameters: {
             query?: {
-                /** @description Deny reason category from `Authorize`. `second_factor_required` (FR-IDN-04) means the policy denied only because the session's login did not use an accepted second factor; the page offers a fresh login through `/.zeroray/login?prompt=login` on the same host, which returns to the application's `/`. A consumer that does not know a value treats it as `policy_denied`. */
+                /** @description Deny reason category from `Authorize`. `second_factor_required` (FR-IDN-04) means the policy denied only because the session's login did not use an accepted second factor; the page offers a fresh login through `/.zeroray/login?prompt=login` on the same host, which returns to `return_to` (default the application's `/`). A consumer that does not know a value treats it as `policy_denied`. */
                 reason?: "policy_denied" | "pending" | "no_policy" | "policy_invalid" | "application_disabled" | "context_changed" | "error" | "second_factor_required";
+                /**
+                 * @description Path (with optional query) on this host that was requested when access was denied (issue #26
+                 *     item 4). The data plane sets it on every redirect here from a request whose decision it is
+                 *     denying, to the original request's path and query, unless that request was a reserved
+                 *     `/.zeroray/` path; it is omitted when it would make the `Location` longer than 2048 bytes. For
+                 *     reason `pending` the waiting page retries by loading `return_to` on this host, so the user lands
+                 *     on the page they asked for once the webhook allows; for `second_factor_required` the page passes
+                 *     it to `/.zeroray/login` as `return_to`. Validated like `return_to` of `/.zeroray/auth` and
+                 *     `/.zeroray/login`: a path starting with a single `/`, with no `//` prefix, no backslash, no control
+                 *     characters and no scheme, host or userinfo. An invalid or missing value is replaced by `/`, so the
+                 *     page never navigates to another host. Other reasons ignore it.
+                 * @example /reports/2026?view=month
+                 */
+                return_to?: string;
             };
             header?: never;
             path?: never;

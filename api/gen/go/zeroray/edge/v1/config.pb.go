@@ -1664,8 +1664,20 @@ type TrustBundle struct {
 	// Serial numbers (lower-case hex) of revoked component certificates that
 	// have not expired yet.
 	RevokedCertificateSerials []string `protobuf:"bytes,2,rep,name=revoked_certificate_serials,json=revokedCertificateSerials,proto3" json:"revoked_certificate_serials,omitempty"`
-	unknownFields             protoimpl.UnknownFields
-	sizeCache                 protoimpl.SizeCache
+	// Control-plane-signed root rotation messages for rays: SignedMessage
+	// envelopes with payload type `zeroray.tunnel.v1.RootRotation` (IF-3,
+	// ADR-0094). The control plane lists one message per rotation from its
+	// publish phase until 30 days after the previous root retired or the new
+	// root was withdrawn (the longest ray certificate lifetime, so every ray
+	// that can still connect sees the last phase), and replaces each message
+	// with a newly signed one with every signing key rotation and every phase
+	// change. The data plane does not interpret them: it relays the whole list
+	// unchanged in a tunnel `TrustUpdate` to every ray that announced the
+	// capability `trust.root-rotation`, right after HelloAck and whenever the
+	// list changes. Empty when no rotation is listed.
+	RayRootRotations []*v1.SignedMessage `protobuf:"bytes,3,rep,name=ray_root_rotations,json=rayRootRotations,proto3" json:"ray_root_rotations,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *TrustBundle) Reset() {
@@ -1708,6 +1720,13 @@ func (x *TrustBundle) GetComponentCaCertificates() [][]byte {
 func (x *TrustBundle) GetRevokedCertificateSerials() []string {
 	if x != nil {
 		return x.RevokedCertificateSerials
+	}
+	return nil
+}
+
+func (x *TrustBundle) GetRayRootRotations() []*v1.SignedMessage {
+	if x != nil {
+		return x.RayRootRotations
 	}
 	return nil
 }
@@ -2144,10 +2163,11 @@ const file_zeroray_edge_v1_config_proto_rawDesc = "" +
 	"\x04type\x18\x03 \x01(\x0e2\".zeroray.edge.v1.AcmeChallengeTypeR\x04type\x12+\n" +
 	"\x11key_authorization\x18\x04 \x01(\tR\x10keyAuthorization\x129\n" +
 	"\n" +
-	"expires_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"\x89\x01\n" +
+	"expires_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"\xd9\x01\n" +
 	"\vTrustBundle\x12:\n" +
 	"\x19component_ca_certificates\x18\x01 \x03(\fR\x17componentCaCertificates\x12>\n" +
-	"\x1brevoked_certificate_serials\x18\x02 \x03(\tR\x19revokedCertificateSerials\">\n" +
+	"\x1brevoked_certificate_serials\x18\x02 \x03(\tR\x19revokedCertificateSerials\x12N\n" +
+	"\x12ray_root_rotations\x18\x03 \x03(\v2 .zeroray.common.v1.SignedMessageR\x10rayRootRotations\">\n" +
 	"\vGrantKeySet\x12/\n" +
 	"\x04keys\x18\x01 \x03(\v2\x1b.zeroray.common.v1.GrantKeyR\x04keys\"T\n" +
 	"\x10DataPlaneReplica\x12\x1d\n" +
@@ -2278,17 +2298,18 @@ var file_zeroray_edge_v1_config_proto_depIdxs = []int32{
 	24, // 37: zeroray.edge.v1.ServerCertificate.not_after:type_name -> google.protobuf.Timestamp
 	2,  // 38: zeroray.edge.v1.AcmeChallenge.type:type_name -> zeroray.edge.v1.AcmeChallengeType
 	24, // 39: zeroray.edge.v1.AcmeChallenge.expires_at:type_name -> google.protobuf.Timestamp
-	29, // 40: zeroray.edge.v1.GrantKeySet.keys:type_name -> zeroray.common.v1.GrantKey
-	30, // 41: zeroray.edge.v1.TunnelMapEntry.status:type_name -> zeroray.common.v1.ComponentStatus
-	19, // 42: zeroray.edge.v1.TunnelMap.replicas:type_name -> zeroray.edge.v1.DataPlaneReplica
-	20, // 43: zeroray.edge.v1.TunnelMap.entries:type_name -> zeroray.edge.v1.TunnelMapEntry
-	3,  // 44: zeroray.edge.v1.ConfigService.WatchConfig:input_type -> zeroray.edge.v1.WatchConfigRequest
-	4,  // 45: zeroray.edge.v1.ConfigService.WatchConfig:output_type -> zeroray.edge.v1.WatchConfigResponse
-	45, // [45:46] is the sub-list for method output_type
-	44, // [44:45] is the sub-list for method input_type
-	44, // [44:44] is the sub-list for extension type_name
-	44, // [44:44] is the sub-list for extension extendee
-	0,  // [0:44] is the sub-list for field type_name
+	28, // 40: zeroray.edge.v1.TrustBundle.ray_root_rotations:type_name -> zeroray.common.v1.SignedMessage
+	29, // 41: zeroray.edge.v1.GrantKeySet.keys:type_name -> zeroray.common.v1.GrantKey
+	30, // 42: zeroray.edge.v1.TunnelMapEntry.status:type_name -> zeroray.common.v1.ComponentStatus
+	19, // 43: zeroray.edge.v1.TunnelMap.replicas:type_name -> zeroray.edge.v1.DataPlaneReplica
+	20, // 44: zeroray.edge.v1.TunnelMap.entries:type_name -> zeroray.edge.v1.TunnelMapEntry
+	3,  // 45: zeroray.edge.v1.ConfigService.WatchConfig:input_type -> zeroray.edge.v1.WatchConfigRequest
+	4,  // 46: zeroray.edge.v1.ConfigService.WatchConfig:output_type -> zeroray.edge.v1.WatchConfigResponse
+	46, // [46:47] is the sub-list for method output_type
+	45, // [45:46] is the sub-list for method input_type
+	45, // [45:45] is the sub-list for extension type_name
+	45, // [45:45] is the sub-list for extension extendee
+	0,  // [0:45] is the sub-list for field type_name
 }
 
 func init() { file_zeroray_edge_v1_config_proto_init() }

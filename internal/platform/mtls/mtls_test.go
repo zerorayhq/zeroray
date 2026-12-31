@@ -297,3 +297,25 @@ func TestControlPlaneReplicaIdentity(t *testing.T) {
 		t.Fatal("identity without replica name accepted")
 	}
 }
+
+// TestVerifySignerAt checks that the signer chain is validated at the given
+// time (ADR-0094: a RayRevocation verifies at its issued_at, NFR-SEC-03).
+func TestVerifySignerAt_NFR_SEC_03(t *testing.T) {
+	f := newFixture(t)
+	signer := f.ca.Issue(t, mtlstest.Options{URIs: []*url.URL{mtls.SignerID.URL()}, ExtraEKUs: []asn1.ObjectIdentifier{mtls.OIDExtKeyUsageSigning}, Ed25519: true})
+	chain := []*x509.Certificate{signer.Leaf}
+	if _, err := mtls.VerifySignerAt(chain, f.ca.Pool, time.Time{}); err != nil {
+		t.Fatalf("zero time (now): %v", err)
+	}
+	if _, err := mtls.VerifySignerAt(chain, f.ca.Pool, signer.Leaf.NotBefore.Add(time.Second)); err != nil {
+		t.Fatalf("inside the validity: %v", err)
+	}
+	for name, at := range map[string]time.Time{
+		"before not_before": signer.Leaf.NotBefore.Add(-time.Second),
+		"after not_after":   signer.Leaf.NotAfter.Add(time.Second),
+	} {
+		if _, err := mtls.VerifySignerAt(chain, f.ca.Pool, at); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

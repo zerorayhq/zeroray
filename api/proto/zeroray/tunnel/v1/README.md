@@ -51,7 +51,8 @@ frame on it is a `ControlMessage` envelope with exactly one `oneof` case set.
 | `Health` | ray to data plane | Every 10 seconds: status, version, open streams, config revision, target probes. |
 | `Ping` / `Pong` | either direction | Keepalive. |
 | `Drain` | either direction | Graceful drain: no new streams, existing ones until the deadline. |
-| `Revoke` | data plane to ray | Revoked grants (`jti`), revoked sessions, users and applications (`RevokedScope`), and ray revocation (FR-CON-05). Sent in full right after `HelloAck`, before any data stream and even when empty, then as revocations arrive; the ray rejects streams until it has the first one. |
+| `TrustUpdate` | data plane to ray | Control-plane-signed component CA root rotations (`RootRotation`, ADR-0094). Only to rays with the capability `trust.root-rotation`; right after `HelloAck`, before `ConfigUpdate`, when any rotation is listed, and again whenever the list changes. |
+| `Revoke` | data plane to ray | Revoked grants (`jti`), revoked sessions, users and applications (`RevokedScope`), and ray revocation (FR-CON-05) with its control-plane-signed form `ray_revocation` (ADR-0094). Sent in full right after `HelloAck`, before any data stream and even when empty, then as revocations arrive; the ray rejects streams until it has the first one. |
 | `Events` | ray to data plane | Audit events (IF-8) for relay through the Edge API `TelemetryService`. |
 | `Close` | either direction | Last frame before closing the tunnel, with a `CloseCode`. |
 
@@ -84,6 +85,7 @@ effort) and closes the tunnel. The ray then reconnects with exponential backoff 
 | `stream.tcp` | Accepts `STREAM_TYPE_TCP`. |
 | `stream.remote` | Accepts `STREAM_TYPE_REMOTE`. |
 | `remote.rdp`, `remote.vnc`, `remote.ssh`, `remote.telnet` | Its protocol gateway supports that protocol. |
+| `trust.root-rotation` | Accepts `TrustUpdate` and applies signed `RootRotation` messages (ADR-0094). A ray without it decodes `TrustUpdate` as an unset `oneof` and closes the tunnel, so the data plane never sends it one. |
 
 New capabilities are added to this table by a contract change.
 
@@ -117,6 +119,25 @@ The ray verifies the signer certificate chain against the internal CA bundle it 
 extended key usage (the signer certificate is not a TLS identity), the payload type and the Ed25519 signature
 over `"zeroray.signed.v1" || 0x00 || payload_type || 0x00 || payload`. See ADR-0003, decision 5.
 A ray rejects a `RayConfig` for another group or with a revision lower than the one it runs.
+
+### Ray trust anchors (ADR-0094)
+
+The roots a ray validates signer chains against are its **trust anchors**: the roots of IF-4 `ca_bundle_pem` it
+took at enrollment, only the pinned ones when it was given CA fingerprints from the enrollment token (IF-1
+`EnrollmentToken.ca_fingerprints`), plus roots added by signed root rotations. A relayed IF-4 renewal never changes
+them (ADR-0015 decision 7). Two signed payloads change what a ray trusts or does without trusting the data plane:
+
+- **`RayRevocation`** in `Revoke.ray_revocation` and `Close.ray_revocation`. A verified one makes the ray stop for
+  good (persistent `revoked` marker). It validates the signer chain at its own `issued_at`, so it still verifies when
+  the ray reconnects later. A `ray_revoked` or `CLOSE_CODE_REVOKED` without a verified `ray_revocation` only ends
+  that one tunnel; the ray reconnects it with backoff. Rays built before ADR-0094 act on `ray_revoked` and the
+  close code as before, which is why the data plane always sends both forms.
+- **`RootRotation`** in `TrustUpdate`. PUBLISHED and SWITCHED add the new root, verified against the root it
+  replaces (`previous_root_sha256`), which the ray must already hold; RETIRED, verified against the new root, keeps
+  only the roots in `trusted_root_sha256`; WITHDRAWN removes a new root that never signed. After the switch the
+  control plane signs PUBLISHED and SWITCHED with an endorsement signer certificate from the previous root, so a
+  ray that was offline during the publish window still catches up. `signed.proto` lists the exact checks;
+  `internal/contracts/raytrust` implements them and `contracttest.RunRayTrust` tests an implementation.
 
 ## Stored credentials
 

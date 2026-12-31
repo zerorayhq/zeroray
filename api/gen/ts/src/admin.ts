@@ -1931,6 +1931,17 @@ export type components = {
         };
         /** @description EnrollmentToken as returned by the API. */
         EnrollmentToken: {
+            /**
+             * @description Lower-case hex SHA-256 of the DER of each internal component CA root that may issue the
+             *     certificate for this token while it is valid, recorded when the token is created (ADR-0094,
+             *     issue #26): the root that signs at that time first, then a root that is published and not yet
+             *     signing, if any. Kind `ray`: pass them to the ray with the token
+             *     (`ZERORAY_ENROLLMENT_CA_FINGERPRINTS`) so that the ray pins them and refuses a CA bundle that a
+             *     data plane substituted (IF-4 "Trust anchors of a ray"). Kind `dataplane`: the first value is the
+             *     fingerprint for the data plane join pin (`dataplane.edge.joinCAFingerprint`). The values are
+             *     public and not secret. Absent on tokens created before the field existed.
+             */
+            readonly ca_fingerprints?: string[];
             /** Format: date-time */
             readonly created_at: string;
             readonly created_by: string;
@@ -5476,6 +5487,9 @@ export interface operations {
                      *       "used_by": null,
                      *       "created_at": "2026-11-23T10:00:00Z",
                      *       "created_by": "bob@example.com",
+                     *       "ca_fingerprints": [
+                     *         "3f0c9a1b5e7d2c4a6f8e0b1d3c5a7e9f2b4d6c8a0e1f3a5c7e9b1d3f5a7c9e0b"
+                     *       ],
                      *       "token": "oset_EXAMPLEONLY0c3f8a1e9b7d5c2a4f6e8d0b1a3c5e7f9"
                      *     }
                      */

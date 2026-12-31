@@ -5,6 +5,10 @@ import (
 	"fmt"
 	"net"
 	"testing"
+	"time"
+
+	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
+	tunnelv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/tunnel/v1"
 
 	"github.com/zerorayhq/zeroray/internal/contracts/contracttest"
 	"github.com/zerorayhq/zeroray/internal/contracts/fakes"
@@ -67,6 +71,13 @@ func TestTunnelFakesPassTheirContractSuites(t *testing.T) {
 	t.Run("data plane", func(t *testing.T) {
 		dp := fakes.StartTunnelDataPlane(t)
 		contracttest.RunTunnelDataPlane(t, contracttest.TunnelDataPlaneTarget{Dial: dp.Dial})
+	})
+	t.Run("data plane with root rotations", func(t *testing.T) {
+		dp := fakes.StartTunnelDataPlane(t)
+		ca, next := fakes.NewComponentCA(t, "A"), fakes.NewComponentCA(t, "B")
+		rotations := []*commonv1.SignedMessage{ca.RootRotation(next, tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_PUBLISHED, time.Now())}
+		dp.SetRootRotations(rotations)
+		contracttest.RunTunnelDataPlane(t, contracttest.TunnelDataPlaneTarget{Dial: dp.Dial, RootRotations: rotations})
 	})
 	t.Run("ray", func(t *testing.T) {
 		contracttest.RunTunnelRay(t, func(t *testing.T, dial func(context.Context) (net.Conn, error)) {

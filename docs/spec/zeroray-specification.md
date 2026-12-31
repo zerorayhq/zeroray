@@ -456,7 +456,8 @@ The control plane opens the edge link to each data plane replica (port 8443, mut
 ### 6.3 IF-3 Tunnel protocol
 
 - Transport: TLS 1.3 with mutual authentication to `tunnel.<base-domain>:443`, ALPN `zeroray-tunnel/1`, then yamux multiplexing. The ray is the TLS client; the data plane opens streams.
-- Stream 0 is the control stream with length-prefixed Protobuf messages: `Hello` (version, ray ID, capabilities), `ConfigUpdate` (control-plane-signed), `Health`, `Ping`/`Pong`, `Drain`, `Revoke`.
+- Stream 0 is the control stream with length-prefixed Protobuf messages: `Hello` (version, ray ID, capabilities), `ConfigUpdate` (control-plane-signed), `TrustUpdate` (control-plane-signed component CA root rotations, only to rays with the capability `trust.root-rotation`), `Health`, `Ping`/`Pong`, `Drain`, `Revoke` (a ray revocation carries its control-plane-signed form, without which a ray ends only that tunnel).
+- A ray's component CA trust anchors change only through signed messages verified against a root it already holds, never through a relayed response, so a compromised data plane can neither inject a root nor make a ray stop for good (NFR-SEC-03, [ADR-0094](../adr/0094-signed-ray-trust-pinning-revocation-root-rotation.md)).
 - Every data stream starts with a `StreamOpen` header: `stream_type` (`tcp` or `remote`), `application_id`, `access_grant`, `request_id`, and for `remote` the signed connection parameters. The ray answers `StreamAccept` or `StreamReject(code)`; after that the stream is raw bytes.
 - Keepalive every 15 seconds; a tunnel without a pong for 45 seconds is closed. Flow control is yamux's per-stream window.
 - Version negotiation: `Hello` carries supported versions; the data plane must support the current and previous protocol version so rays can be upgraded after the cluster.
@@ -465,6 +466,7 @@ The control plane opens the edge link to each data plane replica (port 8443, mut
 
 - `POST https://tunnel.<base-domain>/enroll/v1/enroll` with `{token, csr_pem, hostname, version}` returns `{ray_id, certificate_pem, ca_bundle_pem, tunnel_endpoints}`. No client certificate is required; the token is single use and rate limited.
 - `POST /enroll/v1/renew` with mutual TLS and a new CSR returns a new certificate.
+- The Admin API returns with every enrollment token the fingerprints of the component CA roots that may issue its certificate. A ray given them pins them and refuses a CA bundle without a pinned root, so enrollment through a compromised data plane is no longer trust on first use ([ADR-0094](../adr/0094-signed-ray-trust-pinning-revocation-root-rotation.md)).
 
 ### 6.5 IF-5 Access grant
 
@@ -478,7 +480,7 @@ The control plane opens the edge link to each data plane replica (port 8443, mut
 
 - Base path `/api/portal/v1` on the portal host: `GET /login-options`, `GET /auth/start?idp=`, `GET /auth/callback`, `GET /me`, `GET /applications`, `POST /applications/{id}:launch`, `POST /logout`.
 - Time-limited access (priority L, ADR-0069): `GET /requestable-applications`, `GET /access-requests`, `POST /access-requests`, `POST /access-requests/{id}:cancel`.
-- Application hosts reserve the path prefix `/.zeroray/` for the authentication redirect, logout and error pages.
+- Application hosts reserve the path prefix `/.zeroray/` for the authentication redirect, logout and error pages. The access-denied page keeps the requested path (`return_to`, same host only), so the waiting page of a pending decision returns to it ([ADR-0094](../adr/0094-signed-ray-trust-pinning-revocation-root-rotation.md)).
 - State-changing calls require a CSRF token bound to the session.
 
 ### 6.7 IF-7 Remote session channel
@@ -627,6 +629,9 @@ The design assumes the internet-facing data plane is the component most likely t
 | Stolen session cookie replayed from another device | Context hash in grants, re-authorization on IP or user agent change, idle timeout | WS13 security test |
 | Compromised data plane opens streams to arbitrary targets | Ray verifies grant signature and application binding; allow-list from signed configuration | WS5 unit and e2e test |
 | Rogue ray joins a group | Single-use enrollment token, certificate bound to ray ID and group, revocation list | WS11 e2e test |
+| Compromised data plane hands a newly enrolling ray a rogue CA bundle | CA fingerprints returned with the enrollment token and pinned by the ray ([ADR-0094](../adr/0094-signed-ray-trust-pinning-revocation-root-rotation.md)) | WS5 unit test, WS11 test |
+| Compromised data plane forces rays to re-enroll with a forged revocation | Ray revocation carried as a control-plane-signed message; an unsigned revocation ends only that data plane's tunnel ([ADR-0094](../adr/0094-signed-ray-trust-pinning-revocation-root-rotation.md)) | WS5 unit test |
+| Compromised data plane injects a component CA root into a ray, or a root rotation cuts rays off | Root rotations reach rays only as control-plane-signed messages verified against a root the ray already holds; retirement prunes every root not listed ([ADR-0094](../adr/0094-signed-ray-trust-pinning-revocation-root-rotation.md)) | WS5 unit test, WS11 rotation test |
 | Rogue data plane joins with a stolen join token | Join only on connections the control plane dials to configured targets (ADR-0003 decision 3), token expiry and deletion, audit of every join, per-replica revocation; a data plane cannot read stored target credentials | WS11 e2e test |
 | Server-side request forgery through application definitions | Targets are dialed only by rays, never by the control or data plane; target changes are audited and limited to System Administrators | WS1 API test |
 | Privilege escalation between admin roles | Permission checks in one middleware driven by a declarative role matrix; test for every endpoint and role | WS1 contract test |

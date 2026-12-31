@@ -15,8 +15,10 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 
+	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
 	tunnelv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/tunnel/v1"
 	"github.com/zerorayhq/zeroray/internal/contracts/protocheck"
+	"github.com/zerorayhq/zeroray/internal/contracts/raytrust"
 	"github.com/zerorayhq/zeroray/internal/contracts/tunnelframe"
 )
 
@@ -40,6 +42,8 @@ type TunnelDataPlane struct {
 	pending []*DataPlaneTunnel // completed handshakes not yet returned by WaitTunnel
 	arrived chan struct{}
 	tunnelN int
+	// rotations are sent in a TrustUpdate after HelloAck (ADR-0094).
+	rotations []*commonv1.SignedMessage
 }
 
 // DataPlaneTunnel is one ray tunnel held by the fake data plane.
@@ -80,6 +84,17 @@ func (f *TunnelDataPlane) Dial(context.Context) (net.Conn, error) {
 	client, server := net.Pipe()
 	go f.serve(server)
 	return client, nil
+}
+
+// SetRootRotations makes the fake send a TrustUpdate with these signed
+// RootRotation messages right after HelloAck to every later tunnel whose
+// Hello announces the capability `trust.root-rotation`, as a data plane does
+// with the Edge API TrustBundle.ray_root_rotations (ADR-0094). Nil stops it.
+// fakes.ComponentCA builds such messages.
+func (f *TunnelDataPlane) SetRootRotations(rotations []*commonv1.SignedMessage) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rotations = rotations
 }
 
 // WaitTunnel returns the next tunnel that completed the handshake, failing
@@ -161,6 +176,17 @@ func (f *TunnelDataPlane) serve(conn net.Conn) {
 	if err := tun.Send(ack); err != nil {
 		_ = session.Close()
 		return
+	}
+	f.mu.Lock()
+	rotations := f.rotations
+	f.mu.Unlock()
+	if len(rotations) > 0 && slices.Contains(hello.GetCapabilities(), raytrust.Capability) {
+		if err := tun.Send(&tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_TrustUpdate{
+			TrustUpdate: &tunnelv1.TrustUpdate{RootRotations: rotations},
+		}}); err != nil {
+			_ = session.Close()
+			return
+		}
 	}
 	f.mu.Lock()
 	f.pending = append(f.pending, tun)

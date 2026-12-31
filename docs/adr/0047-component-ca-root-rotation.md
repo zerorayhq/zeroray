@@ -196,3 +196,29 @@ operator procedure for the join pin is therefore:
    `helm upgrade` restarts the data plane replicas, which then join with the new pin.
 3. In an emergency, restart all control plane replicas first, then change the pin, then retire the compromised
    root.
+
+## Amendment of 2026-12-31: signed root rotation for rays (issue #26)
+
+ADR-0094 adds the contract that gap 1 and decision 7 wait for: a control-plane-signed `RootRotation` on IF-3, relayed
+from the Edge API `TrustBundle.ray_root_rotations` in a tunnel `TrustUpdate` to rays that announce
+`trust.root-rotation`. It changes this ADR as follows once WS11 and WS5 implement it (until then the behaviour above
+stands):
+
+- **Decision 2 (publish).** Publishing also lists a `PUBLISHED` message for the new root, signed under the current
+  root, and publishes a configuration revision with it.
+- **Decision 3 (switch).** At `sign_from` the message moves to `SWITCHED`. From then on until the previous root
+  retires, WS11 issues every new signing key an endorsement signer certificate from the previous root as well, signs
+  the `RootRotation` messages with it, and stops so that the last one has expired by `retire_after`. These
+  certificates do not count as valid leaves for decision 4. "Rays learn the new root at their renewal" is replaced
+  by: rays learn it from the signed message, at the latest at their first connection after the switch.
+- **Decision 4 (retire).** Retiring lists a `RETIRED` message signed under the new root with the complete set of
+  roots that stay trusted. A withdrawn published root (decision 7) gets a `WITHDRAWN` message. Each message stays
+  listed for 30 days after the end of its rotation.
+- **Decision 7 (emergency).** The emergency root's message is `SWITCHED` with `emergency = true` from the start,
+  signed under the endorsement certificate. Connected rays move to the new root without re-enrollment, and the
+  forced retirement's `RETIRED` message removes the compromised root and anything it endorsed. Rays built before
+  ADR-0094 still need re-enrollment.
+- **Gap 1** is closed for rays that implement ADR-0094. Rays of earlier releases keep the behaviour described there,
+  so the publish window stays 21 days, and operators still plan a re-enrollment window for them.
+- The data plane join pin gets an API source: IF-1 `EnrollmentToken.ca_fingerprints` of a data plane token names
+  the current root first.

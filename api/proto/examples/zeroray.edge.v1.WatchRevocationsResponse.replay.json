@@ -33,7 +33,16 @@
       "sequence": "105",
       "rayId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a75",
       "reason": "REVOCATION_REASON_RAY_REVOKED",
-      "revokedAt": "2026-11-23T10:00:00Z"
+      "revokedAt": "2026-11-23T10:00:00Z",
+      "signedRayRevocation": {
+        "payloadType": "zeroray.tunnel.v1.RayRevocation",
+        "payload": "CiQwMTkzYTNlNS02YzFlLTdhNDAtOWI2ZS0yZjFjNGQ1ZTZhNzUSBgignZDYBhoGCKGdkNgG",
+        "keyId": "Zm9yLWV4YW1wbGVzLW9ubA",
+        "signature": "ZXhhbXBsZS1vbmx5OmVkMjU1MTktc2lnbmF0dXJlZXhhbXBsZS1vbmx5OmVkMjU1MTktc2lnbmF0dXJlZXhhbQ==",
+        "signerCertificateChain": [
+          "ZXhhbXBsZS1vbmx5OnNpZ25lci1jZXJ0aWZpY2F0ZS1kZXI="
+        ]
+      }
     }
   ],
   "replayComplete": true

@@ -29,6 +29,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 )
 
 // TrustDomain is the SPIFFE trust domain of all component identities.
@@ -276,6 +277,14 @@ func LegacyTargetClientConfig(serverName string, rootCAs *x509.CertPool) *tls.Co
 // identity SignerID, the extended key usage OIDExtKeyUsageSigning and no
 // other extended key usage, and the digitalSignature key usage.
 func VerifySigner(chain []*x509.Certificate, roots *x509.CertPool) (ed25519.PublicKey, error) {
+	return VerifySignerAt(chain, roots, time.Time{})
+}
+
+// VerifySignerAt is VerifySigner with the certificate validity checked at
+// the given time instead of now; the zero time means now. Only payloads whose
+// contract names the time to validate at use another time, for example
+// zeroray.tunnel.v1.RayRevocation at its issued_at (ADR-0094).
+func VerifySignerAt(chain []*x509.Certificate, roots *x509.CertPool, at time.Time) (ed25519.PublicKey, error) {
 	if len(chain) == 0 {
 		return nil, errors.New("mtls: no signer certificate")
 	}
@@ -293,6 +302,7 @@ func VerifySigner(chain []*x509.Certificate, roots *x509.CertPool) (ed25519.Publ
 	if _, err := leaf.Verify(x509.VerifyOptions{
 		Roots:         roots,
 		Intermediates: inter,
+		CurrentTime:   at,
 		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	}); err != nil {
 		return nil, fmt.Errorf("mtls: verify signer certificate: %w", err)

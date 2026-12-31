@@ -988,9 +988,18 @@ type Revocation struct {
 	// that verifiers that see only grants, such as rays (IF-3
 	// RevokedScope), can match them. A data plane that receives a session
 	// revocation without it logs a protocol error and raises a dashboard issue.
-	SessionId     string `protobuf:"bytes,10,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	SessionId string `protobuf:"bytes,10,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	// For a `ray_id` revocation: the control-plane-signed RayRevocation of that
+	// ray (common.v1.SignedMessage, payload type
+	// `zeroray.tunnel.v1.RayRevocation`, ADR-0094). The control plane sets it on
+	// every ray revocation it sends, including replays of revocations recorded
+	// before it signed them, and never on other targets. The data plane relays
+	// it unchanged to that ray in IF-3 `Revoke.ray_revocation` (with
+	// `ray_revoked`) and `Close.ray_revocation`; it cannot read anything from it
+	// that the other fields do not already say.
+	SignedRayRevocation *v1.SignedMessage `protobuf:"bytes,11,opt,name=signed_ray_revocation,json=signedRayRevocation,proto3" json:"signed_ray_revocation,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *Revocation) Reset() {
@@ -1108,6 +1117,13 @@ func (x *Revocation) GetSessionId() string {
 		return x.SessionId
 	}
 	return ""
+}
+
+func (x *Revocation) GetSignedRayRevocation() *v1.SignedMessage {
+	if x != nil {
+		return x.SignedRayRevocation
+	}
+	return nil
 }
 
 type isRevocation_Target interface {
@@ -1311,7 +1327,7 @@ const file_zeroray_edge_v1_access_proto_rawDesc = "" +
 	"\acontext\x18\x04 \x01(\v2\x1f.zeroray.edge.v1.RequestContextR\acontext\"\x9a\x01\n" +
 	"\x12RenewGrantResponse\x125\n" +
 	"\bdecision\x18\x01 \x01(\v2\x19.zeroray.edge.v1.DecisionR\bdecision\x12M\n" +
-	"\x11remote_parameters\x18\x02 \x01(\v2 .zeroray.common.v1.SignedMessageR\x10remoteParameters\"\xb2\x03\n" +
+	"\x11remote_parameters\x18\x02 \x01(\v2 .zeroray.common.v1.SignedMessageR\x10remoteParameters\"\x88\x04\n" +
 	"\n" +
 	"Revocation\x12\x1a\n" +
 	"\bsequence\x18\x01 \x01(\x04R\bsequence\x122\n" +
@@ -1327,7 +1343,8 @@ const file_zeroray_edge_v1_access_proto_rawDesc = "" +
 	"keep_until\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\tkeepUntil\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\n" +
-	" \x01(\tR\tsessionIdB\b\n" +
+	" \x01(\tR\tsessionId\x12T\n" +
+	"\x15signed_ray_revocation\x18\v \x01(\v2 .zeroray.common.v1.SignedMessageR\x13signedRayRevocationB\b\n" +
 	"\x06target\"@\n" +
 	"\x17WatchRevocationsRequest\x12%\n" +
 	"\x0eafter_sequence\x18\x01 \x01(\x04R\rafterSequence\"\x82\x01\n" +
@@ -1428,20 +1445,21 @@ var file_zeroray_edge_v1_access_proto_depIdxs = []int32{
 	1,  // 19: zeroray.edge.v1.Revocation.reason:type_name -> zeroray.edge.v1.RevocationReason
 	17, // 20: zeroray.edge.v1.Revocation.revoked_at:type_name -> google.protobuf.Timestamp
 	17, // 21: zeroray.edge.v1.Revocation.keep_until:type_name -> google.protobuf.Timestamp
-	12, // 22: zeroray.edge.v1.WatchRevocationsResponse.revocations:type_name -> zeroray.edge.v1.Revocation
-	3,  // 23: zeroray.edge.v1.AccessService.ListApplications:input_type -> zeroray.edge.v1.ListApplicationsRequest
-	8,  // 24: zeroray.edge.v1.AccessService.Authorize:input_type -> zeroray.edge.v1.AuthorizeRequest
-	10, // 25: zeroray.edge.v1.AccessService.RenewGrant:input_type -> zeroray.edge.v1.RenewGrantRequest
-	13, // 26: zeroray.edge.v1.AccessService.WatchRevocations:input_type -> zeroray.edge.v1.WatchRevocationsRequest
-	4,  // 27: zeroray.edge.v1.AccessService.ListApplications:output_type -> zeroray.edge.v1.ListApplicationsResponse
-	9,  // 28: zeroray.edge.v1.AccessService.Authorize:output_type -> zeroray.edge.v1.AuthorizeResponse
-	11, // 29: zeroray.edge.v1.AccessService.RenewGrant:output_type -> zeroray.edge.v1.RenewGrantResponse
-	14, // 30: zeroray.edge.v1.AccessService.WatchRevocations:output_type -> zeroray.edge.v1.WatchRevocationsResponse
-	27, // [27:31] is the sub-list for method output_type
-	23, // [23:27] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	21, // 22: zeroray.edge.v1.Revocation.signed_ray_revocation:type_name -> zeroray.common.v1.SignedMessage
+	12, // 23: zeroray.edge.v1.WatchRevocationsResponse.revocations:type_name -> zeroray.edge.v1.Revocation
+	3,  // 24: zeroray.edge.v1.AccessService.ListApplications:input_type -> zeroray.edge.v1.ListApplicationsRequest
+	8,  // 25: zeroray.edge.v1.AccessService.Authorize:input_type -> zeroray.edge.v1.AuthorizeRequest
+	10, // 26: zeroray.edge.v1.AccessService.RenewGrant:input_type -> zeroray.edge.v1.RenewGrantRequest
+	13, // 27: zeroray.edge.v1.AccessService.WatchRevocations:input_type -> zeroray.edge.v1.WatchRevocationsRequest
+	4,  // 28: zeroray.edge.v1.AccessService.ListApplications:output_type -> zeroray.edge.v1.ListApplicationsResponse
+	9,  // 29: zeroray.edge.v1.AccessService.Authorize:output_type -> zeroray.edge.v1.AuthorizeResponse
+	11, // 30: zeroray.edge.v1.AccessService.RenewGrant:output_type -> zeroray.edge.v1.RenewGrantResponse
+	14, // 31: zeroray.edge.v1.AccessService.WatchRevocations:output_type -> zeroray.edge.v1.WatchRevocationsResponse
+	28, // [28:32] is the sub-list for method output_type
+	24, // [24:28] is the sub-list for method input_type
+	24, // [24:24] is the sub-list for extension type_name
+	24, // [24:24] is the sub-list for extension extendee
+	0,  // [0:24] is the sub-list for field type_name
 }
 
 func init() { file_zeroray_edge_v1_access_proto_init() }

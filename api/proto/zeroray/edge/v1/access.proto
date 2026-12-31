@@ -291,6 +291,15 @@ message Revocation {
   // RevokedScope), can match them. A data plane that receives a session
   // revocation without it logs a protocol error and raises a dashboard issue.
   string session_id = 10;
+  // For a `ray_id` revocation: the control-plane-signed RayRevocation of that
+  // ray (common.v1.SignedMessage, payload type
+  // `zeroray.tunnel.v1.RayRevocation`, ADR-0094). The control plane sets it on
+  // every ray revocation it sends, including replays of revocations recorded
+  // before it signed them, and never on other targets. The data plane relays
+  // it unchanged to that ray in IF-3 `Revoke.ray_revocation` (with
+  // `ray_revoked`) and `Close.ray_revocation`; it cannot read anything from it
+  // that the other fields do not already say.
+  zeroray.common.v1.SignedMessage signed_ray_revocation = 11;
 }
 
 // WatchRevocationsRequest opens the revocation stream.

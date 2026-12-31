@@ -7,13 +7,14 @@ Owned by WS0 (`contracts-architect`); changes after gate G0 follow [CONTRACTS.md
 | Package | Content |
 | --- | --- |
 | `contracts` | Hosted service interfaces (`EdgeImplementations`, `VerdictAPI`, `AuditSink`, `ComponentStateSink`, `RevisionNotifier`, `GrantRevoker`, `GrantLookup`, `IssuedCertificateLookup`, `SessionTerminator`, `DataPlaneLinkCloser`, `AdminAuditAppender` for admin audit events written in the caller's transaction), read interfaces for other workstreams' tables (including `UserReader` with `PersonIdentity` and the pure self-decision helpers `SamePerson` and `NormalizeIdentifier` of ADR-0069 decision 5, and the approver identity provider rule `EffectiveApproverIdp`, `AllIdentityProviders` and `ApproverIdpRefusal` of its amendment for issue #147), providers of secret-bearing configuration data (`ServerCertificateSource`, `TrustBundleSource`, `GrantKeySource`, `ConfigSigner`, `CheckpointSigner`, `ApplicationCredentialSource`, `RayKeySource`), the master key rotation hook `SealedRewrapper`, and the generated Admin API split (`AdminHandlers`, one `*Handlers` interface per resource area). |
-| `fakes` | In-memory fakes of every API: `StartEdgeAPI`, `StartTunnelDataPlane`, `StartTunnelRay`, `StartAdminAPI`, `StartEnrollAPI`, `StartPortalAPI`, `StartWebhookAPI`; `AdminAudit`, an in-memory `contracts.AdminAuditAppender` that records accepted events. `UserReader`, an in-memory `contracts.UserReader` (`Add`, `Calls`, `Err`) that returns normalised identities. |
-| `contracttest` | Conformance suites: `RunREST`, `RunEdge`, `RunTunnelDataPlane`, `RunTunnelRay`. |
+| `fakes` | In-memory fakes of every API: `StartEdgeAPI`, `StartTunnelDataPlane`, `StartTunnelRay`, `StartAdminAPI`, `StartEnrollAPI`, `StartPortalAPI`, `StartWebhookAPI`; `AdminAudit`, an in-memory `contracts.AdminAuditAppender` that records accepted events. `UserReader`, an in-memory `contracts.UserReader` (`Add`, `Calls`, `Err`) that returns normalised identities. `NewComponentCA`, a fake component CA root with a signer that builds signed `RayRevocation` and `RootRotation` messages and endorsement signer certificates (ADR-0094). |
+| `contracttest` | Conformance suites: `RunREST`, `RunEdge`, `RunTunnelDataPlane`, `RunTunnelRay`, `RunRayTrust`. |
 | `protocheck` | Convention checks for Protobuf messages and access to `api/proto/examples`. |
 | `oas` | The embedded OpenAPI documents: operations, examples, validation. |
 | `tunnelframe` | IF-3 frame reading and writing with the size limits. |
 | `apicompat` | Breaking-change check of the public OpenAPI contracts against the last release (ADR-0083), run by `make lint`. |
 | `crdgen` | Generator of the operator's CRDs in `api/crd/` and their Go types in `api/gen/go/crd/v1alpha1` from `admin.yaml` and `api/crd/coverage.yaml` (ADR-0085 decisions 4 and 5), run by `make generate`; its tests run the API server's CRD validation, the coverage check and the golden tests of the conversion rules. |
+| `raytrust` | A ray's component CA trust anchors (ADR-0094): enrollment CA fingerprints (`ParseFingerprints`, `PinRoots`, `Fingerprint`), signed ray revocation (`VerifyRayRevocation`), signed root rotation (`Anchors.ApplyRootRotation`), the SignedMessage signing input and the `trust.root-rotation` capability. |
 | `hostkey` | SSH host key format, fingerprint and report signing input of ADR-0050 (`Parse`, `Fingerprint`, `SigningInput`, `Verify`). |
 
 Generated code from the contracts is in [`api/gen/`](../../api/gen): Go packages `edgev1`, `tunnelv1`, `commonv1`
@@ -71,6 +72,18 @@ c.WaitFor(5*time.Second, func(m *tunnelv1.ControlMessage) bool { return m.GetCon
 The tunnel fakes run on in-memory connections without TLS; wrap the connection in `tls.Client` or
 `tls.Server` with ALPN `zeroray-tunnel/1` when a test needs it. They answer `Ping` but send none.
 
+Signed ray trust messages (ADR-0094) come from `fakes.NewComponentCA`:
+
+```go
+a, b := fakes.NewComponentCA(t, "A"), fakes.NewComponentCA(t, "B")
+dp.SetRootRotations([]*commonv1.SignedMessage{a.RootRotation(b, tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_PUBLISHED, now)})
+tun.Send(&tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_Revoke{Revoke: &tunnelv1.Revoke{
+	RayRevoked: true, RayRevocation: a.RayRevocation(rayID, now)}}})
+```
+
+The fake data plane sends the TrustUpdate after `HelloAck` only to a ray whose `Hello` announces
+`trust.root-rotation`.
+
 ### REST APIs (IF-1, IF-4, IF-6, IF-9)
 
 ```go
@@ -97,6 +110,8 @@ implementation in its workstream:
 | `RunEdge(t, EdgeTarget{Conn: ...})` | Edge API server | WS1 with WS2, WS3, WS9, WS11 |
 | `RunTunnelDataPlane(t, TunnelDataPlaneTarget{Dial: ...})` | Tunnel server | WS5 |
 | `RunTunnelRay(t, start)` | Ray tunnel client | WS5 |
+| `RunTunnelDataPlane(t, TunnelDataPlaneTarget{Dial: ..., RootRotations: ...})` | TrustUpdate relay of the tunnel server | WS5 |
+| `RunRayTrust(t, RayTrustTarget{...})` (or `ReferenceRayTrust()`) | Ray trust anchors: pin, signed revocation, signed root rotation | WS5 |
 
 `RESTTarget.Authenticate` adds real credentials; `contracttest.DummyCredentials` is enough for fakes. Use
 `Skip` for operations that cannot run in your test setup, and say why next to it.

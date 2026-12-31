@@ -184,3 +184,148 @@ message CredentialKeyRecipient {
   // data: the grant `jti`, 0x00, the application ID, 0x00, `ray_id`.
   bytes sealed_content_key = 4;
 }
+
+// RayRevocation is the control-plane-signed revocation of one ray
+// (FR-CON-05, ADR-0094, issue #26 item 2). Payload type
+// `zeroray.tunnel.v1.RayRevocation`. The control plane signs it when the ray
+// is revoked and hands it to data planes in the Edge API
+// `Revocation.signed_ray_revocation`; data planes relay it in
+// `Revoke.ray_revocation` and `Close.ray_revocation`. Without it a data
+// plane could force any ray to re-enroll with an unsigned `ray_revoked`.
+//
+// A ray accepts it only when all of these hold, and then writes its
+// persistent `revoked` marker:
+//
+// - the envelope verifies as for every SignedMessage (signer chain to a root
+//   in the ray's trust anchors, signer identity and usage, `key_id`, payload
+//   type, signature), except that the signer chain is validated at
+//   `issued_at` instead of the time of receipt, so a ray that reconnects
+//   days after its revocation can still verify it. A signing key is
+//   destroyed once its certificate has expired (section 5.14), so nobody can
+//   sign with an expired signer certificate later;
+// - `issued_at` is not later than the ray's clock plus 30 seconds;
+// - `ray_id` equals the ray's own ID.
+//
+// A revocation never ends, so the message has no expiry and replaying it is
+// harmless: a re-enrolled ray gets a new ray ID. A ray revoked before the
+// control plane signed revocations gets its signed form the first time the
+// control plane replays it after the upgrade, with `issued_at` set then.
+message RayRevocation {
+  // ID of the revoked ray (UUID).
+  string ray_id = 1;
+  // When the ray was revoked (the Edge API Revocation.revoked_at).
+  // Informational.
+  google.protobuf.Timestamp revoked_at = 2;
+  // When the control plane signed this message; the signer chain is
+  // validated at this time.
+  google.protobuf.Timestamp issued_at = 3;
+}
+
+// RootRotationPhase is the phase of a component CA root rotation as a ray
+// sees it (ADR-0047 decision 1, ADR-0094). Values only move forward:
+// PUBLISHED, then SWITCHED, then RETIRED; WITHDRAWN ends a rotation whose new
+// root never signed.
+enum RootRotationPhase {
+  // Not set; the ray skips the message.
+  ROOT_ROTATION_PHASE_UNSPECIFIED = 0;
+  // The new root is published: trusted, not yet signing (ADR-0047
+  // decision 2). The ray adds `root_certificate` to its trust anchors.
+  ROOT_ROTATION_PHASE_PUBLISHED = 1;
+  // `sign_from` has passed, or an emergency rotation made the new root sign
+  // at once (ADR-0047 decisions 3 and 7). New certificates, renewals and
+  // signer certificates now chain to the new root. The ray adds
+  // `root_certificate` when it does not hold it yet (it missed PUBLISHED)
+  // and keeps the previous root, because its own certificate may still
+  // chain to it.
+  ROOT_ROTATION_PHASE_SWITCHED = 2;
+  // The previous root is retired (ADR-0047 decision 4). The ray removes
+  // every trust anchor whose SHA-256 is not in `trusted_root_sha256`.
+  ROOT_ROTATION_PHASE_RETIRED = 3;
+  // The rotation ended before the new root signed: an emergency rotation
+  // superseded it, or it was cancelled (ADR-0047 decision 7). The ray
+  // removes `root_certificate` from its trust anchors.
+  ROOT_ROTATION_PHASE_WITHDRAWN = 4;
+}
+
+// RootRotation tells rays about a rotation of the internal component CA
+// root, signed by the control plane (ADR-0094, issue #26 item 3; the ray
+// counterpart of the `system.key_rotate` event that carries a new root
+// through the audit chain, ADR-0009). Payload type
+// `zeroray.tunnel.v1.RootRotation`. Rays keep the anchors they got at
+// enrollment and never learn a root from a relayed IF-4 response (ADR-0015
+// decision 7, NFR-SEC-03), so this message is the only way a running ray
+// learns a new root: the data plane relays it in `TrustUpdate`, but cannot
+// forge it, because it must verify against a root the ray already holds.
+//
+// Which root signs: the signer chain must validate against one specific
+// root, the "endorsing root", which the ray must already hold:
+//
+// - PUBLISHED, SWITCHED and WITHDRAWN: the root whose SHA-256 is
+//   `previous_root_sha256`. Before the switch the control plane's signer
+//   certificates come from that root anyway. From the switch until the
+//   previous root retires, the control plane also issues each new signing
+//   key an endorsement signer certificate from the previous root (same key,
+//   same identity and usage, same validity) and signs these messages with
+//   it, so a ray that missed PUBLISHED catches up. It stops issuing them so
+//   that the last one has expired by `retire_after`, and they are not
+//   recorded as leaves that hold the previous root back (ADR-0047
+//   decision 4).
+// - RETIRED: the new root itself (`root_certificate`), which the ray must
+//   already hold.
+//
+// A ray applies a message only when all of these hold; otherwise it logs it
+// and keeps its anchors unchanged:
+//
+// - the envelope verifies as for every SignedMessage at the time of receipt
+//   (signer identity `spiffe://zeroray/signer/grant`, id-kp-documentSigning
+//   only, `key_id`, payload type, signature), with the endorsing root above
+//   as the only root;
+// - `root_certificate` parses as a self-signed CA certificate that is valid
+//   at the time of receipt;
+// - `previous_root_sha256` is 32 bytes and differs from the SHA-256 of
+//   `root_certificate`; for RETIRED, `trusted_root_sha256` contains the
+//   SHA-256 of `root_certificate`;
+// - the ray's clock is not before `issued_at` minus 30 seconds and not after
+//   `expires_at` plus 30 seconds;
+// - `issued_at` is later than the `issued_at` of the last message the ray
+//   applied for the same new root (the SHA-256 of `root_certificate`), and
+//   the phase is allowed after the phase it applied for that root: any phase
+//   when it applied none; SWITCHED, RETIRED or WITHDRAWN after PUBLISHED;
+//   RETIRED after SWITCHED; and only the same phase again after RETIRED or
+//   WITHDRAWN. So a withdrawn root is never added again, and a root that has
+//   signed is never withdrawn.
+//
+// The ray persists its anchors and, per new root, the phase and `issued_at`
+// it applied, before it uses them. Renewed certificates (IF-4) must chain to
+// the anchors held at the time, now including roots added here.
+message RootRotation {
+  // DER-encoded new root certificate.
+  bytes root_certificate = 1;
+  // SHA-256 (32 bytes) of the DER of the root this rotation replaces; it
+  // binds the rotation to that root (see "Which root signs").
+  bytes previous_root_sha256 = 2;
+  // Phase of the rotation.
+  RootRotationPhase phase = 3;
+  // When the new root signs, or signed, its first certificate (ADR-0047
+  // `sign_from`). Informational for the ray: it explains why a renewal or a
+  // signer certificate may chain to the new root.
+  google.protobuf.Timestamp sign_from = 4;
+  // Earliest time the previous root may retire (ADR-0047 `retire_after`).
+  // Informational.
+  google.protobuf.Timestamp retire_after = 5;
+  // When the control plane signed this message.
+  google.protobuf.Timestamp issued_at = 6;
+  // Until when a ray may apply this message. The control plane sets it at
+  // most 48 hours after `issued_at` and not after the signer certificate's
+  // `not_after`, and signs a new message with every signing key rotation
+  // while the rotation is listed (ADR-0094).
+  google.protobuf.Timestamp expires_at = 7;
+  // True for an emergency rotation (ADR-0047 decision 7). Informational, for
+  // logs.
+  bool emergency = 8;
+  // RETIRED only: SHA-256 (32 bytes each) of every root the ray keeps
+  // trusting after the retirement, including the new root. The ray drops
+  // every other anchor, so a root injected while the retired root was
+  // compromised does not survive the retirement. Empty in other phases.
+  repeated bytes trusted_root_sha256 = 9;
+}

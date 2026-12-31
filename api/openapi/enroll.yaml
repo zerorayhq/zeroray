@@ -2,7 +2,7 @@
 openapi: 3.1.0
 info:
   title: ZeroRay Enrollment API
-  version: 1.0.0
+  version: 1.1.0
   summary: IF-4 ray enrollment, certificate renewal and data plane join.
   description: |
     IF-4 (sections 4.5, 6.4 and 6.10 of the specification). Rays obtain and renew their mutual
@@ -35,6 +35,19 @@ info:
       plane stores the credential key with the issued certificate and seals credentials to it while that
       certificate is valid and the ray is not revoked. The ray keeps each credential private
       key in its state volume until the certificate issued with it has expired.
+    - **Trust anchors of a ray (ADR-0094).** The enrollment response is relayed by the data plane, so
+      by default enrollment is trust on first use: the ray takes the roots in `ca_bundle_pem` as its
+      trust anchors (ADR-0003 decision 5). An operator can close that gap with the CA fingerprints that
+      the Admin API returns with every ray token (IF-1 `EnrollmentToken.ca_fingerprints`, lower-case hex
+      SHA-256 of a root certificate's DER). A ray given one or more of them (the ray setting
+      `ZERORAY_ENROLLMENT_CA_FINGERPRINTS`) **pins** them: of `ca_bundle_pem` it keeps as anchors only
+      the roots whose fingerprint is pinned, refuses the response when none is, then applies the signed
+      root rotations in `root_rotations` (IF-3 `RootRotation`, verified against those anchors only), and
+      refuses the issued certificate unless it chains to the resulting anchors. A refused response is a
+      permanent failure: the token was consumed, so the operator creates a new token. Without a pin the
+      ray keeps every root in `ca_bundle_pem` and applies `root_rotations` the same way. At renewal the
+      anchors never change (ADR-0015 decision 7); a running ray learns new roots only from signed
+      root rotations on the tunnel (IF-3 `TrustUpdate`).
     - **Lifetimes.** Ray certificates last 30 days, data plane certificates 7 days; both are
       renewed at two thirds of their lifetime (`renew_after`).
     - **Rate limits** per client IP apply to enroll and join (section 8.3); excess calls get 429 with
@@ -401,6 +414,21 @@ components:
               items:
                 type: string
                 description: '`host:port` of a tunnel endpoint (IF-3).'
+            root_rotations:
+              type: array
+              maxItems: 8
+              items:
+                type: string
+                pattern: ^[A-Za-z0-9_-]+$
+                maxLength: 1048576
+                description: base64url without padding of one serialized `zeroray.common.v1.SignedMessage`
+                  (binary Protobuf) with payload type `zeroray.tunnel.v1.RootRotation`.
+              description: |
+                The control-plane-signed root rotations listed at the time of enrollment, the same messages as
+                the Edge API `TrustBundle.ray_root_rotations` (ADR-0094). They let a ray that pinned the
+                current root accept a certificate issued from a root that was published or switched to after
+                its token was created. Absent or empty when no rotation is listed. Rays built before this
+                field ignore it.
     RenewRequest:
       type: object
       additionalProperties: false
