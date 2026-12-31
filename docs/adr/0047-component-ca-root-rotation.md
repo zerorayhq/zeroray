@@ -209,15 +209,20 @@ stands):
 - **Decision 3 (switch).** At `sign_from` the message moves to `SWITCHED`. From then on until the previous root
   retires, WS11 issues every new signing key an endorsement signer certificate from the previous root as well, signs
   the `RootRotation` messages with it, and stops so that the last one has expired by `retire_after`. These
-  certificates do not count as valid leaves for decision 4. "Rays learn the new root at their renewal" is replaced
-  by: rays learn it from the signed message, at the latest at their first connection after the switch.
+  certificates carry the identity `spiffe://zeroray/signer/root-endorsement`, verify nothing but `RootRotation`, and
+  do not count as valid leaves for decision 4. "Rays learn the new root at their renewal" is replaced by: rays learn
+  it from the signed message, at the latest at their first connection after the switch.
 - **Decision 4 (retire).** Retiring lists a `RETIRED` message signed under the new root with the complete set of
-  roots that stay trusted. A withdrawn published root (decision 7) gets a `WITHDRAWN` message. Each message stays
-  listed for 30 days after the end of its rotation.
+  roots that stay trusted, computed at every signing as the live roots of that moment. A withdrawn published root
+  (decision 7) gets a `WITHDRAWN` message. Each message stays listed for 30 days after the end of its rotation.
 - **Decision 7 (emergency).** The emergency root's message is `SWITCHED` with `emergency = true` from the start,
-  signed under the endorsement certificate. Connected rays move to the new root without re-enrollment, and the
-  forced retirement's `RETIRED` message removes the compromised root and anything it endorsed. Rays built before
-  ADR-0094 still need re-enrollment.
+  signed under the endorsement certificate, and the forced retirement lists a `RETIRED` message. This keeps working
+  only the rays the attacker did not reach. While the root was compromised, its holder could sign rotation messages
+  too and capture for good any ray it reached through a compromised data plane, for example by self-retiring a root
+  of its own or by withdrawing the emergency root first (ADR-0094 decision 3.10). Every ray that was reachable
+  through a possibly compromised data plane during the compromise must therefore be enrolled again after the
+  emergency rotation. `RETIRED` pruning removes only roots that the compromised root endorsed without also
+  self-retiring them. Rays built before ADR-0094 need re-enrollment in any case.
 - **Gap 1** is closed for rays that implement ADR-0094. Rays of earlier releases keep the behaviour described there,
   so the publish window stays 21 days, and operators still plan a re-enrollment window for them.
 - The data plane join pin gets an API source: IF-1 `EnrollmentToken.ca_fingerprints` of a data plane token names

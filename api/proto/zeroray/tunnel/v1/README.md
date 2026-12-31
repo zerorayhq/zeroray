@@ -51,7 +51,7 @@ frame on it is a `ControlMessage` envelope with exactly one `oneof` case set.
 | `Health` | ray to data plane | Every 10 seconds: status, version, open streams, config revision, target probes. |
 | `Ping` / `Pong` | either direction | Keepalive. |
 | `Drain` | either direction | Graceful drain: no new streams, existing ones until the deadline. |
-| `TrustUpdate` | data plane to ray | Control-plane-signed component CA root rotations (`RootRotation`, ADR-0094). Only to rays with the capability `trust.root-rotation`; right after `HelloAck`, before `ConfigUpdate`, when any rotation is listed, and again whenever the list changes. |
+| `TrustUpdate` | data plane to ray | Control-plane-signed component CA root rotations (`RootRotation`, ADR-0094). Only to rays with the capability `trust.root-rotation`; right after `HelloAck`, before `ConfigUpdate` and the initial `Revoke`, when any rotation is listed, and again whenever the list changes. |
 | `Revoke` | data plane to ray | Revoked grants (`jti`), revoked sessions, users and applications (`RevokedScope`), and ray revocation (FR-CON-05) with its control-plane-signed form `ray_revocation` (ADR-0094). Sent in full right after `HelloAck`, before any data stream and even when empty, then as revocations arrive; the ray rejects streams until it has the first one. |
 | `Events` | ray to data plane | Audit events (IF-8) for relay through the Edge API `TelemetryService`. |
 | `Close` | either direction | Last frame before closing the tunnel, with a `CloseCode`. |
@@ -134,10 +134,18 @@ them (ADR-0015 decision 7). Two signed payloads change what a ray trusts or does
   close code as before, which is why the data plane always sends both forms.
 - **`RootRotation`** in `TrustUpdate`. PUBLISHED and SWITCHED add the new root, verified against the root it
   replaces (`previous_root_sha256`), which the ray must already hold; RETIRED, verified against the new root, keeps
-  only the roots in `trusted_root_sha256`; WITHDRAWN removes a new root that never signed. After the switch the
-  control plane signs PUBLISHED and SWITCHED with an endorsement signer certificate from the previous root, so a
-  ray that was offline during the publish window still catches up. `signed.proto` lists the exact checks;
-  `internal/contracts/raytrust` implements them and `contracttest.RunRayTrust` tests an implementation.
+  only the roots in `trusted_root_sha256` (the live roots when it was signed); WITHDRAWN removes a new root that
+  never signed. The ray applies the entries of a `TrustUpdate` in ascending `issued_at` order and skips entries that
+  fail. After the switch the control plane signs these messages with an endorsement signer certificate from the
+  previous root (identity `spiffe://zeroray/signer/root-endorsement`, accepted for `RootRotation` only), so a ray
+  that was offline during the publish window still catches up. `TrustUpdate` comes before `ConfigUpdate` and the
+  initial `Revoke`. `signed.proto` lists the exact checks; `internal/contracts/raytrust` implements them,
+  `contracttest.RunRayTrust` tests an implementation of the rules, and `contracttest.RunTunnelRay` with
+  `WithRayTrust` tests a ray's tunnel behaviour.
+- **Limits.** None of this repairs a compromised root: while a root is compromised, a ray reachable through a
+  compromised data plane can be captured for good and must be enrolled again after the emergency rotation. A
+  revocation signed after a switch cannot be verified by a ray that missed the switch and is refused during the
+  handshake. ADR-0094 lists these residual risks.
 
 ## Stored credentials
 

@@ -1671,10 +1671,15 @@ type TrustBundle struct {
 	// root was withdrawn (the longest ray certificate lifetime, so every ray
 	// that can still connect sees the last phase), and replaces each message
 	// with a newly signed one with every signing key rotation and every phase
-	// change. The data plane does not interpret them: it relays the whole list
-	// unchanged in a tunnel `TrustUpdate` to every ray that announced the
-	// capability `trust.root-rotation`, right after HelloAck and whenever the
-	// list changes. Empty when no rotation is listed.
+	// change. A RETIRED message's `trusted_root_sha256` is computed at every
+	// signing as the live roots of that time, published and switched roots of
+	// other rotations included. The data plane does not interpret them: it
+	// relays the whole list unchanged in a tunnel `TrustUpdate` to every ray
+	// that announced the capability `trust.root-rotation`, right after HelloAck
+	// (before ConfigUpdate and the initial Revoke) and whenever the list
+	// changes, and in the enrollment response. The order of the list carries no
+	// meaning: rays apply the entries in ascending `issued_at` order. Empty when
+	// no rotation is listed.
 	RayRootRotations []*v1.SignedMessage `protobuf:"bytes,3,rep,name=ray_root_rotations,json=rayRootRotations,proto3" json:"ray_root_rotations,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache

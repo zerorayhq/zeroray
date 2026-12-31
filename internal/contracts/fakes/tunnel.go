@@ -97,6 +97,14 @@ func (f *TunnelDataPlane) SetRootRotations(rotations []*commonv1.SignedMessage) 
 	f.rotations = rotations
 }
 
+// Tunnels returns every tunnel that completed the handshake, open or
+// closed, in arrival order.
+func (f *TunnelDataPlane) Tunnels() []*DataPlaneTunnel {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]*DataPlaneTunnel(nil), f.tunnels...)
+}
+
 // WaitTunnel returns the next tunnel that completed the handshake, failing
 // the test after the timeout.
 func (f *TunnelDataPlane) WaitTunnel(timeout time.Duration) *DataPlaneTunnel {
@@ -199,8 +207,12 @@ func (f *TunnelDataPlane) serve(conn net.Conn) {
 }
 
 func closeTunnel(control net.Conn, session *yamux.Session, code tunnelv1.CloseCode, msg string) {
+	closeTunnelWith(control, session, &tunnelv1.Close{Code: code, Message: msg})
+}
+
+func closeTunnelWith(control net.Conn, session *yamux.Session, cl *tunnelv1.Close) {
 	_ = tunnelframe.Write(control, &tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_Close{
-		Close: &tunnelv1.Close{Code: code, Message: msg},
+		Close: cl,
 	}}, tunnelframe.MaxControlFrame)
 	_ = control.Close()
 	// Give the ray a moment to read the Close and end the session
@@ -343,6 +355,14 @@ func (tun *DataPlaneTunnel) Close(code tunnelv1.CloseCode, message string) {
 	tun.writeMu.Lock()
 	defer tun.writeMu.Unlock()
 	closeTunnel(tun.control, tun.session, code, message)
+}
+
+// CloseWith sends the given Close, for example CLOSE_CODE_REVOKED with a
+// signed ray_revocation (ADR-0094), and closes the tunnel.
+func (tun *DataPlaneTunnel) CloseWith(cl *tunnelv1.Close) {
+	tun.writeMu.Lock()
+	defer tun.writeMu.Unlock()
+	closeTunnelWith(tun.control, tun.session, cl)
 }
 
 // Done is closed when the tunnel has ended.

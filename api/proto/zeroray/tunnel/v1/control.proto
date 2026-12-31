@@ -54,17 +54,22 @@ message ControlMessage {
 // is a common.v1.SignedMessage with payload type
 // `zeroray.tunnel.v1.RootRotation`, copied unchanged from the Edge API
 // `TrustBundle.ray_root_rotations`. The data plane sends one TrustUpdate with
-// every entry right after HelloAck and before ConfigUpdate, so that a ray
-// that missed a rotation while it was offline holds the new root before it
-// verifies a configuration signed under it, and sends it again whenever the
-// set of entries changes. An empty TrustUpdate is not sent. The ray applies
-// each entry on its own (RootRotation describes the checks); an entry that
-// fails them is logged and skipped, never a reason to close the tunnel. The
-// data plane cannot add, alter or reorder what a ray trusts with it: a root
-// enters the ray's trust anchors only through an entry signed under a root
-// the ray already holds.
+// every entry right after HelloAck and before both ConfigUpdate and the
+// initial Revoke, so that a ray that missed a rotation while it was offline
+// holds the new root before it verifies a configuration or a ray revocation
+// signed under it, and sends it again whenever the set of entries changes.
+// An empty TrustUpdate is not sent. The ray applies the entries in ascending
+// `issued_at` order, whatever order they arrive in, because a RETIRED entry
+// prunes every root that its signer did not list as live at that time
+// (RootRotation describes the checks). An entry that fails its checks is
+// logged and skipped, the other entries are still applied, and it is never a
+// reason to close the tunnel. A data plane alone cannot add a root with it:
+// a root enters the ray's trust anchors only through an entry signed under a
+// root the ray already holds (ADR-0094 names the limits when such a root is
+// compromised).
 message TrustUpdate {
-  // Signed RootRotation messages, in any order.
+  // Signed RootRotation messages. The order carries no meaning; the ray
+  // sorts them by `issued_at`.
   repeated zeroray.common.v1.SignedMessage root_rotations = 1;
 }
 
@@ -347,6 +352,13 @@ message Close {
   // ADR-0094), copied from the Edge API revocation when the data plane holds
   // one. It lets a ray that reconnects after its revocation, and is refused
   // during the handshake, stop for good without trusting the data plane.
-  // Unset with every other code; a ray ignores it then.
+  // Unset with every other code; a ray ignores it then. Known limitation: a
+  // revocation signed after a root switch verifies only for a ray that holds
+  // the new root. A ray that missed the switch and is refused during the
+  // handshake gets no TrustUpdate first, so it cannot verify this field and
+  // only ends the tunnel. Every data plane keeps refusing it, so it serves
+  // no traffic, but it retries with backoff until its certificate expires
+  // instead of stopping for good. Endorsement certificates are not widened
+  // to sign revocations to close this gap (ADR-0094).
   zeroray.common.v1.SignedMessage ray_revocation = 3;
 }

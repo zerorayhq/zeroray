@@ -1,0 +1,22 @@
+{
+  "rayId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a75",
+  "certificatePem": "-----BEGIN CERTIFICATE-----\nZXhhbXBsZS1vbmx5LWNlcnQ=\n-----END CERTIFICATE-----\n",
+  "caBundlePem": "-----BEGIN CERTIFICATE-----\nZXhhbXBsZS1vbmx5LWNh\n-----END CERTIFICATE-----\n",
+  "tunnelEndpoints": [
+    "tunnel.example.org:443"
+  ],
+  "notAfter": "2026-12-23T10:00:00Z",
+  "rayGroupId": "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a74",
+  "renewAfter": "2026-12-13T10:00:00Z",
+  "rootRotations": [
+    {
+      "payloadType": "zeroray.tunnel.v1.RootRotation",
+      "payload": "CiZleGFtcGxlLW9ubHk6bmV3LWNvbXBvbmVudC1jYS1yb290LWRlchIgArgzKL9M4eVkk4TDjTerMJuVKraI3GgwFyAXVKS5860YASIGCKD8/tgGKgYI0OWn2gYyBgignZDYBjoGCKDjmtgG",
+      "keyId": "Zm9yLWV4YW1wbGVzLW9ubA",
+      "signature": "ZXhhbXBsZS1vbmx5OmVkMjU1MTktc2lnbmF0dXJlZXhhbXBsZS1vbmx5OmVkMjU1MTktc2lnbmF0dXJlZXhhbQ==",
+      "signerCertificateChain": [
+        "ZXhhbXBsZS1vbmx5OnNpZ25lci1jZXJ0aWZpY2F0ZS1kZXI="
+      ]
+    }
+  ]
+}

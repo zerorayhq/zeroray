@@ -14,7 +14,7 @@ import (
 )
 
 // TestReferencePassesRayTrustSuite runs the ADR-0094 conformance suite
-// against the reference rules (FR-CON-02, FR-CON-05, FR-CRT-04, NFR-SEC-03).
+// against the reference rules (FR-CON-02, FR-CON-05, NFR-SEC-03).
 func TestReferencePassesRayTrustSuite_NFR_SEC_03(t *testing.T) {
 	contracttest.RunRayTrust(t, contracttest.ReferenceRayTrust())
 }
@@ -22,7 +22,7 @@ func TestReferencePassesRayTrustSuite_NFR_SEC_03(t *testing.T) {
 func TestParseFingerprints_FR_CON_02(t *testing.T) {
 	a := strings.Repeat("ab", 32)
 	b := strings.Repeat("0C", 32)
-	got, err := raytrust.ParseFingerprints(a + ", " + b + " " + a)
+	got, err := raytrust.ParseFingerprints(a + ",\u00a0" + b + "\r\n" + a)
 	if err != nil || len(got) != 2 || got[0] != a || got[1] != strings.ToLower(b) {
 		t.Fatalf("got %v, %v", got, err)
 	}
@@ -37,8 +37,8 @@ func TestParseFingerprints_FR_CON_02(t *testing.T) {
 }
 
 // TestAnchorsJSONRoundTrip checks that persisted anchors keep the applied
-// rotation state, so phases only move forward after a restart (FR-CRT-04).
-func TestAnchorsJSONRoundTrip_FR_CRT_04(t *testing.T) {
+// rotation state, so phases only move forward after a restart (FR-CON-02).
+func TestAnchorsJSONRoundTrip_FR_CON_02(t *testing.T) {
 	now := time.Now()
 	ca, next := fakes.NewComponentCA(t, "A"), fakes.NewComponentCA(t, "B")
 	a, err := raytrust.NewAnchors([]*x509.Certificate{ca.Root}).ApplyRootRotation(ca.RootRotation(next, tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_PUBLISHED, now), now)

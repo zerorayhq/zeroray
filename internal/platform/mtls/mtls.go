@@ -63,6 +63,13 @@ func (r Role) TLSPeer() bool {
 // current grant and configuration signing key (ADR-0003, decision 5).
 var SignerID = ID{Role: RoleSigner, Name: "grant"}
 
+// RootEndorsementID is the identity of an endorsement signer certificate: a
+// certificate that the previous component CA root issues for the current
+// signing key during a root rotation (ADR-0094). It verifies only
+// zeroray.tunnel.v1.RootRotation messages; VerifySigner and VerifySignerAt
+// refuse it, so it cannot sign configurations, grants or anything else.
+var RootEndorsementID = ID{Role: RoleSigner, Name: "root-endorsement"}
+
 // OIDExtKeyUsageSigning is the only extended key usage of the signer
 // certificate: id-kp-documentSigning (RFC 9336, 1.3.6.1.5.5.7.3.36). Access
 // grants and SignedMessage envelopes are signed documents. A certificate with
@@ -285,6 +292,13 @@ func VerifySigner(chain []*x509.Certificate, roots *x509.CertPool) (ed25519.Publ
 // contract names the time to validate at use another time, for example
 // zeroray.tunnel.v1.RayRevocation at its issued_at (ADR-0094).
 func VerifySignerAt(chain []*x509.Certificate, roots *x509.CertPool, at time.Time) (ed25519.PublicKey, error) {
+	return VerifySignerIdentity(chain, roots, at, SignerID)
+}
+
+// VerifySignerIdentity is VerifySignerAt with the leaf identity that the
+// caller accepts: SignerID, or RootEndorsementID for the RootRotation check
+// of ADR-0094 only. It returns the leaf's Ed25519 public key.
+func VerifySignerIdentity(chain []*x509.Certificate, roots *x509.CertPool, at time.Time, want ID) (ed25519.PublicKey, error) {
 	if len(chain) == 0 {
 		return nil, errors.New("mtls: no signer certificate")
 	}
@@ -311,8 +325,8 @@ func VerifySignerAt(chain []*x509.Certificate, roots *x509.CertPool, at time.Tim
 	if err != nil {
 		return nil, err
 	}
-	if id != SignerID {
-		return nil, fmt.Errorf("mtls: signer certificate identity %s, want %s", id, SignerID)
+	if id != want {
+		return nil, fmt.Errorf("mtls: signer certificate identity %s, want %s", id, want)
 	}
 	pub, ok := leaf.PublicKey.(ed25519.PublicKey)
 	if !ok {

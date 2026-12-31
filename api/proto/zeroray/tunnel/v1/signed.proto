@@ -210,6 +210,13 @@ message CredentialKeyRecipient {
 // harmless: a re-enrolled ray gets a new ray ID. A ray revoked before the
 // control plane signed revocations gets its signed form the first time the
 // control plane replays it after the upgrade, with `issued_at` set then.
+//
+// Known limits (ADR-0094): a revocation signed under a root the ray does
+// not hold yet (signed after a switch the ray missed) does not verify until
+// the ray has learned that root from a TrustUpdate. Validating at
+// `issued_at` also means that a signing key that leaked before it was
+// destroyed can revoke any ray that trusts its root, until that root
+// retires: a denial of service, never access.
 message RayRevocation {
   // ID of the revoked ray (UUID).
   string ray_id = 1;
@@ -255,7 +262,10 @@ enum RootRotationPhase {
 // enrollment and never learn a root from a relayed IF-4 response (ADR-0015
 // decision 7, NFR-SEC-03), so this message is the only way a running ray
 // learns a new root: the data plane relays it in `TrustUpdate`, but cannot
-// forge it, because it must verify against a root the ray already holds.
+// forge it, because it must verify against a root the ray already holds. A
+// holder of a compromised root that the ray trusts can sign these messages
+// too, and can capture a ray through a data plane for good; ADR-0094 states
+// what RETIRED does and does not repair then.
 //
 // Which root signs: the signer chain must validate against one specific
 // root, the "endorsing root", which the ray must already hold:
@@ -264,11 +274,15 @@ enum RootRotationPhase {
 //   `previous_root_sha256`. Before the switch the control plane's signer
 //   certificates come from that root anyway. From the switch until the
 //   previous root retires, the control plane also issues each new signing
-//   key an endorsement signer certificate from the previous root (same key,
-//   same identity and usage, same validity) and signs these messages with
-//   it, so a ray that missed PUBLISHED catches up. It stops issuing them so
-//   that the last one has expired by `retire_after`, and they are not
-//   recorded as leaves that hold the previous root back (ADR-0047
+//   key an endorsement signer certificate from the previous root (same key
+//   and validity, id-kp-documentSigning only, but the identity
+//   `spiffe://zeroray/signer/root-endorsement`) and signs these messages
+//   with it, so a ray that missed PUBLISHED catches up. Only the RootRotation
+//   check accepts that identity; every other SignedMessage and grant check
+//   refuses it, so an endorsement certificate cannot sign a configuration,
+//   remote parameters, a grant or a ray revocation. The control plane stops
+//   issuing them so that the last one has expired by `retire_after`, and they
+//   are not recorded as leaves that hold the previous root back (ADR-0047
 //   decision 4).
 // - RETIRED: the new root itself (`root_certificate`), which the ray must
 //   already hold.
@@ -277,9 +291,10 @@ enum RootRotationPhase {
 // and keeps its anchors unchanged:
 //
 // - the envelope verifies as for every SignedMessage at the time of receipt
-//   (signer identity `spiffe://zeroray/signer/grant`, id-kp-documentSigning
-//   only, `key_id`, payload type, signature), with the endorsing root above
-//   as the only root;
+//   (signer identity `spiffe://zeroray/signer/grant` or
+//   `spiffe://zeroray/signer/root-endorsement`, id-kp-documentSigning only,
+//   `key_id`, payload type, signature), with the endorsing root above as the
+//   only root;
 // - `root_certificate` parses as a self-signed CA certificate that is valid
 //   at the time of receipt;
 // - `previous_root_sha256` is 32 bytes and differs from the SHA-256 of
@@ -290,14 +305,18 @@ enum RootRotationPhase {
 // - `issued_at` is later than the `issued_at` of the last message the ray
 //   applied for the same new root (the SHA-256 of `root_certificate`), and
 //   the phase is allowed after the phase it applied for that root: any phase
-//   when it applied none; SWITCHED, RETIRED or WITHDRAWN after PUBLISHED;
-//   RETIRED after SWITCHED; and only the same phase again after RETIRED or
-//   WITHDRAWN. So a withdrawn root is never added again, and a root that has
-//   signed is never withdrawn.
+//   when it applied none; any phase after PUBLISHED (a re-signed PUBLISHED
+//   included); SWITCHED (re-signed) or RETIRED after SWITCHED; and only the
+//   same phase again after RETIRED or WITHDRAWN. So a withdrawn root is never
+//   added again, and a root that has signed is never withdrawn.
 //
-// The ray persists its anchors and, per new root, the phase and `issued_at`
-// it applied, before it uses them. Renewed certificates (IF-4) must chain to
-// the anchors held at the time, now including roots added here.
+// Order: a ray that receives several messages at once (a TrustUpdate, or
+// IF-4 `EnrollResponse.root_rotations`) applies them in ascending
+// `issued_at` order, whatever order they arrive in, and skips the ones that
+// fail. The ray persists its anchors and, per new root, the phase and
+// `issued_at` it applied, before it uses them. Renewed certificates (IF-4)
+// must chain to the anchors held at the time, now including roots added
+// here.
 message RootRotation {
   // DER-encoded new root certificate.
   bytes root_certificate = 1;
@@ -324,8 +343,12 @@ message RootRotation {
   // logs.
   bool emergency = 8;
   // RETIRED only: SHA-256 (32 bytes each) of every root the ray keeps
-  // trusting after the retirement, including the new root. The ray drops
-  // every other anchor, so a root injected while the retired root was
-  // compromised does not survive the retirement. Empty in other phases.
+  // trusting after the retirement. The control plane computes it at every
+  // signing (including each re-signing) as the set of live roots at that
+  // time: the new root, and every root that is published or switched to in
+  // another rotation. The ray drops every other anchor, so a root that a
+  // compromised retired root endorsed does not survive the retirement,
+  // unless that root's holder also signed a RETIRED for it (ADR-0094). Empty
+  // in other phases.
   repeated bytes trusted_root_sha256 = 9;
 }

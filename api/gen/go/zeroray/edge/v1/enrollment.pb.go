@@ -7,6 +7,7 @@
 package edgev1
 
 import (
+	v1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
@@ -159,7 +160,14 @@ type EnrollResponse struct {
 	// Ray group the ray is bound to (from the token).
 	RayGroupId string `protobuf:"bytes,6,opt,name=ray_group_id,json=rayGroupId,proto3" json:"ray_group_id,omitempty"`
 	// Two thirds of the certificate lifetime; renew from this time on.
-	RenewAfter    *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=renew_after,json=renewAfter,proto3" json:"renew_after,omitempty"`
+	RenewAfter *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=renew_after,json=renewAfter,proto3" json:"renew_after,omitempty"`
+	// The control-plane-signed root rotations listed at the time of
+	// enrollment: the same messages as TrustBundle.ray_root_rotations
+	// (SignedMessage, payload type `zeroray.tunnel.v1.RootRotation`,
+	// ADR-0094). The data plane relays each one unchanged into IF-4
+	// `EnrollResponse.root_rotations` as base64url without padding of the
+	// serialized SignedMessage. Empty when no rotation is listed.
+	RootRotations []*v1.SignedMessage `protobuf:"bytes,8,rep,name=root_rotations,json=rootRotations,proto3" json:"root_rotations,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -239,6 +247,13 @@ func (x *EnrollResponse) GetRayGroupId() string {
 func (x *EnrollResponse) GetRenewAfter() *timestamppb.Timestamp {
 	if x != nil {
 		return x.RenewAfter
+	}
+	return nil
+}
+
+func (x *EnrollResponse) GetRootRotations() []*v1.SignedMessage {
+	if x != nil {
+		return x.RootRotations
 	}
 	return nil
 }
@@ -578,7 +593,7 @@ var File_zeroray_edge_v1_enrollment_proto protoreflect.FileDescriptor
 
 const file_zeroray_edge_v1_enrollment_proto_rawDesc = "" +
 	"\n" +
-	" zeroray/edge/v1/enrollment.proto\x12\x0fzeroray.edge.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\x96\x02\n" +
+	" zeroray/edge/v1/enrollment.proto\x12\x0fzeroray.edge.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1ezeroray/common/v1/common.proto\"\x96\x02\n" +
 	"\rEnrollRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x17\n" +
 	"\acsr_pem\x18\x02 \x01(\tR\x06csrPem\x12\x1a\n" +
@@ -588,7 +603,7 @@ const file_zeroray_edge_v1_enrollment_proto_rawDesc = "" +
 	"\x15credential_public_key\x18\a \x01(\fR\x13credentialPublicKey\x120\n" +
 	"\x14credential_key_proof\x18\b \x01(\fR\x12credentialKeyProof\x12\x1d\n" +
 	"\n" +
-	"request_id\x18\x06 \x01(\tR\trequestId\"\xb7\x02\n" +
+	"request_id\x18\x06 \x01(\tR\trequestId\"\x80\x03\n" +
 	"\x0eEnrollResponse\x12\x15\n" +
 	"\x06ray_id\x18\x01 \x01(\tR\x05rayId\x12'\n" +
 	"\x0fcertificate_pem\x18\x02 \x01(\tR\x0ecertificatePem\x12\"\n" +
@@ -598,7 +613,8 @@ const file_zeroray_edge_v1_enrollment_proto_rawDesc = "" +
 	"\fray_group_id\x18\x06 \x01(\tR\n" +
 	"rayGroupId\x12;\n" +
 	"\vrenew_after\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"renewAfter\"\xa8\x02\n" +
+	"renewAfter\x12G\n" +
+	"\x0eroot_rotations\x18\b \x03(\v2 .zeroray.common.v1.SignedMessageR\rrootRotations\"\xa8\x02\n" +
 	"\x17RenewCertificateRequest\x12\x17\n" +
 	"\acsr_pem\x18\x01 \x01(\tR\x06csrPem\x128\n" +
 	"\x18client_certificate_chain\x18\x02 \x03(\fR\x16clientCertificateChain\x12\x1b\n" +
@@ -652,25 +668,27 @@ var file_zeroray_edge_v1_enrollment_proto_goTypes = []any{
 	(*RenewDataplaneCertificateResponse)(nil), // 4: zeroray.edge.v1.RenewDataplaneCertificateResponse
 	(*RenewCertificateResponse)(nil),          // 5: zeroray.edge.v1.RenewCertificateResponse
 	(*timestamppb.Timestamp)(nil),             // 6: google.protobuf.Timestamp
+	(*v1.SignedMessage)(nil),                  // 7: zeroray.common.v1.SignedMessage
 }
 var file_zeroray_edge_v1_enrollment_proto_depIdxs = []int32{
-	6, // 0: zeroray.edge.v1.EnrollResponse.not_after:type_name -> google.protobuf.Timestamp
-	6, // 1: zeroray.edge.v1.EnrollResponse.renew_after:type_name -> google.protobuf.Timestamp
-	6, // 2: zeroray.edge.v1.RenewDataplaneCertificateResponse.not_after:type_name -> google.protobuf.Timestamp
-	6, // 3: zeroray.edge.v1.RenewDataplaneCertificateResponse.renew_after:type_name -> google.protobuf.Timestamp
-	6, // 4: zeroray.edge.v1.RenewCertificateResponse.not_after:type_name -> google.protobuf.Timestamp
-	6, // 5: zeroray.edge.v1.RenewCertificateResponse.renew_after:type_name -> google.protobuf.Timestamp
-	0, // 6: zeroray.edge.v1.EnrollmentService.Enroll:input_type -> zeroray.edge.v1.EnrollRequest
-	2, // 7: zeroray.edge.v1.EnrollmentService.RenewCertificate:input_type -> zeroray.edge.v1.RenewCertificateRequest
-	3, // 8: zeroray.edge.v1.EnrollmentService.RenewDataplaneCertificate:input_type -> zeroray.edge.v1.RenewDataplaneCertificateRequest
-	1, // 9: zeroray.edge.v1.EnrollmentService.Enroll:output_type -> zeroray.edge.v1.EnrollResponse
-	5, // 10: zeroray.edge.v1.EnrollmentService.RenewCertificate:output_type -> zeroray.edge.v1.RenewCertificateResponse
-	4, // 11: zeroray.edge.v1.EnrollmentService.RenewDataplaneCertificate:output_type -> zeroray.edge.v1.RenewDataplaneCertificateResponse
-	9, // [9:12] is the sub-list for method output_type
-	6, // [6:9] is the sub-list for method input_type
-	6, // [6:6] is the sub-list for extension type_name
-	6, // [6:6] is the sub-list for extension extendee
-	0, // [0:6] is the sub-list for field type_name
+	6,  // 0: zeroray.edge.v1.EnrollResponse.not_after:type_name -> google.protobuf.Timestamp
+	6,  // 1: zeroray.edge.v1.EnrollResponse.renew_after:type_name -> google.protobuf.Timestamp
+	7,  // 2: zeroray.edge.v1.EnrollResponse.root_rotations:type_name -> zeroray.common.v1.SignedMessage
+	6,  // 3: zeroray.edge.v1.RenewDataplaneCertificateResponse.not_after:type_name -> google.protobuf.Timestamp
+	6,  // 4: zeroray.edge.v1.RenewDataplaneCertificateResponse.renew_after:type_name -> google.protobuf.Timestamp
+	6,  // 5: zeroray.edge.v1.RenewCertificateResponse.not_after:type_name -> google.protobuf.Timestamp
+	6,  // 6: zeroray.edge.v1.RenewCertificateResponse.renew_after:type_name -> google.protobuf.Timestamp
+	0,  // 7: zeroray.edge.v1.EnrollmentService.Enroll:input_type -> zeroray.edge.v1.EnrollRequest
+	2,  // 8: zeroray.edge.v1.EnrollmentService.RenewCertificate:input_type -> zeroray.edge.v1.RenewCertificateRequest
+	3,  // 9: zeroray.edge.v1.EnrollmentService.RenewDataplaneCertificate:input_type -> zeroray.edge.v1.RenewDataplaneCertificateRequest
+	1,  // 10: zeroray.edge.v1.EnrollmentService.Enroll:output_type -> zeroray.edge.v1.EnrollResponse
+	5,  // 11: zeroray.edge.v1.EnrollmentService.RenewCertificate:output_type -> zeroray.edge.v1.RenewCertificateResponse
+	4,  // 12: zeroray.edge.v1.EnrollmentService.RenewDataplaneCertificate:output_type -> zeroray.edge.v1.RenewDataplaneCertificateResponse
+	10, // [10:13] is the sub-list for method output_type
+	7,  // [7:10] is the sub-list for method input_type
+	7,  // [7:7] is the sub-list for extension type_name
+	7,  // [7:7] is the sub-list for extension extendee
+	0,  // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_zeroray_edge_v1_enrollment_proto_init() }

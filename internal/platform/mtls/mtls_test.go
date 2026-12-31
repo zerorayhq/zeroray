@@ -319,3 +319,21 @@ func TestVerifySignerAt_NFR_SEC_03(t *testing.T) {
 		}
 	}
 }
+
+// TestRootEndorsementIdentity checks that an endorsement signer certificate
+// verifies only where its identity is asked for (ADR-0094, NFR-SEC-03).
+func TestRootEndorsementIdentity_NFR_SEC_03(t *testing.T) {
+	f := newFixture(t)
+	endorser := f.ca.Issue(t, mtlstest.Options{URIs: []*url.URL{mtls.RootEndorsementID.URL()}, ExtraEKUs: []asn1.ObjectIdentifier{mtls.OIDExtKeyUsageSigning}, Ed25519: true})
+	chain := []*x509.Certificate{endorser.Leaf}
+	if _, err := mtls.VerifySigner(chain, f.ca.Pool); err == nil {
+		t.Fatal("VerifySigner accepted an endorsement certificate")
+	}
+	if _, err := mtls.VerifySignerIdentity(chain, f.ca.Pool, time.Time{}, mtls.RootEndorsementID); err != nil {
+		t.Fatalf("endorsement identity refused: %v", err)
+	}
+	signer := f.ca.Issue(t, mtlstest.Options{URIs: []*url.URL{mtls.SignerID.URL()}, ExtraEKUs: []asn1.ObjectIdentifier{mtls.OIDExtKeyUsageSigning}, Ed25519: true})
+	if _, err := mtls.VerifySignerIdentity([]*x509.Certificate{signer.Leaf}, f.ca.Pool, time.Time{}, mtls.RootEndorsementID); err == nil {
+		t.Fatal("grant signer accepted as endorsement")
+	}
+}

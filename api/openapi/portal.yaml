@@ -862,8 +862,12 @@ paths:
             on the page they asked for once the webhook allows; for `second_factor_required` the page passes
             it to `/.zeroray/login` as `return_to`. Validated like `return_to` of `/.zeroray/auth` and
             `/.zeroray/login`: a path starting with a single `/`, with no `//` prefix, no backslash, no control
-            characters and no scheme, host or userinfo. An invalid or missing value is replaced by `/`, so the
-            page never navigates to another host. Other reasons ignore it.
+            characters and no scheme, host or userinfo. A value whose path starts with the reserved prefix
+            `/.zeroray/` is refused too. An invalid, reserved or missing value is replaced by `/`, so the page
+            never navigates to another host or loops through a reserved path. The page embeds `return_to`
+            only escaped for its context (HTML attribute or text, never inline script or a `javascript:`
+            URL) and keeps the Content Security Policy of the reserved pages unchanged. Other reasons ignore
+            it.
           schema:
             type: string
             maxLength: 2048

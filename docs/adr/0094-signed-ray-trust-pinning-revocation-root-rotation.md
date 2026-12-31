@@ -41,12 +41,15 @@ data planes of the previous release must keep working during an upgrade (NFR-OPS
    API source.
 2. The ray takes them as the setting `ZERORAY_ENROLLMENT_CA_FINGERPRINTS` (comma or space separated). A pinned ray
    keeps of `ca_bundle_pem` only the pinned roots, refuses the response when none matches, applies the signed root
-   rotations of the new optional IF-4 `EnrollResponse.root_rotations` against those anchors, and refuses the issued
-   certificate unless it chains to the result. A refusal is permanent (the token is consumed). Without a pin the ray
-   keeps the whole bundle as today.
+   rotations of the new optional IF-4 `EnrollResponse.root_rotations` against those anchors (in ascending `issued_at`
+   order, skipping entries that fail), and refuses the issued certificate unless it chains to the result. A refusal
+   is permanent (the token is consumed). Without a pin the ray keeps the whole bundle as today. The reference is
+   `raytrust.VerifyEnrollment`.
 3. `root_rotations` covers a switch between token creation and enrollment (an emergency rotation, since a planned
-   publish window is 21 days and a token lives at most 24 hours). The request is unchanged: the ray does not send
-   its pin, because a data plane could strip it and the control plane could not enforce it.
+   publish window is 21 days and a token lives at most 24 hours). The control plane fills the new Edge API
+   `EnrollResponse.root_rotations` (field 8) with the messages of `TrustBundle.ray_root_rotations`, and the data plane
+   relays each entry unchanged into the IF-4 response. The request is unchanged: the ray does not send its pin,
+   because a data plane could strip it and the control plane could not enforce it.
 
 ### 2. Signed ray revocation (IF-3, IF-2)
 
@@ -64,11 +67,18 @@ data planes of the previous release must keep working during an upgrade (NFR-OPS
    revocation verify a message whose signer certificate has since expired. It does not let anybody backdate: a
    signing key is destroyed once its certificate has expired (section 5.14), as ADR-0009 already relies on for
    checkpoints. A revocation never ends and ray IDs are never reused, so replay is harmless and the message has no
-   expiry. This is the only payload type with this exception to ADR-0003 decision 5.
+   expiry. This is the only payload type with this exception to ADR-0003 decision 5. The price: a signing key that
+   leaked before it was destroyed becomes a kill switch for every ray that trusts its root, until that root retires.
+   That is a denial of service only; the key grants nothing else it could not already sign while valid.
 5. Without a verified `ray_revocation`, `ray_revoked = true` and `CLOSE_CODE_REVOKED` end only the tunnel they came
    on; the ray keeps its other tunnels and its identity and reconnects with backoff. A data plane can always close
    its own tunnel, so this gives it nothing new. The revocation is still enforced where it matters: the data plane
    refuses the revoked ray's certificate and ID (FR-CON-05).
+6. **Known limitation.** A revocation signed after a root switch verifies only for a ray that holds the new root. The
+   data plane refuses a revoked ray during the handshake, before any `TrustUpdate`, so a revoked ray that missed the
+   switch cannot verify `Close.ray_revocation`. It serves no traffic, because every data plane refuses it, but it
+   retries with backoff until its certificate expires instead of stopping for good. Endorsement certificates are
+   deliberately not widened to sign revocations to close this gap (decision 3.2).
 
 ### 3. Signed root rotation for rays (IF-3, IF-2)
 
@@ -79,50 +89,73 @@ data planes of the previous release must keep working during an upgrade (NFR-OPS
    - `sign_from` and `retire_after`, informational copies of ADR-0047's times;
    - `issued_at` and `expires_at`, at most 48 hours apart;
    - `emergency`, informational;
-   - for `RETIRED`, `trusted_root_sha256`, the complete set of roots the ray keeps.
+   - for `RETIRED`, `trusted_root_sha256`, the complete set of roots the ray keeps. The control plane computes it at
+     every signing, re-signings included, as the live roots of that moment: the new root and every root that is
+     published or switched to in another rotation.
 2. **Endorsing root.** `PUBLISHED`, `SWITCHED` and `WITHDRAWN` must verify against the previous root, and `RETIRED`
-   against the new root. In both cases it is a root the ray already holds, so a data plane cannot inject a root.
-   Before the switch the signer certificates come from the previous root anyway. From the switch until the previous
-   root retires, WS11 also issues each new signing key an **endorsement signer certificate** from the previous root:
-   same key, identity, usage and validity. It signs `RootRotation` messages with it and nothing else. WS11 stops
+   against the new root. In both cases it is a root the ray already holds, so a data plane alone cannot inject a root
+   (a compromised root is another matter, see decision 3.10). Before the switch the signer certificates come from the
+   previous root anyway. From the switch until the previous root retires, WS11 also issues each new signing key an
+   **endorsement signer certificate** from the previous root: same key and validity, id-kp-documentSigning only, but
+   its own identity `spiffe://zeroray/signer/root-endorsement` (`mtls.RootEndorsementID`). Only the `RootRotation`
+   check accepts that identity; `mtls.VerifySigner` and every other SignedMessage and grant check refuse it, so an
+   endorsement certificate cannot sign a configuration, remote parameters, a grant or a ray revocation. WS11 stops
    issuing these certificates so that the last one has expired by `retire_after`, and does not count them as leaves
    that hold the previous root back (ADR-0047 decision 4).
 3. **Ray effect.**
    - `PUBLISHED` and `SWITCHED` add the new root.
-   - `RETIRED` drops every anchor that is not in `trusted_root_sha256`, which also purges any root that was added
-     while the retired root was compromised.
+   - `RETIRED` drops every anchor that is not in `trusted_root_sha256`. This also removes a root that a compromised
+     retired root endorsed, as long as its holder did not also self-retire (decision 3.10).
    - `WITHDRAWN` removes a new root that never signed. An emergency rotation supersedes a published root this way.
 4. **Replay protection.** Per new root the ray persists the phase and `issued_at` it applied, and accepts only a
-   later `issued_at`. Phases move forward only: any phase first; after `PUBLISHED` any phase; after `SWITCHED` only
-   `RETIRED`; after `RETIRED` or `WITHDRAWN` only the same phase again. So a withdrawn root never comes back, and a
-   root that has signed is never withdrawn. Expired signer certificates and `expires_at` stop old messages anyway.
-5. **Distribution.**
+   later `issued_at`. Phases move forward only: any phase first; after `PUBLISHED` any phase, a re-signed `PUBLISHED`
+   included; after `SWITCHED` a re-signed `SWITCHED` or `RETIRED`; after `RETIRED` or `WITHDRAWN` only the same
+   phase again. So a withdrawn root never comes back, and a root that has signed is never withdrawn. Expired signer
+   certificates and `expires_at` stop old messages anyway.
+5. **Order.** The ray applies the entries of one `TrustUpdate`, and of IF-4 `root_rotations`, in ascending
+   `issued_at` order, whatever order they arrive in, and skips entries that fail. Together with the trusted set
+   computed at signing time (decision 3.1), this makes the result independent of the order a data plane chooses:
+   for example, a `RETIRED` of rotation A to B signed before rotation B to C was published lists only B, and must
+   be applied before the `PUBLISHED` of C, or it would prune C.
+6. **Distribution.**
    - The control plane lists one message per rotation in the new Edge API `TrustBundle.ray_root_rotations`. It lists
      a rotation from its publish phase until 30 days after its end (retirement or withdrawal), which is the longest
      ray certificate lifetime. It signs each message again at every signing key rotation and every phase change.
    - The data plane relays the list unchanged in a new control message, `TrustUpdate`. It sends it right after
-     `HelloAck` and before `ConfigUpdate`, so an offline ray learns the root before it verifies a configuration
-     signed under that root, and again whenever the list changes.
-6. **Catch-up of a ray that was offline during the publish window.** Its certificate from the previous root still
+     `HelloAck` and before both `ConfigUpdate` and the initial `Revoke`, so an offline ray learns the root before it
+     verifies a configuration or a ray revocation signed under that root, and again whenever the list changes. The
+     tunnel suite checks this order (`RunTunnelDataPlane` with `RootRotations`).
+7. **Catch-up of a ray that was offline during the publish window.** Its certificate from the previous root still
    lets it connect: the data plane trusts every live root, and the ray verifies the data plane's public certificate
    against the system roots, not the component CA. After `HelloAck` it gets the `SWITCHED` message signed under the
    endorsement certificate, adds the new root, then accepts the configuration and its next renewal. A ray that stays
    offline past its certificate expiry needs a new enrollment, as before.
-7. **Capability.** `TrustUpdate` is a new `ControlMessage` case. A ray built before it decodes the case as an unset
+8. **Capability.** `TrustUpdate` is a new `ControlMessage` case. A ray built before it decodes the case as an unset
    oneof and closes the tunnel with `CLOSE_CODE_PROTOCOL_ERROR`. Rays that implement this ADR therefore announce the
    `Hello` capability `trust.root-rotation`, and the data plane sends `TrustUpdate` only to them.
-8. **Effect on ADR-0047.** A planned or automatic rotation keeps every ray that connects at least once between
-   publish and the end of its certificate's life, with no re-enrollment. An emergency rotation keeps connected rays
-   too: `SWITCHED` with `emergency = true` reaches them under the endorsement certificate, and `RETIRED` removes the
-   compromised root once it is force-retired. Once WS5 and WS11 ship this, the publish window for rays could shrink
-   to the configuration revision delay. This ADR does not change the default of 21 days, because rays built before
-   this ADR still depend on enrollment inside the window.
+9. **Effect on ADR-0047.** A planned or automatic rotation keeps every ray that connects at least once between
+   publish and the end of its certificate's life, with no re-enrollment. Once WS5 and WS11 ship this, the publish
+   window for rays could shrink to the configuration revision delay. This ADR does not change the default of 21
+   days, because rays built before this ADR still depend on enrollment inside the window.
+10. **Root compromise is not repaired by these messages.** While a root is compromised, its holder can sign
+    `RootRotation` messages as the control plane would, and any ray it reaches through a compromised data plane can
+    be captured for good. Two examples: it signs `PUBLISHED{X, previous = O}` under the compromised root O and then
+    its own `RETIRED{X, trusted = [X]}` under X, so the ray drops O and the legitimate emergency root E and trusts
+    only X; or it sends `WITHDRAWN{E, previous = O}` first, so the legitimate `SWITCHED` of E is refused forever. The
+    ray cannot tell these from the control plane's messages. Therefore, after an emergency rotation, every ray that
+    was reachable through a possibly compromised data plane while the root was compromised must be enrolled again
+    (with the new fingerprints); that is the recovery, not the signed messages. The emergency `SWITCHED` and the
+    `RETIRED` that follows keep the remaining rays working without re-enrollment: rays that the attacker did not
+    reach, for example because every data plane on their path stayed honest. `RETIRED` pruning protects only against
+    roots that a compromised root endorsed without also self-retiring them.
 
 ### 4. `return_to` on the denied page (IF-6)
 
 `GET /.zeroray/denied` gains the optional query parameter `return_to`: a path with an optional query on the same
-host, validated like `return_to` of `/.zeroray/auth` and `/.zeroray/login`, at most 2048 bytes, and replaced by `/`
-when it is invalid or missing. The data plane sets it to the original request's path and query on a denial. The
+host, validated like `return_to` of `/.zeroray/auth` and `/.zeroray/login`, at most 2048 bytes. A value under the
+reserved prefix `/.zeroray/` is refused as well, and an invalid, reserved or missing value is replaced by `/`. The
+page embeds `return_to` only escaped for its context (attribute or text, never inline script or a `javascript:`
+URL), under the unchanged Content Security Policy of the reserved pages. The data plane sets it to the original request's path and query on a denial. The
 waiting page of reason `pending` retries by loading it. Reason `second_factor_required` passes it to
 `/.zeroray/login`. Other reasons ignore it. It can never name another host, so it is no open redirect.
 
@@ -141,6 +174,7 @@ since the baseline. Clusters are upgraded before rays (section 6.3).
 | Old ray, new data plane: root rotation | The ray does not announce `trust.root-rotation` and gets no `TrustUpdate`. It keeps today's behaviour: it must be enrolled again inside the publish window (ADR-0047 amendment, gap 1). |
 | New ray, old data plane | No `TrustUpdate`, no signed revocation. The ray behaves like an old ray for rotation, and for revocation as in the cluster-upgrade row. Not a supported long-term state. |
 | Old data plane, new control plane | The new Edge API fields are unknown to the data plane and dropped. Nothing new is relayed. |
+| New pinned ray, old data plane, after an emergency switch | The IF-4 response carries no `root_rotations`, and the issued certificate chains to a root the ray did not pin, so the ray refuses the response permanently. The token is consumed; the operator creates a new token (whose fingerprints name the new root) after the data plane is upgraded, or enrolls without a pin. |
 | Old ray, IF-4 `root_rotations` and IF-1 `ca_fingerprints` | Unknown JSON fields are ignored. Without a pin the ray enrolls as today. |
 | Old portal pages, IF-6 `return_to` | The parameter is ignored and the page retries `/` as today. |
 
@@ -164,12 +198,23 @@ sends it on a version-1 tunnel that lacks the capability. No IF-3 protocol versi
 
 ## Consequences
 
-- `internal/contracts/raytrust` is the reference for the ray rules. `contracttest.RunRayTrust` checks an
-  implementation, `fakes.NewComponentCA` builds signed messages and endorsement certificates, the fake tunnel data
-  plane relays `TrustUpdate` to capable rays, and `RunTunnelDataPlane` checks the relay order when
-  `RootRotations` is set. `mtls.VerifySignerAt` validates a signer chain at a given time.
+- `internal/contracts/raytrust` is the reference for the ray rules (`PinRoots`, `VerifyEnrollment`,
+  `VerifyRayRevocation`, `Anchors.ApplyRootRotation`, `Anchors.ApplyRootRotations`). `contracttest.RunRayTrust`
+  checks an implementation of them. `contracttest.RunTunnelRay` with `WithRayTrust` checks the ray's tunnel
+  behaviour: the capability, unsigned and signed `Revoke` and `Close`, and a `TrustUpdate` with a bad entry. These
+  checks stay off until WS5 implements this ADR. `fakes.NewComponentCA` builds signed messages, endorsement
+  certificates and ray certificates. The fake tunnel data plane relays `TrustUpdate` to capable rays and closes
+  with a given `Close`, and `RunTunnelDataPlane` checks the relay order when `RootRotations` is set.
+  `mtls.VerifySignerAt` validates a signer chain at a given time, and `mtls.VerifySignerIdentity` with
+  `mtls.RootEndorsementID` accepts endorsement certificates.
 - WS5, WS11, WS1, WS4, WS7 and WS8 implement it in follow-up issues; until then the behaviour on `main` is
   unchanged, and the threat-model entries stay gaps.
-- Residual risk: while a root is compromised and not yet retired, its holder could endorse a root of its own. That
-  root reaches rays only through a data plane, and the next `RETIRED` purges it. A compromise of the signing key
-  itself remains a control plane compromise (section 8.1).
+- Residual risks:
+  - While a root is compromised, any ray reachable through a compromised data plane can be captured for good, by a
+    self-retired root of the attacker or a withdrawal of the legitimate emergency root (decision 3.10). Such rays
+    must be enrolled again after the emergency rotation. `RETIRED` pruning removes only roots that the compromised
+    root endorsed without also self-retiring them.
+  - A signing key that leaked before it was destroyed can revoke any ray that trusts its root, until that root
+    retires (decision 2.4). It is a denial of service only.
+  - A revoked ray that missed a root switch retries until its certificate expires (decision 2.6).
+  - A compromise of the signing key while it is valid remains a control plane compromise (section 8.1).

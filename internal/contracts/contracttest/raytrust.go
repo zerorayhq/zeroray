@@ -27,6 +27,13 @@ type RayTrustTarget struct {
 	// ApplyRootRotation applies a signed RootRotation and returns the new
 	// anchors, or an error and leaves a unchanged.
 	ApplyRootRotation func(a *raytrust.Anchors, m *commonv1.SignedMessage, now time.Time) (*raytrust.Anchors, error)
+	// ApplyRootRotations applies the entries of a TrustUpdate or of IF-4
+	// root_rotations in ascending issued_at order, skipping entries that
+	// fail, and returns the new anchors.
+	ApplyRootRotations func(a *raytrust.Anchors, ms []*commonv1.SignedMessage, now time.Time) *raytrust.Anchors
+	// VerifyEnrollment checks an IF-4 enrollment response (bundle, pins,
+	// root_rotations, issued chain) and returns the anchors to persist.
+	VerifyEnrollment func(bundle []*x509.Certificate, pins []string, rotations []*commonv1.SignedMessage, chain []*x509.Certificate, now time.Time) (*raytrust.Anchors, error)
 }
 
 // ReferenceRayTrust is the RayTrustTarget of package raytrust.
@@ -40,6 +47,11 @@ func ReferenceRayTrust() RayTrustTarget {
 		ApplyRootRotation: func(a *raytrust.Anchors, m *commonv1.SignedMessage, now time.Time) (*raytrust.Anchors, error) {
 			return a.ApplyRootRotation(m, now)
 		},
+		ApplyRootRotations: func(a *raytrust.Anchors, ms []*commonv1.SignedMessage, now time.Time) *raytrust.Anchors {
+			out, _ := a.ApplyRootRotations(ms, now)
+			return out
+		},
+		VerifyEnrollment: raytrust.VerifyEnrollment,
 	}
 }
 
@@ -148,7 +160,7 @@ func RunRayTrust(t *testing.T, target RayTrustTarget) {
 		}
 	})
 
-	t.Run("FR-CRT-04 published root is added", func(t *testing.T) {
+	t.Run("FR-CON-02 published root is added", func(t *testing.T) {
 		out := apply(t, anchorsA(), ca.RootRotation(next, published, now), now)
 		if !out.Has(next.Fingerprint()) || !out.Has(ca.Fingerprint()) {
 			t.Fatalf("anchors %v, want root A and root B", out.Fingerprints())
@@ -184,10 +196,11 @@ func RunRayTrust(t *testing.T, target RayTrustTarget) {
 		refuse(t, anchorsA(), long, now)
 	})
 
-	t.Run("FR-CRT-04 a ray that missed the publish window catches up", func(t *testing.T) {
+	t.Run("FR-CON-02 a ray that missed the publish window catches up", func(t *testing.T) {
 		// After the switch the control plane signs with a key certified by
-		// root B and endorses it from root A.
-		endorsed := fakes.Signer{Key: next.Signer.Key, Chain: ca.IssueSigner(next.Signer.Key, now.Add(-time.Hour), now.Add(48*time.Hour))}
+		// root B and endorses it from root A
+		// (spiffe://zeroray/signer/root-endorsement).
+		endorsed := ca.Endorse(next)
 		sw := resign(t, endorsed, ca.RootRotation(next, switched, now), func(*tunnelv1.RootRotation) {})
 		out := apply(t, anchorsA(), sw, now)
 		if !out.Has(next.Fingerprint()) {
@@ -196,12 +209,84 @@ func RunRayTrust(t *testing.T, target RayTrustTarget) {
 		// The same message signed only under root B cannot reach a ray
 		// that holds only root A.
 		refuse(t, anchorsA(), resign(t, next.Signer, sw, func(*tunnelv1.RootRotation) {}), now)
+		// An endorsement certificate signs RootRotation messages only.
+		rev := endorsed.Sign(t, raytrust.RayRevocationType, &tunnelv1.RayRevocation{RayId: exampleRayID, IssuedAt: timestamppb.New(now)})
+		if err := target.VerifyRayRevocation(rev, exampleRayID, []*x509.Certificate{ca.Root}, now); err == nil {
+			t.Fatal("ray revocation signed under an endorsement certificate accepted")
+		}
 	})
 
-	t.Run("FR-CRT-04 retirement removes the previous root and injected roots", func(t *testing.T) {
+	t.Run("NFR-SEC-03 re-signed messages of the same phase", func(t *testing.T) {
+		a := apply(t, anchorsA(), ca.RootRotation(next, published, now.Add(-2*time.Hour)), now)
+		a = apply(t, a, ca.RootRotation(next, published, now.Add(-time.Hour)), now)
+		a = apply(t, a, ca.RootRotation(next, switched, now.Add(-30*time.Minute)), now)
+		a = apply(t, a, resign(t, ca.Endorse(next), ca.RootRotation(next, switched, now), func(*tunnelv1.RootRotation) {}), now)
+		if !a.Has(next.Fingerprint()) {
+			t.Fatal("root B lost")
+		}
+		// Back to PUBLISHED after SWITCHED is refused even when newer.
+		refuse(t, a, ca.RootRotation(next, published, now.Add(time.Second)), now)
+	})
+
+	t.Run("NFR-SEC-03 entries apply in issued_at order", func(t *testing.T) {
+		// Rotation A to B retires while rotation B to C is published. The
+		// control plane computes trusted_root_sha256 at signing from the
+		// live roots then: before C was published only B; delivered in
+		// reverse order, the ray must still end with B and C.
+		third := fakes.NewComponentCA(t, "root C")
+		held := raytrust.NewAnchors([]*x509.Certificate{ca.Root, next.Root})
+		retire := ca.RootRotationWith(next, retired, now.Add(-time.Hour), next.Signer, [][]byte{next.SHA256()})
+		publishC := next.RootRotationWith(third, published, now.Add(-30*time.Minute), next.Signer, nil)
+		got := target.ApplyRootRotations(held, []*commonv1.SignedMessage{publishC, retire}, now)
+		if f := got.Fingerprints(); len(f) != 2 || !got.Has(next.Fingerprint()) || !got.Has(third.Fingerprint()) {
+			t.Fatalf("anchors %v, want root B and root C", f)
+		}
+		// Signed after C was published, RETIRED lists C as live.
+		retireLater := ca.RootRotationWith(next, retired, now, next.Signer, [][]byte{next.SHA256(), third.SHA256()})
+		got = target.ApplyRootRotations(held, []*commonv1.SignedMessage{retireLater, publishC}, now)
+		if f := got.Fingerprints(); len(f) != 2 || !got.Has(third.Fingerprint()) {
+			t.Fatalf("anchors %v, want root B and root C", f)
+		}
+		// One bad entry is skipped, the valid ones still apply.
+		bad := rogue.RootRotation(third, published, now.Add(-10*time.Minute))
+		got = target.ApplyRootRotations(raytrust.NewAnchors([]*x509.Certificate{ca.Root}), []*commonv1.SignedMessage{bad, ca.RootRotation(next, published, now)}, now)
+		if !got.Has(next.Fingerprint()) || got.Has(third.Fingerprint()) {
+			t.Fatalf("anchors %v, want root A and root B", got.Fingerprints())
+		}
+	})
+
+	t.Run("FR-CON-02 enrollment response", func(t *testing.T) {
+		leafA := []*x509.Certificate{ca.IssueRayCertificate(exampleRayID)}
+		leafB := []*x509.Certificate{next.IssueRayCertificate(exampleRayID)}
+		pins := []string{ca.Fingerprint()}
+		if a, err := target.VerifyEnrollment([]*x509.Certificate{ca.Root, rogue.Root}, pins, nil, leafA, now); err != nil || a.Has(rogue.Fingerprint()) {
+			t.Fatalf("pinned enrollment: %v, %v", a, err)
+		}
+		// An emergency switch after the token was created: the leaf comes
+		// from root B, which the pinned ray learns from the signed rotation.
+		sw := resign(t, ca.Endorse(next), ca.RootRotation(next, switched, now), func(*tunnelv1.RootRotation) {})
+		if a, err := target.VerifyEnrollment([]*x509.Certificate{ca.Root, next.Root}, pins, []*commonv1.SignedMessage{sw}, leafB, now); err != nil || !a.Has(next.Fingerprint()) {
+			t.Fatalf("pinned enrollment after a switch: %v, %v", a, err)
+		}
+		// Without the rotation (an old data plane) the same response is refused.
+		if _, err := target.VerifyEnrollment([]*x509.Certificate{ca.Root, next.Root}, pins, nil, leafB, now); err == nil {
+			t.Fatal("leaf from an unpinned root accepted without a signed rotation")
+		}
+		// A substituted bundle and leaf.
+		if _, err := target.VerifyEnrollment([]*x509.Certificate{rogue.Root}, pins, nil, []*x509.Certificate{rogue.IssueRayCertificate(exampleRayID)}, now); err == nil {
+			t.Fatal("substituted CA bundle accepted")
+		}
+		// Without a pin the bundle is trusted on first use.
+		if _, err := target.VerifyEnrollment([]*x509.Certificate{rogue.Root}, nil, nil, []*x509.Certificate{rogue.IssueRayCertificate(exampleRayID)}, now); err != nil {
+			t.Fatalf("unpinned enrollment: %v", err)
+		}
+	})
+
+	t.Run("NFR-SEC-03 retirement removes the previous root and endorsed roots", func(t *testing.T) {
 		a := apply(t, anchorsA(), ca.RootRotation(next, published, now.Add(-2*time.Hour)), now)
 		a = apply(t, a, ca.RootRotation(next, switched, now.Add(-time.Hour)), now)
-		// A root that got in while root A was compromised.
+		// A root endorsed under root A without a self-retirement (ADR-0094
+		// residual risk: a self-retiring attacker is not stopped here).
 		a = apply(t, a, ca.RootRotation(rogue, published, now.Add(-time.Hour)), now)
 		a = apply(t, a, ca.RootRotation(next, retired, now), now)
 		if got := a.Fingerprints(); len(got) != 1 || got[0] != next.Fingerprint() {
@@ -218,7 +303,7 @@ func RunRayTrust(t *testing.T, target RayTrustTarget) {
 		}), now)
 	})
 
-	t.Run("FR-CRT-04 withdrawn root is removed for good", func(t *testing.T) {
+	t.Run("NFR-SEC-03 withdrawn root is removed for good", func(t *testing.T) {
 		a := apply(t, anchorsA(), ca.RootRotation(next, published, now.Add(-time.Hour)), now)
 		a = apply(t, a, ca.RootRotation(next, withdrawn, now.Add(-30*time.Minute)), now)
 		if a.Has(next.Fingerprint()) || !a.Has(ca.Fingerprint()) {

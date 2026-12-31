@@ -42,8 +42,9 @@ info:
       SHA-256 of a root certificate's DER). A ray given one or more of them (the ray setting
       `ZERORAY_ENROLLMENT_CA_FINGERPRINTS`) **pins** them: of `ca_bundle_pem` it keeps as anchors only
       the roots whose fingerprint is pinned, refuses the response when none is, then applies the signed
-      root rotations in `root_rotations` (IF-3 `RootRotation`, verified against those anchors only), and
-      refuses the issued certificate unless it chains to the resulting anchors. A refused response is a
+      root rotations in `root_rotations` (IF-3 `RootRotation`, verified against those anchors only, in
+      ascending `issued_at` order, skipping entries that fail), and refuses the issued certificate unless it
+      chains to the resulting anchors (reference: `internal/contracts/raytrust` `VerifyEnrollment`). A refused response is a
       permanent failure: the token was consumed, so the operator creates a new token. Without a pin the
       ray keeps every root in `ca_bundle_pem` and applies `root_rotations` the same way. At renewal the
       anchors never change (ADR-0015 decision 7); a running ray learns new roots only from signed
@@ -425,10 +426,14 @@ components:
                   (binary Protobuf) with payload type `zeroray.tunnel.v1.RootRotation`.
               description: |
                 The control-plane-signed root rotations listed at the time of enrollment, the same messages as
-                the Edge API `TrustBundle.ray_root_rotations` (ADR-0094). They let a ray that pinned the
-                current root accept a certificate issued from a root that was published or switched to after
-                its token was created. Absent or empty when no rotation is listed. Rays built before this
-                field ignore it.
+                the Edge API `TrustBundle.ray_root_rotations` (ADR-0094). The control plane fills the Edge API
+                `EnrollResponse.root_rotations` and the data plane relays each entry unchanged here, encoded
+                as above. They let a ray that pinned the current root accept a certificate issued from a root
+                that was switched to after its token was created (an emergency rotation). The order carries no
+                meaning: the ray applies them in ascending `issued_at` order. Absent or empty when no rotation
+                is listed, or when an older data plane relays the response; a pinned ray then refuses a
+                certificate from a root it did not pin, and the operator creates a new token. Rays built
+                before this field ignore it.
     RenewRequest:
       type: object
       additionalProperties: false

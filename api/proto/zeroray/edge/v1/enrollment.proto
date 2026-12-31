@@ -3,6 +3,7 @@ syntax = "proto3";
 package zeroray.edge.v1;
 
 import "google/protobuf/timestamp.proto";
+import "zeroray/common/v1/common.proto";
 
 // EnrollmentService is the relay target for the ray Enrollment API
 // (IF-4, `api/openapi/enroll.yaml`, sections 4.5, 6.4, FR-CON-02) and the
@@ -92,6 +93,13 @@ message EnrollResponse {
   string ray_group_id = 6;
   // Two thirds of the certificate lifetime; renew from this time on.
   google.protobuf.Timestamp renew_after = 7;
+  // The control-plane-signed root rotations listed at the time of
+  // enrollment: the same messages as TrustBundle.ray_root_rotations
+  // (SignedMessage, payload type `zeroray.tunnel.v1.RootRotation`,
+  // ADR-0094). The data plane relays each one unchanged into IF-4
+  // `EnrollResponse.root_rotations` as base64url without padding of the
+  // serialized SignedMessage. Empty when no rotation is listed.
+  repeated zeroray.common.v1.SignedMessage root_rotations = 8;
 }
 
 // RenewCertificateRequest relays IF-4 `POST /enroll/v1/renew`.

@@ -19,8 +19,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"google.golang.org/protobuf/proto"
 
@@ -87,7 +89,7 @@ func Fingerprint(der []byte) string {
 // space. Upper-case hex is accepted and returned in lower case. An empty
 // string returns no pin.
 func ParseFingerprints(s string) ([]string, error) {
-	fields := strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' })
+	fields := strings.FieldsFunc(s, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 	out := make([]string, 0, len(fields))
 	for _, f := range fields {
 		f = strings.ToLower(f)
@@ -146,6 +148,12 @@ func KeyID(pub ed25519.PublicKey) string {
 // against the given roots, with the signer certificates validated at the
 // given time (zero means now), and returns the payload.
 func VerifyEnvelope(m *commonv1.SignedMessage, payloadType string, roots []*x509.Certificate, at time.Time) ([]byte, error) {
+	return verifyEnvelope(m, payloadType, roots, at, mtls.SignerID)
+}
+
+// verifyEnvelope is VerifyEnvelope accepting a signer leaf with any of the
+// given identities.
+func verifyEnvelope(m *commonv1.SignedMessage, payloadType string, roots []*x509.Certificate, at time.Time, ids ...mtls.ID) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: signed message missing", ErrInvalid)
 	}
@@ -164,7 +172,13 @@ func VerifyEnvelope(m *commonv1.SignedMessage, payloadType string, roots []*x509
 		}
 		chain = append(chain, c)
 	}
-	pub, err := mtls.VerifySignerAt(chain, pool, at)
+	var pub ed25519.PublicKey
+	var err error
+	for _, id := range ids {
+		if pub, err = mtls.VerifySignerIdentity(chain, pool, at, id); err == nil {
+			break
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -399,7 +413,9 @@ func (a *Anchors) ApplyRootRotation(m *commonv1.SignedMessage, now time.Time) (*
 	if err != nil {
 		return nil, err
 	}
-	if _, err := VerifyEnvelope(m, RootRotationType, []*x509.Certificate{root}, now); err != nil {
+	// Only this check accepts an endorsement signer certificate
+	// (mtls.RootEndorsementID, ADR-0094).
+	if _, err := verifyEnvelope(m, RootRotationType, []*x509.Certificate{root}, now, mtls.SignerID, mtls.RootEndorsementID); err != nil {
 		return nil, err
 	}
 
@@ -437,4 +453,70 @@ func checkRoot(der []byte, now time.Time) error {
 		return fmt.Errorf("%w: root_certificate is not valid now", ErrTime)
 	}
 	return nil
+}
+
+// ApplyRootRotations applies a list of signed RootRotation messages, as a
+// ray does with a TrustUpdate or IF-4 EnrollResponse.root_rotations: in
+// ascending issued_at order, whatever order they arrived in (an entry whose
+// payload does not parse comes first and fails). An entry that fails its
+// checks is skipped and its error returned; the others are still applied. It
+// returns the resulting anchors, which equal a when nothing applied.
+func (a *Anchors) ApplyRootRotations(ms []*commonv1.SignedMessage, now time.Time) (*Anchors, []error) {
+	type entry struct {
+		m      *commonv1.SignedMessage
+		issued time.Time
+	}
+	entries := make([]entry, 0, len(ms))
+	for _, m := range ms {
+		rr := &tunnelv1.RootRotation{}
+		var issued time.Time
+		if m != nil && proto.Unmarshal(m.GetPayload(), rr) == nil && rr.GetIssuedAt() != nil {
+			issued = rr.GetIssuedAt().AsTime()
+		}
+		entries = append(entries, entry{m, issued})
+	}
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].issued.Before(entries[j].issued) })
+	out := a
+	var errs []error
+	for _, e := range entries {
+		next, err := out.ApplyRootRotation(e.m, now)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		out = next
+	}
+	return out, errs
+}
+
+// VerifyEnrollment checks an IF-4 enrollment response as a ray does (IF-4
+// "Trust anchors of a ray"): it keeps the pinned roots of the CA bundle (all
+// of them without pins), applies the signed root rotations of the response
+// in ascending issued_at order, skipping entries that fail, and requires the
+// issued certificate chain (leaf first) to chain to the result for client
+// authentication at now. It returns the anchors the ray persists.
+func VerifyEnrollment(bundle []*x509.Certificate, pins []string, rotations []*commonv1.SignedMessage, chain []*x509.Certificate, now time.Time) (*Anchors, error) {
+	roots, err := PinRoots(bundle, pins)
+	if err != nil {
+		return nil, err
+	}
+	if len(roots) == 0 {
+		return nil, fmt.Errorf("%w: the CA bundle holds no root", ErrInvalid)
+	}
+	anchors, _ := NewAnchors(roots).ApplyRootRotations(rotations, now)
+	if len(chain) == 0 {
+		return nil, fmt.Errorf("%w: no issued certificate", ErrInvalid)
+	}
+	pool, err := anchors.Pool()
+	if err != nil {
+		return nil, err
+	}
+	inter := x509.NewCertPool()
+	for _, c := range chain[1:] {
+		inter.AddCert(c)
+	}
+	if _, err := chain[0].Verify(x509.VerifyOptions{Roots: pool, Intermediates: inter, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		return nil, fmt.Errorf("%w: the issued certificate does not chain to the trust anchors: %w", ErrUnknownRoot, err)
+	}
+	return anchors, nil
 }

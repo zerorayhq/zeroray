@@ -95,11 +95,32 @@ func (ca *ComponentCA) SHA256() []byte {
 
 // IssueSigner issues a signer certificate (spiffe://zeroray/signer/grant,
 // id-kp-documentSigning only) for key from this root with the given
-// validity. Issuing one from the previous root for the current signing key
-// gives the endorsement signer certificate of ADR-0094.
+// validity.
 func (ca *ComponentCA) IssueSigner(key ed25519.PrivateKey, notBefore, notAfter time.Time) [][]byte {
 	ca.t.Helper()
-	u := mtls.SignerID.URL()
+	return ca.issueSigning(key, notBefore, notAfter, mtls.SignerID)
+}
+
+// IssueEndorsement issues the endorsement signer certificate of ADR-0094
+// (spiffe://zeroray/signer/root-endorsement, id-kp-documentSigning only) for
+// key from this root: issued from the previous root for the current signing
+// key, it verifies RootRotation messages only.
+func (ca *ComponentCA) IssueEndorsement(key ed25519.PrivateKey, notBefore, notAfter time.Time) [][]byte {
+	ca.t.Helper()
+	return ca.issueSigning(key, notBefore, notAfter, mtls.RootEndorsementID)
+}
+
+// Endorse returns next's signing key with an endorsement certificate from
+// this root, valid from an hour ago for 48 hours: the signer the control
+// plane uses for RootRotation messages after the switch to next.
+func (ca *ComponentCA) Endorse(next *ComponentCA) Signer {
+	ca.t.Helper()
+	now := time.Now()
+	return Signer{Key: next.Signer.Key, Chain: ca.IssueEndorsement(next.Signer.Key, now.Add(-time.Hour), now.Add(48*time.Hour))}
+}
+
+func (ca *ComponentCA) issueSigning(key ed25519.PrivateKey, notBefore, notAfter time.Time, id mtls.ID) [][]byte {
+	ca.t.Helper()
 	tmpl := &x509.Certificate{
 		SerialNumber:       fakeSerial(ca.t),
 		Subject:            pkix.Name{CommonName: "signer"},
@@ -107,13 +128,43 @@ func (ca *ComponentCA) IssueSigner(key ed25519.PrivateKey, notBefore, notAfter t
 		NotAfter:           notAfter,
 		KeyUsage:           x509.KeyUsageDigitalSignature,
 		UnknownExtKeyUsage: []asn1.ObjectIdentifier{mtls.OIDExtKeyUsageSigning},
-		URIs:               []*url.URL{u},
+		URIs:               []*url.URL{id.URL()},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.Root, key.Public(), ca.key)
 	if err != nil {
 		ca.t.Fatal(err)
 	}
 	return [][]byte{der}
+}
+
+// IssueRayCertificate issues a ray client certificate
+// (spiffe://zeroray/ray/<rayID>, clientAuth) from this root, valid from an
+// hour ago for 30 days, as the IF-4 enrollment response carries it.
+func (ca *ComponentCA) IssueRayCertificate(rayID string) *x509.Certificate {
+	ca.t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		ca.t.Fatal(err)
+	}
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber: fakeSerial(ca.t),
+		Subject:      pkix.Name{CommonName: rayID},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(30 * 24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		URIs:         []*url.URL{mtls.ID{Role: mtls.RoleRay, Name: rayID}.URL()},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.Root, &key.PublicKey, ca.key)
+	if err != nil {
+		ca.t.Fatal(err)
+	}
+	c, err := x509.ParseCertificate(der)
+	if err != nil {
+		ca.t.Fatal(err)
+	}
+	return c
 }
 
 // Sign returns m serialized and signed by s as a SignedMessage with the
@@ -146,8 +197,23 @@ func (ca *ComponentCA) RayRevocation(rayID string, issuedAt time.Time) *commonv1
 // the given phase, issued at issuedAt and valid for 24 hours. It is signed
 // as the contract says: by ca's signer for PUBLISHED, SWITCHED and
 // WITHDRAWN, and by next's signer for RETIRED, whose trusted_root_sha256
-// then holds next only.
+// then holds next only. RootRotationWith sets the signer and the trusted
+// set explicitly.
 func (ca *ComponentCA) RootRotation(next *ComponentCA, phase tunnelv1.RootRotationPhase, issuedAt time.Time) *commonv1.SignedMessage {
+	ca.t.Helper()
+	signer := ca.Signer
+	var trusted [][]byte
+	if phase == tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_RETIRED {
+		trusted = [][]byte{next.SHA256()}
+		signer = next.Signer
+	}
+	return ca.RootRotationWith(next, phase, issuedAt, signer, trusted)
+}
+
+// RootRotationWith is RootRotation with the signer and, for RETIRED, the
+// trusted set (the SHA-256 of every live root at signing time, including
+// published and switched roots of other rotations) given by the caller.
+func (ca *ComponentCA) RootRotationWith(next *ComponentCA, phase tunnelv1.RootRotationPhase, issuedAt time.Time, signer Signer, trusted [][]byte) *commonv1.SignedMessage {
 	ca.t.Helper()
 	rr := &tunnelv1.RootRotation{
 		RootCertificate:    next.Root.Raw,
@@ -157,11 +223,7 @@ func (ca *ComponentCA) RootRotation(next *ComponentCA, phase tunnelv1.RootRotati
 		RetireAfter:        timestamppb.New(issuedAt.Add(31 * 24 * time.Hour)),
 		IssuedAt:           timestamppb.New(issuedAt),
 		ExpiresAt:          timestamppb.New(issuedAt.Add(24 * time.Hour)),
-	}
-	signer := ca.Signer
-	if phase == tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_RETIRED {
-		rr.TrustedRootSha256 = [][]byte{next.SHA256()}
-		signer = next.Signer
+		TrustedRootSha256:  trusted,
 	}
 	return signer.Sign(ca.t, raytrust.RootRotationType, rr)
 }
