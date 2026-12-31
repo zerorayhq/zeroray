@@ -6,7 +6,8 @@
   <title>ZeroRay – a VPN opens your network, ZeroRay opens one app</title>
   <meta name="description" content="Open-source, self-hosted access to internal apps from the browser. Remote staff, contractors and partners open only the web apps, remote desktops and servers they need, each behind its own conditions, every session recorded. No VPN, no client, no inbound ports.">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#01042a">
+  <meta name="theme-color" content="#e7e4df" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#171513" media="(prefers-color-scheme: dark)">
   <meta property="og:type" content="website">
   <meta property="og:title" content="ZeroRay – a VPN opens your network, ZeroRay opens one app">
   <meta property="og:description" content="Web apps, RDP, SSH and VNC in the browser. Per-app policies, your identity provider, every session recorded. Open source, self-hosted.">
@@ -17,6 +18,7 @@
   <link rel="icon" href="assets/favicon.ico" sizes="any">
   <link rel="icon" href="assets/zeroray-mark-navy.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="preload" href="assets/fonts/schibsted-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="assets/site.css">
   <script src="assets/config.js"></script>
   <script src="assets/site.js" defer></script>
@@ -26,12 +28,12 @@
 
 <header class="site-header">
   <div class="wrap">
-    <a class="brand" href="./" aria-label="ZeroRay home"><img src="assets/zeroray-logo-white.svg" alt="ZeroRay" width="115" height="30"></a>
-    <nav class="nav" aria-label="Main">
-      <a href="#use-case">Why not a VPN</a>
+    <a class="brand" href="./" aria-label="ZeroRay home"><img class="logo-light" src="assets/zeroray-logo-navy.svg" alt="ZeroRay" width="107" height="28"><img class="logo-dark" src="assets/zeroray-logo-white.svg" alt="ZeroRay" width="107" height="28"></a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="main-nav" hidden><span class="sr-only">Menu</span><span class="bars" aria-hidden="true"></span></button>
+    <nav class="nav" id="main-nav" aria-label="Main">
+      <a href="#use-case">Why ZeroRay</a>
       <a href="#how">How it works</a>
       <a href="#features">Features</a>
-      <a href="#videos">Videos</a>
       <a href="#roadmap">Roadmap</a>
       <a href="#pricing">Pricing</a>
       <a href="security.html">Security</a>
@@ -47,12 +49,12 @@
 <section class="hero" aria-labelledby="hero-title">
   <div class="wrap hero-grid">
     <div>
-      <div class="eyebrow">
-        <span class="tag">Open source · AGPL-3.0</span>
-        <span class="tag">Self-hosted</span>
-        <a class="tag" href="security.html">pre-1.0 · not yet audited</a>
-      </div>
-      <h1 id="hero-title">A VPN opens your network. <span class="beam">ZeroRay opens one app.</span></h1>
+      <ul class="meta">
+        <li>Open source, AGPL-3.0</li>
+        <li>Self-hosted</li>
+        <li><a href="security.html">pre-1.0, not yet audited</a></li>
+      </ul>
+      <h1 id="hero-title"><span>A VPN opens your network.</span> <span>ZeroRay opens one app.</span></h1>
       <p class="lede">Remote employees, contractors, partners and your service provider open exactly the internal web apps, remote desktops and servers they need, in the browser, and nothing else. Each app has its own conditions: a second factor, browser, country, time of day, or a check against your own systems. Sessions can be recorded. Nothing to install, no inbound ports, and it runs on your own servers.</p>
       <div class="hero-cta">
         <a class="btn btn-primary" href="#install">Install it on one server</a>
@@ -64,15 +66,32 @@
       </div>
       <p class="install-note">One Ubuntu 22.04 or 24.04 server, 4 vCPU, 8 GB RAM, a wildcard DNS record. The script checks the release signature before it runs anything, takes 5 to 15 minutes and sets up a complete evaluation environment. <a href="https://github.com/zerorayhq/zeroray/blob/main/deploy/single-node/README.md">Read the guide first</a>.</p>
     </div>
+      <figure class="fig netmap">
+        <svg viewBox="0 0 520 470" role="img" aria-labelledby="netmap-title" font-family="inherit">
+          <title id="netmap-title">A contractor outside your network reaches exactly one room in it, the remote desktop of plant PC 07. Every other system, from ERP to the directory and the database, stays closed.</title>
+          <defs><pattern id="hatch" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line class="hatch-line" x1="0" y1="0" x2="0" y2="9"/></pattern></defs>
+          <rect class="wall" x="150" y="20" width="356" height="430"/>
+          <text class="zone-label" x="166" y="50">Your network</text>
+          <rect class="room" x="166" y="66" width="101.3" height="84.5"/><text class="room-label" x="178" y="92">ERP</text><rect class="room" x="277.3" y="66" width="101.3" height="84.5"/><text class="room-label" x="289.3" y="92">HR</text><rect class="room" x="388.7" y="66" width="101.3" height="84.5"/><text class="room-label" x="400.7" y="92">Wiki</text><rect class="open" x="166" y="160.5" width="101.3" height="84.5"/><text class="open-label" x="178" y="190.5">Plant PC 07</text><text class="open-sub" x="178" y="210.5">RDP, recorded</text><rect class="room" x="277.3" y="160.5" width="101.3" height="84.5"/><text class="room-label" x="289.3" y="186.5">Git</text><rect class="room" x="388.7" y="160.5" width="101.3" height="84.5"/><text class="room-label" x="400.7" y="186.5">Mail</text><rect class="room" x="166" y="255" width="101.3" height="84.5"/><text class="room-label" x="178" y="281">Files</text><rect class="room" x="277.3" y="255" width="101.3" height="84.5"/><text class="room-label" x="289.3" y="281">Directory</text><rect class="room" x="388.7" y="255" width="101.3" height="84.5"/><text class="room-label" x="400.7" y="281">Database</text><rect class="room" x="166" y="349.5" width="101.3" height="84.5"/><text class="room-label" x="178" y="375.5">Backups</text><rect class="room" x="277.3" y="349.5" width="101.3" height="84.5"/><text class="room-label" x="289.3" y="375.5">Builds</text><rect class="room" x="388.7" y="349.5" width="101.3" height="84.5"/><text class="room-label" x="400.7" y="375.5">Cameras</text>
+          <line class="door" x1="150" y1="190" x2="150" y2="216"/>
+          <circle class="person" cx="48" cy="176" r="13"/>
+          <path class="person" d="M26 218a22 22 0 0 1 44 0z"/>
+          <text class="person-label" x="48" y="244" text-anchor="middle">Contractor</text>
+          <text class="person-sub" x="48" y="262" text-anchor="middle">own laptop</text>
+          <path class="path" d="M74 203H166"/>
+        </svg>
+        <figcaption><b>Fig. 1</b>A contractor gets one recorded remote desktop. The rest of your network stays out of reach.</figcaption>
+      </figure>
   </div>
-  <figure class="demo wrap" style="padding:0">
-    <div class="demo-bar" aria-hidden="true"><span></span><span></span><span></span></div>
+  <div class="wrap">
+  <figure class="demo">
     <video data-demo autoplay muted loop playsinline preload="metadata" poster="assets/demo-poster.jpg" width="960" height="570" aria-label="Signing in to the ZeroRay portal, opening an internal web app and an SSH session in the browser">
       <source src="assets/demo.webm" type="video/webm">
       <source src="assets/demo.mp4" type="video/mp4">
     </video>
-    <figcaption class="sr-only">Demo: a user signs in to the ZeroRay portal, opens an internal web application and then an SSH session, all in the browser.</figcaption>
+    <figcaption><b>Fig. 2</b>A user signs in to the portal, opens an internal web app and then an SSH session, all in the browser.</figcaption>
   </figure>
+  </div>
 </section>
 
 <div class="honesty" role="note">
@@ -127,109 +146,107 @@
     </div>
 
     <div class="arch" role="img" aria-label="Architecture: the browser connects over HTTPS to the data plane in the DMZ. The control plane in the management network and the ray in the internal network both open outbound mutual-TLS connections to the data plane. The ray forwards traffic to web apps and to RDP, VNC and SSH hosts.">
-      <svg class="arch-wide" viewBox="0 0 960 380" aria-hidden="true" focusable="false" font-family="ui-sans-serif, system-ui, sans-serif">
+      <svg class="arch-wide" viewBox="0 0 960 380" aria-hidden="true" focusable="false" font-family="Schibsted Grotesk, ui-sans-serif, system-ui, sans-serif">
         <defs>
-          <linearGradient id="beamH" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#00F0FF"/><stop offset=".5" stop-color="#6A7CFE"/><stop offset="1" stop-color="#C400F5"/></linearGradient>
-          <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#00F0FF"/></marker>
+          <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#f2a48f"/></marker>
         </defs>
         <!-- zones -->
-        <text x="40" y="44" fill="#8a93cf" font-size="13" font-weight="700" letter-spacing="1.5">INTERNET</text>
-        <rect x="232" y="20" width="236" height="340" rx="16" fill="#0a1040" stroke="#2a3380" stroke-dasharray="5 5"/>
-        <text x="252" y="44" fill="#8a93cf" font-size="13" font-weight="700" letter-spacing="1.5">DMZ</text>
-        <rect x="520" y="20" width="420" height="160" rx="16" fill="#0a1040" stroke="#2a3380" stroke-dasharray="5 5"/>
-        <text x="540" y="44" fill="#8a93cf" font-size="13" font-weight="700" letter-spacing="1.5">MANAGEMENT NETWORK</text>
-        <rect x="520" y="200" width="420" height="160" rx="16" fill="#0a1040" stroke="#2a3380" stroke-dasharray="5 5"/>
-        <text x="540" y="224" fill="#8a93cf" font-size="13" font-weight="700" letter-spacing="1.5">INTERNAL NETWORK</text>
+        <text x="40" y="44" fill="#a39b90" font-size="13" font-weight="700">Internet</text>
+        <rect x="232" y="20" width="236" height="340" rx="2" fill="#201d1a" stroke="#4a443d" stroke-dasharray="5 5"/>
+        <text x="252" y="44" fill="#a39b90" font-size="13" font-weight="700">DMZ</text>
+        <rect x="520" y="20" width="420" height="160" rx="2" fill="#201d1a" stroke="#4a443d" stroke-dasharray="5 5"/>
+        <text x="540" y="44" fill="#a39b90" font-size="13" font-weight="700">Management network</text>
+        <rect x="520" y="200" width="420" height="160" rx="2" fill="#201d1a" stroke="#4a443d" stroke-dasharray="5 5"/>
+        <text x="540" y="224" fill="#a39b90" font-size="13" font-weight="700">Internal network</text>
         <!-- browser -->
-        <rect x="30" y="155" width="160" height="70" rx="12" fill="#141c5c" stroke="#3a4499"/>
+        <rect x="30" y="155" width="160" height="70" rx="2" fill="#2b2723" stroke="#5c554c"/>
         <text x="110" y="187" text-anchor="middle" fill="#fff" font-size="17" font-weight="700">Browser</text>
-        <text x="110" y="207" text-anchor="middle" fill="#a6acd4" font-size="13">staff or contractor</text>
+        <text x="110" y="207" text-anchor="middle" fill="#b8b0a5" font-size="13">staff or contractor</text>
         <!-- data plane -->
-        <rect x="262" y="140" width="176" height="100" rx="14" fill="#01042A" stroke="url(#beamH)" stroke-width="2.5"/>
+        <rect x="262" y="140" width="176" height="100" rx="2" fill="#c8371e" stroke="#c8371e" stroke-width="2.5"/>
         <text x="350" y="182" text-anchor="middle" fill="#fff" font-size="18" font-weight="800">Data plane</text>
-        <text x="350" y="203" text-anchor="middle" fill="#a6acd4" font-size="13">TLS, enforcement,</text>
-        <text x="350" y="220" text-anchor="middle" fill="#a6acd4" font-size="13">joins user and ray</text>
+        <text x="350" y="203" text-anchor="middle" fill="#b8b0a5" font-size="13">TLS, enforcement,</text>
+        <text x="350" y="220" text-anchor="middle" fill="#b8b0a5" font-size="13">joins user and ray</text>
         <!-- control plane -->
-        <rect x="545" y="62" width="190" height="96" rx="14" fill="#141c5c" stroke="#6A7CFE" stroke-width="2"/>
+        <rect x="545" y="62" width="190" height="96" rx="2" fill="#2b2723" stroke="#e7e4df" stroke-width="2"/>
         <text x="640" y="100" text-anchor="middle" fill="#fff" font-size="18" font-weight="800">Control plane</text>
-        <text x="640" y="121" text-anchor="middle" fill="#a6acd4" font-size="13">policy, identity, audit,</text>
-        <text x="640" y="138" text-anchor="middle" fill="#a6acd4" font-size="13">admin UI</text>
-        <rect x="770" y="62" width="150" height="40" rx="10" fill="#0e1550" stroke="#3a4499"/>
-        <text x="845" y="87" text-anchor="middle" fill="#d9ddff" font-size="14">Identity provider</text>
-        <rect x="770" y="118" width="150" height="40" rx="10" fill="#0e1550" stroke="#3a4499"/>
-        <text x="845" y="143" text-anchor="middle" fill="#d9ddff" font-size="14">PostgreSQL</text>
-        <line x1="735" y1="100" x2="770" y2="82" stroke="#3a4499" stroke-width="2"/>
-        <line x1="735" y1="120" x2="770" y2="138" stroke="#3a4499" stroke-width="2"/>
+        <text x="640" y="121" text-anchor="middle" fill="#b8b0a5" font-size="13">policy, identity, audit,</text>
+        <text x="640" y="138" text-anchor="middle" fill="#b8b0a5" font-size="13">admin UI</text>
+        <rect x="770" y="62" width="150" height="40" rx="2" fill="#24211e" stroke="#5c554c"/>
+        <text x="845" y="87" text-anchor="middle" fill="#e7e4df" font-size="14">Identity provider</text>
+        <rect x="770" y="118" width="150" height="40" rx="2" fill="#24211e" stroke="#5c554c"/>
+        <text x="845" y="143" text-anchor="middle" fill="#e7e4df" font-size="14">PostgreSQL</text>
+        <line x1="735" y1="100" x2="770" y2="82" stroke="#5c554c" stroke-width="2"/>
+        <line x1="735" y1="120" x2="770" y2="138" stroke="#5c554c" stroke-width="2"/>
         <!-- ray -->
-        <rect x="545" y="242" width="190" height="96" rx="14" fill="#141c5c" stroke="#C400F5" stroke-width="2"/>
+        <rect x="545" y="242" width="190" height="96" rx="2" fill="#2b2723" stroke="#a39b90" stroke-width="2"/>
         <text x="640" y="280" text-anchor="middle" fill="#fff" font-size="18" font-weight="800">Ray</text>
-        <text x="640" y="301" text-anchor="middle" fill="#a6acd4" font-size="13">next to your apps,</text>
-        <text x="640" y="318" text-anchor="middle" fill="#a6acd4" font-size="13">remote-desktop gateway</text>
-        <rect x="770" y="242" width="150" height="40" rx="10" fill="#0e1550" stroke="#3a4499"/>
-        <text x="845" y="267" text-anchor="middle" fill="#d9ddff" font-size="14">Web apps</text>
-        <rect x="770" y="298" width="150" height="40" rx="10" fill="#0e1550" stroke="#3a4499"/>
-        <text x="845" y="323" text-anchor="middle" fill="#d9ddff" font-size="14">RDP · SSH · VNC</text>
-        <line x1="735" y1="280" x2="768" y2="262" stroke="#C400F5" stroke-width="2" marker-end="url(#ah)"/>
-        <line x1="735" y1="300" x2="768" y2="318" stroke="#C400F5" stroke-width="2" marker-end="url(#ah)"/>
+        <text x="640" y="301" text-anchor="middle" fill="#b8b0a5" font-size="13">next to your apps,</text>
+        <text x="640" y="318" text-anchor="middle" fill="#b8b0a5" font-size="13">remote-desktop gateway</text>
+        <rect x="770" y="242" width="150" height="40" rx="2" fill="#24211e" stroke="#5c554c"/>
+        <text x="845" y="267" text-anchor="middle" fill="#e7e4df" font-size="14">Web apps</text>
+        <rect x="770" y="298" width="150" height="40" rx="2" fill="#24211e" stroke="#5c554c"/>
+        <text x="845" y="323" text-anchor="middle" fill="#e7e4df" font-size="14">RDP · SSH · VNC</text>
+        <line x1="735" y1="280" x2="768" y2="262" stroke="#a39b90" stroke-width="2" marker-end="url(#ah)"/>
+        <line x1="735" y1="300" x2="768" y2="318" stroke="#a39b90" stroke-width="2" marker-end="url(#ah)"/>
         <!-- flows -->
-        <line x1="190" y1="190" x2="258" y2="190" stroke="#00F0FF" stroke-width="2.5" marker-end="url(#ah)"/>
-        <text x="224" y="178" text-anchor="middle" fill="#00F0FF" font-size="12" font-weight="700">HTTPS</text>
-        <path d="M545 110 C 500 110, 480 160, 442 170" fill="none" stroke="#00F0FF" stroke-width="2.5" marker-end="url(#ah)"/>
-        <path d="M545 290 C 500 290, 480 220, 442 212" fill="none" stroke="#00F0FF" stroke-width="2.5" marker-end="url(#ah)"/>
-        <text x="482" y="126" text-anchor="middle" fill="#00F0FF" font-size="12" font-weight="700">outbound mTLS</text>
-        <text x="482" y="268" text-anchor="middle" fill="#00F0FF" font-size="12" font-weight="700">outbound mTLS</text>
+        <line x1="190" y1="190" x2="258" y2="190" stroke="#f2a48f" stroke-width="2.5" marker-end="url(#ah)"/>
+        <text x="224" y="178" text-anchor="middle" fill="#f2a48f" font-size="12" font-weight="700">HTTPS</text>
+        <path d="M545 110 C 500 110, 480 160, 442 170" fill="none" stroke="#f2a48f" stroke-width="2.5" marker-end="url(#ah)"/>
+        <path d="M545 290 C 500 290, 480 220, 442 212" fill="none" stroke="#f2a48f" stroke-width="2.5" marker-end="url(#ah)"/>
+        <text x="482" y="126" text-anchor="middle" fill="#f2a48f" font-size="12" font-weight="700">outbound mTLS</text>
+        <text x="482" y="268" text-anchor="middle" fill="#f2a48f" font-size="12" font-weight="700">outbound mTLS</text>
       </svg>
-      <svg class="arch-narrow" viewBox="0 0 360 480" aria-hidden="true" focusable="false" font-family="ui-sans-serif, system-ui, sans-serif">
+      <svg class="arch-narrow" viewBox="0 0 360 480" aria-hidden="true" focusable="false" font-family="Schibsted Grotesk, ui-sans-serif, system-ui, sans-serif">
         <defs>
-          <linearGradient id="beamV" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#00F0FF"/><stop offset=".5" stop-color="#6A7CFE"/><stop offset="1" stop-color="#C400F5"/></linearGradient>
-          <marker id="ahv" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#00F0FF"/></marker>
+          <marker id="ahv" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#f2a48f"/></marker>
         </defs>
-        <rect x="105" y="8" width="150" height="54" rx="12" fill="#141c5c" stroke="#3a4499"/>
+        <rect x="105" y="8" width="150" height="54" rx="2" fill="#2b2723" stroke="#5c554c"/>
         <text x="180" y="32" text-anchor="middle" fill="#fff" font-size="16" font-weight="700">Browser</text>
-        <text x="180" y="50" text-anchor="middle" fill="#a6acd4" font-size="12">staff or contractor</text>
-        <line x1="180" y1="62" x2="180" y2="113" stroke="#00F0FF" stroke-width="2.5" marker-end="url(#ahv)"/>
-        <text x="190" y="92" fill="#00F0FF" font-size="11" font-weight="700">HTTPS</text>
-        <rect x="8" y="98" width="344" height="110" rx="14" fill="#0a1040" stroke="#2a3380" stroke-dasharray="5 5"/>
-        <text x="20" y="118" fill="#8a93cf" font-size="11" font-weight="700" letter-spacing="1.2">DMZ</text>
-        <rect x="95" y="118" width="170" height="68" rx="12" fill="#01042A" stroke="url(#beamV)" stroke-width="2.5"/>
+        <text x="180" y="50" text-anchor="middle" fill="#b8b0a5" font-size="12">staff or contractor</text>
+        <line x1="180" y1="62" x2="180" y2="113" stroke="#f2a48f" stroke-width="2.5" marker-end="url(#ahv)"/>
+        <text x="190" y="92" fill="#f2a48f" font-size="11" font-weight="700">HTTPS</text>
+        <rect x="8" y="98" width="344" height="110" rx="2" fill="#201d1a" stroke="#4a443d" stroke-dasharray="5 5"/>
+        <text x="20" y="118" fill="#a39b90" font-size="11" font-weight="700">DMZ</text>
+        <rect x="95" y="118" width="170" height="68" rx="2" fill="#c8371e" stroke="#c8371e" stroke-width="2.5"/>
         <text x="180" y="146" text-anchor="middle" fill="#fff" font-size="16" font-weight="800">Data plane</text>
-        <text x="180" y="166" text-anchor="middle" fill="#a6acd4" font-size="12">TLS, enforcement</text>
-        <rect x="8" y="250" width="168" height="222" rx="14" fill="#0a1040" stroke="#2a3380" stroke-dasharray="5 5"/>
-        <text x="18" y="466" fill="#8a93cf" font-size="10.5" font-weight="700" letter-spacing="1">MANAGEMENT</text>
-        <rect x="184" y="250" width="168" height="222" rx="14" fill="#0a1040" stroke="#2a3380" stroke-dasharray="5 5"/>
-        <text x="194" y="466" fill="#8a93cf" font-size="10.5" font-weight="700" letter-spacing="1">INTERNAL</text>
-        <rect x="20" y="280" width="144" height="58" rx="12" fill="#141c5c" stroke="#6A7CFE" stroke-width="2"/>
+        <text x="180" y="166" text-anchor="middle" fill="#b8b0a5" font-size="12">TLS, enforcement</text>
+        <rect x="8" y="250" width="168" height="222" rx="2" fill="#201d1a" stroke="#4a443d" stroke-dasharray="5 5"/>
+        <text x="18" y="466" fill="#a39b90" font-size="10.5" font-weight="700">Management</text>
+        <rect x="184" y="250" width="168" height="222" rx="2" fill="#201d1a" stroke="#4a443d" stroke-dasharray="5 5"/>
+        <text x="194" y="466" fill="#a39b90" font-size="10.5" font-weight="700">Internal</text>
+        <rect x="20" y="280" width="144" height="58" rx="2" fill="#2b2723" stroke="#e7e4df" stroke-width="2"/>
         <text x="92" y="305" text-anchor="middle" fill="#fff" font-size="15" font-weight="800">Control plane</text>
-        <text x="92" y="324" text-anchor="middle" fill="#a6acd4" font-size="11">policy, audit, admin</text>
-        <rect x="20" y="356" width="144" height="40" rx="10" fill="#0e1550" stroke="#3a4499"/>
-        <text x="92" y="381" text-anchor="middle" fill="#d9ddff" font-size="13">Identity provider</text>
-        <rect x="20" y="406" width="144" height="40" rx="10" fill="#0e1550" stroke="#3a4499"/>
-        <text x="92" y="431" text-anchor="middle" fill="#d9ddff" font-size="13">PostgreSQL</text>
-        <rect x="196" y="280" width="144" height="58" rx="12" fill="#141c5c" stroke="#C400F5" stroke-width="2"/>
+        <text x="92" y="324" text-anchor="middle" fill="#b8b0a5" font-size="11">policy, audit, admin</text>
+        <rect x="20" y="356" width="144" height="40" rx="2" fill="#24211e" stroke="#5c554c"/>
+        <text x="92" y="381" text-anchor="middle" fill="#e7e4df" font-size="13">Identity provider</text>
+        <rect x="20" y="406" width="144" height="40" rx="2" fill="#24211e" stroke="#5c554c"/>
+        <text x="92" y="431" text-anchor="middle" fill="#e7e4df" font-size="13">PostgreSQL</text>
+        <rect x="196" y="280" width="144" height="58" rx="2" fill="#2b2723" stroke="#a39b90" stroke-width="2"/>
         <text x="268" y="305" text-anchor="middle" fill="#fff" font-size="15" font-weight="800">Ray</text>
-        <text x="268" y="324" text-anchor="middle" fill="#a6acd4" font-size="11">next to your apps</text>
-        <rect x="196" y="356" width="144" height="40" rx="10" fill="#0e1550" stroke="#3a4499"/>
-        <text x="268" y="381" text-anchor="middle" fill="#d9ddff" font-size="13">Web apps</text>
-        <rect x="196" y="406" width="144" height="40" rx="10" fill="#0e1550" stroke="#3a4499"/>
-        <text x="268" y="431" text-anchor="middle" fill="#d9ddff" font-size="13">RDP · SSH · VNC</text>
-        <line x1="268" y1="338" x2="268" y2="353" stroke="#C400F5" stroke-width="2" marker-end="url(#ahv)"/>
-        <path d="M92 280 L 92 228 L 140 228 L 140 190" fill="none" stroke="#00F0FF" stroke-width="2.5" marker-end="url(#ahv)"/>
-        <path d="M268 280 L 268 228 L 220 228 L 220 190" fill="none" stroke="#00F0FF" stroke-width="2.5" marker-end="url(#ahv)"/>
-        <text x="180" y="245" text-anchor="middle" fill="#00F0FF" font-size="11" font-weight="700">outbound mTLS</text>
+        <text x="268" y="324" text-anchor="middle" fill="#b8b0a5" font-size="11">next to your apps</text>
+        <rect x="196" y="356" width="144" height="40" rx="2" fill="#24211e" stroke="#5c554c"/>
+        <text x="268" y="381" text-anchor="middle" fill="#e7e4df" font-size="13">Web apps</text>
+        <rect x="196" y="406" width="144" height="40" rx="2" fill="#24211e" stroke="#5c554c"/>
+        <text x="268" y="431" text-anchor="middle" fill="#e7e4df" font-size="13">RDP · SSH · VNC</text>
+        <line x1="268" y1="338" x2="268" y2="353" stroke="#a39b90" stroke-width="2" marker-end="url(#ahv)"/>
+        <path d="M92 280 L 92 228 L 140 228 L 140 190" fill="none" stroke="#f2a48f" stroke-width="2.5" marker-end="url(#ahv)"/>
+        <path d="M268 280 L 268 228 L 220 228 L 220 190" fill="none" stroke="#f2a48f" stroke-width="2.5" marker-end="url(#ahv)"/>
+        <text x="180" y="245" text-anchor="middle" fill="#f2a48f" font-size="11" font-weight="700">outbound mTLS</text>
       </svg>
     </div>
 
     <div class="arch-legend">
       <div>
-        <h3><span class="dot" style="background:#6A7CFE"></span>Control plane</h3>
+        <h3><span class="dot dot-cp"></span>Control plane</h3>
         <p>Runs in your management network. Holds configuration, talks to your identity provider, decides policy, writes the audit log and serves the admin UI.</p>
       </div>
       <div>
-        <h3><span class="dot" style="background:linear-gradient(90deg,#00F0FF,#C400F5)"></span>Data plane</h3>
+        <h3><span class="dot dot-dp"></span>Data plane</h3>
         <p>The only internet-facing part. Terminates TLS, enforces each decision and joins the user's connection to the right ray. Run several for high availability.</p>
       </div>
       <div>
-        <h3><span class="dot" style="background:#C400F5"></span>Ray</h3>
+        <h3><span class="dot dot-ray"></span>Ray</h3>
         <p>A small agent next to your applications. It dials out to the data plane, so your internal network accepts no inbound connections, and it runs the remote-desktop gateway.</p>
       </div>
     </div>
@@ -293,7 +310,7 @@
   </div>
 </section>
 
-<section id="videos" class="alt" aria-labelledby="videos-title">
+<section id="videos" class="field-ink" aria-labelledby="videos-title">
   <div class="wrap">
     <div class="section-head">
       <span class="kicker">See it</span>
@@ -462,7 +479,7 @@
     <div class="pilot">
       <div>
         <h3>Guided pilot, four weeks</h3>
-        <p>We set ZeroRay up with you in your environment for one real use case, connect your identity provider and agree on what success looks like.<span class="price-note" style="color:#c9cff5"> The fee is credited against your first year of Paid support or Enterprise.</span></p>
+        <p>We set ZeroRay up with you in your environment for one real use case, connect your identity provider and agree on what success looks like.<span class="price-note"> The fee is credited against your first year of Paid support or Enterprise.</span></p>
       </div>
       <div>
         <p class="price">€3,000</p>

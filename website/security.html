@@ -6,12 +6,14 @@
   <title>Security – ZeroRay</title>
   <meta name="description" content="What you should know before you trust ZeroRay: it is pre-1.0 and not independently audited. Security architecture, threat model, residual risks, supply chain, and how to report a vulnerability.">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#01042a">
+  <meta name="theme-color" content="#e7e4df" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#171513" media="(prefers-color-scheme: dark)">
   <meta property="og:title" content="Security – ZeroRay">
   <meta property="og:image" content="assets/social-preview.png">
   <link rel="icon" href="assets/favicon.ico" sizes="any">
   <link rel="icon" href="assets/zeroray-mark-navy.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="preload" href="assets/fonts/schibsted-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="assets/site.css">
   <script src="assets/config.js"></script>
   <script src="assets/site.js" defer></script>
@@ -21,11 +23,13 @@
 
 <header class="site-header">
   <div class="wrap">
-    <a class="brand" href="./" aria-label="ZeroRay home"><img src="assets/zeroray-logo-white.svg" alt="ZeroRay" width="115" height="30"></a>
-    <nav class="nav" aria-label="Main">
-      <a href="./#use-case">Use case</a>
+    <a class="brand" href="./" aria-label="ZeroRay home"><img class="logo-light" src="assets/zeroray-logo-navy.svg" alt="ZeroRay" width="107" height="28"><img class="logo-dark" src="assets/zeroray-logo-white.svg" alt="ZeroRay" width="107" height="28"></a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="main-nav" hidden><span class="sr-only">Menu</span><span class="bars" aria-hidden="true"></span></button>
+    <nav class="nav" id="main-nav" aria-label="Main">
+      <a href="./#use-case">Why ZeroRay</a>
       <a href="./#how">How it works</a>
       <a href="./#features">Features</a>
+      <a href="./#roadmap">Roadmap</a>
       <a href="./#pricing">Pricing</a>
       <a href="security.html" aria-current="page">Security</a>
       <a href="contact.html">Contact</a>
@@ -38,7 +42,7 @@
 <main id="main">
   <div class="page-hero">
     <div class="wrap">
-      <span class="kicker" style="color:#8f9cff">Security</span>
+      <span class="kicker">Security</span>
       <h1>Read this before you trust us with your front door.</h1>
       <p>ZeroRay is an access gateway. If it fails, an attacker gets in. So here is exactly what it is, what it is not yet, and how to tell us when you find a problem.</p>
     </div>
@@ -100,7 +104,7 @@
             <tr><th scope="row">Server-side request forgery through application definitions</th><td>Only rays dial targets; target changes need the right admin role and are audited. Verified.</td></tr>
             <tr><th scope="row">Privilege escalation between admin roles</th><td>Declarative role matrix tested against every endpoint and role. Verified.</td></tr>
             <tr><th scope="row">Audit log tampering by a database administrator</th><td>Hash chain, signed checkpoints, export to SIEM. Verified.</td></tr>
-            <tr><th scope="row">Clipboard or file exfiltration from remote sessions</th><td>Transfers filtered in the data plane and again in the ray. Partial: verified live that the controls work when enabled and are not offered when disabled; that transfers a modified client sends anyway are dropped is verified at component level.</td></tr>
+            <tr><th scope="row">Clipboard or file exfiltration from remote sessions</th><td>Transfers filtered in the data plane and again in the ray. Verified live: with the switches off, clipboard, file and upload streams that a modified client sends anyway are dropped, a forged connection handshake cannot change the target, and text selected on the target does not reach the browser. The second line of defence behind each filter cannot be reached live while the first works, so it is verified at component level against the real remote-desktop proxy.</td></tr>
             <tr><th scope="row">Policy bypass through a webhook outage</th><td>Errors and timeouts deny by default. Verified.</td></tr>
             <tr><th scope="row">Supply chain</th><td>Pinned dependencies and base images, SBOMs, signatures, vulnerability gate (see below). Partial: signing and the scan gate are in place since 0.1.0-rc.3; on the main branch the control plane image is distroless; the ray image with the remote-desktop proxy stays on a minimal Alpine base (finding F2, narrowed).</td></tr>
           </tbody>
@@ -116,7 +120,7 @@
         <li><strong>Replay from the same device context.</strong> A stolen cookie used from the same client address and user agent cannot be told apart from the victim; timeouts and continuous evaluation limit the window.</li>
         <li><strong>Software token.</strong> SoftHSM2 runs inside the control plane process, so the keys are protected in software, not by hardware. Key values can remain in saved CPU registers in process memory after a signing call; anyone who can read that memory already holds the PIN and the token files. Accepted by the owner (<a href="https://github.com/zerorayhq/zeroray/blob/v0.1.0/docs/adr/0071-software-token-register-residue.md">ADR-0071</a>). The residue disappears with a hardware HSM.</li>
         <li><strong>Approval workflow.</strong> Approvers decide only after logging in through one designated identity provider, but a person with an approver account there who files a request through a portal account at another provider is not recognised automatically; this remains an organisational control with a documented audit review. A user who can edit their own email or username can block one approver from deciding their requests (never grant themselves access), and a misconfigured approver identity provider stops approvals; both fail closed and are accepted by design (<a href="https://github.com/zerorayhq/zeroray/blob/v0.1.0/docs/security/threat-model.md#7-time-limited-access-with-an-approval-workflow-adr-0069">threat model, section 7</a>).</li>
-        <li><strong>Open findings at release 0.1.0:</strong> the control plane image and the ray image with the remote-desktop proxy are not distroless (high); that proxy's base image is an end-of-life Alpine release with an end-of-life TLS library, covered by a time-limited scan exception until 5 March 2027 (medium); clipboard and file transfer controls verified at component level only (medium); one low finding on error page codes. Since then, on the main branch: the proxy is built on a supported Alpine release without the exception, the clipboard and file transfer controls are verified live for normal clients, and the error page codes are documented. The control plane image is now distroless; the ray image with the remote-desktop proxy stays on a minimal Alpine base, without a package manager but with a small shell for its start script, because the proxy needs its libraries.</li>
+        <li><strong>Open findings at release 0.1.0:</strong> the control plane image and the ray image with the remote-desktop proxy are not distroless (high); that proxy's base image is an end-of-life Alpine release with an end-of-life TLS library, covered by a time-limited scan exception until 5 March 2027 (medium); clipboard and file transfer controls verified at component level only (medium); one low finding on error page codes. Since then, on the main branch: the proxy is built on a supported Alpine release without the exception, the clipboard and file transfer controls are verified live, including against a modified client that sends transfers anyway (finding fixed), and the error page codes are documented. The control plane image is now distroless; the ray image with the remote-desktop proxy stays on a minimal Alpine base, without a package manager but with a small shell for its start script, because the proxy needs its libraries.</li>
         <li><strong>Split topology.</strong> Since release 0.1.0, on the main branch, a nightly CI job installs the charts for separate management and DMZ clusters on two test clusters and checks that a pod in the DMZ data plane namespace cannot connect to the management nodes on the Kubernetes API, kubelet, Keycloak, Admin API and PostgreSQL ports. The test clusters share one container network, so a zone firewall between real networks is not part of the test.</li>
       </ul>
 
@@ -155,7 +159,7 @@
 
 <footer class="site-footer">
   <div class="wrap">
-    <div class="footer-bottom" style="margin-top:0;border-top:0;padding-top:0">
+    <div class="footer-bottom footer-only">
       <a href="./"><img src="assets/zeroray-logo-white.svg" alt="ZeroRay home" width="92" height="24"></a>
       <span>This site sets no cookies and loads nothing from third parties.</span>
       <span><a href="https://github.com/zerorayhq/zeroray">GitHub</a> · <a href="https://github.com/zerorayhq/zeroray/blob/main/LICENSE">AGPL-3.0</a> · <a href="imprint.html">Imprint</a> · <a href="privacy.html">Privacy</a></span>

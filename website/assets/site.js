@@ -5,6 +5,17 @@
   var $ = function (sel, root) { return (root || document).querySelector(sel); };
   var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
 
+  // Menu toggle for narrow screens.
+  document.documentElement.classList.add("js");
+  var toggle = $(".nav-toggle"), nav = $("#main-nav");
+  if (toggle && nav) {
+    toggle.hidden = false;
+    var setOpen = function (open) { nav.classList.toggle("open", open); toggle.setAttribute("aria-expanded", open ? "true" : "false"); };
+    toggle.addEventListener("click", function () { setOpen(!nav.classList.contains("open")); });
+    $$("a", nav).forEach(function (a) { a.addEventListener("click", function () { setOpen(false); }); });
+    document.addEventListener("keydown", function (e) { if (e.key === "Escape" && nav.classList.contains("open")) { setOpen(false); toggle.focus(); } });
+  }
+
   // E-mail address, when configured.
   if (cfg.contactEmail) {
     $$("[data-contact-address]").forEach(function (el) {

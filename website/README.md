@@ -1,6 +1,6 @@
 # ZeroRay website
 
-The project website: a static site with no build step, no external fonts, no cookies, no tracking and no
+The project website: a static site with no build step, no externally loaded fonts, no cookies, no tracking and no
 third-party requests. Open `index.html` in a browser, or serve the directory:
 
 ```sh
@@ -58,3 +58,12 @@ ffmpeg -i docs/assets/demo.gif -vf "select=eq(n\,0)" -frames:v 1 -q:v 4 website/
 `.github/workflows/website.yml` publishes this directory to GitHub Pages. It runs only when started by hand
 from the Actions tab, so nothing goes public by merging. Before the first run a maintainer enables Pages with
 "GitHub Actions" as the source and, for a custom domain, adds a `CNAME` file here and the DNS record.
+
+## Look
+
+Warm stone paper (`#e7e4df`), black ink (`#171513`), one brick red (`#c8371e`, `#a32c17` for text links) and white panels,
+with a dark theme on the same night colour. Sections are separated by rules and some sit on solid ink or brick fields;
+lists are ruled tables rather than cards. No gradients, glows, pill badges or tracked capitals. The typeface is
+Schibsted Grotesk, self-hosted in `assets/fonts/` under the SIL Open Font License (`assets/fonts/OFL.txt`).
+The hero picture (Fig. 1) is inline SVG coloured through CSS variables so it follows the theme.
+
