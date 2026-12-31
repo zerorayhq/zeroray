@@ -126,3 +126,45 @@ has to change the pin exactly at the switch, so the WS1 change (#132) is require
   covers the off switch and the configuration validation. `TestComponentCARootRotationSoftHSM2`
   (`make test-pkcs11`) checks the new root key's token attributes and the destruction of the retired key in the
   token.
+
+## Amendment of 2026-12-31: operator commands, end-to-end evidence and the ray gap (issue #42)
+
+**Operator commands (decision 6).** `controlplane pki ca-status | rotate-ca | retire-ca` are in the control plane
+binary (`cmd/controlplane/cacmd.go`). They differ from the sketch in decision 6 in one point: `rotate-ca` and
+`retire-ca` always need `-operator` and `-reason`, also for a planned rotation and an unforced retirement, so
+every manual step names a person and a cause in its `key_rotate` audit event (the automatic path keeps the
+system actor). A forced retirement also needs `-confirm-fingerprint`; refusals print WS11's problem code, for
+example `(component_ca_retire_too_early)`. `TestComponentCARotationCLI_FR_CRT_04` (`make test-pkcs11`) covers
+the commands against SoftHSM2 while a control plane runs.
+
+**End-to-end evidence.** `TestComponentCARotationEndToEnd_FR_CRT_04` runs a planned rotation with lifetimes of
+seconds through the operator commands, with two data plane replicas that renew over their edge links and a control
+plane that is never restarted. The data planes learn the new root at their renewal inside the publish window, move
+to it after the switch, never lose their edge link, and the old root retires at `retire_after`.
+
+**Gap 1: rays do not learn the new root.** Decision 3 says rays learn the new root at their renewal inside the
+publish window. WS5's ray does not: at renewal it keeps the anchors it got at enrollment and accepts no root from a
+response that a data plane relayed (ADR-0015 decision 7, NFR-SEC-03, `internal/ray/agent/state.go`
+`trustAfterIssue`). So after the switch of a planned or automatic rotation:
+
+- the ray refuses its first renewal, because the new certificate chains to the new root only. It keeps its old
+  certificate, which the data planes accept until the old root retires, and then it has to enroll again;
+- the first signer key rotation after the switch issues the signer certificate from the new root, so the ray
+  can no longer verify new signed configurations (ADR-0009). This happens within about one `SignerRotation`
+  (24 hours).
+
+A planned rotation therefore needs an operator step for rays too. Enrolling a ray again inside the publish window
+works, because the enrollment response carries both roots. Such a ray renews onto the new root after the switch.
+A ray that was not enrolled again has to enroll after the switch. The end-to-end test pins this behaviour: the
+agent refuses the post-switch renewal of a ray enrolled before the rotation, and accepts it for a ray enrolled
+again inside the publish window. The fix is
+#26 item 3, a signed root rotation message on IF-3. It needs a contract change, so the gap is recorded here and
+no WS1 workaround was added. The automatic start is 1 year before a 10-year root expires, so this is not urgent
+for new installations. Until #26 item 3 lands, operators plan a rotation as a ray re-enrollment window.
+
+**Gap 2: the join certificates are not offered in turn yet.** `pki.ControlPlaneJoinCertificates` exists, but the
+edge link dialer (`internal/controlplane/core/edgelink`) still presents only the replica's current certificate on
+a join connection. The operator procedure therefore still applies in its pre-#132 form (section "Data plane join
+pin", last paragraph). Before the switch, a new data plane joins only with the old pin. After the control plane
+certificates moved to the new root (at most two thirds of 7 days after the switch), it joins only with the new pin.
+Already joined data planes are not affected.

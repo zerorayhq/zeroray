@@ -721,7 +721,8 @@ const edgeLinkTrustTimeout = 10 * time.Second
 // edgeLinkTrustTTL is how long the edge link uses the roots it read before
 // it reads them again. A component CA rotation publishes a root long
 // before data planes use it (ADR-0047), so a short delay costs nothing.
-const edgeLinkTrustTTL = 30 * time.Second
+// A variable so that tests can follow a rotation of a few seconds.
+var edgeLinkTrustTTL = 30 * time.Second
 
 // edgeTrust caches the component CA roots of the edge link: the pool data
 // plane chains are verified against and the DER roots sent after the
