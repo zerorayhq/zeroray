@@ -26,6 +26,14 @@
 #   runner.sh load      the load test at the NFR-PERF-01 sizing
 #                       (test/e2e/cmd/loadtest) with the data plane's and the
 #                       control plane's histograms (NFR-PERF-02, NFR-PERF-03, NFR-PERF-04)
+#   runner.sh rolling   rolling restarts of the data plane and a node losing
+#                       its only replica gracefully, under load behind
+#                       this VM's HAProxy (NFR-OPS-01, issue #408), once with
+#                       the load balancer closing a marked-down node's
+#                       connections (on-marked-down shutdown-sessions, the
+#                       documented setting) and once draining them, then the
+#                       replica-loss drill (NFR-HA-01) with the draining one;
+#                       writes rolling-summary.txt and restores the setting
 #   runner.sh collect   nodes, pods, resource use and the Helm values into RESULTS
 #
 # The nightly job existing-cluster runs install, verify and a small load on
@@ -391,6 +399,84 @@ scaled_down_ok() {
     END { exit !(n > 1 && sizing && !bad) }' "$1"
 }
 
+# haproxy_close_on_down 1|0: whether the 443 backend closes a node's
+# connections when its health check marks it down
+# (on-marked-down shutdown-sessions) or leaves them to finish (0).
+haproxy_close_on_down() {
+  grep -qs '^backend nodes443' /etc/haproxy/haproxy.cfg || die "no HAProxy of this script"
+  sudo sed -i -E '/^    server node[0-9]+ [0-9.]+:443 /s/ on-marked-down shutdown-sessions//' /etc/haproxy/haproxy.cfg
+  if [[ "$1" == "1" ]]; then
+    sudo sed -i -E '/^    server node[0-9]+ [0-9.]+:443 /s/$/ on-marked-down shutdown-sessions/' /etc/haproxy/haproxy.cfg
+  fi
+  sudo haproxy -c -q -f /etc/haproxy/haproxy.cfg || die "HAProxy rejects its configuration"
+  sudo systemctl reload haproxy
+  log "HAProxy 443 backend: $(grep -E '^    server node1 ' /etc/haproxy/haproxy.cfg | sed 's/^ *//')"
+}
+
+# rolling_test <label> <go test -run pattern> [env...]: one go test with the
+# drills enabled, its output in RESULTS/rolling-<label>.log and its result
+# as a line of RESULTS/rolling-summary.txt; never ends the script.
+rolling_test() {
+  local label=$1 pattern=$2 rc since
+  shift 2
+  wait_steady || { echo "$label: not run, the installation was not steady" >> "$RESULTS/rolling-summary.txt"; return 0; }
+  since=$(date +%s)
+  set +e
+  ( e2e_env
+    cd "$ROOT"
+    env "$@" ZERORAY_E2E_DRILLS=1 go test -count=1 -timeout 40m -v -run "$pattern" ./test/e2e/ ) 2>&1 \
+    | tee "$RESULTS/rolling-$label.log"
+  rc=${PIPESTATUS[0]}
+  set -e
+  # A killed stop-node-replica.sh would leave its node cordoned, and every
+  # later step would wait for a replica that cannot be scheduled.
+  local n
+  for n in $("$KUBECTL" get nodes -o jsonpath='{range .items[?(@.spec.unschedulable==true)]}{.metadata.name}{" "}{end}' 2>/dev/null); do
+    log "uncordoning $n, left cordoned by $label"
+    "$KUBECTL" uncordon "$n" || true
+  done
+  { printf '%s: %s\n' "$label" "$([[ "$rc" == "0" ]] && echo pass || echo "FAIL (exit $rc)")"
+    grep -E 'requests over [0-9]+ connections, [0-9]+ failed|requests after the failover window failed|^\s+--- (PASS|FAIL)' "$RESULTS/rolling-$label.log" | sed 's/^/    /' || true
+    # Whether the load balancer marked a node down during the step: only
+    # then do the two settings differ.
+    local journal downs=unknown
+    # HAProxy logs each event twice (its own [WARNING] line and syslog's).
+    if journal=$(sudo journalctl -u haproxy --since "@$since" --no-pager); then
+      downs=$(grep -E 'Server nodes443/node[0-9]+ is DOWN' <<<"$journal" | grep -vc 'WARNING' || true)
+    fi
+    printf '    HAProxy marked a 443 server down %s times\n' "$downs"
+  } >> "$RESULTS/rolling-summary.txt"
+}
+
+# rolling: issue #408. The documented load balancer setting closes a node's
+# connections when the node is marked down, which the replica-loss drill
+# needs (ADR-0059) but which may also cut the graceful drain of a replica
+# that stops. Under the load of TestUpgradeUnderLoad (no request may fail),
+# with each setting: three rolling restarts of the data plane, then a node
+# that loses its only replica gracefully (stop-node-replica.sh), the case
+# in which the load balancer marks the node down while the replica still
+# drains.
+# Then the replica-loss drill with the setting that drains.
+rolling() {
+  env_path
+  mkdir -p "$RESULTS"
+  : > "$RESULTS/rolling-summary.txt"
+  local restart nodestop k
+  printf -v k '%q' "$KUBECTL"
+  restart="for i in 1 2 3; do $k -n zeroray-dataplane rollout restart deployment/zeroray-dataplane && $k -n zeroray-dataplane rollout status deployment/zeroray-dataplane --timeout 10m || exit 1; sleep 20; done"
+  printf -v nodestop 'KUBECTL=%q %q' "$KUBECTL" "$ROOT/deploy/ci/cloud/stop-node-replica.sh"
+  haproxy_close_on_down 1
+  rolling_test restart-close '^TestUpgradeUnderLoad_NFR_OPS_01$' "ZERORAY_E2E_UPGRADE_CMD=$restart"
+  rolling_test nodestop-close '^TestUpgradeUnderLoad_NFR_OPS_01$' "ZERORAY_E2E_UPGRADE_CMD=$nodestop"
+  haproxy_close_on_down 0
+  rolling_test restart-drain '^TestUpgradeUnderLoad_NFR_OPS_01$' "ZERORAY_E2E_UPGRADE_CMD=$restart"
+  rolling_test nodestop-drain '^TestUpgradeUnderLoad_NFR_OPS_01$' "ZERORAY_E2E_UPGRADE_CMD=$nodestop"
+  rolling_test drill-drain '^TestDrill_DataPlaneReplicaLoss$'
+  haproxy_close_on_down 1
+  cat "$RESULTS/rolling-summary.txt"
+  ! grep -q ': FAIL\|: not run' "$RESULTS/rolling-summary.txt" || die "a rolling step failed (rolling-summary.txt)"
+}
+
 collect() {
   mkdir -p "$RESULTS"
   {
@@ -413,6 +499,7 @@ case "${1:-}" in
   install) install_zeroray ;;
   verify) verify ;;
   load) load ;;
+  rolling) rolling ;;
   collect) collect ;;
-  *) echo "usage: $0 setup|build|install|verify|load|collect" >&2; exit 2 ;;
+  *) echo "usage: $0 setup|build|install|verify|load|rolling|collect" >&2; exit 2 ;;
 esac
