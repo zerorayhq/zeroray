@@ -99,7 +99,11 @@ data planes of the previous release must keep working during an upgrade (NFR-OPS
    **endorsement signer certificate** from the previous root: same key and validity, id-kp-documentSigning only, but
    its own identity `spiffe://zeroray/signer/root-endorsement` (`mtls.RootEndorsementID`). Only the `RootRotation`
    check accepts that identity; `mtls.VerifySigner` and every other SignedMessage and grant check refuse it, so an
-   endorsement certificate cannot sign a configuration, remote parameters, a grant or a ray revocation. WS11 stops
+   endorsement certificate cannot sign a configuration, remote parameters, a grant or a ray revocation. The
+   endorsement identity is accepted for every `RootRotation` phase, `RETIRED` included. That is harmless: the
+   certificate certifies the same control plane signing key as the grant signer, held only in the PKCS#11 token,
+   and the message must still verify against the endorsing root the phase names, which the ray already holds. So it
+   lets nobody sign a rotation that the grant signer could not sign. WS11 stops
    issuing these certificates so that the last one has expired by `retire_after`, and does not count them as leaves
    that hold the previous root back (ADR-0047 decision 4).
 3. **Ray effect.**
@@ -113,10 +117,12 @@ data planes of the previous release must keep working during an upgrade (NFR-OPS
    phase again. So a withdrawn root never comes back, and a root that has signed is never withdrawn. Expired signer
    certificates and `expires_at` stop old messages anyway.
 5. **Order.** The ray applies the entries of one `TrustUpdate`, and of IF-4 `root_rotations`, in ascending
-   `issued_at` order, whatever order they arrive in, and skips entries that fail. Together with the trusted set
-   computed at signing time (decision 3.1), this makes the result independent of the order a data plane chooses:
-   for example, a `RETIRED` of rotation A to B signed before rotation B to C was published lists only B, and must
-   be applied before the `PUBLISHED` of C, or it would prune C.
+   `issued_at` order, whatever order they arrive in, and skips entries that fail. In addition, `RETIRED` never
+   removes a root whose applied rotation has a later `issued_at` than the `RETIRED` message itself, because the
+   trusted set (computed at signing time, decision 3.1) could not list a root that was not live yet. Example: a
+   `RETIRED` of rotation A to B signed before rotation B to C was published lists only B. Sorting covers both in one
+   `TrustUpdate`, and the `issued_at` rule covers the older `RETIRED` arriving in a later `TrustUpdate` after the
+   `PUBLISHED` of C was applied; in both cases C stays.
 6. **Distribution.**
    - The control plane lists one message per rotation in the new Edge API `TrustBundle.ray_root_rotations`. It lists
      a rotation from its publish phase until 30 days after its end (retirement or withdrawal), which is the longest

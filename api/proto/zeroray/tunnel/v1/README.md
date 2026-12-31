@@ -134,7 +134,7 @@ them (ADR-0015 decision 7). Two signed payloads change what a ray trusts or does
   close code as before, which is why the data plane always sends both forms.
 - **`RootRotation`** in `TrustUpdate`. PUBLISHED and SWITCHED add the new root, verified against the root it
   replaces (`previous_root_sha256`), which the ray must already hold; RETIRED, verified against the new root, keeps
-  only the roots in `trusted_root_sha256` (the live roots when it was signed); WITHDRAWN removes a new root that
+  only the roots in `trusted_root_sha256` (the live roots when it was signed) and roots added by later-issued rotations; WITHDRAWN removes a new root that
   never signed. The ray applies the entries of a `TrustUpdate` in ascending `issued_at` order and skips entries that
   fail. After the switch the control plane signs these messages with an endorsement signer certificate from the
   previous root (identity `spiffe://zeroray/signer/root-endorsement`, accepted for `RootRotation` only), so a ray

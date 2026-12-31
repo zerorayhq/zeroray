@@ -935,10 +935,12 @@ type RootRotation struct {
 	// trusting after the retirement. The control plane computes it at every
 	// signing (including each re-signing) as the set of live roots at that
 	// time: the new root, and every root that is published or switched to in
-	// another rotation. The ray drops every other anchor, so a root that a
-	// compromised retired root endorsed does not survive the retirement,
-	// unless that root's holder also signed a RETIRED for it (ADR-0094). Empty
-	// in other phases.
+	// another rotation. The ray drops every other anchor, except a root it
+	// added from a RootRotation whose `issued_at` is later than this message's
+	// `issued_at` (that root was not live yet when this set was computed). So
+	// a root that a compromised retired root endorsed earlier does not survive
+	// the retirement, unless that root's holder also signed a RETIRED for it
+	// (ADR-0094). Empty in other phases.
 	TrustedRootSha256 [][]byte `protobuf:"bytes,9,rep,name=trusted_root_sha256,json=trustedRootSha256,proto3" json:"trusted_root_sha256,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache

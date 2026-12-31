@@ -426,7 +426,18 @@ func (a *Anchors) ApplyRootRotation(m *commonv1.SignedMessage, now time.Time) (*
 			out.Roots = append(out.Roots, slices.Clone(rr.GetRootCertificate()))
 		}
 	case tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_RETIRED:
-		out.Roots = slices.DeleteFunc(out.Roots, func(d []byte) bool { return !slices.Contains(trusted, Fingerprint(d)) })
+		// A root added by a message signed after this RETIRED stays: the
+		// trusted set was computed before that root was live.
+		out.Roots = slices.DeleteFunc(out.Roots, func(d []byte) bool {
+			fp := Fingerprint(d)
+			if slices.Contains(trusted, fp) {
+				return false
+			}
+			if ap, ok := out.Applied[fp]; ok && ap.IssuedAt.After(issued) {
+				return false
+			}
+			return true
+		})
 	case tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_WITHDRAWN:
 		out.Roots = slices.DeleteFunc(out.Roots, func(d []byte) bool { return bytes.Equal(d, rr.GetRootCertificate()) })
 	}

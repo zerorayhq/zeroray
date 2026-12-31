@@ -247,6 +247,13 @@ func RunRayTrust(t *testing.T, target RayTrustTarget) {
 		if f := got.Fingerprints(); len(f) != 2 || !got.Has(third.Fingerprint()) {
 			t.Fatalf("anchors %v, want root B and root C", f)
 		}
+		// An older RETIRED that arrives in a later TrustUpdate, after the
+		// newer PUBLISHED of C was applied, keeps C.
+		got = target.ApplyRootRotations(held, []*commonv1.SignedMessage{publishC}, now)
+		got = target.ApplyRootRotations(got, []*commonv1.SignedMessage{retire}, now)
+		if f := got.Fingerprints(); len(f) != 2 || !got.Has(next.Fingerprint()) || !got.Has(third.Fingerprint()) {
+			t.Fatalf("anchors %v after a late older RETIRED, want root B and root C", f)
+		}
 		// One bad entry is skipped, the valid ones still apply.
 		bad := rogue.RootRotation(third, published, now.Add(-10*time.Minute))
 		got = target.ApplyRootRotations(raytrust.NewAnchors([]*x509.Certificate{ca.Root}), []*commonv1.SignedMessage{bad, ca.RootRotation(next, published, now)}, now)
