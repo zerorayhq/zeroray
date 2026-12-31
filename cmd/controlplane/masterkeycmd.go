@@ -48,6 +48,9 @@ var pkiSubcommands = map[string]func(ctx context.Context, args []string, lookupE
 	rotateMasterKeyCommand: runRotateMasterKey,
 	retireMasterKeyCommand: runRetireMasterKey,
 	masterKeyStatusCommand: runMasterKeyStatus,
+	caStatusCommand:        runCAStatus,
+	rotateCACommand:        runRotateCA,
+	retireCACommand:        runRetireCA,
 }
 
 func runRotateMasterKey(ctx context.Context, args []string, lookupEnv func(string) (string, bool), stdout io.Writer) error {

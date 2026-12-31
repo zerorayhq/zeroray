@@ -177,8 +177,56 @@ automatic, such a warning means renewal fails.
 | `kubernetes_secret` (`dataplane.tls.existingSecret`) | Replace the Secret's content; no restart. |
 | Admin API listener (`controlplane.tls.existingSecret`) | Replace the Secret's content; the listener rereads its files, no restart. |
 | Data plane and ray identities | Automatically at two thirds of 7 and 30 days. |
-| Internal CA root | Valid 10 years; the control plane publishes a new root one year before expiry and switches to it after a publish window, without downtime (ADR-0047). |
+| Internal CA root | Valid 10 years; the control plane publishes a new root one year before expiry and switches to it after a publish window of 21 days (ADR-0047). Control plane and data planes follow without a restart; rays have to enroll again (see below). `controlplane pki rotate-ca` starts a rotation by hand. |
 | Grant and configuration signing keys | Automatically (ADR-0009). |
+
+### Rotating the internal CA root by hand
+
+Run the commands in a control plane container, which has the configuration, the database and the token, for
+example `kubectl -n zeroray-controlplane exec deploy/zeroray-controlplane -c controlplane -- /usr/local/bin/controlplane pki ca-status`.
+The commands run out of process: they change the roots in the database and the token and publish a configuration
+revision. The running replicas read the new roots within a minute, but each keeps its own control plane
+certificate until its regular renewal, up to about 5 days. For a planned rotation that is harmless. After an
+emergency rotation every control plane replica has to be restarted (step 3 below).
+
+`-operator` is free text that is recorded in the audit event; the command does not authenticate it. Access to
+these commands is controlled by who can run the binary with the configuration and the token, in Kubernetes by
+who may `kubectl exec` into the control plane pods.
+
+| Command | What it does |
+| --- | --- |
+| `controlplane pki ca-status` | Lists the roots: ID, phase (`published`, `current`, `previous`, `retired`, `expired`), the fingerprint that data planes pin for the join, when the root signs from, its expiry, when a previous root may retire and how many recorded certificates it issued are still valid. |
+| `controlplane pki rotate-ca -operator <name> -reason <text>` | Planned rotation: publishes a new root that every component trusts at once and that signs after the publish window. Refused while another root is published or a previous root has not retired. |
+| `controlplane pki rotate-ca -emergency -operator <name> -reason <text>` | Compromise: the new root signs at once and a root that was only published is retired. |
+| `controlplane pki retire-ca <id> -operator <name> -reason <text>` | Retires a previous root once its `retire after` has passed and none of its recorded certificates is valid. The control plane does this on its own, so the command only saves the wait for the next run. |
+| `controlplane pki retire-ca <id> -force -confirm-fingerprint <fingerprint> -operator <name> -reason <text>` | Retires a previous root at once, for example the compromised root after an emergency rotation. The fingerprint from `ca-status` confirms which root goes. |
+
+Every step is audited as `key_rotate` with the operator as actor and the reason. Refusals name the reason
+code, for example `(component_ca_retire_too_early)`.
+
+What to do around a rotation:
+
+1. After a rotation starts, by hand or automatically, read the new fingerprint from `ca-status`. Do not change
+   the join pin during the publish window. Set `dataplane.edge.joinCAFingerprint` to the new fingerprint and run
+   `helm upgrade` after the switch plus 7 days, or after a rolling restart of all control plane replicas
+   (`kubectl rollout restart`) once the switch has passed, and in either case before the old root's
+   `retire after`. Until then the control plane replicas present certificates of the old root, and a data plane
+   that restarts with the new pin cannot join (ADR-0047 amendment, gap 2; #425). `helm upgrade` restarts the data
+   plane replicas, which join again with the pin they are given.
+2. Rays do not learn the new root from a renewal yet (ADR-0047 amendment, gap 1; #26 item 3). Enroll every ray
+   again inside the publish window, with a new enrollment token ([rays.md](rays.md)). A ray enrolled then trusts
+   both roots and keeps working through the switch. A ray that was not enrolled again:
+   - no longer accepts new configurations after the first signing key rotation after the switch (within about a
+     day);
+   - loses credential injection at its first renewal after the switch, because the control plane then seals
+     credentials to the key of a certificate the ray refused;
+   - loses its tunnel when its old certificate expires, at most about 10 days after that renewal.
+
+   Enroll it again before then.
+3. Emergency rotation (`rotate-ca -emergency`), in this order: restart all control plane replicas
+   (`kubectl rollout restart`) so that they drop their certificates of the compromised root; set the new join
+   pin and run `helm upgrade`; then retire the compromised root with `retire-ca -force`; then enroll every ray
+   again.
 
 ## Status
 
@@ -195,5 +243,5 @@ automatic, such a warning means renewal fails.
 - Revoking a compromised data plane replica (`POST $ADMIN/dataplanes/{id}:revoke`, ADR-0049) also requires
   renewing the server certificates whose keys it held. See
   [data-plane-join-tokens.md](data-plane-join-tokens.md).
-- Operator commands for a manual or emergency rotation of the internal CA root (ADR-0047 decision 6) are not in
-  the control plane binary yet; the automatic rotation runs without them.
+- A rotation of the internal CA root makes every ray enroll again until rays can receive a signed root update
+  (#26 item 3). Data planes and control plane replicas follow without a restart.

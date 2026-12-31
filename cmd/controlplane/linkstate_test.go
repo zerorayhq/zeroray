@@ -34,6 +34,7 @@ import (
 type linkFixture struct {
 	pool           *pgxpool.Pool
 	svc            *pki.Service
+	keys           *pki.MemoryKeyStore
 	d              *edgelink.Dialer
 	dp0, dp1       *edge.Identity
 	links0, links1 *edge.Links
@@ -66,7 +67,8 @@ func newLinkFixtureConfig(t *testing.T, cfg pki.Config, revokedSerials func() []
 	}
 	// Renewals and revocations publish a revision, as in production.
 	closer := &edgeLinkCloser{}
-	svc, err := pki.New(cfg, pki.Deps{DB: pool, Keys: pki.NewMemoryKeyStore(), Audit: sink, Notifier: configdist.Notifier{Store: store.New(pool)},
+	keys := pki.NewMemoryKeyStore()
+	svc, err := pki.New(cfg, pki.Deps{DB: pool, Keys: keys, Audit: sink, Notifier: configdist.Notifier{Store: store.New(pool)},
 		LinkCloser: closer, DataPlaneStatus: dataPlaneStatus{q: pool}})
 	if err != nil {
 		t.Fatal(err)
@@ -91,16 +93,22 @@ func newLinkFixtureConfig(t *testing.T, cfg pki.Config, revokedSerials func() []
 		t.Fatalf("trust bundle: %v", err)
 	}
 	pin := sha256.Sum256(tb.GetComponentCaCertificates()[0])
-	f := &linkFixture{pool: pool, svc: svc, closer: closer}
+	f := &linkFixture{pool: pool, svc: svc, keys: keys, closer: closer}
 	var addr0, addr1 string
 	f.ll0, addr0, f.accepted0 = joiningListener(t, "dataplane-0", token(), pin[:])
 	f.ll1, addr1, _ = joiningListener(t, "dataplane-1", token(), pin[:])
 	f.dp0, f.links0, f.dp1, f.links1 = f.ll0.Identity, f.ll0.Links, f.ll1.Identity, f.ll1.Links
 
-	tlsCfg, _, err := edgeLinkTLS(&Config{}, "cp-0", svc, slog.New(slog.DiscardHandler))
+	tlsCfg, keepTrust, err := edgeLinkTLS(&Config{}, "cp-0", svc, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The edge link rereads the component CA roots every edgeLinkTrustTTL,
+	// as edgeLink runs it in production.
+	tctx, stopTrust := context.WithCancel(ctx)
+	trustDone := make(chan struct{})
+	go func() { defer close(trustDone); keepTrust(tctx) }()
+	t.Cleanup(func() { stopTrust(); <-trustDone })
 	lis := edgelink.NewListener()
 	gs := grpc.NewServer(edgelink.ServerOptions()...)
 	edgev1.RegisterEnrollmentServiceServer(gs, svc.EnrollmentServer())
