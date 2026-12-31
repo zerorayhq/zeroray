@@ -379,10 +379,9 @@ Ubuntu 22.04 or 24.04 LTS:
    rolling upgrade the load balancer usually marks no node down: each node keeps a ready replica. When a
    node loses its only replica gracefully (cordoned or drained for maintenance), the load balancer marks it
    down while the replica still drains and closes that node's connections about two seconds later (with a
-   one-second check) instead of letting them finish. Clients reconnect through another node. In the
-   three-node cloud run (#408) no request failed either way, but the test sends short requests only: a
-   long download or a remote desktop session on that node reconnects, where draining would have kept it
-   until the replica stops.
+   one-second check) instead of letting them finish: requests in flight there (downloads, uploads, form
+   posts) fail, and remote sessions end a few seconds early and must be reconnected. The three-node cloud
+   run (#408) found no failed request with either setting, but it sends short requests only.
    `deploy/ci/cloud/runner.sh` shows the HAProxy settings.
 5. **Rays.** Give every ray at least three tunnels (`ZERORAY_RAY_TUNNELS=3`), so that every replica balances
    over every ray of a group ([rays.md](rays.md#how-rays-work)).

@@ -132,11 +132,12 @@ the graceful stop it marked the node down about 2 s after the replica started te
 five sessions on it, and up again 46 s later. In the closing run, that stop also moved the CloudNativePG
 primary off the cordoned node (a switchover). No request failed there either. Both settings passed every
 step. The documented setting stays the closing one: it is what the drill of #406 needed, and the runs
-show no cost.
+found no cost for short requests.
 
 The test's sensitivity is low. It sends short GETs, so a connection is mostly idle when it is closed, and
 Go's HTTP client retries a GET on a reused connection that the server closed. Long-lived connections
 (downloads, form posts, remote desktop WebSockets) were not covered. On a node that loses its only replica,
-they are closed after about 2 s instead of at the end of the drain, and the client reconnects. Since the
-runs, `stop-node-replica.sh` picks a replica outside the database primary's node, so the step no longer
-moves the primary.
+they are closed after about 2 s instead of at the end of the drain: requests in flight on them fail, and
+remote sessions end early and are offered a reconnect. Since the runs, `stop-node-replica.sh` picks a
+replica outside the database primary's node, which is meant to keep the step from moving the primary. That
+has not yet been exercised in a cloud run.

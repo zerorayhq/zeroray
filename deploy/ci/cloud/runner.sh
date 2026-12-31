@@ -428,12 +428,23 @@ rolling_test() {
     | tee "$RESULTS/rolling-$label.log"
   rc=${PIPESTATUS[0]}
   set -e
+  # A killed stop-node-replica.sh would leave its node cordoned, and every
+  # later step would wait for a replica that cannot be scheduled.
+  local n
+  for n in $("$KUBECTL" get nodes -o jsonpath='{range .items[?(@.spec.unschedulable==true)]}{.metadata.name}{" "}{end}' 2>/dev/null); do
+    log "uncordoning $n, left cordoned by $label"
+    "$KUBECTL" uncordon "$n" || true
+  done
   { printf '%s: %s\n' "$label" "$([[ "$rc" == "0" ]] && echo pass || echo "FAIL (exit $rc)")"
     grep -E 'requests over [0-9]+ connections, [0-9]+ failed|requests after the failover window failed|^\s+--- (PASS|FAIL)' "$RESULTS/rolling-$label.log" | sed 's/^/    /' || true
     # Whether the load balancer marked a node down during the step: only
     # then do the two settings differ.
-    printf '    HAProxy marked a 443 server down %s times\n' \
-      "$(sudo journalctl -u haproxy --since "@$since" --no-pager 2>/dev/null | grep 'nodes443/node[0-9]* is DOWN' | grep -vc 'WARNING' || true)"
+    local journal downs=unknown
+    # HAProxy logs each event twice (its own [WARNING] line and syslog's).
+    if journal=$(sudo journalctl -u haproxy --since "@$since" --no-pager); then
+      downs=$(grep -E 'Server nodes443/node[0-9]+ is DOWN' <<<"$journal" | grep -vc 'WARNING' || true)
+    fi
+    printf '    HAProxy marked a 443 server down %s times\n' "$downs"
   } >> "$RESULTS/rolling-summary.txt"
 }
 

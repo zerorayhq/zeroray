@@ -123,16 +123,20 @@ SCRIPT
 
 up() {
   local ubuntu=${1:-} load=0 rolling=0
-  [[ "${2:-}" == "load" ]] && load=1
-  [[ "${2:-}" == "rolling" ]] && rolling=1
-  [[ -n "$ubuntu" ]] || die "usage: $0 up 22.04|24.04 [load]"
+  case "${2:-}" in
+    "") ;;
+    load) load=1 ;;
+    rolling) rolling=1 ;;
+    *) die "unknown option ${2}; use load or rolling" ;;
+  esac
+  [[ -n "$ubuntu" ]] || die "usage: $0 up 22.04|24.04 [load|rolling]"
   [[ -n "$PROJECT" ]] || die "no project: set PROJECT or run gcloud config set project <id>"
   local family; family=$(image_family "$ubuntu")
   local runner_type=${RUNNER_TYPE:-}
   [[ -n "$runner_type" ]] || { if (( load )); then runner_type=e2-standard-8; else runner_type=e2-standard-4; fi; }
   local run
   run="zr-${ubuntu//./}-$(date -u +%m%d%H%M)"
-  log "run $run: project $PROJECT, $ZONE, 3 x $NODE_TYPE on Ubuntu $ubuntu, runner $runner_type, load test: $load, spot: $SPOT"
+  log "run $run: project $PROJECT, $ZONE, 3 x $NODE_TYPE on Ubuntu $ubuntu, runner $runner_type, load test: $load, rolling: $rolling, spot: $SPOT"
   check_quota $(( 3 * $(vcpus "$NODE_TYPE") + $(vcpus "$runner_type") ))
   local common=(--zone "$ZONE" --labels "$LABEL=$run" --max-run-duration "$MAX_RUN" --instance-termination-action DELETE
     --subnet "$run" --boot-disk-type pd-balanced --shielded-secure-boot --no-service-account --no-scopes)
@@ -208,7 +212,7 @@ RUN
   ssh_to "$run-runner" "setsid nohup bash ~/run.sh > ~/run.log 2>&1 < /dev/null &"
   trap - EXIT
   log "run $run started; check it with: $0 status $run"
-  log "when it reports \"run exit\", or after about $( (( load )) && echo '2 hours' || echo '75 minutes'): $0 down $run"
+  log "when it reports \"run exit\", or after about $( (( load || rolling )) && echo '2 hours' || echo '75 minutes'): $0 down $run"
   echo "$run"
 }
 
