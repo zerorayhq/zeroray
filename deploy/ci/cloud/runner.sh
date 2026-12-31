@@ -433,7 +433,7 @@ rolling_test() {
     # Whether the load balancer marked a node down during the step: only
     # then do the two settings differ.
     printf '    HAProxy marked a 443 server down %s times\n' \
-      "$(sudo journalctl -u haproxy --since "@$since" --no-pager 2>/dev/null | grep -c 'nodes443/node[0-9]* is DOWN' || true)"
+      "$(sudo journalctl -u haproxy --since "@$since" --no-pager 2>/dev/null | grep 'nodes443/node[0-9]* is DOWN' | grep -vc 'WARNING' || true)"
   } >> "$RESULTS/rolling-summary.txt"
 }
 
@@ -442,9 +442,9 @@ rolling_test() {
 # needs (ADR-0059) but which may also cut the graceful drain of a replica
 # that stops. Under the load of TestUpgradeUnderLoad (no request may fail),
 # with each setting: three rolling restarts of the data plane, then a node
-# that loses its only replica gracefully (cordoned, its replica deleted
-# with the normal grace period, uncordoned 30 s later), the case in which
-# the load balancer marks the node down while the replica still drains.
+# that loses its only replica gracefully (stop-node-replica.sh), the case
+# in which the load balancer marks the node down while the replica still
+# drains.
 # Then the replica-loss drill with the setting that drains.
 rolling() {
   env_path
@@ -453,7 +453,7 @@ rolling() {
   local restart nodestop k
   printf -v k '%q' "$KUBECTL"
   restart="for i in 1 2 3; do $k -n zeroray-dataplane rollout restart deployment/zeroray-dataplane && $k -n zeroray-dataplane rollout status deployment/zeroray-dataplane --timeout 10m || exit 1; sleep 20; done"
-  nodestop="pod=\$($k -n zeroray-dataplane get pods -l app.kubernetes.io/component=dataplane -o jsonpath='{.items[0].metadata.name}') && node=\$($k -n zeroray-dataplane get pod \"\$pod\" -o jsonpath='{.spec.nodeName}') && echo \"stopping \$pod on \$node\" && $k cordon \"\$node\" && $k -n zeroray-dataplane delete pod \"\$pod\" --wait=true; rc=\$?; sleep 30; $k uncordon \"\$node\"; [ \$rc = 0 ] && $k -n zeroray-dataplane rollout status deployment/zeroray-dataplane --timeout 10m"
+  printf -v nodestop 'KUBECTL=%q %q' "$KUBECTL" "$ROOT/deploy/ci/cloud/stop-node-replica.sh"
   haproxy_close_on_down 1
   rolling_test restart-close '^TestUpgradeUnderLoad_NFR_OPS_01$' "ZERORAY_E2E_UPGRADE_CMD=$restart"
   rolling_test nodestop-close '^TestUpgradeUnderLoad_NFR_OPS_01$' "ZERORAY_E2E_UPGRADE_CMD=$nodestop"

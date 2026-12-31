@@ -112,6 +112,31 @@ re-authorized and concurrent ones failed with `edge: grant revoked`.
   marking the node down (about 3 s with a 2 s interval) also keep a node address as client address until
   they close; the first cloud run's drill failed on them (#406). The load balancer therefore closes a
   node's connections when it marks it down (HAProxy `on-marked-down shutdown-sessions`, 1 s interval).
-  This trades the graceful drain of a replica that stops in a rolling upgrade (its node's connections
-  close about 2 s after it starts terminating) for NFR-HA-01; an upgrade under load behind such a load
-  balancer is not yet tested (#408).
+  This trades the graceful drain of a replica that stops while the node has no other ready replica (its
+  node's connections close about 2 s after it starts terminating) for NFR-HA-01.
+
+### Amendment 2026-12-31: closing connections and graceful stops measured (#408)
+
+`deploy/ci/cloud/runner.sh rolling` ran the load of `TestUpgradeUnderLoad_NFR_OPS_01` (eight sessions, a
+request every 250 ms each, no failure allowed) behind the cloud run's HAProxy with both settings, on main
+plus #422, runs zr-2404-12310632 and zr-2404-12310724 on Ubuntu 24.04:
+
+| Step | Closing (`shutdown-sessions`) | Draining |
+| --- | --- | --- |
+| Three rolling restarts of the data plane | 0 of 5,673 and 0 of 5,562 failed | 0 of 5,910 and 0 of 5,709 failed |
+| A node cordoned, its only replica deleted with the normal grace period | 0 of 3,520 failed | 0 of 3,528 failed |
+| Replica-loss drill (NFR-HA-01) | passed in `verify` | 0 of 1,416 and 0 of 1,430 failed after the failover window |
+
+In the rolling restarts the load balancer marked no node down, because each node kept a ready replica. In
+the graceful stop it marked the node down about 2 s after the replica started terminating, with four and
+five sessions on it, and up again 46 s later. In the closing run, that stop also moved the CloudNativePG
+primary off the cordoned node (a switchover). No request failed there either. Both settings passed every
+step. The documented setting stays the closing one: it is what the drill of #406 needed, and the runs
+show no cost.
+
+The test's sensitivity is low. It sends short GETs, so a connection is mostly idle when it is closed, and
+Go's HTTP client retries a GET on a reused connection that the server closed. Long-lived connections
+(downloads, form posts, remote desktop WebSockets) were not covered. On a node that loses its only replica,
+they are closed after about 2 s instead of at the end of the drain, and the client reconnects. Since the
+runs, `stop-node-replica.sh` picks a replica outside the database primary's node, so the step no longer
+moves the primary.
