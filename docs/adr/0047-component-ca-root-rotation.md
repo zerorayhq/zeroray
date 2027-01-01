@@ -227,3 +227,13 @@ stands):
   so the publish window stays 21 days, and operators still plan a re-enrollment window for them.
 - The data plane join pin gets an API source: IF-1 `EnrollmentToken.ca_fingerprints` of a data plane token names
   the current root first.
+
+**Status (issue #427).** Implemented on the control plane side (WS11, WS1): tokens record `ca_fingerprints`; the
+control plane signs and lists the `PUBLISHED`, `SWITCHED`, `RETIRED` and `WITHDRAWN` messages, re-signs them at every
+signing key rotation, phase change and half of their validity, issues the endorsement certificates (capped at the
+rotation's `retire_after`, outside the leaves that decision 4 counts), and signs ray revocations
+(`TestRayRootRotationPlanned_NFR_SEC_03`, `TestRayRootRotationEmergency_NFR_SEC_03`, the extended
+`TestComponentCARotationEndToEnd_FR_CRT_04`). One consequence of decision 3.2 that the list above leaves implicit:
+`RETIRED` verifies against the new root, so after a forced retirement right after an emergency rotation it is
+listed only once a signing key has a certificate from the new root (the next signing key rotation); the `SWITCHED`
+message stays listed until then. The ray side is #428; until it lands, gap 1 stands for every ray.

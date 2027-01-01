@@ -142,6 +142,12 @@ func TestComponentCARootRotation_FR_CRT_04(t *testing.T) {
 	if pubEvents != 1 {
 		t.Fatalf("publish audit events %d", pubEvents)
 	}
+	// Rays that hold only the old root learn the new one from the signed
+	// PUBLISHED message (ADR-0094, NFR-SEC-03).
+	rayAnchors := apply(t, e, anchorsOf(t, oldRoot), rayRotations(t, e))
+	if !rayAnchors.Has(newRoot.Fingerprint) {
+		t.Fatal("PUBLISHED message does not add the new root")
+	}
 	if _, err := e.s.RotateComponentCA(e.ctx, RotateCAOptions{}); problemCodeOf(err) != "component_ca_rotation_in_progress" {
 		t.Fatalf("second rotation while published: %v", err)
 	}
@@ -252,6 +258,10 @@ func TestComponentCARootRotation_FR_CRT_04(t *testing.T) {
 	if got := caPhases(t, e); !slices.Equal(got, []string{CAPhaseCurrent, CAPhaseRetired}) {
 		t.Fatalf("phases after retirement %v", got)
 	}
+	rayAnchors = apply(t, e, rayAnchors, rayRotations(t, e))
+	if rayAnchors.Has(oldRoot.Fingerprint) || !rayAnchors.Has(newRoot.Fingerprint) {
+		t.Fatalf("ray anchors after the RETIRED message %v", rayAnchors.Fingerprints())
+	}
 	if slices.Contains(ks.Labels(), oldRoot.KeyLabel) {
 		t.Fatal("old root key not destroyed")
 	}
@@ -299,6 +309,10 @@ func TestComponentCAEmergencyRotation_FR_CRT_04(t *testing.T) {
 	}
 	if newRoot.Phase != CAPhaseCurrent {
 		t.Fatalf("emergency root phase %s", newRoot.Phase)
+	}
+	// The emergency root is listed as SWITCHED under the old root (ADR-0094).
+	if rr, _, _ := rotationOf(t, onlyRotation(t, rayRotations(t, e), newRoot)); rr.GetPhase() != phaseSwitched || !rr.GetEmergency() {
+		t.Fatalf("emergency root listed as %v", rr.GetPhase())
 	}
 	cp, err := e.s.ControlPlaneCertificate(e.ctx, "controlplane-0")
 	if err != nil || cp == cpBefore || !verifies(e, cp.Leaf, poolOf(t, newRoot), x509.ExtKeyUsageServerAuth) {
@@ -428,6 +442,9 @@ func TestComponentCAEmergencySupersedesPublished_FR_CRT_04(t *testing.T) {
 	}
 	if !auditedBy(e, "retire", planned.Fingerprint, "ops@example.com") || slices.Contains(ks.Labels(), planned.KeyLabel) {
 		t.Fatal("published root not retired by the emergency rotation")
+	}
+	if rr, _, _ := rotationOf(t, onlyRotation(t, rayRotations(t, e), planned)); rr.GetPhase() != phaseWithdrawn {
+		t.Fatalf("superseded root listed as %v, want WITHDRAWN (ADR-0094)", rr.GetPhase())
 	}
 	e.clock.Add(3*time.Hour + time.Second) // past the planned root's sign_from
 	cas, err := e.s.ComponentCAs(e.ctx)

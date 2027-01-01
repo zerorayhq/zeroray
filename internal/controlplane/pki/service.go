@@ -239,6 +239,8 @@ type Service struct {
 	auditOutbox auditOutboxFunc
 	// signers caches the active signer key (ADR-0089 decision 4).
 	signers signerCache
+	// rayRevs caches signed RayRevocation messages (ADR-0094).
+	rayRevs rayRevocationCache
 }
 
 // New validates the dependencies and returns the service. It does not touch
@@ -330,6 +332,8 @@ const (
 	// lockMasterKeyRewrap lets one replica at a time run a re-wrap pass.
 	lockMasterKey       int64 = 0x4f53_0b11_0003
 	lockMasterKeyRewrap int64 = 0x4f53_0b11_0004
+	// lockRayTrust serializes signing of RootRotation messages (ADR-0094).
+	lockRayTrust int64 = 0x4f53_0b11_0005
 )
 
 // principalName is the default Actor: the name of the Admin API principal

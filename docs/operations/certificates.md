@@ -177,7 +177,7 @@ automatic, such a warning means renewal fails.
 | `kubernetes_secret` (`dataplane.tls.existingSecret`) | Replace the Secret's content; no restart. |
 | Admin API listener (`controlplane.tls.existingSecret`) | Replace the Secret's content; the listener rereads its files, no restart. |
 | Data plane and ray identities | Automatically at two thirds of 7 and 30 days. |
-| Internal CA root | Valid 10 years; the control plane publishes a new root one year before expiry and switches to it after a publish window of 21 days (ADR-0047). Control plane and data planes follow without a restart; rays have to enroll again (see below). `controlplane pki rotate-ca` starts a rotation by hand. |
+| Internal CA root | Valid 10 years; the control plane publishes a new root one year before expiry and switches to it after a publish window of 21 days (ADR-0047). Control plane and data planes follow without a restart. The control plane also publishes signed root rotation messages for rays (ADR-0094, see below); until rays apply them (#428), rays have to enroll again. `controlplane pki rotate-ca` starts a rotation by hand. |
 | Grant and configuration signing keys | Automatically (ADR-0009). |
 
 ### Rotating the internal CA root by hand
@@ -206,7 +206,8 @@ code, for example `(component_ca_retire_too_early)`.
 
 What to do around a rotation:
 
-1. After a rotation starts, by hand or automatically, read the new fingerprint from `ca-status`. Do not change
+1. After a rotation starts, by hand or automatically, read the new fingerprint from `ca-status`, or from the
+   `ca_fingerprints` of a data plane token created after the switch (the first value is the current root). Do not change
    the join pin during the publish window. Set `dataplane.edge.joinCAFingerprint` to the new fingerprint and run
    `helm upgrade` after the switch plus 7 days, or after a rolling restart of all control plane replicas
    (`kubectl rollout restart`) once the switch has passed, and in either case before the old root's
@@ -222,11 +223,45 @@ What to do around a rotation:
      credentials to the key of a certificate the ray refused;
    - loses its tunnel when its old certificate expires, at most about 10 days after that renewal.
 
-   Enroll it again before then.
+   Enroll it again before then. The control plane already lists the signed messages that let a ray follow the
+   rotation without enrolling again (next section); this step goes away for rays that apply them (#428).
 3. Emergency rotation (`rotate-ca -emergency`), in this order: restart all control plane replicas
    (`kubectl rollout restart`) so that they drop their certificates of the compromised root; set the new join
    pin and run `helm upgrade`; then retire the compromised root with `retire-ca -force`; then enroll every ray
    again.
+
+### Signed trust for rays (ADR-0094)
+
+The control plane side of ADR-0094 is implemented. The data plane relay and the ray side follow (#428), so
+rays do not use any of this yet. What the control plane does:
+
+- **Token fingerprints.** Every enrollment token records `ca_fingerprints` when it is created, returned on create,
+  get and list (`GET $ADMIN/enrollment-tokens/{id}`): the hex SHA-256 of the root that signs at that time, then of a
+  published root during a publish window. They are public. For a ray token, pass them to the ray with the token
+  (`ZERORAY_ENROLLMENT_CA_FINGERPRINTS`), so that a data plane cannot give a new ray another CA. For a data plane
+  token, the first value is the value for `dataplane.edge.joinCAFingerprint`; this is the API source of the join pin.
+  Tokens created before the upgrade have no fingerprints. A token does not change when a rotation happens after it
+  was created; the enrollment response then carries the signed rotation that brings the ray to the new root.
+- **Signed root rotation.** For every root rotation the control plane signs a `RootRotation` message and lists it in
+  the trust bundle it sends to the data planes, for them to relay to rays, and in every enrollment response: `PUBLISHED`
+  while the new root is published, `SWITCHED` from `sign_from` (marked as an emergency for an emergency rotation),
+  `RETIRED` once the previous root retired, with the roots that stay trusted, and `WITHDRAWN` for a published root
+  that an emergency rotation superseded. A message lives at most 48 hours and never beyond its signer certificate, so
+  the control plane signs it again at every signing key rotation, at every phase change and at half of its
+  validity; each change publishes a configuration revision. A rotation stays listed until 30 days after it ended.
+- **Endorsement certificates.** `PUBLISHED`, `SWITCHED` and `WITHDRAWN` must verify against the previous root. After
+  the switch, the signing key whose own certificate comes from the new root gets a second certificate from the
+  previous root, with the identity `spiffe://zeroray/signer/root-endorsement`, which verifies nothing but these
+  messages. These certificates end no later than the previous root's `retire after`, and they do not count as
+  valid certificates in `ca-status`, so they never delay a retirement.
+- **`RETIRED` after a forced retirement.** `RETIRED` must verify against the new root, so it is signed by the first
+  signing key with a certificate from the new root. Right after an emergency rotation that is the next signing key
+  rotation (within a day); until then the `SWITCHED` message stays listed. Rays that were reachable through a
+  possibly compromised data plane during the compromise must be enrolled again in any case (ADR-0094 decision 3.10).
+- **Signed ray revocation.** Revoking a ray signs a `RayRevocation` for it. A ray revoked before the upgrade gets
+  its signed form the first time the revocation stream replays it. The revocation stream to the data planes
+  carries it; once data planes relay it and rays verify it, a signed revocation stops the ray for good, while an
+  unsigned one only closes that tunnel.
 
 ## Status
 
@@ -243,5 +278,6 @@ What to do around a rotation:
 - Revoking a compromised data plane replica (`POST $ADMIN/dataplanes/{id}:revoke`, ADR-0049) also requires
   renewing the server certificates whose keys it held. See
   [data-plane-join-tokens.md](data-plane-join-tokens.md).
-- A rotation of the internal CA root makes every ray enroll again until rays can receive a signed root update
-  (#26 item 3). Data planes and control plane replicas follow without a restart.
+- A rotation of the internal CA root makes every ray enroll again until rays apply the signed root rotation
+  messages that the control plane now lists (ADR-0094; the ray side is #428). Data planes and control plane
+  replicas follow without a restart.

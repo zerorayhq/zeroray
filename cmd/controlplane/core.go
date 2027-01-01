@@ -652,10 +652,15 @@ func edgeLink(cfg *Config, replica string, st *store.Store, dist *configdist.Dis
 	if st != nil {
 		streams.Pool = st.Pool
 	}
+	others := p.Edge
+	if rs, ok := p.PKI.(edgeapi.RayRevocationSigner); ok {
+		// Ray revocations carry WS11's signed RayRevocation (ADR-0094).
+		others.Access = edgeapi.SignRayRevocations(others.Access, rs, logger)
+	}
 	edgeapi.Register(gs, &configdist.ConfigService{D: dist, Streams: streams},
 		&edgeapi.TelemetryService{Store: st, States: p.StateSink, Persisted: auditWake, HostKeys: hostKeyHandler(st, p, auditWake, logger), Logger: logger},
 		&edgeapi.TunnelRegistryService{Store: st, Replica: replica, States: p.StateSink, Changed: func() { dist.Trigger(false) }, Logger: logger},
-		p.Edge)
+		others)
 	dialer := &edgelink.Dialer{Targets: cfg.EdgeLink.Targets, TLS: tlsCfg, Listener: lis, Logger: logger}
 	if p.PKI != nil {
 		// Replicas that have not joined are admitted on the edge link

@@ -157,6 +157,10 @@ func (s *Service) enroll(ctx context.Context, req *edgev1.EnrollRequest) (*edgev
 	if err != nil {
 		return nil, err
 	}
+	rotations, err := s.RayRootRotations(ctx)
+	if err != nil {
+		return nil, err
+	}
 	s.auditSystem(ctx, auditEvent{
 		action: "ray_enroll", outcome: "success",
 		actor:    auditRef{Type: "ray", ID: rayID.String(), Name: truncate(req.GetHostname(), 256)},
@@ -175,6 +179,7 @@ func (s *Service) enroll(ctx context.Context, req *edgev1.EnrollRequest) (*edgev
 		NotAfter:        timestamppb.New(cert.NotAfter),
 		RayGroupId:      tok.RayGroupID.String(),
 		RenewAfter:      timestamppb.New(renewAfter(cert)),
+		RootRotations:   rotations,
 	}, nil
 }
 

@@ -95,19 +95,23 @@ type caRow struct {
 	cert      *x509.Certificate
 	signFrom  time.Time
 	destroyed *time.Time
+	// previous is the root that was current when a rotation created this
+	// one; emergency marks an emergency rotation (ADR-0094).
+	previous  *uuid.UUID
+	emergency bool
 }
 
 func (s *Service) loadRoots(ctx context.Context, q interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }) ([]caRow, error) {
-	rows, err := q.Query(ctx, `SELECT id, key_label, certificate, sign_from, destroyed_at FROM ca_state
+	rows, err := q.Query(ctx, `SELECT id, key_label, certificate, sign_from, destroyed_at, previous_id, emergency FROM ca_state
 		WHERE kind = 'component_ca' ORDER BY sign_from DESC, created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
 	roots, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (caRow, error) {
 		var c caRow
-		return c, r.Scan(&c.id, &c.label, &c.der, &c.signFrom, &c.destroyed)
+		return c, r.Scan(&c.id, &c.label, &c.der, &c.signFrom, &c.destroyed, &c.previous, &c.emergency)
 	})
 	if err != nil {
 		return nil, err
@@ -284,7 +288,11 @@ func (s *Service) RotateComponentCA(ctx context.Context, opts RotateCAOptions) (
 		if err != nil {
 			return err
 		}
-		phases, _ := s.classify(roots)
+		phases, current := s.classify(roots)
+		var previous *uuid.UUID
+		if current >= 0 {
+			previous = &roots[current].id
+		}
 		for i, p := range phases {
 			switch {
 			case p == CAPhasePublished && opts.Emergency:
@@ -304,7 +312,7 @@ func (s *Service) RotateComponentCA(ctx context.Context, opts RotateCAOptions) (
 				return err
 			}
 		}
-		created, err = s.createCA(ctx, tx, signFrom, true)
+		created, err = s.createCA(ctx, tx, signFrom, true, previous, opts.Emergency)
 		return err
 	})
 	if err != nil {
@@ -333,6 +341,7 @@ func (s *Service) RotateComponentCA(ctx context.Context, opts RotateCAOptions) (
 	if opts.Emergency {
 		s.cpCerts.reset()
 	}
+	s.signRootRotations(ctx)
 	s.changed(ctx, "component CA rotation")
 	cas, err := s.ComponentCAs(ctx)
 	if err != nil {
@@ -488,6 +497,7 @@ func (s *Service) retireRoot(ctx context.Context, root caRow, mode retireMode) e
 		details["reason"] = truncate(mode.by.Reason, 500)
 	}
 	s.auditSystem(ctx, auditEvent{action: "key_rotate", outcome: "success", actor: mode.by.actor(), details: details})
+	s.signRootRotations(ctx)
 	s.changed(ctx, "component CA retired")
 	return nil
 }

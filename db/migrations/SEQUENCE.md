@@ -60,4 +60,5 @@ Rules:
 | 0035 | ws3 | 0035_webhook_verdict_inputs.sql | Webhook verdict cache keyed by a digest of the request inputs, single-use ttl 0 verdicts; cached rows dropped (FR-POL-05, #273, #274) |
 | 0036 | ws1 | 0036_managed_by.sql | Ownership marker managed_by (tool, id) on applications and ray groups with partial indexes for the list filters (ADR-0085, FR-ADM-03, #312) |
 | 0037 | ws3 | 0037_policy_managed_by.sql | Ownership marker managed_by (tool, id) on policies with a partial index for the list filters (ADR-0085, FR-ADM-03, #312) |
+| 0038 | ws11 | 0038_ray_trust.sql | Signed ray trust (ADR-0094): CA fingerprints on enrollment tokens, root rotation links, endorsement certificates, signed RootRotation and RayRevocation messages |
 <!-- migrations:end -->
