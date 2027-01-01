@@ -25,22 +25,24 @@ features:
     spec: scenarios/kubernetes/operator-application.spec.ts
 
   - id: kubernetes.in-cluster-ray-group
-    title: A ray group whose rays the operator runs in the cluster shows its rays online
-    requirements: [FR-ADM-08, FR-CON-01]
+    title: A ray group whose rays the operator runs in the cluster shows its rays online, enrolled with the CA pin
+    requirements: [FR-ADM-08, FR-CON-01, NFR-SEC-03]
     status: active
     level: smoke
     roles: [system-admin]
     needs: [kubernetes-operator]
     covers:
       pages: [/ray-groups, /rays]
-    given: A RayGroup custom resource with spec.rays exists (the example of deploy/kubernetes/operator); the operator runs its rays as a StatefulSet and enrolls them itself with single-use tokens.
+    given: A RayGroup custom resource with spec.rays exists (the example of deploy/kubernetes/operator); the operator runs its rays as a StatefulSet and enrolls them itself with single-use tokens, each pod pinned to the CA fingerprints of its token (ADR-0094). The control plane reports ca_fingerprints and the ray image supports CA pinning.
     steps:
       - System Administrator finds the ray groups that the Kubernetes operator manages and opens the one whose rays run in the cluster.
       - System Administrator opens the list of rays.
+      - System Administrator reads the ray group's used enrollment tokens in the Admin API, and the kit hook reads the CA pin each online ray's pod was given (its environment and the public fingerprints key of the enrollment Secret).
     expect:
       - The ray group's detail page shows "Managed by kubernetes-operator" with the RayGroup's reference.
       - At least one of its rays is online, and every ray of the group carries the host name of its pod, <RayGroup name>-ray-<ordinal>.
       - The rays list shows those rays as online.
+      - At least one online ray's used token is listed; each such token lists ca_fingerprints, and its pod reads its token from <pod>.token and exactly those fingerprints from <pod>.ca-fingerprints, so the online ray enrolled pinned.
     spec: scenarios/kubernetes/in-cluster-ray-group.spec.ts
 
   - id: kubernetes.ingress-application
