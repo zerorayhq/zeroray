@@ -54,6 +54,9 @@ type fakeAdmin struct {
 	revoked []string
 	// now is the fake's clock for enrollment tokens; nil is time.Now.
 	now func() time.Time
+	// caFingerprints are the ca_fingerprints of new enrollment tokens
+	// (ADR-0094); nil omits the field, as a control plane before it does.
+	caFingerprints []any
 }
 
 func startFakeAdmin(t *testing.T) *fakeAdmin {

@@ -281,11 +281,12 @@ func TestOperatorEnvtest_FR_ADM_08(t *testing.T) {
 	}
 }
 
-// TestInClusterRaysEnvtest_FR_ADM_08_FR_CON_01 runs a RayGroup with an
+// TestInClusterRaysEnvtest_FR_ADM_08_FR_CON_01_NFR_SEC_03 runs a RayGroup with an
 // in-cluster ray against a real API server, which validates the
 // StatefulSet, Secret and NetworkPolicy the operator writes, its owner
-// references and the status.rays schema (ADR-0085 decision 3.4).
-func TestInClusterRaysEnvtest_FR_ADM_08_FR_CON_01(t *testing.T) {
+// references, the status.rays schema and the pinned CA fingerprints
+// (ADR-0085 decision 3.4, ADR-0094 decision 1.2).
+func TestInClusterRaysEnvtest_FR_ADM_08_FR_CON_01_NFR_SEC_03(t *testing.T) {
 	c, cfg := startEnvtest(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -322,6 +323,8 @@ func TestInClusterRaysEnvtest_FR_ADM_08_FR_CON_01(t *testing.T) {
 		}
 	}()
 
+	// The token carries CA fingerprints (ADR-0094): the pod pins them.
+	fa.caFingerprints = []any{testFingerprintA}
 	rg := rayGroup("team-a", "edge")
 	rg.Spec.Rays = &v1alpha1.InClusterRays{Replicas: 1,
 		DataPlaneCA: &v1alpha1.InClusterRayDataPlaneCA{ConfigMapKeyRef: v1alpha1.KeySelector{Name: "dp-ca", Key: "ca.crt"}}}
@@ -333,6 +336,9 @@ func TestInClusterRaysEnvtest_FR_ADM_08_FR_CON_01(t *testing.T) {
 		err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "edge-ray-enrollment"}, &sec)
 		return err == nil && len(sec.Data["edge-ray-0"]) > 0
 	})
+	if got := string(sec.Data["edge-ray-0.ca-fingerprints"]); got != testFingerprintA {
+		t.Fatalf("CA fingerprints in the Secret %q (NFR-SEC-03)", got)
+	}
 	// The reconciler writes the Secret before the StatefulSet, the
 	// NetworkPolicy and the Service: wait for each of them as well.
 	var sts appsv1.StatefulSet
@@ -347,6 +353,9 @@ func TestInClusterRaysEnvtest_FR_ADM_08_FR_CON_01(t *testing.T) {
 	eventually(t, "headless Service", func() bool {
 		return c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "edge-ray"}, &svc) == nil
 	})
+	if rayEnv(&sts)["ZERORAY_ENROLLMENT_CA_FINGERPRINTS_FILE"] != "/etc/zeroray/enrollment/$(POD_NAME).ca-fingerprints" {
+		t.Fatalf("ray env %v: no CA fingerprints file (NFR-SEC-03)", rayEnv(&sts))
+	}
 	if svc.Spec.ClusterIP != corev1.ClusterIPNone || sts.Spec.ServiceName != "edge-ray" {
 		t.Fatalf("Service clusterIP %q, StatefulSet serviceName %q", svc.Spec.ClusterIP, sts.Spec.ServiceName)
 	}

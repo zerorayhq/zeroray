@@ -30,8 +30,9 @@ import (
 // In-cluster rays of a RayGroup (spec.rays, ADR-0085 decision 3.4): a
 // StatefulSet with one identity volume per ray and its headless Service,
 // one single-use ray enrollment token per ordinal without an enrolled ray,
-// kept only in the Secret <name>-ray-enrollment under the key <pod name>,
-// and a NetworkPolicy that limits the rays' egress. The operator matches an
+// kept only in the Secret <name>-ray-enrollment under the key <pod name>
+// with the token's CA fingerprints under <pod name>.ca-fingerprints
+// (ADR-0094), and a NetworkPolicy that limits the rays' egress. The operator matches an
 // enrolled ray to its ordinal by the token it issued for that ordinal
 // (used_by), the ray's group and its reported host name, never by the key
 // name. Tokens never appear in logs, events or the status.
@@ -42,9 +43,15 @@ const (
 	// state-<StatefulSet>-<ordinal>.
 	rayStateVolume = "state"
 	// rayStateDir is the ray image's state directory (cmd/ray).
-	rayStateDir         = "/var/lib/zeroray/ray"
-	rayEnrollmentDir    = "/etc/zeroray/enrollment"
-	rayDataPlaneCADir   = "/etc/zeroray/dataplane-ca"
+	rayStateDir       = "/var/lib/zeroray/ray"
+	rayEnrollmentDir  = "/etc/zeroray/enrollment"
+	rayDataPlaneCADir = "/etc/zeroray/dataplane-ca"
+	// caFingerprintsKeySuffix follows the pod name in the enrollment
+	// Secret's key that holds the CA fingerprints of the pod's token
+	// (EnrollmentToken.ca_fingerprints, ADR-0094 decision 1.2).
+	caFingerprintsKeySuffix = ".ca-fingerprints"
+	// maxCAFingerprints is the maxItems of EnrollmentToken.ca_fingerprints.
+	maxCAFingerprints   = 2
 	defaultRayStorage   = "64Mi"
 	annotationSpecHash  = v1alpha1.Group + "/spec-hash"
 	annotationClaimHash = v1alpha1.Group + "/storage-hash"
@@ -81,6 +88,10 @@ func raySecretName(rg *v1alpha1.RayGroup) string {
 
 func rayPodName(rg *v1alpha1.RayGroup, ordinal int64) string {
 	return rayStatefulSetName(rg) + "-" + strconv.FormatInt(ordinal, 10)
+}
+
+func caFingerprintsKey(pod string) string {
+	return pod + caFingerprintsKeySuffix
 }
 
 func rayPVCName(rg *v1alpha1.RayGroup, ordinal int64) string {
@@ -228,9 +239,11 @@ func (r *Reconciler) reconcileRays(ctx context.Context, rg *v1alpha1.RayGroup, w
 	}
 	for ord := range records {
 		if ord >= want {
-			if _, ok := run.keys[rayPodName(rg, ord)]; ok {
-				delete(run.keys, rayPodName(rg, ord))
-				run.secretChanged = true
+			for _, k := range []string{rayPodName(rg, ord), caFingerprintsKey(rayPodName(rg, ord))} {
+				if _, ok := run.keys[k]; ok {
+					delete(run.keys, k)
+					run.secretChanged = true
+				}
 			}
 		}
 	}
@@ -251,6 +264,9 @@ func (r *Reconciler) reconcileRays(ctx context.Context, rg *v1alpha1.RayGroup, w
 		}
 		if c := run.applyService(ctx); c != nil {
 			return c
+		}
+		if run.pinned() {
+			pinCAFingerprints(sts)
 		}
 		if c := run.applyStatefulSet(ctx, sts); c != nil {
 			return c
@@ -668,12 +684,63 @@ func (run *rayRun) issue(ctx context.Context, rec *v1alpha1.InClusterRayStatus) 
 		rec.State = rayStatePending
 		return condf(v1alpha1.ReasonAPIError, "the enrollment token response has no id or token")
 	}
+	fps, ok := tokenCAFingerprints(tok)
+	if !ok {
+		// A ray given a malformed pin would refuse to start; the token is
+		// revoked and the condition reports the faulty response.
+		rec.State = rayStatePending
+		if c := run.deleteToken(ctx, id); c != nil {
+			run.log.Warn("cannot revoke an enrollment token with invalid CA fingerprints; it expires unused", "token_id", id)
+		}
+		return condf(v1alpha1.ReasonAPIError, "the enrollment token response has invalid ca_fingerprints")
+	}
 	exp := metav1.NewTime(tokenExpiry(tok))
 	rec.TokenID, rec.TokenExpiresAt, rec.State = id, &exp, rayStateEnrolling
 	run.setKey(rec.Pod, []byte(value))
+	// The fingerprints go next to the token (ADR-0094 decision 1.2). A
+	// control plane without ca_fingerprints adds no key, so the pods get no
+	// pin and the StatefulSet stays as it is; once a key exists every token
+	// of the group writes its own, empty when it has none.
+	if len(fps) > 0 || run.pinned() {
+		run.setKey(caFingerprintsKey(rec.Pod), []byte(strings.Join(fps, ",")))
+	}
 	run.issued = append(run.issued, rec)
 	run.log.Info("enrollment token issued", "token_id", id, "pod", rec.Pod, "expires_at", exp.UTC().Format(time.RFC3339))
 	return nil
+}
+
+// tokenCAFingerprints returns a token's ca_fingerprints (ADR-0094); ok is
+// false when the value does not match the Admin API schema. A token
+// without the field (a control plane before ADR-0094) has none.
+func tokenCAFingerprints(tok object) (fps []string, ok bool) {
+	raw := tok["ca_fingerprints"]
+	if raw == nil {
+		return nil, true
+	}
+	list, isList := raw.([]any)
+	if !isList || len(list) > maxCAFingerprints {
+		return nil, false
+	}
+	for _, v := range list {
+		s, _ := v.(string)
+		if len(s) != sha256.Size*2 || strings.Trim(s, "0123456789abcdef") != "" {
+			return nil, false
+		}
+		fps = append(fps, s)
+	}
+	return fps, true
+}
+
+// pinned reports whether the enrollment Secret carries CA fingerprints,
+// so the pods read them (pinCAFingerprints). It stays true while the
+// Secret exists: a key is emptied, never removed, for a running ordinal.
+func (run *rayRun) pinned() bool {
+	for k := range run.keys {
+		if strings.HasSuffix(k, caFingerprintsKeySuffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // setKey sets a pod's key; nil removes the token (the key stays, empty,
@@ -706,9 +773,15 @@ func (run *rayRun) rollbackIssued(ctx context.Context, records map[int64]*v1alph
 // that must run.
 func (run *rayRun) writeSecret(ctx context.Context, want int64) *condError {
 	rg := run.rg
+	pinned := run.pinned()
 	for i := range want {
 		if _, ok := run.keys[rayPodName(rg, i)]; !ok {
 			run.setKey(rayPodName(rg, i), nil)
+		}
+		// Every pod reads its fingerprints file once the pods are pinned,
+		// so every ordinal has the key, empty without fingerprints.
+		if _, ok := run.keys[caFingerprintsKey(rayPodName(rg, i))]; pinned && !ok {
+			run.setKey(caFingerprintsKey(rayPodName(rg, i)), nil)
 		}
 	}
 	if !run.secretChanged || want == 0 {
@@ -1062,6 +1135,19 @@ func (r *Reconciler) desiredStatefulSet(rg *v1alpha1.RayGroup, replicas int64) (
 		annotationClaimHash: hashOf(sts.Spec.VolumeClaimTemplates),
 	}
 	return sts, nil
+}
+
+// pinCAFingerprints lets each pod read the CA fingerprints of its token
+// from the enrollment Secret (ZERORAY_ENROLLMENT_CA_FINGERPRINTS in its
+// _FILE form, ADR-0094 decision 1.2). It is applied only once the Secret
+// carries fingerprints, so a StatefulSet of an operator upgrade or of a
+// control plane without ca_fingerprints keeps its template and its pods.
+// The ray reads the value only at enrollment; an empty file means no pin.
+func pinCAFingerprints(sts *appsv1.StatefulSet) {
+	c := &sts.Spec.Template.Spec.Containers[0]
+	c.Env = append(c.Env, corev1.EnvVar{Name: "ZERORAY_ENROLLMENT_CA_FINGERPRINTS_FILE",
+		Value: rayEnrollmentDir + "/$(POD_NAME)" + caFingerprintsKeySuffix})
+	sts.Annotations[annotationSpecHash] = hashOf(sts.Spec.Template)
 }
 
 // checkStorage refuses a changed spec.rays.storage while the StatefulSet

@@ -680,3 +680,169 @@ func TestInClusterRays_DeletionRevokesFreshTokens_FR_ADM_08_FR_CON_01(t *testing
 		t.Fatalf("an unrecorded token younger than two minutes is %v after the deletion, want revoked", st)
 	}
 }
+
+// Test CA fingerprints (hex SHA-256 of two made-up roots); public values.
+const (
+	testFingerprintA = "3f0c9a1b5e7d2c4a6f8e0b1d3c5a7e9f2b4d6c8a0e1f3a5c7e9b1d3f5a7c9e0b"
+	testFingerprintB = "0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9"
+)
+
+func rayEnv(sts *appsv1.StatefulSet) map[string]string {
+	env := map[string]string{}
+	for _, e := range sts.Spec.Template.Spec.Containers[0].Env {
+		env[e.Name] = e.Value
+	}
+	return env
+}
+
+// TestInClusterRays_CAFingerprintsPinned_FR_ADM_08_NFR_SEC_03: the operator
+// writes each token's ca_fingerprints next to it in the enrollment Secret
+// and the pods read them as ZERORAY_ENROLLMENT_CA_FINGERPRINTS (in its
+// _FILE form), so an in-cluster ray pins the component CA at enrollment
+// (ADR-0094 decision 1.2, issue 430). Once pinned, every ordinal has a key,
+// empty for a token without fingerprints, and a removed ordinal loses it.
+func TestInClusterRays_CAFingerprintsPinned_FR_ADM_08_NFR_SEC_03(t *testing.T) {
+	h := rayHarness(t)
+	h.api.caFingerprints = []any{testFingerprintA, testFingerprintB}
+	rg := inClusterGroup("web", 2)
+	h.create(rg)
+	h.mustReconcile(rg)
+	keys := h.secretKeys(rg)
+	for _, pod := range []string{"web-ray-0", "web-ray-1"} {
+		if got := string(keys[pod+".ca-fingerprints"]); got != testFingerprintA+","+testFingerprintB {
+			t.Fatalf("%s fingerprints %q", pod, got)
+		}
+		if len(keys[pod]) == 0 {
+			t.Fatalf("%s has no token", pod)
+		}
+	}
+	sts := h.statefulSet(rg)
+	if got := rayEnv(sts)["ZERORAY_ENROLLMENT_CA_FINGERPRINTS_FILE"]; got != "/etc/zeroray/enrollment/$(POD_NAME).ca-fingerprints" {
+		t.Fatalf("ZERORAY_ENROLLMENT_CA_FINGERPRINTS_FILE %q", got)
+	}
+	if sts.Annotations[annotationSpecHash] != hashOf(sts.Spec.Template) {
+		t.Fatal("the spec hash does not cover the pinned template")
+	}
+	hash := sts.Annotations[annotationSpecHash]
+
+	// Enrolled rays keep their (public) fingerprints; nothing changes.
+	h.pvc(rg, 0, "pvc-0")
+	h.pvc(rg, 1, "pvc-1")
+	h.api.enroll(string(keys["web-ray-0"]), "web-ray-0")
+	h.api.enroll(string(keys["web-ray-1"]), "web-ray-1")
+	h.mustReconcile(rg)
+	wantCond(t, rg, v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
+	keys = h.secretKeys(rg)
+	if len(keys["web-ray-0"]) != 0 || string(keys["web-ray-0.ca-fingerprints"]) != testFingerprintA+","+testFingerprintB {
+		t.Fatal("enrolled ordinal: token not removed or fingerprints lost")
+	}
+
+	// A new token without fingerprints (a control plane downgraded) gets an
+	// empty key, so its pod finds its file and enrolls unpinned; the
+	// template does not change.
+	h.api.caFingerprints = nil
+	rg.Spec.Rays.Replicas = 3
+	h.update(rg)
+	h.mustReconcile(rg)
+	keys = h.secretKeys(rg)
+	if v, ok := keys["web-ray-2.ca-fingerprints"]; !ok || len(v) != 0 || len(keys["web-ray-2"]) == 0 {
+		t.Fatalf("ordinal 2: fingerprints key present %v, length %d", ok, len(v))
+	}
+	if got := h.statefulSet(rg).Annotations[annotationSpecHash]; got != hash {
+		t.Fatal("the StatefulSet template changed on scale-up")
+	}
+
+	// Scale-down removes the removed ordinals' keys.
+	rg.Spec.Rays.Replicas = 1
+	h.update(rg)
+	h.mustReconcile(rg)
+	keys = h.secretKeys(rg)
+	for _, k := range []string{"web-ray-1", "web-ray-1.ca-fingerprints", "web-ray-2", "web-ray-2.ca-fingerprints"} {
+		if _, ok := keys[k]; ok {
+			t.Fatalf("removed ordinal keeps Secret key %s", k)
+		}
+	}
+	if len(keys) != 2 {
+		t.Fatalf("Secret has %d keys, want web-ray-0 and its fingerprints", len(keys))
+	}
+	h.noTokenLeak(rg, h.events())
+}
+
+// TestInClusterRays_NoCAFingerprintsNoChurn_FR_ADM_08_NFR_SEC_03: without
+// ca_fingerprints (a control plane before ADR-0094) the Secret holds only
+// the tokens and the pods get no pin. A control plane upgraded later does
+// not touch the StatefulSet of enrolled rays: the template changes only
+// when a new token carries fingerprints.
+func TestInClusterRays_NoCAFingerprintsNoChurn_FR_ADM_08_NFR_SEC_03(t *testing.T) {
+	h := rayHarness(t)
+	rg := inClusterGroup("web", 1)
+	h.create(rg)
+	h.mustReconcile(rg)
+	keys := h.secretKeys(rg)
+	if len(keys) != 1 {
+		t.Fatalf("Secret has %d keys, want only the token", len(keys))
+	}
+	sts := h.statefulSet(rg)
+	if _, ok := rayEnv(sts)["ZERORAY_ENROLLMENT_CA_FINGERPRINTS_FILE"]; ok {
+		t.Fatal("pods read CA fingerprints that no token has")
+	}
+	h.pvc(rg, 0, "pvc-0")
+	h.api.enroll(string(keys["web-ray-0"]), "web-ray-0")
+	h.mustReconcile(rg)
+	version := h.statefulSet(rg).ResourceVersion
+
+	h.api.caFingerprints = []any{testFingerprintA}
+	h.mustReconcile(rg)
+	h.mustReconcile(rg)
+	if got := h.statefulSet(rg); got.ResourceVersion != version {
+		t.Fatal("the StatefulSet of an enrolled ray changed after the control plane gained ca_fingerprints")
+	}
+	if len(h.secretKeys(rg)) != 1 {
+		t.Fatal("fingerprints were written without a new token")
+	}
+
+	// The next token pins: the template gains the variable once.
+	rg.Spec.Rays.Replicas = 2
+	h.update(rg)
+	h.mustReconcile(rg)
+	keys = h.secretKeys(rg)
+	if string(keys["web-ray-1.ca-fingerprints"]) != testFingerprintA {
+		t.Fatalf("ordinal 1 fingerprints %q", keys["web-ray-1.ca-fingerprints"])
+	}
+	if v, ok := keys["web-ray-0.ca-fingerprints"]; !ok || len(v) != 0 {
+		t.Fatal("ordinal 0 has no empty fingerprints key, its pod could not start")
+	}
+	if _, ok := rayEnv(h.statefulSet(rg))["ZERORAY_ENROLLMENT_CA_FINGERPRINTS_FILE"]; !ok {
+		t.Fatal("pods do not read the CA fingerprints")
+	}
+}
+
+// TestTokenCAFingerprints_FR_ADM_08_NFR_SEC_03: ca_fingerprints outside
+// the Admin API schema are refused, so no pod gets a pin it would refuse to
+// start with; the operator then revokes the token (issue). The fake Admin
+// API validates its responses, so this is checked on the parser.
+func TestTokenCAFingerprints_FR_ADM_08_NFR_SEC_03(t *testing.T) {
+	for name, tc := range map[string]struct {
+		in   any
+		want []string
+		ok   bool
+	}{
+		"absent":     {in: nil, ok: true},
+		"empty":      {in: []any{}, ok: true},
+		"two":        {in: []any{testFingerprintA, testFingerprintB}, want: []string{testFingerprintA, testFingerprintB}, ok: true},
+		"upper case": {in: []any{strings.ToUpper(testFingerprintA)}},
+		"short":      {in: []any{"abcd"}},
+		"three":      {in: []any{testFingerprintA, testFingerprintB, testFingerprintA}},
+		"not text":   {in: []any{json.Number("1")}},
+		"not a list": {in: testFingerprintA},
+	} {
+		tok := object{}
+		if tc.in != nil {
+			tok["ca_fingerprints"] = tc.in
+		}
+		got, ok := tokenCAFingerprints(tok)
+		if ok != tc.ok || strings.Join(got, ",") != strings.Join(tc.want, ",") {
+			t.Errorf("%s: got %v, %v; want %v, %v", name, got, ok, tc.want, tc.ok)
+		}
+	}
+}
