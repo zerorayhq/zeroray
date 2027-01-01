@@ -97,6 +97,18 @@ type world struct {
 	// personKeyMissing makes the principals' sign-in carry no person
 	// identifier (POST /__e2e/person-key-missing, ADR-0069 decision 5).
 	personKeyMissing bool
+	// caFingerprints are the CA fingerprints the control plane records on
+	// every new enrollment token (ADR-0094); empty stands for a control plane
+	// older than ADR-0094, whose tokens have none
+	// (POST /__e2e/ca-fingerprints {"fingerprints":[]}).
+	caFingerprints []string
+}
+
+// defaultCAFingerprints are the roots of a publish window: the root that
+// signs, then the published one (IF-1 EnrollmentToken.ca_fingerprints).
+var defaultCAFingerprints = []string{
+	"3f0c9a1b5e7d2c4a6f8e0b1d3c5a7e9f2b4d6c8a0e1f3a5c7e9b1d3f5a7c9e0b",
+	"8d2e4f6a0b1c3d5e7f9a1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9e1f3a5b7c9d0e",
 }
 
 type server struct {
@@ -266,6 +278,22 @@ func TestServeAdminE2E(t *testing.T) {
 		s.world(cookie(r, worldCookie)).failNext[opID] = p
 		w.WriteHeader(http.StatusNoContent)
 	})
+	// New enrollment tokens in this world record these CA fingerprints, or
+	// none for an empty list (a control plane older than ADR-0094):
+	// POST /__e2e/ca-fingerprints {"fingerprints":["<hex SHA-256>"]}.
+	mux.HandleFunc("/__e2e/ca-fingerprints", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Fingerprints []string `json:"fingerprints"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&b); err != nil || len(b.Fingerprints) > 2 {
+			http.Error(w, "fingerprints must be a list of at most two values", http.StatusBadRequest)
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.world(cookie(r, worldCookie)).caFingerprints = b.Fingerprints
+		w.WriteHeader(http.StatusNoContent)
+	})
 	// Lists in this world answer at most this many rows per page:
 	// POST /__e2e/page-size {"limit":1}.
 	mux.HandleFunc("/__e2e/page-size", func(w http.ResponseWriter, r *http.Request) {
@@ -431,7 +459,7 @@ func (s *server) world(id string) *world {
 	if w := s.worlds[id]; w != nil {
 		return w
 	}
-	w := &world{colls: map[string]*collection{}, versions: map[string][]item{}, tokens: map[string]string{}, failNext: map[string]item{}}
+	w := &world{colls: map[string]*collection{}, versions: map[string][]item{}, tokens: map[string]string{}, failNext: map[string]item{}, caFingerprints: defaultCAFingerprints}
 	for name, c := range s.byColl {
 		cc := *c
 		cc.items = clone(c.items).([]item)
@@ -870,6 +898,13 @@ func (s *server) createItem(wd *world, name string, op *oas.Operation, r *fakes.
 	}
 	if s.hasProperty(name, "etag") {
 		stored["etag"] = fmt.Sprintf(`"c%d"`, wd.seq)
+	}
+	if name == "enrollment-tokens" && len(wd.caFingerprints) > 0 {
+		fps := make([]any, len(wd.caFingerprints))
+		for i, fp := range wd.caFingerprints {
+			fps[i] = fp
+		}
+		stored["ca_fingerprints"] = fps
 	}
 	c := wd.colls[name]
 	c.items = append(c.items, stored)

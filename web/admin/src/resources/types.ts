@@ -128,6 +128,8 @@ export interface ResourceDef<T = Record<string, unknown>> {
   filters?: readonly FilterDef[];
   /** Create returns a one-time secret in `token` that is shown once. */
   issuesToken?: boolean;
+  /** More content of the dialog that shows the one-time token, for the created item (for example the CA pin). */
+  issuedExtra?: (item: T) => ReactNode;
   /** Delete needs If-Match (mutable resources, IF-1). */
   deleteIfMatch?: boolean;
   /** Label of the delete button (for example "Revoke"). */
