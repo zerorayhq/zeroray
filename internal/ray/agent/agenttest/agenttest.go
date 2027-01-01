@@ -258,7 +258,9 @@ type Enroll struct {
 	Enrolls    int
 	Renewals   int
 	RevokedIDs map[string]bool
-	rogue      *PKI // issues renewals instead of pki, see SetRogueIssuer
+	rogue      *PKI          // issues renewals instead of pki, see SetRogueIssuer
+	renewAfter time.Duration // see SetEnrollRenewAfter
+	switched   *PKI          // issues renewals instead of pki, see SetSwitchedIssuer
 	// enrollment response overrides, see SetEnrollResponse
 	enrollIssuer    *PKI
 	enrollBundle    []byte
@@ -281,6 +283,34 @@ func (e *Enroll) AddToken(token string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.tokens[token] = true
+}
+
+// SetSwitchedIssuer makes the fake issue renewals from p as a control
+// plane after a root switch does: the issued certificate becomes the ray's
+// newest and supersedes the previous one, so a renewal with that one is
+// refused afterwards, also when the ray refused the new certificate.
+// Renewals still authenticate against the fake's PKI pool, so add p's root
+// to it.
+func (e *Enroll) SetSwitchedIssuer(p *PKI) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.switched = p
+}
+
+// SetEnrollRenewAfter makes every later enrollment response set
+// renew_after d from now (d may be negative); renewal responses keep two
+// thirds of the lifetime. Zero restores that for enrollments too.
+func (e *Enroll) SetEnrollRenewAfter(d time.Duration) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.renewAfter = d
+}
+
+func (e *Enroll) renewAfterOf(cert *x509.Certificate, enrollment bool) time.Time {
+	if enrollment && e.renewAfter != 0 {
+		return time.Now().Add(e.renewAfter)
+	}
+	return cert.NotBefore.Add(cert.NotAfter.Sub(cert.NotBefore) * 2 / 3)
 }
 
 // SetRogueIssuer makes the fake answer renewals with certificates and a CA
@@ -389,8 +419,11 @@ func (e *Enroll) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if e.enrollIssuer != nil && status == http.StatusCreated {
 		issuer = e.enrollIssuer
 	}
+	if e.switched != nil && status != http.StatusCreated {
+		issuer = e.switched
+	}
 	cert := issuer.IssueRay(e.t, csr.PublicKey, rayID, e.Lifetime)
-	if issuer == e.pki {
+	if issuer == e.pki || issuer == e.switched {
 		e.newest[rayID] = cert.SerialNumber
 		e.CredKeys[rayID] = credPub
 	}
@@ -402,7 +435,7 @@ func (e *Enroll) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"certificate_pem": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})),
 		"ca_bundle_pem":   string(bundle),
 		"not_after":       cert.NotAfter.UTC().Format(time.RFC3339),
-		"renew_after":     cert.NotBefore.Add(cert.NotAfter.Sub(cert.NotBefore) * 2 / 3).UTC().Format(time.RFC3339),
+		"renew_after":     e.renewAfterOf(cert, status == http.StatusCreated).UTC().Format(time.RFC3339),
 	}
 	if status == http.StatusCreated {
 		resp["ray_id"] = rayID

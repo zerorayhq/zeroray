@@ -3,10 +3,12 @@ package agent
 import (
 	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	tunnelv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/tunnel/v1"
@@ -16,55 +18,94 @@ import (
 // Early renewal after a root switch (FR-CRT-05, ADR-0047 decision 7,
 // ADR-0094 decision 3, ADR-0095).
 //
-// A root switch is a signed root rotation whose phase this ray applies for
-// the first time as SWITCHED or RETIRED: from then on the control plane
-// issues from its new root. If the ray's own certificate does not chain to
-// that root, the state records the switch in root-switch.json, persisted
-// like the anchors, and wakes RootSwitched. The ray then renews at once,
-// with jitter (cmd/ray renewLoop), instead of at renew_after, so that a
-// forced retirement of the previous root after an emergency rotation does
-// not strand it. The record survives a restart and is cleared with
-// ClearRootSwitch once a renewal succeeded.
+// A root switch is a signed root rotation that this ray applies for the
+// first time as SWITCHED or RETIRED: from then on the control plane issues
+// from its new root. If the ray's certificate chains to none of the roots
+// switched to in one TrustUpdate, the state records the switch in
+// root-switch.json with the time the early renewal is due (now plus
+// SwitchDelay), persisted like the anchors, and wakes TrustChanged. A
+// switch recorded while one is pending adds its roots but keeps the due
+// time, so a stream of switches cannot postpone the renewal. The record
+// survives a restart and is cleared with ClearRootSwitch.
+//
+// A renewal whose certificate does not chain to the anchors yet, because
+// the control plane switched before the ray applied the switch, is kept in
+// renewal-pending.json instead of being discarded: the control plane has
+// superseded the previous certificate, so a retry with it would be refused.
+// AdoptPendingRenewal stores it once a signed root rotation has added its
+// root.
 
-const rootSwitchFile = "root-switch.json"
+const (
+	rootSwitchFile     = "root-switch.json"
+	pendingRenewalFile = "renewal-pending.json"
+)
 
-// unknownSwitchRoot stands for the root of a damaged root-switch.json: the
-// switch stays pending, so the ray still renews early once.
+// unknownSwitchRoot stands for the roots of an unreadable or damaged
+// root-switch.json: the switch stays pending, so the ray still renews early
+// once.
 const unknownSwitchRoot = "unknown"
 
-// rootSwitchRecord is the content of root-switch.json.
-type rootSwitchRecord struct {
-	// Root is the fingerprint of the root switched to.
-	Root string `json:"root"`
-	// SeenAt is when the ray applied the switch.
+// ErrRenewalPending is returned by Renew when the control plane issued a
+// certificate that does not chain to the trust anchors yet. The state keeps
+// it (AdoptPendingRenewal); it wraps ErrUntrustedCertificate.
+var ErrRenewalPending = errors.New("agent: renewed certificate kept until a signed root rotation adds its root")
+
+// errNotChained marks a renewed certificate that does not chain to the
+// anchors held.
+var errNotChained = errors.New("agent: renewed certificate does not chain to the trust anchors")
+
+// RootSwitch is a recorded root switch.
+type RootSwitch struct {
+	// Roots are the fingerprints of the roots switched to.
+	Roots []string `json:"roots"`
+	// SeenAt is when the ray first applied a switch of this record.
 	SeenAt time.Time `json:"seen_at"`
+	// DueAt is when the early renewal is due.
+	DueAt time.Time `json:"due_at"`
+	// Gen counts the switches merged into the record; ClearRootSwitch
+	// clears only the generation it was given.
+	Gen uint64 `json:"gen"`
 }
 
-// RootSwitch returns the root a recorded switch moved to while the ray's
-// certificate was from another root, and whether such a switch is pending.
-func (s *State) RootSwitch() (root string, pending bool) {
+// Has reports whether root is one of the roots switched to.
+func (r RootSwitch) Has(root string) bool { return root != "" && slices.Contains(r.Roots, root) }
+
+// RootSwitchPending returns the recorded root switch, if one is pending.
+func (s *State) RootSwitchPending() (RootSwitch, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.switchRoot, s.switchRoot != ""
+	if s.switchRec == nil {
+		return RootSwitch{}, false
+	}
+	r := *s.switchRec
+	r.Roots = slices.Clone(r.Roots)
+	return r, true
 }
 
-// RootSwitched is woken (a buffered channel of one) whenever a root switch
-// is recorded.
-func (s *State) RootSwitched() <-chan struct{} { return s.switchCh }
+// TrustChanged is woken (a buffered channel of one) whenever the trust
+// anchors change or a root switch is recorded.
+func (s *State) TrustChanged() <-chan struct{} { return s.trustCh }
 
-// ClearRootSwitch removes the record of a switch to root, if that is the
-// pending one; a switch recorded since for another root stays. A record
+func (s *State) wakeTrust() {
+	select {
+	case s.trustCh <- struct{}{}:
+	default:
+	}
+}
+
+// ClearRootSwitch removes the record of a root switch if it is still at
+// generation gen; a switch merged into it since stays pending. A record
 // that cannot be removed from disk is cleared in memory and costs one more
 // renewal after a restart.
-func (s *State) ClearRootSwitch(root string) {
+func (s *State) ClearRootSwitch(gen uint64) {
 	s.trustMu.Lock()
 	defer s.trustMu.Unlock()
 	s.mu.Lock()
-	if s.switchRoot != root {
+	if s.switchRec == nil || s.switchRec.Gen != gen {
 		s.mu.Unlock()
 		return
 	}
-	s.switchRoot = ""
+	s.switchRec = nil
 	s.mu.Unlock()
 	_ = os.Remove(filepath.Join(s.Dir, rootSwitchFile))
 }
@@ -79,6 +120,14 @@ func (s *State) CertificateRoot() string {
 		return ""
 	}
 	return chainRoot(cert.Certificate, anchors)
+}
+
+// Notes returns what Load found and set aside without failing, such as a
+// damaged root-switch.json, for the caller to log.
+func (s *State) Notes() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return slices.Clone(s.notes)
 }
 
 // chainRoot returns the fingerprint of the anchor that the chain (DER, leaf
@@ -111,42 +160,58 @@ func chainRoot(chain [][]byte, anchors *raytrust.Anchors) string {
 	return raytrust.Fingerprint(chains[0][len(chains[0])-1].Raw)
 }
 
-// switchedTo returns the root that next switches to for the first time,
-// compared with cur: a root applied as SWITCHED or RETIRED in next that cur
-// had not applied in either phase. With several, the one applied with the
-// latest issued_at. A repeated or re-signed message of a phase already
-// applied is no switch.
-func switchedTo(cur, next *raytrust.Anchors) string {
+// switchedTo returns the roots that next switches to for the first time,
+// compared with cur: roots applied as SWITCHED or RETIRED in next that cur
+// had not applied in either phase. A repeated or re-signed message of a
+// phase already applied is no switch. The order is not meaningful.
+func switchedTo(cur, next *raytrust.Anchors) []string {
 	switched := func(p tunnelv1.RootRotationPhase) bool {
 		return p == tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_SWITCHED || p == tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_RETIRED
 	}
-	root, latest := "", time.Time{}
+	var roots []string
 	for fp, ap := range next.Applied {
-		if !switched(ap.Phase) || (cur != nil && switched(cur.Applied[fp].Phase)) {
-			continue
-		}
-		if root == "" || ap.IssuedAt.After(latest) {
-			root, latest = fp, ap.IssuedAt
+		if switched(ap.Phase) && (cur == nil || !switched(cur.Applied[fp].Phase)) {
+			roots = append(roots, fp)
 		}
 	}
-	return root
+	slices.Sort(roots)
+	return roots
 }
 
-// noteRootSwitch records a switch from cur to next if it leaves the ray's
-// certificate on another root. Called with trustMu held, after next is
-// persisted and set.
+// noteRootSwitch records a switch from cur to next if the ray's certificate
+// chains to none of the roots switched to. Called with trustMu held, after
+// next is persisted and set.
 func (s *State) noteRootSwitch(cur, next *raytrust.Anchors, now time.Time) error {
-	root := switchedTo(cur, next)
-	if root == "" {
+	roots := switchedTo(cur, next)
+	if len(roots) == 0 {
 		return nil
 	}
 	s.mu.RLock()
-	cert := s.cert
+	cert, prev := s.cert, s.switchRec
 	s.mu.RUnlock()
-	if cert != nil && chainRoot(cert.Certificate, next) == root {
+	if cert != nil && slices.Contains(roots, chainRoot(cert.Certificate, next)) {
 		return nil
 	}
-	raw, err := json.Marshal(&rootSwitchRecord{Root: root, SeenAt: now.UTC()})
+	var rec RootSwitch
+	if prev != nil {
+		// Merged: the due time stays, so repeated switches (ADR-0094
+		// decision 3.10) cannot postpone the renewal.
+		rec = *prev
+		rec.Roots = slices.Clone(prev.Roots)
+		for _, r := range roots {
+			if !slices.Contains(rec.Roots, r) {
+				rec.Roots = append(rec.Roots, r)
+			}
+		}
+		rec.Gen++
+	} else {
+		var delay time.Duration
+		if s.SwitchDelay != nil {
+			delay = s.SwitchDelay()
+		}
+		rec = RootSwitch{Roots: roots, SeenAt: now.UTC(), DueAt: now.Add(delay).UTC(), Gen: s.switchGen + 1}
+	}
+	raw, err := json.Marshal(&rec)
 	if err != nil {
 		return err
 	}
@@ -154,28 +219,172 @@ func (s *State) noteRootSwitch(cur, next *raytrust.Anchors, now time.Time) error
 		return fmt.Errorf("agent: record root switch: %w", err)
 	}
 	s.mu.Lock()
-	s.switchRoot = root
+	s.switchRec, s.switchGen = &rec, rec.Gen
 	s.mu.Unlock()
-	select {
-	case s.switchCh <- struct{}{}:
-	default:
-	}
 	return nil
 }
 
-// loadRootSwitch reads root-switch.json; a missing file is no switch.
-func (s *State) loadRootSwitch() (string, error) {
-	raw, err := os.ReadFile(filepath.Join(s.Dir, rootSwitchFile)) // #nosec G304 -- path inside the ray's own state directory.
+// loadRootSwitch reads root-switch.json. A missing file is no switch; an
+// unreadable or damaged one is a switch to unknown roots that is due now,
+// noted for the log, so it never blocks the start.
+func (s *State) loadRootSwitch(now time.Time) (*RootSwitch, string) {
+	path := filepath.Join(s.Dir, rootSwitchFile)
+	raw, err := os.ReadFile(path) // #nosec G304 -- path inside the ray's own state directory.
 	if errors.Is(err, os.ErrNotExist) {
-		return "", nil
+		return nil, ""
+	}
+	rec := &RootSwitch{}
+	if err == nil {
+		err = json.Unmarshal(raw, rec)
+	}
+	if err == nil && len(rec.Roots) == 0 {
+		err = errors.New("no root")
 	}
 	if err != nil {
-		return "", fmt.Errorf("agent: root switch record: %w", err)
+		_ = os.RemoveAll(path)
+		return &RootSwitch{Roots: []string{unknownSwitchRoot}, SeenAt: now.UTC(), DueAt: now.UTC(), Gen: 1},
+			fmt.Sprintf("root-switch.json unreadable (%v); renewing early once", err)
 	}
-	rec := &rootSwitchRecord{}
-	if err := json.Unmarshal(raw, rec); err != nil || rec.Root == "" {
-		// A damaged record only costs one early renewal.
-		return unknownSwitchRoot, nil //nolint:nilerr // see above
+	return rec, ""
+}
+
+// pendingRenewal is the content of renewal-pending.json.
+type pendingRenewal struct {
+	CertificatePEM   string    `json:"certificate_pem"`
+	KeyPEM           string    `json:"key_pem"`
+	CredentialKeyPEM string    `json:"credential_key_pem"`
+	CABundlePEM      string    `json:"ca_bundle_pem"`
+	NotAfter         time.Time `json:"not_after"`
+	RenewAfter       time.Time `json:"renew_after"`
+}
+
+// HasPendingRenewal reports whether a renewed certificate waits for its
+// root (ErrRenewalPending).
+func (s *State) HasPendingRenewal() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.pending != nil
+}
+
+// keepPending persists a renewal whose certificate does not chain to the
+// anchors yet; a newer one replaces it.
+func (s *State) keepPending(iss *Issued) error {
+	keyDER, err := x509.MarshalPKCS8PrivateKey(iss.Key)
+	if err != nil {
+		return err
 	}
-	return rec.Root, nil
+	credDER, err := x509.MarshalPKCS8PrivateKey(iss.CredentialKey)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(&pendingRenewal{
+		CertificatePEM:   string(iss.CertPEM),
+		KeyPEM:           string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})),
+		CredentialKeyPEM: string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: credDER})),
+		CABundlePEM:      string(iss.CAPEM),
+		NotAfter:         iss.NotAfter, RenewAfter: iss.RenewAfter,
+	})
+	if err != nil {
+		return err
+	}
+	if err := writeFileAtomic(filepath.Join(s.Dir, pendingRenewalFile), raw); err != nil {
+		return fmt.Errorf("agent: keep pending renewal: %w", err)
+	}
+	s.mu.Lock()
+	s.pending = iss
+	s.mu.Unlock()
+	return nil
+}
+
+// dropPending forgets a pending renewal.
+func (s *State) dropPending() {
+	s.mu.Lock()
+	s.pending = nil
+	s.mu.Unlock()
+	_ = os.Remove(filepath.Join(s.Dir, pendingRenewalFile))
+}
+
+// loadPending reads renewal-pending.json; a damaged file is dropped and
+// noted.
+func (s *State) loadPending() (*Issued, string) {
+	path := filepath.Join(s.Dir, pendingRenewalFile)
+	raw, err := os.ReadFile(path) // #nosec G304 -- path inside the ray's own state directory.
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ""
+	}
+	iss, perr := func() (*Issued, error) {
+		if err != nil {
+			return nil, err
+		}
+		p := &pendingRenewal{}
+		if err := json.Unmarshal(raw, p); err != nil {
+			return nil, err
+		}
+		key, err := parseECKey([]byte(p.KeyPEM))
+		if err != nil {
+			return nil, err
+		}
+		cred, err := parseCredKey([]byte(p.CredentialKeyPEM))
+		if err != nil {
+			return nil, err
+		}
+		return &Issued{Key: key, CredentialKey: cred, CertPEM: []byte(p.CertificatePEM), CAPEM: []byte(p.CABundlePEM),
+			NotAfter: p.NotAfter, RenewAfter: p.RenewAfter}, nil
+	}()
+	if perr != nil {
+		_ = os.RemoveAll(path)
+		return nil, fmt.Sprintf("renewal-pending.json unreadable (%v); dropped", perr)
+	}
+	return iss, ""
+}
+
+// AdoptPendingRenewal stores the pending renewal once its certificate
+// chains to the trust anchors and reports whether it did. A pending
+// certificate that has expired is dropped.
+func (s *State) AdoptPendingRenewal(now time.Time) (bool, error) {
+	s.mu.RLock()
+	iss, anchors := s.pending, s.anchors
+	s.mu.RUnlock()
+	if iss == nil || anchors == nil {
+		return false, nil
+	}
+	chain, leaf, err := pemChain(iss.CertPEM)
+	if err != nil {
+		s.dropPending()
+		return false, fmt.Errorf("agent: pending renewal: %w", err)
+	}
+	if now.After(leaf.NotAfter) {
+		s.dropPending()
+		return false, errors.New("agent: pending renewal expired before its root was added")
+	}
+	if chainRoot(chain, anchors) == "" {
+		return false, nil
+	}
+	if err := s.Store(nil, iss, now); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func pemChain(certPEM []byte) ([][]byte, *x509.Certificate, error) {
+	var chain [][]byte
+	rest := certPEM
+	for {
+		var b *pem.Block
+		b, rest = pem.Decode(rest)
+		if b == nil {
+			break
+		}
+		if b.Type == "CERTIFICATE" {
+			chain = append(chain, b.Bytes)
+		}
+	}
+	if len(chain) == 0 {
+		return nil, nil, errors.New("no certificate")
+	}
+	leaf, err := x509.ParseCertificate(chain[0])
+	if err != nil {
+		return nil, nil, err
+	}
+	return chain, leaf, nil
 }

@@ -2,8 +2,10 @@ package agent_test
 
 import (
 	"crypto/sha256"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,14 +24,18 @@ func apply(t *testing.T, st *agent.State, ms ...*commonv1.SignedMessage) {
 	}
 }
 
+// switchPending returns the recorded roots, joined, or "".
 func switchPending(st *agent.State) string {
-	root, _ := st.RootSwitch()
-	return root
+	sw, ok := st.RootSwitchPending()
+	if !ok {
+		return ""
+	}
+	return strings.Join(sw.Roots, ",")
 }
 
 func woken(st *agent.State) bool {
 	select {
-	case <-st.RootSwitched():
+	case <-st.TrustChanged():
 		return true
 	default:
 		return false
@@ -53,19 +59,20 @@ func TestRootSwitchRecorded_FR_CRT_05(t *testing.T) {
 			next := agenttest.NewPKI(t)
 			at := time.Now().Add(-time.Minute)
 			apply(t, h.state, h.pki.RootRotation(t, next, published, at.Add(-time.Hour), h.pki))
-			if root := switchPending(h.state); root != "" || woken(h.state) {
+			if root := switchPending(h.state); root != "" {
 				t.Fatalf("PUBLISHED recorded a root switch to %q", root)
 			}
-			sw := h.pki.RootRotation(t, next, switched, at, h.pki)
+			_ = woken(h.state) // the anchors changed
+			msg := h.pki.RootRotation(t, next, switched, at, h.pki)
 			if emergency {
-				sw = h.pki.EmergencySwitch(t, next, at, h.pki)
+				msg = h.pki.EmergencySwitch(t, next, at, h.pki)
 			}
-			apply(t, h.state, sw)
+			apply(t, h.state, msg)
 			if root := switchPending(h.state); root != next.Fingerprint() {
 				t.Fatalf("pending root switch %q, want the new root %s", root, next.Fingerprint())
 			}
 			if !woken(h.state) {
-				t.Fatal("RootSwitched not woken")
+				t.Fatal("TrustChanged not woken")
 			}
 			if got := h.state.CertificateRoot(); got != h.pki.Fingerprint() {
 				t.Fatalf("certificate root %q, want the enrollment root", got)
@@ -83,11 +90,12 @@ func TestRootSwitchRecorded_FR_CRT_05(t *testing.T) {
 				t.Fatalf("after a restart the pending root switch is %q", root)
 			}
 
-			h.state.ClearRootSwitch(agenttest.NewPKI(t).Fingerprint())
+			sw, _ := h.state.RootSwitchPending()
+			h.state.ClearRootSwitch(sw.Gen + 1)
 			if switchPending(h.state) == "" {
-				t.Fatal("clearing another root cleared the pending switch")
+				t.Fatal("clearing another generation cleared the pending switch")
 			}
-			h.state.ClearRootSwitch(next.Fingerprint())
+			h.state.ClearRootSwitch(sw.Gen)
 			if root := switchPending(h.state); root != "" {
 				t.Fatalf("still pending after clearing: %q", root)
 			}
@@ -120,7 +128,7 @@ func TestRootSwitchToOwnRoot_FR_CRT_05(t *testing.T) {
 		t.Fatalf("certificate root %q, want the new root", got)
 	}
 	apply(t, h.state, h.pki.RootRotation(t, next, switched, at, h.pki))
-	if root := switchPending(h.state); root != "" || woken(h.state) {
+	if root := switchPending(h.state); root != "" {
 		t.Fatalf("a switch to the certificate's own root was recorded: %q", root)
 	}
 }
@@ -160,5 +168,159 @@ func TestEnrollmentClearsRootSwitch_FR_CRT_05(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(h.state.Dir, "root-switch.json")); !os.IsNotExist(err) {
 		t.Fatalf("root-switch.json after a new enrollment: %v", err)
+	}
+}
+
+// TestRootSwitchMerged_FR_CRT_05 covers switches recorded while one is
+// pending (FR-CRT-05, ADR-0095): the roots are added, the due time drawn
+// at the first switch stays (also after a restart), and clearing the
+// generation taken before the second switch, as a renewal that was in
+// flight during it does, leaves the switch pending. Roots switched to in
+// one update are all recorded, whatever their issued_at order.
+func TestRootSwitchMerged_FR_CRT_05(t *testing.T) {
+	h := enrolledHarness(t)
+	h.state.SwitchDelay = func() time.Duration { return time.Hour }
+	n1, n2, n3 := agenttest.NewPKI(t), agenttest.NewPKI(t), agenttest.NewPKI(t)
+	at := time.Now().Add(-10 * time.Minute)
+	apply(t, h.state, h.pki.RootRotation(t, n1, switched, at, h.pki))
+	first, ok := h.state.RootSwitchPending()
+	if !ok || !first.Has(n1.Fingerprint()) {
+		t.Fatalf("first switch %+v", first)
+	}
+	if d := time.Until(first.DueAt); d < 50*time.Minute || d > time.Hour {
+		t.Fatalf("due in %s, want the drawn delay of 1h", d)
+	}
+	h.state.SwitchDelay = func() time.Duration { return 0 }
+	// Two roots in one update, the later one issued first.
+	apply(t, h.state, h.pki.RootRotation(t, n3, switched, at.Add(2*time.Minute), h.pki), h.pki.RootRotation(t, n2, switched, at.Add(time.Minute), h.pki))
+	merged, _ := h.state.RootSwitchPending()
+	if !merged.Has(n1.Fingerprint()) || !merged.Has(n2.Fingerprint()) || !merged.Has(n3.Fingerprint()) {
+		t.Fatalf("merged roots %v, want all three", merged.Roots)
+	}
+	if !merged.DueAt.Equal(first.DueAt) || !merged.SeenAt.Equal(first.SeenAt) {
+		t.Fatalf("a later switch moved the due time from %s to %s", first.DueAt, merged.DueAt)
+	}
+	if merged.Gen == first.Gen {
+		t.Fatal("generation not advanced by the merge")
+	}
+	h.state.ClearRootSwitch(first.Gen)
+	if _, ok := h.state.RootSwitchPending(); !ok {
+		t.Fatal("clearing the generation of an in-flight renewal dropped a later switch")
+	}
+	st2, _ := agent.OpenState(h.state.Dir)
+	if err := st2.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := st2.RootSwitchPending(); !ok || !got.DueAt.Equal(first.DueAt) {
+		t.Fatalf("after a restart %+v, want the due time %s kept", got, first.DueAt)
+	}
+	mode(t, filepath.Join(h.state.Dir, "root-switch.json"))
+}
+
+// mode checks that path has mode 0600.
+func mode(t *testing.T, path string) {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("%s has mode %v, want 0600", filepath.Base(path), fi.Mode().Perm())
+	}
+}
+
+// TestRootSwitchUnreadableRecord_FR_CRT_05: a damaged or unreadable
+// root-switch.json does not block the start; it counts as a switch to
+// unknown roots that is due now, and Load notes it for the log.
+func TestRootSwitchUnreadableRecord_FR_CRT_05(t *testing.T) {
+	for name, spoil := range map[string]func(path string) error{
+		"damaged":    func(p string) error { return os.WriteFile(p, []byte("{"), 0o600) },
+		"unreadable": func(p string) error { return os.Mkdir(p, 0o700) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := enrolledHarness(t)
+			if err := spoil(filepath.Join(h.state.Dir, "root-switch.json")); err != nil {
+				t.Fatal(err)
+			}
+			st, _ := agent.OpenState(h.state.Dir)
+			if err := st.Load(); err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			sw, ok := st.RootSwitchPending()
+			if !ok || time.Until(sw.DueAt) > 0 {
+				t.Fatalf("switch %+v, want one due now", sw)
+			}
+			if n := st.Notes(); len(n) != 1 || !strings.Contains(n[0], "root-switch.json") {
+				t.Fatalf("notes %v", n)
+			}
+			st.ClearRootSwitch(sw.Gen)
+			if _, ok := st.RootSwitchPending(); ok {
+				t.Fatal("not cleared")
+			}
+		})
+	}
+}
+
+// TestPendingRenewal_FR_CRT_05 covers a renewal that the control plane
+// answered from a root the ray does not hold yet, as when its regular
+// renewal falls between rotate-ca -emergency and the TrustUpdate: the
+// certificate and its keys are kept (mode 0600, across a restart) instead
+// of being discarded, since the previous certificate is superseded, and
+// adopted once the signed SWITCHED adds the root (FR-CRT-05, NFR-SEC-03).
+func TestPendingRenewal_FR_CRT_05(t *testing.T) {
+	h := enrolledHarness(t)
+	next := agenttest.NewPKI(t)
+	h.enroll.SetRogueIssuer(next)
+	defer h.enroll.SetRogueIssuer(nil)
+	err := h.enroller().Renew(t.Context(), h.state, time.Now())
+	if !errors.Is(err, agent.ErrRenewalPending) || !errors.Is(err, agent.ErrUntrustedCertificate) {
+		t.Fatalf("renewal from an unknown root: %v, want ErrRenewalPending", err)
+	}
+	if !h.state.HasPendingRenewal() || h.state.CertificateRoot() != h.pki.Fingerprint() {
+		t.Fatal("the renewal was not kept, or it replaced the certificate")
+	}
+	mode(t, filepath.Join(h.state.Dir, "renewal-pending.json"))
+
+	st, _ := agent.OpenState(h.state.Dir)
+	if err := st.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if !st.HasPendingRenewal() {
+		t.Fatal("the pending renewal did not survive a restart")
+	}
+	if ok, err := st.AdoptPendingRenewal(time.Now()); ok || err != nil {
+		t.Fatalf("adopted before its root was added: %v %v", ok, err)
+	}
+	apply(t, st, h.pki.RootRotation(t, next, switched, time.Now().Add(-time.Minute), h.pki))
+	if ok, err := st.AdoptPendingRenewal(time.Now()); !ok || err != nil {
+		t.Fatalf("not adopted after the switch: %v %v", ok, err)
+	}
+	if got := st.CertificateRoot(); got != next.Fingerprint() {
+		t.Fatalf("certificate root %q, want the new root", got)
+	}
+	if st.HasPendingRenewal() {
+		t.Fatal("still pending after adoption")
+	}
+	if _, err := os.Stat(filepath.Join(h.state.Dir, "renewal-pending.json")); !os.IsNotExist(err) {
+		t.Fatalf("renewal-pending.json after adoption: %v", err)
+	}
+}
+
+// TestPendingRenewalDamaged_FR_CRT_05: a damaged renewal-pending.json is
+// dropped and noted; it does not block the start.
+func TestPendingRenewalDamaged_FR_CRT_05(t *testing.T) {
+	h := enrolledHarness(t)
+	if err := os.WriteFile(filepath.Join(h.state.Dir, "renewal-pending.json"), []byte(`{"key_pem":"x"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := agent.OpenState(h.state.Dir)
+	if err := st.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if st.HasPendingRenewal() {
+		t.Fatal("damaged pending renewal kept")
+	}
+	if n := st.Notes(); len(n) != 1 || !strings.Contains(n[0], "renewal-pending.json") {
+		t.Fatalf("notes %v", n)
 	}
 }

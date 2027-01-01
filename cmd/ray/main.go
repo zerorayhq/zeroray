@@ -251,6 +251,7 @@ func newRay(s Settings, log *slog.Logger) (*ray, error) {
 	if err != nil {
 		return nil, err
 	}
+	st.SwitchDelay = rootSwitchDelay
 	return &ray{s: s, log: log, state: st, roots: roots}, nil
 }
 
@@ -302,6 +303,9 @@ func (c *ray) enroll(ctx context.Context) error {
 	}
 	err := c.state.Load()
 	if err == nil {
+		for _, n := range c.state.Notes() {
+			c.log.Warn("state directory: " + n)
+		}
 		return nil
 	}
 	if !errors.Is(err, agent.ErrNotEnrolled) {
@@ -428,87 +432,196 @@ func (c *ray) runResult(err error) error {
 }
 
 // renewLoop renews the certificate from renew_after on (two thirds of the
-// lifetime, FR-CON-02), retrying with backoff until it succeeds or the
-// renewal is refused for good. After a root switch that leaves the
-// certificate on another root it renews early, after a jittered delay
-// (FR-CRT-05, ADR-0095).
+// lifetime, FR-CON-02), retrying with backoff. After a root switch that
+// leaves the certificate on another root it renews early, at the due time
+// of the recorded switch (FR-CRT-05, ADR-0095). Before a renewal it waits,
+// for a bounded time, until a tunnel has delivered the data plane's trust
+// state, so that a ray that was offline applies a root switch before it
+// asks for a certificate from the new root. A renewed certificate from a
+// root the ray does not hold yet is kept until a signed root rotation adds
+// that root; the loop then adopts it instead of renewing again.
 func (c *ray) renewLoop(ctx context.Context) {
 	backoff := 30 * time.Second
-	// early is when to renew because of a pending root switch
-	// (FR-CRT-05), earlyRoot the root it is for; zero without one.
-	var early time.Time
-	var earlyRoot string
-	for {
-		wait := time.Until(c.state.Identity().RenewAfter)
-		root, switched := c.state.RootSwitch()
-		if switched {
-			if root != earlyRoot {
-				early, earlyRoot = time.Now().Add(rootSwitchDelay()), root
-				c.log.Info("root switch leaves the certificate on another root; renewing early",
-					"root", root, "in", time.Until(early).Round(time.Second).String())
-			}
-			wait = min(wait, time.Until(early))
-		} else {
-			early, earlyRoot = time.Time{}, ""
+	pendingRetry := pendingRetryMin
+	var lastEarly time.Time
+	blocked := false // the control plane refused a renewal for good
+	for ctx.Err() == nil {
+		now := time.Now()
+		if sw, ok := c.state.RootSwitchPending(); ok && sw.Has(c.state.CertificateRoot()) {
+			c.state.ClearRootSwitch(sw.Gen)
 		}
-		if wait > 0 {
-			timer := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-c.state.RootSwitched():
-				timer.Stop()
+		if c.state.HasPendingRenewal() {
+			adopted, err := c.state.AdoptPendingRenewal(now)
+			if err != nil {
+				c.log.Warn("pending renewed certificate dropped", "error", err)
+			}
+			if adopted {
+				c.log.Info("pending renewed certificate adopted after a root rotation added its root",
+					"not_after", c.state.Identity().NotAfter, "certificate_root", c.state.CertificateRoot())
+				c.renewed()
+				backoff, pendingRetry, blocked = 30*time.Second, pendingRetryMin, false
 				continue
-			case <-timer.C:
 			}
 		}
+		var wait time.Duration
+		var early, retrying, forever bool
+		switch {
+		case c.state.HasPendingRenewal() && blocked:
+			// Only a signed root rotation can help now.
+			forever = true
+		case c.state.HasPendingRenewal():
+			// Also retry a renewal from time to time: the pending
+			// certificate may come from a data plane that is not honest.
+			wait, retrying = pendingRetry, true
+		case blocked:
+			c.log.Error("certificate renewal refused; the ray keeps its certificate until it expires")
+			return
+		default:
+			wait = time.Until(c.state.Identity().RenewAfter)
+			if sw, ok := c.state.RootSwitchPending(); ok {
+				due := sw.DueAt
+				if !lastEarly.IsZero() {
+					due = later(due, lastEarly.Add(minEarlyRenewalInterval))
+				}
+				if d := time.Until(due); d < wait {
+					wait, early = d, true
+				}
+			}
+		}
+		if forever {
+			c.sleepOrTrust(ctx, -1)
+			continue
+		}
+		if wait > 0 && !c.sleepOrTrust(ctx, wait) {
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if early {
+			sw, _ := c.state.RootSwitchPending()
+			c.log.Info("root switch leaves the certificate on another root; renewing early",
+				"roots", sw.Roots, "seen_at", sw.SeenAt, "certificate_root", c.state.CertificateRoot())
+			lastEarly = time.Now()
+		}
+		c.waitTrustSynced(ctx, trustSyncWait)
+		sw, switched := c.state.RootSwitchPending()
 		err := c.enroller().Renew(ctx, c.state, time.Now())
 		if err == nil {
 			c.log.Info("certificate renewed", "not_after", c.state.Identity().NotAfter)
 			if switched {
-				// Cleared even when the certificate is still not from the
-				// switched-to root, so that this does not loop; a switch
-				// recorded during the renewal stays pending.
-				if got := c.state.CertificateRoot(); got != root {
-					c.log.Warn("renewed certificate is not from the switched-to root", "root", root, "certificate_root", got)
+				if got := c.state.CertificateRoot(); !sw.Has(got) {
+					// Cleared all the same, so that this does not loop; a
+					// switch recorded during the renewal stays pending.
+					c.log.Warn("renewed certificate is not from the switched-to root", "roots", sw.Roots, "certificate_root", got)
 				}
-				c.state.ClearRootSwitch(root)
+				c.state.ClearRootSwitch(sw.Gen)
 			}
-			// Move the tunnels to the renewed certificate make-before-break:
-			// the control plane accepts a superseded certificate only
-			// briefly for signed reports (ADR-0050 decision 5).
-			c.mu.Lock()
-			client := c.client
-			c.mu.Unlock()
-			if client != nil {
-				client.Rotate()
-			}
-			backoff = 30 * time.Second
+			c.renewed()
+			backoff, pendingRetry, blocked = 30*time.Second, pendingRetryMin, false
 			continue
 		}
 		var ee *agent.EnrollError
-		if errors.Is(err, agent.ErrUntrustedCertificate) || (errors.As(err, &ee) && ee.Permanent()) {
+		switch {
+		case errors.Is(err, agent.ErrRenewalPending):
+			c.log.Warn("renewed certificate is from a root the ray does not hold yet; keeping it until a signed root rotation adds that root", "error", err)
+			if retrying {
+				pendingRetry = min(pendingRetry*2, pendingRetryMax)
+			}
+		case errors.Is(err, agent.ErrUntrustedCertificate) || (errors.As(err, &ee) && ee.Permanent()):
 			c.log.Error("certificate renewal refused", "error", err)
-			return
+			blocked = true
+		default:
+			c.log.Warn("certificate renewal failed, retrying", "error", err)
+			c.sleepOrTrust(ctx, backoff)
+			backoff = min(backoff*2, 15*time.Minute)
 		}
-		c.log.Warn("certificate renewal failed, retrying", "error", err)
+	}
+}
+
+// renewed moves the tunnels to the renewed certificate make-before-break:
+// the control plane accepts a superseded certificate only briefly for
+// signed reports (ADR-0050 decision 5).
+func (c *ray) renewed() {
+	c.mu.Lock()
+	client := c.client
+	c.mu.Unlock()
+	if client != nil {
+		client.Rotate()
+	}
+}
+
+// sleepOrTrust waits d (forever when d < 0) and reports true; it returns
+// false early when the context ends or the trust state changes.
+func (c *ray) sleepOrTrust(ctx context.Context, d time.Duration) bool {
+	var timeout <-chan time.Time
+	if d >= 0 {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		timeout = timer.C
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-c.state.TrustChanged():
+		return false
+	case <-timeout:
+		return true
+	}
+}
+
+// waitTrustSynced waits, at most max, until a tunnel has received the data
+// plane's initial revocation list. The data plane sends the trust update
+// before it, and the tunnel applies frames in order, so by then the ray
+// holds every root rotation the data plane had (ADR-0094 decision 3.6).
+func (c *ray) waitTrustSynced(ctx context.Context, max time.Duration) {
+	deadline := time.Now().Add(max)
+	for time.Now().Before(deadline) {
+		c.mu.Lock()
+		client := c.client
+		c.mu.Unlock()
+		if client != nil {
+			for _, t := range client.Tunnels() {
+				if t.RevokeReady() {
+					return
+				}
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(backoff):
+		case <-time.After(100 * time.Millisecond):
 		}
-		backoff = min(backoff*2, 15*time.Minute)
 	}
+	c.log.Warn("renewing without a tunnel that delivered the data plane's trust state", "waited", max.String())
 }
+
+func later(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+const (
+	// trustSyncWait bounds how long a renewal waits for a tunnel that
+	// delivered the trust state.
+	trustSyncWait = time.Minute
+	// pendingRetryMin and pendingRetryMax pace new renewal attempts while
+	// a renewed certificate waits for its root.
+	pendingRetryMin = 15 * time.Minute
+	pendingRetryMax = 6 * time.Hour
+	// minEarlyRenewalInterval is the least time between two early
+	// renewals of one process, against a stream of forged switches from
+	// a compromised root (ADR-0094 decision 3.10, ADR-0095).
+	minEarlyRenewalInterval = 15 * time.Minute
+)
 
 // rootSwitchJitter bounds the delay of the early renewal after a root
 // switch (FR-CRT-05, ADR-0095): every ray of an installation gets the
 // switch within seconds of each other, and the delay, drawn evenly from
-// [0, rootSwitchJitter), spreads their renewals as ADR-0090 spreads grant
-// renewals. Five minutes keep 10,000 rays near 35 renewals a second and 300
-// rays behind one address under the data plane's per-IP limit (5 a second).
-// Tests shorten it.
+// [0, rootSwitchJitter) when the switch is recorded, spreads their
+// renewals as ADR-0090 spreads grant renewals. Tests shorten it.
 var rootSwitchJitter = 5 * time.Minute
 
 func rootSwitchDelay() time.Duration {

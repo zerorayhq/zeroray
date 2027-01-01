@@ -235,9 +235,9 @@ What to do around a rotation:
       compromised root.
    2. Set the new join pin and run `helm upgrade`. The data planes join again with it; their edge link
       certificates do not follow a switch by themselves before their next renewal (up to about 5 days, ADR-0095).
-   3. Wait until the rays have moved to the new root. A ray of this release that gets the emergency `SWITCHED`
-      message renews its certificate from the new root within 5 minutes (a random delay spreads the renewals;
-      FR-CRT-05, ADR-0095). A ray has moved when its certificate's `not_after` is later than the time of the
+   3. Wait until the rays have moved to the new root. A ray of this release that is online and gets the emergency
+      `SWITCHED` message renews its certificate from the new root within 5 minutes, plus retries when a renewal
+      fails (a random delay spreads the renewals; FR-CRT-05, ADR-0095). A ray has moved when its certificate's `not_after` is later than the time of the
       rotation plus the ray certificate lifetime (30 days by default):
 
       ```sh
@@ -313,6 +313,6 @@ does:
   renewing the server certificates whose keys it held. See
   [data-plane-join-tokens.md](data-plane-join-tokens.md).
 - A rotation of the internal CA root makes rays built before ADR-0094 enroll again inside the publish window; rays
-  of this release follow the signed root rotation messages, and after a switch they renew onto the new root within
-  5 minutes (ADR-0095). Data planes and control plane replicas follow without a restart; a data plane's edge link
+  of this release follow the signed root rotation messages, and after a switch the online ones renew onto the new
+  root within about 5 minutes (ADR-0095). Data planes and control plane replicas follow without a restart; a data plane's edge link
   certificate moves to the new root only at its next regular renewal.

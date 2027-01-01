@@ -33,6 +33,7 @@ import (
 //	credkey-<kid>.key credential private keys (PKCS#8 PEM), kept until their certificate expires
 //	config.pb         last accepted RayConfig payload
 //	root-switch.json  a root switch that left the certificate on another root, until the next renewal (FR-CRT-05)
+//	renewal-pending.json a renewal issued from a root not held yet, with its keys, until a rotation adds the root
 //
 // anchors.json is authoritative. A state written by a ray built before
 // ADR-0094 has only ca.pem; its certificates become the anchors on load.
@@ -46,10 +47,20 @@ type State struct {
 	ca      *x509.CertPool // anchors as a pool
 	cred    map[string]*ecdh.PrivateKey
 
-	// switchRoot is the root of a pending root switch (root-switch.json),
-	// "" without one; switchCh is woken when one is recorded.
-	switchRoot string
-	switchCh   chan struct{}
+	// SwitchDelay draws the delay of the early renewal after a root
+	// switch (FR-CRT-05); nil means none. Set it before Load.
+	SwitchDelay func() time.Duration
+
+	// switchRec is the pending root switch (root-switch.json), nil
+	// without one; switchGen the last generation handed out. pending is
+	// a renewal waiting for its root (renewal-pending.json). trustCh is
+	// woken when the anchors change or a switch is recorded. notes are
+	// what Load set aside.
+	switchRec *RootSwitch
+	switchGen uint64
+	pending   *Issued
+	trustCh   chan struct{}
+	notes     []string
 
 	// trustMu serializes changes of the anchors by root rotations: check,
 	// persist, set.
@@ -90,7 +101,7 @@ func OpenState(dir string) (*State, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("agent: state directory: %w", err)
 	}
-	return &State{Dir: dir, cred: map[string]*ecdh.PrivateKey{}, switchCh: make(chan struct{}, 1)}, nil
+	return &State{Dir: dir, cred: map[string]*ecdh.PrivateKey{}, trustCh: make(chan struct{}, 1)}, nil
 }
 
 // ConfigPath is where the accepted ray configuration is stored.
@@ -126,9 +137,14 @@ func (s *State) Load() error {
 	if err != nil {
 		return fmt.Errorf("agent: trust anchors: %w", err)
 	}
-	switchRoot, err := s.loadRootSwitch()
-	if err != nil {
-		return err
+	var notes []string
+	switchRec, note := s.loadRootSwitch(time.Now())
+	if note != "" {
+		notes = append(notes, note)
+	}
+	pending, note := s.loadPending()
+	if note != "" {
+		notes = append(notes, note)
 	}
 	cred := map[string]*ecdh.PrivateKey{}
 	for _, k := range id.CredentialKeys {
@@ -140,7 +156,11 @@ func (s *State) Load() error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.id, s.cert, s.anchors, s.ca, s.cred, s.switchRoot = id, &cert, anchors, pool, cred, switchRoot
+	s.id, s.cert, s.anchors, s.ca, s.cred = id, &cert, anchors, pool, cred
+	s.switchRec, s.pending, s.notes = switchRec, pending, notes
+	if switchRec != nil {
+		s.switchGen = max(s.switchGen, switchRec.Gen)
+	}
 	return nil
 }
 
@@ -239,6 +259,7 @@ func (s *State) ApplyRootRotations(ms []*commonv1.SignedMessage, now time.Time) 
 	if err := s.noteRootSwitch(cur, next, now); err != nil {
 		errs = append(errs, err)
 	}
+	s.wakeTrust()
 	return true, errs
 }
 
@@ -275,6 +296,15 @@ func (s *State) Store(base *Identity, iss *Issued, now time.Time) error {
 		return fmt.Errorf("%w: it does not match its key: %w", ErrUntrustedCertificate, err)
 	}
 	anchors, pool, err := s.trustAfterIssue(base != nil, iss, &cert, now)
+	if base == nil && errors.Is(err, errNotChained) {
+		// Issued from a root the ray does not hold yet, typically right
+		// after a switch it has not applied: the previous certificate is
+		// superseded now, so keep this one for its root (ADR-0095).
+		if perr := s.keepPending(iss); perr != nil {
+			return errors.Join(err, perr)
+		}
+		return fmt.Errorf("%w: %w", ErrRenewalPending, err)
+	}
 	if err != nil {
 		return err
 	}
@@ -343,6 +373,8 @@ func (s *State) Store(base *Identity, iss *Issued, now time.Time) error {
 		delete(cred, kid)
 		_ = os.Remove(filepath.Join(s.Dir, credentialKeyFile(kid)))
 	}
+	// A stored certificate supersedes a pending one.
+	_ = os.Remove(filepath.Join(s.Dir, pendingRenewalFile))
 	if base != nil {
 		// A new enrollment issues from the current root: a switch
 		// recorded for an earlier identity is moot.
@@ -350,9 +382,9 @@ func (s *State) Store(base *Identity, iss *Issued, now time.Time) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.id, s.cert, s.cred = &next, &cert, cred
+	s.id, s.cert, s.cred, s.pending = &next, &cert, cred, nil
 	if base != nil {
-		s.anchors, s.ca, s.switchRoot = anchors, pool, ""
+		s.anchors, s.ca, s.switchRec = anchors, pool, nil
 	}
 	return nil
 }
@@ -419,7 +451,7 @@ func (s *State) trustAfterIssue(enroll bool, iss *Issued, cert *tls.Certificate,
 		return nil, nil, errors.New("agent: no trust anchors held to verify the renewed certificate")
 	}
 	if _, err := leaf.Verify(x509.VerifyOptions{Roots: pool, Intermediates: inter, CurrentTime: at, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
-		return nil, nil, fmt.Errorf("agent: renewed certificate does not chain to the trust anchors: %w: %w", ErrUntrustedCertificate, err)
+		return nil, nil, fmt.Errorf("%w: %w: %w", errNotChained, ErrUntrustedCertificate, err)
 	}
 	// Nothing from a relayed response becomes an anchor; intermediates
 	// arrive with each certificate chain.
@@ -504,6 +536,27 @@ func readCredentialKey(path string) (*ecdh.PrivateKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("agent: credential key: %w", err)
 	}
+	return parseCredKey(raw)
+}
+
+// parseECKey parses a PKCS#8 PEM ECDSA key.
+func parseECKey(raw []byte) (*ecdsa.PrivateKey, error) {
+	blk, _ := pem.Decode(raw)
+	if blk == nil {
+		return nil, errors.New("agent: key is not PEM")
+	}
+	k, err := x509.ParsePKCS8PrivateKey(blk.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("agent: key: %w", err)
+	}
+	key, ok := k.(*ecdsa.PrivateKey)
+	if !ok {
+		return nil, errors.New("agent: key is not ECDSA")
+	}
+	return key, nil
+}
+
+func parseCredKey(raw []byte) (*ecdh.PrivateKey, error) {
 	blk, _ := pem.Decode(raw)
 	if blk == nil {
 		return nil, errors.New("agent: credential key is not PEM")
