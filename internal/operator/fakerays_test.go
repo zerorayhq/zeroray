@@ -43,6 +43,9 @@ func (f *fakeAdmin) registerRays() {
 			"expires_at": now.Add(time.Duration(secs) * time.Second).UTC().Format(time.RFC3339),
 			"state":      "active", "use_count": json.Number("0"), "used_at": nil, "used_by": nil,
 			"created_at": now.UTC().Format(time.RFC3339), "created_by": "operator"}
+		if f.caFingerprints != nil {
+			o["ca_fingerprints"] = append([]any{}, f.caFingerprints...)
+		}
 		f.store[collTokens][id] = o
 		f.tokenValues[id] = fmt.Sprintf("zrt_test_%032d", f.seq)
 		resp := clone(o)

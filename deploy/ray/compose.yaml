@@ -4,6 +4,7 @@
 # and its own network path to the targets of its group. It publishes no port.
 #
 #   umask 077 && cp .env.example .env    # set ZERORAY_DATAPLANE_URL, ZERORAY_ENROLLMENT_TOKEN, ZERORAY_RAY_TAG
+#                                        # and ZERORAY_ENROLLMENT_CA_FINGERPRINTS
 #   docker compose up -d
 #
 # The enrollment token is single use and valid for 24 hours. After the first
@@ -38,6 +39,10 @@ services:
       # Single use and valid for 24 hours: once the ray has enrolled,
       # the token is worthless and can be removed from .env.
       ZERORAY_ENROLLMENT_TOKEN: ${ZERORAY_ENROLLMENT_TOKEN:-}
+      # Optional: the token's CA fingerprints (ca_fingerprints, comma
+      # separated, public). The ray then trusts only these component CA
+      # roots at enrollment (ADR-0094); empty keeps trust on first use.
+      ZERORAY_ENROLLMENT_CA_FINGERPRINTS: ${ZERORAY_ENROLLMENT_CA_FINGERPRINTS:-}
       ZERORAY_LOG_LEVEL: ${ZERORAY_LOG_LEVEL:-info}
       # Tunnels kept open (ray.tunnels, 1 to 8). Set it to at least the
       # number of data plane replicas, so that every replica balances over

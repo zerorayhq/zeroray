@@ -306,8 +306,9 @@ selected so that you can copy it yourself):
   Pass it to the ray as an environment variable, next to the token. A ray version that supports CA pinning then
   trusts at enrollment only these roots of the CA bundle it receives, so a data plane cannot hand a new ray
   another CA; without the variable the ray trusts the bundle it receives on first use. The setting is described in `cmd/ray/README.md`; rays read it from the release
-  that implements the ray side of ADR-0094 (#428), and the Compose example in `deploy/ray/` and the chart pass
-  it on from the follow-up of #430.
+  that implements the ray side of ADR-0094 (#428). With the Compose example in `deploy/ray/`, put the line in
+  `.env`; with `deploy/kubernetes/ray.yaml`, put the fingerprints in the key `ca-fingerprints` of the Secret
+  `ray-enrollment`. The single-node installer and the Kubernetes operator pass them to the rays they enroll.
 - **Data plane join**: the field **Join pin for the data plane** holds the first fingerprint, the root that signs
   now, which is the value for `dataplane.edge.joinCAFingerprint` in the data plane's Helm values. During a root
   rotation, change the pin to the new root before the old root retires; see
