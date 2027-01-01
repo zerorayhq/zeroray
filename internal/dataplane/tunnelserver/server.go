@@ -129,6 +129,11 @@ type Server struct {
 	// Reconnect backoff of Run's streams; zero means retryBase and
 	// retryMax. Tests shorten them.
 	retryBase, retryMax time.Duration
+
+	// beforeRegister, when set, runs in the handshake after the initial
+	// TrustUpdate and ConfigUpdate and before the tunnel registers. Tests
+	// use it to apply a snapshot in that window.
+	beforeRegister func()
 }
 
 type rayInfo struct {
@@ -489,6 +494,16 @@ func (s *Server) certRevoked(serial string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.revSerials[serial]
+}
+
+// handshakeTrust returns the root rotations and the group's signed
+// configuration of one snapshot, read together, so that a handshake never
+// sends a configuration signed under a root whose rotation it did not send
+// first (ADR-0094 decision 3.6).
+func (s *Server) handshakeTrust(groupID string) ([]*commonv1.SignedMessage, *commonv1.SignedMessage) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rootRotations, s.groups[groupID].GetRayConfig()
 }
 
 func (s *Server) groupConfig(groupID string) *commonv1.SignedMessage {

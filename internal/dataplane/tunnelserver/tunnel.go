@@ -175,19 +175,38 @@ func (s *Server) serve(ctx context.Context, conn net.Conn, rayID, certSerial str
 	// rotation while offline holds the new root before it verifies a
 	// configuration or a ray revocation signed under it (ADR-0094
 	// decision 3.6). Then the configuration, so a fresh ray has keys and
-	// allow-list before it can be asked to accept a stream.
-	if !t.sendTrust() {
+	// allow-list before it can be asked to accept a stream. Both come
+	// from one snapshot.
+	rotations, cfg := s.handshakeTrust(t.groupID)
+	if _, ok := t.sendTrustList(rotations); !ok {
 		return errors.New("tunnelserver: TrustUpdate not written")
 	}
-	t.sendConfig(s.groupConfig(t.groupID))
+	t.sendConfig(cfg)
 	go t.readLoop()
+	if s.beforeRegister != nil {
+		s.beforeRegister()
+	}
 	// Registered before the initial Revoke so that ApplyRevocations sees the
 	// tunnel; it takes no streams until revokeSent (usable).
 	s.addTunnel(t)
 	defer s.removeTunnel(t)
-	// A list of root rotations that changed before the registration was not
-	// relayed by ApplyConfig; this sends it (nothing when unchanged).
-	t.sendTrust()
+	// A snapshot applied between the read above and the registration was
+	// not relayed by ApplyConfig. Its root rotations go now (nothing when
+	// unchanged), then its configuration: always after a changed list,
+	// because the ray may have refused the configuration it got while it
+	// lacked the new root and configRev would suppress the resend.
+	sent, ok := t.sendTrustList(s.rayRootRotations())
+	if !ok {
+		return errors.New("tunnelserver: TrustUpdate not written")
+	}
+	if cur := s.groupConfig(t.groupID); sent || !proto.Equal(cur, cfg) {
+		if sent {
+			t.mu.Lock()
+			t.configRev = 0
+			t.mu.Unlock()
+		}
+		t.sendConfig(cur)
+	}
 	initial, err := s.initialRevoke(hctx)
 	if err != nil {
 		t.close(tunnelv1.CloseCode_CLOSE_CODE_SHUTDOWN, "revocation list not available")
@@ -369,9 +388,25 @@ func (t *tunnel) sendTrust() bool {
 	t.trustMu.Lock()
 	defer t.trustMu.Unlock()
 	// Read under trustMu, so the newest list is always the last one sent.
-	list := t.s.rayRootRotations()
+	_, ok := t.sendTrustLocked(t.s.rayRootRotations())
+	return ok
+}
+
+// sendTrustList is sendTrust with a given list, for the handshake, which
+// reads the list together with the configuration. sent reports whether a
+// TrustUpdate went out.
+func (t *tunnel) sendTrustList(list []*commonv1.SignedMessage) (sent, ok bool) {
+	if !t.trustCapable {
+		return false, true
+	}
+	t.trustMu.Lock()
+	defer t.trustMu.Unlock()
+	return t.sendTrustLocked(list)
+}
+
+func (t *tunnel) sendTrustLocked(list []*commonv1.SignedMessage) (sent, ok bool) {
 	if slices.EqualFunc(list, t.trustSent, func(a, b *commonv1.SignedMessage) bool { return proto.Equal(a, b) }) {
-		return true
+		return false, true
 	}
 	if len(list) > 0 {
 		m := &tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_TrustUpdate{TrustUpdate: &tunnelv1.TrustUpdate{RootRotations: list}}}
@@ -379,11 +414,12 @@ func (t *tunnel) sendTrust() bool {
 		// on a busy link.
 		if err := t.writeWithin(m, t.s.o.KeepaliveTimeout, nil); err != nil {
 			t.close(tunnelv1.CloseCode_CLOSE_CODE_UNSPECIFIED, "")
-			return false
+			return false, false
 		}
+		sent = true
 	}
 	t.trustSent = list
-	return true
+	return sent, true
 }
 
 // revokeRay tells the ray it is revoked and closes the tunnel

@@ -105,6 +105,94 @@ func TestTrustUpdateResentOnChange_NFR_SEC_03(t *testing.T) {
 	}
 }
 
+// TestSnapshotDuringHandshake_NFR_SEC_03 covers a snapshot applied while a
+// handshake has sent its TrustUpdate and ConfigUpdate but has not
+// registered the tunnel yet, so ApplyConfig does not reach it (ADR-0094
+// decision 3.6, FR-CON-04): a changed list of root rotations is sent after
+// the registration and the configuration is sent again after it, even at a
+// revision the tunnel already queued, and a configuration that changed
+// without new rotations is sent too.
+func TestSnapshotDuringHandshake_NFR_SEC_03(t *testing.T) {
+	cur, next := fakes.NewComponentCA(t, "current"), fakes.NewComponentCA(t, "next")
+	published := cur.RootRotation(next, tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_PUBLISHED, time.Now().Add(-time.Minute))
+	switched := cur.RootRotation(next, tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_SWITCHED, time.Now())
+
+	// handshake connects h while change applies a snapshot in the window
+	// between the initial sends and the registration.
+	handshake := func(t *testing.T, f *fixture, h *tunnelv1.Hello, change func()) *fakes.TunnelRay {
+		t.Helper()
+		entered, release := make(chan struct{}), make(chan struct{})
+		f.s.beforeRegister = func() {
+			close(entered)
+			<-release
+		}
+		c := fakes.StartTunnelRay(t, f.dial(h.GetRayId()), h)
+		select {
+		case <-entered:
+		case <-time.After(wait):
+			t.Fatal("handshake did not reach the registration")
+		}
+		change()
+		close(release)
+		f.waitTunnels(t, h.GetRayId(), 1)
+		return c
+	}
+
+	t.Run("changed rotations resend the configuration", func(t *testing.T) {
+		id := newID(t)
+		f := newFixture(t, id)
+		f.rotations = []*commonv1.SignedMessage{published}
+		f.config = f.pki.Sign(t, f.pki.Config(8, f.group))
+		f.apply(nil)
+		c := handshake(t, f, capableHello(id), func() {
+			// Same configuration revision, new rotation list: the ray
+			// may have refused revision 8 while it lacked the new root.
+			f.rotations = []*commonv1.SignedMessage{switched}
+			f.apply(nil)
+		})
+		want := &tunnelv1.TrustUpdate{RootRotations: []*commonv1.SignedMessage{switched}}
+		c.WaitFor(wait, func(m *tunnelv1.ControlMessage) bool { return proto.Equal(m.GetTrustUpdate(), want) })
+		var trustAt, lastConfigAt = -1, -1
+		waitUntil(t, func() bool {
+			trustAt, lastConfigAt = -1, -1
+			for i, m := range c.Received() {
+				if proto.Equal(m.GetTrustUpdate(), want) {
+					trustAt = i
+				}
+				if m.GetConfigUpdate() != nil && configRevision(t, m) == 8 {
+					lastConfigAt = i
+				}
+			}
+			return trustAt >= 0 && lastConfigAt > trustAt
+		})
+		if n := len(trustUpdates(c)); n != 2 {
+			t.Fatalf("%d TrustUpdates, want 2 (the handshake's and the changed list)", n)
+		}
+	})
+
+	t.Run("changed configuration is sent", func(t *testing.T) {
+		id := newID(t)
+		f := newFixture(t, id)
+		c := handshake(t, f, hello(id), func() {
+			f.config = f.pki.Sign(t, f.pki.Config(9, f.group))
+			f.apply(nil)
+		})
+		c.WaitFor(wait, func(m *tunnelv1.ControlMessage) bool { return m.GetConfigUpdate() != nil && configRevision(t, m) == 9 })
+	})
+}
+
+// waitUntil polls cond for up to wait.
+func waitUntil(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(wait)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not met in time")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func configRevision(t *testing.T, m *tunnelv1.ControlMessage) uint64 {
 	t.Helper()
 	cfg := &tunnelv1.RayConfig{}
