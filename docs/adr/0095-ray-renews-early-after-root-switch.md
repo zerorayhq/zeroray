@@ -115,10 +115,6 @@ to the ray's state directory.
   seconds after supersession) fail until the ray adopts the pending certificate.
 - Rays that applied the switch with an earlier release, before this change, have no record and renew on schedule.
 - Every planned rotation costs one extra renewal per ray, spread over five minutes, with the load of decision 7.
-- **Data planes are not covered.** The data plane's edge link certificate (`internal/dataplane/edge` `LinkListener`
-  `RenewLoop`) renews only at two thirds of its 7-day lifetime, at most about 4.7 days after a switch. It has no
-  trigger on a root switch, even though the configuration snapshot carries the component CA roots
-  (`TrustBundle.component_ca_certificates`). After an emergency rotation, data planes therefore join again with the
-  new pin (ADR-0047 decision 7, the `helm upgrade` step of the procedure), and their edge link certificates follow
-  only at their next renewal. An early renewal of the edge link certificate on a root switch is a WS4 follow-up
-  (issue #445).
+- **Data planes follow in the same way.** Since issue #445, the data plane's edge link certificate also renews
+  within about five minutes of a root switch, with the same jitter and pacing (ADR-0047, amendment of 2027-01-01).
+  The `helm upgrade` step of the emergency procedure still sets the new join pin (ADR-0047 decision 7).
