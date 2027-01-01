@@ -181,7 +181,8 @@ func TestComponentCARotationCLI_FR_CRT_04_FR_CRT_05(t *testing.T) {
 		}
 	}
 	if emergency.id == "" || !strings.HasPrefix(out, emergency.fingerprint+"\n") || byID[old.id].phase != pki.CAPhasePrevious || byID[published.id].phase != pki.CAPhaseRetired ||
-		!strings.Contains(out, "-force -confirm-fingerprint") || !strings.Contains(out, "Restart ALL control plane replicas") {
+		!strings.Contains(out, "-force -confirm-fingerprint") || !strings.Contains(out, "Restart ALL control plane replicas") ||
+		!strings.Contains(out, "Wait until the rays have moved to the new root") || !strings.Contains(out, "every ray that had not moved in step 3") {
 		t.Fatalf("after the emergency rotation: %+v\n%s", rows, out)
 	}
 	if n := audited("publish", emergency.fingerprint, "key compromise drill"); n != 1 {

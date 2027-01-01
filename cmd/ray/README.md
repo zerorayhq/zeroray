@@ -53,7 +53,19 @@ match the Compose file in `deploy/ray/` (agreed with WS12 on #38):
    (checked every 30 seconds, doubling up to 10 minutes; ADR-0080).
 3. From two thirds of the certificate lifetime it renews through `/enroll/v1/renew`; established streams
    continue on the old certificate. The renewed certificate must chain to the current trust anchors; a relayed
-   renewal never changes them. After a
+   renewal never changes them. After a root switch that leaves its certificate on another root (a signed
+   rotation applied for the first time as `SWITCHED` or `RETIRED`, emergency or planned) it renews early, after
+   a random delay of up to 5 minutes, instead of waiting for two thirds of the lifetime; the switch and its due
+   time are kept in `root-switch.json` in the state directory until a renewal succeeds, so a restart neither
+   loses nor postpones it, and early renewals are at least 15 minutes apart (FR-CRT-05, ADR-0095). The log line
+   `root switch leaves the certificate on another root; renewing early` names the roots. Before any renewal the
+   ray waits, for at most one minute, until a tunnel has delivered the data plane's trust state, so a ray that
+   was offline during a switch applies it first. A renewed certificate from a root the ray does not hold yet is
+   kept in `renewal-pending.json` (the control plane has superseded the old certificate, so discarding it would
+   strand the ray) and adopted without another renewal once a signed rotation adds its root; the log lines are
+   `... keeping it until a signed root rotation adds that root` and `pending renewed certificate adopted after a
+   root rotation added its root`. An unreadable `root-switch.json` or `renewal-pending.json` is logged at start,
+   removed and does not stop the ray. After a
    renewal the tunnels are rotated make-before-break: each slot opens a tunnel with the new certificate, then
    the old tunnel gets `Drain` and closes once its last stream ended (at the latest at the old certificate's
    expiry). A stream counts as ended when its handler returns, not at a half-close. A tunnel whose handshake

@@ -879,6 +879,7 @@ func (s *State) Reset() error {
 	}
 	s.mu.Lock()
 	s.id, s.cert, s.anchors, s.ca, s.cred = nil, nil, nil, nil, map[string]*ecdh.PrivateKey{}
+	s.switchRec, s.pending = nil, nil
 	s.mu.Unlock()
 	return errors.Join(errs...)
 }
