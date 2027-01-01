@@ -125,6 +125,22 @@ features:
       - Requests through the ray fail within 10 seconds of the revocation, and the revocation is audited.
     spec: scenarios/connectivity/ray-revocation.spec.ts
 
+  - id: connectivity.ray-pinned-enrollment
+    title: A ray enrolled with the token's CA fingerprints trusts only the pinned component CA
+    requirements: [FR-CON-02]
+    status: planned
+    level: full
+    roles: [system-admin]
+    needs: [kit-hook, kit-ray]
+    covers: {}
+    given: The profile's kit hook starts ray containers (kit/k3d-hook.sh ray-start) and passes ZERORAY_ENROLLMENT_CA_FINGERPRINTS through.
+    steps:
+      - System Administrator issues an enrollment token for a run-scoped group and reads its ca_fingerprints.
+      - The tour starts its own ray container with the token and those fingerprints, and a second one with a fingerprint of another CA and a second token.
+    expect:
+      - The ray with the token's fingerprints is online within 60 seconds; the one with the foreign fingerprint stops with enrollment refused and adds no ray.
+    note: Needs the control plane to return EnrollmentToken.ca_fingerprints (ADR-0094, control plane side in issue 427) and the kit hook to pass the fingerprints to the ray container. The ray side is covered by the Go tests TestEnrollmentPinning and TestPinnedEnrollmentEndToEnd (issue 428).
+
   - id: connectivity.ray-failover
     title: Traffic fails over between the rays of a group within 5 seconds
     requirements: [FR-CON-03]
