@@ -234,9 +234,8 @@ func (s *State) loadRootSwitch(now time.Time) (*RootSwitch, string) {
 		err = errors.New("no root")
 	}
 	if err != nil {
-		removeRegular(path)
 		return &RootSwitch{Roots: []string{unknownSwitchRoot}, SeenAt: now.UTC(), DueAt: now.UTC(), Gen: 1},
-			fmt.Sprintf("root-switch.json unreadable (%v); renewing early once", err)
+			withNote(fmt.Sprintf("root-switch.json unreadable (%v); renewing early once", err), removeRegular(path))
 	}
 	return rec, ""
 }
@@ -280,12 +279,15 @@ func (s *State) keepPending(iss *Issued) error {
 	if err != nil {
 		return err
 	}
-	if err := writeFileAtomic(filepath.Join(s.Dir, pendingRenewalFile), raw); err != nil {
-		return fmt.Errorf("agent: keep pending renewal: %w", err)
-	}
+	werr := writeFileAtomic(filepath.Join(s.Dir, pendingRenewalFile), raw)
+	// Kept in memory even when the file cannot be written, so this
+	// process can still adopt it.
 	s.mu.Lock()
 	s.pending = iss
 	s.mu.Unlock()
+	if werr != nil {
+		return fmt.Errorf("agent: keep pending renewal: %w", werr)
+	}
 	return nil
 }
 
@@ -325,11 +327,15 @@ func (s *State) loadPending() (*Issued, string) {
 			NotAfter: p.NotAfter, RenewAfter: p.RenewAfter}, nil
 	}()
 	if perr != nil {
-		removeRegular(path)
-		return nil, fmt.Sprintf("renewal-pending.json unreadable (%v); dropped", perr)
+		return nil, withNote(fmt.Sprintf("renewal-pending.json unreadable (%v); dropped", perr), removeRegular(path))
 	}
 	return iss, ""
 }
+
+// ErrPendingNotPersisted marks an ErrRenewalPending whose renewal could
+// not be written to renewal-pending.json: it is kept in memory only and is
+// lost when the ray restarts.
+var ErrPendingNotPersisted = errors.New("agent: pending renewal kept in memory only; it is lost on restart")
 
 // ErrPendingDropped marks an AdoptPendingRenewal error for which the
 // pending renewal was dropped.
@@ -376,7 +382,7 @@ func (s *State) AdoptPendingRenewal(now time.Time) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if _, err := verifyChain(chain, pool, now); err != nil {
+	if _, err := verifyChain(chain, pool, issueVerifyTime(leaf, now)); err != nil {
 		var unknown x509.UnknownAuthorityError
 		if errors.As(err, &unknown) {
 			return false, nil
@@ -406,12 +412,26 @@ func verifyChain(chain [][]byte, pool *x509.CertPool, at time.Time) ([][]*x509.C
 		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
 }
 
+func withNote(note, extra string) string {
+	if extra == "" {
+		return note
+	}
+	return note + "; " + extra
+}
+
 // removeRegular removes path if it is a regular file; anything else is
 // left in place.
-func removeRegular(path string) {
-	if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() {
-		_ = os.Remove(path)
+// It reports a note for the log when something else is in the way.
+func removeRegular(path string) string {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return ""
 	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Sprintf("%s is not a regular file (%s); remove it by hand", path, fi.Mode().Type())
+	}
+	_ = os.Remove(path)
+	return ""
 }
 
 func pemChain(certPEM []byte) ([][]byte, *x509.Certificate, error) {

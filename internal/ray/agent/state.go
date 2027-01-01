@@ -301,7 +301,8 @@ func (s *State) Store(base *Identity, iss *Issued, now time.Time) error {
 		// after a switch it has not applied: the previous certificate is
 		// superseded now, so keep this one for its root (ADR-0095).
 		if perr := s.keepPending(iss); perr != nil {
-			return errors.Join(err, perr)
+			// Kept in memory only: still adoptable by this process.
+			return fmt.Errorf("%w: %w: %w: %w", ErrRenewalPending, ErrPendingNotPersisted, err, perr)
 		}
 		return fmt.Errorf("%w: %w", ErrRenewalPending, err)
 	}
@@ -420,12 +421,7 @@ func (s *State) trustAfterIssue(enroll bool, iss *Issued, cert *tls.Certificate,
 		inter.AddCert(c)
 		chain = append(chain, c)
 	}
-	// Allow the ray clock to lag a CA that does not backdate
-	// NotBefore (bounded by issueSkew).
-	at := now
-	if leaf.NotBefore.After(now) && leaf.NotBefore.Sub(now) <= issueSkew {
-		at = leaf.NotBefore
-	}
+	at := issueVerifyTime(leaf, now)
 	if enroll {
 		bundle, err := parsePEMCerts(iss.CAPEM)
 		if err != nil {
@@ -467,6 +463,17 @@ func (s *State) trustAfterIssue(enroll bool, iss *Issued, cert *tls.Certificate,
 // issueSkew is how far a certificate's NotBefore may lie ahead of the
 // ray clock.
 const issueSkew = 5 * time.Minute
+
+// issueVerifyTime is the time at which a newly issued certificate is
+// verified: now, or its NotBefore when that is at most issueSkew ahead, so
+// that a ray clock lagging a CA that does not backdate NotBefore is
+// tolerated.
+func issueVerifyTime(leaf *x509.Certificate, now time.Time) time.Time {
+	if leaf.NotBefore.After(now) && leaf.NotBefore.Sub(now) <= issueSkew {
+		return leaf.NotBefore
+	}
+	return now
+}
 
 // ErrUntrustedCertificate is returned by Enroll and Renew when the issued
 // certificate does not chain to the trusted CA. Retrying cannot help and

@@ -252,6 +252,8 @@ func TestRootSwitchUnreadableRecord_FR_CRT_05(t *testing.T) {
 			}
 			if n := st.Notes(); len(n) != 1 || !strings.Contains(n[0], "root-switch.json") {
 				t.Fatalf("notes %v", n)
+			} else if wantByHand := name == "unreadable"; strings.Contains(n[0], "remove it by hand") != wantByHand {
+				t.Fatalf("note %q: want a remove-by-hand hint: %v", n[0], wantByHand)
 			}
 			st.ClearRootSwitch(sw.Gen)
 			if _, ok := st.RootSwitchPending(); ok {
@@ -382,5 +384,51 @@ func TestPendingRenewalExpiredDropped_FR_CRT_05(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(h.state.Dir, "renewal-pending.json")); !os.IsNotExist(err) {
 		t.Fatalf("renewal-pending.json after the drop: %v", err)
+	}
+}
+
+// TestPendingRenewalClockBehind_FR_CRT_05: a ray clock up to issueSkew
+// behind the CA does not lose a kept renewal. The certificate's NotBefore
+// lies two minutes ahead; it is kept, not refused, and adopted after the
+// switch like Store would accept it (FR-CRT-05, ADR-0095).
+func TestPendingRenewalClockBehind_FR_CRT_05(t *testing.T) {
+	h := enrolledHarness(t)
+	next := agenttest.NewPKI(t)
+	next.NotBeforeAhead = 2 * time.Minute
+	h.enroll.SetRogueIssuer(next)
+	defer h.enroll.SetRogueIssuer(nil)
+	if err := h.enroller().Renew(t.Context(), h.state, time.Now()); !errors.Is(err, agent.ErrRenewalPending) {
+		t.Fatalf("renewal with NotBefore ahead: %v, want ErrRenewalPending", err)
+	}
+	apply(t, h.state, h.pki.RootRotation(t, next, switched, time.Now().Add(-time.Minute), h.pki))
+	if ok, err := h.state.AdoptPendingRenewal(time.Now()); !ok || err != nil {
+		t.Fatalf("not adopted with NotBefore two minutes ahead: %v %v", ok, err)
+	}
+	if got := h.state.CertificateRoot(); got != next.Fingerprint() {
+		t.Fatalf("certificate root %q, want the new root", got)
+	}
+}
+
+// TestPendingRenewalNotPersisted_FR_CRT_05: when renewal-pending.json
+// cannot be written, the renewal is still kept in memory, the error says so
+// (ErrPendingNotPersisted), and the process can adopt it.
+func TestPendingRenewalNotPersisted_FR_CRT_05(t *testing.T) {
+	h := enrolledHarness(t)
+	if err := os.Mkdir(filepath.Join(h.state.Dir, "renewal-pending.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	next := agenttest.NewPKI(t)
+	h.enroll.SetRogueIssuer(next)
+	defer h.enroll.SetRogueIssuer(nil)
+	err := h.enroller().Renew(t.Context(), h.state, time.Now())
+	if !errors.Is(err, agent.ErrRenewalPending) || !errors.Is(err, agent.ErrPendingNotPersisted) {
+		t.Fatalf("renewal that cannot be written: %v, want ErrRenewalPending and ErrPendingNotPersisted", err)
+	}
+	if !h.state.HasPendingRenewal() {
+		t.Fatal("renewal lost")
+	}
+	apply(t, h.state, h.pki.RootRotation(t, next, switched, time.Now().Add(-time.Minute), h.pki))
+	if ok, err := h.state.AdoptPendingRenewal(time.Now()); !ok || err != nil {
+		t.Fatalf("not adopted: %v %v", ok, err)
 	}
 }

@@ -59,14 +59,19 @@ only matters if the old root is retired early.
    It keeps certificate and key in `renewal-pending.json` (mode 0600) and keeps using its current certificate.
    When a signed root rotation later adds the root (the trust update wakes the renewal loop), the ray adopts the
    pending certificate without another renewal and rotates its tunnels to it.
-   The pending certificate is adopted only when it verifies against the anchors at the current time; a signed
-   rotation from a held root must add its root first, so a dishonest data plane cannot make the ray adopt one.
+   The pending certificate is adopted only when it verifies against the anchors at the current time (or at its
+   `NotBefore` when that is at most 5 minutes ahead, the clock skew the ray already allows for issued
+   certificates); a signed rotation from a held root must add its root first, so a dishonest data plane cannot
+   make the ray adopt one.
    While a renewal is pending the ray also tries a new renewal every 15 minutes, doubling up to 6 hours, so a
    certificate that never becomes trusted does not strand the ray if the control plane still accepts its current
    certificate. These retries never come later than the regular `renew_after` or the due time of a root switch;
    once `renew_after` has passed they come at least every quarter of the time left to the current certificate's
    expiry (at least 30 seconds apart). A pending certificate that expires is dropped with its key; when the
-   control plane has refused renewals for good, the ray wakes at that expiry for this.
+   control plane has refused renewals for good, the ray wakes at that expiry for this. If the file cannot be
+   written, the renewal is kept in memory and the ray logs an error that it is lost on a restart. Anything other
+   than a regular file in the way of `root-switch.json` or `renewal-pending.json` is left alone and logged at start
+   with a request to remove it by hand.
 6. **Forged switches (ADR-0094 decision 3.10).** Someone who holds the compromised root's key and can reach a ray
    through a data plane, or a compromised data plane relaying messages signed with a stolen signing key, can send
    signed rotations that the ray applies as switches. Each such switch could cost a renewal. Two bounds limit

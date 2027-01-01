@@ -44,6 +44,10 @@ type PKI struct {
 	SignerKey   ed25519.PrivateKey
 	SignerChain [][]byte
 	GrantKey    *commonv1.GrantKey
+	// NotBeforeAhead, when set, puts the NotBefore of the ray
+	// certificates this PKI issues that far ahead of the local clock, as
+	// a CA whose clock runs ahead of the ray's. Set it before use.
+	NotBeforeAhead time.Duration
 }
 
 // NewPKI creates a CA and a signer certificate (spiffe://zeroray/signer/grant,
@@ -225,10 +229,14 @@ func pae(pieces ...[]byte) []byte {
 func (p *PKI) IssueRay(t testing.TB, pub crypto.PublicKey, rayID string, lifetime time.Duration) *x509.Certificate {
 	t.Helper()
 	n, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
+	notBefore := time.Now().Add(-time.Minute)
+	if p.NotBeforeAhead != 0 {
+		notBefore = time.Now().Add(p.NotBeforeAhead)
+	}
 	tmpl := &x509.Certificate{
 		SerialNumber: n,
 		Subject:      pkix.Name{CommonName: "ray"},
-		NotBefore:    time.Now().Add(-time.Minute),
+		NotBefore:    notBefore,
 		NotAfter:     time.Now().Add(lifetime),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},

@@ -519,6 +519,12 @@ func (c *ray) renewLoop(ctx context.Context) {
 		}
 		var ee *agent.EnrollError
 		switch {
+		case errors.Is(err, agent.ErrPendingNotPersisted):
+			c.log.Error("renewed certificate is from a root the ray does not hold yet and could not be written to the state directory; "+
+				"it is kept in memory only and is lost if the ray restarts before a signed root rotation adds its root", "error", err)
+			if retrying {
+				pendingRetry = min(pendingRetry*2, pendingRetryMax)
+			}
 		case errors.Is(err, agent.ErrRenewalPending):
 			c.log.Warn("renewed certificate is from a root the ray does not hold yet; keeping it until a signed root rotation adds that root", "error", err)
 			if retrying {
