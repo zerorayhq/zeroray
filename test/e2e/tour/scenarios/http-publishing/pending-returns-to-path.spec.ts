@@ -41,6 +41,15 @@ feature('http-publishing.pending-returns-to-path', async ({ admin, user, apps, p
     await assignPolicy(pa, created, policy.id);
     return { appId: created, endpointId: endpoint.id };
   });
+  // Assigning the policy revokes the application's grants with a scope
+  // revocation whose revoked_at is the commit time rounded up to the next
+  // second plus a 2-second replica clock allowance (api/spec/access-grant.md
+  // section 3). A grant issued until then has an iat that is not after it,
+  // so the data plane refuses it and answers the denied page with reason
+  // error, which does not retry. A grant issued from this time on (the
+  // commit happened before assignPolicy returned) has a later iat, so no
+  // decision may allow before it.
+  const revocationSettled = Date.now() + 4_000;
   const host = (await sys.api.get<{ hostname: string }>(`/applications/${appId}`)).hostname;
   const deepPath = '/uxt-return/reports/2026';
   const deepQuery = 'view=month&n=1';
@@ -69,6 +78,11 @@ feature('http-publishing.pending-returns-to-path', async ({ admin, user, apps, p
     // connection can arrive with another node's address, which is a new
     // request context with its own decision, issue #273). The test never
     // navigates here: the waiting page retries by itself.
+    // Wait for the end of the revocation window (one second of margin).
+    // The pending window of the first call (10 seconds, ADR-0036) started
+    // after the policy assignment, so it is still open after this wait.
+    const settle = revocationSettled - Date.now();
+    if (settle > 0) await u.page.waitForTimeout(settle + 1_000);
     // Later decisions get their allow from the stub directly.
     await kit.setHook(key, 'allow', { ttl: 600, reason: 'tour: allow' });
     const pushed = new Set<string>();
