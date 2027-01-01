@@ -586,13 +586,16 @@ pods reach. For applications in another network, run a ray there with Docker Com
 
 1. In the admin UI as `alice`: **Connectivity > Ray groups > New ray group**, name `cluster`.
 2. **Enrollment tokens > New enrollment token**: kind *Ray enrollment*, group `cluster`, validity 1 hour.
-   Copy the token (it is shown once).
+   Copy the token (it is shown once) and the fingerprints of its CA pin line (the value after
+   `ZERORAY_ENROLLMENT_CA_FINGERPRINTS=`; `ca_fingerprints` in the API, public).
 3. Start the ray:
 
    ```sh
    read -rsp 'Enrollment token: ' ENROLL; echo
-   printf %s "$ENROLL" | kubectl -n zeroray-ray create secret generic ray-enrollment --from-file=token=/dev/stdin
-   unset ENROLL
+   read -rp 'CA fingerprints (empty if none): ' PIN
+   printf %s "$ENROLL" | kubectl -n zeroray-ray create secret generic ray-enrollment --from-file=token=/dev/stdin \
+     ${PIN:+--from-literal=ca-fingerprints="$PIN"}
+   unset ENROLL PIN
    sed -e "s/demo.example.com/$DOMAIN/g" -e "s#IMAGE#$RAY_IMAGE#" kubernetes/ray.yaml | kubectl apply -f -
    kubectl -n zeroray-ray rollout status deployment/ray --timeout 5m
    ```
@@ -604,7 +607,7 @@ pods reach. For applications in another network, run a ray there with Docker Com
 
 With the Kubernetes operator (`operator.enabled`), a `RayGroup` with `spec.rays` does all of this instead: the
 operator runs the rays as a StatefulSet in the RayGroup's namespace and enrolls each one with a single-use token
-of its own ([Kubernetes operator guide](../../docs/manuals/kubernetes-operator.md), examples in
+of its own, pinned to the token's CA fingerprints ([Kubernetes operator guide](../../docs/manuals/kubernetes-operator.md), examples in
 [`operator/`](operator/README.md)).
 
 ## Step 13: publish the first application

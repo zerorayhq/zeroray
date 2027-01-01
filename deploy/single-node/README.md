@@ -277,7 +277,9 @@ The script takes 5 to 15 minutes. It logs each step and does, in order:
 5. Starts the front and waits for the first Let's Encrypt certificate.
 6. Registers the bundled Keycloak as identity provider, enables the admin login (realm group
    `zeroray-admins` becomes System Administrator, `zeroray-policy-admins` Policy Administrator) and joins the data plane (edge link).
-7. Starts one ray in the cluster and waits until it is online. With `OPERATOR=1` it then sets up the Kubernetes
+7. Starts one ray in the cluster and waits until it is online. The ray is pinned to the component CA roots
+   that its enrollment token lists (`ca_fingerprints`, ADR-0094; key `ca-fingerprints` of the Secret
+   `ray-enrollment` in `zeroray-ray`), so it refuses a CA bundle from anywhere else. With `OPERATOR=1` it then sets up the Kubernetes
    operator's Admin API CA and its two API tokens (see [Kubernetes operator](#kubernetes-operator-optional)).
 8. Publishes the applications given in `APPS`, each with a policy for the realm group `engineering`.
 9. Turns the break-glass token off again and deletes it (also when a step fails).
@@ -475,7 +477,8 @@ The ray in the cluster reaches what the server reaches. For applications in anot
 second ray there (a host with Docker and Compose that can reach the applications and
 `tunnel.<domain>:443`):
 
-1. In the admin UI, create a ray group (for example `office`) and an enrollment token for it.
+1. In the admin UI, create a ray group (for example `office`) and an enrollment token for it. Copy the token
+   and the fingerprints of its CA pin line (`ZERORAY_ENROLLMENT_CA_FINGERPRINTS` in `.env`).
 2. Copy the data plane certificate to the ray host (the tunnel uses ZeroRay's own certificate):
 
    ```sh

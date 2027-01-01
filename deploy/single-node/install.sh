@@ -2033,12 +2033,21 @@ install_ray() {
   fi
   log "ray: group $RAY_GROUP, enrollment token and Deployment"
   [[ -n "$group" ]] || group=$(admin POST /ray-groups "$(printf '{"name":"%s","description":"Ray on the ZeroRay host"}' "$RAY_GROUP")" | json 'd["id"]')
-  ( umask 077; admin POST /enrollment-tokens "{\"kind\":\"ray\",\"ray_group_id\":\"$group\",\"expires_in_seconds\":3600}" | json 'd["token"]' > "$STATE_DIR/enroll.tmp" )
+  ( umask 077; admin POST /enrollment-tokens "{\"kind\":\"ray\",\"ray_group_id\":\"$group\",\"expires_in_seconds\":3600}" > "$STATE_DIR/enroll-response.tmp" )
   stop_admin_api
+  # The token and its CA fingerprints (ADR-0094, public): the ray pins
+  # them at enrollment. A control plane without ca_fingerprints gives none,
+  # and the ray then trusts the CA bundle it receives on first use.
+  local pin
+  ( umask 077; json 'd["token"]' < "$STATE_DIR/enroll-response.tmp" > "$STATE_DIR/enroll.tmp" )
+  pin=$(json '",".join(d.get("ca_fingerprints") or [])' < "$STATE_DIR/enroll-response.tmp")
+  rm -f "$STATE_DIR/enroll-response.tmp"
+  [[ -z "$pin" || "$pin" =~ ^[0-9a-f]{64}(,[0-9a-f]{64})?$ ]] || { rm -f "$STATE_DIR/enroll.tmp"; die "unexpected ca_fingerprints in the enrollment token response"; }
   echo "$group" > "$STATE_DIR/ray-group"
   kubectl create namespace "$CONN_NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   kubectl label namespace "$CONN_NS" pod-security.kubernetes.io/enforce=restricted --overwrite >/dev/null
-  kubectl -n "$CONN_NS" create secret generic ray-enrollment --from-file=token="$STATE_DIR/enroll.tmp" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl -n "$CONN_NS" create secret generic ray-enrollment --from-file=token="$STATE_DIR/enroll.tmp" \
+    ${pin:+--from-literal=ca-fingerprints="$pin"} --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   rm -f "$STATE_DIR/enroll.tmp"
   kubectl -n "$CONN_NS" create configmap dataplane-ca --from-file=ca.crt="$STATE_DIR/dataplane-ca.crt" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   kubectl -n "$CONN_NS" apply -f - >/dev/null <<YAML
@@ -2088,6 +2097,13 @@ spec:
               value: https://tunnel.$DOMAIN
             - name: ZERORAY_ENROLLMENT_TOKEN_FILE
               value: /etc/zeroray/enrollment/token
+            # The token's CA fingerprints, unset when it has none (ADR-0094).
+            - name: ZERORAY_ENROLLMENT_CA_FINGERPRINTS
+              valueFrom:
+                secretKeyRef:
+                  name: ray-enrollment
+                  key: ca-fingerprints
+                  optional: true
             - name: ZERORAY_RAY_SERVER_CA_FILE
               value: /etc/zeroray/server-ca/ca.crt
           securityContext:

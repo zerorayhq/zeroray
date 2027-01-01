@@ -141,7 +141,8 @@ The kill hooks print the deleted pod and return at once. The script's own failov
 ```sh
 cd deploy/ray
 # .env (not shipped; create it, mode 0600): ZERORAY_DATAPLANE_URL=https://tunnel.<base-domain>,
-# ZERORAY_ENROLLMENT_TOKEN=<token> and, for the release you run, ZERORAY_RAY_TAG=<version>
+# ZERORAY_ENROLLMENT_TOKEN=<token>, ZERORAY_ENROLLMENT_CA_FINGERPRINTS=<the token's ca_fingerprints>
+# and, for the release you run, ZERORAY_RAY_TAG=<version>
 docker compose up -d
 ```
 
@@ -150,8 +151,12 @@ Step by step, with the enrollment token and the checks: [docs/operations/rays.md
 The ray only dials out (TCP 443 to the data plane) and publishes no port. It runs as UID 65532 with a
 read-only root filesystem and keeps its key and certificate in the `ray-state` volume
 (`/var/lib/zeroray/ray`). The enrollment token is single use and valid for 24 hours; after the first
-start it can be removed from `.env`. The Compose file maps the two inputs to the binary's variables
-`ZERORAY_ENROLLMENT_DATAPLANE_URL` and `ZERORAY_ENROLLMENT_TOKEN` (`enrollment.dataplane_url`, `enrollment.token`).
+start it can be removed from `.env`. The Compose file maps the inputs to the binary's variables
+`ZERORAY_ENROLLMENT_DATAPLANE_URL`, `ZERORAY_ENROLLMENT_TOKEN` and `ZERORAY_ENROLLMENT_CA_FINGERPRINTS`
+(`enrollment.dataplane_url`, `enrollment.token`, `enrollment.ca_fingerprints`). The last is optional and
+recommended: with the token's CA fingerprints (public) the ray trusts only those component CA roots at
+enrollment, so a data plane cannot hand it another CA (ADR-0094); without them it trusts the CA bundle it
+receives on first use.
 
 The image runs guacd next to the ray for RDP, VNC, SSH and telnet (ADR-0035): guacd listens on
 `127.0.0.1:4822` inside the container only, needs no configuration, and the health check covers both
