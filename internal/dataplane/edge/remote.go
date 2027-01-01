@@ -3,8 +3,10 @@ package edge
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/status"
 
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
 	"github.com/zerorayhq/zeroray/internal/dataplane/remote"
@@ -61,7 +63,9 @@ func (e *Edge) newRemote(o Options) *remote.Handler {
 // before the channel sees it: the shared verifier, the decision match and
 // the binding to the channel's session (sid, session revocations). A grant
 // that fails becomes a DENY_REASON_ERROR denial, so the channel ends with
-// "access denied" (4403) instead of opening a stream with it.
+// "access denied" (4403) instead of opening a stream with it; only an
+// Authorize grant refused inside a scope revocation window is asked for
+// again first (issue #439).
 type verifiedAccess struct {
 	edgev1.AccessServiceClient
 	e *Edge
@@ -88,14 +92,32 @@ func (a verifiedAccess) Authorize(ctx context.Context, in *edgev1.AuthorizeReque
 	if !a.e.pep.allowUser(ctx, in.GetContext(), sess.GetSession()) {
 		return nil, errUserRateLimited
 	}
-	res, err := a.AccessServiceClient.Authorize(ctx, in, opts...)
-	if err != nil {
-		return nil, err
+	// A grant refused only because it was issued inside the window of a
+	// user or application scope revocation is asked for again once that
+	// window ends, as PEP.Authorize does (access-grant.md section 3,
+	// issue #439); the retries count as the one decision the limiter
+	// allowed.
+	var retryUntil time.Time // set at the first refusal
+	for {
+		res, err := a.AccessServiceClient.Authorize(ctx, in, opts...)
+		if err != nil {
+			return nil, err
+		}
+		err = a.check(res.GetDecision(), sess.GetSession(), in.GetContext(), in.GetApplicationId())
+		if w, ok := a.e.pep.scopeWindowRetry(err, &retryUntil); ok {
+			a.e.logger.InfoContext(ctx, "remote: grant issued inside a revocation window; authorizing again",
+				"application_id", in.GetApplicationId(), "reissue_at", w.reissueAt, "wait", w.wait)
+			if err := a.e.pep.pause(ctx, w.wait); err != nil {
+				return nil, status.FromContextError(err).Err()
+			}
+			continue
+		}
+		if err != nil {
+			a.e.logger.WarnContext(ctx, "remote: grant refused", "application_id", in.GetApplicationId(), "grant_jti", res.GetDecision().GetGrant().GetJti(), "error", err)
+			res = &edgev1.AuthorizeResponse{Decision: refusedDecision()}
+		}
+		return res, nil
 	}
-	if a.refuseFor(ctx, res.GetDecision(), sess.GetSession(), in.GetContext(), in.GetApplicationId()) {
-		res = &edgev1.AuthorizeResponse{Decision: refusedDecision()}
-	}
-	return res, nil
 }
 
 func (a verifiedAccess) RenewGrant(ctx context.Context, in *edgev1.RenewGrantRequest, opts ...grpc.CallOption) (*edgev1.RenewGrantResponse, error) {
@@ -130,16 +152,22 @@ func (a verifiedAccess) refuse(ctx context.Context, d *edgev1.Decision, token st
 
 // refuseFor is refuse with the session already looked up.
 func (a verifiedAccess) refuseFor(ctx context.Context, d *edgev1.Decision, s *edgev1.Session, rc *edgev1.RequestContext, appID string) bool {
-	g := d.GetGrant()
-	if g == nil {
-		return false
-	}
-	app := &edgev1.Application{ApplicationId: appID}
-	if _, err := a.e.pep.checkGrant(g, app, s, contextHash(rc)); err != nil {
-		a.e.logger.WarnContext(ctx, "remote: grant refused", "application_id", appID, "grant_jti", g.GetJti(), "error", err)
+	if err := a.check(d, s, rc, appID); err != nil {
+		a.e.logger.WarnContext(ctx, "remote: grant refused", "application_id", appID, "grant_jti", d.GetGrant().GetJti(), "error", err)
 		return true
 	}
 	return false
+}
+
+// check is the checkGrant refusal of the grant in d for app and session s,
+// nil when d carries no grant or the grant passes.
+func (a verifiedAccess) check(d *edgev1.Decision, s *edgev1.Session, rc *edgev1.RequestContext, appID string) error {
+	g := d.GetGrant()
+	if g == nil {
+		return nil
+	}
+	_, err := a.e.pep.checkGrant(g, &edgev1.Application{ApplicationId: appID}, s, contextHash(rc))
+	return err
 }
 
 func refusedDecision() *edgev1.Decision {

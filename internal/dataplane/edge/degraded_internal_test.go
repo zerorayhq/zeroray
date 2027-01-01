@@ -59,6 +59,11 @@ type degradedFixture struct {
 	renewDeny atomic.Bool
 	// contextChanged makes GetSession report context_changed.
 	contextChanged atomic.Bool
+	// authorizeDeny makes Authorize answer a policy denial.
+	authorizeDeny atomic.Bool
+	// iatOffset (nanoseconds) moves the iat of issued grants away from the
+	// fixture clock, as a control plane clock that differs does.
+	iatOffset atomic.Int64
 }
 
 func newDegradedFixture(t *testing.T) *degradedFixture {
@@ -96,6 +101,10 @@ func newDegradedFixture(t *testing.T) *degradedFixture {
 			f.calls.Add(1)
 			if err := f.failure(); err != nil {
 				return nil, err
+			}
+			if f.authorizeDeny.Load() {
+				return &edgev1.AuthorizeResponse{Decision: &edgev1.Decision{Outcome: &edgev1.Decision_Denial{Denial: &edgev1.Denial{
+					Reason: edgev1.DenyReason_DENY_REASON_POLICY_DENIED, DecisionId: "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a7e"}}}}, nil
 			}
 			return &edgev1.AuthorizeResponse{Decision: f.decision(r.GetApplicationId(), r.GetContext())}, nil
 		}))
@@ -158,10 +167,14 @@ func (f *degradedFixture) wait(ctx context.Context) error {
 // grantSeq makes every issued grant distinct.
 var grantSeq atomic.Int32
 
-// decision is a five-minute signed grant issued at the fixture clock, or a
-// capped one when f.capped is set.
+// decision is a five-minute signed grant issued at the fixture clock
+// (truncated to the second), or a capped one when f.capped is set.
 func (f *degradedFixture) decision(app string, rc *edgev1.RequestContext) *edgev1.Decision {
-	iat := f.clock()
+	// The issuer truncates iat to the second (access-grant.md section 2),
+	// and exp and renew_after follow iat, so at a fixture clock between
+	// whole seconds they come up to 1 s earlier than the clock plus the
+	// lifetime.
+	iat := f.clock().Add(time.Duration(f.iatOffset.Load())).Truncate(time.Second)
 	jti := fmt.Sprintf("0193a3e5-6c1e-7a40-9b6e-%012x", grantSeq.Add(1))
 	f.mu.Lock()
 	dgr := f.dgr

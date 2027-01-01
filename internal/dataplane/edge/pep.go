@@ -59,6 +59,8 @@ type PEP struct {
 	UserLockout func(ctx context.Context, rc *edgev1.RequestContext, s *edgev1.Session)
 
 	now func() time.Time
+	// sleep overrides the timer of pause in tests.
+	sleep func(ctx context.Context, d time.Duration) error
 	// decisionTimeout overrides defaultDecisionTimeout in tests.
 	decisionTimeout time.Duration
 	// renewEvery overrides renewInterval in tests.
@@ -187,7 +189,99 @@ func contextHash(rc *edgev1.RequestContext) string {
 // GetSession and Authorize when no cached grant is usable. It returns a
 // Denial on a deny decision, ErrUnauthenticated for an invalid session, and
 // a gRPC status error when the control plane cannot decide.
+//
+// A grant refused only because a user or application scope revocation
+// still covers its iat was issued inside the revocation window that follows
+// an administrator change (access-grant.md section 3, ADR-0010: revoked_at
+// is the commit time rounded up plus 2 seconds). Such a fresh grant "is
+// simply authorized again": Authorize waits until the control plane issues
+// grants with a later iat and asks once more, within scopeWindowBudget of
+// the first refusal, instead of answering DENY_REASON_ERROR, which ends
+// the user on a terminal error page (issue #439).
 func (p *PEP) Authorize(ctx context.Context, token string, app *edgev1.Application, rc *edgev1.RequestContext) (*Grant, *edgev1.Denial, error) {
+	var retryUntil time.Time // set at the first refusal
+	for {
+		g, denial, err := p.authorize(ctx, token, app, rc)
+		w, ok := p.scopeWindowRetry(err, &retryUntil)
+		if w == nil {
+			return g, denial, err
+		}
+		if !ok {
+			p.Logger.WarnContext(ctx, "grant refused", "application_id", app.GetApplicationId(), "error", err)
+			return nil, &edgev1.Denial{Reason: edgev1.DenyReason_DENY_REASON_ERROR}, nil
+		}
+		p.Logger.InfoContext(ctx, "grant issued inside a revocation window; authorizing again",
+			"application_id", app.GetApplicationId(), "reissue_at", w.reissueAt, "wait", w.wait)
+		if err := p.pause(ctx, w.wait); err != nil {
+			return nil, nil, status.FromContextError(err).Err()
+		}
+	}
+}
+
+// scopeWindowBudget bounds how long Authorize keeps asking again after a
+// grant refused inside a scope revocation window, counted from the first
+// refusal. The window ends at most about 4 seconds after the revocation
+// reaches the data plane (revoked_at is at most 3 seconds after the
+// commit, and a grant with a later iat comes one second after
+// revoked_at); the rest is room for the clock difference between the data
+// plane and the control plane.
+const scopeWindowBudget = 6 * time.Second
+
+// scopeWindowMargin is added to every wait for the end of a revocation
+// window, so a control plane clock slightly behind the data plane's still
+// issues a grant with an iat after revoked_at, and it is the shortest wait
+// between two decisions of one request.
+const scopeWindowMargin = 500 * time.Millisecond
+
+// scopeWindowError is the checkGrant refusal of a grant that only user or
+// application scope revocations cover. reissueAt is the time from which
+// the control plane issues grants those scopes do not cover; wait is set
+// by authorize when it hands the refusal to Authorize to ask again.
+type scopeWindowError struct {
+	reissueAt time.Time
+	wait      time.Duration
+}
+
+func (e *scopeWindowError) Error() string {
+	return "grant is revoked (issued inside a scope revocation window)"
+}
+
+// scopeWindowRetry returns err as a *scopeWindowError, nil when it is not
+// one, with its wait set, and reports whether the window ends, with
+// scopeWindowMargin, no later than *retryUntil. A zero *retryUntil is set
+// to scopeWindowBudget from now: the budget starts at the first refusal.
+func (p *PEP) scopeWindowRetry(err error, retryUntil *time.Time) (*scopeWindowError, bool) {
+	var w *scopeWindowError
+	if !errors.As(err, &w) {
+		return nil, false
+	}
+	at := p.clock()
+	if retryUntil.IsZero() {
+		*retryUntil = at.Add(scopeWindowBudget)
+	}
+	w.wait = max(w.reissueAt.Sub(at), 0) + scopeWindowMargin
+	return w, !at.Add(w.wait).After(*retryUntil)
+}
+
+// pause waits d or until ctx ends; tests replace it through sleep.
+func (p *PEP) pause(ctx context.Context, d time.Duration) error {
+	if p.sleep != nil {
+		return p.sleep(ctx, d)
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// authorize is one attempt of Authorize. A grant refused inside a scope
+// revocation window comes back as a *scopeWindowError for Authorize to
+// decide whether to ask again.
+func (p *PEP) authorize(ctx context.Context, token string, app *edgev1.Application, rc *edgev1.RequestContext) (*Grant, *edgev1.Denial, error) {
 	key := entryKey{session: SessionKey(token), app: app.GetApplicationId()}
 	ch := contextHash(rc)
 	now := p.clock()
@@ -208,7 +302,7 @@ func (p *PEP) Authorize(ctx context.Context, token string, app *edgev1.Applicati
 	if e.closed {
 		e.mu.Unlock()
 		// Revoked while waiting; start over with a fresh entry.
-		return p.Authorize(ctx, token, app, rc)
+		return p.authorize(ctx, token, app, rc)
 	}
 	if e.ready && e.ctxHash == ch && now.Before(e.grant.GetExpiresAt().AsTime()) {
 		e.lastUsed, e.lastCtx = now, rc
@@ -238,7 +332,7 @@ func (p *PEP) Authorize(ctx context.Context, token string, app *edgev1.Applicati
 		p.dropLocked(e)
 		e.mu.Unlock()
 		p.entry(key, token, app, s)
-		return p.Authorize(ctx, token, app, rc)
+		return p.authorize(ctx, token, app, rc)
 	}
 	e.mu.Unlock()
 
@@ -268,7 +362,7 @@ func (p *PEP) Authorize(ctx context.Context, token string, app *edgev1.Applicati
 	if e.closed {
 		e.mu.Unlock()
 		// Revoked during the decision; start over with a fresh entry.
-		return p.Authorize(ctx, token, app, rc)
+		return p.authorize(ctx, token, app, rc)
 	}
 	defer e.mu.Unlock()
 	switch {
@@ -303,6 +397,9 @@ func (p *PEP) Authorize(ctx context.Context, token string, app *edgev1.Applicati
 	claims, err := p.checkGrant(g, app, gs, ch)
 	if err != nil {
 		p.dropLocked(e)
+		if w := (*scopeWindowError)(nil); errors.As(err, &w) {
+			return nil, nil, w
+		}
 		p.Logger.WarnContext(ctx, "grant refused", "application_id", app.GetApplicationId(), "grant_jti", g.GetJti(), "error", err)
 		return nil, &edgev1.Denial{Reason: edgev1.DenyReason_DENY_REASON_ERROR}, nil
 	}
@@ -589,8 +686,11 @@ func (p *PEP) checkGrant(g *edgev1.AccessGrant, app *edgev1.Application, s *edge
 		return nil, errors.New("grant already expired")
 	}
 	p.mu.Lock()
-	revoked := p.revs.revokes(g, s)
+	revoked, reissueAt := p.revs.revokes(g, s)
 	p.mu.Unlock()
+	if revoked && !reissueAt.IsZero() {
+		return nil, &scopeWindowError{reissueAt: reissueAt}
+	}
 	if revoked {
 		return nil, errors.New("grant is revoked")
 	}
@@ -1113,28 +1213,42 @@ func (l *revocationList) prune(now time.Time) {
 }
 
 // revokes reports whether g, issued to session s, is covered by a kept
-// revocation.
-func (l *revocationList) revokes(g *edgev1.AccessGrant, s *edgev1.Session) bool {
+// revocation. reissueAt is set when only user or application scopes cover
+// g: it is the first time from which a grant the control plane issues has
+// an iat after every one of those scopes' revoked_at, because iat is
+// truncated to the second and revoked_at is a whole second (access-grant.md
+// section 3, ADR-0010). It is zero when a session scope or the grant's jti
+// covers g, which no later grant escapes.
+func (l *revocationList) revokes(g *edgev1.AccessGrant, s *edgev1.Session) (revoked bool, reissueAt time.Time) {
 	iat := g.GetIssuedAt().AsTime()
+	scope := func(at time.Time) {
+		if iat.After(at) {
+			return
+		}
+		revoked = true
+		if next := at.Truncate(time.Second).Add(time.Second); next.After(reissueAt) {
+			reissueAt = next
+		}
+	}
 	for _, r := range l.entries {
 		switch t := r.GetTarget().(type) {
 		case *edgev1.Revocation_SessionTokenSha256:
 			if r.GetSessionId() != "" && r.GetSessionId() == s.GetSessionId() {
-				return true
+				return true, time.Time{}
 			}
 		case *edgev1.Revocation_UserId:
-			if t.UserId == s.GetUser().GetUserId() && !iat.After(r.GetRevokedAt().AsTime()) {
-				return true
+			if t.UserId == s.GetUser().GetUserId() {
+				scope(r.GetRevokedAt().AsTime())
 			}
 		case *edgev1.Revocation_ApplicationId:
-			if t.ApplicationId == g.GetApplicationId() && !iat.After(r.GetRevokedAt().AsTime()) {
-				return true
+			if t.ApplicationId == g.GetApplicationId() {
+				scope(r.GetRevokedAt().AsTime())
 			}
 		case *edgev1.Revocation_GrantJti:
 			if t.GrantJti == g.GetJti() {
-				return true
+				return true, time.Time{}
 			}
 		}
 	}
-	return false
+	return revoked, reissueAt
 }
