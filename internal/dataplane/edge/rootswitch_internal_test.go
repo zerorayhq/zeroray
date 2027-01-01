@@ -66,9 +66,10 @@ const (
 // the trust bundle in every phase of a planned and an emergency rotation
 // (ADR-0047 decisions 1 to 4 and 7).
 func TestCurrentSigningRoot_FR_CRT_05(t *testing.T) {
-	r1, r2, r3 := mtlstest.NewCA(t, "root-1"), mtlstest.NewCA(t, "root-2"), mtlstest.NewCA(t, "root-3")
+	r0, r1, r2, r3 := mtlstest.NewCA(t, "root-0"), mtlstest.NewCA(t, "root-1"), mtlstest.NewCA(t, "root-2"), mtlstest.NewCA(t, "root-3")
 	now := time.Now()
 	future, past := now.Add(21*24*time.Hour), now.Add(-time.Hour)
+	skewed := now.Add(-rootSwitchSkew / 2)
 	garbage := &commonv1.SignedMessage{PayloadType: raytrust.RootRotationType, Payload: []byte{0xff, 0xff}}
 	for _, tc := range []struct {
 		name string
@@ -78,7 +79,9 @@ func TestCurrentSigningRoot_FR_CRT_05(t *testing.T) {
 	}{
 		{"one root, no rotation", bundleOf([]*mtlstest.CA{r1}), r1, time.Time{}},
 		{"planned publish: the new root does not sign before sign_from",
-			bundleOf([]*mtlstest.CA{r2, r1}, rotationMsg(t, r2, r1, published, future, now)), r1, future},
+			bundleOf([]*mtlstest.CA{r2, r1}, rotationMsg(t, r2, r1, published, future, now)), r1, future.Add(rootSwitchSkew)},
+		{"sign_from passed by less than the clock skew: not signing yet",
+			bundleOf([]*mtlstest.CA{r2, r1}, rotationMsg(t, r2, r1, published, skewed, past)), r1, skewed.Add(rootSwitchSkew)},
 		{"sign_from passed before the control plane re-signed the message",
 			bundleOf([]*mtlstest.CA{r2, r1}, rotationMsg(t, r2, r1, published, past, past.Add(-time.Hour))), r2, time.Time{}},
 		{"switched", bundleOf([]*mtlstest.CA{r2, r1}, rotationMsg(t, r2, r1, switched, past, now)), r2, time.Time{}},
@@ -88,7 +91,9 @@ func TestCurrentSigningRoot_FR_CRT_05(t *testing.T) {
 		{"emergency supersedes a published root",
 			bundleOf([]*mtlstest.CA{r3, r1}, rotationMsg(t, r2, r1, withdrawn, future, now), rotationMsg(t, r3, r1, switched, now, now)), r3, time.Time{}},
 		{"next rotation published after a retired one",
-			bundleOf([]*mtlstest.CA{r3, r2}, rotationMsg(t, r2, r1, retired, past, past), rotationMsg(t, r3, r2, published, future, now)), r2, future},
+			bundleOf([]*mtlstest.CA{r3, r2}, rotationMsg(t, r2, r1, retired, past, past), rotationMsg(t, r3, r2, published, future, now)), r2, future.Add(rootSwitchSkew)},
+		{"emergency root without a message: bundle order, not the root a message names",
+			bundleOf([]*mtlstest.CA{r3, r1}, rotationMsg(t, r1, r0, retired, past, past)), r3, time.Time{}},
 		{"no rotation listed: WS11 bundle order", bundleOf([]*mtlstest.CA{r2, r1}), r2, time.Time{}},
 		{"unreadable message ignored", bundleOf([]*mtlstest.CA{r1}, garbage), r1, time.Time{}},
 		{"empty bundle", bundleOf(nil), nil, time.Time{}},
@@ -140,7 +145,7 @@ func TestRootSwitchPlanPacing_FR_CRT_05(t *testing.T) {
 			t.Fatal("early renewal before any configuration")
 		}
 		rs.setBundle(bundleOf([]*mtlstest.CA{r2, r1}, rotationMsg(t, r2, r1, published, now.Add(time.Hour), now)))
-		if due, reeval := rs.plan(old, now); !due.IsZero() || !reeval.Equal(now.Add(time.Hour)) {
+		if due, reeval := rs.plan(old, now); !due.IsZero() || !reeval.Equal(now.Add(time.Hour+rootSwitchSkew)) {
 			t.Fatalf("publish phase: due %v, reeval %v; want none and sign_from", due, reeval)
 		}
 		rs.setBundle(sw2)
@@ -229,12 +234,17 @@ func pemOf(cas ...*mtlstest.CA) string {
 	return string(out)
 }
 
-// TestEdgeLinkCertificateFollowsRootSwitch_FR_CRT_05 runs RenewLoop with a
-// certificate from root-1: the publish phase does not renew; a switch to
-// root-2 renews once, within the jitter and long before two thirds of the
-// lifetime, onto root-2; the same snapshot applied again renews no more.
-func TestEdgeLinkCertificateFollowsRootSwitch_FR_CRT_05(t *testing.T) {
-	r1, r2 := mtlstest.NewCA(t, "root-1"), mtlstest.NewCA(t, "root-2")
+type loopFixture struct {
+	id     *Identity
+	enroll *fakeEnrollment
+	s      *LinkListener
+	jitter func() []time.Duration
+}
+
+// newLoopFixture runs RenewLoop for a replica whose certificate comes from
+// r1; the fake control plane issues from r1 until the test switches it.
+func newLoopFixture(t *testing.T, r1, r2 *mtlstest.CA) *loopFixture {
+	t.Helper()
 	dir := t.TempDir()
 	id0 := mtls.ID{Role: mtls.RoleDataPlane, Name: "dp-0"}
 	certFile, keyFile := mtlstest.WriteFiles(t, dir, r1.Issue(t, mtlstest.Options{URIs: []*url.URL{id0.URL()}, Server: true, Client: true}))
@@ -261,34 +271,74 @@ func TestEdgeLinkCertificateFollowsRootSwitch_FR_CRT_05(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); s.RenewLoop(ctx, enroll) }()
 	t.Cleanup(func() { cancel(); <-done })
+	return &loopFixture{id: id, enroll: enroll, s: s, jitter: func() []time.Duration {
+		jitterMu.Lock()
+		defer jitterMu.Unlock()
+		return append([]time.Duration(nil), jitterMax...)
+	}}
+}
 
-	now := time.Now()
-	s.TrustBundleChanged(bundleOf([]*mtlstest.CA{r2, r1}, rotationMsg(t, r2, r1, published, now.Add(time.Hour), now)))
-	time.Sleep(300 * time.Millisecond)
-	if n := enroll.calls.Load(); n != 0 {
-		t.Fatalf("%d renewals in the publish phase, want 0", n)
-	}
-
-	enroll.issuer.Store(r2)
-	sw := bundleOf([]*mtlstest.CA{r2, r1}, rotationMsg(t, r2, r1, switched, now, now))
-	s.TrustBundleChanged(sw)
-	deadline := time.Now().Add(5 * time.Second)
-	for !chainsTo(id.Certificate().Leaf, r2.Cert) {
+func (f *loopFixture) waitOn(t *testing.T, root *mtlstest.CA, within time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for !chainsTo(f.id.Certificate().Leaf, root.Cert) {
 		if time.Now().After(deadline) {
-			t.Fatalf("certificate not renewed onto root-2 after the switch (%d renewals)", enroll.calls.Load())
+			t.Fatalf("certificate not renewed onto %s (%d renewals)", root.Cert.Subject.CommonName, f.enroll.calls.Load())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// TestEdgeLinkCertificateFollowsRootSwitch_FR_CRT_05 runs RenewLoop with a
+// certificate from root-1: the publish phase does not renew; a switch to
+// root-2 renews once, within the jitter and long before two thirds of the
+// lifetime, onto root-2; the same snapshot applied again renews no more.
+func TestEdgeLinkCertificateFollowsRootSwitch_FR_CRT_05(t *testing.T) {
+	r1, r2 := mtlstest.NewCA(t, "root-1"), mtlstest.NewCA(t, "root-2")
+	f := newLoopFixture(t, r1, r2)
+
+	now := time.Now()
+	f.s.TrustBundleChanged(bundleOf([]*mtlstest.CA{r2, r1}, rotationMsg(t, r2, r1, published, now.Add(time.Hour), now)))
+	time.Sleep(300 * time.Millisecond)
+	if n := f.enroll.calls.Load(); n != 0 {
+		t.Fatalf("%d renewals in the publish phase, want 0", n)
+	}
+
+	f.enroll.issuer.Store(r2)
+	sw := bundleOf([]*mtlstest.CA{r2, r1}, rotationMsg(t, r2, r1, switched, now, now))
+	f.s.TrustBundleChanged(sw)
+	f.waitOn(t, r2, 5*time.Second)
 	for range 3 {
-		s.TrustBundleChanged(proto.Clone(sw).(*edgev1.TrustBundle))
+		f.s.TrustBundleChanged(proto.Clone(sw).(*edgev1.TrustBundle))
 		time.Sleep(100 * time.Millisecond)
 	}
-	if n := enroll.calls.Load(); n != 1 {
+	if n := f.enroll.calls.Load(); n != 1 {
 		t.Fatalf("%d renewals, want exactly 1 after the switch", n)
 	}
-	jitterMu.Lock()
-	defer jitterMu.Unlock()
-	if len(jitterMax) != 1 || jitterMax[0] != rootSwitchJitter {
-		t.Fatalf("jitter drawn %v, want once from [0, %v)", jitterMax, rootSwitchJitter)
+	if j := f.jitter(); len(j) != 1 || j[0] != rootSwitchJitter {
+		t.Fatalf("jitter drawn %v, want once from [0, %v)", j, rootSwitchJitter)
+	}
+}
+
+// TestEdgeLinkRenewalWakesAtSignFrom_FR_CRT_05 checks that RenewLoop wakes
+// when a published root starts to sign (sign_from plus the clock skew)
+// without a new configuration revision, and then renews onto it.
+func TestEdgeLinkRenewalWakesAtSignFrom_FR_CRT_05(t *testing.T) {
+	r1, r2 := mtlstest.NewCA(t, "root-1"), mtlstest.NewCA(t, "root-2")
+	f := newLoopFixture(t, r1, r2)
+	f.enroll.issuer.Store(r2)
+	now := time.Now()
+	signs := now.Add(400 * time.Millisecond)
+	f.s.TrustBundleChanged(bundleOf([]*mtlstest.CA{r2, r1}, rotationMsg(t, r2, r1, published, signs.Add(-rootSwitchSkew), now)))
+	time.Sleep(200 * time.Millisecond)
+	if n := f.enroll.calls.Load(); n != 0 {
+		t.Fatalf("%d renewals before the new root signs, want 0", n)
+	}
+	f.waitOn(t, r2, 5*time.Second)
+	if time.Now().Before(signs) {
+		t.Fatal("renewed before sign_from plus the clock skew")
+	}
+	if n := f.enroll.calls.Load(); n != 1 {
+		t.Fatalf("%d renewals, want 1", n)
 	}
 }

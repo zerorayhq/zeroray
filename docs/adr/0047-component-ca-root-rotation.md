@@ -263,7 +263,9 @@ before ADR-0094 still need re-enrollment inside the publish window.
 Decision 3 relied on the data plane's regular renewal at two thirds of 7 days. After an emergency rotation that left a
 data plane on a certificate from the compromised root for up to about 4.7 days, unless the replica joined again. The
 ray got an early renewal on a switch in ADR-0095; WS4 now does the same for the data plane's edge link certificate
-(`internal/dataplane/edge` `LinkListener.RenewLoop`, `rootswitch.go`). No contract changes.
+(`internal/dataplane/edge` `LinkListener.RenewLoop`, `rootswitch.go`). The only contract change is the comment on
+`TrustBundle.ray_root_rotations` in `api/proto/zeroray/edge/v1/config.proto`, which now allows the data plane to read
+the messages for this purpose (contract-change issue #446); the wire format is unchanged.
 
 1. **Which root signs.** The data plane derives the current signing root from each configuration revision's
    `TrustBundle`, the way WS11 publishes it. `component_ca_certificates` holds every live root without marking the
@@ -272,14 +274,17 @@ ray got an early renewal on a switch in ADR-0095; WS4 now does the same for the 
    root it replaces, its phase and `sign_from`. It reads them for this local decision only, still relays them
    unchanged and does not verify their signatures: the whole bundle, roots included, arrives over the mutually
    authenticated edge link from the control plane. Of the bundle roots:
-   - a root whose rotation is `PUBLISHED` with `sign_from` in the future does not sign yet;
-   - a root that a signing rotation (`SWITCHED`, `RETIRED`, or `PUBLISHED` with `sign_from` passed) names as
-     `previous_root_sha256` no longer signs; `SWITCHED` and `RETIRED` count as signing whatever the data plane's
+   - a root whose rotation is `PUBLISHED` with `sign_from` plus one minute of clock skew (the skew WS11's CA allows)
+     still in the future is pending: it does not sign yet. The margin keeps a data plane clock that runs ahead from
+     spending the one early renewal per root (decision 3 below) before the control plane issues from that root;
+   - a root that a signing rotation (`SWITCHED`, `RETIRED`, or `PUBLISHED` past that margin) names as
+     `previous_root_sha256` is superseded; `SWITCHED` and `RETIRED` count as signing whatever the data plane's
      clock says about `sign_from`;
-   - of the rest, the one with the latest `sign_from` among those a rotation names is current; when no rotation names
-     any of them, the first in bundle order is. Outside a rotation the bundle holds one root, which is current.
-   A `PUBLISHED` root whose `sign_from` passes without a new revision becomes current at `sign_from`: the renewal
-   loop wakes then.
+   - the first root in bundle order that is neither pending nor superseded is current. WS11 orders the bundle by
+     `sign_from`, latest first, so this is the root its `currentCA` signs with, also when a rotation message is
+     missing. Outside a rotation the bundle holds one root, which is current.
+   A pending root whose margin passes without a new revision becomes current then: the renewal loop wakes at that
+   time.
 2. **Trigger.** When the leaf of the edge link certificate was not issued by the current signing root, the renewal
    is due after a delay drawn evenly from `[0, 5 min)` when the switch is first seen (as ADR-0095 decision 3), unless
    the regular renewal comes first. The `emergency` flag is not read; after a planned switch the early renewal costs
@@ -296,4 +301,5 @@ ray got an early renewal on a switch in ADR-0095; WS4 now does the same for the 
    compromised root is retired.
 
 Tests: `TestCurrentSigningRoot_FR_CRT_05`, `TestRootSwitchPlanPacing_FR_CRT_05`,
-`TestEdgeLinkCertificateFollowsRootSwitch_FR_CRT_05` (`internal/dataplane/edge`).
+`TestEdgeLinkCertificateFollowsRootSwitch_FR_CRT_05`, `TestEdgeLinkRenewalWakesAtSignFrom_FR_CRT_05`
+(`internal/dataplane/edge`).

@@ -27,6 +27,12 @@ const (
 	// renewals of one process, so that a trust bundle that keeps changing
 	// its current root cannot make the replica renew continuously.
 	rootSwitchMinInterval = 15 * time.Minute
+	// rootSwitchSkew is the clock skew allowed on a PUBLISHED rotation's
+	// sign_from, the same minute the control plane's CA allows for (WS11
+	// clockSkew): a root counts as signing only from sign_from plus this
+	// margin, so a data plane clock that runs ahead does not spend the one
+	// early renewal per root before the control plane issues from it.
+	rootSwitchSkew = time.Minute
 )
 
 // signingRoot is what the data plane derives from a trust bundle about the
@@ -36,21 +42,20 @@ type signingRoot struct {
 	cert *x509.Certificate
 	// sum is the SHA-256 of cert's DER.
 	sum [32]byte
-	// nextSignFrom is the earliest sign_from after now of a root that is
-	// published but not signing yet, zero when there is none. The current
+	// nextSignFrom is the earliest time after now at which a root that is
+	// published but not signing yet starts to count as signing (its
+	// sign_from plus rootSwitchSkew), zero when there is none. The current
 	// root can change then without a new revision.
 	nextSignFrom time.Time
 }
 
 // rootInfo is what the listed root rotations say about one bundle root.
 type rootInfo struct {
-	cert     *x509.Certificate
-	sum      [32]byte
-	known    bool      // a rotation names it as its new root
-	signing  bool      // that rotation is SWITCHED or RETIRED, or PUBLISHED with sign_from passed
-	signFrom time.Time // sign_from of the newest such rotation by issued_at
-	issued   time.Time
-	pending  time.Time // sign_from of a PUBLISHED rotation still in the future
+	cert    *x509.Certificate
+	sum     [32]byte
+	known   bool      // a rotation names it as its new root
+	signing bool      // that rotation is SWITCHED or RETIRED, or PUBLISHED with sign_from plus skew passed
+	pending time.Time // sign_from plus skew of a PUBLISHED rotation still in the future
 }
 
 // currentSigningRoot derives the current signing root from a trust bundle
@@ -65,15 +70,15 @@ type rootInfo struct {
 //
 // The rules, for the roots in the bundle:
 //
-//   - A root whose only rotation is PUBLISHED with sign_from in the future
-//     is not signing yet.
+//   - A root whose rotations are all PUBLISHED with sign_from plus
+//     rootSwitchSkew in the future is pending: not signing yet.
 //   - A root that a signing rotation (SWITCHED, RETIRED, or PUBLISHED with
-//     sign_from passed) replaced, as its previous_root_sha256, no longer
-//     signs.
-//   - Of the remaining roots, the one with the latest sign_from among those
-//     a rotation names is current; if no rotation names any of them, the
-//     first in bundle order is (WS11's order: latest sign_from first). Outside
-//     a rotation the bundle holds one root, and that root is current.
+//     sign_from plus rootSwitchSkew passed) replaced, as its
+//     previous_root_sha256, is superseded: it no longer signs.
+//   - The first root in bundle order that is neither pending nor superseded
+//     is current. WS11 orders the bundle by sign_from, latest first, so this
+//     is the root its currentCA signs with, also when a message is missing.
+//     Outside a rotation the bundle holds one root, and that root is current.
 func currentSigningRoot(tb *edgev1.TrustBundle, now time.Time) signingRoot {
 	roots := make([]*rootInfo, 0, len(tb.GetComponentCaCertificates()))
 	bySum := map[[32]byte]*rootInfo{}
@@ -107,7 +112,6 @@ func currentSigningRoot(tb *edgev1.TrustBundle, now time.Time) signingRoot {
 		if ri == nil {
 			continue // a withdrawn or retired new root is no longer live
 		}
-		signFrom := rr.GetSignFrom().AsTime()
 		var signs bool
 		switch rr.GetPhase() {
 		case tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_SWITCHED, tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_RETIRED:
@@ -117,16 +121,13 @@ func currentSigningRoot(tb *edgev1.TrustBundle, now time.Time) signingRoot {
 			if rr.GetSignFrom() == nil {
 				continue
 			}
-			signs = !now.Before(signFrom)
-			if !signs && (ri.pending.IsZero() || signFrom.Before(ri.pending)) {
-				ri.pending = signFrom
+			from := rr.GetSignFrom().AsTime().Add(rootSwitchSkew)
+			signs = !now.Before(from)
+			if !signs && (ri.pending.IsZero() || from.Before(ri.pending)) {
+				ri.pending = from
 			}
 		default:
 			continue // WITHDRAWN and unknown phases say nothing about signing
-		}
-		issued := rr.GetIssuedAt().AsTime()
-		if !ri.known || issued.After(ri.issued) {
-			ri.signFrom, ri.issued = signFrom, issued
 		}
 		ri.known = true
 		ri.signing = ri.signing || signs
@@ -139,7 +140,6 @@ func currentSigningRoot(tb *edgev1.TrustBundle, now time.Time) signingRoot {
 		}
 	}
 	var out signingRoot
-	var best *rootInfo
 	for _, ri := range roots {
 		if ri.known && !ri.signing {
 			if out.nextSignFrom.IsZero() || ri.pending.Before(out.nextSignFrom) {
@@ -147,18 +147,10 @@ func currentSigningRoot(tb *edgev1.TrustBundle, now time.Time) signingRoot {
 			}
 			continue
 		}
-		if superseded[ri.sum] {
+		if superseded[ri.sum] || out.cert != nil {
 			continue
 		}
-		switch {
-		case best == nil:
-			best = ri
-		case ri.known && (!best.known || ri.signFrom.After(best.signFrom)):
-			best = ri
-		}
-	}
-	if best != nil {
-		out.cert, out.sum = best.cert, best.sum
+		out.cert, out.sum = ri.cert, ri.sum
 	}
 	return out
 }
@@ -230,13 +222,22 @@ func (r *rootSwitch) setBundle(tb *edgev1.TrustBundle) {
 // done for does not start another.
 func (r *rootSwitch) plan(leaf *x509.Certificate, now time.Time) (due, reeval time.Time) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.bundle == nil || leaf == nil {
+	bundle := r.bundle
+	r.mu.Unlock()
+	if bundle == nil || leaf == nil {
 		return time.Time{}, time.Time{}
 	}
-	cur := currentSigningRoot(r.bundle, now)
+	// Parsing and checking signatures stays outside the lock, so that
+	// setBundle, called by the configuration store, never waits for it.
+	cur := currentSigningRoot(bundle, now)
 	reeval = cur.nextSignFrom
-	if cur.cert == nil || chainsTo(leaf, cur.cert) || (r.hasHandled && r.handled == cur.sum) {
+	var onCurrent bool
+	if cur.cert != nil {
+		onCurrent = chainsTo(leaf, cur.cert)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if cur.cert == nil || onCurrent || (r.hasHandled && r.handled == cur.sum) {
 		r.pending = false
 		return time.Time{}, reeval
 	}
@@ -268,8 +269,8 @@ func (r *rootSwitch) plan(leaf *x509.Certificate, now time.Time) (due, reeval ti
 // cannot loop on a root the control plane does not issue from.
 func (r *rootSwitch) renewed(leaf *x509.Certificate, early bool, now time.Time) (wasPending, offTarget bool) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if !r.pending {
+		r.mu.Unlock()
 		return false, false
 	}
 	r.pending = false
@@ -277,9 +278,11 @@ func (r *rootSwitch) renewed(leaf *x509.Certificate, early bool, now time.Time) 
 	if early {
 		r.lastEarly = now
 	}
-	if r.bundle != nil {
-		for _, der := range r.bundle.GetComponentCaCertificates() {
-			if sha256.Sum256(der) != r.target {
+	bundle, target := r.bundle, r.target
+	r.mu.Unlock()
+	if bundle != nil {
+		for _, der := range bundle.GetComponentCaCertificates() {
+			if sha256.Sum256(der) != target {
 				continue
 			}
 			if root, err := x509.ParseCertificate(der); err == nil {
