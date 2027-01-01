@@ -751,7 +751,9 @@ PY
 
 # no_token_leak: no enrollment token value appears in the RayGroup, the
 # Events of team-a or the operator's log. Run while tokens are still in the
-# enrollment Secret; the values are compared here and never printed.
+# enrollment Secret; the values are compared here and never printed. The
+# public <pod>.ca-fingerprints keys of a pinned group (ADR-0094) are not
+# tokens and are left out.
 no_token_leak() {
   "$KUBECTL" -n "$TEAM_A" get "raygroup.zeroray.io/$RAYS_RG" -o yaml > "$WORK/leak.txt"
   "$KUBECTL" -n "$TEAM_A" get events -o yaml >> "$WORK/leak.txt"
@@ -761,7 +763,7 @@ no_token_leak() {
 import base64, json, sys
 data = json.load(open(sys.argv[1])).get("data") or {}
 text = open(sys.argv[2], errors="replace").read()
-values = [base64.b64decode(v).decode(errors="replace").strip() for v in data.values()]
+values = [base64.b64decode(v).decode(errors="replace").strip() for k, v in data.items() if not k.endswith(".ca-fingerprints")]
 sys.exit(1 if any(v and v in text for v in values) else 0)
 PY
   then
@@ -1085,8 +1087,16 @@ print(",".join(t["id"] for t in json.load(sys.stdin)["items"]))')" ]] \
   done
   [[ "$state" == deleted || "$state" == revoked ]] || die "ray $removed of ordinal 1 is $state after the scale-down, want revoked or deleted"
   wait_k8s_gone "pod/$RAYS_RG-ray-1" || die "pod $RAYS_RG-ray-1 is still there after the scale-down"
-  [[ "$("$KUBECTL" -n "$TEAM_A" get secret "$RAYS_RG-ray-enrollment" -o json | python3 -c 'import json,sys; print(",".join(sorted((json.load(sys.stdin).get("data") or {}).keys())))')" == "$RAYS_RG-ray-0" ]] \
-    || die "the enrollment Secret keeps the key of a removed ordinal"
+  # Only ordinal 0's keys are left: <pod>, plus <pod>.token and
+  # <pod>.ca-fingerprints once the group is pinned (ADR-0094), all or none.
+  local keys
+  keys=$("$KUBECTL" -n "$TEAM_A" get secret "$RAYS_RG-ray-enrollment" -o json \
+    | python3 -c 'import json,sys; print(",".join(sorted((json.load(sys.stdin).get("data") or {}).keys())))') \
+    || die "cannot read the enrollment Secret"
+  case "$keys" in
+    "$RAYS_RG-ray-0" | "$RAYS_RG-ray-0,$RAYS_RG-ray-0.ca-fingerprints,$RAYS_RG-ray-0.token") ;;
+    *) die "the enrollment Secret keeps the key of a removed ordinal or lacks one of ordinal 0 (keys: ${keys:-none})" ;;
+  esac
   log "in-cluster rays: ray $removed of ordinal 1 $state, one ray online"
 
   log "in-cluster rays: deleting the custom resources"
