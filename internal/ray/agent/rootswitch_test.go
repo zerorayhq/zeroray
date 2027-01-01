@@ -400,6 +400,12 @@ func TestPendingRenewalClockBehind_FR_CRT_05(t *testing.T) {
 	if err := h.enroller().Renew(t.Context(), h.state, time.Now()); !errors.Is(err, agent.ErrRenewalPending) {
 		t.Fatalf("renewal with NotBefore ahead: %v, want ErrRenewalPending", err)
 	}
+	if ok, err := h.state.AdoptPendingRenewal(time.Now()); ok || err != nil {
+		t.Fatalf("before the rotation: %v %v, want not adopted and no error", ok, err)
+	}
+	if !h.state.HasPendingRenewal() {
+		t.Fatal("pending renewal dropped before the rotation")
+	}
 	apply(t, h.state, h.pki.RootRotation(t, next, switched, time.Now().Add(-time.Minute), h.pki))
 	if ok, err := h.state.AdoptPendingRenewal(time.Now()); !ok || err != nil {
 		t.Fatalf("not adopted with NotBefore two minutes ahead: %v %v", ok, err)

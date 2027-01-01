@@ -107,7 +107,7 @@ func (s *State) ClearRootSwitch(gen uint64) {
 	}
 	s.switchRec = nil
 	s.mu.Unlock()
-	_ = os.Remove(filepath.Join(s.Dir, rootSwitchFile))
+	removeRegular(filepath.Join(s.Dir, rootSwitchFile))
 }
 
 // CertificateRoot returns the fingerprint of the trust anchor the ray's
@@ -279,7 +279,13 @@ func (s *State) keepPending(iss *Issued) error {
 	if err != nil {
 		return err
 	}
-	werr := writeFileAtomic(filepath.Join(s.Dir, pendingRenewalFile), raw)
+	path := filepath.Join(s.Dir, pendingRenewalFile)
+	werr := writeFileAtomic(path, raw)
+	if werr != nil {
+		// An older pending renewal must not come back after a restart:
+		// the control plane superseded it with this one.
+		removeRegular(path)
+	}
 	// Kept in memory even when the file cannot be written, so this
 	// process can still adopt it.
 	s.mu.Lock()
@@ -296,7 +302,7 @@ func (s *State) dropPending() {
 	s.mu.Lock()
 	s.pending = nil
 	s.mu.Unlock()
-	_ = os.Remove(filepath.Join(s.Dir, pendingRenewalFile))
+	removeRegular(filepath.Join(s.Dir, pendingRenewalFile))
 }
 
 // loadPending reads renewal-pending.json; a damaged file is dropped and

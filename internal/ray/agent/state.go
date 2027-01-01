@@ -375,11 +375,11 @@ func (s *State) Store(base *Identity, iss *Issued, now time.Time) error {
 		_ = os.Remove(filepath.Join(s.Dir, credentialKeyFile(kid)))
 	}
 	// A stored certificate supersedes a pending one.
-	_ = os.Remove(filepath.Join(s.Dir, pendingRenewalFile))
+	removeRegular(filepath.Join(s.Dir, pendingRenewalFile))
 	if base != nil {
 		// A new enrollment issues from the current root: a switch
 		// recorded for an earlier identity is moot.
-		_ = os.Remove(filepath.Join(s.Dir, rootSwitchFile))
+		removeRegular(filepath.Join(s.Dir, rootSwitchFile))
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
