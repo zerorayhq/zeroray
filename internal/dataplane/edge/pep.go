@@ -199,12 +199,16 @@ func contextHash(rc *edgev1.RequestContext) string {
 // the first refusal, instead of answering DENY_REASON_ERROR, which ends
 // the user on a terminal error page (issue #439).
 func (p *PEP) Authorize(ctx context.Context, token string, app *edgev1.Application, rc *edgev1.RequestContext) (*Grant, *edgev1.Denial, error) {
-	deadline := p.clock().Add(scopeWindowBudget)
+	var retryUntil time.Time // set at the first refusal
 	for {
-		g, denial, err := p.authorize(ctx, token, app, rc, deadline)
-		var w *scopeWindowError
-		if !errors.As(err, &w) {
+		g, denial, err := p.authorize(ctx, token, app, rc)
+		w, ok := p.scopeWindowRetry(err, &retryUntil)
+		if w == nil {
 			return g, denial, err
+		}
+		if !ok {
+			p.Logger.WarnContext(ctx, "grant refused", "application_id", app.GetApplicationId(), "error", err)
+			return nil, &edgev1.Denial{Reason: edgev1.DenyReason_DENY_REASON_ERROR}, nil
 		}
 		p.Logger.InfoContext(ctx, "grant issued inside a revocation window; authorizing again",
 			"application_id", app.GetApplicationId(), "reissue_at", w.reissueAt, "wait", w.wait)
@@ -215,11 +219,12 @@ func (p *PEP) Authorize(ctx context.Context, token string, app *edgev1.Applicati
 }
 
 // scopeWindowBudget bounds how long Authorize keeps asking again after a
-// grant refused inside a scope revocation window. The window ends at most
-// about 4 seconds after the revocation reaches the data plane (revoked_at
-// is at most 3 seconds after the commit, and a grant with a later iat
-// comes one second after revoked_at); the rest is room for the clock
-// difference between the data plane and the control plane.
+// grant refused inside a scope revocation window, counted from the first
+// refusal. The window ends at most about 4 seconds after the revocation
+// reaches the data plane (revoked_at is at most 3 seconds after the
+// commit, and a grant with a later iat comes one second after
+// revoked_at); the rest is room for the clock difference between the data
+// plane and the control plane.
 const scopeWindowBudget = 6 * time.Second
 
 // scopeWindowMargin is added to every wait for the end of a revocation
@@ -241,17 +246,21 @@ func (e *scopeWindowError) Error() string {
 	return "grant is revoked (issued inside a scope revocation window)"
 }
 
-// scopeWindowRetry reports whether err, a checkGrant refusal, is a
-// *scopeWindowError whose window ends, with scopeWindowMargin, no later
-// than retryUntil; it then sets the error's wait.
-func (p *PEP) scopeWindowRetry(err error, retryUntil time.Time) (*scopeWindowError, bool) {
+// scopeWindowRetry returns err as a *scopeWindowError, nil when it is not
+// one, with its wait set, and reports whether the window ends, with
+// scopeWindowMargin, no later than *retryUntil. A zero *retryUntil is set
+// to scopeWindowBudget from now: the budget starts at the first refusal.
+func (p *PEP) scopeWindowRetry(err error, retryUntil *time.Time) (*scopeWindowError, bool) {
 	var w *scopeWindowError
 	if !errors.As(err, &w) {
 		return nil, false
 	}
 	at := p.clock()
+	if retryUntil.IsZero() {
+		*retryUntil = at.Add(scopeWindowBudget)
+	}
 	w.wait = max(w.reissueAt.Sub(at), 0) + scopeWindowMargin
-	return w, !at.Add(w.wait).After(retryUntil)
+	return w, !at.Add(w.wait).After(*retryUntil)
 }
 
 // pause waits d or until ctx ends; tests replace it through sleep.
@@ -270,10 +279,9 @@ func (p *PEP) pause(ctx context.Context, d time.Duration) error {
 }
 
 // authorize is one attempt of Authorize. A grant refused inside a scope
-// revocation window comes back as a *scopeWindowError while the end of the
-// window plus scopeWindowMargin is not after retryUntil, and as a
-// DENY_REASON_ERROR denial otherwise.
-func (p *PEP) authorize(ctx context.Context, token string, app *edgev1.Application, rc *edgev1.RequestContext, retryUntil time.Time) (*Grant, *edgev1.Denial, error) {
+// revocation window comes back as a *scopeWindowError for Authorize to
+// decide whether to ask again.
+func (p *PEP) authorize(ctx context.Context, token string, app *edgev1.Application, rc *edgev1.RequestContext) (*Grant, *edgev1.Denial, error) {
 	key := entryKey{session: SessionKey(token), app: app.GetApplicationId()}
 	ch := contextHash(rc)
 	now := p.clock()
@@ -294,7 +302,7 @@ func (p *PEP) authorize(ctx context.Context, token string, app *edgev1.Applicati
 	if e.closed {
 		e.mu.Unlock()
 		// Revoked while waiting; start over with a fresh entry.
-		return p.authorize(ctx, token, app, rc, retryUntil)
+		return p.authorize(ctx, token, app, rc)
 	}
 	if e.ready && e.ctxHash == ch && now.Before(e.grant.GetExpiresAt().AsTime()) {
 		e.lastUsed, e.lastCtx = now, rc
@@ -324,7 +332,7 @@ func (p *PEP) authorize(ctx context.Context, token string, app *edgev1.Applicati
 		p.dropLocked(e)
 		e.mu.Unlock()
 		p.entry(key, token, app, s)
-		return p.authorize(ctx, token, app, rc, retryUntil)
+		return p.authorize(ctx, token, app, rc)
 	}
 	e.mu.Unlock()
 
@@ -354,7 +362,7 @@ func (p *PEP) authorize(ctx context.Context, token string, app *edgev1.Applicati
 	if e.closed {
 		e.mu.Unlock()
 		// Revoked during the decision; start over with a fresh entry.
-		return p.authorize(ctx, token, app, rc, retryUntil)
+		return p.authorize(ctx, token, app, rc)
 	}
 	defer e.mu.Unlock()
 	switch {
@@ -389,7 +397,7 @@ func (p *PEP) authorize(ctx context.Context, token string, app *edgev1.Applicati
 	claims, err := p.checkGrant(g, app, gs, ch)
 	if err != nil {
 		p.dropLocked(e)
-		if w, ok := p.scopeWindowRetry(err, retryUntil); ok {
+		if w := (*scopeWindowError)(nil); errors.As(err, &w) {
 			return nil, nil, w
 		}
 		p.Logger.WarnContext(ctx, "grant refused", "application_id", app.GetApplicationId(), "grant_jti", g.GetJti(), "error", err)

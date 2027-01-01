@@ -78,8 +78,10 @@ application scope with `revoked_at` = commit time rounded up to the second plus 
 section 3, ADR-0010), so a fresh grant issued in those seconds is covered too and refused. Such a grant "is
 simply authorized again": when only user or application scopes cover a grant from `Authorize`, the PEP (and
 the remote channel's Access client) waits until the control plane issues grants with an `iat` after
-`revoked_at` (the next whole second, plus 500 ms) and asks again, within 6 seconds of the first refusal;
-the request waits instead of ending on `/.zeroray/denied?reason=error`. A session scope, a `jti` entry, or
+`revoked_at` (the next whole second, plus 500 ms) and asks again, within 6 seconds counted from the first
+refusal; the request waits instead of ending on `/.zeroray/denied?reason=error`. The remote channel's
+pending loop (`internal/dataplane/remote/relay.go`) checks its `PendingWait` deadline only between
+`Authorize` calls, so a channel can wait up to one such budget past `PendingWait` before it ends. A session scope, a `jti` entry, or
 a window that would end past that budget still becomes `DENY_REASON_ERROR` at once
 (`scopewindow_internal_test.go`). Renewals are not retried: a refused renewal drops the entry, and the
 next request authorizes again with this rule.

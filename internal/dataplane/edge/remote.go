@@ -3,6 +3,7 @@ package edge
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/status"
@@ -96,14 +97,14 @@ func (a verifiedAccess) Authorize(ctx context.Context, in *edgev1.AuthorizeReque
 	// window ends, as PEP.Authorize does (access-grant.md section 3,
 	// issue #439); the retries count as the one decision the limiter
 	// allowed.
-	retryUntil := a.e.pep.clock().Add(scopeWindowBudget)
+	var retryUntil time.Time // set at the first refusal
 	for {
 		res, err := a.AccessServiceClient.Authorize(ctx, in, opts...)
 		if err != nil {
 			return nil, err
 		}
 		err = a.check(res.GetDecision(), sess.GetSession(), in.GetContext(), in.GetApplicationId())
-		if w, ok := a.e.pep.scopeWindowRetry(err, retryUntil); ok {
+		if w, ok := a.e.pep.scopeWindowRetry(err, &retryUntil); ok {
 			a.e.logger.InfoContext(ctx, "remote: grant issued inside a revocation window; authorizing again",
 				"application_id", in.GetApplicationId(), "reissue_at", w.reissueAt, "wait", w.wait)
 			if err := a.e.pep.pause(ctx, w.wait); err != nil {
