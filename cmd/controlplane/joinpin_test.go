@@ -73,7 +73,7 @@ func (l *joinRootLog) root(addr string) string {
 	return l.roots[addr]
 }
 
-// TestComponentCARotationJoinPin_FR_CRT_04 proves the control plane side of
+// TestComponentCARotationJoinPin_FR_CRT_05 proves the control plane side of
 // the data plane join pin across a component CA root rotation (ADR-0047
 // "Data plane join pin", #425, FR-CRT-04): WS4 data plane replicas pinned
 // to the old root and to the new root join through the real edge link
@@ -84,7 +84,7 @@ func (l *joinRootLog) root(addr string) string {
 // so in each of these phases one of the two pins is served by a join
 // certificate of the other root. After the old root retires, the old pin
 // is refused and the new pin joins.
-func TestComponentCARotationJoinPin_FR_CRT_04(t *testing.T) {
+func TestComponentCARotationJoinPin_FR_CRT_05(t *testing.T) {
 	pool := coretest.StartDB(t)
 	ctx := context.Background()
 	sink, err := audit.New(pool, audit.Options{})
@@ -251,10 +251,10 @@ func (w *warnRecords) Handle(context.Context, slog.Record) error {
 	return nil
 }
 
-// TestJoinCertificatesWiring_FR_CRT_04: WS11's service provides the join
+// TestJoinCertificatesWiring_FR_CRT_05: WS11's service provides the join
 // certificates without a warning; a PKI without them leaves the dialer on
 // the regular certificate and says so once (ADR-0047, FR-CRT-04).
-func TestJoinCertificatesWiring_FR_CRT_04(t *testing.T) {
+func TestJoinCertificatesWiring_FR_CRT_05(t *testing.T) {
 	var w warnRecords
 	if joinCertificates(&pki.Service{}, "cp-0", slog.New(&w)) == nil || w.n != 0 {
 		t.Fatalf("pki.Service: no join certificates or %d warnings", w.n)

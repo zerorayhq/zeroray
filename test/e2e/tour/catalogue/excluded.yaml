@@ -12,6 +12,8 @@ excluded:
     reason: The DNS-01 validation of the public certificates is not observable from a client; certificates.public-chain checks the resulting chain.
   - id: FR-CRT-04
     reason: Key use through PKCS#11 is internal to the control plane; tested with SoftHSM2 in make test-pkcs11.
+  - id: FR-CRT-05
+    reason: Component CA root rotation is operated through the control plane's CLI only (rotate-ca, retire-ca; a planned rotation publishes for 21 days by default) and has no browser-visible outcome; the PKI, ray and tunnel server tests and TestComponentCARotationEndToEnd_FR_CRT_04_FR_CRT_05 cover it.
   - id: NFR-OPS-03
     reason: The split topology is a deployment property; the k3d install job deploys it.
   - id: NFR-SEC-05

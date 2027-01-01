@@ -241,7 +241,7 @@ func pinnedReplica(t *testing.T, root *mtlstest.CA, cas map[string]*mtlstest.CA)
 	return ln.Addr().String(), presented, statuses
 }
 
-// TestJoinOffersEachRootInTurn_FR_CRT_04 covers the join certificates of
+// TestJoinOffersEachRootInTurn_FR_CRT_05 covers the join certificates of
 // a component CA rotation (ADR-0047 "Data plane join pin", FR-CRT-04): a
 // replica that refuses the regular control plane certificate is redialed
 // once with the join certificate of each other live root, in order, so a
@@ -249,7 +249,7 @@ func pinnedReplica(t *testing.T, root *mtlstest.CA, cas map[string]*mtlstest.CA)
 // certificate's root is skipped, and a replica that refuses every root
 // costs at most one dial per root per attempt. Outside a rotation nothing
 // is redialed.
-func TestJoinOffersEachRootInTurn_FR_CRT_04(t *testing.T) {
+func TestJoinOffersEachRootInTurn_FR_CRT_05(t *testing.T) {
 	cpID := []*url.URL{mtls.ID{Role: mtls.RoleControlPlane, Name: "cp-0"}.URL()}
 	oldCA, newCA, otherCA := mtlstest.NewCA(t, "old"), mtlstest.NewCA(t, "new"), mtlstest.NewCA(t, "other")
 	cas := map[string]*mtlstest.CA{"old": oldCA, "new": newCA, "other": otherCA}
@@ -436,12 +436,12 @@ func firstWarning(t *testing.T, log *warnLog, within time.Duration) string {
 	return ""
 }
 
-// TestJoinFailuresThatAreNotPinRefusals_FR_CRT_04 shows that only a TLS
+// TestJoinFailuresThatAreNotPinRefusals_FR_CRT_05 shows that only a TLS
 // alert after the handshake counts as a pin refusal (ADR-0047 "Data plane
 // join pin", FR-CRT-04): an EOF, a reset or a read timeout on the join
 // connection fails the dial without asking for join certificates or
 // redialing, and the next attempt comes only after the backoff.
-func TestJoinFailuresThatAreNotPinRefusals_FR_CRT_04(t *testing.T) {
+func TestJoinFailuresThatAreNotPinRefusals_FR_CRT_05(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		after func(tc *tls.Conn, raw net.Conn)
@@ -474,11 +474,11 @@ func TestJoinFailuresThatAreNotPinRefusals_FR_CRT_04(t *testing.T) {
 	}
 }
 
-// TestJoinCertificatesError_FR_CRT_04 covers a refused join when WS11
+// TestJoinCertificatesError_FR_CRT_05 covers a refused join when WS11
 // cannot provide the join certificates (for example, the database is
 // down): the dialer reports both errors and redials nothing, so each
 // attempt costs one connection (FR-CRT-04).
-func TestJoinCertificatesError_FR_CRT_04(t *testing.T) {
+func TestJoinCertificatesError_FR_CRT_05(t *testing.T) {
 	cfg := replicaTLS(t, true, edgelink.ALPNJoin)
 	addr, conns := scriptedReplica(t, func(_ int64, raw net.Conn) {
 		c := tls.Server(raw, cfg)
@@ -494,12 +494,12 @@ func TestJoinCertificatesError_FR_CRT_04(t *testing.T) {
 	}
 }
 
-// TestJoinRedialStopsWhenReplicaJoinedMeanwhile_FR_CRT_04: when the
+// TestJoinRedialStopsWhenReplicaJoinedMeanwhile_FR_CRT_05: when the
 // replica refuses the regular certificate and has joined by the redial
 // (it offers only the edge protocol, so a Go replica refuses the
 // handshake with no_application_protocol), the dialer tries no further
 // join certificate; the next regular dial links the replica (FR-CRT-04).
-func TestJoinRedialStopsWhenReplicaJoinedMeanwhile_FR_CRT_04(t *testing.T) {
+func TestJoinRedialStopsWhenReplicaJoinedMeanwhile_FR_CRT_05(t *testing.T) {
 	refusing := replicaTLS(t, true, edgelink.ALPNJoin)
 	joined := replicaTLS(t, false, edgelink.ALPN)
 	addr, conns := scriptedReplica(t, func(n int64, raw net.Conn) {

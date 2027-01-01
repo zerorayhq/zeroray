@@ -90,7 +90,7 @@ current, then published, then previous. Each one carries every live root in its 
 offers them in turn on the join connection until the replica accepts one. A join leaf is shown only to a replica
 that pinned its root, so a published root may issue it before its `sign_from`. A previous root's join leaf ends at
 `RetireAfter`. With this in place, the old pin works until the old root retires, and the new pin works from the
-publish phase on. `TestComponentCAJoinPinAcrossRotation_FR_CRT_04` checks every phase against the real data plane
+publish phase on. `TestComponentCAJoinPinAcrossRotation_FR_CRT_05` checks every phase against the real data plane
 verification.
 
 *Status (#425):* implemented. The amendment of 2026-12-31 recorded this as gap 2; it is closed, and the operator
@@ -122,14 +122,14 @@ restarted for their edge link certificates (amendment of 2026-12-31).
 
 - Once WS1 has the two edge link changes (#132: current roots per handshake and join certificates in turn), planned and
   automatic rotations keep rays, data planes and control plane replicas working with no restart and no
-  contract change (`TestComponentCARootRotation_FR_CRT_04`, `TestComponentCAJoinPinAcrossRotation_FR_CRT_04`).
+  contract change (`TestComponentCARootRotation_FR_CRT_04_FR_CRT_05`, `TestComponentCAJoinPinAcrossRotation_FR_CRT_05`).
   *Superseded by the amendment of 2026-12-31:* rays do not keep working through a planned rotation unless they are
   enrolled again inside the publish window (gap 1), and the join certificates were not offered in turn (gap 2, closed
   by #425).
-- An emergency rotation is disruptive by design until #52 item 3 (`TestComponentCAEmergencyRotation_FR_CRT_04`,
-  `TestComponentCAEmergencySupersedesPublished_FR_CRT_04`).
-- `TestComponentCAAutomaticRotation_FR_CRT_04` covers the automatic start, and `TestComponentCARotationConfig_FR_CRT_04`
-  covers the off switch and the configuration validation. `TestComponentCARootRotationSoftHSM2`
+- An emergency rotation is disruptive by design until #52 item 3 (`TestComponentCAEmergencyRotation_FR_CRT_05`,
+  `TestComponentCAEmergencySupersedesPublished_FR_CRT_04_FR_CRT_05`).
+- `TestComponentCAAutomaticRotation_FR_CRT_05` covers the automatic start, and `TestComponentCARotationConfig_FR_CRT_05`
+  covers the off switch and the configuration validation. `TestComponentCARootRotationSoftHSM2_FR_CRT_04_FR_CRT_05`
   (`make test-pkcs11`) checks the new root key's token attributes and the destruction of the retired key in the
   token.
 
@@ -142,7 +142,7 @@ every manual step names a person and a cause in its `key_rotate` audit event (th
 system actor). `-operator` is a free-text claim; access control is who can run the binary with the token. A forced
 retirement also needs `-confirm-fingerprint`; refusals print WS11's problem code, for example
 `(component_ca_retire_too_early)`. `retire-ca` on a root that is already retired changes nothing and says so.
-`TestComponentCARotationCLI_FR_CRT_04` (`make test-pkcs11`) covers the commands against SoftHSM2 while a control
+`TestComponentCARotationCLI_FR_CRT_04_FR_CRT_05` (`make test-pkcs11`) covers the commands against SoftHSM2 while a control
 plane runs.
 
 **The commands run out of process.** They open their own WS11 service over the database and the token, like a
@@ -154,7 +154,7 @@ only in-process: the command drops its own cache, not the replicas'. The replica
 restart`) after `rotate-ca -emergency` and before `retire-ca -force`. Otherwise the replicas keep presenting
 certificates of the compromised root, which stop verifying once it retires.
 
-**End-to-end evidence.** `TestComponentCARotationEndToEnd_FR_CRT_04` runs a planned rotation with lifetimes of
+**End-to-end evidence.** `TestComponentCARotationEndToEnd_FR_CRT_04_FR_CRT_05` runs a planned rotation with lifetimes of
 seconds through the operator commands, with two data plane replicas that renew over their edge links and a control
 plane that is never restarted. The data planes learn the new root at their renewal inside the publish window, move
 to it after the switch, never lose their edge link, and the old root retires at `retire_after`.
@@ -203,8 +203,8 @@ join protocol) ends the attempt. Join certificates of the root of the certificat
 bounded by the number of live roots, and outside a rotation (one root) nothing is redialed. The root that was accepted
 is logged at debug level. Each refused attempt shows as a failed handshake in the data plane log. Either pin now
 works from publish until the old root retires, and the operator procedure of the section "Data plane join pin"
-applies (`TestComponentCARotationJoinPin_FR_CRT_04`, `TestJoinOffersEachRootInTurn_FR_CRT_04`,
-`TestJoinFailuresThatAreNotPinRefusals_FR_CRT_04`). In an emergency, the
+applies (`TestComponentCARotationJoinPin_FR_CRT_05`, `TestJoinOffersEachRootInTurn_FR_CRT_05`,
+`TestJoinFailuresThatAreNotPinRefusals_FR_CRT_05`). In an emergency, the
 control plane replicas are still restarted before the forced retirement, so that their edge link certificates leave
 the compromised root (decision 7).
 
@@ -243,8 +243,8 @@ stands):
 control plane signs and lists the `PUBLISHED`, `SWITCHED`, `RETIRED` and `WITHDRAWN` messages, re-signs them at every
 signing key rotation, phase change and half of their validity, issues the endorsement certificates (capped at the
 rotation's `retire_after`, outside the leaves that decision 4 counts), and signs ray revocations
-(`TestRayRootRotationPlanned_NFR_SEC_03`, `TestRayRootRotationEmergency_NFR_SEC_03`, the extended
-`TestComponentCARotationEndToEnd_FR_CRT_04`). One consequence of decision 3.2 that the list above leaves implicit:
+(`TestRayRootRotationPlanned_NFR_SEC_03_FR_CRT_05`, `TestRayRootRotationEmergency_NFR_SEC_03_FR_CRT_05`, the extended
+`TestComponentCARotationEndToEnd_FR_CRT_04_FR_CRT_05`). One consequence of decision 3.2 that the list above leaves implicit:
 `RETIRED` verifies against the new root, so after a forced retirement right after an emergency rotation it is
 listed only once a signing key has a certificate from the new root (the next signing key rotation); the `SWITCHED`
 message stays listed until then.
@@ -252,7 +252,7 @@ message stays listed until then.
 **Status (issue #428).** Implemented on the ray and tunnel server side (WS5): the ray pins
 `ZERORAY_ENROLLMENT_CA_FINGERPRINTS` at enrollment, announces `trust.root-rotation`, applies `TrustUpdate` to its
 persisted anchors, and checks renewals against them; the tunnel server relays the list and the signed revocations.
-`TestComponentCARotationEndToEnd_FR_CRT_04` now shows a ray enrolled before the rotation applying the `PUBLISHED` and
+`TestComponentCARotationEndToEnd_FR_CRT_04_FR_CRT_05` now shows a ray enrolled before the rotation applying the `PUBLISHED` and
 `SWITCHED` messages and renewing onto the new root after the switch without a new enrollment, while a ray that applies
 no rotation (as rays built before ADR-0094) still refuses its post-switch renewal. Gap 1 is therefore closed for rays
 of this release that connect at least once between publish and the end of their certificate's life; rays built
