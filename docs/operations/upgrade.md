@@ -81,7 +81,7 @@ migrations), ADR-0021, specification sections 5.4 and 6.5 (degraded mode).
   the Kubernetes operator pass the fingerprints to the rays they enroll; `deploy/kubernetes/ray.yaml` reads them
   from the key `ca-fingerprints` of the Secret `ray-enrollment`, which you fill with the token.
 - **Log key `jti` renamed to `grant_jti`** in the data plane and ray logs (#392), for example in `grant
-  refused`, `stream accepted`, `stream rejected` and `stream accepted in the degraded grace period`. Update
+  refused`, `ssh host key mismatch; stream refused`, `stream rejected` and `stream accepted in the degraded grace period`. Update
   saved searches, parsers and alerts of a log platform or SIEM that reads the component logs and filters or
   joins on `jti` (the log records are listed in the
   [administrator guide](../manuals/admin-guide.md)). The audit events exported to SIEM are unchanged.
