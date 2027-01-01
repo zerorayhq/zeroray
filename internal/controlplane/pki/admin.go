@@ -34,10 +34,16 @@ func (h *AdminHandlers) tokenToAPI(t enrollmentToken) adminapi.EnrollmentToken {
 	id := t.ID
 	st := adminapi.EnrollmentTokenState(t.state(h.s.now()))
 	desc, created, expires, by, uses := t.Description, t.CreatedAt, t.ExpiresAt, t.CreatedBy, t.UseCount
-	return adminapi.EnrollmentToken{
+	out := adminapi.EnrollmentToken{
 		Id: &id, Kind: adminapi.EnrollmentTokenKind(t.Kind), RayGroupId: t.RayGroupID, Description: &desc,
 		ExpiresAt: &expires, State: &st, UsedAt: t.UsedAt, UsedBy: t.UsedBy, UseCount: &uses, CreatedAt: &created, CreatedBy: &by,
 	}
+	if len(t.CAFingerprints) > 0 {
+		// Absent on tokens created before ADR-0094.
+		fps := append([]string(nil), t.CAFingerprints...)
+		out.CaFingerprints = &fps
+	}
+	return out
 }
 
 // ListEnrollmentTokens implements GET /enrollment-tokens.
@@ -104,7 +110,7 @@ func (h *AdminHandlers) CreateEnrollmentToken(ctx context.Context, req adminapi.
 		Body: adminapi.EnrollmentTokenIssued{
 			Id: api.Id, Kind: adminapi.EnrollmentTokenIssuedKind(api.Kind), RayGroupId: api.RayGroupId,
 			Description: api.Description, ExpiresAt: api.ExpiresAt, State: (*adminapi.EnrollmentTokenIssuedState)(api.State),
-			UsedAt: api.UsedAt, UsedBy: api.UsedBy, UseCount: api.UseCount, CreatedAt: api.CreatedAt, CreatedBy: api.CreatedBy, Token: secret,
+			UsedAt: api.UsedAt, UsedBy: api.UsedBy, UseCount: api.UseCount, CreatedAt: api.CreatedAt, CreatedBy: api.CreatedBy, CaFingerprints: api.CaFingerprints, Token: secret,
 		},
 		Headers: adminapi.CreateEnrollmentToken201ResponseHeaders{Location: &loc},
 	}, nil

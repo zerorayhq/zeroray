@@ -23,7 +23,8 @@ import (
 
 // TrustBundle implements contracts.TrustBundleSource: the component CA roots
 // and the serials of revoked component and ray certificates that have
-// not expired yet (section 5.14, FR-CON-05).
+// not expired yet (section 5.14, FR-CON-05), and the signed root rotations
+// for rays (ADR-0094).
 func (s *Service) TrustBundle(ctx context.Context) (*edgev1.TrustBundle, error) {
 	cas, err := s.caCertificates(ctx)
 	if err != nil {
@@ -39,6 +40,9 @@ func (s *Service) TrustBundle(ctx context.Context) (*edgev1.TrustBundle, error) 
 		return nil, err
 	}
 	if tb.RevokedCertificateSerials, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return nil, err
+	}
+	if tb.RayRootRotations, err = s.RayRootRotations(ctx); err != nil {
 		return nil, err
 	}
 	return tb, nil
@@ -113,6 +117,14 @@ func (s *Service) revoke(ctx context.Context, role mtls.Role, name, reason strin
 	}
 	if tag.RowsAffected() > 0 {
 		s.changed(ctx, "certificate revocation")
+	}
+	if role == mtls.RoleRay {
+		// The signed form for rays (ADR-0094 decision 2), after the
+		// revision that enforces the revocation. A failure is logged: the
+		// signer job or the first replay on the revocation stream signs it.
+		if _, err := s.SignedRayRevocation(ctx, name, revokedAt.UTC().Truncate(time.Second)); err != nil {
+			s.log.WarnContext(ctx, "sign ray revocation", "ray_id", name, "error", err)
+		}
 	}
 	return nil
 }

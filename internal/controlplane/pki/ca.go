@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zerorayhq/zeroray/internal/platform/mtls"
@@ -54,7 +55,7 @@ func (s *Service) ensureCA(ctx context.Context) (*authority, error) {
 	}
 	var created *createdKey
 	if n == 0 {
-		if created, err = s.createCA(ctx, tx, s.now().UTC().Truncate(time.Second), false); err != nil {
+		if created, err = s.createCA(ctx, tx, s.now().UTC().Truncate(time.Second), false, nil, false); err != nil {
 			return nil, err
 		}
 	}
@@ -70,8 +71,10 @@ func (s *Service) ensureCA(ctx context.Context) (*authority, error) {
 
 // createCA creates a component CA root in the token that signs from
 // signFrom: at once for the first root, after the publish window for a
-// rotation (ADR-0047).
-func (s *Service) createCA(ctx context.Context, tx pgx.Tx, signFrom time.Time, rotation bool) (*createdKey, error) {
+// rotation (ADR-0047). previous is the root that is current when a rotation
+// creates this one (nil for the first root), which its RootRotation messages
+// name (ADR-0094).
+func (s *Service) createCA(ctx context.Context, tx pgx.Tx, signFrom time.Time, rotation bool, previous *uuid.UUID, emergency bool) (*createdKey, error) {
 	id, err := newID()
 	if err != nil {
 		return nil, err
@@ -107,9 +110,9 @@ func (s *Service) createCA(ctx context.Context, tx pgx.Tx, signFrom time.Time, r
 	if signFrom.Before(tmpl.NotBefore) {
 		signFrom = tmpl.NotBefore
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO ca_state (id, kind, key_label, key_id, certificate, not_before, not_after, sign_from)
-		VALUES ($1, 'component_ca', $2, $3, $4, $5, $6, $7)`,
-		id, label, hex.EncodeToString(ski), der, tmpl.NotBefore, tmpl.NotAfter, signFrom); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO ca_state (id, kind, key_label, key_id, certificate, not_before, not_after, sign_from, previous_id, emergency)
+		VALUES ($1, 'component_ca', $2, $3, $4, $5, $6, $7, $8, $9)`,
+		id, label, hex.EncodeToString(ski), der, tmpl.NotBefore, tmpl.NotAfter, signFrom, previous, emergency); err != nil {
 		_ = s.keys.Destroy(ctx, label)
 		return nil, err
 	}

@@ -49,7 +49,12 @@ type signerKey struct {
 // Every replica may run it periodically; an advisory lock serializes them.
 // It reports whether a new key was created. It also runs the automatic
 // steps of component CA root rotation (MaintainComponentCA, ADR-0047); their
-// errors are logged and do not stop the signer rotation.
+// errors are logged and do not stop the signer rotation. Last, it signs the
+// RootRotation messages for rays that are due and publishes a revision when
+// they change (ADR-0094): the only place that catches time-based changes,
+// such as a switch at sign_from, a newly active signer key, a message past
+// half of its validity or one leaving the list. It also signs the
+// revocations of revoked rays that have no signed form yet.
 func (s *Service) RotateSignerIfDue(ctx context.Context) (bool, error) {
 	if err := s.MaintainComponentCA(ctx); err != nil {
 		s.log.WarnContext(ctx, "component CA maintenance", "error", err)
@@ -114,7 +119,21 @@ func (s *Service) RotateSignerIfDue(ctx context.Context) (bool, error) {
 	}
 	if rotated || len(expired) > 0 {
 		s.signers.invalidate()
+	}
+	// The RootRotation messages for rays follow the phases, the signing key
+	// and their own age (ADR-0094); a change publishes a revision.
+	_, rrChanged, err := s.refreshRootRotations(ctx)
+	if err != nil {
+		s.log.WarnContext(ctx, "sign ray root rotation messages", "error", err)
+	}
+	if _, err := s.signPendingRayRevocations(ctx); err != nil {
+		s.log.WarnContext(ctx, "sign pending ray revocations", "error", err)
+	}
+	switch {
+	case rotated || len(expired) > 0:
 		s.changed(ctx, "signer key rotation")
+	case rrChanged:
+		s.changed(ctx, "ray root rotation messages")
 	}
 	return rotated, nil
 }
@@ -195,7 +214,12 @@ func (s *Service) retireSigners(ctx context.Context, tx pgx.Tx, now time.Time) (
 // publishedSigners returns the signer keys inside their validity window,
 // newest first: at most the current and the previous key.
 func (s *Service) publishedSigners(ctx context.Context) ([]signerKey, error) {
-	rows, err := s.db.Query(ctx, `SELECT id, key_label, key_id, certificate, not_before, not_after, sign_from FROM ca_state
+	return s.publishedSignersIn(ctx, s.db)
+}
+
+// publishedSignersIn is publishedSigners reading through q.
+func (s *Service) publishedSignersIn(ctx context.Context, q querier) ([]signerKey, error) {
+	rows, err := q.Query(ctx, `SELECT id, key_label, key_id, certificate, not_before, not_after, sign_from FROM ca_state
 		WHERE kind = 'signer' AND destroyed_at IS NULL AND not_before <= $1 AND not_after > $1
 		ORDER BY not_before DESC LIMIT 2`, s.now())
 	if err != nil {
@@ -379,6 +403,12 @@ func (s *Service) Sign(ctx context.Context, payloadType string, payload []byte) 
 	if err != nil {
 		return nil, err
 	}
+	return s.signMessage(signer, k.KeyID, [][]byte{k.Cert.Raw}, payloadType, payload)
+}
+
+// signMessage builds a SignedMessage signed by signer, whose key has the
+// given key ID and signer certificate chain (leaf only).
+func (s *Service) signMessage(signer crypto.Signer, keyID string, chain [][]byte, payloadType string, payload []byte) (*commonv1.SignedMessage, error) {
 	input := make([]byte, 0, len(signedMessageContext)+2+len(payloadType)+len(payload))
 	input = append(input, signedMessageContext...)
 	input = append(input, 0)
@@ -389,13 +419,16 @@ func (s *Service) Sign(ctx context.Context, payloadType string, payload []byte) 
 	if err != nil {
 		return nil, err
 	}
-	return &commonv1.SignedMessage{
-		PayloadType:            payloadType,
-		Payload:                append([]byte(nil), payload...),
-		KeyId:                  k.KeyID,
-		Signature:              sig,
-		SignerCertificateChain: [][]byte{k.Cert.Raw},
-	}, nil
+	out := &commonv1.SignedMessage{
+		PayloadType: payloadType,
+		Payload:     append([]byte(nil), payload...),
+		KeyId:       keyID,
+		Signature:   sig,
+	}
+	for _, c := range chain {
+		out.SignerCertificateChain = append(out.SignerCertificateChain, append([]byte(nil), c...))
+	}
+	return out, nil
 }
 
 // SignCheckpoint implements contracts.CheckpointSigner (ADR-0009).

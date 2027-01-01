@@ -39,6 +39,9 @@ type enrollmentToken struct {
 	RevokedAt   *time.Time
 	CreatedAt   time.Time
 	CreatedBy   string
+	// CAFingerprints are the IF-1 ca_fingerprints recorded at creation
+	// (ADR-0094); nil on tokens created before.
+	CAFingerprints []string
 }
 
 // state is the IF-1 token state: revoked takes precedence, used applies to
@@ -57,11 +60,11 @@ func (t enrollmentToken) state(now time.Time) string {
 }
 
 // #nosec G101 -- column names, not a credential.
-const tokenColumns = `id, kind, ray_group_id, description, expires_at, used_at, used_by, use_count, revoked_at, created_at, created_by`
+const tokenColumns = `id, kind, ray_group_id, description, expires_at, used_at, used_by, use_count, revoked_at, created_at, created_by, ca_fingerprints`
 
 func scanToken(row pgx.Row) (enrollmentToken, error) {
 	var t enrollmentToken
-	err := row.Scan(&t.ID, &t.Kind, &t.RayGroupID, &t.Description, &t.ExpiresAt, &t.UsedAt, &t.UsedBy, &t.UseCount, &t.RevokedAt, &t.CreatedAt, &t.CreatedBy)
+	err := row.Scan(&t.ID, &t.Kind, &t.RayGroupID, &t.Description, &t.ExpiresAt, &t.UsedAt, &t.UsedBy, &t.UseCount, &t.RevokedAt, &t.CreatedAt, &t.CreatedBy, &t.CAFingerprints)
 	return t, err
 }
 
@@ -106,15 +109,26 @@ func (s *Service) createToken(ctx context.Context, kind string, groupID *uuid.UU
 		return enrollmentToken{}, "", err
 	}
 	secret := tokenPrefix + base64.RawURLEncoding.EncodeToString(raw)
+	// The roots that may issue the token's certificate while it is valid
+	// (ADR-0094 decision 1): a ray pins them, a data plane token's first one
+	// is the join pin.
+	fps, err := s.tokenFingerprints(ctx)
+	if err != nil {
+		return enrollmentToken{}, "", err
+	}
+	var fpCol []string
+	if len(fps) > 0 {
+		fpCol = fps
+	}
 	id, err := newID()
 	if err != nil {
 		return enrollmentToken{}, "", err
 	}
 	now := s.now().UTC().Truncate(time.Millisecond)
 	t, err := scanToken(s.db.QueryRow(ctx, `INSERT INTO enrollment_tokens
-		(id, kind, ray_group_id, description, token_sha256, expires_at, created_at, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING `+tokenColumns,
-		id, kind, groupID, description, hashToken(secret), now.Add(lifetime), now, createdBy))
+		(id, kind, ray_group_id, description, token_sha256, expires_at, created_at, created_by, ca_fingerprints)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING `+tokenColumns,
+		id, kind, groupID, description, hashToken(secret), now.Add(lifetime), now, createdBy, fpCol))
 	if err != nil {
 		return enrollmentToken{}, "", err
 	}

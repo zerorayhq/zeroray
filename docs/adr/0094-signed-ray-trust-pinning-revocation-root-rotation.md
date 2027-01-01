@@ -215,6 +215,22 @@ sends it on a version-1 tunnel that lacks the capability. No IF-3 protocol versi
   `mtls.RootEndorsementID` accepts endorsement certificates.
 - WS5, WS11, WS1, WS4, WS7 and WS8 implement it in follow-up issues; until then the behaviour on `main` is
   unchanged, and the threat-model entries stay gaps.
+- **Status (issue #427):** implemented on the control plane side. WS11 records the token fingerprints, signs
+  `RayRevocation` at revocation and on the first replay (stored in `ray_revocation_messages`, identical on every
+  later replay), signs and lists one `RootRotation` per rotation with the live roots as `trusted_root_sha256` at each
+  signing, and issues endorsement certificates from the previous root for the active signing key between the switch
+  and `retire_after`. WS1 returns `ca_fingerprints` in the Admin API, adds `signed_ray_revocation` to
+  WatchRevocations (`edgeapi.SignRayRevocations`) and distributes `ray_root_rotations` in the snapshot and in
+  `replace_trust_bundle`. Endorsement certificates are issued only from a previous root (decision 3.2), so a
+  `RETIRED` message after a forced retirement right after an emergency rotation waits for the next signing key
+  rotation. Signing happens only in the signer job (every minute) and in the rotation and retirement steps, which
+  publish a configuration revision when a message or the list changes; the trust bundle and the enrollment response
+  only read the stored messages, so every replica serves what a revision announced. `issued_at` never decreases for
+  one root. A message that can no longer be signed leaves the list when it expires, before the 30 days of decision
+  3.6: a `WITHDRAWN` message once the previous root retired, and the `RETIRED` message of a rotation whose new root
+  retired too. This is harmless, because a ray that follows the later retirement drops those roots (they are not in
+  its trusted set), and a message signed under a retired root cannot verify at such a ray. The ray side (WS5, #428)
+  and the relay (WS4) follow.
 - Residual risks:
   - While a root is compromised, any ray reachable through a compromised data plane can be captured for good, by a
     self-retired root of the attacker or a withdrawal of the legitimate emergency root (decision 3.10). Such rays
