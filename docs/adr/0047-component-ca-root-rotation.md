@@ -126,7 +126,7 @@ has to change the pin exactly at the switch, so the WS1 change (#132) is require
   contract change (`TestComponentCARootRotation_FR_CRT_04_FR_CRT_05`, `TestComponentCAJoinPinAcrossRotation_FR_CRT_05`).
   *Superseded by the amendment of 2026-12-31:* rays do not keep working through a planned rotation unless they are
   enrolled again inside the publish window (gap 1), and the join certificates are not offered in turn (gap 2).
-- An emergency rotation is disruptive by design until #52 item 3 (`TestComponentCAEmergencyRotation_FR_CRT_04`,
+- An emergency rotation is disruptive by design until #52 item 3 (`TestComponentCAEmergencyRotation_FR_CRT_05`,
   `TestComponentCAEmergencySupersedesPublished_FR_CRT_04_FR_CRT_05`).
 - `TestComponentCAAutomaticRotation_FR_CRT_05` covers the automatic start, and `TestComponentCARotationConfig_FR_CRT_05`
   covers the off switch and the configuration validation. `TestComponentCARootRotationSoftHSM2_FR_CRT_04_FR_CRT_05`

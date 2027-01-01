@@ -173,11 +173,13 @@ All are priority V1.
 | FR-CRT-02 | The public base domain (portal, application hostnames, tunnel endpoint) uses Let's Encrypt certificates obtained with DNS-01 validation, including a wildcard certificate. |
 | FR-CRT-03 | A private ACME certificate authority (step-ca with a local private root, issuing keys in the PKCS#11 token; ADR-0056) is part of the deployment and issues certificates for the published internal applications; rays trust it when verifying HTTPS targets. |
 | FR-CRT-04 | All CA and signing private keys are used only through PKCS#11. SoftHSM2 is the initial token; a hardware HSM can replace it by configuration, without code changes. |
-| FR-CRT-05 | A planned rotation of the internal component CA root keeps every enrolled ray and data plane that connects at least once during the rotation working without re-enrollment. After a root compromise, rays reachable through a compromised data plane are enrolled again. |
+| FR-CRT-05 | A planned rotation of the internal component CA root keeps every enrolled ray that implements signed root rotation (ADR-0094) working without re-enrollment if it connects at least once between the publish phase and the end of its certificate's life; rays built before ADR-0094 are enrolled again inside the publish window (21 days by default). Joined data planes keep their edge link through the rotation; the operator changes a data plane's join pin by configuration between the publish phase and the retirement of the old root (ADR-0047). After an emergency rotation following a root compromise, the operator enrolls again every ray that was reachable through a possibly compromised data plane while the root was compromised; other rays that implement signed root rotation keep working if they renew onto the emergency root before the compromised root is retired. |
 | FR-UI-01 | Portal, admin UI and online help are complete in English, German, Italian, Russian, Bulgarian, Czech and Romanian (Moldova, `ro-MD`). English is the fallback language (ADR-0057). |
 | NFR-OPS-03 | Control plane and data plane are deployable to separate Kubernetes clusters (management and DMZ) from the first release; this split topology is the reference for testing. A single-cluster profile exists for development and demo. |
 | NFR-SEC-05 | No connection is opened from the DMZ into the management network: the control plane dials out to the data planes. |
 | NFR-HA-03 | PostgreSQL runs as a replicated cluster with automatic failover; recording and audit storage survive the loss of one node. |
+
+FR-CRT-05 was added on 1 Jan 2027 (#431) to state what ADR-0047 and ADR-0094 deliver; it is priority V1 like the rest of this table.
 
 ### 3.8 Requirements added by owner decision on 4 Dec 2026 (release v0.1.0)
 
@@ -379,7 +381,7 @@ Creating an API token for a role is administrator role assignment: a System Admi
 - Every binary exposes `/metrics`, `/healthz` and `/readyz` on a separate port, and logs JSON to stdout with a request ID that follows a request across components.
 - The dashboard reads aggregated state from the control plane (component registry, session counts, issue list); it does not depend on a Prometheus server being installed.
 - Zabbix: a shipped template uses Zabbix HTTP agent items with Prometheus preprocessing against the same endpoints, plus a `/status.json` summary for low-level discovery of rays.
-- Internal CA: created at install time, private key generated and used inside the PKCS#11 token (section 5.14). Issues component and ray certificates; rotation is automatic, and a planned root rotation needs no re-enrollment (FR-CRT-05, ADR-0047, ADR-0094).
+- Internal CA: created at install time, private key generated and used inside the PKCS#11 token (section 5.14). Issues component and ray certificates; rotation is automatic; a planned root rotation needs no re-enrollment for rays that implement signed root rotation, while rays built before ADR-0094 are enrolled again inside the publish window (FR-CRT-05, ADR-0047, ADR-0094).
 - Server certificates: sources self-signed, Kubernetes secret, upload, ACME. The public base domain uses Let's Encrypt with DNS-01 and a wildcard certificate (section 5.14); HTTP-01 and TLS-ALPN-01 stay available for other ACME servers. Certificates are stored encrypted in the database and distributed to data planes in the configuration snapshot.
 
 ### 5.12 Session recording
