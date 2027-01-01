@@ -272,7 +272,7 @@ func TestRemoteSessionRevoked_FR_CON_05(t *testing.T) {
 		sendConfig(t, h.tun, h.pki.Sign(t, h.pki.Config(3, h.group, h.appEntry(), h.rdpEntry())))
 		eventually(t, "configuration", func() bool { return h.store.Revision() == 3 })
 		conn := run(t, newID(t))
-		sendRevoke(t, h.tun, &tunnelv1.Revoke{RayRevoked: true})
+		sendRevoke(t, h.tun, &tunnelv1.Revoke{RayRevoked: true, RayRevocation: h.pki.RayRevocation(t, h.state.Identity().RayID, time.Now())})
 		closedWithin(t, conn)
 		// The tunnel ended because the ray took the revocation, not for
 		// another reason (sendRevoke accepts a shutdown for RayRevoked).

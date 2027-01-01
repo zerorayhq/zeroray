@@ -35,9 +35,10 @@ import (
 // SupportedVersions are the IF-3 protocol versions this ray speaks.
 var SupportedVersions = []uint32{tunnelframe.ProtocolVersion}
 
-// ErrRayRevoked is returned by Run when the data plane revoked this
-// ray (FR-CON-05). The ray must not reconnect with its current
-// certificate.
+// ErrRayRevoked is returned by Run when this ray was revoked: the data
+// plane relayed a control-plane-signed ray revocation that the handler
+// confirmed (FR-CON-05, ADR-0094). The ray must not reconnect with its
+// current certificate.
 var ErrRayRevoked = errors.New("tunnelclient: ray revoked")
 
 // Handler is the ray logic behind the tunnels.
@@ -47,10 +48,23 @@ type Handler interface {
 	Hello() *tunnelv1.Hello
 	// HandleConfig processes a ConfigUpdate.
 	HandleConfig(t *Tunnel, u *tunnelv1.ConfigUpdate)
-	// HandleRevoke applies a Revoke. The client marks the tunnel's initial
-	// revocation list as received after it returns, and stops all tunnels
-	// when r.ray_revoked is set.
+	// HandleRevoke applies the grant and scope entries of a Revoke. The
+	// client marks the tunnel's initial revocation list as received after
+	// it returns. For r.ray_revoked the client then asks
+	// ConfirmRayRevocation with r.ray_revocation.
 	HandleRevoke(t *Tunnel, r *tunnelv1.Revoke)
+	// ConfirmRayRevocation verifies a control-plane-signed RayRevocation
+	// (nil when the data plane sent none) from Revoke.ray_revocation or
+	// Close.ray_revocation. When it verifies, the handler records the
+	// revocation for good and returns true, and the client stops every
+	// tunnel (ErrRayRevoked). Otherwise ray_revoked or CLOSE_CODE_REVOKED is
+	// a claim of that data plane only: the client ends just that tunnel and
+	// reconnects it with backoff (ADR-0094 decision 2.5).
+	ConfirmRayRevocation(m *commonv1.SignedMessage) bool
+	// HandleTrustUpdate applies the signed root rotations of a TrustUpdate
+	// (ADR-0094 decision 3). Entries that fail are the handler's to log;
+	// they never close the tunnel.
+	HandleTrustUpdate(t *Tunnel, u *tunnelv1.TrustUpdate)
 	// HandleStream owns a data stream the data plane opened; it must close
 	// conn. The stream counts as open on its tunnel until HandleStream
 	// returns, so a rotated tunnel is retired only after that (or at its
@@ -211,6 +225,11 @@ func (c *Client) slot(ctx context.Context, n int) {
 	// many rays redialing at once do not storm one replica.
 	spreadTries := 0
 	spreadBackoff := c.cfg.BackoffMin
+	// revokedBackoff grows while established tunnels keep ending with an
+	// unverified ray revocation, so a data plane that admits the ray and
+	// then claims it revoked is redialed with backoff (ADR-0094 decision
+	// 2.5); a tunnel that ends otherwise resets it.
+	revokedBackoff := c.cfg.BackoffMin
 	var retiring *Tunnel // rotated tunnel, retired once its replacement is up
 outer:
 	for ctx.Err() == nil && !c.isDraining() {
@@ -285,13 +304,22 @@ outer:
 			stopTimer(timer)
 			break
 		}
-		if t.closeReason() == tunnelv1.CloseCode_CLOSE_CODE_REVOKED || c.revoked.Load() {
-			c.revoke()
+		// Only a confirmed ray revocation stops the ray; a REVOKED close
+		// without one ended just this tunnel (ADR-0094 decision 2.5).
+		if c.revoked.Load() {
 			return
+		}
+		c.log.Info("reconnecting tunnel", "slot", n, "tunnel_id", t.ID, "close_code", t.closeReason().String())
+		pause := c.cfg.BackoffMin
+		if t.unverifiedRevoke.Load() {
+			pause = revokedBackoff
+			revokedBackoff = min(revokedBackoff*2, c.cfg.BackoffMax)
+		} else {
+			revokedBackoff = c.cfg.BackoffMin
 		}
 		// Short pause with jitter so that a replica restart does not make
 		// every ray redial in the same millisecond.
-		if !c.sleep(ctx, jitter(c.cfg.BackoffMin)) {
+		if !c.sleep(ctx, jitter(pause)) {
 			return
 		}
 	}
@@ -612,9 +640,11 @@ func (c *Client) handshake(ctx context.Context, conn net.Conn, cert *tls.Certifi
 	_ = control.SetDeadline(time.Time{})
 	if cl := first.GetClose(); cl != nil {
 		_ = session.Close()
-		if cl.GetCode() == tunnelv1.CloseCode_CLOSE_CODE_REVOKED {
+		if cl.GetCode() == tunnelv1.CloseCode_CLOSE_CODE_REVOKED && c.cfg.Handler.ConfirmRayRevocation(cl.GetRayRevocation()) {
 			return nil, fmt.Errorf("%w: %s", ErrRayRevoked, cl.GetMessage())
 		}
+		// Without a verified ray revocation a refusal as revoked is retried
+		// with backoff, like any other refusal (ADR-0094 decision 2.5).
 		return nil, &CloseError{Close: cl}
 	}
 	ack := first.GetHelloAck()

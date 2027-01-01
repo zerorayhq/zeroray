@@ -7,8 +7,10 @@
 // endpoints on loopback (FR-CON-01, NFR-SEC-02).
 //
 // Required input: ZERORAY_ENROLLMENT_DATAPLANE_URL and, for the first
-// start, ZERORAY_ENROLLMENT_TOKEN. State lives in ZERORAY_STATE_DIR,
-// a mounted volume (names agreed with WS12 on #38).
+// start, ZERORAY_ENROLLMENT_TOKEN. ZERORAY_ENROLLMENT_CA_FINGERPRINTS, the
+// CA fingerprints of the token, pins the component CA at enrollment
+// (ADR-0094). State lives in ZERORAY_STATE_DIR, a mounted volume (names
+// agreed with WS12 on #38).
 //
 // The ray builds with CGO_ENABLED=0.
 package main
@@ -32,6 +34,7 @@ import (
 
 	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
 	tunnelv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/tunnel/v1"
+	"github.com/zerorayhq/zeroray/internal/contracts/raytrust"
 	"github.com/zerorayhq/zeroray/internal/platform/app"
 	"github.com/zerorayhq/zeroray/internal/platform/config"
 	"github.com/zerorayhq/zeroray/internal/platform/metrics"
@@ -70,14 +73,24 @@ type Enrollment struct {
 	DataplaneURL string `yaml:"dataplane_url"`
 	// Token is the one-time token; only needed until enrolled.
 	Token string `yaml:"token" zeroray:"env-only"`
+	// CAFingerprints are the token's CA fingerprints (IF-1
+	// EnrollmentToken.ca_fingerprints): one or two lower-case hex SHA-256
+	// values of component CA roots, separated by commas or spaces
+	// (ZERORAY_ENROLLMENT_CA_FINGERPRINTS). When set, the ray trusts only
+	// these roots of the enrollment response and refuses it when none
+	// matches (ADR-0094 decision 1). Public, not secret; only read at
+	// enrollment.
+	CAFingerprints string `yaml:"ca_fingerprints"`
 }
 
-// Settings are the ray-specific settings. The first three fields are
+// Settings are the ray-specific settings. The first four fields are
 // filled from Config.Enrollment and Config.StateDir.
 type Settings struct {
 	DataplaneURL    string `yaml:"-"`
 	EnrollmentToken string `yaml:"-"`
 	StateDir        string `yaml:"-"`
+	// CAFingerprints is the parsed Enrollment.CAFingerprints.
+	CAFingerprints []string `yaml:"-"`
 	// ServerCAFile adds CA certificates for the tunnel host's certificate,
 	// for development and test installations without a public certificate.
 	ServerCAFile string `yaml:"server_ca_file"`
@@ -111,6 +124,9 @@ func (c *Config) Validate() error {
 	u, err := url.Parse(c.Enrollment.DataplaneURL)
 	if err != nil || u.Scheme != "https" || u.Host == "" || (u.Path != "" && u.Path != "/") {
 		return errors.New("enrollment.dataplane_url must be https://<tunnel host>[:port]")
+	}
+	if _, err := raytrust.ParseFingerprints(c.Enrollment.CAFingerprints); err != nil {
+		return fmt.Errorf("enrollment.ca_fingerprints (ZERORAY_ENROLLMENT_CA_FINGERPRINTS): %w", err)
 	}
 	if s.Tunnels < 1 || s.Tunnels > 8 {
 		return errors.New("ray.tunnels must be between 1 and 8")
@@ -169,6 +185,9 @@ func run(ctx context.Context, args []string, lookupEnv func(string) (string, boo
 	}
 	s := cfg.Ray
 	s.DataplaneURL, s.EnrollmentToken, s.StateDir = cfg.Enrollment.DataplaneURL, cfg.Enrollment.Token, cfg.StateDir
+	if s.CAFingerprints, err = raytrust.ParseFingerprints(cfg.Enrollment.CAFingerprints); err != nil {
+		return err // checked by Validate already
+	}
 	c, err := newRay(s, a.Logger)
 	if err != nil {
 		return err
@@ -265,7 +284,7 @@ func (c *ray) tunnelReady() error {
 }
 
 func (c *ray) enroller() *agent.Enroller {
-	return &agent.Enroller{BaseURL: c.s.DataplaneURL, RootCAs: c.roots, Version: version, Hostname: c.s.Hostname}
+	return &agent.Enroller{BaseURL: c.s.DataplaneURL, RootCAs: c.roots, Version: version, Hostname: c.s.Hostname, CAFingerprints: c.s.CAFingerprints}
 }
 
 // enroll loads the state or enrolls with the token, retrying transient
@@ -295,7 +314,8 @@ func (c *ray) enroll(ctx context.Context) error {
 		err := c.enroller().Enroll(ctx, c.s.EnrollmentToken, c.state, time.Now())
 		if err == nil {
 			id := c.state.Identity()
-			c.log.Info("ray enrolled", "ray_id", id.RayID, "ray_group_id", id.RayGroupID)
+			c.log.Info("ray enrolled", "ray_id", id.RayID, "ray_group_id", id.RayGroupID,
+				"ca_pinned", len(c.s.CAFingerprints) > 0, "trust_anchors", c.state.Anchors().Fingerprints())
 			return nil
 		}
 		var ee *agent.EnrollError

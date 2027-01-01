@@ -21,6 +21,9 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
+	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
 	"github.com/zerorayhq/zeroray/internal/platform/mtls"
 )
 
@@ -67,6 +70,13 @@ type Enroller struct {
 	Hostname string
 	// Timeout bounds one call; 0 means 30 seconds.
 	Timeout time.Duration
+	// CAFingerprints pins the component CA roots for enrollment
+	// (ZERORAY_ENROLLMENT_CA_FINGERPRINTS, IF-1
+	// EnrollmentToken.ca_fingerprints, parsed with
+	// raytrust.ParseFingerprints). Of the returned CA bundle only the pinned
+	// roots become trust anchors, and a response without one is refused for
+	// good. Empty trusts the bundle on first use (ADR-0094 decision 1).
+	CAFingerprints []string
 }
 
 type enrollRequest struct {
@@ -93,6 +103,32 @@ type certificateResponse struct {
 	TunnelEndpoints []string  `json:"tunnel_endpoints"`
 	NotAfter        time.Time `json:"not_after"`
 	RenewAfter      time.Time `json:"renew_after"`
+	// RootRotations is IF-4 EnrollResponse.root_rotations: base64url
+	// without padding of serialized SignedMessage (ADR-0094).
+	RootRotations []string `json:"root_rotations"`
+}
+
+// maxRootRotations bounds the IF-4 root_rotations entries the ray looks at;
+// the schema allows 8, more are ignored.
+const maxRootRotations = 8
+
+// decodeRootRotations decodes IF-4 root_rotations. An entry that does not
+// decode is left out: raytrust.VerifyEnrollment skips entries that fail
+// anyway, and none of them can add an anchor unless it verifies.
+func decodeRootRotations(entries []string) []*commonv1.SignedMessage {
+	out := make([]*commonv1.SignedMessage, 0, min(len(entries), maxRootRotations))
+	for _, e := range entries[:min(len(entries), maxRootRotations)] {
+		raw, err := b64.DecodeString(e)
+		if err != nil {
+			continue
+		}
+		m := &commonv1.SignedMessage{}
+		if proto.Unmarshal(raw, m) != nil {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 type problem struct {
@@ -135,6 +171,7 @@ func (e *Enroller) Enroll(ctx context.Context, token string, st *State, now time
 	return st.Store(id, &Issued{
 		Key: key, CredentialKey: cred, CertPEM: []byte(resp.CertificatePEM), CAPEM: []byte(resp.CABundlePEM),
 		NotAfter: resp.NotAfter, RenewAfter: resp.RenewAfter,
+		Pins: e.CAFingerprints, RootRotations: decodeRootRotations(resp.RootRotations),
 	}, now)
 }
 

@@ -17,6 +17,7 @@ import (
 
 	"github.com/hashicorp/yamux"
 
+	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
 	tunnelv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/tunnel/v1"
 	"github.com/zerorayhq/zeroray/internal/contracts/fakes"
 	"github.com/zerorayhq/zeroray/internal/contracts/tunnelframe"
@@ -33,9 +34,11 @@ type heldStream struct {
 
 type holdHandler struct{ held chan *heldStream }
 
-func (holdHandler) Hello() *tunnelv1.Hello                                    { return fakes.ExampleHello() }
-func (holdHandler) HandleConfig(*tunnelclient.Tunnel, *tunnelv1.ConfigUpdate) {}
-func (holdHandler) HandleRevoke(*tunnelclient.Tunnel, *tunnelv1.Revoke)       {}
+func (holdHandler) Hello() *tunnelv1.Hello                                        { return fakes.ExampleHello() }
+func (holdHandler) HandleConfig(*tunnelclient.Tunnel, *tunnelv1.ConfigUpdate)     {}
+func (holdHandler) HandleRevoke(*tunnelclient.Tunnel, *tunnelv1.Revoke)           {}
+func (holdHandler) ConfirmRayRevocation(*commonv1.SignedMessage) bool             { return false }
+func (holdHandler) HandleTrustUpdate(*tunnelclient.Tunnel, *tunnelv1.TrustUpdate) {}
 func (h holdHandler) HandleStream(_ *tunnelclient.Tunnel, c net.Conn) {
 	s := &heldStream{Conn: c, release: make(chan struct{})}
 	h.held <- s

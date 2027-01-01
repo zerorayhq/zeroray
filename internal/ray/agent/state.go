@@ -16,27 +16,38 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
+	"github.com/zerorayhq/zeroray/internal/contracts/raytrust"
 )
 
 // State is the ray's state directory, a mounted volume (section 5.5).
-// It holds the TLS key and certificate, the internal CA bundle, the
+// It holds the TLS key and certificate, the component CA trust anchors, the
 // credential keys and the last accepted configuration. Files are written
 // atomically with mode 0600.
 //
 //	identity.json     ray ID, group, tunnel endpoints, lifetimes, credential key index
 //	tls.pem           current certificate chain, leaf first, and its ECDSA P-256 key (PKCS#8), one file
-//	ca.pem            internal component CA bundle from enrollment (PEM)
+//	anchors.json      component CA trust anchors and the root rotations applied (raytrust.Anchors, ADR-0094)
+//	ca.pem            the trust anchors as PEM, a copy for operators and for rays built before ADR-0094
 //	credkey-<kid>.key credential private keys (PKCS#8 PEM), kept until their certificate expires
 //	config.pb         last accepted RayConfig payload
+//
+// anchors.json is authoritative. A state written by a ray built before
+// ADR-0094 has only ca.pem; its certificates become the anchors on load.
 type State struct {
 	Dir string
 
-	mu    sync.RWMutex
-	id    *Identity
-	cert  *tls.Certificate
-	ca    *x509.CertPool
-	caPEM []byte
-	cred  map[string]*ecdh.PrivateKey
+	mu      sync.RWMutex
+	id      *Identity
+	cert    *tls.Certificate
+	anchors *raytrust.Anchors
+	ca      *x509.CertPool // anchors as a pool
+	cred    map[string]*ecdh.PrivateKey
+
+	// trustMu serializes changes of the anchors by root rotations: check,
+	// persist, set.
+	trustMu sync.Mutex
 }
 
 // Identity is the non-secret part of the state.
@@ -60,6 +71,7 @@ type CredentialKey struct {
 const (
 	identityFile = "identity.json"
 	tlsFile      = "tls.pem"
+	anchorsFile  = "anchors.json"
 	caFile       = "ca.pem"
 	configFile   = "config.pb"
 )
@@ -100,13 +112,13 @@ func (s *State) Load() error {
 	if err != nil {
 		return fmt.Errorf("agent: certificate: %w", err)
 	}
-	caPEM, err := os.ReadFile(filepath.Join(s.Dir, caFile))
+	anchors, err := s.loadAnchors()
 	if err != nil {
-		return fmt.Errorf("agent: CA bundle: %w", err)
+		return err
 	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(caPEM) {
-		return errors.New("agent: CA bundle holds no certificate")
+	pool, err := anchors.Pool()
+	if err != nil {
+		return fmt.Errorf("agent: trust anchors: %w", err)
 	}
 	cred := map[string]*ecdh.PrivateKey{}
 	for _, k := range id.CredentialKeys {
@@ -118,8 +130,102 @@ func (s *State) Load() error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.id, s.cert, s.ca, s.caPEM, s.cred = id, &cert, pool, caPEM, cred
+	s.id, s.cert, s.anchors, s.ca, s.cred = id, &cert, anchors, pool, cred
 	return nil
+}
+
+// loadAnchors reads anchors.json, or derives the anchors from ca.pem for a
+// state written before ADR-0094 (every certificate of the enrollment bundle
+// was an anchor then).
+func (s *State) loadAnchors() (*raytrust.Anchors, error) {
+	raw, err := os.ReadFile(filepath.Join(s.Dir, anchorsFile))
+	if err == nil {
+		a := &raytrust.Anchors{}
+		if err := json.Unmarshal(raw, a); err != nil {
+			return nil, fmt.Errorf("agent: trust anchors: %w", err)
+		}
+		if len(a.Roots) == 0 {
+			return nil, errors.New("agent: trust anchors hold no root")
+		}
+		if _, err := a.Certificates(); err != nil {
+			return nil, fmt.Errorf("agent: trust anchors: %w", err)
+		}
+		return a, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("agent: trust anchors: %w", err)
+	}
+	caPEM, err := os.ReadFile(filepath.Join(s.Dir, caFile))
+	if err != nil {
+		return nil, fmt.Errorf("agent: CA bundle: %w", err)
+	}
+	certs, err := parsePEMCerts(caPEM)
+	if err != nil {
+		return nil, err
+	}
+	if len(certs) == 0 {
+		return nil, errors.New("agent: CA bundle holds no certificate")
+	}
+	return raytrust.NewAnchors(certs), nil
+}
+
+// writeAnchors persists the anchors: anchors.json first, which is
+// authoritative, then the PEM copy in ca.pem. Callers use the anchors only
+// after this returned nil (ADR-0094: persisted before use).
+func (s *State) writeAnchors(a *raytrust.Anchors) error {
+	raw, err := json.MarshalIndent(a, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := writeFileAtomic(filepath.Join(s.Dir, anchorsFile), raw); err != nil {
+		return err
+	}
+	var pemOut []byte
+	for _, der := range a.Roots {
+		pemOut = append(pemOut, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...)
+	}
+	return writeFileAtomic(filepath.Join(s.Dir, caFile), pemOut)
+}
+
+// Anchors returns a copy of the trust anchors, nil before enrollment.
+func (s *State) Anchors() *raytrust.Anchors {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.anchors == nil {
+		return nil
+	}
+	return s.anchors.Clone()
+}
+
+// ApplyRootRotations applies signed root rotations from a TrustUpdate to
+// the trust anchors (ADR-0094 decision 3): in ascending issued_at order,
+// each verified against the anchors, entries that fail skipped and their
+// errors returned. Changed anchors are persisted before they are used. It
+// reports whether the anchors changed.
+func (s *State) ApplyRootRotations(ms []*commonv1.SignedMessage, now time.Time) (bool, []error) {
+	s.trustMu.Lock()
+	defer s.trustMu.Unlock()
+	s.mu.RLock()
+	cur := s.anchors
+	s.mu.RUnlock()
+	if cur == nil {
+		return false, []error{ErrNotEnrolled}
+	}
+	next, errs := cur.ApplyRootRotations(ms, now)
+	if next == cur {
+		return false, errs
+	}
+	pool, err := next.Pool()
+	if err != nil {
+		return false, append(errs, err)
+	}
+	if err := s.writeAnchors(next); err != nil {
+		return false, append(errs, err)
+	}
+	s.mu.Lock()
+	s.anchors, s.ca = next, pool
+	s.mu.Unlock()
+	return true, errs
 }
 
 // Issued is a certificate issued at enrollment or renewal, with the keys
@@ -131,6 +237,13 @@ type Issued struct {
 	CAPEM         []byte
 	NotAfter      time.Time
 	RenewAfter    time.Time
+	// Pins are the CA fingerprints the ray was given for its enrollment
+	// (ZERORAY_ENROLLMENT_CA_FINGERPRINTS); empty trusts the bundle on
+	// first use. Enrollment only.
+	Pins []string
+	// RootRotations are the signed root rotations of the IF-4 enrollment
+	// response (ADR-0094 decision 1.3). Enrollment only.
+	RootRotations []*commonv1.SignedMessage
 }
 
 // Store writes a newly issued certificate with its keys and makes it
@@ -147,7 +260,7 @@ func (s *State) Store(base *Identity, iss *Issued, now time.Time) error {
 	if err != nil {
 		return fmt.Errorf("%w: it does not match its key: %w", ErrUntrustedCertificate, err)
 	}
-	caPEM, pool, err := s.trustAfterIssue(base != nil, iss.CAPEM, &cert, now)
+	anchors, pool, err := s.trustAfterIssue(base != nil, iss, &cert, now)
 	if err != nil {
 		return err
 	}
@@ -192,10 +305,14 @@ func (s *State) Store(base *Identity, iss *Issued, now time.Time) error {
 	next.CredentialKeys = keys
 	next.NotAfter, next.RenewAfter = iss.NotAfter, iss.RenewAfter
 
-	// Certificate and key share one file so that they are replaced together;
-	// the identity goes last.
-	if err := writeFileAtomic(filepath.Join(s.Dir, caFile), caPEM); err != nil {
-		return err
+	// The anchors first (they are used only after they are persisted);
+	// certificate and key share one file so that they are replaced
+	// together; the identity goes last. A renewal keeps the anchors, so
+	// there is nothing to write for them.
+	if base != nil {
+		if err := s.writeAnchors(anchors); err != nil {
+			return err
+		}
 	}
 	pair := append(append([]byte{}, iss.CertPEM...), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})...)
 	if err := writeFileAtomic(filepath.Join(s.Dir, tlsFile), pair); err != nil {
@@ -214,20 +331,27 @@ func (s *State) Store(base *Identity, iss *Issued, now time.Time) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.id, s.cert, s.ca, s.caPEM, s.cred = &next, &cert, pool, caPEM, cred
+	s.id, s.cert, s.cred = &next, &cert, cred
+	if base != nil {
+		s.anchors, s.ca = anchors, pool
+	}
 	return nil
 }
 
-// trustAfterIssue returns the CA bundle to keep after an issuance and checks
-// that the issued certificate chains to it.
+// trustAfterIssue returns the trust anchors to keep after an issuance and
+// checks that the issued certificate chains to them.
 //
-// At enrollment the bundle in the response becomes the trust anchor
-// (ADR-0003 decision 5). At renewal the response is relayed by the data
-// plane and must not move the anchor (NFR-SEC-03): the new certificate has
-// to chain to the anchors already held, and of the returned bundle only
-// certificates that themselves chain to those anchors are added. Replacing
-// the root itself needs re-enrollment (ADR-0015 decision 7).
-func (s *State) trustAfterIssue(enroll bool, bundlePEM []byte, cert *tls.Certificate, now time.Time) ([]byte, *x509.CertPool, error) {
+// At enrollment the anchors come from the response through
+// raytrust.VerifyEnrollment (IF-4 "Trust anchors of a ray", ADR-0094
+// decision 1): with CA fingerprints pinned only the pinned roots of the
+// bundle, otherwise the whole bundle (trust on first use), then the signed
+// root rotations of the response applied against them; the issued
+// certificate must chain to the result. At renewal the response is relayed
+// by the data plane and must not move the anchors (NFR-SEC-03): the new
+// certificate has to chain to the anchors already held, which only signed
+// root rotations on the tunnel change (ADR-0094 decision 3). It returns the
+// anchors unchanged then.
+func (s *State) trustAfterIssue(enroll bool, iss *Issued, cert *tls.Certificate, now time.Time) (*raytrust.Anchors, *x509.CertPool, error) {
 	leaf := cert.Leaf
 	if leaf == nil {
 		var err error
@@ -235,6 +359,7 @@ func (s *State) trustAfterIssue(enroll bool, bundlePEM []byte, cert *tls.Certifi
 			return nil, nil, err
 		}
 	}
+	chain := []*x509.Certificate{leaf}
 	inter := x509.NewCertPool()
 	for _, der := range cert.Certificate[1:] {
 		c, err := x509.ParseCertificate(der)
@@ -242,13 +367,7 @@ func (s *State) trustAfterIssue(enroll bool, bundlePEM []byte, cert *tls.Certifi
 			return nil, nil, err
 		}
 		inter.AddCert(c)
-	}
-	bundle, err := parsePEMCerts(bundlePEM)
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(bundle) == 0 {
-		return nil, nil, fmt.Errorf("%w: the CA bundle holds no certificate", ErrUntrustedCertificate)
+		chain = append(chain, c)
 	}
 	// Allow the ray clock to lag a CA that does not backdate
 	// NotBefore (bounded by issueSkew).
@@ -256,40 +375,36 @@ func (s *State) trustAfterIssue(enroll bool, bundlePEM []byte, cert *tls.Certifi
 	if leaf.NotBefore.After(now) && leaf.NotBefore.Sub(now) <= issueSkew {
 		at = leaf.NotBefore
 	}
-	verify := func(c *x509.Certificate, roots *x509.CertPool) error {
-		_, err := c.Verify(x509.VerifyOptions{Roots: roots, Intermediates: inter, CurrentTime: at, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
-		if err != nil {
-			return fmt.Errorf("%w: %w", ErrUntrustedCertificate, err)
-		}
-		return nil
-	}
 	if enroll {
-		pool := x509.NewCertPool()
-		for _, c := range bundle {
-			pool.AddCert(c)
+		bundle, err := parsePEMCerts(iss.CAPEM)
+		if err != nil {
+			return nil, nil, err
 		}
-		if err := verify(leaf, pool); err != nil {
-			return nil, nil, fmt.Errorf("agent: issued certificate does not chain to the returned CA bundle: %w", err)
+		if len(bundle) == 0 {
+			return nil, nil, fmt.Errorf("%w: the CA bundle holds no certificate", ErrUntrustedCertificate)
 		}
-		return bundlePEM, pool, nil
+		anchors, err := raytrust.VerifyEnrollment(bundle, iss.Pins, iss.RootRotations, chain, at)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: enrollment response refused: %w", ErrUntrustedCertificate, err)
+		}
+		pool, err := anchors.Pool()
+		if err != nil {
+			return nil, nil, err
+		}
+		return anchors, pool, nil
 	}
 	s.mu.RLock()
-	curPEM := s.caPEM
+	anchors, pool := s.anchors, s.ca
 	s.mu.RUnlock()
-	cur, err := parsePEMCerts(curPEM)
-	if err != nil || len(cur) == 0 {
-		return nil, nil, errors.New("agent: no CA bundle held to verify the renewed certificate")
+	if anchors == nil || pool == nil {
+		return nil, nil, errors.New("agent: no trust anchors held to verify the renewed certificate")
 	}
-	anchors := x509.NewCertPool()
-	for _, c := range cur {
-		anchors.AddCert(c)
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: pool, Intermediates: inter, CurrentTime: at, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		return nil, nil, fmt.Errorf("agent: renewed certificate does not chain to the trust anchors: %w: %w", ErrUntrustedCertificate, err)
 	}
-	if err := verify(leaf, anchors); err != nil {
-		return nil, nil, fmt.Errorf("agent: renewed certificate does not chain to the enrollment CA: %w", err)
-	}
-	// The held bundle stays as it is: intermediates arrive with each
-	// certificate chain, and nothing from a relayed response becomes a root.
-	return curPEM, anchors, nil
+	// Nothing from a relayed response becomes an anchor; intermediates
+	// arrive with each certificate chain.
+	return anchors, pool, nil
 }
 
 // issueSkew is how far a certificate's NotBefore may lie ahead of the
@@ -340,7 +455,8 @@ func (s *State) Certificate() *tls.Certificate {
 	return s.cert
 }
 
-// CAPool returns the internal component CA bundle.
+// CAPool returns the trust anchors as a pool: the roots signer chains of
+// signed messages are verified against.
 func (s *State) CAPool() *x509.CertPool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
