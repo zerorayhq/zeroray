@@ -115,16 +115,16 @@ func (s *Service) revoke(ctx context.Context, role mtls.Role, name, reason strin
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
+	if tag.RowsAffected() > 0 {
+		s.changed(ctx, "certificate revocation")
+	}
 	if role == mtls.RoleRay {
-		// The signed form for rays (ADR-0094 decision 2). A failure is
-		// logged: the revocation is in force, and the first replay on the
-		// revocation stream signs it.
+		// The signed form for rays (ADR-0094 decision 2), after the
+		// revision that enforces the revocation. A failure is logged: the
+		// signer job or the first replay on the revocation stream signs it.
 		if _, err := s.SignedRayRevocation(ctx, name, revokedAt.UTC().Truncate(time.Second)); err != nil {
 			s.log.WarnContext(ctx, "sign ray revocation", "ray_id", name, "error", err)
 		}
-	}
-	if tag.RowsAffected() > 0 {
-		s.changed(ctx, "certificate revocation")
 	}
 	return nil
 }

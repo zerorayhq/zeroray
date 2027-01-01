@@ -6,6 +6,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -663,32 +664,340 @@ func TestRayRootRotationForcedRetireBeforeSignerRotation_NFR_SEC_03(t *testing.T
 	}
 }
 
-// TestRayTrustTrustBundleFallback_NFR_SEC_03: when signing fails (the
-// token lost the signer key), the trust bundle still serves the stored
-// messages that have not expired.
-func TestRayTrustTrustBundleFallback_NFR_SEC_03(t *testing.T) {
+// TestRayRootRotationFailureIsolated_NFR_SEC_03: a rotation whose message
+// cannot be signed (its endorsing root's token key is gone) keeps its stored
+// message listed, and the other rotations are still signed.
+func TestRayRootRotationFailureIsolated_NFR_SEC_03(t *testing.T) {
+	e := newEnv(t, shortLifetimes)
+	cas, _ := e.s.ComponentCAs(e.ctx)
+	a := cas[0]
+	b, err := e.s.RotateComponentCA(e.ctx, RotateCAOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Add(3*time.Hour + time.Second)
+	if _, err := e.s.RotateSignerIfDue(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	c, err := e.s.RotateComponentCA(e.ctx, emergencyOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.keys.Destroy(e.ctx, a.KeyLabel); err != nil {
+		t.Fatal(err)
+	}
+	// The next signer key has its certificate from c and needs
+	// endorsements from a (fails) and from b once it is active.
+	e.clock.Add(time.Hour)
+	if _, err := e.s.RotateSignerIfDue(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	before := onlyRotation(t, rayRotations(t, e), b)
+	e.clock.Add(2 * time.Minute)
+	if _, err := e.s.RotateSignerIfDue(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	ms := rayRotations(t, e)
+	if got := onlyRotation(t, ms, b); !proto.Equal(got, before) {
+		t.Fatal("the failing rotation's stored message was not kept")
+	}
+	m := onlyRotation(t, ms, c)
+	_, signer, id := rotationOf(t, m)
+	if id != mtls.RootEndorsementID || signer.CheckSignatureFrom(rootCert(t, b)) != nil {
+		t.Fatalf("the other rotation was not signed with an endorsement from its previous root: %s", id)
+	}
+	if late := apply(t, e, anchorsOf(t, b), []*commonv1.SignedMessage{m}); !late.Has(c.Fingerprint) {
+		t.Fatal("the other rotation does not verify")
+	}
+}
+
+// TestRayRootRotationReadsDoNotSign_NFR_SEC_03 covers the distribution rule
+// behind ADR-0094 decision 3.6: the trust bundle, the enrollment response
+// and every other reader only read the stored messages; a time-based change
+// (here the switch at sign_from) is signed by the signer job, which then
+// publishes a revision, even when the trust bundle was read first.
+func TestRayRootRotationReadsDoNotSign_NFR_SEC_03(t *testing.T) {
 	e := newEnv(t, shortLifetimes)
 	newRoot, err := e.s.RotateComponentCA(e.ctx, RotateCAOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := onlyRotation(t, rayRotations(t, e), newRoot)
-	keys, err := e.s.publishedSigners(e.ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, k := range keys {
-		if err := e.keys.Destroy(e.ctx, k.Label); err != nil {
+	// The signer job keeps PUBLISHED fresh through the publish window.
+	for e.clock.Now().Before(newRoot.SignFrom.Add(-30 * time.Minute)) {
+		e.clock.Add(30 * time.Minute)
+		if _, err := e.s.RotateSignerIfDue(e.ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// Due for re-signing, which fails.
-	e.clock.Add(25 * time.Minute)
-	if _, err := e.db.Exec(e.ctx, `UPDATE ca_root_rotation_messages SET issued_at = issued_at - interval '2 hours'`); err != nil {
+	published := onlyRotation(t, rayRotations(t, e), newRoot)
+	e.clock.Add(newRoot.SignFrom.Sub(e.clock.Now()) + time.Second)
+	// Readers first: they serve the stored PUBLISHED message.
+	if got := rayRotations(t, e); len(got) != 1 || !proto.Equal(got[0], published) {
+		t.Fatal("a reader changed the listed messages")
+	}
+	enrolled, _ := enrollRay(t, e)
+	if len(enrolled.GetRootRotations()) != 1 || !proto.Equal(enrolled.GetRootRotations()[0], published) {
+		t.Fatal("the enrollment response changed the listed messages")
+	}
+	notified := len(e.notify.reasonsCopy())
+	if _, err := e.s.RotateSignerIfDue(e.ctx); err != nil {
 		t.Fatal(err)
 	}
-	ms := rayRotations(t, e)
-	if len(ms) != 1 || !proto.Equal(ms[0], m) {
-		t.Fatal("stored message not served when signing fails")
+	if reasons := e.notify.reasonsCopy(); len(reasons) == notified {
+		t.Fatal("the switch published no revision")
 	}
+	if rr, _, _ := rotationOf(t, onlyRotation(t, rayRotations(t, e), newRoot)); rr.GetPhase() != phaseSwitched {
+		t.Fatalf("phase %v after the signer job", rr.GetPhase())
+	}
+	// A signer key created at that run activates after its propagation
+	// delay and re-signs; after that nothing is due, and a run publishes
+	// nothing.
+	e.clock.Add(2 * time.Minute)
+	if _, err := e.s.RotateSignerIfDue(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	notified = len(e.notify.reasonsCopy())
+	e.clock.Add(time.Minute)
+	if _, err := e.s.RotateSignerIfDue(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.notify.reasonsCopy()) != notified {
+		t.Fatalf("a run without a change published a revision: %v", e.notify.reasonsCopy()[notified:])
+	}
+	// Re-signing at half of the validity publishes again.
+	e.clock.Add(25 * time.Minute) // the signer certificate (2 h) caps the message
+	notified = len(e.notify.reasonsCopy())
+	before := onlyRotation(t, rayRotations(t, e), newRoot)
+	for range 60 {
+		e.clock.Add(time.Minute)
+		if _, err := e.s.RotateSignerIfDue(e.ctx); err != nil {
+			t.Fatal(err)
+		}
+		if !proto.Equal(onlyRotation(t, rayRotations(t, e), newRoot), before) {
+			break
+		}
+	}
+	if proto.Equal(onlyRotation(t, rayRotations(t, e), newRoot), before) || len(e.notify.reasonsCopy()) == notified {
+		t.Fatal("no re-signing with a revision within an hour")
+	}
+}
+
+// TestRayRootRotationIssuedAtMonotonic_NFR_SEC_03: a message signed again
+// never has an issued_at at or before the stored one, even when the stored
+// one came from a replica whose clock ran ahead (ADR-0094 decision 3.4).
+func TestRayRootRotationIssuedAtMonotonic_NFR_SEC_03(t *testing.T) {
+	e := newEnv(t, shortLifetimes)
+	newRoot, err := e.s.RotateComponentCA(e.ctx, RotateCAOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ahead := e.clock.Now().Add(4 * time.Hour).UTC().Truncate(time.Second)
+	if _, err := e.db.Exec(e.ctx, `UPDATE ca_root_rotation_messages SET issued_at = $1, expires_at = $2`, ahead, ahead.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Add(3*time.Hour + time.Second) // switch: the phase change re-signs
+	if _, err := e.s.RotateSignerIfDue(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	rr, _, _ := rotationOf(t, onlyRotation(t, rayRotations(t, e), newRoot))
+	if rr.GetPhase() != phaseSwitched || !rr.GetIssuedAt().AsTime().Equal(ahead.Add(time.Second)) {
+		t.Fatalf("re-signed %v at %s, want issued_at %s", rr.GetPhase(), rr.GetIssuedAt().AsTime(), ahead.Add(time.Second))
+	}
+}
+
+// TestRayRootRotationConcurrentReplicas_NFR_SEC_03: two control plane
+// replicas refresh at once on one database; the lock lets one sign, both
+// end with the same message, and the signer key gets one endorsement.
+func TestRayRootRotationConcurrentReplicas_NFR_SEC_03(t *testing.T) {
+	e := newEnv(t, shortLifetimes)
+	other, err := New(e.s.cfg, Deps{DB: e.db, Keys: e.keys, Audit: e.audit, Notifier: e.notify, Now: e.clock.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newRoot, err := e.s.RotateComponentCA(e.ctx, RotateCAOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Add(3*time.Hour + time.Second)
+	// Both replicas run the signer job at once: one rotates the signer key
+	// (its certificate from the new root, so SWITCHED needs an
+	// endorsement), and both refresh the messages under the lock.
+	var wg sync.WaitGroup
+	results := make([][]*commonv1.SignedMessage, 2)
+	errs := make([]error, 2)
+	for i, svc := range []*Service{e.s, other} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, errs[i] = svc.RotateSignerIfDue(e.ctx)
+		}()
+	}
+	wg.Wait()
+	for i, svc := range []*Service{e.s, other} {
+		if errs[i] != nil {
+			t.Fatal(errs[i])
+		}
+		if results[i], errs[i] = svc.RayRootRotations(e.ctx); errs[i] != nil {
+			t.Fatal(errs[i])
+		}
+	}
+	if len(results[0]) != 1 || len(results[1]) != 1 || !proto.Equal(results[0][0], results[1][0]) {
+		t.Fatal("replicas list different messages")
+	}
+	if rr, _, id := rotationOf(t, onlyRotation(t, results[0], newRoot)); rr.GetPhase() != phaseSwitched || id != mtls.RootEndorsementID {
+		t.Fatalf("SWITCHED %v signed by %s", rr.GetPhase(), id)
+	}
+	var n, signers int
+	if err := e.db.QueryRow(e.ctx, `SELECT count(*), count(DISTINCT signer_id) FROM ca_root_endorsements`).Scan(&n, &signers); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 || signers != 1 {
+		t.Fatalf("%d endorsement certificates for %d signer keys, want one", n, signers)
+	}
+}
+
+// TestRootEndorsementWindow_NFR_SEC_03 covers the limits of ADR-0094
+// decision 3.2: no endorsement certificate before the switch, only for the
+// active signer key, and none from the rotation's retire_after on.
+func TestRootEndorsementWindow_NFR_SEC_03(t *testing.T) {
+	e := newEnv(t, shortLifetimes)
+	if _, err := e.s.RotateComponentCA(e.ctx, RotateCAOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	endorsements := func() int {
+		t.Helper()
+		var n int
+		if err := e.db.QueryRow(e.ctx, `SELECT count(*) FROM ca_root_endorsements`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	// Publish window, signer keys rotating on time: no endorsement.
+	for range 5 {
+		e.clock.Add(30 * time.Minute)
+		if _, err := e.s.RotateSignerIfDue(e.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := endorsements(); n != 0 {
+		t.Fatalf("%d endorsement certificates before the switch", n)
+	}
+	// After the switch every endorsement belongs to a key that was active
+	// when it was issued (issued at the key's activation at the latest).
+	var retireAt time.Time
+	for range 12 {
+		e.clock.Add(30 * time.Minute)
+		if _, err := e.s.RotateSignerIfDue(e.ctx); err != nil {
+			t.Fatal(err)
+		}
+		if cas, _ := e.s.ComponentCAs(e.ctx); len(cas) > 1 && cas[1].RetireAfter != nil {
+			retireAt = *cas[1].RetireAfter
+		}
+		var inactive int
+		if err := e.db.QueryRow(e.ctx, `SELECT count(*) FROM ca_root_endorsements x JOIN ca_state k ON k.id = x.signer_id
+			WHERE k.sign_from > $1`, e.clock.Now()).Scan(&inactive); err != nil {
+			t.Fatal(err)
+		}
+		if inactive != 0 {
+			t.Fatalf("%d endorsement certificates for keys that do not sign yet", inactive)
+		}
+	}
+	if n := endorsements(); n == 0 || retireAt.IsZero() {
+		t.Fatalf("%d endorsement certificates after the switch", n)
+	}
+	// At and after retire_after none is issued.
+	roots, err := e.s.loadRoots(e.ctx, e.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prev caRow
+	for _, r := range roots {
+		if r.previous == nil {
+			prev = r
+		}
+	}
+	prev.destroyed = nil // the window, not the retirement, is under test
+	if _, ok := e.s.endorsementUntil(prev, roots, retireAt.Add(-time.Minute)); !ok {
+		t.Fatal("no endorsement allowed before retire_after")
+	}
+	for _, at := range []time.Time{retireAt, retireAt.Add(time.Hour)} {
+		if _, ok := e.s.endorsementUntil(prev, roots, at); ok {
+			t.Fatalf("endorsement allowed at %s, retire_after %s", at, retireAt)
+		}
+	}
+	for _, r := range roots {
+		if r.previous != nil {
+			if _, ok := e.s.endorsementUntil(r, roots, e.clock.Now()); ok {
+				t.Fatal("endorsement allowed from the current root")
+			}
+		}
+	}
+}
+
+// TestRayRootRotationInfersMissingLink_NFR_SEC_03: a root written without
+// a rotation link (by a replica of the previous release during a rolling
+// upgrade) gets its previous root by the rule of migration 0038, and its
+// rotation is listed.
+func TestRayRootRotationInfersMissingLink_NFR_SEC_03(t *testing.T) {
+	e := newEnv(t, shortLifetimes)
+	cas, _ := e.s.ComponentCAs(e.ctx)
+	e.clock.Add(time.Minute)
+	newRoot, err := e.s.RotateComponentCA(e.ctx, RotateCAOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.Exec(e.ctx, `UPDATE ca_state SET previous_id = NULL`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.Exec(e.ctx, `DELETE FROM ca_root_rotation_messages`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.RotateSignerIfDue(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	rr, _, _ := rotationOf(t, onlyRotation(t, rayRotations(t, e), newRoot))
+	if rr.GetPhase() != phasePublished || hex.EncodeToString(rr.GetPreviousRootSha256()) != cas[0].Fingerprint {
+		t.Fatalf("inferred rotation %v from %x", rr.GetPhase(), rr.GetPreviousRootSha256())
+	}
+	var stored *uuid.UUID
+	if err := e.db.QueryRow(e.ctx, `SELECT previous_id FROM ca_state WHERE id = $1`, newRoot.ID).Scan(&stored); err != nil || stored == nil || *stored != cas[0].ID {
+		t.Fatalf("inferred link not stored: %v %v", stored, err)
+	}
+	var first *uuid.UUID
+	if err := e.db.QueryRow(e.ctx, `SELECT previous_id FROM ca_state WHERE id = $1`, cas[0].ID).Scan(&first); err != nil || first != nil {
+		t.Fatalf("the first root got a previous root: %v %v", first, err)
+	}
+}
+
+// TestPendingRayRevocationsSigned_FR_CON_05: the signer job signs the
+// revocations of rays revoked before the control plane signed them, so
+// revocation streams find them signed.
+func TestPendingRayRevocationsSigned_FR_CON_05(t *testing.T) {
+	e := newEnv(t, shortLifetimes)
+	enrolled, _ := enrollRay(t, e)
+	rayID := enrolled.GetRayId()
+	if err := e.s.RevokeRay(e.ctx, rayID, "compromised"); err != nil {
+		t.Fatal(err)
+	}
+	// As if revoked before the upgrade.
+	if _, err := e.db.Exec(e.ctx, `DELETE FROM ray_revocation_messages`); err != nil {
+		t.Fatal(err)
+	}
+	e.s.rayRevs = rayRevocationCache{}
+	if _, err := e.s.RotateSignerIfDue(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	m, err := e.s.storedRayRevocation(e.ctx, rayID)
+	if err != nil || m == nil {
+		t.Fatalf("pending revocation not signed by the signer job: %v", err)
+	}
+	if _, err := raytrust.VerifyRayRevocation(m, rayID, certsFromPEM(t, enrolled.GetCaBundlePem()), e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (n *notifyRecorder) reasonsCopy() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]string(nil), n.reasons...)
 }

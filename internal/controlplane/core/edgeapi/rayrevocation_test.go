@@ -86,3 +86,49 @@ func TestSignRayRevocations_FR_CON_05(t *testing.T) {
 		t.Fatal("without a signer the service is not unchanged")
 	}
 }
+
+// slowRevocationSigner blocks until its context ends.
+type slowRevocationSigner struct{ deadlines []bool }
+
+func (s *slowRevocationSigner) SignedRayRevocation(ctx context.Context, _ string, _ time.Time) (*commonv1.SignedMessage, error) {
+	_, ok := ctx.Deadline()
+	s.deadlines = append(s.deadlines, ok)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestSignRayRevocationsTimeBudget_FR_CON_05: a signer that hangs delays a
+// revocation batch by at most the budget, each signature has a deadline,
+// and the batch is still sent, unsigned.
+func TestSignRayRevocationsTimeBudget_FR_CON_05(t *testing.T) {
+	defer edgeapi.SetRayRevocationSignLimits(50*time.Millisecond, 120*time.Millisecond)()
+	var batch []*edgev1.Revocation
+	for i := range 10 {
+		batch = append(batch, &edgev1.Revocation{Sequence: uint64(i + 1), Target: &edgev1.Revocation_RayId{RayId: "ray-" + string(rune('a'+i))}})
+	}
+	signer := &slowRevocationSigner{}
+	stream := &sentRevocations{}
+	start := time.Now()
+	if err := edgeapi.SignRayRevocations(&revocationSource{batch: batch}, signer, nil).WatchRevocations(&edgev1.WatchRevocationsRequest{}, stream); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("batch held back for %v", d)
+	}
+	if len(stream.got) != 1 || len(stream.got[0].GetRevocations()) != 10 {
+		t.Fatal("batch not sent whole")
+	}
+	for _, r := range stream.got[0].GetRevocations() {
+		if r.GetSignedRayRevocation() != nil {
+			t.Fatal("signed although the signer timed out")
+		}
+	}
+	if len(signer.deadlines) == 0 || len(signer.deadlines) > 4 {
+		t.Fatalf("%d signing attempts, want the budget to stop them after a few", len(signer.deadlines))
+	}
+	for _, ok := range signer.deadlines {
+		if !ok {
+			t.Fatal("a signature without a deadline")
+		}
+	}
+}

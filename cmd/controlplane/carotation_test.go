@@ -451,6 +451,15 @@ func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 	// The SWITCHED message, signed under the old root, brings the new root
 	// to a ray that missed the publish window; the ray's new-root renewal
 	// chains to the anchors that result.
+	// The signer job signs the time-based switch and publishes a revision;
+	// readers only serve what is stored.
+	beforeSwitchJob := revision()
+	if _, err := f.svc.RotateSignerIfDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rev := revision(); rev <= beforeSwitchJob {
+		t.Fatalf("the signer job published no revision for the switch (%d, was %d)", rev, beforeSwitchJob)
+	}
 	switched := rotationsOf(t, f.svc)
 	rayAnchors = applyRotations(t, rayAnchors, switched, time.Now(), tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_SWITCHED)
 	offline = applyRotations(t, offline, switched, time.Now(), tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_SWITCHED)
@@ -512,6 +521,9 @@ func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 	// signer key whose certificate comes from it, at the next signer
 	// rotation (pki TestRayRootRotationPlanned_NFR_SEC_03). Until then the
 	// replica keeps listing the SWITCHED message, which still applies.
+	if _, err := f.svc.RotateSignerIfDue(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if ms := rotationsOf(t, f.svc); len(ms) != 1 || !proto.Equal(ms[0], switched[0]) && !isPhase(t, ms[0], tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_SWITCHED) {
 		t.Fatalf("root rotations listed right after the retirement: %d", len(ms))
 	}

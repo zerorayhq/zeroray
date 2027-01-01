@@ -246,9 +246,15 @@ rays do not use any of this yet. What the control plane does:
   the trust bundle it sends to the data planes, for them to relay to rays, and in every enrollment response: `PUBLISHED`
   while the new root is published, `SWITCHED` from `sign_from` (marked as an emergency for an emergency rotation),
   `RETIRED` once the previous root retired, with the roots that stay trusted, and `WITHDRAWN` for a published root
-  that an emergency rotation superseded. A message lives at most 48 hours and never beyond its signer certificate, so
-  the control plane signs it again at every signing key rotation, at every phase change and at half of its
-  validity; each change publishes a configuration revision. A rotation stays listed until 30 days after it ended.
+  that an emergency rotation superseded. A message lives at most 48 hours and never beyond its signer certificate.
+  The signer job, which runs every minute, signs it again when a new signing key starts signing, when the phase
+  changes and at half of its validity, and publishes a configuration revision whenever a message or the list
+  changes; `rotate-ca` and `retire-ca` sign the new phase and publish a revision themselves. The trust bundle, the
+  enrollment response and `controlplane pki trust-bundle` only read the stored messages. A rotation stays listed
+  until 30 days after it ended. A message that can no longer be signed leaves the list earlier, when it expires: a
+  `WITHDRAWN` message once the previous root retired, and the `RETIRED` message of a rotation whose new root has
+  retired as well. That is harmless: a ray that follows the later retirement drops those roots anyway (they are not
+  in its trusted set), and a message signed under a retired root would not verify at such a ray.
 - **Endorsement certificates.** `PUBLISHED`, `SWITCHED` and `WITHDRAWN` must verify against the previous root. After
   the switch, the signing key whose own certificate comes from the new root gets a second certificate from the
   previous root, with the identity `spiffe://zeroray/signer/root-endorsement`, which verifies nothing but these

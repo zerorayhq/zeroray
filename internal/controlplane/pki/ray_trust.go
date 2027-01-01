@@ -159,6 +159,41 @@ func (s *Service) SignedRayRevocation(ctx context.Context, rayID string, revoked
 	return m, err
 }
 
+// pendingRayRevocationBatch bounds the revocations signPendingRayRevocations
+// signs per run.
+const pendingRayRevocationBatch = 100
+
+// signPendingRayRevocations signs the revocations of revoked rays that
+// have no signed form yet, such as rays revoked before the upgrade, so that
+// revocation streams find them signed instead of each signing the backlog.
+// It signs at most pendingRayRevocationBatch per call and returns how many.
+func (s *Service) signPendingRayRevocations(ctx context.Context) (int, error) {
+	rows, err := s.db.Query(ctx, `SELECT s.name, s.revoked_at FROM ca_subjects s
+		WHERE s.role = 'ray' AND s.revoked_at IS NOT NULL
+		  AND NOT EXISTS (SELECT 1 FROM ray_revocation_messages m WHERE m.ray_id = s.name)
+		ORDER BY s.revoked_at LIMIT $1`, pendingRayRevocationBatch)
+	if err != nil {
+		return 0, err
+	}
+	type pending struct {
+		id string
+		at time.Time
+	}
+	todo, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (pending, error) {
+		var p pending
+		return p, r.Scan(&p.id, &p.at)
+	})
+	if err != nil {
+		return 0, err
+	}
+	for i, p := range todo {
+		if _, err := s.SignedRayRevocation(ctx, p.id, p.at.UTC().Truncate(time.Second)); err != nil {
+			return i, err
+		}
+	}
+	return len(todo), nil
+}
+
 func (s *Service) storedRayRevocation(ctx context.Context, rayID string) (*commonv1.SignedMessage, error) {
 	var raw []byte
 	err := s.db.QueryRow(ctx, `SELECT message FROM ray_revocation_messages WHERE ray_id = $1`, rayID).Scan(&raw)
@@ -205,21 +240,17 @@ type rotationSigner struct {
 
 // RayRootRotations returns the signed RootRotation messages listed now
 // (TrustBundle.ray_root_rotations, EnrollResponse.root_rotations), oldest
-// rotation first, signing the ones that are due first. When signing fails it
-// logs the error and returns the stored messages that are still valid, so a
-// token hiccup never withholds the configuration.
+// rotation first. It only reads the stored messages that are listed and
+// have not expired: signing happens in RotateSignerIfDue, RotateComponentCA
+// and RetireComponentCA, which publish a configuration revision when the
+// list changes, so every replica serves what the revision announced.
 func (s *Service) RayRootRotations(ctx context.Context) ([]*commonv1.SignedMessage, error) {
-	msgs, _, err := s.refreshRootRotations(ctx)
-	if err == nil {
-		return msgs, nil
-	}
-	s.log.WarnContext(ctx, "sign ray root rotation messages; serving the stored ones", "error", err)
 	return s.storedRootRotations(ctx)
 }
 
 // signRootRotations signs the RootRotation messages of a phase change
 // before the revision that carries it is published; a failure is logged,
-// and the next configuration build or signer job run signs them.
+// and the next signer job run signs them and publishes a revision.
 func (s *Service) signRootRotations(ctx context.Context) {
 	if _, _, err := s.refreshRootRotations(ctx); err != nil {
 		s.log.WarnContext(ctx, "sign ray root rotation messages", "error", err)
@@ -274,6 +305,24 @@ func (s *Service) refreshRootRotationsTx(ctx context.Context, tx pgx.Tx) ([]*com
 	if err != nil {
 		return nil, false, err
 	}
+	for i := range roots {
+		if roots[i].previous != nil {
+			continue
+		}
+		p := inferPrevious(roots, roots[i])
+		if p == nil {
+			continue
+		}
+		// A root created by a replica of the previous release during a
+		// rolling upgrade has no rotation link; the rule of migration 0038
+		// supplies it, and it is stored once.
+		s.log.WarnContext(ctx, "component CA root without a rotation link; inferring its previous root",
+			"root_fingerprint", rootFingerprint(roots[i].der), "previous_fingerprint", rootFingerprint(p.der))
+		if _, err := tx.Exec(ctx, `UPDATE ca_state SET previous_id = $2 WHERE id = $1 AND previous_id IS NULL`, roots[i].id, p.id); err != nil {
+			return nil, false, err
+		}
+		roots[i].previous = &p.id
+	}
 	byID := make(map[uuid.UUID]caRow, len(roots))
 	for _, r := range roots {
 		byID[r.id] = r
@@ -325,15 +374,17 @@ func (s *Service) refreshRootRotationsTx(ctx context.Context, tx pgx.Tx) ([]*com
 			sort.Strings(trusted)
 		}
 		old := stored[next.id]
-		var signer *rotationSigner
-		if live(endorsing) {
-			if signer, err = s.rotationSignerFor(ctx, tx, endorsing, roots, keys, now); err != nil {
-				return nil, false, err
-			}
-		}
-		msg, resigned, err := s.rotationMessage(ctx, tx, next, prev, phase, trusted, signer, old, now)
+		// Each rotation in its own savepoint: one that fails keeps its
+		// stored message and does not stop the others.
+		msg, resigned, err := s.refreshOneRotation(ctx, tx, next, prev, endorsing, roots, keys, phase, trusted, old, now)
 		if err != nil {
-			return nil, false, err
+			s.log.WarnContext(ctx, "sign ray root rotation message; keeping the stored one", "root_fingerprint", rootFingerprint(next.der), "error", err)
+			msg, resigned = nil, false
+			if keepRotation(old, phase, trusted, now) {
+				if msg, err = decodeStored(old); err != nil {
+					return nil, false, err
+				}
+			}
 		}
 		if msg == nil {
 			continue
@@ -359,6 +410,72 @@ func (s *Service) refreshRootRotationsTx(ctx context.Context, tx pgx.Tx) ([]*com
 		}
 	}
 	return out, changed, nil
+}
+
+// inferPrevious returns the previous root of n by the rule of migration
+// 0038: among the other roots that existed and were signing when n was
+// created (sign_from at most a minute after n's not_before) and did not end
+// withdrawn, the one with the latest sign_from. It returns nil for the first
+// root.
+func inferPrevious(roots []caRow, n caRow) *caRow {
+	var best *caRow
+	for i := range roots {
+		p := &roots[i]
+		if p.id == n.id || !p.cert.NotBefore.Before(n.cert.NotBefore) || p.signFrom.After(n.cert.NotBefore.Add(time.Minute)) ||
+			!p.cert.NotAfter.After(n.cert.NotBefore) || (p.destroyed != nil && p.destroyed.Before(p.signFrom)) {
+			continue
+		}
+		if best == nil || p.signFrom.After(best.signFrom) || (p.signFrom.Equal(best.signFrom) && p.cert.NotBefore.After(best.cert.NotBefore)) {
+			best = p
+		}
+	}
+	return best
+}
+
+// refreshOneRotation signs, when due, the message of the rotation from
+// prev to next inside a savepoint of tx.
+func (s *Service) refreshOneRotation(ctx context.Context, tx pgx.Tx, next, prev, endorsing caRow, roots []caRow, keys []signerKey,
+	phase tunnelv1.RootRotationPhase, trusted []string, old *storedRotation, now time.Time) (*commonv1.SignedMessage, bool, error) {
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = sp.Rollback(ctx) }()
+	var signer *rotationSigner
+	if endorsing.destroyed == nil && now.Before(endorsing.cert.NotAfter) {
+		if signer, err = s.rotationSignerFor(ctx, sp, endorsing, roots, keys, now); err != nil {
+			return nil, false, err
+		}
+	}
+	msg, resigned, err := s.rotationMessage(ctx, sp, next, prev, phase, trusted, signer, old, now)
+	if err != nil {
+		return nil, false, err
+	}
+	return msg, resigned, sp.Commit(ctx)
+}
+
+// keepRotation reports whether the stored message old may stay listed
+// unchanged for a rotation now in phase with the trusted set: an unexpired
+// message of the same phase and set, or an earlier PUBLISHED or SWITCHED
+// while the new root is still trusted (SWITCHED or RETIRED now), which only
+// adds a root the ray keeps. A PUBLISHED never outlives a withdrawal.
+func keepRotation(old *storedRotation, phase tunnelv1.RootRotationPhase, trusted []string, now time.Time) bool {
+	if old == nil || !now.Before(old.expiresAt) {
+		return false
+	}
+	if old.phase == rotationPhaseNames[phase] && slices.Equal(old.trusted, trusted) {
+		return true
+	}
+	return (old.phase == "published" || old.phase == "switched") &&
+		(phase == tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_SWITCHED || phase == tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_RETIRED)
+}
+
+func decodeStored(old *storedRotation) (*commonv1.SignedMessage, error) {
+	m := &commonv1.SignedMessage{}
+	if err := proto.Unmarshal(old.message, m); err != nil {
+		return nil, fmt.Errorf("pki: stored root rotation: %w", err)
+	}
+	return m, nil
 }
 
 // rotationState returns the phase of the rotation from prev to next at now,
@@ -561,26 +678,28 @@ func (s *Service) rotationMessage(ctx context.Context, tx pgx.Tx, next, prev caR
 	if current && signer != nil && (old.keyID != signer.key.KeyID || !bytes.Equal(old.signerCert, signer.cert.Raw)) {
 		due = true
 	}
-	if !due || signer == nil {
-		// Without a signer an unexpired message of the same phase stays
-		// listed, and so does an earlier PUBLISHED or SWITCHED while the new
-		// root is still trusted (SWITCHED or RETIRED now): it only adds a
-		// root the ray keeps. A PUBLISHED never outlives a withdrawal.
-		keep := current || (old != nil && now.Before(old.expiresAt) &&
-			(old.phase == "published" || old.phase == "switched") &&
-			(phase == tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_SWITCHED || phase == tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_RETIRED))
-		if !keep {
+	// issued_at never goes back for one root, even behind a replica whose
+	// clock lags: a ray accepts only a later issued_at (ADR-0094 decision
+	// 3.4).
+	issued := now
+	if old != nil && !issued.After(old.issuedAt) {
+		issued = old.issuedAt.Add(time.Second)
+	}
+	var expires time.Time
+	if signer != nil {
+		expires = issued.Add(raytrust.MaxRootRotationValidity)
+		if signer.cert.NotAfter.Before(expires) {
+			expires = signer.cert.NotAfter.UTC().Truncate(time.Second)
+		}
+	}
+	if !due || signer == nil || !expires.After(issued) {
+		// Without a signer the stored message stays listed while
+		// keepRotation allows it.
+		if !keepRotation(old, phase, trusted, now) {
 			return nil, false, nil
 		}
-		m := &commonv1.SignedMessage{}
-		if err := proto.Unmarshal(old.message, m); err != nil {
-			return nil, false, fmt.Errorf("pki: stored root rotation: %w", err)
-		}
-		return m, false, nil
-	}
-	expires := now.Add(raytrust.MaxRootRotationValidity)
-	if signer.cert.NotAfter.Before(expires) {
-		expires = signer.cert.NotAfter.UTC().Truncate(time.Second)
+		m, err := decodeStored(old)
+		return m, false, err
 	}
 	prevSum := sha256.Sum256(prev.der)
 	rr := &tunnelv1.RootRotation{
@@ -589,7 +708,7 @@ func (s *Service) rotationMessage(ctx context.Context, tx pgx.Tx, next, prev caR
 		Phase:              phase,
 		SignFrom:           timestamppb.New(next.signFrom),
 		RetireAfter:        timestamppb.New(next.signFrom.Add(s.cfg.retireSpan())),
-		IssuedAt:           timestamppb.New(now),
+		IssuedAt:           timestamppb.New(issued),
 		ExpiresAt:          timestamppb.New(expires),
 		Emergency:          next.emergency,
 	}
@@ -625,7 +744,7 @@ func (s *Service) rotationMessage(ctx context.Context, tx pgx.Tx, next, prev caR
 		ON CONFLICT (root_id) DO UPDATE SET phase = EXCLUDED.phase, signer_key_id = EXCLUDED.signer_key_id,
 			signer_certificate = EXCLUDED.signer_certificate, trusted = EXCLUDED.trusted, issued_at = EXCLUDED.issued_at,
 			expires_at = EXCLUDED.expires_at, message = EXCLUDED.message, listed = true, updated_at = now()`,
-		next.id, name, signer.key.KeyID, signer.cert.Raw, trusted, now, expires, raw); err != nil {
+		next.id, name, signer.key.KeyID, signer.cert.Raw, trusted, issued, expires, raw); err != nil {
 		return nil, false, err
 	}
 	return m, true, nil

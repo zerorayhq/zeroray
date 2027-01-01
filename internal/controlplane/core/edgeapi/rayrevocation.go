@@ -9,6 +9,16 @@ import (
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
 )
 
+// Limits on signing inside a revocation stream, so a slow token never holds
+// a revocation back: each signature gets rayRevocationSignTimeout, and one
+// message gets rayRevocationSignBudget in all; revocations left over are
+// sent unsigned and signed on a later replay. WS11's signer job signs the
+// backlog of older revocations, so streams normally find them signed.
+var (
+	rayRevocationSignTimeout = 2 * time.Second
+	rayRevocationSignBudget  = 10 * time.Second
+)
+
 // RayRevocationSigner returns the signed RayRevocation of a revoked ray
 // (WS11, ADR-0094 decision 2): signed on the first call, the same message
 // on every later one.
@@ -50,21 +60,33 @@ type signingRevocationStream struct {
 
 func (s *signingRevocationStream) Send(m *edgev1.WatchRevocationsResponse) error {
 	ctx := s.Context()
+	deadline := time.Now().Add(rayRevocationSignBudget)
+	unsigned := 0
 	for _, r := range m.GetRevocations() {
 		rayID := r.GetRayId()
 		if rayID == "" || r.GetSignedRayRevocation() != nil {
+			continue
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			unsigned++
 			continue
 		}
 		var revokedAt time.Time
 		if r.GetRevokedAt() != nil {
 			revokedAt = r.GetRevokedAt().AsTime()
 		}
-		signed, err := s.a.signer.SignedRayRevocation(ctx, rayID, revokedAt)
+		sctx, cancel := context.WithTimeout(ctx, min(rayRevocationSignTimeout, left))
+		signed, err := s.a.signer.SignedRayRevocation(sctx, rayID, revokedAt)
+		cancel()
 		if err != nil {
 			s.a.log.WarnContext(ctx, "sign ray revocation; sending it unsigned", "ray_id", rayID, "error", err)
 			continue
 		}
 		r.SignedRayRevocation = signed
+	}
+	if unsigned > 0 {
+		s.a.log.WarnContext(ctx, "ray revocation signing budget spent; sending the rest unsigned", "unsigned", unsigned)
 	}
 	return s.AccessService_WatchRevocationsServer.Send(m)
 }
