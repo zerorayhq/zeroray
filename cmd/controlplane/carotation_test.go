@@ -81,7 +81,10 @@ func csrPEM(csr []byte) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr}))
 }
 
-func enrollTestRay(t *testing.T, svc *pki.Service, token string) *testRay {
+// enrollTestRay enrolls a ray with the token and pins the token's CA
+// fingerprints, applying the signed root rotations of the response as the
+// ray does (ADR-0094 decision 1).
+func enrollTestRay(t *testing.T, svc *pki.Service, token string, pins []string) *testRay {
 	t.Helper()
 	st, err := agent.OpenState(t.TempDir())
 	if err != nil {
@@ -99,7 +102,8 @@ func enrollTestRay(t *testing.T, svc *pki.Service, token string) *testRay {
 	}
 	id := &agent.Identity{RayID: resp.GetRayId(), RayGroupID: resp.GetRayGroupId(), TunnelEndpoints: []string{"tunnel.access.example.com:443"}}
 	if err := st.Store(id, &agent.Issued{Key: key, CredentialKey: cred, CertPEM: []byte(resp.GetCertificatePem()),
-		CAPEM: []byte(resp.GetCaBundlePem()), NotAfter: resp.GetNotAfter().AsTime(), RenewAfter: resp.GetRenewAfter().AsTime()}, time.Now()); err != nil {
+		CAPEM: []byte(resp.GetCaBundlePem()), NotAfter: resp.GetNotAfter().AsTime(), RenewAfter: resp.GetRenewAfter().AsTime(),
+		Pins: pins, RootRotations: resp.GetRootRotations()}, time.Now()); err != nil {
 		t.Fatalf("ray enrollment not accepted by the agent: %v", err)
 	}
 	return &testRay{t: t, svc: svc, state: st, key: key}
@@ -173,7 +177,7 @@ func bundleOf(t *testing.T, svc *pki.Service) *x509.CertPool {
 	return pool
 }
 
-// TestComponentCARotationEndToEnd_FR_CRT_04 is the control plane's end to
+// TestComponentCARotationEndToEnd_FR_CRT_04_FR_CRT_05 is the control plane's end to
 // end evidence for a planned component CA root rotation (#42 item 3,
 // ADR-0047, FR-CRT-04, NFR-HA-02) with lifetimes of seconds: two WS4 data
 // plane replicas renew over their edge links, the dialer replaces their
@@ -190,20 +194,22 @@ func bundleOf(t *testing.T, svc *pki.Service) *x509.CertPool {
 //   - Neither data plane is ever without an edge link, and WS11 audits no
 //     certificate failure.
 //
-// Rays: an enrolled ray renews during the publish window and its old-root
-// certificate stays valid for the data planes until the old root retires;
-// a ray enrolled again inside the publish window renews onto the new root
-// after the switch, and a ray enrolled after the switch anchors on both
-// roots. A ray enrolled
-// before the rotation does not learn the new root: WS5's agent accepts no
-// root from a relayed renewal (ADR-0015 decision 7, NFR-SEC-03), so it
-// refuses its first renewal after the switch and has to enroll again. The
-// test pins that behaviour until the ray side of signed root rotation
-// (ADR-0094, #428) lands; the ADR-0047 amendment of 2026-12-31 records the
-// gap. The control plane side is checked here (NFR-SEC-03): ray tokens carry
-// the live fingerprints, and the trust bundle lists a PUBLISHED and then a
-// SWITCHED message that bring the new root to a ray holding only the old one.
-func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
+// Rays (ADR-0094, NFR-SEC-03): rays enroll with the token's CA
+// fingerprints pinned unless noted. A ray enrolled before the rotation renews during the
+// publish window, applies the trust bundle's signed PUBLISHED and SWITCHED
+// messages to its agent state, as WS5's agent does with TrustUpdate, and
+// renews onto the new root after the switch without a new enrollment. A ray
+// enrolled before the rotation that never applies them (a ray built before
+// ADR-0094, or one that never connected) learns no root from a relayed
+// renewal (ADR-0015 decision 7), so it refuses its first renewal after the
+// switch and has to enroll again; the ADR-0047 amendment of 2026-12-31
+// records this for older rays. A ray enrolled again inside the publish
+// window (without a pin) anchors on both roots and renews onto the new root
+// after the switch, and a ray enrolled after the switch with the token's
+// pin anchors on the new root only. Ray tokens carry the live fingerprints,
+// and a ray holding only the old root also gets the new root from the
+// SWITCHED message alone.
+func TestComponentCARotationEndToEnd_FR_CRT_04_FR_CRT_05(t *testing.T) {
 	if edgeLinkCheckInterval < time.Minute {
 		t.Fatalf("check interval %v; this test needs the default", edgeLinkCheckInterval)
 	}
@@ -330,14 +336,23 @@ func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 		return err == nil && pool != nil && chainsTo(c, pool, x509.ExtKeyUsageAny)
 	}
 
+	// pinnedRay enrolls a ray with a new token and that token's
+	// ca_fingerprints pinned.
+	pinnedRay := func() *testRay {
+		t.Helper()
+		token := rayToken()
+		return enrollTestRay(t, f.svc, token, tokenPins)
+	}
 	oldRoot := roots()[0]
-	ray := enrollTestRay(t, f.svc, rayToken())
+	ray := pinnedRay()
 	if !slices.Equal(tokenPins, []string{oldRoot.Fingerprint}) {
 		t.Fatalf("ray token ca_fingerprints %v before the rotation", tokenPins)
 	}
+	// legacy never applies a root rotation (a ray built before ADR-0094).
+	legacy := pinnedRay()
 	// rayAnchors are the anchors of a ray that holds only the old root and
 	// applies the signed root rotations of the trust bundle, as a ray of
-	// ADR-0094 does with TrustUpdate (the agent side is #428); offline
+	// ADR-0094 does with TrustUpdate, computed with raytrust directly; offline
 	// misses the publish window.
 	rayAnchors := anchorsOfRoot(t, oldRoot)
 	offline := anchorsOfRoot(t, oldRoot)
@@ -405,13 +420,24 @@ func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 		t.Fatalf("ray renewal during the publish window: %v", err)
 	}
 	// A ray enrolled again inside the publish window anchors on both roots
-	// (the operator's way through the rotation until #26 item 3).
-	rayAgain := enrollTestRay(t, f.svc, rayToken())
+	// (the way through the rotation for rays built before ADR-0094).
+	// Enrolled without a pin: trust on first use, as rays set up without
+	// ZERORAY_ENROLLMENT_CA_FINGERPRINTS.
+	rayAgain := enrollTestRay(t, f.svc, rayToken(), nil)
+	rayAgainPins := tokenPins
 	if !poolHas(rayAgain.state.CAPool(), oldRoot) || !poolHas(rayAgain.state.CAPool(), newRoot) {
 		t.Fatal("ray enrolled inside the publish window does not anchor on both roots")
 	}
-	if !slices.Equal(tokenPins, []string{oldRoot.Fingerprint, newRoot.Fingerprint}) {
-		t.Fatalf("ray token ca_fingerprints %v during the publish window", tokenPins)
+	if !slices.Equal(rayAgainPins, []string{oldRoot.Fingerprint, newRoot.Fingerprint}) {
+		t.Fatalf("ray token ca_fingerprints %v during the publish window", rayAgainPins)
+	}
+	// The ray enrolled before the rotation takes the PUBLISHED message
+	// through its agent state (TrustUpdate).
+	if changed, errs := ray.state.ApplyRootRotations(rotationsOf(t, f.svc), time.Now()); !changed || len(errs) > 0 {
+		t.Fatalf("ray applying the PUBLISHED message: changed %v, errors %v", changed, errs)
+	}
+	if !poolHas(ray.state.CAPool(), newRoot) {
+		t.Fatal("the PUBLISHED message did not add the new root to the ray's anchors")
 	}
 	rayAnchors = applyRotations(t, rayAnchors, rotationsOf(t, f.svc), time.Now(), tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_PUBLISHED)
 	if !rayAnchors.Has(newRoot.Fingerprint) {
@@ -442,9 +468,7 @@ func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 			return kept[serial]
 		})
 	}
-	// The ray's old-root certificate still verifies for the data planes,
-	// but WS5's agent refuses the new-root renewal: it never took the new
-	// root as an anchor (#26 item 3).
+	// The ray's old-root certificate still verifies for the data planes.
 	if !chainsTo(ray.leaf(), bundleOf(t, f.svc), x509.ExtKeyUsageClientAuth) {
 		t.Fatal("ray's old-root certificate refused by the trust bundle before retirement")
 	}
@@ -466,18 +490,35 @@ func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 	if !offline.Has(newRoot.Fingerprint) || !rayAnchors.Has(newRoot.Fingerprint) {
 		t.Fatal("the SWITCHED message does not bring the new root to a ray that missed the publish window")
 	}
-	if err := ray.renew(); !errors.Is(err, agent.ErrUntrustedCertificate) {
-		t.Fatalf("ray renewal after the switch: %v; if signed root rotation for rays (#26 item 3) landed, update this test and the ADR-0047 amendment of 2026-12-31", err)
+	// The ray applies the SWITCHED message (stale entries are only
+	// repeats) and renews onto the new root without enrolling again.
+	if _, errs := ray.state.ApplyRootRotations(switched, time.Now()); slices.ContainsFunc(errs, func(err error) bool { return !errors.Is(err, raytrust.ErrStale) }) {
+		t.Fatalf("ray applying the SWITCHED message: %v", errs)
 	}
+	if err := ray.renew(); err != nil || !chainsTo(ray.leaf(), newPool, x509.ExtKeyUsageClientAuth) {
+		t.Fatalf("renewal after the switch of a ray that applied the signed root rotations: %v", err)
+	}
+	// A ray that never applied them refuses the new-root renewal: a relayed
+	// renewal moves no anchor (ADR-0015 decision 7, NFR-SEC-03).
+	if err := legacy.renew(); !errors.Is(err, agent.ErrUntrustedCertificate) {
+		t.Fatalf("renewal after the switch of a ray without the rotations: %v, want ErrUntrustedCertificate", err)
+	}
+
 	if err := rayAgain.renew(); err != nil || !chainsTo(rayAgain.leaf(), newPool, x509.ExtKeyUsageClientAuth) {
 		t.Fatalf("renewal after the switch of a ray enrolled inside the publish window: %v", err)
 	}
-	ray2 := enrollTestRay(t, f.svc, rayToken())
+	// After the switch a token names the current root only; a ray pinned to
+	// it keeps only that root of the bundle, which still holds both live
+	// roots (ADR-0094 decision 1).
+	ray2 := pinnedRay()
+	if !slices.Equal(tokenPins, []string{newRoot.Fingerprint}) {
+		t.Fatalf("ray token ca_fingerprints %v after the switch", tokenPins)
+	}
 	if leaf := ray2.leaf(); !chainsTo(leaf, newPool, x509.ExtKeyUsageClientAuth) || !chainsTo(leaf, ray2.state.CAPool(), x509.ExtKeyUsageClientAuth) {
 		t.Fatal("ray enrolled after the switch is not on the new root")
 	}
-	if !poolHas(ray2.state.CAPool(), oldRoot) || !poolHas(ray2.state.CAPool(), newRoot) {
-		t.Fatal("ray enrolled after the switch does not anchor on both live roots")
+	if got := ray2.state.Anchors().Fingerprints(); !slices.Equal(got, []string{newRoot.Fingerprint}) {
+		t.Fatalf("pinned ray enrolled after the switch anchors on %v, want the pinned new root only", got)
 	}
 
 	// Retire: refused before retire_after, a forced retirement needs the
@@ -519,7 +560,7 @@ func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 	}
 	// RETIRED verifies against the new root, so it is signed by the first
 	// signer key whose certificate comes from it, at the next signer
-	// rotation (pki TestRayRootRotationPlanned_NFR_SEC_03). Until then the
+	// rotation (pki TestRayRootRotationPlanned_NFR_SEC_03_FR_CRT_05). Until then the
 	// replica keeps listing the SWITCHED message, which still applies.
 	if _, err := f.svc.RotateSignerIfDue(ctx); err != nil {
 		t.Fatal(err)
@@ -534,9 +575,9 @@ func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 	if poolHas(bundle, oldRoot) || !poolHas(bundle, newRoot) {
 		t.Fatal("trust bundle after retirement")
 	}
-	if chainsTo(ray.leaf(), bundle, x509.ExtKeyUsageClientAuth) || !chainsTo(ray2.leaf(), bundle, x509.ExtKeyUsageClientAuth) ||
-		!chainsTo(rayAgain.leaf(), bundle, x509.ExtKeyUsageClientAuth) {
-		t.Fatal("rays after retirement: the old-root ray must enroll again, the new one keeps working")
+	if chainsTo(legacy.leaf(), bundle, x509.ExtKeyUsageClientAuth) || !chainsTo(ray.leaf(), bundle, x509.ExtKeyUsageClientAuth) ||
+		!chainsTo(ray2.leaf(), bundle, x509.ExtKeyUsageClientAuth) || !chainsTo(rayAgain.leaf(), bundle, x509.ExtKeyUsageClientAuth) {
+		t.Fatal("rays after retirement: the ray without the rotations must enroll again, the others keep working")
 	}
 
 	// The data planes keep renewing and their links keep being replaced

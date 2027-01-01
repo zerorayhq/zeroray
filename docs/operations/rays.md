@@ -2,7 +2,7 @@
 
 Sources: specification sections 4.5 (flow C), 5.5 and 5.6, IF-1 ray groups, rays and enrollment
 tokens, IF-4 enrollment, [`deploy/README.md`](../../deploy/README.md) ("Ray with Compose"), ADR-0015,
-ADR-0035.
+ADR-0035, [ADR-0094](../adr/0094-signed-ray-trust-pinning-revocation-root-rotation.md).
 
 ## How rays work
 
@@ -43,18 +43,30 @@ configuration is needed.
    ```
 
    The response holds the token value once. Hand it to whoever starts the ray over a channel you trust.
+   The token also lists `ca_fingerprints`, the fingerprints of the component CA roots that may issue the ray's
+   certificate while the token is valid (public, not secret; tokens created before the upgrade to ADR-0094 have none).
+   Pass them to the ray as `ZERORAY_ENROLLMENT_CA_FINGERPRINTS` (comma or space separated) to **pin** the
+   component CA: the data plane relays the enrollment response, and without a pin the ray trusts whatever CA
+   bundle arrives there on first use. A pinned ray refuses a response whose certificate does not chain to a
+   pinned root (or to a root added by a signed rotation from one), and the token is used up then.
 3. **Start.** On the ray host (Docker with Compose), from [`deploy/ray/`](../../deploy/ray/):
 
    ```sh
    umask 077
    cp .env.example .env
    # edit .env: ZERORAY_DATAPLANE_URL=https://tunnel.<base-domain>,
-   # ZERORAY_ENROLLMENT_TOKEN=<token from step 2>, ZERORAY_RAY_TAG=<release version without the leading v>
+   # ZERORAY_ENROLLMENT_TOKEN=<token from step 2>, ZERORAY_RAY_TAG=<release version without the leading v>,
+   # ZERORAY_ENROLLMENT_CA_FINGERPRINTS=<ca_fingerprints from step 2, comma separated>
    docker compose up -d
    ```
 
    Compose reads these variables from `.env` next to `compose.yaml`; [`.env.example`](../../deploy/ray/.env.example)
    lists every variable the shipped Compose files use, with placeholders.
+   `ZERORAY_ENROLLMENT_CA_FINGERPRINTS` is optional and recommended: the token's `ca_fingerprints` (public),
+   which the ray pins at enrollment (ADR-0094). Leave it empty for a token without them (a control plane from
+   before ADR-0094); the ray then trusts the CA bundle it receives on first use. In the cluster, put them in the
+   key `ca-fingerprints` of the Secret `ray-enrollment` ([`ray.yaml`](../../deploy/kubernetes/ray.yaml)); the
+   Kubernetes operator pins its rays by itself.
    `ZERORAY_DATAPLANE_URL` must be `https://` plus the tunnel host (an optional port, no path); the ray refuses
    anything else at start. `ZERORAY_RAY_TAG` defaults to `0.1.0` and `ZERORAY_RAY_IMAGE` to
    `ghcr.io/zerorayhq/zeroray/ray`; set them to the release you run (the images on `ghcr.io` are public; log in
@@ -65,17 +77,26 @@ configuration is needed.
    ZERORAY_SERVER_CA_FILE=./dataplane-ca.crt docker compose -f compose.yaml -f compose.server-ca.yaml up -d
    ```
 
-   The other settings of the ray binary (tunnel count, drain timeout, host name; [`cmd/ray/README.md`](../../cmd/ray/README.md#configuration))
-   are not in the shipped `compose.yaml`; add them under `environment:` in a Compose override file of your own.
+   The other settings of the ray binary (tunnel count, drain timeout, host name;
+   [`cmd/ray/README.md`](../../cmd/ray/README.md#configuration)) are not in the shipped `compose.yaml`; add them
+   under `environment:` in a Compose override file of your own, for example `ZERORAY_RAY_HOSTNAME: "ray-a"`.
    Without `ZERORAY_RAY_HOSTNAME` (or a Compose `hostname:`) the ray reports the container's host name, which is
    the short container ID, so set a recognisable name there.
 4. **Check.** `GET $ADMIN/rays?ray_group_id=<group id>` lists the ray as `online` with its host name,
    tunnels and certificate; the token is `used` in `GET $ADMIN/enrollment-tokens`. Enrollment is audited as
    `system.ray_enroll`. After the first start, remove the token from `.env`: it is used up.
 
-The ray stores its key and certificate in the `ray-state` volume
+The ray stores its key, certificate and trust anchors in the `ray-state` volume
 (`/var/lib/zeroray/ray`). It runs as UID 65532 with a read-only root filesystem. Its certificate is
 renewed over the tunnel.
+
+**Component CA rotation.** A ray learns a new component CA root from control-plane-signed root rotations that
+the data plane relays on its tunnels (`TrustUpdate`), verified against a root it already holds. A ray built with
+ADR-0094 that connects at least once between the publish phase of a rotation and the end of its certificate's
+life therefore needs no new enrollment after the switch. Rays built before ADR-0094 still need a new enrollment
+inside the publish window ([certificates](certificates.md)). After an emergency rotation because a root was compromised, enroll again every
+ray that was reachable through a possibly compromised data plane in that time, with the new token's fingerprints
+(ADR-0094 decision 3.10).
 
 Firewall rules for the ray host: outbound TCP 443 to the data plane load balancer, and outbound to
 the targets it publishes. Nothing inbound.
@@ -126,7 +147,11 @@ protocol version (section 6.3).
   ```
 
   Its certificate is no longer accepted and its tunnels close within 10 seconds (FR-CON-05); the revoked ray
-  stops and does not reconnect. Then rebuild the host and enroll a new ray with a new token. Never reuse the
+  stops and does not reconnect. The ray writes its `revoked` marker only when the revocation carries the
+  control plane's signature and it verifies; a revocation a data plane sends without one only ends that tunnel,
+  and the ray keeps retrying while every data plane refuses it. A ray that missed a CA switch cannot verify a
+  revocation signed under the new root and retries until its certificate expires, without serving traffic
+  (ADR-0094 decision 2.6). Then rebuild the host and enroll a new ray with a new token. Never reuse the
   old `ray-state` volume.
 - **Leaked enrollment token.** Delete it (`DELETE $ADMIN/enrollment-tokens/{id}`): it becomes `revoked` and is
   refused from then on. A token that was already used answers 409 `token_used`; revoke the ray that enrolled
@@ -136,6 +161,8 @@ protocol version (section 6.3).
 
 | Symptom | Check |
 | --- | --- |
+| Ray stops with `enrollment refused` and `the CA bundle holds no pinned root` or `does not chain to the trust anchors` | The response did not come from the pinned component CA: wrong or stale `ZERORAY_ENROLLMENT_CA_FINGERPRINTS`, a CA rotation after the token was created behind a data plane that does not relay `root_rotations` yet, or a data plane that is not yours. Check the fingerprints against the token, create a new token (it lists the current roots) and start again. |
+| Ray logs `ray revocation without a verified signature` or `tunnel closed as revoked without a verified ray revocation` | A data plane claimed the ray is revoked without a signed revocation: a control plane or data plane that does not sign revocations yet, a revocation signed under a root the ray does not hold, or a misbehaving data plane. The ray keeps its identity and reconnects with backoff. If the ray really is revoked, rebuild the host as above. |
 | Ray never becomes `online` | Container logs (`docker compose logs`). The token may be expired or used (`not enrolled and no enrollment token` means the state volume is empty and the token is missing). `ZERORAY_DATAPLANE_URL` must be the tunnel host, and the data plane certificate must be trusted (`compose.server-ca.yaml`). A ray that logs `this ray was revoked` enrolls again only with a new token in `ZERORAY_ENROLLMENT_TOKEN` (after a compromise, rebuild the host instead). |
 | Application answers `target_unreachable` (502) | The group has no online ray, or the ray cannot reach the target. The dashboard issue list (`GET $ADMIN/issues`) reports offline rays and failing target probes. |
 | Remote sessions fail but HTTP works | `guacd` inside the container: the health check covers it, and `docker compose ps` shows the container unhealthy if it stopped. |

@@ -56,15 +56,15 @@ test("FR-CON-02: a new data plane token shows the first fingerprint as the join 
   await expect(page.getByTestId("ca-pin-dataplane")).toHaveValue(current);
   await expect(page.getByLabel("Join pin for the data plane", { exact: true })).toHaveValue(current);
   await expect(page.getByTestId("token-dialog")).toContainText("dataplane.edge.joinCAFingerprint");
-  // The root that signs now; a pin already set must not change during a rotation.
-  await expect(page.getByTestId("token-dialog")).toContainText("During a root rotation, do not change a pin that is already set");
+  // The root that signs now; during a rotation the pin moves to the new root before the old root retires.
+  await expect(page.getByTestId("token-dialog")).toContainText("During a root rotation, change the pin to the new root before the old root retires");
   await expect(page.getByTestId("ca-pin-ray")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Copy the join pin" })).toBeVisible();
   await page.getByTestId("token-done").click();
   await expect(page.getByTestId("ca-pin-detail")).toHaveText(current);
   // A data plane token lives up to a year: the row says when the pin was recorded and repeats the caveat.
   await expect(page.getByTestId("details")).toContainText("Join pin (recorded when the token was created)");
-  await expect(page.getByTestId("ca-pin-detail-rotation")).toContainText("do not change a join pin that is already set");
+  await expect(page.getByTestId("ca-pin-detail-rotation")).toContainText("change the join pin to the new root before the old root retires");
 });
 
 test("FR-CON-02: a token without CA fingerprints (older control plane) shows nothing extra", async ({ page }) => {

@@ -261,7 +261,8 @@ control plane; `kit-drive-files` lists the files on the kit ray's RDP
 session drives; `k8s-application`, `k8s-ingress`, `k8s-ingress-app`,
 `k8s-events` and `k8s-delete` apply, read and delete run-scoped Application
 custom resources and Ingresses in the namespace of the Kubernetes operator
-examples (area `kubernetes`, capability `kubernetes-operator`: the end-to-end
+examples, and `k8s-ray-pin` reads the CA pin an in-cluster ray pod was given
+(area `kubernetes`, capability `kubernetes-operator`: the end-to-end
 job runs `deploy/ci/k3d-operator.sh` with `OPERATOR_FOR_TOUR=1`, which leaves
 the operator and `deploy/kubernetes/operator` installed for the tour, and
 removes them with `k3d-operator.sh down` after it); `run-end` removes rays a

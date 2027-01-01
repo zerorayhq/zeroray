@@ -16,7 +16,10 @@
 #     environment, never the command line) in the Compose project
 #     zeroray-ray-<name>, next to its own sample web target target-web:8080
 #     (deploy/ci/e2e-ray.sh, no remote-access targets). <name> must be
-#     run-scoped (uxt-...).
+#     run-scoped (uxt-...). With UXT_KIT_CA_FINGERPRINTS (the token's
+#     ca_fingerprints, comma separated; public) the ray gets them as
+#     ZERORAY_ENROLLMENT_CA_FINGERPRINTS and pins them at enrollment
+#     (kit/compose.pin.yaml, ADR-0094).
 #   k3d-hook.sh ray-target-host <name>
 #     Prints the host name of that ray's sample web target, the name that
 #     target (traefik/whoami) puts in its answers as "Hostname:", so that an
@@ -74,6 +77,14 @@
 #     prints its name and .status.id.
 #   k3d-hook.sh k8s-events application|ingress <name> [Normal|Warning]
 #     Reasons of the Events about that object, one per line.
+#   k3d-hook.sh k8s-ray-pin <namespace> <pod>
+#     The CA pin of an in-cluster ray pod of a RayGroup (ADR-0094): prints
+#     "token_file <path>" and "fingerprints_file <path>", the values of the
+#     ray container's ZERORAY_ENROLLMENT_TOKEN_FILE and
+#     ZERORAY_ENROLLMENT_CA_FINGERPRINTS_FILE (empty when unset), and
+#     "fingerprints <value>", the public key <pod>.ca-fingerprints of the
+#     enrollment Secret <RayGroup>-ray-enrollment (empty when missing). It
+#     never reads or prints a token key.
 #   k3d-hook.sh k8s-delete application|ingress <name>
 #     Deletes that object and waits until it is gone (the operator deletes
 #     the application in ZeroRay first).
@@ -146,8 +157,14 @@ ray() {
   case "$verb" in
     start)
       [[ -n "${UXT_KIT_ENROLLMENT_TOKEN:-}" ]] || hook_die "ray-start needs UXT_KIT_ENROLLMENT_TOKEN"
+      local pin=${UXT_KIT_CA_FINGERPRINTS:-} files=''
+      if [[ -n "$pin" ]]; then
+        [[ "$pin" =~ ^[0-9a-f]{64}(,[0-9a-f]{64})?$ ]] || hook_die "UXT_KIT_CA_FINGERPRINTS must be one or two lower-case hex SHA-256 values, comma separated"
+        files="$here/compose.pin.yaml"
+      fi
       ZERORAY_E2E_ENROLLMENT_TOKEN=$UXT_KIT_ENROLLMENT_TOKEN ZERORAY_E2E_RAY_NAME=$name REMOTE_TARGETS=0 \
-        ZERORAY_E2E_RAY_COMPOSE_FILES='' with_tail "$root/deploy/ci/e2e-ray.sh" start \
+        ZERORAY_ENROLLMENT_CA_FINGERPRINTS=$pin ZERORAY_E2E_RAY_COMPOSE_FILES=$files \
+        with_tail "$root/deploy/ci/e2e-ray.sh" start \
         || hook_die "could not start ray $name"
       echo "ray $name started"
       ;;
@@ -362,6 +379,30 @@ k8s_events() {
   kube -n "$K8S_NS" get events --field-selector "$sel" -o jsonpath='{range .items[*]}{.reason}{"\n"}{end}'
 }
 
+k8s_ray_pin() {
+  local ns=${1:-} pod=${2:-} sts env fps
+  [[ "$ns" =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ && "$pod" =~ ^[a-z0-9][a-z0-9.-]{0,240}-ray-[0-9]{1,2}$ ]] \
+    || hook_die "usage: k8s-ray-pin <namespace> <RayGroup>-ray-<ordinal>"
+  sts=${pod%-*}
+  env=$(kube -n "$ns" get pod "$pod" -o json | python3 -c '
+import json, sys
+env = {}
+for c in json.load(sys.stdin)["spec"]["containers"]:
+    if c["name"] == "ray":
+        env = {e["name"]: e.get("value", "") for e in c.get("env") or []}
+print("token_file " + env.get("ZERORAY_ENROLLMENT_TOKEN_FILE", ""))
+print("fingerprints_file " + env.get("ZERORAY_ENROLLMENT_CA_FINGERPRINTS_FILE", ""))') \
+    || hook_die "cannot read pod $pod in $ns"
+  # Only the public fingerprints key is decoded; token keys stay untouched.
+  fps=$(kube -n "$ns" get secret "$sts-enrollment" -o json | python3 -c '
+import base64, json, sys
+v = (json.load(sys.stdin).get("data") or {}).get(sys.argv[1] + ".ca-fingerprints", "")
+print(base64.b64decode(v).decode().strip())' "$pod") \
+    || hook_die "cannot read the enrollment Secret $sts-enrollment in $ns"
+  [[ -z "$fps" || "$fps" =~ ^[0-9a-f]{64}(,[0-9a-f]{64})?$ ]] || hook_die "the fingerprints key of $pod is not a list of hex SHA-256 values"
+  printf '%s\nfingerprints %s\n' "$env" "$fps"
+}
+
 k8s_delete() {
   local k
   k=$(k8s_kind "${1:-}")
@@ -419,7 +460,8 @@ case "${1:-}" in
   k8s-ingress) shift; k8s_ingress "$@" ;;
   k8s-ingress-app) shift; k8s_ingress_app "$@" ;;
   k8s-events) shift; k8s_events "$@" ;;
+  k8s-ray-pin) shift; k8s_ray_pin "$@" ;;
   k8s-delete) shift; k8s_delete "$@" ;;
   run-end) shift; run_end "$@" ;;
-  *) hook_die "unknown command ${1:-(none)}; known: recording-storage, ray-start, ray-kill, ray-stop, ray-logs, ray-target-host, dataplane-add, dataplane-remove, restart, audit-verify-anchors, kit-drive-files, k8s-operator-ready, k8s-application, k8s-ingress, k8s-ingress-app, k8s-events, k8s-delete, run-end" ;;
+  *) hook_die "unknown command ${1:-(none)}; known: recording-storage, ray-start, ray-kill, ray-stop, ray-logs, ray-target-host, dataplane-add, dataplane-remove, restart, audit-verify-anchors, kit-drive-files, k8s-operator-ready, k8s-application, k8s-ingress, k8s-ingress-app, k8s-events, k8s-ray-pin, k8s-delete, run-end" ;;
 esac

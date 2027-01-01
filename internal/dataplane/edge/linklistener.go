@@ -58,6 +58,8 @@ type LinkListener struct {
 	joinCert tls.Certificate
 	joinErr  error
 	joinMu   sync.Mutex // one join at a time
+
+	rootSwitch rootSwitch
 }
 
 // Serve accepts connections until ln is closed or ctx ends.
@@ -236,22 +238,48 @@ func (s *LinkListener) join(ctx context.Context, conn *tls.Conn) error {
 	return s.Identity.Store(jr.CertificatePem, key, jr.CaBundlePem)
 }
 
+// TrustBundleChanged hands the trust bundle of every applied configuration
+// revision to the renewal loop, which renews the edge link certificate
+// early once its root is no longer the current signing root (FR-CRT-05).
+// Register it with the configuration store's OnChange; it never blocks.
+func (s *LinkListener) TrustBundleChanged(tb *edgev1.TrustBundle) { s.rootSwitch.setBundle(tb) }
+
 // RenewLoop renews the replica certificate at two thirds of its lifetime
 // with EnrollmentService.RenewDataplaneCertificate (IF-2 README,
-// section 8.2). Failures are retried every minute.
+// section 8.2), and earlier when the configuration's trust bundle shows
+// that the certificate's root no longer signs: after a random delay of up
+// to five minutes, at most once per current root and at most every 15
+// minutes (FR-CRT-05, ADR-0047 amendment of 2027-01-01). Failures are
+// retried every minute.
 func (s *LinkListener) RenewLoop(ctx context.Context, client edgev1.EnrollmentServiceClient) {
+	wake := s.rootSwitch.wakeCh()
 	for {
+		now := time.Now()
+		at, _, reeval := s.renewDue(now)
 		wait := time.Minute
-		if at := s.Identity.RenewAt(); !at.IsZero() {
-			wait = max(time.Until(at), 0)
+		if !at.IsZero() {
+			wait = max(at.Sub(now), 0)
 		}
+		if !reeval.IsZero() {
+			wait = min(wait, max(reeval.Sub(now), 0))
+		}
+		t := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			t.Stop()
 			return
-		case <-time.After(wait):
-		}
-		if at := s.Identity.RenewAt(); at.IsZero() || time.Now().Before(at) {
+		case <-wake:
+			t.Stop()
 			continue
+		case <-t.C:
+		}
+		now = time.Now()
+		at, early, _ := s.renewDue(now)
+		if at.IsZero() || now.Before(at) {
+			continue
+		}
+		if early {
+			s.Logger.Info("data plane certificate root no longer signs; renewing early")
 		}
 		if err := s.renew(ctx, client); err != nil {
 			s.Logger.Warn("data plane certificate renewal failed", "error", err)
@@ -260,8 +288,35 @@ func (s *LinkListener) RenewLoop(ctx context.Context, client edgev1.EnrollmentSe
 				return
 			case <-time.After(time.Minute):
 			}
+			continue
+		}
+		if was, off := s.rootSwitch.renewed(s.leaf(), early, time.Now()); was && off {
+			s.Logger.Warn("renewed data plane certificate does not chain to the current signing root")
 		}
 	}
+}
+
+// renewDue returns when the next renewal is due, the regular one at two
+// thirds of the lifetime or an earlier one after a root switch, and
+// whether it is the early one; it is zero before the join. reeval is when
+// the root switch plan must be evaluated again without a new revision.
+func (s *LinkListener) renewDue(now time.Time) (at time.Time, early bool, reeval time.Time) {
+	at = s.Identity.RenewAt()
+	if at.IsZero() {
+		return at, false, time.Time{}
+	}
+	due, reeval := s.rootSwitch.plan(s.leaf(), now)
+	if !due.IsZero() && due.Before(at) {
+		return due, true, reeval
+	}
+	return at, false, reeval
+}
+
+func (s *LinkListener) leaf() *x509.Certificate {
+	if c := s.Identity.Certificate(); c != nil {
+		return c.Leaf
+	}
+	return nil
 }
 
 func (s *LinkListener) renew(ctx context.Context, client edgev1.EnrollmentServiceClient) error {

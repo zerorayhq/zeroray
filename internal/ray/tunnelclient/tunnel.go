@@ -35,6 +35,9 @@ type Tunnel struct {
 	lastPong    atomic.Int64
 	pingNonce   atomic.Uint64
 	reason      atomic.Int32 // CloseCode that ended the tunnel
+	// unverifiedRevoke is set when the data plane ended the tunnel with
+	// ray_revoked or CLOSE_CODE_REVOKED without a verified ray revocation.
+	unverifiedRevoke atomic.Bool
 
 	closeOnce sync.Once
 	done      chan struct{}
@@ -152,16 +155,31 @@ func (t *Tunnel) readLoop() {
 			h.HandleRevoke(t, msg.Revoke)
 			t.revokeReady.Store(true)
 			if msg.Revoke.GetRayRevoked() {
-				t.client.revoke()
-				t.Close(tunnelv1.CloseCode_CLOSE_CODE_REVOKED, "ray revoked")
+				if h.ConfirmRayRevocation(msg.Revoke.GetRayRevocation()) {
+					t.client.revoke()
+					t.Close(tunnelv1.CloseCode_CLOSE_CODE_REVOKED, "ray revoked")
+					return
+				}
+				// A claim of this data plane only: end this tunnel, keep the
+				// others and the identity, reconnect (ADR-0094 decision 2.5).
+				t.client.log.Warn("ray revocation without a verified signature, closing this tunnel only", "tunnel_id", t.ID, "replica_id", t.ReplicaID)
+				t.unverifiedRevoke.Store(true)
+				t.Close(tunnelv1.CloseCode_CLOSE_CODE_SHUTDOWN, "ray revocation not verified")
 				return
 			}
+		case *tunnelv1.ControlMessage_TrustUpdate:
+			h.HandleTrustUpdate(t, msg.TrustUpdate)
 		case *tunnelv1.ControlMessage_Drain:
 			t.draining.Store(true)
 			t.drainOnce.Do(func() { close(t.peerDrain) })
 		case *tunnelv1.ControlMessage_Close:
 			if msg.Close.GetCode() == tunnelv1.CloseCode_CLOSE_CODE_REVOKED {
-				t.client.revoke()
+				if h.ConfirmRayRevocation(msg.Close.GetRayRevocation()) {
+					t.client.revoke()
+				} else {
+					t.client.log.Warn("tunnel closed as revoked without a verified ray revocation, reconnecting", "tunnel_id", t.ID, "replica_id", t.ReplicaID)
+					t.unverifiedRevoke.Store(true)
+				}
 			}
 			t.end(msg.Close.GetCode())
 			return

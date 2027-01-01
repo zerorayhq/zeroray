@@ -8,7 +8,7 @@ proxy into tunnel streams.
 | File | Purpose |
 | --- | --- |
 | `edge.go` | `Edge`, public listener, routing by `Host`, certificate selection |
-| `linklistener.go`, `links.go`, `identity.go` | Edge link listener (8443), join, replica identity and renewal, gRPC over accepted links |
+| `linklistener.go`, `links.go`, `identity.go`, `rootswitch.go` | Edge link listener (8443), join, replica identity and renewal (early after a component CA root switch, FR-CRT-05), gRPC over accepted links |
 | `watch.go`, `config.go` | `WatchConfig` and `WatchRevocations` loops, materialized configuration |
 | `pep.go` | Access grants per session and application, renewal, revocation, degraded mode; a client context change drops the session's grants (`context_changed`, section 7.5) |
 | `portal.go`, `session.go`, `seal.go` | Portal API, cookies, CSRF, handoff tickets (ADR-0022) |

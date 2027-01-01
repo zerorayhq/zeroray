@@ -15,7 +15,7 @@ import (
 
 // TestReferencePassesRayTrustSuite runs the ADR-0094 conformance suite
 // against the reference rules (FR-CON-02, FR-CON-05, NFR-SEC-03).
-func TestReferencePassesRayTrustSuite_NFR_SEC_03(t *testing.T) {
+func TestReferencePassesRayTrustSuite_NFR_SEC_03_FR_CRT_05(t *testing.T) {
 	contracttest.RunRayTrust(t, contracttest.ReferenceRayTrust())
 }
 

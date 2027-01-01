@@ -333,6 +333,10 @@ func run(ctx context.Context, args []string, lookupEnv func(string) (string, boo
 			Version:  version,
 			Logger:   a.Logger,
 		}
+		// The edge link certificate follows a root switch of the component
+		// CA without waiting for its regular renewal (FR-CRT-05).
+		ll := linkListener
+		e.Store().OnChange(func(c *edge.Config) { ll.TrustBundleChanged(c.Snapshot.GetTrustBundle()) })
 		if cfg.Edge.PeerListenAddr != "" {
 			// The control plane advertises <link address>:8444 as the
 			// peer address (ADR-0017, ADR-0039 decision 1); another port

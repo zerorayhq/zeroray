@@ -148,14 +148,14 @@ func edgeHandshake(t *testing.T, cfg *tls.Config, dpCert tls.Certificate) (int, 
 	return presented, err
 }
 
-// TestEdgeLinkTrustFollowsRotation proves that the edge link follows WS11's
+// TestEdgeLinkTrustFollowsRotation_FR_CRT_05 proves that the edge link follows WS11's
 // roots without a restart: a data plane that renewed onto a new component
 // CA root is refused before the root is live and accepted after the next
 // read of the roots, the control plane presents every live root for the
 // join pin, a data plane still on a retired root is refused, and while
 // the roots cannot be read the last ones keep working (ADR-0047, ADR-0003
 // decision 3, FR-CRT-04, NFR-HA-02).
-func TestEdgeLinkTrustFollowsRotation(t *testing.T) {
+func TestEdgeLinkTrustFollowsRotation_FR_CRT_05(t *testing.T) {
 	oldRoot, newRoot := mtlstest.NewCA(t, "component CA 1"), mtlstest.NewCA(t, "component CA 2")
 	ca := &rotatingCA{leaf: oldRoot.Issue(t, mtlstest.Options{URIs: []*url.URL{mtls.ID{Role: mtls.RoleControlPlane, Name: "cp-0"}.URL()}, Client: true})}
 	ca.set(oldRoot)

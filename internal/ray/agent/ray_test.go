@@ -30,6 +30,7 @@ import (
 	tunnelv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/tunnel/v1"
 	"github.com/zerorayhq/zeroray/internal/contracts/contracttest"
 	"github.com/zerorayhq/zeroray/internal/contracts/fakes"
+	"github.com/zerorayhq/zeroray/internal/contracts/raytrust"
 	"github.com/zerorayhq/zeroray/internal/platform/metrics"
 	"github.com/zerorayhq/zeroray/internal/ray/agent"
 	"github.com/zerorayhq/zeroray/internal/ray/agent/agenttest"
@@ -168,13 +169,53 @@ func (h *harness) start(t *testing.T, dial func(context.Context) (net.Conn, erro
 	})
 }
 
-// TestTunnelRayContract_FR_CON_04 runs the IF-3 ray conformance
-// suite against the real tunnel client and agent (FR-CON-04).
+// TestTunnelRayContract_FR_CON_04 runs the IF-3 ray conformance suite
+// against the real tunnel client and agent (FR-CON-04), with the ADR-0094
+// checks of WithRayTrust (NFR-SEC-03, FR-CON-05): the ray announces
+// trust.root-rotation, an unsigned or foreign-signed ray_revoked and an
+// unsigned CLOSE_CODE_REVOKED end only their tunnel, a signed ray revocation
+// in Revoke or Close stops the ray for good, and a TrustUpdate with a bad
+// entry applies the good one without closing the tunnel. Every launch is a
+// fresh ray whose only trust anchor is the suite's component CA root.
 func TestTunnelRayContract_FR_CON_04(t *testing.T) {
-	h := enrolledHarness(t)
+	ca := fakes.NewComponentCA(t, "zeroray test component CA")
+	var mu sync.Mutex
+	var last *harness
+	current := func() *harness {
+		mu.Lock()
+		defer mu.Unlock()
+		return last
+	}
 	contracttest.RunTunnelRay(t, func(t *testing.T, dial func(context.Context) (net.Conn, error)) {
+		h := enrolledHarness(t)
+		pinAnchors(t, h.state, ca.Root)
+		mu.Lock()
+		last = h
+		mu.Unlock()
 		h.start(t, dial)
-	})
+	}, contracttest.WithRayTrust(contracttest.TunnelRayTrust{
+		CA:      ca,
+		Revoked: func() bool { return current().state.IsRevoked() },
+		Anchors: func() []string { return current().state.Anchors().Fingerprints() },
+		Wait:    wait,
+	}))
+}
+
+// pinAnchors replaces the trust anchors of an enrolled state with roots, as
+// a ray enrolled by that CA would hold them, and reloads the state. The
+// certificate stays; tunnels in these tests skip TLS (DialSecured).
+func pinAnchors(t *testing.T, st *agent.State, roots ...*x509.Certificate) {
+	t.Helper()
+	raw, err := json.Marshal(raytrust.NewAnchors(roots))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(st.Dir, "anchors.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Load(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func open(t *testing.T, tun *fakes.DataPlaneTunnel, m *tunnelv1.StreamOpen) (*tunnelv1.StreamOpenResult, net.Conn) {
@@ -375,8 +416,9 @@ func TestMaliciousDataPlane_NFR_SEC_03(t *testing.T) {
 	})
 }
 
-// TestRayRevoked_FR_CON_05 checks that a Revoke for the ray
-// itself closes its streams and tunnels and that it does not reconnect.
+// TestRayRevoked_FR_CON_05 checks that a Revoke for the ray itself with a
+// verified, control-plane-signed ray revocation closes its streams and
+// tunnels and that it does not reconnect (ADR-0094 decision 2.4).
 func TestRayRevoked_FR_CON_05(t *testing.T) {
 	h := enrolledHarness(t)
 	dp := fakes.StartTunnelDataPlane(t)
@@ -390,7 +432,7 @@ func TestRayRevoked_FR_CON_05(t *testing.T) {
 		t.Fatal("stream rejected")
 	}
 	start := time.Now()
-	sendRevoke(t, tun, &tunnelv1.Revoke{RayRevoked: true})
+	sendRevoke(t, tun, &tunnelv1.Revoke{RayRevoked: true, RayRevocation: h.pki.RayRevocation(t, h.state.Identity().RayID, time.Now())})
 	select {
 	case err := <-h.runErr:
 		h.runErr <- err // for cleanup
@@ -469,16 +511,20 @@ func TestEnrollmentAndRenewal_FR_CON_02(t *testing.T) {
 		// keep its enrollment anchor, or the rogue CA could sign
 		// configurations and grant keys.
 		caBefore, _ := os.ReadFile(filepath.Join(h.state.Dir, "ca.pem"))
+		anchorsBefore, _ := os.ReadFile(filepath.Join(h.state.Dir, "anchors.json"))
 		serialBefore := h.state.Certificate().Leaf.SerialNumber
 		h.enroll.SetRogueIssuer(agenttest.NewPKI(t))
 		defer h.enroll.SetRogueIssuer(nil)
 		err := h.enroller().Renew(t.Context(), h.state, time.Now())
-		if !errors.Is(err, agent.ErrUntrustedCertificate) || !strings.Contains(err.Error(), "does not chain to the enrollment CA") {
+		if !errors.Is(err, agent.ErrUntrustedCertificate) || !strings.Contains(err.Error(), "does not chain to the trust anchors") {
 			t.Fatalf("rogue renewal: %v, want a chain error", err)
 		}
 		caAfter, _ := os.ReadFile(filepath.Join(h.state.Dir, "ca.pem"))
 		if !bytes.Equal(caBefore, caAfter) {
 			t.Fatal("ca.pem was replaced by the rogue bundle")
+		}
+		if anchorsAfter, _ := os.ReadFile(filepath.Join(h.state.Dir, "anchors.json")); !bytes.Equal(anchorsBefore, anchorsAfter) {
+			t.Fatal("anchors.json was changed by the rogue renewal")
 		}
 		if h.state.Certificate().Leaf.SerialNumber.Cmp(serialBefore) != 0 {
 			t.Fatal("rogue certificate was stored")

@@ -300,6 +300,14 @@ func TestInvalidConfig_FR_CON_01(t *testing.T) {
 			t.Errorf("guacd address %q: %v, want a guacd_addr error", a, err)
 		}
 	}
+	// CA fingerprints must be one or two hex SHA-256 values (ADR-0094).
+	fp := strings.Repeat("ab", 32)
+	for _, v := range []string{"not-hex", strings.Repeat("ab", 20), fp + "," + strings.Repeat("cd", 32) + " " + strings.Repeat("ef", 32)} {
+		env := apptest.Env(map[string]string{"ZERORAY_ENROLLMENT_DATAPLANE_URL": "https://tunnel.example.com", "ZERORAY_STATE_DIR": t.TempDir(), "ZERORAY_ENROLLMENT_CA_FINGERPRINTS": v})
+		if err := run(t.Context(), nil, env, &apptest.SyncBuffer{}, nil); err == nil || !strings.Contains(err.Error(), "ca_fingerprints") {
+			t.Errorf("CA fingerprints %q: %v, want a ca_fingerprints error", v, err)
+		}
+	}
 	// Not enrolled and no token: a clear error, no retry loop.
 	env := apptest.Env(map[string]string{"ZERORAY_ENROLLMENT_DATAPLANE_URL": "https://127.0.0.1:1", "ZERORAY_STATE_DIR": t.TempDir(), "ZERORAY_OBSERVABILITY_LISTEN_ADDR": "127.0.0.1:0"})
 	if err := run(t.Context(), nil, env, &apptest.SyncBuffer{}, nil); err == nil {
@@ -487,5 +495,74 @@ func TestDriveRootFollowsStateDir_FR_ACC_05(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(stateDir, "drive")); err != nil {
 		t.Fatalf("drive root removed: %v", err)
+	}
+}
+
+// TestPinnedEnrollmentEndToEnd_NFR_SEC_03_FR_CRT_05 runs the ray binary against the
+// real tunnel server (ADR-0094, NFR-SEC-03, FR-CON-02, FR-CON-05): with
+// ZERORAY_ENROLLMENT_CA_FINGERPRINTS naming another root the enrollment is
+// refused for good; with the right one the ray enrolls, trusts only the
+// pinned root, takes a new root from a TrustUpdate the tunnel server relays
+// from the trust bundle, and stops for good on a signed ray revocation.
+func TestPinnedEnrollmentEndToEnd_NFR_SEC_03_FR_CRT_05(t *testing.T) {
+	echoPort := startEcho(t)
+	dp := startDataPlane(t, echoPort)
+
+	wrong := rayEnv(dp, filepath.Join(t.TempDir(), "state"))
+	wrong["ZERORAY_ENROLLMENT_CA_FINGERPRINTS"] = agenttest.NewPKI(t).Fingerprint()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	err := run(ctx, nil, apptest.Env(wrong), &apptest.SyncBuffer{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "enrollment refused") {
+		t.Fatalf("enrollment with a foreign pin: %v, want a permanent refusal", err)
+	}
+	dp.enroll.AddToken(token) // the refused enrollment consumed the token
+
+	stateDir := filepath.Join(t.TempDir(), "state")
+	env := rayEnv(dp, stateDir)
+	env["ZERORAY_ENROLLMENT_CA_FINGERPRINTS"] = strings.ToUpper(dp.pki.Fingerprint())
+	p := apptest.Start(t, run, env)
+	// The fake counts the enrollment when it answers; the ray stores its
+	// state after verifying the answer, the identity file last, so the
+	// state loads only once the enrollment is complete on disk.
+	st, err := agent.OpenState(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "enrollment stored", 10*time.Second, func() bool { return st.Load() == nil })
+	if n := dp.enroll.EnrollCount(); n != 2 {
+		t.Fatalf("%d enrollments, want 2 (the refused one and this one)", n)
+	}
+	if got := st.Anchors().Fingerprints(); !slices.Equal(got, []string{dp.pki.Fingerprint()}) {
+		t.Fatalf("anchors %v, want the pinned root", got)
+	}
+
+	next := agenttest.NewPKI(t)
+	rotation := dp.pki.RootRotation(t, next, tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_PUBLISHED, time.Now(), dp.pki)
+	g := &edgev1.RayGroup{RayGroupId: dp.group, RayConfig: dp.signed}
+	rayID := st.Identity().RayID
+	g.Rays = append(g.Rays, &edgev1.Ray{RayId: rayID, State: edgev1.RayState_RAY_STATE_ACTIVE})
+	dp.srv.ApplyConfig(&edgev1.ConfigSnapshot{RayGroups: []*edgev1.RayGroup{g},
+		TrustBundle: &edgev1.TrustBundle{RayRootRotations: []*commonv1.SignedMessage{rotation}}})
+	waitFor(t, "two tunnels", 15*time.Second, func() bool { return len(dp.srv.Tunnels()) == 2 })
+	waitFor(t, "root rotation applied", 10*time.Second, func() bool {
+		st2, _ := agent.OpenState(stateDir)
+		return st2.Load() == nil && slices.Contains(st2.Anchors().Fingerprints(), next.Fingerprint())
+	})
+
+	dp.srv.ApplyRevocations([]*edgev1.Revocation{{Sequence: 1, Target: &edgev1.Revocation_RayId{RayId: rayID},
+		SignedRayRevocation: dp.pki.RayRevocation(t, rayID, time.Now())}}, false)
+	// The ray writes its marker once the signed revocation verified, then
+	// stops by itself.
+	waitFor(t, "revoked marker", 10*time.Second, st.IsRevoked)
+	waitFor(t, "tunnels closed", 10*time.Second, func() bool { return len(dp.srv.Tunnels()) == 0 })
+	// The marker is written while the tunnel client is still being told;
+	// run ends by itself shortly after and logs why. Stop before that
+	// would be a SIGTERM racing the revocation.
+	waitFor(t, "ray stopped by itself", 10*time.Second, func() bool {
+		return strings.Contains(p.Logs.String(), `"msg":"ray stopped"`)
+	})
+	if err := p.Stop(); err == nil || !strings.Contains(err.Error(), "revoked") {
+		t.Fatalf("ray result %v, want revoked\nlogs:\n%s", err, p.Logs.String())
 	}
 }

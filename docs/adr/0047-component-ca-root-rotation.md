@@ -90,12 +90,11 @@ current, then published, then previous. Each one carries every live root in its 
 offers them in turn on the join connection until the replica accepts one. A join leaf is shown only to a replica
 that pinned its root, so a published root may issue it before its `sign_from`. A previous root's join leaf ends at
 `RetireAfter`. With this in place, the old pin works until the old root retires, and the new pin works from the
-publish phase on. `TestComponentCAJoinPinAcrossRotation_FR_CRT_04` checks every phase against the real data plane
+publish phase on. `TestComponentCAJoinPinAcrossRotation_FR_CRT_05` checks every phase against the real data plane
 verification.
 
-*Superseded in part by the amendment of 2026-12-31 (gap 2, #425):* the dialer does not offer the join
-certificates in turn yet, so the old pin works only until the control plane certificates move to the new root, and
-the new pin only after that. The operator procedure below is replaced by the one in the amendment.
+*Status (#425):* implemented. The amendment of 2026-12-31 recorded this as gap 2; it is closed, and the operator
+procedure below applies.
 
 Operator procedure:
 
@@ -106,8 +105,8 @@ Operator procedure:
    new pin. The chart needs no new values.
 3. In an emergency, do step 2 right away, before the forced retirement of the compromised root.
 
-Until WS1 offers the join certificates in turn, the dialer presents only the current root's leaf. The operator then
-has to change the pin exactly at the switch, so the WS1 change (#132) is required before relying on a planned rotation.
+For a planned rotation the pin change needs no control plane restart; after an emergency rotation the replicas are
+restarted for their edge link certificates (amendment of 2026-12-31).
 
 ## Alternatives considered
 
@@ -123,13 +122,14 @@ has to change the pin exactly at the switch, so the WS1 change (#132) is require
 
 - Once WS1 has the two edge link changes (#132: current roots per handshake and join certificates in turn), planned and
   automatic rotations keep rays, data planes and control plane replicas working with no restart and no
-  contract change (`TestComponentCARootRotation_FR_CRT_04`, `TestComponentCAJoinPinAcrossRotation_FR_CRT_04`).
+  contract change (`TestComponentCARootRotation_FR_CRT_04_FR_CRT_05`, `TestComponentCAJoinPinAcrossRotation_FR_CRT_05`).
   *Superseded by the amendment of 2026-12-31:* rays do not keep working through a planned rotation unless they are
-  enrolled again inside the publish window (gap 1), and the join certificates are not offered in turn (gap 2).
-- An emergency rotation is disruptive by design until #52 item 3 (`TestComponentCAEmergencyRotation_FR_CRT_04`,
-  `TestComponentCAEmergencySupersedesPublished_FR_CRT_04`).
-- `TestComponentCAAutomaticRotation_FR_CRT_04` covers the automatic start, and `TestComponentCARotationConfig_FR_CRT_04`
-  covers the off switch and the configuration validation. `TestComponentCARootRotationSoftHSM2`
+  enrolled again inside the publish window (gap 1), and the join certificates were not offered in turn (gap 2, closed
+  by #425).
+- An emergency rotation is disruptive by design until #52 item 3 (`TestComponentCAEmergencyRotation_FR_CRT_05`,
+  `TestComponentCAEmergencySupersedesPublished_FR_CRT_04_FR_CRT_05`).
+- `TestComponentCAAutomaticRotation_FR_CRT_05` covers the automatic start, and `TestComponentCARotationConfig_FR_CRT_05`
+  covers the off switch and the configuration validation. `TestComponentCARootRotationSoftHSM2_FR_CRT_04_FR_CRT_05`
   (`make test-pkcs11`) checks the new root key's token attributes and the destruction of the retired key in the
   token.
 
@@ -142,7 +142,7 @@ every manual step names a person and a cause in its `key_rotate` audit event (th
 system actor). `-operator` is a free-text claim; access control is who can run the binary with the token. A forced
 retirement also needs `-confirm-fingerprint`; refusals print WS11's problem code, for example
 `(component_ca_retire_too_early)`. `retire-ca` on a root that is already retired changes nothing and says so.
-`TestComponentCARotationCLI_FR_CRT_04` (`make test-pkcs11`) covers the commands against SoftHSM2 while a control
+`TestComponentCARotationCLI_FR_CRT_04_FR_CRT_05` (`make test-pkcs11`) covers the commands against SoftHSM2 while a control
 plane runs.
 
 **The commands run out of process.** They open their own WS11 service over the database and the token, like a
@@ -154,7 +154,7 @@ only in-process: the command drops its own cache, not the replicas'. The replica
 restart`) after `rotate-ca -emergency` and before `retire-ca -force`. Otherwise the replicas keep presenting
 certificates of the compromised root, which stop verifying once it retires.
 
-**End-to-end evidence.** `TestComponentCARotationEndToEnd_FR_CRT_04` runs a planned rotation with lifetimes of
+**End-to-end evidence.** `TestComponentCARotationEndToEnd_FR_CRT_04_FR_CRT_05` runs a planned rotation with lifetimes of
 seconds through the operator commands, with two data plane replicas that renew over their edge links and a control
 plane that is never restarted. The data planes learn the new root at their renewal inside the publish window, move
 to it after the switch, never lose their edge link, and the old root retires at `retire_after`.
@@ -177,25 +177,36 @@ or automatic rotation:
 
 Enrolling a ray again inside the publish window avoids all of this, because the enrollment response carries both
 roots, and such a ray renews onto the new root after the switch. A ray that was not enrolled again has to enroll
-before its old certificate expires. The end-to-end test pins this behaviour: the agent refuses the post-switch
-renewal of a ray enrolled before the rotation and accepts it for a ray enrolled again inside the publish window.
+before its old certificate expires. The end-to-end test pins this behaviour for a ray that applies no signed root
+rotation: the agent refuses its post-switch renewal and accepts it for a ray enrolled again inside the publish
+window. (Since issue #428 the same test also shows a ray enrolled before the rotation renewing onto the new root
+after applying the signed rotations; see the amendment on signed root rotation below.)
 The fix is #26 item 3 (#52 item 3 in the former tracker), a signed root rotation message on IF-3. It needs a
 contract change, so the gap is recorded here and no WS1 workaround was added. The automatic start is 1 year before
 a 10-year root expires, so this is not urgent for new installations. Until #26 item 3 lands, operators plan a
 rotation as a ray re-enrollment window.
 
-**Gap 2: the join certificates are not offered in turn yet (#425).** `pki.ControlPlaneJoinCertificates` exists,
-but the edge link dialer (`internal/controlplane/core/edgelink`) still presents only the replica's current control
-plane certificate on a join connection. That certificate moves to the new root only at its regular renewal after the
-switch, at most 7 days later, or when the replica restarts. Already joined data planes are not affected. The
-operator procedure for the join pin is therefore:
+**Gap 2: the join certificates were not offered in turn (#425, closed).** When this amendment was written, the edge
+link dialer (`internal/controlplane/core/edgelink`) presented only the replica's current control plane certificate on
+a join connection, so a data plane could join only while the replica it reached held a certificate of its pinned
+root, and the operator had to wait for the switch plus 7 days, or roll the control plane, before changing the pin.
 
-1. Do not change the pin during the publish window.
-2. Change `dataplane.edge.joinCAFingerprint` to the new fingerprint after the switch plus 7 days, or after a rolling
-   restart of all control plane replicas once the switch has passed, and before the old root's `retire_after`.
-   `helm upgrade` restarts the data plane replicas, which then join with the new pin.
-3. In an emergency, restart all control plane replicas first, then change the pin, then retire the compromised
-   root.
+Since #425 the dialer offers the join certificates in turn. The data plane asks for a client certificate without
+naming acceptable CAs (`RequireAnyClientCert`) and checks the pin in `VerifyConnection` after the handshake, so a TLS
+client cannot choose the certificate by the server's CA list. The dialer therefore first presents the regular
+control plane certificate, as before. When the data plane refuses it with a TLS alert before sending its join
+request, the dialer redials once with the join certificate of each other live root from
+`ControlPlaneJoinCertificates` (current, published, previous), offering only the join protocol, and stops at the first
+one accepted. Only a TLS alert after the handshake counts as a refusal, which relies on the TLS 1.3 minimum of the
+join connection; an EOF, a reset, a timeout, or a failed redial handshake (a replica that joined meanwhile refuses the
+join protocol) ends the attempt. Join certificates of the root of the certificate already refused are skipped, so the attempts are
+bounded by the number of live roots, and outside a rotation (one root) nothing is redialed. The root that was accepted
+is logged at debug level. Each refused attempt shows as a failed handshake in the data plane log. Either pin now
+works from publish until the old root retires, and the operator procedure of the section "Data plane join pin"
+applies (`TestComponentCARotationJoinPin_FR_CRT_05`, `TestJoinOffersEachRootInTurn_FR_CRT_05`,
+`TestJoinFailuresThatAreNotPinRefusals_FR_CRT_05`). In an emergency, the
+control plane replicas are still restarted before the forced retirement, so that their edge link certificates leave
+the compromised root (decision 7).
 
 ## Amendment of 2026-12-31: signed root rotation for rays (issue #26)
 
@@ -232,8 +243,63 @@ stands):
 control plane signs and lists the `PUBLISHED`, `SWITCHED`, `RETIRED` and `WITHDRAWN` messages, re-signs them at every
 signing key rotation, phase change and half of their validity, issues the endorsement certificates (capped at the
 rotation's `retire_after`, outside the leaves that decision 4 counts), and signs ray revocations
-(`TestRayRootRotationPlanned_NFR_SEC_03`, `TestRayRootRotationEmergency_NFR_SEC_03`, the extended
-`TestComponentCARotationEndToEnd_FR_CRT_04`). One consequence of decision 3.2 that the list above leaves implicit:
+(`TestRayRootRotationPlanned_NFR_SEC_03_FR_CRT_05`, `TestRayRootRotationEmergency_NFR_SEC_03_FR_CRT_05`, the extended
+`TestComponentCARotationEndToEnd_FR_CRT_04_FR_CRT_05`). One consequence of decision 3.2 that the list above leaves implicit:
 `RETIRED` verifies against the new root, so after a forced retirement right after an emergency rotation it is
 listed only once a signing key has a certificate from the new root (the next signing key rotation); the `SWITCHED`
-message stays listed until then. The ray side is #428; until it lands, gap 1 stands for every ray.
+message stays listed until then.
+
+**Status (issue #428).** Implemented on the ray and tunnel server side (WS5): the ray pins
+`ZERORAY_ENROLLMENT_CA_FINGERPRINTS` at enrollment, announces `trust.root-rotation`, applies `TrustUpdate` to its
+persisted anchors, and checks renewals against them; the tunnel server relays the list and the signed revocations.
+`TestComponentCARotationEndToEnd_FR_CRT_04_FR_CRT_05` now shows a ray enrolled before the rotation applying the `PUBLISHED` and
+`SWITCHED` messages and renewing onto the new root after the switch without a new enrollment, while a ray that applies
+no rotation (as rays built before ADR-0094) still refuses its post-switch renewal. Gap 1 is therefore closed for rays
+of this release that connect at least once between publish and the end of their certificate's life; rays built
+before ADR-0094 still need re-enrollment inside the publish window.
+
+## Amendment of 2027-01-01: the data plane edge link certificate follows a root switch (issue #445)
+
+Decision 3 relied on the data plane's regular renewal at two thirds of 7 days. After an emergency rotation that left a
+data plane on a certificate from the compromised root for up to about 4.7 days, unless the replica joined again. The
+ray got an early renewal on a switch in ADR-0095; WS4 now does the same for the data plane's edge link certificate
+(`internal/dataplane/edge` `LinkListener.RenewLoop`, `rootswitch.go`). The only contract change is the comment on
+`TrustBundle.ray_root_rotations` in `api/proto/zeroray/edge/v1/config.proto`, which now allows the data plane to read
+the messages for this purpose (contract-change issue #446); the wire format is unchanged.
+
+1. **Which root signs.** The data plane derives the current signing root from each configuration revision's
+   `TrustBundle`, the way WS11 publishes it. `component_ca_certificates` holds every live root without marking the
+   current one (WS11 orders it by `sign_from`, latest first, so a published root comes first). The data plane
+   therefore also reads the `RootRotation` payloads of `ray_root_rotations`, which name each rotation's new root, the
+   root it replaces, its phase and `sign_from`. It reads them for this local decision only, still relays them
+   unchanged and does not verify their signatures: the whole bundle, roots included, arrives over the mutually
+   authenticated edge link from the control plane. Of the bundle roots:
+   - a root whose rotation is `PUBLISHED` with `sign_from` plus one minute of clock skew (the skew WS11's CA allows)
+     still in the future is pending: it does not sign yet. The margin keeps a data plane clock that runs ahead from
+     spending the one early renewal per root (decision 3 below) before the control plane issues from that root;
+   - a root that a signing rotation (`SWITCHED`, `RETIRED`, or `PUBLISHED` past that margin) names as
+     `previous_root_sha256` is superseded; `SWITCHED` and `RETIRED` count as signing whatever the data plane's
+     clock says about `sign_from`;
+   - the first root in bundle order that is neither pending nor superseded is current. WS11 orders the bundle by
+     `sign_from`, latest first, so this is the root its `currentCA` signs with, also when a rotation message is
+     missing. Outside a rotation the bundle holds one root, which is current.
+   A pending root whose margin passes without a new revision becomes current then: the renewal loop wakes at that
+   time.
+2. **Trigger.** When the leaf of the edge link certificate was not issued by the current signing root, the renewal
+   is due after a delay drawn evenly from `[0, 5 min)` when the switch is first seen (as ADR-0095 decision 3), unless
+   the regular renewal comes first. The `emergency` flag is not read; after a planned switch the early renewal costs
+   one renewal per replica per rotation.
+3. **No churn.** Applying the same bundle again keeps the due time. A further switch while a renewal is scheduled
+   moves its target but not its due time. After a successful early renewal the replica does not renew early again
+   for the same current root, even if the control plane still issued from another root (logged as a warning), and
+   the next early renewal comes at least 15 minutes after the last one. A failed renewal is retried every minute, as
+   before. The state is in memory: a restarted replica evaluates the next snapshot again, which costs at most one
+   renewal.
+4. **Rays and join pin unchanged.** Rays follow ADR-0095. An emergency rotation still needs the new join pin
+   (`helm upgrade`) and the control plane restarts of decision 7; a replica that is not restarted, or restarts with
+   its identity kept, now also moves to the emergency root within about five minutes of the revision, before the
+   compromised root is retired.
+
+Tests: `TestCurrentSigningRoot_FR_CRT_05`, `TestRootSwitchPlanPacing_FR_CRT_05`,
+`TestEdgeLinkCertificateFollowsRootSwitch_FR_CRT_05`, `TestEdgeLinkRenewalWakesAtSignFrom_FR_CRT_05`
+(`internal/dataplane/edge`).

@@ -367,6 +367,11 @@ func TestDistrolessImages_NFR_OPS_01(t *testing.T) {
 		if !tmp {
 			t.Error("deploy/kubernetes/ray.yaml: no writable /tmp for guacd")
 		}
+		// The token's CA fingerprints come from the optional Secret key
+		// ca-fingerprints (ADR-0094, NFR-SEC-03).
+		if !deploymentReadsPin(t, raw) {
+			t.Error("deploy/kubernetes/ray.yaml: ZERORAY_ENROLLMENT_CA_FINGERPRINTS not from the optional key ray-enrollment/ca-fingerprints")
+		}
 	}
 	if !found {
 		t.Error("deploy/kubernetes/ray.yaml has no Deployment")
@@ -707,7 +712,8 @@ func TestInvalidValuesRejected_NFR_OPS_01(t *testing.T) {
 
 // TestRayCompose_FR_CON_01 checks the ray Compose file: one
 // hardened service that needs only the data plane URL and the enrollment
-// token, publishes no port and keeps its state in a volume.
+// token, passes the optional CA fingerprints on, publishes no port and
+// keeps its state in a volume.
 func TestRayCompose_FR_CON_01(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "deploy/ray/compose.yaml"))
 	if err != nil {
@@ -743,6 +749,11 @@ func TestRayCompose_FR_CON_01(t *testing.T) {
 		if s, _ := env[key].(string); !strings.HasPrefix(s, input) {
 			t.Errorf("environment %s = %q, want it from %s}", key, s, input)
 		}
+	}
+	// The token's CA fingerprints are passed through, empty by default so
+	// that an unset variable keeps trust on first use (ADR-0094, NFR-SEC-03).
+	if s, _ := env["ZERORAY_ENROLLMENT_CA_FINGERPRINTS"].(string); s != "${ZERORAY_ENROLLMENT_CA_FINGERPRINTS:-}" {
+		t.Errorf("environment ZERORAY_ENROLLMENT_CA_FINGERPRINTS = %q, want the optional pass-through", s)
 	}
 	if vols := list(svc, "volumes"); len(vols) != 1 || !strings.HasSuffix(vols[0].(string), ":/var/lib/zeroray/ray") {
 		t.Errorf("ray state volume = %v, want one at the default state_dir /var/lib/zeroray/ray", vols)

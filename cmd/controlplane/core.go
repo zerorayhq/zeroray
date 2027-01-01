@@ -98,6 +98,30 @@ type PKI interface {
 	ComponentCAPool(ctx context.Context) (*x509.CertPool, error)
 }
 
+// joinCertificateSource is WS11's source of the join certificates, one
+// per live component CA root (pki.Service.ControlPlaneJoinCertificates).
+type joinCertificateSource interface {
+	ControlPlaneJoinCertificates(ctx context.Context, replica string) ([]*tls.Certificate, error)
+}
+
+var _ joinCertificateSource = (*pki.Service)(nil)
+
+// joinCertificates returns the edge link dialer's source of join
+// certificates for replica, so a data plane pinned to any live root joins
+// during a component CA rotation (ADR-0047 "Data plane join pin",
+// FR-CRT-04); nil, with a warning, when ca does not provide them.
+func joinCertificates(ca PKI, replica string, logger *slog.Logger) func(context.Context) ([]*tls.Certificate, error) {
+	src, ok := ca.(joinCertificateSource)
+	if !ok {
+		logger.Warn("the PKI provides no join certificates; during a component CA rotation a data plane joins only if it pins the root of this replica's control plane certificate",
+			"pki", fmt.Sprintf("%T", ca))
+		return nil
+	}
+	return func(ctx context.Context) ([]*tls.Certificate, error) {
+		return src.ControlPlaneJoinCertificates(ctx, replica)
+	}
+}
+
 // pluginDeps are what the other workstreams' implementations are built
 // from.
 type pluginDeps struct {
@@ -666,6 +690,7 @@ func edgeLink(cfg *Config, replica string, st *store.Store, dist *configdist.Dis
 		// Replicas that have not joined are admitted on the edge link
 		// (ADR-0003 decision 3).
 		dialer.Join = p.PKI
+		dialer.JoinCertificates = joinCertificates(p.PKI, replica, logger)
 	}
 	if ls, ok := p.PKI.(dataPlaneLinkStater); ok {
 		dialer.Check = linkCheck(ls, dist.RevokedSerials)

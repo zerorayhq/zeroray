@@ -751,7 +751,9 @@ PY
 
 # no_token_leak: no enrollment token value appears in the RayGroup, the
 # Events of team-a or the operator's log. Run while tokens are still in the
-# enrollment Secret; the values are compared here and never printed.
+# enrollment Secret; the values are compared here and never printed. The
+# public <pod>.ca-fingerprints keys of a pinned group (ADR-0094) are not
+# tokens and are left out.
 no_token_leak() {
   "$KUBECTL" -n "$TEAM_A" get "raygroup.zeroray.io/$RAYS_RG" -o yaml > "$WORK/leak.txt"
   "$KUBECTL" -n "$TEAM_A" get events -o yaml >> "$WORK/leak.txt"
@@ -761,7 +763,7 @@ no_token_leak() {
 import base64, json, sys
 data = json.load(open(sys.argv[1])).get("data") or {}
 text = open(sys.argv[2], errors="replace").read()
-values = [base64.b64decode(v).decode(errors="replace").strip() for v in data.values()]
+values = [base64.b64decode(v).decode(errors="replace").strip() for k, v in data.items() if not k.endswith(".ca-fingerprints")]
 sys.exit(1 if any(v and v in text for v in values) else 0)
 PY
   then
@@ -1035,12 +1037,22 @@ EOF
   wait_rays_online 2
   wait_cond "raygroup.zeroray.io/$RAYS_RG" "$TEAM_A" Ready True Ready
   log "in-cluster rays: two rays online, their host names are the pod names"
-  # Used tokens are gone: every key of the enrollment Secret is empty and
-  # the group has no active enrollment token left.
-  [[ -z "$("$KUBECTL" -n "$TEAM_A" get secret "$RAYS_RG-ray-enrollment" -o json | python3 -c '
-import json, sys
-print("".join((json.load(sys.stdin).get("data") or {}).values()))')" ]] \
-    || die "the enrollment Secret still holds a token after both rays enrolled"
+  # Used tokens are gone: every token key of the enrollment Secret is empty
+  # (<pod>, and <pod>.token once the group is pinned to its token's CA
+  # fingerprints, whose public <pod>.ca-fingerprints keys stay; ADR-0094),
+  # no other key exists, and the group has no active enrollment token left.
+  local bad
+  bad=$("$KUBECTL" -n "$TEAM_A" get secret "$RAYS_RG-ray-enrollment" -o json | python3 -c '
+import json, re, sys
+pod = re.escape(sys.argv[1]) + r"-ray-[0-9]+"
+for k, v in sorted((json.load(sys.stdin).get("data") or {}).items()):
+    if re.fullmatch(pod + r"\.ca-fingerprints", k):
+        continue
+    if not re.fullmatch(pod + r"(\.token)?", k):
+        print("unexpected key " + k)
+    elif v:
+        print("token in " + k)' "$RAYS_RG") || die "cannot read the enrollment Secret"
+  [[ -z "$bad" ]] || die "the enrollment Secret still holds a token after both rays enrolled: ${bad//$'\n'/, }"
   [[ -z "$(admin_api GET "/enrollment-tokens?ray_group_id=$RAYS_RG_ID&state=active&limit=200" | python3 -c '
 import json, sys
 print(",".join(t["id"] for t in json.load(sys.stdin)["items"]))')" ]] \
@@ -1075,8 +1087,16 @@ print(",".join(t["id"] for t in json.load(sys.stdin)["items"]))')" ]] \
   done
   [[ "$state" == deleted || "$state" == revoked ]] || die "ray $removed of ordinal 1 is $state after the scale-down, want revoked or deleted"
   wait_k8s_gone "pod/$RAYS_RG-ray-1" || die "pod $RAYS_RG-ray-1 is still there after the scale-down"
-  [[ "$("$KUBECTL" -n "$TEAM_A" get secret "$RAYS_RG-ray-enrollment" -o json | python3 -c 'import json,sys; print(",".join(sorted((json.load(sys.stdin).get("data") or {}).keys())))')" == "$RAYS_RG-ray-0" ]] \
-    || die "the enrollment Secret keeps the key of a removed ordinal"
+  # Only ordinal 0's keys are left: <pod>, plus <pod>.token and
+  # <pod>.ca-fingerprints once the group is pinned (ADR-0094), all or none.
+  local keys
+  keys=$("$KUBECTL" -n "$TEAM_A" get secret "$RAYS_RG-ray-enrollment" -o json \
+    | python3 -c 'import json,sys; print(",".join(sorted((json.load(sys.stdin).get("data") or {}).keys())))') \
+    || die "cannot read the enrollment Secret"
+  case "$keys" in
+    "$RAYS_RG-ray-0" | "$RAYS_RG-ray-0,$RAYS_RG-ray-0.ca-fingerprints,$RAYS_RG-ray-0.token") ;;
+    *) die "the enrollment Secret keeps the key of a removed ordinal or lacks one of ordinal 0 (keys: ${keys:-none})" ;;
+  esac
   log "in-cluster rays: ray $removed of ordinal 1 $state, one ray online"
 
   log "in-cluster rays: deleting the custom resources"

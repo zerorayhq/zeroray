@@ -206,17 +206,22 @@ func runRotateCA(ctx context.Context, args []string, lookupEnv func(string) (str
   1. Restart ALL control plane replicas (kubectl rollout restart), so they drop their certificates of the compromised root.
      This command ran out of process and could not do that for them.
   2. Set dataplane.edge.joinCAFingerprint to the fingerprint above and run helm upgrade.
-  3. Retire the compromised root: %[1]s pki %[2]s <id> -force -confirm-fingerprint <fingerprint> -operator <name> -reason <text>.
-  4. Enroll every ray again.
+     The data planes join again with the new pin; their edge link certificates move to the new root within 5 minutes.
+  3. Wait until the rays have moved to the new root: rays that apply signed root rotations renew from it within
+     5 minutes. A ray has moved when certificate.not_after in GET /api/admin/v1/rays is later than the "signs from"
+     time above plus the ray certificate lifetime (docs/operations/certificates.md, emergency steps).
+  4. Retire the compromised root: %[1]s pki %[2]s <id> -force -confirm-fingerprint <fingerprint> -operator <name> -reason <text>.
+  5. Enroll again every ray that was reachable through a possibly compromised data plane during the compromise,
+     every ray built before ADR-0094, and every ray that had not moved in step 3 (ADR-0094 decision 3.10).
 `, component, retireCACommand)
 			return err
 		}
 		_, err = fmt.Fprintf(stdout, `The new root is in the trust bundle now and signs from the time above. Control plane replicas read it within a
 minute, data planes get it with the configuration revision published now and at their next renewal, and
-enrollment responses carry it. Rays do not learn it from a renewal: enroll every ray again before the switch.
-Change dataplane.edge.joinCAFingerprint to the fingerprint above not during the publish window, but after the switch
-plus 7 days (or after a rolling restart of all control plane replicas once the switch has passed) and before the old
-root's retire_after. Follow the rotation with %s pki %s.
+enrollment responses carry it. Rays of this release follow the signed root rotation messages (ADR-0094) and need
+no new enrollment; enroll rays built before ADR-0094 again before the switch. Change
+dataplane.edge.joinCAFingerprint to the fingerprint above and run helm upgrade at any time before the old root's
+retire_after; a data plane pinned to either root can join until then. Follow the rotation with %s pki %s.
 `, component, caStatusCommand)
 		return err
 	})
