@@ -38,8 +38,8 @@ kubectl() {
   esac
 }
 DOMAIN=demo.example.com TAG=1.0.0 PULL_POLICY=IfNotPresent TIMEOUT=5m
-install_ray && echo "rc=0" || echo "rc=$?"
-ls "$STATE_DIR"
+install_ray
+echo "rc=0"
 `
 
 // TestSingleNodeRayPinned_NFR_SEC_03_FR_CON_01 (issue #430): the installer
@@ -48,8 +48,9 @@ ls "$STATE_DIR"
 // ray-enrollment, which the Deployment reads as the optional
 // ZERORAY_ENROLLMENT_CA_FINGERPRINTS. A token without fingerprints (a
 // control plane before ADR-0094) adds no key, and a malformed value stops
-// the installer. The API response, which holds the token, is not left in
-// STATE_DIR.
+// the installer. Neither the API response nor the token is left in
+// STATE_DIR once the installer's EXIT trap (cleanup, set by sourcing the
+// script as in production) has run.
 func TestSingleNodeRayPinned_NFR_SEC_03_FR_CON_01(t *testing.T) {
 	const token = "zrt_test_not_a_secret"
 	for name, tc := range map[string]struct {
@@ -65,15 +66,26 @@ func TestSingleNodeRayPinned_NFR_SEC_03_FR_CON_01(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			run, dir := runSourced(t, "", installRaySnippet, "STUB_TOKEN_RESPONSE="+tc.response)
-			if strings.Contains(run.out, "enroll-response.tmp") {
-				t.Error("the token response is left in STATE_DIR")
+			state := filepath.Join(dir, "state")
+			entries, err := os.ReadDir(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range entries {
+				b, _ := os.ReadFile(filepath.Join(state, e.Name()))
+				if strings.HasPrefix(e.Name(), "enroll") || strings.Contains(string(b), token) {
+					t.Errorf("STATE_DIR keeps %s after the run (token response or token)", e.Name())
+				}
 			}
 			if tc.wantFail {
-				if run.err == nil || !strings.Contains(run.out, "unexpected ca_fingerprints") {
+				if run.err == nil || strings.Contains(run.out, "rc=0") || !strings.Contains(run.out, "unexpected ca_fingerprints") {
 					t.Fatalf("malformed ca_fingerprints accepted: %v", run.err)
 				}
-				if strings.Contains(run.calls, "create secret") || strings.Contains(run.out, "enroll.tmp") {
-					t.Error("the Secret was written or the token file left after malformed ca_fingerprints")
+				if strings.Contains(run.calls, "create secret") || strings.Contains(run.calls, "apply -f -") {
+					t.Error("the Secret or the Deployment was written after malformed ca_fingerprints")
+				}
+				if _, err := os.Stat(filepath.Join(state, "ray-group")); err == nil {
+					t.Error("the ray group was recorded after malformed ca_fingerprints")
 				}
 				return
 			}

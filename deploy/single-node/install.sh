@@ -2047,7 +2047,7 @@ install_ray() {
   kubectl create namespace "$CONN_NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   kubectl label namespace "$CONN_NS" pod-security.kubernetes.io/enforce=restricted --overwrite >/dev/null
   kubectl -n "$CONN_NS" create secret generic ray-enrollment --from-file=token="$STATE_DIR/enroll.tmp" \
-    ${pin:+--from-literal=ca-fingerprints="$pin"} --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+    ${pin:+"--from-literal=ca-fingerprints=$pin"} --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   rm -f "$STATE_DIR/enroll.tmp"
   kubectl -n "$CONN_NS" create configmap dataplane-ca --from-file=ca.crt="$STATE_DIR/dataplane-ca.crt" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   kubectl -n "$CONN_NS" apply -f - >/dev/null <<YAML
