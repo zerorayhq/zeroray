@@ -20,9 +20,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 
 	adminapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/admin"
+	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
+	tunnelv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/tunnel/v1"
+	"github.com/zerorayhq/zeroray/internal/contracts/raytrust"
 	"github.com/zerorayhq/zeroray/internal/controlplane/audit"
 	"github.com/zerorayhq/zeroray/internal/controlplane/core/edgelink"
 	"github.com/zerorayhq/zeroray/internal/controlplane/core/store"
@@ -194,8 +198,11 @@ func bundleOf(t *testing.T, svc *pki.Service) *x509.CertPool {
 // before the rotation does not learn the new root: WS5's agent accepts no
 // root from a relayed renewal (ADR-0015 decision 7, NFR-SEC-03), so it
 // refuses its first renewal after the switch and has to enroll again. The
-// test pins that behaviour until signed root rotation for rays (#26 item
-// 3) lands; the ADR-0047 amendment of 2026-12-31 records the gap.
+// test pins that behaviour until the ray side of signed root rotation
+// (ADR-0094, #428) lands; the ADR-0047 amendment of 2026-12-31 records the
+// gap. The control plane side is checked here (NFR-SEC-03): ray tokens carry
+// the live fingerprints, and the trust bundle lists a PUBLISHED and then a
+// SWITCHED message that bring the new root to a ray holding only the old one.
 func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 	if edgeLinkCheckInterval < time.Minute {
 		t.Fatalf("check interval %v; this test needs the default", edgeLinkCheckInterval)
@@ -278,6 +285,9 @@ func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 		}
 		return cas
 	}
+	// tokenPins records the ca_fingerprints of the last ray token
+	// (ADR-0094 decision 1).
+	var tokenPins []string
 	rayToken := func() string {
 		t.Helper()
 		group := uuid.Must(uuid.NewV7())
@@ -293,6 +303,10 @@ func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 		issued, ok := resp.(adminapi.CreateEnrollmentToken201JSONResponse)
 		if !ok {
 			t.Fatalf("create ray token: %T", resp)
+		}
+		tokenPins = nil
+		if issued.Body.CaFingerprints != nil {
+			tokenPins = *issued.Body.CaFingerprints
 		}
 		return issued.Body.Token
 	}
@@ -318,6 +332,15 @@ func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 
 	oldRoot := roots()[0]
 	ray := enrollTestRay(t, f.svc, rayToken())
+	if !slices.Equal(tokenPins, []string{oldRoot.Fingerprint}) {
+		t.Fatalf("ray token ca_fingerprints %v before the rotation", tokenPins)
+	}
+	// rayAnchors are the anchors of a ray that holds only the old root and
+	// applies the signed root rotations of the trust bundle, as a ray of
+	// ADR-0094 does with TrustUpdate (the agent side is #428); offline
+	// misses the publish window.
+	rayAnchors := anchorsOfRoot(t, oldRoot)
+	offline := anchorsOfRoot(t, oldRoot)
 	if !chainsTo(ray.leaf(), rootPool(t, oldRoot), x509.ExtKeyUsageClientAuth) {
 		t.Fatal("ray certificate before the rotation does not chain to the root")
 	}
@@ -387,6 +410,13 @@ func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 	if !poolHas(rayAgain.state.CAPool(), oldRoot) || !poolHas(rayAgain.state.CAPool(), newRoot) {
 		t.Fatal("ray enrolled inside the publish window does not anchor on both roots")
 	}
+	if !slices.Equal(tokenPins, []string{oldRoot.Fingerprint, newRoot.Fingerprint}) {
+		t.Fatalf("ray token ca_fingerprints %v during the publish window", tokenPins)
+	}
+	rayAnchors = applyRotations(t, rayAnchors, rotationsOf(t, f.svc), time.Now(), tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_PUBLISHED)
+	if !rayAnchors.Has(newRoot.Fingerprint) {
+		t.Fatal("the PUBLISHED message does not add the new root")
+	}
 	if !chainsTo(ray.leaf(), rootPool(t, oldRoot), x509.ExtKeyUsageClientAuth) {
 		t.Fatal("ray renewal during the publish window does not chain to the old root")
 	}
@@ -417,6 +447,24 @@ func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 	// root as an anchor (#26 item 3).
 	if !chainsTo(ray.leaf(), bundleOf(t, f.svc), x509.ExtKeyUsageClientAuth) {
 		t.Fatal("ray's old-root certificate refused by the trust bundle before retirement")
+	}
+	// The SWITCHED message, signed under the old root, brings the new root
+	// to a ray that missed the publish window; the ray's new-root renewal
+	// chains to the anchors that result.
+	// The signer job signs the time-based switch and publishes a revision;
+	// readers only serve what is stored.
+	beforeSwitchJob := revision()
+	if _, err := f.svc.RotateSignerIfDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rev := revision(); rev <= beforeSwitchJob {
+		t.Fatalf("the signer job published no revision for the switch (%d, was %d)", rev, beforeSwitchJob)
+	}
+	switched := rotationsOf(t, f.svc)
+	rayAnchors = applyRotations(t, rayAnchors, switched, time.Now(), tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_SWITCHED)
+	offline = applyRotations(t, offline, switched, time.Now(), tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_SWITCHED)
+	if !offline.Has(newRoot.Fingerprint) || !rayAnchors.Has(newRoot.Fingerprint) {
+		t.Fatal("the SWITCHED message does not bring the new root to a ray that missed the publish window")
 	}
 	if err := ray.renew(); !errors.Is(err, agent.ErrUntrustedCertificate) {
 		t.Fatalf("ray renewal after the switch: %v; if signed root rotation for rays (#26 item 3) landed, update this test and the ADR-0047 amendment of 2026-12-31", err)
@@ -468,6 +516,16 @@ func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 	}
 	if cas := roots(); cas[1].Phase != pki.CAPhaseRetired {
 		t.Fatalf("old root after retire-ca: %+v", cas[1])
+	}
+	// RETIRED verifies against the new root, so it is signed by the first
+	// signer key whose certificate comes from it, at the next signer
+	// rotation (pki TestRayRootRotationPlanned_NFR_SEC_03). Until then the
+	// replica keeps listing the SWITCHED message, which still applies.
+	if _, err := f.svc.RotateSignerIfDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ms := rotationsOf(t, f.svc); len(ms) != 1 || !proto.Equal(ms[0], switched[0]) && !isPhase(t, ms[0], tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_SWITCHED) {
+		t.Fatalf("root rotations listed right after the retirement: %d", len(ms))
 	}
 	if slices.Contains(f.keys.Labels(), oldRoot.KeyLabel) {
 		t.Fatal("the retired root's key was not destroyed")
@@ -527,4 +585,50 @@ func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 	if failures != 0 {
 		t.Fatalf("%d certificate_failure events during the rotation", failures)
 	}
+}
+
+func anchorsOfRoot(t *testing.T, root pki.ComponentCA) *raytrust.Anchors {
+	t.Helper()
+	blk, _ := pem.Decode([]byte(root.CertificatePEM))
+	c, err := x509.ParseCertificate(blk.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raytrust.NewAnchors([]*x509.Certificate{c})
+}
+
+func rotationsOf(t *testing.T, svc *pki.Service) []*commonv1.SignedMessage {
+	t.Helper()
+	tb, err := svc.TrustBundle(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tb.GetRayRootRotations()
+}
+
+// applyRotations applies signed root rotations as a ray does at now,
+// requires exactly one listed message in phase want and fails on any error
+// but a stale message already applied.
+func applyRotations(t *testing.T, a *raytrust.Anchors, ms []*commonv1.SignedMessage, now time.Time, want tunnelv1.RootRotationPhase) *raytrust.Anchors {
+	t.Helper()
+	if len(ms) != 1 {
+		t.Fatalf("%d root rotation messages listed, want one", len(ms))
+	}
+	rr := &tunnelv1.RootRotation{}
+	if err := proto.Unmarshal(ms[0].GetPayload(), rr); err != nil || rr.GetPhase() != want {
+		t.Fatalf("listed root rotation phase %v, want %v (%v)", rr.GetPhase(), want, err)
+	}
+	out, errs := a.ApplyRootRotations(ms, now)
+	for _, err := range errs {
+		if !errors.Is(err, raytrust.ErrStale) {
+			t.Fatalf("listed root rotation refused: %v", err)
+		}
+	}
+	return out
+}
+
+func isPhase(t *testing.T, m *commonv1.SignedMessage, want tunnelv1.RootRotationPhase) bool {
+	t.Helper()
+	rr := &tunnelv1.RootRotation{}
+	return proto.Unmarshal(m.GetPayload(), rr) == nil && rr.GetPhase() == want
 }

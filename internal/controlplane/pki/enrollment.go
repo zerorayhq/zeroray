@@ -107,6 +107,17 @@ func (s *Service) enroll(ctx context.Context, req *edgev1.EnrollRequest) (*edgev
 	if err != nil {
 		return nil, err
 	}
+	// The response's trust material is read before the token is consumed,
+	// so a failed read cannot leave a used token without a response. The
+	// bundle holds ca, which issues the certificate.
+	bundle, err := s.caBundlePEM(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rotations, err := s.RayRootRotations(ctx)
+	if err != nil {
+		return nil, err
+	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -153,10 +164,6 @@ func (s *Service) enroll(ctx context.Context, req *edgev1.EnrollRequest) (*edgev
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	bundle, err := s.caBundlePEM(ctx)
-	if err != nil {
-		return nil, err
-	}
 	s.auditSystem(ctx, auditEvent{
 		action: "ray_enroll", outcome: "success",
 		actor:    auditRef{Type: "ray", ID: rayID.String(), Name: truncate(req.GetHostname(), 256)},
@@ -175,6 +182,7 @@ func (s *Service) enroll(ctx context.Context, req *edgev1.EnrollRequest) (*edgev
 		NotAfter:        timestamppb.New(cert.NotAfter),
 		RayGroupId:      tok.RayGroupID.String(),
 		RenewAfter:      timestamppb.New(renewAfter(cert)),
+		RootRotations:   rotations,
 	}, nil
 }
 

@@ -76,7 +76,7 @@ features:
 
   - id: connectivity.enrollment-tokens
     title: An enrollment token is shown once and can be deleted
-    requirements: [FR-CON-02]
+    requirements: [FR-CON-02, NFR-SEC-03]
     status: active
     level: full
     roles: [system-admin]
@@ -88,6 +88,7 @@ features:
       - System Administrator deletes the token.
     expect:
       - The token is listed as unused after it was issued, its value is never returned by the Admin API, and after the deletion it is gone or revoked.
+      - The token carries one or two CA fingerprints (lower-case hex SHA-256) for the ray to pin (ADR-0094).
     spec: scenarios/connectivity/enrollment-tokens.spec.ts
 
   - id: connectivity.ray-enrollment

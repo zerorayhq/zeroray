@@ -239,6 +239,10 @@ type Service struct {
 	auditOutbox auditOutboxFunc
 	// signers caches the active signer key (ADR-0089 decision 4).
 	signers signerCache
+	// rayRevs caches signed RayRevocation messages (ADR-0094).
+	rayRevs rayRevocationCache
+	// rayRevSlots bounds the ray revocation signatures in flight.
+	rayRevSlots chan struct{}
 }
 
 // New validates the dependencies and returns the service. It does not touch
@@ -274,6 +278,7 @@ func New(cfg Config, d Deps) (*Service, error) {
 		groups: d.Rays, observe: d.RayObserver, secrets: d.Secrets,
 		linkCloser: d.LinkCloser, dpStatus: d.DataPlaneStatus, actor: d.Actor, log: d.Logger, now: d.Now,
 		dns: map[string]DNSProvider{}, challenges: d.Challenges,
+		rayRevSlots: make(chan struct{}, maxRayRevocationSigning),
 	}
 	for name, p := range d.DNSProviders {
 		if p != nil {
@@ -330,6 +335,11 @@ const (
 	// lockMasterKeyRewrap lets one replica at a time run a re-wrap pass.
 	lockMasterKey       int64 = 0x4f53_0b11_0003
 	lockMasterKeyRewrap int64 = 0x4f53_0b11_0004
+	// lockRayTrust serializes signing of RootRotation messages (ADR-0094).
+	lockRayTrust int64 = 0x4f53_0b11_0005
+	// lockRayRevocations lets one replica at a time sign the backlog of
+	// ray revocations (ADR-0094).
+	lockRayRevocations int64 = 0x4f53_0b11_0006
 )
 
 // principalName is the default Actor: the name of the Admin API principal
