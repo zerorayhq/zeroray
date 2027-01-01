@@ -453,3 +453,15 @@ pre {
 .ok-markdown ol {
   padding-left: 1.25rem;
 }
+
+/* Copy button with its status message */
+.ok-copy {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.ok-field textarea[readonly] {
+  background: var(--ok-surface-2);
+}

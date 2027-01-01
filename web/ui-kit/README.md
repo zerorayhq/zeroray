@@ -12,7 +12,8 @@ application.
 | `src/router.ts` | a minimal history router |
 | `src/adminApi.ts` | the Admin API (IF-1) client: CSRF header, RFC 9457 problems, `ETag` and `If-Match` |
 | `src/mergePatch.ts` | JSON merge patch (RFC 7396) between two documents, used for `PATCH` and for the `412` merge prompt |
-| `src/components/` | buttons, form fields, tables, dialogs, alerts and badges; every visible text is a prop |
+| `src/clipboard.ts` | `copyText`, which writes to the clipboard and reports whether that worked |
+| `src/components/` | buttons, form fields, tables, dialogs, alerts and badges, and `CopyButton` / `CopyField` (a copy button whose result is announced in a live region; a failed copy selects the text); every visible text is a prop |
 | `src/styles.css` | design tokens (light and dark, WCAG 2.1 AA contrast) and component styles |
 
 Components carry no text of their own: labels arrive as props from the application's catalog, so the

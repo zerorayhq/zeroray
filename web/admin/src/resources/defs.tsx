@@ -6,6 +6,8 @@ import { api, resourcePath } from "@zeroray/ui-kit";
 import type { MessageKey } from "../i18n/catalog.ts";
 import { RefLabel } from "../components/refs.tsx";
 import { ManagedCell } from "../components/Managed.tsx";
+import { CaPinField, CaPinValue } from "../components/CaPin.tsx";
+import { caPin } from "./caPin.ts";
 import { StateBadge } from "./display.tsx";
 import { entraScopesOk, personIdClaimApplies } from "./idpRules.ts";
 import type { Option, RefSource, ResourceDef, Values } from "./types.ts";
@@ -279,6 +281,8 @@ export const enrollmentTokens: ResourceDef<Item> = {
   deleteIfMatch: false,
   deleteLabel: "action.revoke",
   issuesToken: true,
+  // The CA pin for the ray or the data plane (ADR-0094, FR-CON-02).
+  issuedExtra: (i) => <CaPinField token={i} />,
   name: (i) => s(i.description) || s(i.id),
   columns: [
     { key: "id", header: "field.description", render: (i) => s(i.description) || s(i.id), primary: true },
@@ -306,6 +310,8 @@ export const enrollmentTokens: ResourceDef<Item> = {
     { label: "field.useCount", render: (i) => s(i.use_count) },
     { label: "field.usedAt", render: (i, c) => c.dt(s(i.used_at)), when: (i) => !!i.used_at },
     { label: "field.createdBy", render: (i) => s(i.created_by) },
+    { label: "caPin.ray.label", render: (i) => <CaPinValue token={i} />, when: (i) => caPin(i)?.kind === "ray" },
+    { label: "caPin.dataplane.recorded", render: (i) => <CaPinValue token={i} />, when: (i) => caPin(i)?.kind === "dataplane" },
     created,
   ],
 };
