@@ -67,9 +67,15 @@ func TestUnverifiedRayRevocationBacksOff_FR_CON_05(t *testing.T) {
 			if time.Now().After(deadline) {
 				t.Fatalf("%d tunnels, want 6", len(at))
 			}
-			if tuns := dp.Tunnels(); len(tuns) > len(at) {
+			// The fake lists a tunnel before it has written HelloAck; a
+			// Revoke sent then can reach the ray first and fail its
+			// handshake, which is a connect error with its own backoff, not
+			// an unverified revocation. WaitTunnel returns the tunnel once
+			// HelloAck is written, so the Revoke follows it.
+			if len(dp.Tunnels()) > len(at) {
+				tun := dp.WaitTunnel(wait)
 				at = append(at, time.Now())
-				_ = tuns[len(tuns)-1].Send(revoke)
+				_ = tun.Send(revoke)
 			}
 			select {
 			case err := <-done:
@@ -83,9 +89,9 @@ func TestUnverifiedRayRevocationBacksOff_FR_CON_05(t *testing.T) {
 		if gap := at[5].Sub(at[4]); gap < 150*time.Millisecond {
 			t.Errorf("pause before the sixth tunnel %s, want growing backoff", gap)
 		}
-		if h.asked.Load() < 5 {
-			t.Errorf("handler asked %d times", h.asked.Load())
-		}
+		// Every tunnel but the last ended through an unverified revocation
+		// the handler was asked about, none through a failed handshake.
+		eventually(t, "the handler asked about all six revocations", func() bool { return h.asked.Load() >= 6 })
 	})
 	t.Run("confirmed", func(t *testing.T) {
 		h := &confirmHandler{holdHandler: holdHandler{held: make(chan *heldStream, 8)}, confirm: true}

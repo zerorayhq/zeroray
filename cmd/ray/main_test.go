@@ -522,13 +522,16 @@ func TestPinnedEnrollmentEndToEnd_NFR_SEC_03(t *testing.T) {
 	env := rayEnv(dp, stateDir)
 	env["ZERORAY_ENROLLMENT_CA_FINGERPRINTS"] = strings.ToUpper(dp.pki.Fingerprint())
 	p := apptest.Start(t, run, env)
-	waitFor(t, "enrollment", 10*time.Second, func() bool { return dp.enroll.EnrollCount() == 2 })
+	// The fake counts the enrollment when it answers; the ray stores its
+	// state after verifying the answer, the identity file last, so the
+	// state loads only once the enrollment is complete on disk.
 	st, err := agent.OpenState(stateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Load(); err != nil {
-		t.Fatal(err)
+	waitFor(t, "enrollment stored", 10*time.Second, func() bool { return st.Load() == nil })
+	if n := dp.enroll.EnrollCount(); n != 2 {
+		t.Fatalf("%d enrollments, want 2 (the refused one and this one)", n)
 	}
 	if got := st.Anchors().Fingerprints(); !slices.Equal(got, []string{dp.pki.Fingerprint()}) {
 		t.Fatalf("anchors %v, want the pinned root", got)
@@ -553,6 +556,12 @@ func TestPinnedEnrollmentEndToEnd_NFR_SEC_03(t *testing.T) {
 	// stops by itself.
 	waitFor(t, "revoked marker", 10*time.Second, st.IsRevoked)
 	waitFor(t, "tunnels closed", 10*time.Second, func() bool { return len(dp.srv.Tunnels()) == 0 })
+	// The marker is written while the tunnel client is still being told;
+	// run ends by itself shortly after and logs why. Stop before that
+	// would be a SIGTERM racing the revocation.
+	waitFor(t, "ray stopped by itself", 10*time.Second, func() bool {
+		return strings.Contains(p.Logs.String(), `"msg":"ray stopped"`)
+	})
 	if err := p.Stop(); err == nil || !strings.Contains(err.Error(), "revoked") {
 		t.Fatalf("ray result %v, want revoked\nlogs:\n%s", err, p.Logs.String())
 	}
