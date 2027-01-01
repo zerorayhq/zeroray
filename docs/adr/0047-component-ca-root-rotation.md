@@ -93,9 +93,8 @@ that pinned its root, so a published root may issue it before its `sign_from`. A
 publish phase on. `TestComponentCAJoinPinAcrossRotation_FR_CRT_04` checks every phase against the real data plane
 verification.
 
-*Superseded in part by the amendment of 2026-12-31 (gap 2, #425):* the dialer does not offer the join
-certificates in turn yet, so the old pin works only until the control plane certificates move to the new root, and
-the new pin only after that. The operator procedure below is replaced by the one in the amendment.
+*Status (#425):* implemented. The amendment of 2026-12-31 recorded this as gap 2; it is closed, and the operator
+procedure below applies.
 
 Operator procedure:
 
@@ -106,8 +105,8 @@ Operator procedure:
    new pin. The chart needs no new values.
 3. In an emergency, do step 2 right away, before the forced retirement of the compromised root.
 
-Until WS1 offers the join certificates in turn, the dialer presents only the current root's leaf. The operator then
-has to change the pin exactly at the switch, so the WS1 change (#132) is required before relying on a planned rotation.
+For a planned rotation the pin change needs no control plane restart; after an emergency rotation the replicas are
+restarted for their edge link certificates (amendment of 2026-12-31).
 
 ## Alternatives considered
 
@@ -125,7 +124,8 @@ has to change the pin exactly at the switch, so the WS1 change (#132) is require
   automatic rotations keep rays, data planes and control plane replicas working with no restart and no
   contract change (`TestComponentCARootRotation_FR_CRT_04`, `TestComponentCAJoinPinAcrossRotation_FR_CRT_04`).
   *Superseded by the amendment of 2026-12-31:* rays do not keep working through a planned rotation unless they are
-  enrolled again inside the publish window (gap 1), and the join certificates are not offered in turn (gap 2).
+  enrolled again inside the publish window (gap 1), and the join certificates were not offered in turn (gap 2, closed
+  by #425).
 - An emergency rotation is disruptive by design until #52 item 3 (`TestComponentCAEmergencyRotation_FR_CRT_04`,
   `TestComponentCAEmergencySupersedesPublished_FR_CRT_04`).
 - `TestComponentCAAutomaticRotation_FR_CRT_04` covers the automatic start, and `TestComponentCARotationConfig_FR_CRT_04`
@@ -186,18 +186,27 @@ contract change, so the gap is recorded here and no WS1 workaround was added. Th
 a 10-year root expires, so this is not urgent for new installations. Until #26 item 3 lands, operators plan a
 rotation as a ray re-enrollment window.
 
-**Gap 2: the join certificates are not offered in turn yet (#425).** `pki.ControlPlaneJoinCertificates` exists,
-but the edge link dialer (`internal/controlplane/core/edgelink`) still presents only the replica's current control
-plane certificate on a join connection. That certificate moves to the new root only at its regular renewal after the
-switch, at most 7 days later, or when the replica restarts. Already joined data planes are not affected. The
-operator procedure for the join pin is therefore:
+**Gap 2: the join certificates were not offered in turn (#425, closed).** When this amendment was written, the edge
+link dialer (`internal/controlplane/core/edgelink`) presented only the replica's current control plane certificate on
+a join connection, so a data plane could join only while the replica it reached held a certificate of its pinned
+root, and the operator had to wait for the switch plus 7 days, or roll the control plane, before changing the pin.
 
-1. Do not change the pin during the publish window.
-2. Change `dataplane.edge.joinCAFingerprint` to the new fingerprint after the switch plus 7 days, or after a rolling
-   restart of all control plane replicas once the switch has passed, and before the old root's `retire_after`.
-   `helm upgrade` restarts the data plane replicas, which then join with the new pin.
-3. In an emergency, restart all control plane replicas first, then change the pin, then retire the compromised
-   root.
+Since #425 the dialer offers the join certificates in turn. The data plane asks for a client certificate without
+naming acceptable CAs (`RequireAnyClientCert`) and checks the pin in `VerifyConnection` after the handshake, so a TLS
+client cannot choose the certificate by the server's CA list. The dialer therefore first presents the regular
+control plane certificate, as before. When the data plane refuses it with a TLS alert before sending its join
+request, the dialer redials once with the join certificate of each other live root from
+`ControlPlaneJoinCertificates` (current, published, previous), offering only the join protocol, and stops at the first
+one accepted. Only a TLS alert after the handshake counts as a refusal, which relies on the TLS 1.3 minimum of the
+join connection; an EOF, a reset, a timeout, or a failed redial handshake (a replica that joined meanwhile refuses the
+join protocol) ends the attempt. Join certificates of the root of the certificate already refused are skipped, so the attempts are
+bounded by the number of live roots, and outside a rotation (one root) nothing is redialed. The root that was accepted
+is logged at debug level. Each refused attempt shows as a failed handshake in the data plane log. Either pin now
+works from publish until the old root retires, and the operator procedure of the section "Data plane join pin"
+applies (`TestComponentCARotationJoinPin_FR_CRT_04`, `TestJoinOffersEachRootInTurn_FR_CRT_04`,
+`TestJoinFailuresThatAreNotPinRefusals_FR_CRT_04`). In an emergency, the
+control plane replicas are still restarted before the forced retirement, so that their edge link certificates leave
+the compromised root (decision 7).
 
 ## Amendment of 2026-12-31: signed root rotation for rays (issue #26)
 

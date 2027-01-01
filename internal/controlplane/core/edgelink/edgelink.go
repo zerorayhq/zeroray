@@ -473,6 +473,16 @@ type Dialer struct {
 	// negotiate ALPNJoin and send POST /join/v1/join over the dialed
 	// connection (ADR-0003 decision 3). Nil offers only ALPN.
 	Join Joiner
+	// JoinCertificates, when set with Join, returns this replica's
+	// certificates for the join connection, one per live component CA root
+	// with every live root in its chain (WS11
+	// pki.Service.ControlPlaneJoinCertificates, ADR-0047 "Data plane join
+	// pin"). A joining replica pins one root and refuses a control plane
+	// chain that does not chain to it; when it refuses the certificate of
+	// the TLS configuration, the Dialer redials once with each join
+	// certificate of another root, in the order given, until one is
+	// accepted. Nil presents only the certificate of TLS.
+	JoinCertificates func(ctx context.Context) ([]*tls.Certificate, error)
 	// Check, when set, judges a link by the certificate chain the data
 	// plane presented (leaf first, DER): right after the handshake, where
 	// LinkClose refuses the link and anything else offers it, and on every
@@ -1226,6 +1236,18 @@ func (d *Dialer) hold(ctx context.Context, addr string, cfg *tls.Config, c *conn
 func (d *Dialer) dial(ctx context.Context, addr string, cfg *tls.Config) (*conn, error) {
 	dctx, cancel := context.WithTimeout(ctx, HandshakeTimeout)
 	defer cancel()
+	var presented *tls.Certificate
+	if d.Join != nil && d.JoinCertificates != nil && cfg.GetClientCertificate != nil {
+		// Remember the certificate shown, so a refused join is not retried
+		// with a join certificate of the same root.
+		cfg = cfg.Clone()
+		get := cfg.GetClientCertificate
+		cfg.GetClientCertificate = func(cri *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			c, err := get(cri)
+			presented = c
+			return c, err
+		}
+	}
 	td := &tls.Dialer{NetDialer: &net.Dialer{KeepAlive: 15 * time.Second}, Config: cfg}
 	nc, err := td.DialContext(dctx, "tcp", addr)
 	if err != nil {
@@ -1234,7 +1256,7 @@ func (d *Dialer) dial(ctx context.Context, addr string, cfg *tls.Config) (*conn,
 	tc := nc.(*tls.Conn)
 	p := tc.ConnectionState().NegotiatedProtocol
 	if p == ALPNJoin && d.Join != nil {
-		return nil, serveJoin(ctx, tc, d.Join)
+		return nil, d.join(ctx, addr, cfg, tc, presented)
 	}
 	if p != ALPN {
 		_ = tc.Close()

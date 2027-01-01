@@ -468,9 +468,9 @@ export const de: Record<MessageKey, string> = {
   "caPin.ray.hint": "Übergeben Sie diese Zeile zusammen mit dem Token als Umgebungsvariable an den Ray. Eine Ray-Version, die CA-Pinning unterstützt, vertraut bei der Registrierung dann nur diesen Zertifizierungsstellen. Die Werte sind öffentlich, nicht geheim.",
   "caPin.ray.copy": "CA-Pin für den Ray kopieren",
   "caPin.dataplane.label": "Beitritts-Pin für die Data Plane",
-  "caPin.dataplane.hint": "Der Fingerabdruck der Root, die jetzt signiert: Setzen Sie ihn als dataplane.edge.joinCAFingerprint in den Helm-Werten der Data Plane. Ändern Sie während einer Root-Rotation einen bereits gesetzten Pin nicht; siehe docs/operations/certificates.md. Er ist öffentlich, nicht geheim.",
+  "caPin.dataplane.hint": "Der Fingerabdruck der Root, die jetzt signiert: Setzen Sie ihn als dataplane.edge.joinCAFingerprint in den Helm-Werten der Data Plane. Ändern Sie den Pin während einer Root-Rotation auf die neue Root, bevor die alte Root ausgemustert wird; siehe docs/operations/certificates.md. Er ist öffentlich, nicht geheim.",
   "caPin.dataplane.copy": "Beitritts-Pin kopieren",
-  "caPin.dataplane.rotation": "Ändern Sie während einer Root-Rotation einen bereits gesetzten Beitritts-Pin nicht; siehe docs/operations/certificates.md.",
+  "caPin.dataplane.rotation": "Ändern Sie den Beitritts-Pin während einer Root-Rotation auf die neue Root, bevor die alte Root ausgemustert wird; siehe docs/operations/certificates.md.",
   "caPin.dataplane.recorded": "Beitritts-Pin (beim Erstellen des Tokens erfasst)",
 
   "group.online": "{online} von {total} online",

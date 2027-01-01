@@ -468,9 +468,9 @@ export const cs: Record<MessageKey, string> = {
   "caPin.ray.hint": "Předejte tento řádek Rayi jako proměnnou prostředí spolu s tokenem. Verze Raye, která podporuje připnutí CA, pak při registraci důvěřuje jen těmto certifikačním autoritám. Hodnoty jsou veřejné, nejsou tajné.",
   "caPin.ray.copy": "Kopírovat připnutí CA pro Ray",
   "caPin.dataplane.label": "Připnutí pro připojení datové roviny",
-  "caPin.dataplane.hint": "Otisk kořene, který nyní podepisuje: nastavte ho jako dataplane.edge.joinCAFingerprint v hodnotách Helm datové roviny. Během rotace kořene již nastavené připnutí neměňte; viz docs/operations/certificates.md. Hodnota je veřejná, není tajná.",
+  "caPin.dataplane.hint": "Otisk kořene, který nyní podepisuje: nastavte ho jako dataplane.edge.joinCAFingerprint v hodnotách Helm datové roviny. Během rotace kořene změňte připnutí na nový kořen dříve, než bude starý kořen vyřazen; viz docs/operations/certificates.md. Hodnota je veřejná, není tajná.",
   "caPin.dataplane.copy": "Kopírovat připnutí pro připojení",
-  "caPin.dataplane.rotation": "Během rotace kořene již nastavené připnutí pro připojení neměňte; viz docs/operations/certificates.md.",
+  "caPin.dataplane.rotation": "Během rotace kořene změňte připnutí pro připojení na nový kořen dříve, než bude starý kořen vyřazen; viz docs/operations/certificates.md.",
   "caPin.dataplane.recorded": "Připnutí pro připojení (zaznamenané při vytvoření tokenu)",
 
   "group.online": "{online} z {total} online",

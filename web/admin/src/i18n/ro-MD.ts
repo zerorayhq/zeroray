@@ -469,9 +469,9 @@ export const roMD: Record<MessageKey, string> = {
   "caPin.ray.hint": "Transmiteți acest rând Ray-ului ca variabilă de mediu, împreună cu tokenul. O versiune de Ray care acceptă fixarea CA va avea apoi încredere la înregistrare doar în aceste autorități de certificare. Valorile sunt publice, nu secrete.",
   "caPin.ray.copy": "Copiază fixarea CA pentru Ray",
   "caPin.dataplane.label": "Fixarea pentru aderarea planului de date",
-  "caPin.dataplane.hint": "Amprenta rădăcinii care semnează acum: setați-o ca dataplane.edge.joinCAFingerprint în valorile Helm ale planului de date. În timpul unei rotații a rădăcinii nu modificați o fixare deja setată; vedeți docs/operations/certificates.md. Este publică, nu secretă.",
+  "caPin.dataplane.hint": "Amprenta rădăcinii care semnează acum: setați-o ca dataplane.edge.joinCAFingerprint în valorile Helm ale planului de date. În timpul unei rotații a rădăcinii, schimbați fixarea la noua rădăcină înainte ca vechea rădăcină să fie retrasă; vedeți docs/operations/certificates.md. Este publică, nu secretă.",
   "caPin.dataplane.copy": "Copiază fixarea pentru aderare",
-  "caPin.dataplane.rotation": "În timpul unei rotații a rădăcinii nu modificați o fixare pentru aderare deja setată; vedeți docs/operations/certificates.md.",
+  "caPin.dataplane.rotation": "În timpul unei rotații a rădăcinii, schimbați fixarea pentru aderare la noua rădăcină înainte ca vechea rădăcină să fie retrasă; vedeți docs/operations/certificates.md.",
   "caPin.dataplane.recorded": "Fixarea pentru aderare (înregistrată la crearea tokenului)",
 
   "group.online": "{online} din {total} online",
