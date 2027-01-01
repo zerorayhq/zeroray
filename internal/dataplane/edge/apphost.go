@@ -297,8 +297,13 @@ func deniedReturnTo(rt string) string {
 		return "/"
 	}
 	// The browser loads the escaped path with its dot segments removed; the
-	// edge routes the decoded path.
-	if strings.HasPrefix(removeDotSegments(u.EscapedPath()), "//") {
+	// edge routes that path decoded, so "/./%2Ezeroray%2F%2e%2e" would
+	// reach the reserved handler as "/.zeroray/..".
+	loaded := removeDotSegments(u.EscapedPath())
+	if strings.HasPrefix(loaded, "//") {
+		return "/"
+	}
+	if routed, err := url.PathUnescape(loaded); err != nil || strings.HasPrefix(routed, reservedPrefix) {
 		return "/"
 	}
 	for _, p := range []string{u.EscapedPath(), u.Path} {
