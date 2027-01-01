@@ -33,10 +33,11 @@ match the Compose file in `deploy/ray/` (agreed with WS12 on #38):
    - With `ZERORAY_ENROLLMENT_CA_FINGERPRINTS` the ray keeps only the roots of the returned CA bundle whose
      fingerprint is pinned, applies the signed root rotations of the response (`root_rotations`) against them,
      and accepts the issued certificate only if it chains to the result. A response without a pinned root, or
-     with a certificate from another root, is refused for good (`enrollment refused`, the token is used up):
-     create a new token. After an emergency CA rotation an older data plane does not relay `root_rotations`;
-     a pinned ray then refuses the response until the data plane is upgraded, or enroll it with the new
-     token's fingerprints.
+     with a certificate from another root, is refused for good (`enrollment refused`): the control plane
+     consumed the token when it issued the certificate, so the ray cannot retry with it; create a new token.
+     After an emergency CA rotation an older data plane does not relay `root_rotations`, so a pinned ray whose
+     token predates the switch refuses the response and its token is used up. Upgrade the data plane, then
+     create a new token (it lists the current roots) and enroll again with its fingerprints.
    - Without it the ray trusts every root of the bundle on first use, as rays built before ADR-0094 do.
    A state written by an older ray has only `ca.pem`; its certificates become the trust anchors.
 2. It opens its tunnels to the endpoints returned at enrollment, receives its signed configuration and the

@@ -7,11 +7,13 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -232,6 +234,87 @@ func TestTrustUpdateCatchUp_NFR_SEC_03(t *testing.T) {
 	defer h.enroll.SetRogueIssuer(nil)
 	if err := h.enroller().Renew(t.Context(), h.state, time.Now()); err != nil {
 		t.Fatalf("renewal from the switched-to root: %v", err)
+	}
+}
+
+// syncLog is a goroutine-safe log buffer.
+type syncLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *syncLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+// lines returns the log lines that contain all of the substrings.
+func (l *syncLog) lines(subs ...string) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []string
+	for _, line := range strings.Split(l.buf.String(), "\n") {
+		ok := line != ""
+		for _, s := range subs {
+			ok = ok && strings.Contains(line, s)
+		}
+		if ok {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// TestTrustUpdateBoundsAndLogging_NFR_SEC_03 covers how the ray handles a
+// TrustUpdate it cannot use (ADR-0094 decision 3, NFR-SEC-03): a rotation
+// endorsed by a root the ray does not hold is skipped at Debug level, one
+// with a bad signature is skipped with a warning, and entries beyond
+// MaxTrustUpdateRotations are ignored with a warning, even a valid one.
+func TestTrustUpdateBoundsAndLogging_NFR_SEC_03(t *testing.T) {
+	h := enrolledHarness(t)
+	store, err := agent.NewConfigStore(h.state.Identity().RayGroupID, h.state.CAPool, h.state.ConfigPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs syncLog
+	a := agent.New(agent.Options{State: h.state, Config: store,
+		Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))})
+	tun := &tunnelclient.Tunnel{ID: "tunnel-test"}
+	next, stranger := agenttest.NewPKI(t), agenttest.NewPKI(t)
+	unknown := stranger.RootRotation(t, next, switched, time.Now(), stranger)
+	forged := h.pki.RootRotation(t, next, switched, time.Now(), stranger)
+
+	a.HandleTrustUpdate(tun, &tunnelv1.TrustUpdate{RootRotations: []*commonv1.SignedMessage{unknown}})
+	if got := logs.lines("root rotation skipped", "level=DEBUG"); len(got) != 1 {
+		t.Fatalf("rotation from an unknown root logged at Debug %d times, want 1; log:\n%s", len(got), logs.buf.String())
+	}
+	if got := logs.lines("level=WARN"); len(got) != 0 {
+		t.Fatalf("rotation from an unknown root logged a warning: %v", got)
+	}
+
+	a.HandleTrustUpdate(tun, &tunnelv1.TrustUpdate{RootRotations: []*commonv1.SignedMessage{forged}})
+	if got := logs.lines("root rotation skipped", "level=WARN"); len(got) != 1 {
+		t.Fatalf("rotation with a bad signature logged as a warning %d times, want 1", len(got))
+	}
+
+	// MaxTrustUpdateRotations unusable entries, then a valid one: ignored.
+	long := make([]*commonv1.SignedMessage, 0, agent.MaxTrustUpdateRotations+1)
+	for range agent.MaxTrustUpdateRotations {
+		long = append(long, unknown)
+	}
+	long = append(long, h.pki.RootRotation(t, next, switched, time.Now(), h.pki))
+	a.HandleTrustUpdate(tun, &tunnelv1.TrustUpdate{RootRotations: long})
+	if slices.Contains(h.state.Anchors().Fingerprints(), next.Fingerprint()) {
+		t.Fatal("a rotation beyond the bound was applied")
+	}
+	if got := logs.lines("more root rotations than the ray applies", "level=WARN"); len(got) != 1 {
+		t.Fatalf("oversized TrustUpdate logged %d times, want 1", len(got))
+	}
+	// Within the bound the same rotation applies.
+	a.HandleTrustUpdate(tun, &tunnelv1.TrustUpdate{RootRotations: long[agent.MaxTrustUpdateRotations-1:]})
+	if !slices.Contains(h.state.Anchors().Fingerprints(), next.Fingerprint()) {
+		t.Fatal("a valid rotation within the bound was not applied")
 	}
 }
 

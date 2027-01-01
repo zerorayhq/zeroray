@@ -255,18 +255,38 @@ func (a *Agent) ConfirmRayRevocation(m *commonv1.SignedMessage) bool {
 	return true
 }
 
+// MaxTrustUpdateRotations bounds the root rotations of one TrustUpdate the
+// ray applies; entries beyond it, in the order received, are ignored. The
+// control plane lists only the rotations of the current and the previous
+// root, so a longer list comes from a faulty or hostile data plane and
+// would only cost signature checks.
+const MaxTrustUpdateRotations = 64
+
 // HandleTrustUpdate implements tunnelclient.Handler (ADR-0094 decision 3):
 // it applies the signed root rotations to the trust anchors, which are
 // persisted before they are used. Entries that fail are logged and skipped;
-// none of them closes the tunnel.
+// none of them closes the tunnel. An entry endorsed by a root the ray does
+// not hold is expected (a rotation of another installation's history, or
+// one the ray already moved past) and logged at Debug only; invalid entries
+// and failed signatures are logged as warnings.
 func (a *Agent) HandleTrustUpdate(t *tunnelclient.Tunnel, u *tunnelv1.TrustUpdate) {
-	changed, errs := a.o.State.ApplyRootRotations(u.GetRootRotations(), a.o.Now())
+	ms := u.GetRootRotations()
+	if len(ms) > MaxTrustUpdateRotations {
+		a.log.Warn("TrustUpdate holds more root rotations than the ray applies; the rest are ignored",
+			"tunnel_id", t.ID, "count", len(ms), "applied", MaxTrustUpdateRotations)
+		ms = ms[:MaxTrustUpdateRotations]
+	}
+	changed, errs := a.o.State.ApplyRootRotations(ms, a.o.Now())
 	for _, err := range errs {
-		if errors.Is(err, raytrust.ErrStale) {
+		switch {
+		case errors.Is(err, raytrust.ErrStale):
 			// A TrustUpdate repeats the whole list on every tunnel.
 			continue
+		case errors.Is(err, raytrust.ErrUnknownRoot):
+			a.log.Debug("root rotation skipped", "tunnel_id", t.ID, "error", err)
+		default:
+			a.log.Warn("root rotation skipped", "tunnel_id", t.ID, "error", err)
 		}
-		a.log.Warn("root rotation skipped", "tunnel_id", t.ID, "error", err)
 	}
 	if changed {
 		a.log.Info("trust anchors updated by a signed root rotation", "tunnel_id", t.ID, "anchors", a.o.State.Anchors().Fingerprints())
