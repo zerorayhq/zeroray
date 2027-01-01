@@ -69,28 +69,37 @@ feature('http-publishing.pending-returns-to-path', async ({ admin, user, apps, p
     // connection can arrive with another node's address, which is a new
     // request context with its own decision, issue #273). The test never
     // navigates here: the waiting page retries by itself.
+    // Later decisions get their allow from the stub directly.
+    await kit.setHook(key, 'allow', { ttl: 600, reason: 'tour: allow' });
     const pushed = new Set<string>();
-    let first = true;
-    await expect
+    let firstPush: { status: number; text: string } | undefined;
+    const landing = expect
       .poll(
         async () => {
           for (const c of (await kit.calls(key)).filter((c) => c.answered === 202)) {
             const id = c.body.decision_id;
             if (!id || pushed.has(id)) continue;
+            const first = pushed.size === 0;
             pushed.add(id);
-            await pushVerdict(profile, endpointId, secret, { decision_id: id, verdict: 'allow', ttl: 600, reason: 'tour: allow' });
-            if (first) {
-              first = false;
-              // Later decisions get their allow from the stub directly.
-              await kit.setHook(key, 'allow', { ttl: 600, reason: 'tour: allow' });
-            }
+            const res = await pushVerdict(profile, endpointId, secret, { decision_id: id, verdict: 'allow', ttl: 600, reason: 'tour: allow' });
+            // A later decision whose window already ended may refuse it.
+            if (first) firstPush = res;
           }
+          if (firstPush && firstPush.status !== 200) return `allow refused: ${firstPush.status}`;
           const at = new URL(u.page.url());
           return `${at.hostname}${at.pathname}${at.search}`;
         },
         { timeout: 60_000, intervals: [500] },
       )
       .toBe(`${host}${deepPath}?${deepQuery}`);
+    try {
+      await landing;
+    } finally {
+      // The decision of the waiting page must still have been pending when
+      // the allow was pushed; a missed 10-second pending window (ADR-0036)
+      // fails with this message instead of a mere timeout.
+      if (firstPush) expect(firstPush.status, `pushed allow: ${firstPush.text}`).toBe(200);
+    }
     landed = new URL(u.page.url());
     const text = await u.page.getByTestId('echo').textContent({ timeout: 10_000 });
     seen = JSON.parse(text ?? '{}') as Reflection;

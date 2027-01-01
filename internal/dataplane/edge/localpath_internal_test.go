@@ -50,6 +50,13 @@ func TestDeniedReturnTo_FR_POL_05(t *testing.T) {
 		"/%2e%7aeroray/logout":          "/",
 		"/x/../.zeroray/denied":         "/",
 		"/x/%2E%2E/.zeroray/login":      "/",
+		"/.//evil.example":              "/",
+		"/a/..//evil.example":           "/",
+		"/%2e//evil.example":            "/",
+		"/a/b/../..//evil.example":      "/",
+		"/a//b":                         "/a//b",
+		"/a/./b/../c/":                  "/a/./b/../c/",
+		"/%2F%2Fevil.example":           "/%2F%2Fevil.example",
 		"/" + strings.Repeat("a", 2047): "/" + strings.Repeat("a", 2047),
 		"/" + strings.Repeat("a", 2048): "/",
 	} {

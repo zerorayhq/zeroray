@@ -104,6 +104,9 @@ test("FR-POL-05, FR-IDN-05: the denied page refuses a return_to that leaves the 
     "/a/../.zeroray/logout",
     "/a/%2E%2E/.zeroray/login",
     "/./.zeroray/login",
+    "/.//evil.example",
+    "/a/..//evil.example",
+    "/%2e//evil.example",
     "/" + "a".repeat(2048),
     "/" + "é".repeat(1024),
   ]) {

@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -272,10 +271,19 @@ func deniedLocation(base, reason, original string) string {
 // deniedReturnTo validates return_to of the denied page (IF-6
 // appHostDenied, ADR-0094 item 4) like localPath does for /.zeroray/auth
 // and /.zeroray/login, and in addition refuses a value longer than 2048
-// bytes or one whose path is under the reserved prefix /.zeroray/, also
-// after percent-decoding and dot-segment removal as a browser does them
-// (so "/x/../.zeroray/logout" and "/%2Ezeroray/logout" are refused).
+// bytes, one whose path is under the reserved prefix /.zeroray/, and one
+// whose path starts with "//" once dot segments are removed as a browser
+// removes them ("/.//evil.example" would load "//evil.example"). The
+// reserved check looks at the path as sent and percent-decoded, so
+// "/x/../.zeroray/logout" and "/%2Ezeroray/logout" are refused, while an
+// encoded "/%2F%2Fevil.example" stays a path on this host.
 // Anything refused becomes "/".
+//
+// appHostReturnTo in web/portal/src/returnTo.ts applies the same rules to
+// the same value. The differences that remain only make one of them
+// refuse more, for example an invalid escape such as "%zz", which
+// url.Parse rejects here; that is intentional, since a refused value only
+// falls back to "/".
 func deniedReturnTo(rt string) string {
 	if len(rt) > maxDeniedLocation {
 		return "/"
@@ -288,12 +296,13 @@ func deniedReturnTo(rt string) string {
 	if err != nil {
 		return "/"
 	}
-	cleaned := path.Clean(u.Path)
-	if strings.HasSuffix(u.Path, "/") && cleaned != "/" {
-		cleaned += "/"
+	// The browser loads the escaped path with its dot segments removed; the
+	// edge routes the decoded path.
+	if strings.HasPrefix(removeDotSegments(u.EscapedPath()), "//") {
+		return "/"
 	}
-	for _, p := range []string{u.EscapedPath(), u.Path, cleaned} {
-		if strings.HasPrefix(p, reservedPrefix) {
+	for _, p := range []string{u.EscapedPath(), u.Path} {
+		if strings.HasPrefix(p, reservedPrefix) || strings.HasPrefix(removeDotSegments(p), reservedPrefix) {
 			return "/"
 		}
 	}
@@ -301,6 +310,31 @@ func deniedReturnTo(rt string) string {
 		return "/"
 	}
 	return out
+}
+
+// removeDotSegments removes "." and ".." segments of an absolute path the
+// way a browser does (RFC 3986 section 5.2.4, with "%2e" as a dot), but
+// unlike path.Clean keeps empty segments, so "/a/..//b" stays "//b".
+func removeDotSegments(p string) string {
+	segs := strings.Split(p, "/")[1:]
+	out := make([]string, 0, len(segs))
+	for i, s := range segs {
+		last := i == len(segs)-1
+		switch strings.ToLower(s) {
+		case ".", "%2e":
+		case "..", ".%2e", "%2e.", "%2e%2e":
+			if len(out) > 0 {
+				out = out[:len(out)-1]
+			}
+		default:
+			out = append(out, s)
+			continue
+		}
+		if last {
+			out = append(out, "")
+		}
+	}
+	return "/" + strings.Join(out, "/")
 }
 
 func validCode(s string) bool {

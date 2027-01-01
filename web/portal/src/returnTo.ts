@@ -101,6 +101,12 @@ const localBase = "https://app-host.invalid";
  * /.zeroray/, also once percent-decoded and with dot segments removed, is
  * refused as well. Anything refused, and a missing value, is "/", so the
  * page never navigates to another host or loops through a reserved path.
+ *
+ * deniedReturnTo in internal/dataplane/edge/apphost.go applies the same
+ * rules to the same value. The differences that remain only make one of
+ * them refuse more (for example the data plane refuses an invalid escape
+ * such as "%zz", which this function keeps as a harmless same-host path);
+ * that is intentional, since a refused value only falls back to "/".
  */
 export function appHostReturnTo(raw: string | null | undefined): string {
   if (!raw || new TextEncoder().encode(raw).length > maxAppHostReturnTo) return "/";
