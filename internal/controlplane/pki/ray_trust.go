@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -125,31 +126,13 @@ func (s *Service) SignedRayRevocation(ctx context.Context, rayID string, revoked
 	if err != nil || m != nil {
 		return m, err
 	}
-	issued := s.now().UTC().Truncate(time.Second)
-	rev := &tunnelv1.RayRevocation{RayId: rayID, IssuedAt: timestamppb.New(issued)}
-	if !revokedAt.IsZero() {
-		rev.RevokedAt = timestamppb.New(revokedAt)
-	}
-	payload, err := proto.Marshal(rev)
+	raw, issued, err := s.signRayRevocation(ctx, rayID, revokedAt)
 	if err != nil {
 		return nil, err
-	}
-	signed, err := s.Sign(ctx, raytrust.RayRevocationType, payload)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := proto.Marshal(signed)
-	if err != nil {
-		return nil, err
-	}
-	var revoked *time.Time
-	if !revokedAt.IsZero() {
-		revoked = &revokedAt
 	}
 	// A concurrent signer on another replica may have won; its message is
 	// the one every replica returns.
-	if _, err := s.db.Exec(ctx, `INSERT INTO ray_revocation_messages (ray_id, revoked_at, issued_at, message)
-		VALUES ($1, $2, $3, $4) ON CONFLICT (ray_id) DO NOTHING`, rayID, revoked, issued, raw); err != nil {
+	if err := insertRayRevocation(ctx, s.db, rayID, revokedAt, issued, raw); err != nil {
 		return nil, err
 	}
 	m, err = s.storedRayRevocation(ctx, rayID)
@@ -163,35 +146,120 @@ func (s *Service) SignedRayRevocation(ctx context.Context, rayID string, revoked
 // signs per run.
 const pendingRayRevocationBatch = 100
 
+// pendingRayRevocationTimeout bounds one backlog signature, so a hung token
+// releases the backlog lock.
+const pendingRayRevocationTimeout = 10 * time.Second
+
 // signPendingRayRevocations signs the revocations of revoked rays that
 // have no signed form yet, such as rays revoked before the upgrade, so that
 // revocation streams find them signed instead of each signing the backlog.
 // It signs at most pendingRayRevocationBatch per call and returns how many.
 func (s *Service) signPendingRayRevocations(ctx context.Context) (int, error) {
-	rows, err := s.db.Query(ctx, `SELECT s.name, s.revoked_at FROM ca_subjects s
-		WHERE s.role = 'ray' AND s.revoked_at IS NOT NULL
-		  AND NOT EXISTS (SELECT 1 FROM ray_revocation_messages m WHERE m.ray_id = s.name)
-		ORDER BY s.revoked_at LIMIT $1`, pendingRayRevocationBatch)
-	if err != nil {
-		return 0, err
-	}
-	type pending struct {
-		id string
-		at time.Time
-	}
-	todo, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (pending, error) {
-		var p pending
-		return p, r.Scan(&p.id, &p.at)
-	})
-	if err != nil {
-		return 0, err
-	}
-	for i, p := range todo {
-		if _, err := s.SignedRayRevocation(ctx, p.id, p.at.UTC().Truncate(time.Second)); err != nil {
-			return i, err
+	n := 0
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		// One replica at a time works through the backlog, so the token
+		// signs each revocation once; the others skip this run.
+		var locked bool
+		if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1)`, lockRayRevocations).Scan(&locked); err != nil || !locked {
+			return err
 		}
+		rows, err := tx.Query(ctx, `SELECT s.name, s.revoked_at FROM ca_subjects s
+			WHERE s.role = 'ray' AND s.revoked_at IS NOT NULL
+			  AND NOT EXISTS (SELECT 1 FROM ray_revocation_messages m WHERE m.ray_id = s.name)
+			ORDER BY s.revoked_at LIMIT $1`, pendingRayRevocationBatch)
+		if err != nil {
+			return err
+		}
+		type pending struct {
+			id string
+			at time.Time
+		}
+		todo, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (pending, error) {
+			var p pending
+			return p, r.Scan(&p.id, &p.at)
+		})
+		if err != nil {
+			return err
+		}
+		for _, p := range todo {
+			at := p.at.UTC().Truncate(time.Second)
+			sctx, cancel := context.WithTimeout(ctx, pendingRayRevocationTimeout)
+			raw, issued, err := s.signRayRevocation(sctx, p.id, at)
+			cancel()
+			if err != nil {
+				return err
+			}
+			if err := insertRayRevocation(ctx, tx, p.id, at, issued, raw); err != nil {
+				return err
+			}
+			n++
+		}
+		return nil
+	})
+	return n, err
+}
+
+// maxRayRevocationSigning bounds the ray revocation signatures in flight.
+// A signature abandoned at its deadline keeps its slot until the token
+// answers, so a hung token ties up at most this many goroutines and PKCS#11
+// sessions; later callers fail at their deadline without calling the token.
+const maxRayRevocationSigning = 4
+
+// signRayRevocation signs a RayRevocation for rayID issued now and returns
+// the serialized SignedMessage. It returns when ctx ends even if the token
+// does not answer (crypto.Signer takes no context): the signature then
+// finishes in its goroutine and its result is dropped. That goroutine keeps
+// its pooled PKCS#11 session until the token call returns, because the
+// session pool gets a session back only when the call that borrowed it is
+// over (withSession), so no session is ever lent twice.
+func (s *Service) signRayRevocation(ctx context.Context, rayID string, revokedAt time.Time) ([]byte, time.Time, error) {
+	issued := s.now().UTC().Truncate(time.Second)
+	rev := &tunnelv1.RayRevocation{RayId: rayID, IssuedAt: timestamppb.New(issued)}
+	if !revokedAt.IsZero() {
+		rev.RevokedAt = timestamppb.New(revokedAt)
 	}
-	return len(todo), nil
+	payload, err := proto.Marshal(rev)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	select {
+	case s.rayRevSlots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, time.Time{}, fmt.Errorf("pki: sign ray revocation: %w", ctx.Err())
+	}
+	type result struct {
+		m   *commonv1.SignedMessage
+		err error
+	}
+	done := make(chan result, 1) // never blocks an abandoned signature
+	go func() {
+		defer func() { <-s.rayRevSlots }()
+		m, err := s.Sign(ctx, raytrust.RayRevocationType, payload)
+		done <- result{m, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			return nil, time.Time{}, r.err
+		}
+		raw, err := proto.Marshal(r.m)
+		return raw, issued, err
+	case <-ctx.Done():
+		return nil, time.Time{}, fmt.Errorf("pki: sign ray revocation: %w", ctx.Err())
+	}
+}
+
+// insertRayRevocation stores a signed RayRevocation unless one exists.
+func insertRayRevocation(ctx context.Context, q interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}, rayID string, revokedAt, issued time.Time, raw []byte) error {
+	var revoked *time.Time
+	if !revokedAt.IsZero() {
+		revoked = &revokedAt
+	}
+	_, err := q.Exec(ctx, `INSERT INTO ray_revocation_messages (ray_id, revoked_at, issued_at, message)
+		VALUES ($1, $2, $3, $4) ON CONFLICT (ray_id) DO NOTHING`, rayID, revoked, issued, raw)
+	return err
 }
 
 func (s *Service) storedRayRevocation(ctx context.Context, rayID string) (*commonv1.SignedMessage, error) {

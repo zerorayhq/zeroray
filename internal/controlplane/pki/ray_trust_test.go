@@ -1,11 +1,15 @@
 package pki
 
 import (
+	"context"
+	"crypto"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"io"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1000,4 +1004,168 @@ func (n *notifyRecorder) reasonsCopy() []string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return append([]string(nil), n.reasons...)
+}
+
+// hungKeys is a key store whose signer keys block in Sign, ignoring any
+// context, until release is closed: a token that stopped answering.
+type hungKeys struct {
+	KeyStore
+	release chan struct{}
+	entered chan struct{}
+}
+
+func (h *hungKeys) Signer(ctx context.Context, label string) (crypto.Signer, error) {
+	sg, err := h.KeyStore.Signer(ctx, label)
+	if err != nil || !strings.HasPrefix(label, "zeroray-signer-") {
+		return sg, err
+	}
+	return hungSigner{Signer: sg, h: h}, nil
+}
+
+type hungSigner struct {
+	crypto.Signer
+	h *hungKeys
+}
+
+func (s hungSigner) Sign(r io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	select {
+	case s.h.entered <- struct{}{}:
+	default:
+	}
+	<-s.h.release
+	return s.Signer.Sign(r, digest, opts)
+}
+
+// TestSignedRayRevocationHungToken_FR_CON_05: a signature that the token
+// never answers returns at the caller's deadline, later callers do not pile
+// up on the token beyond the bound, and the abandoned signature stores
+// nothing when it finishes.
+func TestSignedRayRevocationHungToken_FR_CON_05(t *testing.T) {
+	e := newEnv(t, shortLifetimes)
+	hung := &hungKeys{KeyStore: e.keys, release: make(chan struct{}), entered: make(chan struct{}, 16)}
+	e.s.keys = hung
+	e.s.signers.invalidate()
+	var released bool
+	release := func() {
+		if !released {
+			close(hung.release)
+			released = true
+		}
+	}
+	t.Cleanup(release)
+	for i := range maxRayRevocationSigning + 3 {
+		ctx, cancel := context.WithTimeout(e.ctx, 100*time.Millisecond)
+		start := time.Now()
+		_, err := e.s.SignedRayRevocation(ctx, uuid.NewString(), time.Time{})
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("call %d: %v, want the deadline", i, err)
+		}
+		if d := time.Since(start); d > time.Second {
+			t.Fatalf("call %d returned after %v", i, d)
+		}
+	}
+	if n := len(hung.entered); n > maxRayRevocationSigning {
+		t.Fatalf("%d signatures reached the hung token, at most %d may", n, maxRayRevocationSigning)
+	}
+	release()
+	// The abandoned signatures finish and free their slots; none is stored.
+	deadline := time.Now().Add(5 * time.Second)
+	for len(e.s.rayRevSlots) > 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(e.s.rayRevSlots) != 0 {
+		t.Fatal("abandoned signatures did not free their slots")
+	}
+	var n int
+	if err := e.db.QueryRow(e.ctx, `SELECT count(*) FROM ray_revocation_messages`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("%d revocations stored by abandoned signatures (%v)", n, err)
+	}
+	// The token answers again.
+	rayID := uuid.NewString()
+	m, err := e.s.SignedRayRevocation(e.ctx, rayID, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cas, _ := e.s.ComponentCAs(e.ctx)
+	if _, err := raytrust.VerifyRayRevocation(m, rayID, []*x509.Certificate{rootCert(t, cas[0])}, e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// countingKeys counts signatures by signer keys.
+type countingKeys struct {
+	KeyStore
+	mu sync.Mutex
+	n  int
+}
+
+func (c *countingKeys) Signer(ctx context.Context, label string) (crypto.Signer, error) {
+	sg, err := c.KeyStore.Signer(ctx, label)
+	if err != nil || !strings.HasPrefix(label, "zeroray-signer-") {
+		return sg, err
+	}
+	return countingSigner{Signer: sg, c: c}, nil
+}
+
+type countingSigner struct {
+	crypto.Signer
+	c *countingKeys
+}
+
+func (s countingSigner) Sign(r io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	s.c.mu.Lock()
+	s.c.n++
+	s.c.mu.Unlock()
+	return s.Signer.Sign(r, digest, opts)
+}
+
+// TestPendingRayRevocationsOnce_FR_CON_05: replicas that run the backlog at
+// the same time sign each pending revocation once.
+func TestPendingRayRevocationsOnce_FR_CON_05(t *testing.T) {
+	e := newEnv(t, shortLifetimes)
+	const rays = 5
+	for range rays {
+		enrolled, _ := enrollRay(t, e)
+		if err := e.s.RevokeRay(e.ctx, enrolled.GetRayId(), "compromised"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.db.Exec(e.ctx, `DELETE FROM ray_revocation_messages`); err != nil {
+		t.Fatal(err)
+	}
+	counter := &countingKeys{KeyStore: e.keys}
+	var svcs []*Service
+	for range 3 {
+		svc, err := New(e.s.cfg, Deps{DB: e.db, Keys: counter, Audit: e.audit, Now: e.clock.Now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		svcs = append(svcs, svc)
+	}
+	var wg sync.WaitGroup
+	for _, svc := range svcs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := svc.signPendingRayRevocations(e.ctx); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	// A replica that skipped while another held the lock finds nothing
+	// left on its next run.
+	for _, svc := range svcs {
+		if _, err := svc.signPendingRayRevocations(e.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	if err := e.db.QueryRow(e.ctx, `SELECT count(*) FROM ray_revocation_messages`).Scan(&n); err != nil || n != rays {
+		t.Fatalf("%d signed revocations stored, want %d (%v)", n, rays, err)
+	}
+	if counter.n != rays {
+		t.Fatalf("the token signed %d ray revocations for %d pending ones", counter.n, rays)
+	}
 }

@@ -11,12 +11,13 @@ import (
 
 // Limits on signing inside a revocation stream, so a slow token never holds
 // a revocation back: each signature gets rayRevocationSignTimeout, and one
-// message gets rayRevocationSignBudget in all; revocations left over are
+// message gets rayRevocationSignBudget in all, well inside the 10 seconds of
+// FR-CON-05; revocations left over are
 // sent unsigned and signed on a later replay. WS11's signer job signs the
 // backlog of older revocations, so streams normally find them signed.
 var (
 	rayRevocationSignTimeout = 2 * time.Second
-	rayRevocationSignBudget  = 10 * time.Second
+	rayRevocationSignBudget  = 3 * time.Second
 )
 
 // RayRevocationSigner returns the signed RayRevocation of a revoked ray
