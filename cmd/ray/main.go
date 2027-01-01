@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/url"
 	"os"
@@ -428,21 +429,52 @@ func (c *ray) runResult(err error) error {
 
 // renewLoop renews the certificate from renew_after on (two thirds of the
 // lifetime, FR-CON-02), retrying with backoff until it succeeds or the
-// renewal is refused for good.
+// renewal is refused for good. After a root switch that leaves the
+// certificate on another root it renews early, after a jittered delay
+// (FR-CRT-05, ADR-0095).
 func (c *ray) renewLoop(ctx context.Context) {
 	backoff := 30 * time.Second
+	// early is when to renew because of a pending root switch
+	// (FR-CRT-05), earlyRoot the root it is for; zero without one.
+	var early time.Time
+	var earlyRoot string
 	for {
 		wait := time.Until(c.state.Identity().RenewAfter)
+		root, switched := c.state.RootSwitch()
+		if switched {
+			if root != earlyRoot {
+				early, earlyRoot = time.Now().Add(rootSwitchDelay()), root
+				c.log.Info("root switch leaves the certificate on another root; renewing early",
+					"root", root, "in", time.Until(early).Round(time.Second).String())
+			}
+			wait = min(wait, time.Until(early))
+		} else {
+			early, earlyRoot = time.Time{}, ""
+		}
 		if wait > 0 {
+			timer := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return
-			case <-time.After(wait):
+			case <-c.state.RootSwitched():
+				timer.Stop()
+				continue
+			case <-timer.C:
 			}
 		}
 		err := c.enroller().Renew(ctx, c.state, time.Now())
 		if err == nil {
 			c.log.Info("certificate renewed", "not_after", c.state.Identity().NotAfter)
+			if switched {
+				// Cleared even when the certificate is still not from the
+				// switched-to root, so that this does not loop; a switch
+				// recorded during the renewal stays pending.
+				if got := c.state.CertificateRoot(); got != root {
+					c.log.Warn("renewed certificate is not from the switched-to root", "root", root, "certificate_root", got)
+				}
+				c.state.ClearRootSwitch(root)
+			}
 			// Move the tunnels to the renewed certificate make-before-break:
 			// the control plane accepts a superseded certificate only
 			// briefly for signed reports (ADR-0050 decision 5).
@@ -468,6 +500,22 @@ func (c *ray) renewLoop(ctx context.Context) {
 		}
 		backoff = min(backoff*2, 15*time.Minute)
 	}
+}
+
+// rootSwitchJitter bounds the delay of the early renewal after a root
+// switch (FR-CRT-05, ADR-0095): every ray of an installation gets the
+// switch within seconds of each other, and the delay, drawn evenly from
+// [0, rootSwitchJitter), spreads their renewals as ADR-0090 spreads grant
+// renewals. Five minutes keep 10,000 rays near 35 renewals a second and 300
+// rays behind one address under the data plane's per-IP limit (5 a second).
+// Tests shorten it.
+var rootSwitchJitter = 5 * time.Minute
+
+func rootSwitchDelay() time.Duration {
+	if rootSwitchJitter <= 0 {
+		return 0
+	}
+	return rand.N(rootSwitchJitter) // #nosec G404 -- jitter needs no cryptographic randomness.
 }
 
 // remotePreparer wires WS6's protocol gateway into the agent for

@@ -53,7 +53,12 @@ match the Compose file in `deploy/ray/` (agreed with WS12 on #38):
    (checked every 30 seconds, doubling up to 10 minutes; ADR-0080).
 3. From two thirds of the certificate lifetime it renews through `/enroll/v1/renew`; established streams
    continue on the old certificate. The renewed certificate must chain to the current trust anchors; a relayed
-   renewal never changes them. After a
+   renewal never changes them. After a root switch that leaves its certificate on another root (a signed
+   rotation applied for the first time as `SWITCHED` or `RETIRED`, emergency or planned) it renews early, after
+   a random delay of up to 5 minutes, instead of waiting for two thirds of the lifetime; the switch is kept in
+   `root-switch.json` in the state directory until a renewal succeeds, so a restart does not lose it (FR-CRT-05,
+   ADR-0095). The log line `root switch leaves the certificate on another root; renewing early` names the root
+   and the delay. After a
    renewal the tunnels are rotated make-before-break: each slot opens a tunnel with the new certificate, then
    the old tunnel gets `Drain` and closes once its last stream ended (at the latest at the old certificate's
    expiry). A stream counts as ended when its handler returns, not at a half-close. A tunnel whose handshake

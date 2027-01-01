@@ -230,11 +230,32 @@ What to do around a rotation:
 
    Enroll it again before then, or upgrade it to a release that applies the signed messages while its certificate
    still chains to the old root.
-3. Emergency rotation (`rotate-ca -emergency`), in this order: restart all control plane replicas
-   (`kubectl rollout restart`) so that they drop their certificates of the compromised root; set the new join
-   pin and run `helm upgrade`; then retire the compromised root with `retire-ca -force`; then enroll again every ray
-   that was reachable through a possibly compromised data plane during the compromise, and every ray built before
-   ADR-0094 (ADR-0094 decision 3.10). Other rays follow the emergency `SWITCHED` message.
+3. Emergency rotation (`rotate-ca -emergency`), in this order:
+   1. Restart all control plane replicas (`kubectl rollout restart`) so that they drop their certificates of the
+      compromised root.
+   2. Set the new join pin and run `helm upgrade`. The data planes join again with it; their edge link
+      certificates do not follow a switch by themselves before their next renewal (up to about 5 days, ADR-0095).
+   3. Wait until the rays have moved to the new root. A ray of this release that gets the emergency `SWITCHED`
+      message renews its certificate from the new root within 5 minutes (a random delay spreads the renewals;
+      FR-CRT-05, ADR-0095). A ray has moved when its certificate's `not_after` is later than the time of the
+      rotation plus the ray certificate lifetime (30 days by default):
+
+      ```sh
+      # min = the "signs from" time that rotate-ca -emergency printed (here 2027-01-01T10:00:00Z)
+      #       plus the ray certificate lifetime (here 30 days)
+      # one page of up to 200 rays; with more, repeat with &cursor=<next_cursor>
+      curl -sS -H "Authorization: Bearer $TOKEN" "$ADMIN/rays?limit=200" |
+        jq -r --arg min "2027-01-31T10:00:00Z" '.items[] | select(.state != "revoked")
+          | select((.certificate.not_after // "") < $min) | "\(.id) \(.name) \(.state) \(.certificate.not_after)"'
+      ```
+
+      The rays listed have not moved yet. The metric `zeroray_ray_certificate_expiry_timestamp_seconds` of each ray
+      shows the same. Rays that stay offline, and rays built before ADR-0094 (they never move), are enrolled again
+      after the next step. Do not wait indefinitely: keeping a compromised root trusted is the larger risk, so retire
+      once the online rays have moved.
+   4. Retire the compromised root with `retire-ca -force`. Certificates from it stop verifying at once.
+   5. Enroll again every ray that was reachable through a possibly compromised data plane during the compromise
+      (ADR-0094 decision 3.10), every ray built before ADR-0094 and every ray that had not moved in step 3.
 
 ### Signed trust for rays (ADR-0094)
 
@@ -292,5 +313,6 @@ does:
   renewing the server certificates whose keys it held. See
   [data-plane-join-tokens.md](data-plane-join-tokens.md).
 - A rotation of the internal CA root makes rays built before ADR-0094 enroll again inside the publish window; rays
-  of this release follow the signed root rotation messages. Data planes and control plane replicas follow without a
-  restart.
+  of this release follow the signed root rotation messages, and after a switch they renew onto the new root within
+  5 minutes (ADR-0095). Data planes and control plane replicas follow without a restart; a data plane's edge link
+  certificate moves to the new root only at its next regular renewal.

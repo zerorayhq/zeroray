@@ -110,12 +110,25 @@ func (p *PKI) RayRevocation(t testing.TB, rayID string, issuedAt time.Time) *com
 // trusted is RETIRED's trusted_root_sha256.
 func (p *PKI) RootRotation(t testing.TB, next *PKI, phase tunnelv1.RootRotationPhase, issuedAt time.Time, signer *PKI, trusted ...[]byte) *commonv1.SignedMessage {
 	t.Helper()
+	return p.rootRotation(t, next, phase, issuedAt, signer, false, trusted)
+}
+
+// EmergencySwitch returns the SWITCHED message of an emergency rotation
+// (emergency set, ADR-0047 decision 7) from this PKI's root to next's,
+// signed by signer.
+func (p *PKI) EmergencySwitch(t testing.TB, next *PKI, issuedAt time.Time, signer *PKI) *commonv1.SignedMessage {
+	t.Helper()
+	return p.rootRotation(t, next, tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_SWITCHED, issuedAt, signer, true, nil)
+}
+
+func (p *PKI) rootRotation(t testing.TB, next *PKI, phase tunnelv1.RootRotationPhase, issuedAt time.Time, signer *PKI, emergency bool, trusted [][]byte) *commonv1.SignedMessage {
+	t.Helper()
 	prev := sha256.Sum256(p.CA.Cert.Raw)
 	raw, err := proto.Marshal(&tunnelv1.RootRotation{
 		RootCertificate: next.CA.Cert.Raw, PreviousRootSha256: prev[:], Phase: phase,
 		SignFrom: timestamppb.New(issuedAt), RetireAfter: timestamppb.New(issuedAt.Add(31 * 24 * time.Hour)),
 		IssuedAt: timestamppb.New(issuedAt), ExpiresAt: timestamppb.New(issuedAt.Add(24 * time.Hour)),
-		TrustedRootSha256: trusted,
+		Emergency: emergency, TrustedRootSha256: trusted,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -411,6 +424,13 @@ func (e *Enroll) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// RenewCount returns the number of renewals answered.
+func (e *Enroll) RenewCount() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.Renewals
 }
 
 // EnrollCount returns the number of successful enrollments.

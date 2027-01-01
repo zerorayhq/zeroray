@@ -32,6 +32,7 @@ import (
 //	ca.pem            the trust anchors as PEM, a copy for operators and for rays built before ADR-0094
 //	credkey-<kid>.key credential private keys (PKCS#8 PEM), kept until their certificate expires
 //	config.pb         last accepted RayConfig payload
+//	root-switch.json  a root switch that left the certificate on another root, until the next renewal (FR-CRT-05)
 //
 // anchors.json is authoritative. A state written by a ray built before
 // ADR-0094 has only ca.pem; its certificates become the anchors on load.
@@ -44,6 +45,11 @@ type State struct {
 	anchors *raytrust.Anchors
 	ca      *x509.CertPool // anchors as a pool
 	cred    map[string]*ecdh.PrivateKey
+
+	// switchRoot is the root of a pending root switch (root-switch.json),
+	// "" without one; switchCh is woken when one is recorded.
+	switchRoot string
+	switchCh   chan struct{}
 
 	// trustMu serializes changes of the anchors by root rotations: check,
 	// persist, set.
@@ -84,7 +90,7 @@ func OpenState(dir string) (*State, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("agent: state directory: %w", err)
 	}
-	return &State{Dir: dir, cred: map[string]*ecdh.PrivateKey{}}, nil
+	return &State{Dir: dir, cred: map[string]*ecdh.PrivateKey{}, switchCh: make(chan struct{}, 1)}, nil
 }
 
 // ConfigPath is where the accepted ray configuration is stored.
@@ -120,6 +126,10 @@ func (s *State) Load() error {
 	if err != nil {
 		return fmt.Errorf("agent: trust anchors: %w", err)
 	}
+	switchRoot, err := s.loadRootSwitch()
+	if err != nil {
+		return err
+	}
 	cred := map[string]*ecdh.PrivateKey{}
 	for _, k := range id.CredentialKeys {
 		key, err := readCredentialKey(filepath.Join(s.Dir, credentialKeyFile(k.KeyID)))
@@ -130,7 +140,7 @@ func (s *State) Load() error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.id, s.cert, s.anchors, s.ca, s.cred = id, &cert, anchors, pool, cred
+	s.id, s.cert, s.anchors, s.ca, s.cred, s.switchRoot = id, &cert, anchors, pool, cred, switchRoot
 	return nil
 }
 
@@ -201,7 +211,8 @@ func (s *State) Anchors() *raytrust.Anchors {
 // the trust anchors (ADR-0094 decision 3): in ascending issued_at order,
 // each verified against the anchors, entries that fail skipped and their
 // errors returned. Changed anchors are persisted before they are used. It
-// reports whether the anchors changed.
+// reports whether the anchors changed. A root switch that leaves the
+// ray's certificate on another root is recorded (RootSwitch, FR-CRT-05).
 func (s *State) ApplyRootRotations(ms []*commonv1.SignedMessage, now time.Time) (bool, []error) {
 	s.trustMu.Lock()
 	defer s.trustMu.Unlock()
@@ -225,6 +236,9 @@ func (s *State) ApplyRootRotations(ms []*commonv1.SignedMessage, now time.Time) 
 	s.mu.Lock()
 	s.anchors, s.ca = next, pool
 	s.mu.Unlock()
+	if err := s.noteRootSwitch(cur, next, now); err != nil {
+		errs = append(errs, err)
+	}
 	return true, errs
 }
 
@@ -329,11 +343,16 @@ func (s *State) Store(base *Identity, iss *Issued, now time.Time) error {
 		delete(cred, kid)
 		_ = os.Remove(filepath.Join(s.Dir, credentialKeyFile(kid)))
 	}
+	if base != nil {
+		// A new enrollment issues from the current root: a switch
+		// recorded for an earlier identity is moot.
+		_ = os.Remove(filepath.Join(s.Dir, rootSwitchFile))
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.id, s.cert, s.cred = &next, &cert, cred
 	if base != nil {
-		s.anchors, s.ca = anchors, pool
+		s.anchors, s.ca, s.switchRoot = anchors, pool, ""
 	}
 	return nil
 }
