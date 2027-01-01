@@ -2,7 +2,7 @@
 // described in resources/defs.tsx (section 5.8 areas, FR-ADM-03).
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Alert, Button, DataTable, Dialog, SelectField, Spinner, TextAreaField, TextField, api, isApiError, navigate, resourcePath, useLocation, type Page } from "@zeroray/ui-kit";
+import { Alert, Button, CopyField, DataTable, Dialog, SelectField, Spinner, TextAreaField, TextField, api, isApiError, navigate, resourcePath, useLocation, type Page } from "@zeroray/ui-kit";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import { useSession } from "../session.tsx";
 import type { ActionDef, FilterDef, RenderContext, ResourceDef } from "../resources/types.ts";
@@ -195,7 +195,7 @@ export function ResourceCreatePage({ def }: { def: AnyDef }) {
   const { t } = useI18n();
   const { can } = useSession();
   const qc = useQueryClient();
-  const [issued, setIssued] = useState<{ token: string; id: string } | null>(null);
+  const [issued, setIssued] = useState<{ token: string; id: string; item: Item } | null>(null);
   if (!def.ops.create || !can(def.ops.create)) return <PermissionPage />;
   return (
     <section data-testid={`create-${def.key}`}>
@@ -209,7 +209,7 @@ export function ResourceCreatePage({ def }: { def: AnyDef }) {
           void qc.invalidateQueries({ queryKey: ["list", def.collection] });
           void qc.invalidateQueries({ queryKey: ["ref", def.collection] });
           if (def.issuesToken && typeof item.token === "string") {
-            setIssued({ token: item.token, id: String(item.id) });
+            setIssued({ token: item.token, id: String(item.id), item });
             return;
           }
           setFlash(t("flash.created", { what: t(def.singular) }));
@@ -230,7 +230,17 @@ export function ResourceCreatePage({ def }: { def: AnyDef }) {
         <Alert tone="warning">
           <p>{t("token.once")}</p>
         </Alert>
-        <TextAreaField label={t("token.value")} value={issued?.token ?? ""} onChange={() => undefined} monospace rows={3} testId="issued-token" />
+        <CopyField
+          label={t("token.value")}
+          value={issued?.token ?? ""}
+          rows={3}
+          copyLabel={t("copy.action")}
+          name={t("token.copy")}
+          copied={t("copy.done")}
+          failed={t("copy.failed")}
+          testId="issued-token"
+        />
+        {issued && def.issuedExtra ? def.issuedExtra(issued.item) : null}
       </Dialog>
     </section>
   );
