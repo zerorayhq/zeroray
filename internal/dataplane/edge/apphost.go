@@ -274,8 +274,10 @@ func deniedLocation(base, reason, original string) string {
 // bytes, one whose path is under the reserved prefix /.zeroray/, and one
 // whose path starts with "//" once dot segments are removed as a browser
 // removes them ("/.//evil.example" would load "//evil.example"). The
-// reserved check looks at the path as sent and percent-decoded, so
-// "/x/../.zeroray/logout" and "/%2Ezeroray/logout" are refused, while an
+// reserved check looks at the path as sent and percent-decoded, and at the
+// path the edge routes: the escaped path with dot segments removed (what the
+// browser loads), then decoded. So "/x/../.zeroray/logout",
+// "/%2Ezeroray/logout" and "/./%2Ezeroray%2F%2e%2e" are refused, while an
 // encoded "/%2F%2Fevil.example" stays a path on this host.
 // Anything refused becomes "/".
 //
