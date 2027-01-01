@@ -129,8 +129,9 @@ func TestSecondFactorDenial_FR_IDN_04(t *testing.T) {
 		t.Fatalf("denied page: %s", body)
 	}
 	// The built-in page links to the same-origin forced login (IF-6
-	// appHostLogin, ADR-0065).
-	if !strings.Contains(string(body), `<a href="/.zeroray/login?prompt=login">Sign in again</a>`) {
+	// appHostLogin, ADR-0065), which returns to the denied path (ADR-0094
+	// item 4).
+	if !strings.Contains(string(body), `<a href="/.zeroray/login?prompt=login&amp;return_to=%2Fsecret">Sign in again</a>`) {
 		t.Fatalf("denied page without the /.zeroray/login link: %s", body)
 	}
 }

@@ -520,8 +520,9 @@ ticketing or approval system, or a device posture service) for a verdict.
 | Callback authentication | How the external system authenticates when it pushes verdict changes: HMAC signature or mutual TLS |
 
 While a verdict is pending, users see the *Waiting for approval* page, which retries for the *Waiting page
-timeout* from the settings. Verdict changes pushed by the external system take effect on active sessions. The
-list shows the last successful call and the last error.
+timeout* from the settings. The page keeps the address the user asked for (path and query, on the same
+application host only) and opens it again once the verdict allows. Verdict changes pushed by the external
+system take effect on active sessions. The list shows the last successful call and the last error.
 
 The push endpoint (`/api/webhook/v1/verdicts`) is served on the Admin API port, so the network the external
 system pushes from must be allowed there: add it to `controlplane.networkPolicy.adminIngressFrom` (an `ipBlock`,

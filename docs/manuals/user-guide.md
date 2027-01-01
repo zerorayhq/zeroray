@@ -121,7 +121,8 @@ When you open an application, ZeroRay checks your access again. You may see:
 
 - **Opening ...**: the check is running.
 - **Waiting for approval**: the rules ask an external system for an additional check. The page continues on
-  its own; you do not need to reload it.
+  its own; you do not need to reload it. When the check allows access, you land on the page you asked for,
+  including a bookmarked or linked address deep inside the application.
 - **Access denied**: the rules do not allow access under the current conditions. The page names the reason
   (see section 10) and shows a **request ID** for your administrator.
 
@@ -233,7 +234,7 @@ of the application.
 | **No applications are available to you right now.** | No rule currently allows you any application. Rules can depend on time, location, network or device. Check with your administrator. |
 | An application you used before is missing | The rules no longer allow it under the current conditions (for example outside working hours or from another country). |
 | **Access denied** - *A policy denies access under the current conditions.* | The rules exist but your situation does not match them (group, time, location, network, browser, two-step verification). Try again from your usual place or device, or after signing in with two-step verification. |
-| **Access denied** - *Your sign-in did not use a second factor.* | The application requires two-step verification, but your sign-in used only the password. This happens, for example, when the identity provider reused an earlier sign-in that had no second factor. Select **Sign in again** and confirm with your security key or one-time code. If you opened the application directly, go back to the portal and open it from there to get the button. |
+| **Access denied** - *Your sign-in did not use a second factor.* | The application requires two-step verification, but your sign-in used only the password. This happens, for example, when the identity provider reused an earlier sign-in that had no second factor. Select **Sign in again** and confirm with your security key or one-time code; afterwards you return to the page you asked for. If you opened the application directly, go back to the portal and open it from there to get the button. |
 | *The identity provider did not ask you to sign in again.* | ZeroRay asked for a new sign-in, but the identity provider reused your earlier one. Close the browser, open the portal again and sign in with your second factor. If it repeats, contact your administrator. |
 | **Access denied** - *No policy grants access to this application.* / *The access policy of this application is invalid.* / *This application is disabled.* | A configuration problem on the administrator's side. Contact your administrator with the request ID. |
 | **Access denied** - *An additional check did not confirm access in time.* | The external approval did not answer. Try again later. |

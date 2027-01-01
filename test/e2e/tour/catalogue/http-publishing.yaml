@@ -55,6 +55,24 @@ features:
       - The browser lands on the portal launcher, still signed in, and the application host's cookie is unchanged.
     spec: scenarios/http-publishing/denied-page-back-to-launcher.spec.ts
 
+  - id: http-publishing.pending-returns-to-path
+    title: The waiting page of a pending decision returns to the page the user asked for
+    requirements: [FR-POL-05, FR-IDN-05]
+    status: active
+    level: full
+    roles: [system-admin, policy-admin, user-allowed]
+    needs: [webhook-stub, echo-target, app-routing]
+    covers:
+      portal_routes: [/.zeroray/denied]
+    given: The profile names the tour kit's webhook stub and an existing application on the kit's echo target, which reflects the path and query it receives.
+    steps:
+      - Policy Administrator protects a run-scoped copy of the echo application with a webhook rule on an endpoint for the kit's stub, which answers 202 (pending).
+      - The allowed user opens a deep address of the application with a path and a query.
+      - The external system pushes allow for the pending decision while the user stays on the waiting page.
+    expect:
+      - The waiting page is on the application host and carries the requested path and query as return_to (ADR-0094 item 4); without any action of the user it opens exactly that address again once allowed, and the target receives that path and query.
+    spec: scenarios/http-publishing/pending-returns-to-path.spec.ts
+
   - id: http-publishing.default-deny
     title: An application without a policy is invisible and cannot be launched
     requirements: [FR-POL-01]
