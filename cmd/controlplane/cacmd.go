@@ -214,9 +214,9 @@ func runRotateCA(ctx context.Context, args []string, lookupEnv func(string) (str
 		_, err = fmt.Fprintf(stdout, `The new root is in the trust bundle now and signs from the time above. Control plane replicas read it within a
 minute, data planes get it with the configuration revision published now and at their next renewal, and
 enrollment responses carry it. Rays do not learn it from a renewal: enroll every ray again before the switch.
-Change dataplane.edge.joinCAFingerprint to the fingerprint above not during the publish window, but after the switch
-plus 7 days (or after a rolling restart of all control plane replicas once the switch has passed) and before the old
-root's retire_after. Follow the rotation with %s pki %s.
+Change dataplane.edge.joinCAFingerprint to the fingerprint above and run helm upgrade at any time before the old
+root's retire_after; control plane replicas accept a join pinned to either root until then. Follow the rotation
+with %s pki %s.
 `, component, caStatusCommand)
 		return err
 	})

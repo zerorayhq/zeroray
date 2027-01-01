@@ -4,7 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,6 +68,119 @@ func joinTLS(cfg *tls.Config) (*tls.Config, error) {
 		return verify(cs)
 	}
 	return out, nil
+}
+
+// join serves the join connection tc, established with cfg and the
+// control plane certificate presented (nil if unknown). A joining replica
+// pins one component CA root and refuses a chain that does not chain to it
+// with a TLS alert before it sends its request. During a root rotation the
+// presented certificate may come from the other live root, so on such a
+// refusal join redials addr once with each join certificate of another
+// root, current first (ADR-0047 "Data plane join pin"). The attempts are
+// bounded by the number of live roots; outside a rotation there is one
+// root, so nothing is redialed.
+func (d *Dialer) join(ctx context.Context, addr string, cfg *tls.Config, tc *tls.Conn, presented *tls.Certificate) error {
+	err := serveJoin(ctx, tc, d.Join)
+	if d.JoinCertificates == nil || !pinRefused(err) {
+		if errors.Is(err, errJoinServed) {
+			d.logJoinRoot(ctx, addr, presented)
+		}
+		return err
+	}
+	certs, cerr := d.JoinCertificates(ctx)
+	if cerr != nil {
+		return errors.Join(err, fmt.Errorf("edgelink: join certificates: %w", cerr))
+	}
+	tried := [][]byte{issuerRoot(presented)}
+	for _, c := range certs {
+		root := issuerRoot(c)
+		if root == nil || containsDER(tried, root) {
+			continue
+		}
+		tried = append(tried, root)
+		err = d.joinWith(ctx, addr, cfg, c)
+		if errors.Is(err, errJoinServed) {
+			d.logJoinRoot(ctx, addr, c)
+			return err
+		}
+		if !pinRefused(err) {
+			return err
+		}
+	}
+	return err
+}
+
+// joinWith dials addr offering only ALPNJoin and presenting cert, and
+// serves the join connection. A replica that has joined meanwhile
+// negotiates no protocol, and the next regular dial links it.
+func (d *Dialer) joinWith(ctx context.Context, addr string, cfg *tls.Config, cert *tls.Certificate) error {
+	dctx, cancel := context.WithTimeout(ctx, HandshakeTimeout)
+	defer cancel()
+	jc := cfg.Clone()
+	jc.NextProtos = []string{ALPNJoin}
+	jc.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return cert, nil }
+	td := &tls.Dialer{NetDialer: &net.Dialer{KeepAlive: 15 * time.Second}, Config: jc}
+	nc, err := td.DialContext(dctx, "tcp", addr)
+	if err != nil {
+		return err
+	}
+	tc := nc.(*tls.Conn)
+	if p := tc.ConnectionState().NegotiatedProtocol; p != ALPNJoin {
+		_ = tc.Close()
+		return fmt.Errorf("edgelink: %s negotiated ALPN %q on a join redial, want %q", addr, p, ALPNJoin)
+	}
+	return serveJoin(ctx, tc, d.Join)
+}
+
+// logJoinRoot logs at debug level which component CA root the replica at
+// addr accepted on its join connection.
+func (d *Dialer) logJoinRoot(ctx context.Context, addr string, c *tls.Certificate) {
+	root := issuerRoot(c)
+	if root == nil {
+		return
+	}
+	sum := sha256.Sum256(root)
+	d.logger().DebugContext(ctx, "data plane join accepted the control plane certificate of component CA root",
+		"address", addr, "root_fingerprint", hex.EncodeToString(sum[:]))
+}
+
+// pinRefused reports whether a join connection ended with a TLS alert
+// from the replica before its request: the replica refused the control
+// plane chain, which a pin of another root does (crypto/tls reports a
+// received alert as a net.OpError with Op "remote error").
+func pinRefused(err error) bool {
+	var oe *net.OpError
+	return errors.As(err, &oe) && oe.Op == "remote error"
+}
+
+// issuerRoot returns the DER certificate in the chain of c that signed
+// its leaf, or nil.
+func issuerRoot(c *tls.Certificate) []byte {
+	if c == nil || len(c.Certificate) < 2 {
+		return nil
+	}
+	leaf := c.Leaf
+	if leaf == nil {
+		var err error
+		if leaf, err = x509.ParseCertificate(c.Certificate[0]); err != nil {
+			return nil
+		}
+	}
+	for _, der := range c.Certificate[1:] {
+		if ca, err := x509.ParseCertificate(der); err == nil && leaf.CheckSignatureFrom(ca) == nil {
+			return der
+		}
+	}
+	return nil
+}
+
+func containsDER(list [][]byte, der []byte) bool {
+	for _, x := range list {
+		if bytes.Equal(x, der) {
+			return true
+		}
+	}
+	return false
 }
 
 // serveJoin answers one POST /join/v1/join on a join connection, in
