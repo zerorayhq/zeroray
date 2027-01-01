@@ -1035,12 +1035,22 @@ EOF
   wait_rays_online 2
   wait_cond "raygroup.zeroray.io/$RAYS_RG" "$TEAM_A" Ready True Ready
   log "in-cluster rays: two rays online, their host names are the pod names"
-  # Used tokens are gone: every key of the enrollment Secret is empty and
-  # the group has no active enrollment token left.
-  [[ -z "$("$KUBECTL" -n "$TEAM_A" get secret "$RAYS_RG-ray-enrollment" -o json | python3 -c '
-import json, sys
-print("".join((json.load(sys.stdin).get("data") or {}).values()))')" ]] \
-    || die "the enrollment Secret still holds a token after both rays enrolled"
+  # Used tokens are gone: every token key of the enrollment Secret is empty
+  # (<pod>, and <pod>.token once the group is pinned to its token's CA
+  # fingerprints, whose public <pod>.ca-fingerprints keys stay; ADR-0094),
+  # no other key exists, and the group has no active enrollment token left.
+  local bad
+  bad=$("$KUBECTL" -n "$TEAM_A" get secret "$RAYS_RG-ray-enrollment" -o json | python3 -c '
+import json, re, sys
+pod = re.escape(sys.argv[1]) + r"-ray-[0-9]+"
+for k, v in sorted((json.load(sys.stdin).get("data") or {}).items()):
+    if re.fullmatch(pod + r"\.ca-fingerprints", k):
+        continue
+    if not re.fullmatch(pod + r"(\.token)?", k):
+        print("unexpected key " + k)
+    elif v:
+        print("token in " + k)' "$RAYS_RG") || die "cannot read the enrollment Secret"
+  [[ -z "$bad" ]] || die "the enrollment Secret still holds a token after both rays enrolled: ${bad//$'\n'/, }"
   [[ -z "$(admin_api GET "/enrollment-tokens?ray_group_id=$RAYS_RG_ID&state=active&limit=200" | python3 -c '
 import json, sys
 print(",".join(t["id"] for t in json.load(sys.stdin)["items"]))')" ]] \
