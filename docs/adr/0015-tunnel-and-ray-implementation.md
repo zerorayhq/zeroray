@@ -114,3 +114,18 @@ originates TLS toward HTTPS targets, and how rejected streams are audited.
 - Enrollment is trust on first use through the data plane: a data plane already compromised at enrollment
   can hand over a rogue CA bundle, and any data plane can send an unsigned `Revoke` with
   `ray_revoked`, which forces re-enrollment. Both are raised with the coordinator on #34.
+
+## Amendment of 2026-12-31: signed ray trust (issue #26, ADR-0094)
+
+ADR-0094 adds signed messages that answer the two points raised under Consequences. Once WS5 implements them:
+
+- **Decision 4.** The ray writes its `revoked` marker only for a `RayRevocation` it verified, from
+  `Revoke.ray_revocation` or `Close.ray_revocation`. A `ray_revoked` or `CLOSE_CODE_REVOKED` without one ends only
+  that tunnel, which the ray reconnects with backoff. The tunnel server sends `ray_revoked` together with
+  `ray_revocation` and puts `ray_revocation` on the `CLOSE_CODE_REVOKED` close of a revoked ray. After `HelloAck` it
+  sends `TrustUpdate` before `ConfigUpdate` to rays with the capability `trust.root-rotation`.
+- **Decision 7.** The anchors are still never moved by a relayed renewal. They change only through the
+  enrollment pin (`ZERORAY_ENROLLMENT_CA_FINGERPRINTS`, which keeps only the pinned roots of the bundle) and through
+  signed `RootRotation` messages verified against a root already held. The ray persists them, with the applied phase
+  per root, before it uses them. "Replacing the internal root therefore needs re-enrollment" no longer holds for a
+  ray that implements ADR-0094.

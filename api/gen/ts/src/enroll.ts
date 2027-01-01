@@ -128,6 +128,18 @@ export type components = {
         EnrollResponse: components["schemas"]["CertificateResponse"] & {
             ray_group_id: components["schemas"]["ResourceId"];
             ray_id: components["schemas"]["ResourceId"];
+            /**
+             * @description The control-plane-signed root rotations listed at the time of enrollment, the same messages as
+             *     the Edge API `TrustBundle.ray_root_rotations` (ADR-0094). The control plane fills the Edge API
+             *     `EnrollResponse.root_rotations` and the data plane relays each entry unchanged here, encoded
+             *     as above. They let a ray that pinned the current root accept a certificate issued from a root
+             *     that was switched to after its token was created (an emergency rotation). The order carries no
+             *     meaning: the ray applies them in ascending `issued_at` order. Absent or empty when no rotation
+             *     is listed, or when an older data plane relays the response; a pinned ray then refuses a
+             *     certificate from a root it did not pin, and the operator creates a new token. Rays built
+             *     before this field ignore it.
+             */
+            root_rotations?: string[];
             tunnel_endpoints: string[];
         };
         JoinRequest: {

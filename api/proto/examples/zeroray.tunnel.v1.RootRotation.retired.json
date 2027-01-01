@@ -1,0 +1,12 @@
+{
+  "rootCertificate": "ZXhhbXBsZS1vbmx5Om5ldy1jb21wb25lbnQtY2Etcm9vdC1kZXI=",
+  "previousRootSha256": "ArgzKL9M4eVkk4TDjTerMJuVKraI3GgwFyAXVKS5860=",
+  "phase": "ROOT_ROTATION_PHASE_RETIRED",
+  "signFrom": "2026-12-14T10:00:00Z",
+  "retireAfter": "2027-01-15T10:20:00Z",
+  "issuedAt": "2027-01-15T11:00:00Z",
+  "expiresAt": "2027-01-17T11:00:00Z",
+  "trustedRootSha256": [
+    "NgzHiQ5D8ZoZjZvHbdVH5PYIu294hYGVhQ766zR4q4A="
+  ]
+}

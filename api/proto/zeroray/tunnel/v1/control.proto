@@ -41,7 +41,36 @@ message ControlMessage {
     Close close = 10;
     // Ray to data plane: an SSH host key learned on first use (#138).
     SshHostKeyReport ssh_host_key_report = 11;
+    // Data plane to ray: control-plane-signed component CA root rotations
+    // (ADR-0094). Sent only to rays that announced the capability
+    // `trust.root-rotation` in Hello, because a ray built before this case
+    // decodes it as an unset oneof and closes the tunnel.
+    TrustUpdate trust_update = 12;
   }
+}
+
+// TrustUpdate relays the control-plane-signed root rotation messages of the
+// internal component CA to a ray (ADR-0094, issue #26 item 3). Each entry
+// is a common.v1.SignedMessage with payload type
+// `zeroray.tunnel.v1.RootRotation`, copied unchanged from the Edge API
+// `TrustBundle.ray_root_rotations`. The data plane sends one TrustUpdate with
+// every entry right after HelloAck and before both ConfigUpdate and the
+// initial Revoke, so that a ray that missed a rotation while it was offline
+// holds the new root before it verifies a configuration or a ray revocation
+// signed under it, and sends it again whenever the set of entries changes.
+// An empty TrustUpdate is not sent. The ray applies the entries in ascending
+// `issued_at` order, whatever order they arrive in, because a RETIRED entry
+// prunes every root that its signer did not list as live at that time
+// (RootRotation describes the checks). An entry that fails its checks is
+// logged and skipped, the other entries are still applied, and it is never a
+// reason to close the tunnel. A data plane alone cannot add a root with it:
+// a root enters the ray's trust anchors only through an entry signed under a
+// root the ray already holds (ADR-0094 names the limits when such a root is
+// compromised).
+message TrustUpdate {
+  // Signed RootRotation messages. The order carries no meaning; the ray
+  // sorts them by `issued_at`.
+  repeated zeroray.common.v1.SignedMessage root_rotations = 1;
 }
 
 // SshHostKeyReport reports the SSH host key a ray learned for an SSH
@@ -114,7 +143,7 @@ message Hello {
   string ray_version = 3;
   // Capabilities, from the registry in README.md, for example `stream.tcp`,
   // `stream.remote`, `remote.rdp`, `remote.vnc`, `remote.ssh`,
-  // `remote.telnet`. Unknown values are ignored.
+  // `remote.telnet`, `trust.root-rotation`. Unknown values are ignored.
   repeated string capabilities = 4;
   // Hostname of the ray host, informational.
   string hostname = 5;
@@ -240,7 +269,8 @@ message RevokedScope {
 // The data plane forwards every Revocation it receives, as follows:
 // `grant_jti` becomes a RevokedGrant; `session_token_sha256` (with its
 // `session_id`), `user_id` and `application_id` become a RevokedScope;
-// `ray_id` sets `ray_revoked` on that ray's tunnels only.
+// `ray_id` sets `ray_revoked` on that ray's tunnels only, with its
+// `signed_ray_revocation`, when present, as `ray_revocation`.
 // Scopes go to every connected ray, because the data plane cannot know
 // which grants a ray holds or in which group an application was when a
 // grant was issued.
@@ -255,12 +285,31 @@ message RevokedScope {
 message Revoke {
   // Revoked grants.
   repeated RevokedGrant grants = 1;
-  // True when this ray itself is revoked: the ray closes all
-  // streams and tunnels and does not reconnect with its current certificate
-  // (FR-CON-05, within 10 seconds).
+  // True when this ray itself is revoked (FR-CON-05, within 10 seconds).
+  // The data plane sets it on that ray's tunnels together with
+  // `ray_revocation` whenever the Edge API revocation carried a signed form,
+  // so rays of both generations act on it (ADR-0094).
+  //
+  // A ray that does not verify `ray_revocation` (built before ADR-0094)
+  // closes all streams and tunnels and does not reconnect with its current
+  // certificate. A ray that implements ADR-0094 treats a `ray_revoked`
+  // without a `ray_revocation` that verifies as a claim of this data plane
+  // only: it closes the streams and the tunnel this Revoke arrived on, keeps
+  // its other tunnels and its identity, and reconnects that tunnel with
+  // backoff. A data plane that really refuses the ray then refuses the new
+  // tunnel too, so the revocation still takes effect at the data plane.
   bool ray_revoked = 2;
   // Revoked sessions, users and applications.
   repeated RevokedScope scopes = 3;
+  // The control-plane-signed revocation of this ray: a SignedMessage with
+  // payload type `zeroray.tunnel.v1.RayRevocation`, copied unchanged from the
+  // Edge API `Revocation.signed_ray_revocation` (ADR-0094, issue #26 item 2).
+  // Set only together with `ray_revoked` and only on that ray's tunnels.
+  // A ray that verifies it (RayRevocation describes the checks) closes all
+  // streams and every tunnel, writes its persistent `revoked` marker and does
+  // not reconnect with its current certificate. Older rays ignore the field
+  // and act on `ray_revoked`.
+  zeroray.common.v1.SignedMessage ray_revocation = 4;
 }
 
 // Events carries audit events from the ray, for example rejected
@@ -281,7 +330,10 @@ enum CloseCode {
   CLOSE_CODE_VERSION_UNSUPPORTED = 2;
   // Hello ray_id differs from the client certificate.
   CLOSE_CODE_IDENTITY_MISMATCH = 3;
-  // The ray is revoked or disabled.
+  // The ray is revoked or disabled. A ray that implements ADR-0094 writes
+  // its persistent `revoked` marker only when Close.ray_revocation verifies;
+  // without it the code ends this tunnel like CLOSE_CODE_SHUTDOWN and the
+  // ray reconnects with backoff.
   CLOSE_CODE_REVOKED = 4;
   // Malformed frame, frame too large, or unexpected message.
   CLOSE_CODE_PROTOCOL_ERROR = 5;
@@ -295,4 +347,18 @@ message Close {
   CloseCode code = 1;
   // Short non-sensitive detail for logs.
   string message = 2;
+  // With CLOSE_CODE_REVOKED for a revoked ray: the control-plane-signed
+  // revocation of that ray (payload type `zeroray.tunnel.v1.RayRevocation`,
+  // ADR-0094), copied from the Edge API revocation when the data plane holds
+  // one. It lets a ray that reconnects after its revocation, and is refused
+  // during the handshake, stop for good without trusting the data plane.
+  // Unset with every other code; a ray ignores it then. Known limitation: a
+  // revocation signed after a root switch verifies only for a ray that holds
+  // the new root. A ray that missed the switch and is refused during the
+  // handshake gets no TrustUpdate first, so it cannot verify this field and
+  // only ends the tunnel. Every data plane keeps refusing it, so it serves
+  // no traffic, but it retries with backoff until its certificate expires
+  // instead of stopping for good. Endorsement certificates are not widened
+  // to sign revocations to close this gap (ADR-0094).
+  zeroray.common.v1.SignedMessage ray_revocation = 3;
 }

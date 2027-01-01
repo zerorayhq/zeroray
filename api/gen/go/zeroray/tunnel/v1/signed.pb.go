@@ -78,6 +78,79 @@ func (RemoteCredentialsMode) EnumDescriptor() ([]byte, []int) {
 	return file_zeroray_tunnel_v1_signed_proto_rawDescGZIP(), []int{0}
 }
 
+// RootRotationPhase is the phase of a component CA root rotation as a ray
+// sees it (ADR-0047 decision 1, ADR-0094). Values only move forward:
+// PUBLISHED, then SWITCHED, then RETIRED; WITHDRAWN ends a rotation whose new
+// root never signed.
+type RootRotationPhase int32
+
+const (
+	// Not set; the ray skips the message.
+	RootRotationPhase_ROOT_ROTATION_PHASE_UNSPECIFIED RootRotationPhase = 0
+	// The new root is published: trusted, not yet signing (ADR-0047
+	// decision 2). The ray adds `root_certificate` to its trust anchors.
+	RootRotationPhase_ROOT_ROTATION_PHASE_PUBLISHED RootRotationPhase = 1
+	// `sign_from` has passed, or an emergency rotation made the new root sign
+	// at once (ADR-0047 decisions 3 and 7). New certificates, renewals and
+	// signer certificates now chain to the new root. The ray adds
+	// `root_certificate` when it does not hold it yet (it missed PUBLISHED)
+	// and keeps the previous root, because its own certificate may still
+	// chain to it.
+	RootRotationPhase_ROOT_ROTATION_PHASE_SWITCHED RootRotationPhase = 2
+	// The previous root is retired (ADR-0047 decision 4). The ray removes
+	// every trust anchor whose SHA-256 is not in `trusted_root_sha256`.
+	RootRotationPhase_ROOT_ROTATION_PHASE_RETIRED RootRotationPhase = 3
+	// The rotation ended before the new root signed: an emergency rotation
+	// superseded it, or it was cancelled (ADR-0047 decision 7). The ray
+	// removes `root_certificate` from its trust anchors.
+	RootRotationPhase_ROOT_ROTATION_PHASE_WITHDRAWN RootRotationPhase = 4
+)
+
+// Enum value maps for RootRotationPhase.
+var (
+	RootRotationPhase_name = map[int32]string{
+		0: "ROOT_ROTATION_PHASE_UNSPECIFIED",
+		1: "ROOT_ROTATION_PHASE_PUBLISHED",
+		2: "ROOT_ROTATION_PHASE_SWITCHED",
+		3: "ROOT_ROTATION_PHASE_RETIRED",
+		4: "ROOT_ROTATION_PHASE_WITHDRAWN",
+	}
+	RootRotationPhase_value = map[string]int32{
+		"ROOT_ROTATION_PHASE_UNSPECIFIED": 0,
+		"ROOT_ROTATION_PHASE_PUBLISHED":   1,
+		"ROOT_ROTATION_PHASE_SWITCHED":    2,
+		"ROOT_ROTATION_PHASE_RETIRED":     3,
+		"ROOT_ROTATION_PHASE_WITHDRAWN":   4,
+	}
+)
+
+func (x RootRotationPhase) Enum() *RootRotationPhase {
+	p := new(RootRotationPhase)
+	*p = x
+	return p
+}
+
+func (x RootRotationPhase) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (RootRotationPhase) Descriptor() protoreflect.EnumDescriptor {
+	return file_zeroray_tunnel_v1_signed_proto_enumTypes[1].Descriptor()
+}
+
+func (RootRotationPhase) Type() protoreflect.EnumType {
+	return &file_zeroray_tunnel_v1_signed_proto_enumTypes[1]
+}
+
+func (x RootRotationPhase) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use RootRotationPhase.Descriptor instead.
+func (RootRotationPhase) EnumDescriptor() ([]byte, []int) {
+	return file_zeroray_tunnel_v1_signed_proto_rawDescGZIP(), []int{1}
+}
+
 // RayConfig is the signed configuration of one ray group
 // (section 4.5 step 5, section 5.5). Payload type
 // `zeroray.tunnel.v1.RayConfig`.
@@ -672,6 +745,300 @@ func (x *CredentialKeyRecipient) GetSealedContentKey() []byte {
 	return nil
 }
 
+// RayRevocation is the control-plane-signed revocation of one ray
+// (FR-CON-05, ADR-0094, issue #26 item 2). Payload type
+// `zeroray.tunnel.v1.RayRevocation`. The control plane signs it when the ray
+// is revoked and hands it to data planes in the Edge API
+// `Revocation.signed_ray_revocation`; data planes relay it in
+// `Revoke.ray_revocation` and `Close.ray_revocation`. Without it a data
+// plane could force any ray to re-enroll with an unsigned `ray_revoked`.
+//
+// A ray accepts it only when all of these hold, and then writes its
+// persistent `revoked` marker:
+//
+//   - the envelope verifies as for every SignedMessage (signer chain to a root
+//     in the ray's trust anchors, signer identity and usage, `key_id`, payload
+//     type, signature), except that the signer chain is validated at
+//     `issued_at` instead of the time of receipt, so a ray that reconnects
+//     days after its revocation can still verify it. A signing key is
+//     destroyed once its certificate has expired (section 5.14), so nobody can
+//     sign with an expired signer certificate later;
+//   - `issued_at` is not later than the ray's clock plus 30 seconds;
+//   - `ray_id` equals the ray's own ID.
+//
+// A revocation never ends, so the message has no expiry and replaying it is
+// harmless: a re-enrolled ray gets a new ray ID. A ray revoked before the
+// control plane signed revocations gets its signed form the first time the
+// control plane replays it after the upgrade, with `issued_at` set then.
+//
+// Known limits (ADR-0094): a revocation signed under a root the ray does
+// not hold yet (signed after a switch the ray missed) does not verify until
+// the ray has learned that root from a TrustUpdate. Validating at
+// `issued_at` also means that a signing key that leaked before it was
+// destroyed can revoke any ray that trusts its root, until that root
+// retires: a denial of service, never access.
+type RayRevocation struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// ID of the revoked ray (UUID).
+	RayId string `protobuf:"bytes,1,opt,name=ray_id,json=rayId,proto3" json:"ray_id,omitempty"`
+	// When the ray was revoked (the Edge API Revocation.revoked_at).
+	// Informational.
+	RevokedAt *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=revoked_at,json=revokedAt,proto3" json:"revoked_at,omitempty"`
+	// When the control plane signed this message; the signer chain is
+	// validated at this time.
+	IssuedAt      *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=issued_at,json=issuedAt,proto3" json:"issued_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RayRevocation) Reset() {
+	*x = RayRevocation{}
+	mi := &file_zeroray_tunnel_v1_signed_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RayRevocation) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RayRevocation) ProtoMessage() {}
+
+func (x *RayRevocation) ProtoReflect() protoreflect.Message {
+	mi := &file_zeroray_tunnel_v1_signed_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RayRevocation.ProtoReflect.Descriptor instead.
+func (*RayRevocation) Descriptor() ([]byte, []int) {
+	return file_zeroray_tunnel_v1_signed_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *RayRevocation) GetRayId() string {
+	if x != nil {
+		return x.RayId
+	}
+	return ""
+}
+
+func (x *RayRevocation) GetRevokedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.RevokedAt
+	}
+	return nil
+}
+
+func (x *RayRevocation) GetIssuedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.IssuedAt
+	}
+	return nil
+}
+
+// RootRotation tells rays about a rotation of the internal component CA
+// root, signed by the control plane (ADR-0094, issue #26 item 3; the ray
+// counterpart of the `system.key_rotate` event that carries a new root
+// through the audit chain, ADR-0009). Payload type
+// `zeroray.tunnel.v1.RootRotation`. Rays keep the anchors they got at
+// enrollment and never learn a root from a relayed IF-4 response (ADR-0015
+// decision 7, NFR-SEC-03), so this message is the only way a running ray
+// learns a new root: the data plane relays it in `TrustUpdate`, but cannot
+// forge it, because it must verify against a root the ray already holds. A
+// holder of a compromised root that the ray trusts can sign these messages
+// too, and can capture a ray through a data plane for good; ADR-0094 states
+// what RETIRED does and does not repair then.
+//
+// Which root signs: the signer chain must validate against one specific
+// root, the "endorsing root", which the ray must already hold:
+//
+//   - PUBLISHED, SWITCHED and WITHDRAWN: the root whose SHA-256 is
+//     `previous_root_sha256`. Before the switch the control plane's signer
+//     certificates come from that root anyway. From the switch until the
+//     previous root retires, the control plane also issues each new signing
+//     key an endorsement signer certificate from the previous root (same key
+//     and validity, id-kp-documentSigning only, but the identity
+//     `spiffe://zeroray/signer/root-endorsement`) and signs these messages
+//     with it, so a ray that missed PUBLISHED catches up. Only the RootRotation
+//     check accepts that identity; every other SignedMessage and grant check
+//     refuses it, so an endorsement certificate cannot sign a configuration,
+//     remote parameters, a grant or a ray revocation. The control plane stops
+//     issuing them so that the last one has expired by `retire_after`, and they
+//     are not recorded as leaves that hold the previous root back (ADR-0047
+//     decision 4).
+//   - RETIRED: the new root itself (`root_certificate`), which the ray must
+//     already hold.
+//
+// A ray applies a message only when all of these hold; otherwise it logs it
+// and keeps its anchors unchanged:
+//
+//   - the envelope verifies as for every SignedMessage at the time of receipt
+//     (signer identity `spiffe://zeroray/signer/grant` or
+//     `spiffe://zeroray/signer/root-endorsement`, id-kp-documentSigning only,
+//     `key_id`, payload type, signature), with the endorsing root above as the
+//     only root;
+//   - `root_certificate` parses as a self-signed CA certificate that is valid
+//     at the time of receipt;
+//   - `previous_root_sha256` is 32 bytes and differs from the SHA-256 of
+//     `root_certificate`; for RETIRED, `trusted_root_sha256` contains the
+//     SHA-256 of `root_certificate`;
+//   - the ray's clock is not before `issued_at` minus 30 seconds and not after
+//     `expires_at` plus 30 seconds;
+//   - `issued_at` is later than the `issued_at` of the last message the ray
+//     applied for the same new root (the SHA-256 of `root_certificate`), and
+//     the phase is allowed after the phase it applied for that root: any phase
+//     when it applied none; any phase after PUBLISHED (a re-signed PUBLISHED
+//     included); SWITCHED (re-signed) or RETIRED after SWITCHED; and only the
+//     same phase again after RETIRED or WITHDRAWN. So a withdrawn root is never
+//     added again, and a root that has signed is never withdrawn.
+//
+// Order: a ray that receives several messages at once (a TrustUpdate, or
+// IF-4 `EnrollResponse.root_rotations`) applies them in ascending
+// `issued_at` order, whatever order they arrive in, and skips the ones that
+// fail. The ray persists its anchors and, per new root, the phase and
+// `issued_at` it applied, before it uses them. Renewed certificates (IF-4)
+// must chain to the anchors held at the time, now including roots added
+// here.
+type RootRotation struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// DER-encoded new root certificate.
+	RootCertificate []byte `protobuf:"bytes,1,opt,name=root_certificate,json=rootCertificate,proto3" json:"root_certificate,omitempty"`
+	// SHA-256 (32 bytes) of the DER of the root this rotation replaces; it
+	// binds the rotation to that root (see "Which root signs").
+	PreviousRootSha256 []byte `protobuf:"bytes,2,opt,name=previous_root_sha256,json=previousRootSha256,proto3" json:"previous_root_sha256,omitempty"`
+	// Phase of the rotation.
+	Phase RootRotationPhase `protobuf:"varint,3,opt,name=phase,proto3,enum=zeroray.tunnel.v1.RootRotationPhase" json:"phase,omitempty"`
+	// When the new root signs, or signed, its first certificate (ADR-0047
+	// `sign_from`). Informational for the ray: it explains why a renewal or a
+	// signer certificate may chain to the new root.
+	SignFrom *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=sign_from,json=signFrom,proto3" json:"sign_from,omitempty"`
+	// Earliest time the previous root may retire (ADR-0047 `retire_after`).
+	// Informational.
+	RetireAfter *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=retire_after,json=retireAfter,proto3" json:"retire_after,omitempty"`
+	// When the control plane signed this message.
+	IssuedAt *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=issued_at,json=issuedAt,proto3" json:"issued_at,omitempty"`
+	// Until when a ray may apply this message. The control plane sets it at
+	// most 48 hours after `issued_at` and not after the signer certificate's
+	// `not_after`, and signs a new message with every signing key rotation
+	// while the rotation is listed (ADR-0094).
+	ExpiresAt *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	// True for an emergency rotation (ADR-0047 decision 7). Informational, for
+	// logs.
+	Emergency bool `protobuf:"varint,8,opt,name=emergency,proto3" json:"emergency,omitempty"`
+	// RETIRED only: SHA-256 (32 bytes each) of every root the ray keeps
+	// trusting after the retirement. The control plane computes it at every
+	// signing (including each re-signing) as the set of live roots at that
+	// time: the new root, and every root that is published or switched to in
+	// another rotation. The ray drops every other anchor, except a root it
+	// added from a RootRotation whose `issued_at` is later than this message's
+	// `issued_at` (that root was not live yet when this set was computed). So
+	// a root that a compromised retired root endorsed earlier does not survive
+	// the retirement, unless that root's holder also signed a RETIRED for it
+	// (ADR-0094). Empty in other phases.
+	TrustedRootSha256 [][]byte `protobuf:"bytes,9,rep,name=trusted_root_sha256,json=trustedRootSha256,proto3" json:"trusted_root_sha256,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *RootRotation) Reset() {
+	*x = RootRotation{}
+	mi := &file_zeroray_tunnel_v1_signed_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RootRotation) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RootRotation) ProtoMessage() {}
+
+func (x *RootRotation) ProtoReflect() protoreflect.Message {
+	mi := &file_zeroray_tunnel_v1_signed_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RootRotation.ProtoReflect.Descriptor instead.
+func (*RootRotation) Descriptor() ([]byte, []int) {
+	return file_zeroray_tunnel_v1_signed_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *RootRotation) GetRootCertificate() []byte {
+	if x != nil {
+		return x.RootCertificate
+	}
+	return nil
+}
+
+func (x *RootRotation) GetPreviousRootSha256() []byte {
+	if x != nil {
+		return x.PreviousRootSha256
+	}
+	return nil
+}
+
+func (x *RootRotation) GetPhase() RootRotationPhase {
+	if x != nil {
+		return x.Phase
+	}
+	return RootRotationPhase_ROOT_ROTATION_PHASE_UNSPECIFIED
+}
+
+func (x *RootRotation) GetSignFrom() *timestamppb.Timestamp {
+	if x != nil {
+		return x.SignFrom
+	}
+	return nil
+}
+
+func (x *RootRotation) GetRetireAfter() *timestamppb.Timestamp {
+	if x != nil {
+		return x.RetireAfter
+	}
+	return nil
+}
+
+func (x *RootRotation) GetIssuedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.IssuedAt
+	}
+	return nil
+}
+
+func (x *RootRotation) GetExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return nil
+}
+
+func (x *RootRotation) GetEmergency() bool {
+	if x != nil {
+		return x.Emergency
+	}
+	return false
+}
+
+func (x *RootRotation) GetTrustedRootSha256() [][]byte {
+	if x != nil {
+		return x.TrustedRootSha256
+	}
+	return nil
+}
+
 var File_zeroray_tunnel_v1_signed_proto protoreflect.FileDescriptor
 
 const file_zeroray_tunnel_v1_signed_proto_rawDesc = "" +
@@ -731,11 +1098,33 @@ const file_zeroray_tunnel_v1_signed_proto_rawDesc = "" +
 	"\x06ray_id\x18\x01 \x01(\tR\x05rayId\x12(\n" +
 	"\x10recipient_key_id\x18\x02 \x01(\tR\x0erecipientKeyId\x12)\n" +
 	"\x10encapsulated_key\x18\x03 \x01(\fR\x0fencapsulatedKey\x12,\n" +
-	"\x12sealed_content_key\x18\x04 \x01(\fR\x10sealedContentKey*\x88\x01\n" +
+	"\x12sealed_content_key\x18\x04 \x01(\fR\x10sealedContentKey\"\x9a\x01\n" +
+	"\rRayRevocation\x12\x15\n" +
+	"\x06ray_id\x18\x01 \x01(\tR\x05rayId\x129\n" +
+	"\n" +
+	"revoked_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\trevokedAt\x127\n" +
+	"\tissued_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\bissuedAt\"\xe1\x03\n" +
+	"\fRootRotation\x12)\n" +
+	"\x10root_certificate\x18\x01 \x01(\fR\x0frootCertificate\x120\n" +
+	"\x14previous_root_sha256\x18\x02 \x01(\fR\x12previousRootSha256\x12:\n" +
+	"\x05phase\x18\x03 \x01(\x0e2$.zeroray.tunnel.v1.RootRotationPhaseR\x05phase\x127\n" +
+	"\tsign_from\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\bsignFrom\x12=\n" +
+	"\fretire_after\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\vretireAfter\x127\n" +
+	"\tissued_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\bissuedAt\x129\n" +
+	"\n" +
+	"expires_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12\x1c\n" +
+	"\temergency\x18\b \x01(\bR\temergency\x12.\n" +
+	"\x13trusted_root_sha256\x18\t \x03(\fR\x11trustedRootSha256*\x88\x01\n" +
 	"\x15RemoteCredentialsMode\x12'\n" +
 	"#REMOTE_CREDENTIALS_MODE_UNSPECIFIED\x10\x00\x12\"\n" +
 	"\x1eREMOTE_CREDENTIALS_MODE_PROMPT\x10\x01\x12\"\n" +
-	"\x1eREMOTE_CREDENTIALS_MODE_STORED\x10\x02B\xce\x01\n" +
+	"\x1eREMOTE_CREDENTIALS_MODE_STORED\x10\x02*\xc1\x01\n" +
+	"\x11RootRotationPhase\x12#\n" +
+	"\x1fROOT_ROTATION_PHASE_UNSPECIFIED\x10\x00\x12!\n" +
+	"\x1dROOT_ROTATION_PHASE_PUBLISHED\x10\x01\x12 \n" +
+	"\x1cROOT_ROTATION_PHASE_SWITCHED\x10\x02\x12\x1f\n" +
+	"\x1bROOT_ROTATION_PHASE_RETIRED\x10\x03\x12!\n" +
+	"\x1dROOT_ROTATION_PHASE_WITHDRAWN\x10\x04B\xce\x01\n" +
 	"\x15com.zeroray.tunnel.v1B\vSignedProtoP\x01ZBgithub.com/zerorayhq/zeroray/api/gen/go/zeroray/tunnel/v1;tunnelv1\xa2\x02\x03ZTX\xaa\x02\x11Zeroray.Tunnel.V1\xca\x02\x11Zeroray\\Tunnel\\V1\xe2\x02\x1dZeroray\\Tunnel\\V1\\GPBMetadata\xea\x02\x13Zeroray::Tunnel::V1b\x06proto3"
 
 var (
@@ -750,41 +1139,51 @@ func file_zeroray_tunnel_v1_signed_proto_rawDescGZIP() []byte {
 	return file_zeroray_tunnel_v1_signed_proto_rawDescData
 }
 
-var file_zeroray_tunnel_v1_signed_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_zeroray_tunnel_v1_signed_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_zeroray_tunnel_v1_signed_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_zeroray_tunnel_v1_signed_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_zeroray_tunnel_v1_signed_proto_goTypes = []any{
 	(RemoteCredentialsMode)(0),         // 0: zeroray.tunnel.v1.RemoteCredentialsMode
-	(*RayConfig)(nil),                  // 1: zeroray.tunnel.v1.RayConfig
-	(*RayApplication)(nil),             // 2: zeroray.tunnel.v1.RayApplication
-	(*RemoteCredentials)(nil),          // 3: zeroray.tunnel.v1.RemoteCredentials
-	(*RemoteConnectionParameters)(nil), // 4: zeroray.tunnel.v1.RemoteConnectionParameters
-	(*SealedCredentials)(nil),          // 5: zeroray.tunnel.v1.SealedCredentials
-	(*CredentialKeyRecipient)(nil),     // 6: zeroray.tunnel.v1.CredentialKeyRecipient
-	nil,                                // 7: zeroray.tunnel.v1.RemoteConnectionParameters.ProtocolOptionsEntry
-	(*timestamppb.Timestamp)(nil),      // 8: google.protobuf.Timestamp
-	(*v1.GrantKey)(nil),                // 9: zeroray.common.v1.GrantKey
-	(*durationpb.Duration)(nil),        // 10: google.protobuf.Duration
-	(v1.ApplicationProtocol)(0),        // 11: zeroray.common.v1.ApplicationProtocol
-	(*v1.GrantFlags)(nil),              // 12: zeroray.common.v1.GrantFlags
+	(RootRotationPhase)(0),             // 1: zeroray.tunnel.v1.RootRotationPhase
+	(*RayConfig)(nil),                  // 2: zeroray.tunnel.v1.RayConfig
+	(*RayApplication)(nil),             // 3: zeroray.tunnel.v1.RayApplication
+	(*RemoteCredentials)(nil),          // 4: zeroray.tunnel.v1.RemoteCredentials
+	(*RemoteConnectionParameters)(nil), // 5: zeroray.tunnel.v1.RemoteConnectionParameters
+	(*SealedCredentials)(nil),          // 6: zeroray.tunnel.v1.SealedCredentials
+	(*CredentialKeyRecipient)(nil),     // 7: zeroray.tunnel.v1.CredentialKeyRecipient
+	(*RayRevocation)(nil),              // 8: zeroray.tunnel.v1.RayRevocation
+	(*RootRotation)(nil),               // 9: zeroray.tunnel.v1.RootRotation
+	nil,                                // 10: zeroray.tunnel.v1.RemoteConnectionParameters.ProtocolOptionsEntry
+	(*timestamppb.Timestamp)(nil),      // 11: google.protobuf.Timestamp
+	(*v1.GrantKey)(nil),                // 12: zeroray.common.v1.GrantKey
+	(*durationpb.Duration)(nil),        // 13: google.protobuf.Duration
+	(v1.ApplicationProtocol)(0),        // 14: zeroray.common.v1.ApplicationProtocol
+	(*v1.GrantFlags)(nil),              // 15: zeroray.common.v1.GrantFlags
 }
 var file_zeroray_tunnel_v1_signed_proto_depIdxs = []int32{
-	8,  // 0: zeroray.tunnel.v1.RayConfig.issued_at:type_name -> google.protobuf.Timestamp
-	2,  // 1: zeroray.tunnel.v1.RayConfig.applications:type_name -> zeroray.tunnel.v1.RayApplication
-	9,  // 2: zeroray.tunnel.v1.RayConfig.grant_keys:type_name -> zeroray.common.v1.GrantKey
-	10, // 3: zeroray.tunnel.v1.RayConfig.drain_timeout:type_name -> google.protobuf.Duration
-	11, // 4: zeroray.tunnel.v1.RayApplication.protocol:type_name -> zeroray.common.v1.ApplicationProtocol
-	8,  // 5: zeroray.tunnel.v1.RemoteConnectionParameters.expires_at:type_name -> google.protobuf.Timestamp
-	11, // 6: zeroray.tunnel.v1.RemoteConnectionParameters.protocol:type_name -> zeroray.common.v1.ApplicationProtocol
-	12, // 7: zeroray.tunnel.v1.RemoteConnectionParameters.flags:type_name -> zeroray.common.v1.GrantFlags
-	7,  // 8: zeroray.tunnel.v1.RemoteConnectionParameters.protocol_options:type_name -> zeroray.tunnel.v1.RemoteConnectionParameters.ProtocolOptionsEntry
+	11, // 0: zeroray.tunnel.v1.RayConfig.issued_at:type_name -> google.protobuf.Timestamp
+	3,  // 1: zeroray.tunnel.v1.RayConfig.applications:type_name -> zeroray.tunnel.v1.RayApplication
+	12, // 2: zeroray.tunnel.v1.RayConfig.grant_keys:type_name -> zeroray.common.v1.GrantKey
+	13, // 3: zeroray.tunnel.v1.RayConfig.drain_timeout:type_name -> google.protobuf.Duration
+	14, // 4: zeroray.tunnel.v1.RayApplication.protocol:type_name -> zeroray.common.v1.ApplicationProtocol
+	11, // 5: zeroray.tunnel.v1.RemoteConnectionParameters.expires_at:type_name -> google.protobuf.Timestamp
+	14, // 6: zeroray.tunnel.v1.RemoteConnectionParameters.protocol:type_name -> zeroray.common.v1.ApplicationProtocol
+	15, // 7: zeroray.tunnel.v1.RemoteConnectionParameters.flags:type_name -> zeroray.common.v1.GrantFlags
+	10, // 8: zeroray.tunnel.v1.RemoteConnectionParameters.protocol_options:type_name -> zeroray.tunnel.v1.RemoteConnectionParameters.ProtocolOptionsEntry
 	0,  // 9: zeroray.tunnel.v1.RemoteConnectionParameters.credentials_mode:type_name -> zeroray.tunnel.v1.RemoteCredentialsMode
-	5,  // 10: zeroray.tunnel.v1.RemoteConnectionParameters.sealed_credentials:type_name -> zeroray.tunnel.v1.SealedCredentials
-	6,  // 11: zeroray.tunnel.v1.SealedCredentials.recipients:type_name -> zeroray.tunnel.v1.CredentialKeyRecipient
-	12, // [12:12] is the sub-list for method output_type
-	12, // [12:12] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	6,  // 10: zeroray.tunnel.v1.RemoteConnectionParameters.sealed_credentials:type_name -> zeroray.tunnel.v1.SealedCredentials
+	7,  // 11: zeroray.tunnel.v1.SealedCredentials.recipients:type_name -> zeroray.tunnel.v1.CredentialKeyRecipient
+	11, // 12: zeroray.tunnel.v1.RayRevocation.revoked_at:type_name -> google.protobuf.Timestamp
+	11, // 13: zeroray.tunnel.v1.RayRevocation.issued_at:type_name -> google.protobuf.Timestamp
+	1,  // 14: zeroray.tunnel.v1.RootRotation.phase:type_name -> zeroray.tunnel.v1.RootRotationPhase
+	11, // 15: zeroray.tunnel.v1.RootRotation.sign_from:type_name -> google.protobuf.Timestamp
+	11, // 16: zeroray.tunnel.v1.RootRotation.retire_after:type_name -> google.protobuf.Timestamp
+	11, // 17: zeroray.tunnel.v1.RootRotation.issued_at:type_name -> google.protobuf.Timestamp
+	11, // 18: zeroray.tunnel.v1.RootRotation.expires_at:type_name -> google.protobuf.Timestamp
+	19, // [19:19] is the sub-list for method output_type
+	19, // [19:19] is the sub-list for method input_type
+	19, // [19:19] is the sub-list for extension type_name
+	19, // [19:19] is the sub-list for extension extendee
+	0,  // [0:19] is the sub-list for field type_name
 }
 
 func init() { file_zeroray_tunnel_v1_signed_proto_init() }
@@ -797,8 +1196,8 @@ func file_zeroray_tunnel_v1_signed_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_zeroray_tunnel_v1_signed_proto_rawDesc), len(file_zeroray_tunnel_v1_signed_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   7,
+			NumEnums:      2,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

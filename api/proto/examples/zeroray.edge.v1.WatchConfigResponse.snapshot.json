@@ -101,6 +101,17 @@
       ],
       "revokedCertificateSerials": [
         "5f3a9c0d1e2b"
+      ],
+      "rayRootRotations": [
+        {
+          "payloadType": "zeroray.tunnel.v1.RootRotation",
+          "payload": "CiZleGFtcGxlLW9ubHk6bmV3LWNvbXBvbmVudC1jYS1yb290LWRlchIgArgzKL9M4eVkk4TDjTerMJuVKraI3GgwFyAXVKS5860YASIGCKD8/tgGKgYI0OWn2gYyBgignZDYBjoGCKDjmtgG",
+          "keyId": "Zm9yLWV4YW1wbGVzLW9ubA",
+          "signature": "ZXhhbXBsZS1vbmx5OmVkMjU1MTktc2lnbmF0dXJlZXhhbXBsZS1vbmx5OmVkMjU1MTktc2lnbmF0dXJlZXhhbQ==",
+          "signerCertificateChain": [
+            "ZXhhbXBsZS1vbmx5OnNpZ25lci1jZXJ0aWZpY2F0ZS1kZXI="
+          ]
+        }
       ]
     },
     "grantKeys": {

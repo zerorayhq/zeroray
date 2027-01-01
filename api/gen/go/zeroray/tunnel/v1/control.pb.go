@@ -44,7 +44,10 @@ const (
 	CloseCode_CLOSE_CODE_VERSION_UNSUPPORTED CloseCode = 2
 	// Hello ray_id differs from the client certificate.
 	CloseCode_CLOSE_CODE_IDENTITY_MISMATCH CloseCode = 3
-	// The ray is revoked or disabled.
+	// The ray is revoked or disabled. A ray that implements ADR-0094 writes
+	// its persistent `revoked` marker only when Close.ray_revocation verifies;
+	// without it the code ends this tunnel like CLOSE_CODE_SHUTDOWN and the
+	// ray reconnects with backoff.
 	CloseCode_CLOSE_CODE_REVOKED CloseCode = 4
 	// Malformed frame, frame too large, or unexpected message.
 	CloseCode_CLOSE_CODE_PROTOCOL_ERROR CloseCode = 5
@@ -121,6 +124,7 @@ type ControlMessage struct {
 	//	*ControlMessage_Events
 	//	*ControlMessage_Close
 	//	*ControlMessage_SshHostKeyReport
+	//	*ControlMessage_TrustUpdate
 	Message       isControlMessage_Message `protobuf_oneof:"message"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -262,6 +266,15 @@ func (x *ControlMessage) GetSshHostKeyReport() *SshHostKeyReport {
 	return nil
 }
 
+func (x *ControlMessage) GetTrustUpdate() *TrustUpdate {
+	if x != nil {
+		if x, ok := x.Message.(*ControlMessage_TrustUpdate); ok {
+			return x.TrustUpdate
+		}
+	}
+	return nil
+}
+
 type isControlMessage_Message interface {
 	isControlMessage_Message()
 }
@@ -321,6 +334,14 @@ type ControlMessage_SshHostKeyReport struct {
 	SshHostKeyReport *SshHostKeyReport `protobuf:"bytes,11,opt,name=ssh_host_key_report,json=sshHostKeyReport,proto3,oneof"`
 }
 
+type ControlMessage_TrustUpdate struct {
+	// Data plane to ray: control-plane-signed component CA root rotations
+	// (ADR-0094). Sent only to rays that announced the capability
+	// `trust.root-rotation` in Hello, because a ray built before this case
+	// decodes it as an unset oneof and closes the tunnel.
+	TrustUpdate *TrustUpdate `protobuf:"bytes,12,opt,name=trust_update,json=trustUpdate,proto3,oneof"`
+}
+
 func (*ControlMessage_Hello) isControlMessage_Message() {}
 
 func (*ControlMessage_HelloAck) isControlMessage_Message() {}
@@ -342,6 +363,72 @@ func (*ControlMessage_Events) isControlMessage_Message() {}
 func (*ControlMessage_Close) isControlMessage_Message() {}
 
 func (*ControlMessage_SshHostKeyReport) isControlMessage_Message() {}
+
+func (*ControlMessage_TrustUpdate) isControlMessage_Message() {}
+
+// TrustUpdate relays the control-plane-signed root rotation messages of the
+// internal component CA to a ray (ADR-0094, issue #26 item 3). Each entry
+// is a common.v1.SignedMessage with payload type
+// `zeroray.tunnel.v1.RootRotation`, copied unchanged from the Edge API
+// `TrustBundle.ray_root_rotations`. The data plane sends one TrustUpdate with
+// every entry right after HelloAck and before both ConfigUpdate and the
+// initial Revoke, so that a ray that missed a rotation while it was offline
+// holds the new root before it verifies a configuration or a ray revocation
+// signed under it, and sends it again whenever the set of entries changes.
+// An empty TrustUpdate is not sent. The ray applies the entries in ascending
+// `issued_at` order, whatever order they arrive in, because a RETIRED entry
+// prunes every root that its signer did not list as live at that time
+// (RootRotation describes the checks). An entry that fails its checks is
+// logged and skipped, the other entries are still applied, and it is never a
+// reason to close the tunnel. A data plane alone cannot add a root with it:
+// a root enters the ray's trust anchors only through an entry signed under a
+// root the ray already holds (ADR-0094 names the limits when such a root is
+// compromised).
+type TrustUpdate struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Signed RootRotation messages. The order carries no meaning; the ray
+	// sorts them by `issued_at`.
+	RootRotations []*v1.SignedMessage `protobuf:"bytes,1,rep,name=root_rotations,json=rootRotations,proto3" json:"root_rotations,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TrustUpdate) Reset() {
+	*x = TrustUpdate{}
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TrustUpdate) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TrustUpdate) ProtoMessage() {}
+
+func (x *TrustUpdate) ProtoReflect() protoreflect.Message {
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TrustUpdate.ProtoReflect.Descriptor instead.
+func (*TrustUpdate) Descriptor() ([]byte, []int) {
+	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *TrustUpdate) GetRootRotations() []*v1.SignedMessage {
+	if x != nil {
+		return x.RootRotations
+	}
+	return nil
+}
 
 // SshHostKeyReport reports the SSH host key a ray learned for an SSH
 // application whose RemoteConnectionParameters carried no `ssh_host_key`
@@ -405,7 +492,7 @@ type SshHostKeyReport struct {
 
 func (x *SshHostKeyReport) Reset() {
 	*x = SshHostKeyReport{}
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[1]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -417,7 +504,7 @@ func (x *SshHostKeyReport) String() string {
 func (*SshHostKeyReport) ProtoMessage() {}
 
 func (x *SshHostKeyReport) ProtoReflect() protoreflect.Message {
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[1]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -430,7 +517,7 @@ func (x *SshHostKeyReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SshHostKeyReport.ProtoReflect.Descriptor instead.
 func (*SshHostKeyReport) Descriptor() ([]byte, []int) {
-	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{1}
+	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *SshHostKeyReport) GetApplicationId() string {
@@ -496,7 +583,7 @@ type Hello struct {
 	RayVersion string `protobuf:"bytes,3,opt,name=ray_version,json=rayVersion,proto3" json:"ray_version,omitempty"`
 	// Capabilities, from the registry in README.md, for example `stream.tcp`,
 	// `stream.remote`, `remote.rdp`, `remote.vnc`, `remote.ssh`,
-	// `remote.telnet`. Unknown values are ignored.
+	// `remote.telnet`, `trust.root-rotation`. Unknown values are ignored.
 	Capabilities []string `protobuf:"bytes,4,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
 	// Hostname of the ray host, informational.
 	Hostname string `protobuf:"bytes,5,opt,name=hostname,proto3" json:"hostname,omitempty"`
@@ -509,7 +596,7 @@ type Hello struct {
 
 func (x *Hello) Reset() {
 	*x = Hello{}
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[2]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -521,7 +608,7 @@ func (x *Hello) String() string {
 func (*Hello) ProtoMessage() {}
 
 func (x *Hello) ProtoReflect() protoreflect.Message {
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[2]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -534,7 +621,7 @@ func (x *Hello) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hello.ProtoReflect.Descriptor instead.
 func (*Hello) Descriptor() ([]byte, []int) {
-	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{2}
+	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *Hello) GetSupportedVersions() []uint32 {
@@ -600,7 +687,7 @@ type HelloAck struct {
 
 func (x *HelloAck) Reset() {
 	*x = HelloAck{}
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[3]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -612,7 +699,7 @@ func (x *HelloAck) String() string {
 func (*HelloAck) ProtoMessage() {}
 
 func (x *HelloAck) ProtoReflect() protoreflect.Message {
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[3]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -625,7 +712,7 @@ func (x *HelloAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HelloAck.ProtoReflect.Descriptor instead.
 func (*HelloAck) Descriptor() ([]byte, []int) {
-	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{3}
+	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *HelloAck) GetSelectedVersion() uint32 {
@@ -681,7 +768,7 @@ type ConfigUpdate struct {
 
 func (x *ConfigUpdate) Reset() {
 	*x = ConfigUpdate{}
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[4]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -693,7 +780,7 @@ func (x *ConfigUpdate) String() string {
 func (*ConfigUpdate) ProtoMessage() {}
 
 func (x *ConfigUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[4]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -706,7 +793,7 @@ func (x *ConfigUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfigUpdate.ProtoReflect.Descriptor instead.
 func (*ConfigUpdate) Descriptor() ([]byte, []int) {
-	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{4}
+	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *ConfigUpdate) GetConfig() *v1.SignedMessage {
@@ -738,7 +825,7 @@ type Health struct {
 
 func (x *Health) Reset() {
 	*x = Health{}
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[5]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -750,7 +837,7 @@ func (x *Health) String() string {
 func (*Health) ProtoMessage() {}
 
 func (x *Health) ProtoReflect() protoreflect.Message {
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[5]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -763,7 +850,7 @@ func (x *Health) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Health.ProtoReflect.Descriptor instead.
 func (*Health) Descriptor() ([]byte, []int) {
-	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{5}
+	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Health) GetStatus() v1.ComponentStatus {
@@ -821,7 +908,7 @@ type Ping struct {
 
 func (x *Ping) Reset() {
 	*x = Ping{}
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[6]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -833,7 +920,7 @@ func (x *Ping) String() string {
 func (*Ping) ProtoMessage() {}
 
 func (x *Ping) ProtoReflect() protoreflect.Message {
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[6]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -846,7 +933,7 @@ func (x *Ping) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Ping.ProtoReflect.Descriptor instead.
 func (*Ping) Descriptor() ([]byte, []int) {
-	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{6}
+	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *Ping) GetNonce() uint64 {
@@ -876,7 +963,7 @@ type Pong struct {
 
 func (x *Pong) Reset() {
 	*x = Pong{}
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[7]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -888,7 +975,7 @@ func (x *Pong) String() string {
 func (*Pong) ProtoMessage() {}
 
 func (x *Pong) ProtoReflect() protoreflect.Message {
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[7]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -901,7 +988,7 @@ func (x *Pong) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Pong.ProtoReflect.Descriptor instead.
 func (*Pong) Descriptor() ([]byte, []int) {
-	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{7}
+	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *Pong) GetNonce() uint64 {
@@ -932,7 +1019,7 @@ type Drain struct {
 
 func (x *Drain) Reset() {
 	*x = Drain{}
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[8]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -944,7 +1031,7 @@ func (x *Drain) String() string {
 func (*Drain) ProtoMessage() {}
 
 func (x *Drain) ProtoReflect() protoreflect.Message {
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[8]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -957,7 +1044,7 @@ func (x *Drain) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Drain.ProtoReflect.Descriptor instead.
 func (*Drain) Descriptor() ([]byte, []int) {
-	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{8}
+	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *Drain) GetDeadline() *timestamppb.Timestamp {
@@ -983,7 +1070,7 @@ type RevokedGrant struct {
 
 func (x *RevokedGrant) Reset() {
 	*x = RevokedGrant{}
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[9]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -995,7 +1082,7 @@ func (x *RevokedGrant) String() string {
 func (*RevokedGrant) ProtoMessage() {}
 
 func (x *RevokedGrant) ProtoReflect() protoreflect.Message {
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[9]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1008,7 +1095,7 @@ func (x *RevokedGrant) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokedGrant.ProtoReflect.Descriptor instead.
 func (*RevokedGrant) Descriptor() ([]byte, []int) {
-	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{9}
+	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *RevokedGrant) GetJti() string {
@@ -1055,7 +1142,7 @@ type RevokedScope struct {
 
 func (x *RevokedScope) Reset() {
 	*x = RevokedScope{}
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[10]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1067,7 +1154,7 @@ func (x *RevokedScope) String() string {
 func (*RevokedScope) ProtoMessage() {}
 
 func (x *RevokedScope) ProtoReflect() protoreflect.Message {
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[10]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1080,7 +1167,7 @@ func (x *RevokedScope) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokedScope.ProtoReflect.Descriptor instead.
 func (*RevokedScope) Descriptor() ([]byte, []int) {
-	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{10}
+	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *RevokedScope) GetTarget() isRevokedScope_Target {
@@ -1165,7 +1252,8 @@ func (*RevokedScope_ApplicationId) isRevokedScope_Target() {}
 // The data plane forwards every Revocation it receives, as follows:
 // `grant_jti` becomes a RevokedGrant; `session_token_sha256` (with its
 // `session_id`), `user_id` and `application_id` become a RevokedScope;
-// `ray_id` sets `ray_revoked` on that ray's tunnels only.
+// `ray_id` sets `ray_revoked` on that ray's tunnels only, with its
+// `signed_ray_revocation`, when present, as `ray_revocation`.
 // Scopes go to every connected ray, because the data plane cannot know
 // which grants a ray holds or in which group an application was when a
 // grant was issued.
@@ -1181,19 +1269,38 @@ type Revoke struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Revoked grants.
 	Grants []*RevokedGrant `protobuf:"bytes,1,rep,name=grants,proto3" json:"grants,omitempty"`
-	// True when this ray itself is revoked: the ray closes all
-	// streams and tunnels and does not reconnect with its current certificate
-	// (FR-CON-05, within 10 seconds).
+	// True when this ray itself is revoked (FR-CON-05, within 10 seconds).
+	// The data plane sets it on that ray's tunnels together with
+	// `ray_revocation` whenever the Edge API revocation carried a signed form,
+	// so rays of both generations act on it (ADR-0094).
+	//
+	// A ray that does not verify `ray_revocation` (built before ADR-0094)
+	// closes all streams and tunnels and does not reconnect with its current
+	// certificate. A ray that implements ADR-0094 treats a `ray_revoked`
+	// without a `ray_revocation` that verifies as a claim of this data plane
+	// only: it closes the streams and the tunnel this Revoke arrived on, keeps
+	// its other tunnels and its identity, and reconnects that tunnel with
+	// backoff. A data plane that really refuses the ray then refuses the new
+	// tunnel too, so the revocation still takes effect at the data plane.
 	RayRevoked bool `protobuf:"varint,2,opt,name=ray_revoked,json=rayRevoked,proto3" json:"ray_revoked,omitempty"`
 	// Revoked sessions, users and applications.
-	Scopes        []*RevokedScope `protobuf:"bytes,3,rep,name=scopes,proto3" json:"scopes,omitempty"`
+	Scopes []*RevokedScope `protobuf:"bytes,3,rep,name=scopes,proto3" json:"scopes,omitempty"`
+	// The control-plane-signed revocation of this ray: a SignedMessage with
+	// payload type `zeroray.tunnel.v1.RayRevocation`, copied unchanged from the
+	// Edge API `Revocation.signed_ray_revocation` (ADR-0094, issue #26 item 2).
+	// Set only together with `ray_revoked` and only on that ray's tunnels.
+	// A ray that verifies it (RayRevocation describes the checks) closes all
+	// streams and every tunnel, writes its persistent `revoked` marker and does
+	// not reconnect with its current certificate. Older rays ignore the field
+	// and act on `ray_revoked`.
+	RayRevocation *v1.SignedMessage `protobuf:"bytes,4,opt,name=ray_revocation,json=rayRevocation,proto3" json:"ray_revocation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Revoke) Reset() {
 	*x = Revoke{}
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[11]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1205,7 +1312,7 @@ func (x *Revoke) String() string {
 func (*Revoke) ProtoMessage() {}
 
 func (x *Revoke) ProtoReflect() protoreflect.Message {
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[11]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1218,7 +1325,7 @@ func (x *Revoke) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Revoke.ProtoReflect.Descriptor instead.
 func (*Revoke) Descriptor() ([]byte, []int) {
-	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{11}
+	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *Revoke) GetGrants() []*RevokedGrant {
@@ -1242,6 +1349,13 @@ func (x *Revoke) GetScopes() []*RevokedScope {
 	return nil
 }
 
+func (x *Revoke) GetRayRevocation() *v1.SignedMessage {
+	if x != nil {
+		return x.RayRevocation
+	}
+	return nil
+}
+
 // Events carries audit events from the ray, for example rejected
 // streams, which the data plane relays through the Edge API TelemetryService
 // (section 6.2).
@@ -1255,7 +1369,7 @@ type Events struct {
 
 func (x *Events) Reset() {
 	*x = Events{}
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[12]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1267,7 +1381,7 @@ func (x *Events) String() string {
 func (*Events) ProtoMessage() {}
 
 func (x *Events) ProtoReflect() protoreflect.Message {
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[12]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1280,7 +1394,7 @@ func (x *Events) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Events.ProtoReflect.Descriptor instead.
 func (*Events) Descriptor() ([]byte, []int) {
-	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{12}
+	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *Events) GetAudit() []*v1.AuditRecord {
@@ -1296,14 +1410,28 @@ type Close struct {
 	// Reason.
 	Code CloseCode `protobuf:"varint,1,opt,name=code,proto3,enum=zeroray.tunnel.v1.CloseCode" json:"code,omitempty"`
 	// Short non-sensitive detail for logs.
-	Message       string `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
+	Message string `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
+	// With CLOSE_CODE_REVOKED for a revoked ray: the control-plane-signed
+	// revocation of that ray (payload type `zeroray.tunnel.v1.RayRevocation`,
+	// ADR-0094), copied from the Edge API revocation when the data plane holds
+	// one. It lets a ray that reconnects after its revocation, and is refused
+	// during the handshake, stop for good without trusting the data plane.
+	// Unset with every other code; a ray ignores it then. Known limitation: a
+	// revocation signed after a root switch verifies only for a ray that holds
+	// the new root. A ray that missed the switch and is refused during the
+	// handshake gets no TrustUpdate first, so it cannot verify this field and
+	// only ends the tunnel. Every data plane keeps refusing it, so it serves
+	// no traffic, but it retries with backoff until its certificate expires
+	// instead of stopping for good. Endorsement certificates are not widened
+	// to sign revocations to close this gap (ADR-0094).
+	RayRevocation *v1.SignedMessage `protobuf:"bytes,3,opt,name=ray_revocation,json=rayRevocation,proto3" json:"ray_revocation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Close) Reset() {
 	*x = Close{}
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[13]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1315,7 +1443,7 @@ func (x *Close) String() string {
 func (*Close) ProtoMessage() {}
 
 func (x *Close) ProtoReflect() protoreflect.Message {
-	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[13]
+	mi := &file_zeroray_tunnel_v1_control_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1328,7 +1456,7 @@ func (x *Close) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Close.ProtoReflect.Descriptor instead.
 func (*Close) Descriptor() ([]byte, []int) {
-	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{13}
+	return file_zeroray_tunnel_v1_control_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *Close) GetCode() CloseCode {
@@ -1345,11 +1473,18 @@ func (x *Close) GetMessage() string {
 	return ""
 }
 
+func (x *Close) GetRayRevocation() *v1.SignedMessage {
+	if x != nil {
+		return x.RayRevocation
+	}
+	return nil
+}
+
 var File_zeroray_tunnel_v1_control_proto protoreflect.FileDescriptor
 
 const file_zeroray_tunnel_v1_control_proto_rawDesc = "" +
 	"\n" +
-	"\x1fzeroray/tunnel/v1/control.proto\x12\x11zeroray.tunnel.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1ezeroray/common/v1/common.proto\"\x88\x05\n" +
+	"\x1fzeroray/tunnel/v1/control.proto\x12\x11zeroray.tunnel.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1ezeroray/common/v1/common.proto\"\xcd\x05\n" +
 	"\x0eControlMessage\x120\n" +
 	"\x05hello\x18\x01 \x01(\v2\x18.zeroray.tunnel.v1.HelloH\x00R\x05hello\x12:\n" +
 	"\thello_ack\x18\x02 \x01(\v2\x1b.zeroray.tunnel.v1.HelloAckH\x00R\bhelloAck\x12F\n" +
@@ -1362,8 +1497,11 @@ const file_zeroray_tunnel_v1_control_proto_rawDesc = "" +
 	"\x06events\x18\t \x01(\v2\x19.zeroray.tunnel.v1.EventsH\x00R\x06events\x120\n" +
 	"\x05close\x18\n" +
 	" \x01(\v2\x18.zeroray.tunnel.v1.CloseH\x00R\x05close\x12T\n" +
-	"\x13ssh_host_key_report\x18\v \x01(\v2#.zeroray.tunnel.v1.SshHostKeyReportH\x00R\x10sshHostKeyReportB\t\n" +
-	"\amessage\"\xa4\x02\n" +
+	"\x13ssh_host_key_report\x18\v \x01(\v2#.zeroray.tunnel.v1.SshHostKeyReportH\x00R\x10sshHostKeyReport\x12C\n" +
+	"\ftrust_update\x18\f \x01(\v2\x1e.zeroray.tunnel.v1.TrustUpdateH\x00R\vtrustUpdateB\t\n" +
+	"\amessage\"V\n" +
+	"\vTrustUpdate\x12G\n" +
+	"\x0eroot_rotations\x18\x01 \x03(\v2 .zeroray.common.v1.SignedMessageR\rrootRotations\"\xa4\x02\n" +
 	"\x10SshHostKeyReport\x12%\n" +
 	"\x0eapplication_id\x18\x01 \x01(\tR\rapplicationId\x12\x1b\n" +
 	"\tgrant_jti\x18\x02 \x01(\tR\bgrantJti\x12\x19\n" +
@@ -1420,17 +1558,19 @@ const file_zeroray_tunnel_v1_control_proto_rawDesc = "" +
 	"revoked_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\trevokedAt\x129\n" +
 	"\n" +
 	"keep_until\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\tkeepUntilB\b\n" +
-	"\x06target\"\x9b\x01\n" +
+	"\x06target\"\xe4\x01\n" +
 	"\x06Revoke\x127\n" +
 	"\x06grants\x18\x01 \x03(\v2\x1f.zeroray.tunnel.v1.RevokedGrantR\x06grants\x12\x1f\n" +
 	"\vray_revoked\x18\x02 \x01(\bR\n" +
 	"rayRevoked\x127\n" +
-	"\x06scopes\x18\x03 \x03(\v2\x1f.zeroray.tunnel.v1.RevokedScopeR\x06scopes\">\n" +
+	"\x06scopes\x18\x03 \x03(\v2\x1f.zeroray.tunnel.v1.RevokedScopeR\x06scopes\x12G\n" +
+	"\x0eray_revocation\x18\x04 \x01(\v2 .zeroray.common.v1.SignedMessageR\rrayRevocation\">\n" +
 	"\x06Events\x124\n" +
-	"\x05audit\x18\x01 \x03(\v2\x1e.zeroray.common.v1.AuditRecordR\x05audit\"S\n" +
+	"\x05audit\x18\x01 \x03(\v2\x1e.zeroray.common.v1.AuditRecordR\x05audit\"\x9c\x01\n" +
 	"\x05Close\x120\n" +
 	"\x04code\x18\x01 \x01(\x0e2\x1c.zeroray.tunnel.v1.CloseCodeR\x04code\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage*\xdf\x01\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\x12G\n" +
+	"\x0eray_revocation\x18\x03 \x01(\v2 .zeroray.common.v1.SignedMessageR\rrayRevocation*\xdf\x01\n" +
 	"\tCloseCode\x12\x1a\n" +
 	"\x16CLOSE_CODE_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13CLOSE_CODE_SHUTDOWN\x10\x01\x12\"\n" +
@@ -1454,64 +1594,69 @@ func file_zeroray_tunnel_v1_control_proto_rawDescGZIP() []byte {
 }
 
 var file_zeroray_tunnel_v1_control_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_zeroray_tunnel_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_zeroray_tunnel_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_zeroray_tunnel_v1_control_proto_goTypes = []any{
 	(CloseCode)(0),                // 0: zeroray.tunnel.v1.CloseCode
 	(*ControlMessage)(nil),        // 1: zeroray.tunnel.v1.ControlMessage
-	(*SshHostKeyReport)(nil),      // 2: zeroray.tunnel.v1.SshHostKeyReport
-	(*Hello)(nil),                 // 3: zeroray.tunnel.v1.Hello
-	(*HelloAck)(nil),              // 4: zeroray.tunnel.v1.HelloAck
-	(*ConfigUpdate)(nil),          // 5: zeroray.tunnel.v1.ConfigUpdate
-	(*Health)(nil),                // 6: zeroray.tunnel.v1.Health
-	(*Ping)(nil),                  // 7: zeroray.tunnel.v1.Ping
-	(*Pong)(nil),                  // 8: zeroray.tunnel.v1.Pong
-	(*Drain)(nil),                 // 9: zeroray.tunnel.v1.Drain
-	(*RevokedGrant)(nil),          // 10: zeroray.tunnel.v1.RevokedGrant
-	(*RevokedScope)(nil),          // 11: zeroray.tunnel.v1.RevokedScope
-	(*Revoke)(nil),                // 12: zeroray.tunnel.v1.Revoke
-	(*Events)(nil),                // 13: zeroray.tunnel.v1.Events
-	(*Close)(nil),                 // 14: zeroray.tunnel.v1.Close
-	(*timestamppb.Timestamp)(nil), // 15: google.protobuf.Timestamp
-	(*durationpb.Duration)(nil),   // 16: google.protobuf.Duration
-	(*v1.SignedMessage)(nil),      // 17: zeroray.common.v1.SignedMessage
-	(v1.ComponentStatus)(0),       // 18: zeroray.common.v1.ComponentStatus
-	(*v1.TargetProbe)(nil),        // 19: zeroray.common.v1.TargetProbe
-	(*v1.AuditRecord)(nil),        // 20: zeroray.common.v1.AuditRecord
+	(*TrustUpdate)(nil),           // 2: zeroray.tunnel.v1.TrustUpdate
+	(*SshHostKeyReport)(nil),      // 3: zeroray.tunnel.v1.SshHostKeyReport
+	(*Hello)(nil),                 // 4: zeroray.tunnel.v1.Hello
+	(*HelloAck)(nil),              // 5: zeroray.tunnel.v1.HelloAck
+	(*ConfigUpdate)(nil),          // 6: zeroray.tunnel.v1.ConfigUpdate
+	(*Health)(nil),                // 7: zeroray.tunnel.v1.Health
+	(*Ping)(nil),                  // 8: zeroray.tunnel.v1.Ping
+	(*Pong)(nil),                  // 9: zeroray.tunnel.v1.Pong
+	(*Drain)(nil),                 // 10: zeroray.tunnel.v1.Drain
+	(*RevokedGrant)(nil),          // 11: zeroray.tunnel.v1.RevokedGrant
+	(*RevokedScope)(nil),          // 12: zeroray.tunnel.v1.RevokedScope
+	(*Revoke)(nil),                // 13: zeroray.tunnel.v1.Revoke
+	(*Events)(nil),                // 14: zeroray.tunnel.v1.Events
+	(*Close)(nil),                 // 15: zeroray.tunnel.v1.Close
+	(*v1.SignedMessage)(nil),      // 16: zeroray.common.v1.SignedMessage
+	(*timestamppb.Timestamp)(nil), // 17: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),   // 18: google.protobuf.Duration
+	(v1.ComponentStatus)(0),       // 19: zeroray.common.v1.ComponentStatus
+	(*v1.TargetProbe)(nil),        // 20: zeroray.common.v1.TargetProbe
+	(*v1.AuditRecord)(nil),        // 21: zeroray.common.v1.AuditRecord
 }
 var file_zeroray_tunnel_v1_control_proto_depIdxs = []int32{
-	3,  // 0: zeroray.tunnel.v1.ControlMessage.hello:type_name -> zeroray.tunnel.v1.Hello
-	4,  // 1: zeroray.tunnel.v1.ControlMessage.hello_ack:type_name -> zeroray.tunnel.v1.HelloAck
-	5,  // 2: zeroray.tunnel.v1.ControlMessage.config_update:type_name -> zeroray.tunnel.v1.ConfigUpdate
-	6,  // 3: zeroray.tunnel.v1.ControlMessage.health:type_name -> zeroray.tunnel.v1.Health
-	7,  // 4: zeroray.tunnel.v1.ControlMessage.ping:type_name -> zeroray.tunnel.v1.Ping
-	8,  // 5: zeroray.tunnel.v1.ControlMessage.pong:type_name -> zeroray.tunnel.v1.Pong
-	9,  // 6: zeroray.tunnel.v1.ControlMessage.drain:type_name -> zeroray.tunnel.v1.Drain
-	12, // 7: zeroray.tunnel.v1.ControlMessage.revoke:type_name -> zeroray.tunnel.v1.Revoke
-	13, // 8: zeroray.tunnel.v1.ControlMessage.events:type_name -> zeroray.tunnel.v1.Events
-	14, // 9: zeroray.tunnel.v1.ControlMessage.close:type_name -> zeroray.tunnel.v1.Close
-	2,  // 10: zeroray.tunnel.v1.ControlMessage.ssh_host_key_report:type_name -> zeroray.tunnel.v1.SshHostKeyReport
-	15, // 11: zeroray.tunnel.v1.SshHostKeyReport.observed_at:type_name -> google.protobuf.Timestamp
-	16, // 12: zeroray.tunnel.v1.HelloAck.keepalive_interval:type_name -> google.protobuf.Duration
-	16, // 13: zeroray.tunnel.v1.HelloAck.keepalive_timeout:type_name -> google.protobuf.Duration
-	17, // 14: zeroray.tunnel.v1.ConfigUpdate.config:type_name -> zeroray.common.v1.SignedMessage
-	18, // 15: zeroray.tunnel.v1.Health.status:type_name -> zeroray.common.v1.ComponentStatus
-	19, // 16: zeroray.tunnel.v1.Health.target_probes:type_name -> zeroray.common.v1.TargetProbe
-	15, // 17: zeroray.tunnel.v1.Health.sent_at:type_name -> google.protobuf.Timestamp
-	15, // 18: zeroray.tunnel.v1.Ping.sent_at:type_name -> google.protobuf.Timestamp
-	15, // 19: zeroray.tunnel.v1.Pong.ping_sent_at:type_name -> google.protobuf.Timestamp
-	15, // 20: zeroray.tunnel.v1.Drain.deadline:type_name -> google.protobuf.Timestamp
-	15, // 21: zeroray.tunnel.v1.RevokedGrant.keep_until:type_name -> google.protobuf.Timestamp
-	15, // 22: zeroray.tunnel.v1.RevokedScope.revoked_at:type_name -> google.protobuf.Timestamp
-	15, // 23: zeroray.tunnel.v1.RevokedScope.keep_until:type_name -> google.protobuf.Timestamp
-	10, // 24: zeroray.tunnel.v1.Revoke.grants:type_name -> zeroray.tunnel.v1.RevokedGrant
-	11, // 25: zeroray.tunnel.v1.Revoke.scopes:type_name -> zeroray.tunnel.v1.RevokedScope
-	20, // 26: zeroray.tunnel.v1.Events.audit:type_name -> zeroray.common.v1.AuditRecord
-	0,  // 27: zeroray.tunnel.v1.Close.code:type_name -> zeroray.tunnel.v1.CloseCode
-	28, // [28:28] is the sub-list for method output_type
-	28, // [28:28] is the sub-list for method input_type
-	28, // [28:28] is the sub-list for extension type_name
-	28, // [28:28] is the sub-list for extension extendee
-	0,  // [0:28] is the sub-list for field type_name
+	4,  // 0: zeroray.tunnel.v1.ControlMessage.hello:type_name -> zeroray.tunnel.v1.Hello
+	5,  // 1: zeroray.tunnel.v1.ControlMessage.hello_ack:type_name -> zeroray.tunnel.v1.HelloAck
+	6,  // 2: zeroray.tunnel.v1.ControlMessage.config_update:type_name -> zeroray.tunnel.v1.ConfigUpdate
+	7,  // 3: zeroray.tunnel.v1.ControlMessage.health:type_name -> zeroray.tunnel.v1.Health
+	8,  // 4: zeroray.tunnel.v1.ControlMessage.ping:type_name -> zeroray.tunnel.v1.Ping
+	9,  // 5: zeroray.tunnel.v1.ControlMessage.pong:type_name -> zeroray.tunnel.v1.Pong
+	10, // 6: zeroray.tunnel.v1.ControlMessage.drain:type_name -> zeroray.tunnel.v1.Drain
+	13, // 7: zeroray.tunnel.v1.ControlMessage.revoke:type_name -> zeroray.tunnel.v1.Revoke
+	14, // 8: zeroray.tunnel.v1.ControlMessage.events:type_name -> zeroray.tunnel.v1.Events
+	15, // 9: zeroray.tunnel.v1.ControlMessage.close:type_name -> zeroray.tunnel.v1.Close
+	3,  // 10: zeroray.tunnel.v1.ControlMessage.ssh_host_key_report:type_name -> zeroray.tunnel.v1.SshHostKeyReport
+	2,  // 11: zeroray.tunnel.v1.ControlMessage.trust_update:type_name -> zeroray.tunnel.v1.TrustUpdate
+	16, // 12: zeroray.tunnel.v1.TrustUpdate.root_rotations:type_name -> zeroray.common.v1.SignedMessage
+	17, // 13: zeroray.tunnel.v1.SshHostKeyReport.observed_at:type_name -> google.protobuf.Timestamp
+	18, // 14: zeroray.tunnel.v1.HelloAck.keepalive_interval:type_name -> google.protobuf.Duration
+	18, // 15: zeroray.tunnel.v1.HelloAck.keepalive_timeout:type_name -> google.protobuf.Duration
+	16, // 16: zeroray.tunnel.v1.ConfigUpdate.config:type_name -> zeroray.common.v1.SignedMessage
+	19, // 17: zeroray.tunnel.v1.Health.status:type_name -> zeroray.common.v1.ComponentStatus
+	20, // 18: zeroray.tunnel.v1.Health.target_probes:type_name -> zeroray.common.v1.TargetProbe
+	17, // 19: zeroray.tunnel.v1.Health.sent_at:type_name -> google.protobuf.Timestamp
+	17, // 20: zeroray.tunnel.v1.Ping.sent_at:type_name -> google.protobuf.Timestamp
+	17, // 21: zeroray.tunnel.v1.Pong.ping_sent_at:type_name -> google.protobuf.Timestamp
+	17, // 22: zeroray.tunnel.v1.Drain.deadline:type_name -> google.protobuf.Timestamp
+	17, // 23: zeroray.tunnel.v1.RevokedGrant.keep_until:type_name -> google.protobuf.Timestamp
+	17, // 24: zeroray.tunnel.v1.RevokedScope.revoked_at:type_name -> google.protobuf.Timestamp
+	17, // 25: zeroray.tunnel.v1.RevokedScope.keep_until:type_name -> google.protobuf.Timestamp
+	11, // 26: zeroray.tunnel.v1.Revoke.grants:type_name -> zeroray.tunnel.v1.RevokedGrant
+	12, // 27: zeroray.tunnel.v1.Revoke.scopes:type_name -> zeroray.tunnel.v1.RevokedScope
+	16, // 28: zeroray.tunnel.v1.Revoke.ray_revocation:type_name -> zeroray.common.v1.SignedMessage
+	21, // 29: zeroray.tunnel.v1.Events.audit:type_name -> zeroray.common.v1.AuditRecord
+	0,  // 30: zeroray.tunnel.v1.Close.code:type_name -> zeroray.tunnel.v1.CloseCode
+	16, // 31: zeroray.tunnel.v1.Close.ray_revocation:type_name -> zeroray.common.v1.SignedMessage
+	32, // [32:32] is the sub-list for method output_type
+	32, // [32:32] is the sub-list for method input_type
+	32, // [32:32] is the sub-list for extension type_name
+	32, // [32:32] is the sub-list for extension extendee
+	0,  // [0:32] is the sub-list for field type_name
 }
 
 func init() { file_zeroray_tunnel_v1_control_proto_init() }
@@ -1531,8 +1676,9 @@ func file_zeroray_tunnel_v1_control_proto_init() {
 		(*ControlMessage_Events)(nil),
 		(*ControlMessage_Close)(nil),
 		(*ControlMessage_SshHostKeyReport)(nil),
+		(*ControlMessage_TrustUpdate)(nil),
 	}
-	file_zeroray_tunnel_v1_control_proto_msgTypes[10].OneofWrappers = []any{
+	file_zeroray_tunnel_v1_control_proto_msgTypes[11].OneofWrappers = []any{
 		(*RevokedScope_SessionId)(nil),
 		(*RevokedScope_UserId)(nil),
 		(*RevokedScope_ApplicationId)(nil),
@@ -1543,7 +1689,7 @@ func file_zeroray_tunnel_v1_control_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_zeroray_tunnel_v1_control_proto_rawDesc), len(file_zeroray_tunnel_v1_control_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   14,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
