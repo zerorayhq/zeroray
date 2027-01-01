@@ -271,7 +271,8 @@ To roll out a ray:
 1. **Ray groups > New ray group**: name it after the network, for example `dc1-web`.
 2. **Enrollment tokens > New enrollment token**: kind **Ray enrollment**, the **Ray group**, a description and
    **Valid for (seconds)** (at most 86400, which is also the default). Copy the token; it is shown once and
-   works for one enrollment.
+   works for one enrollment. Copy the **CA pin for the ray** line from the same dialog as well (see
+   [CA pin of an enrollment token](#ca-pin-of-an-enrollment-token)).
 3. Start the ray on a host in that network with Docker Compose from `deploy/ray/`, with
    `ZERORAY_DATAPLANE_URL=https://tunnel.<domain>` and the token in a `.env` file. Details, firewall rules and
    private CA trust: [rays.md](../operations/rays.md). Rays that the Kubernetes operator runs in a cluster are
@@ -291,6 +292,31 @@ States: **Online**, **Offline** (no tunnel), **Draining** (stopping, takes no ne
 
 Enrollment tokens of kind **Data plane join** are for data plane replicas, not rays. See
 [data-plane-join-tokens.md](../operations/data-plane-join-tokens.md).
+
+### CA pin of an enrollment token
+
+When the control plane creates an enrollment token it records the fingerprints of the component CA roots that
+may issue the certificate for it (ADR-0094): the root that signs now, and during a root rotation also the root
+that is published and not yet signing. The dialog that shows the new token shows them next to it, each with a
+**Copy** button that reports whether the value reached the clipboard (if the browser refuses, the text is
+selected so that you can copy it yourself):
+
+- **Ray enrollment**: the field **CA pin for the ray** holds one line,
+  `ZERORAY_ENROLLMENT_CA_FINGERPRINTS=<fingerprint>[,<fingerprint>]`, the fingerprints separated by commas.
+  Pass it to the ray as an environment variable, next to the token. A ray version that supports CA pinning then
+  trusts at enrollment only these roots of the CA bundle it receives, so a data plane cannot hand a new ray
+  another CA; without the variable the ray trusts the bundle it receives on first use. The setting is described in `cmd/ray/README.md`; rays read it from the release
+  that implements the ray side of ADR-0094 (#428), and the Compose example in `deploy/ray/` and the chart pass
+  it on from the follow-up of #430.
+- **Data plane join**: the field **Join pin for the data plane** holds the first fingerprint, the root that signs
+  now, which is the value for `dataplane.edge.joinCAFingerprint` in the data plane's Helm values. During a root
+  rotation, do not change a join pin that is already set; follow the order in
+  [certificates.md](../operations/certificates.md#rotating-the-internal-ca-root-by-hand). A data plane token is valid for
+  up to a year, so its page labels the pin as recorded when the token was created and repeats this caveat.
+
+The fingerprints are public, not secret. Unlike the token they stay visible on the token's page, with the same
+copy button. A token does not change when a root rotation happens after it was created. Tokens created by a
+control plane older than ADR-0094 have no fingerprints; for them the UI shows no pin.
 
 ## 8. Applications
 
@@ -494,8 +520,9 @@ ticketing or approval system, or a device posture service) for a verdict.
 | Callback authentication | How the external system authenticates when it pushes verdict changes: HMAC signature or mutual TLS |
 
 While a verdict is pending, users see the *Waiting for approval* page, which retries for the *Waiting page
-timeout* from the settings. Verdict changes pushed by the external system take effect on active sessions. The
-list shows the last successful call and the last error.
+timeout* from the settings. The page keeps the address the user asked for (path and query, on the same
+application host only) and opens it again once the verdict allows. Verdict changes pushed by the external
+system take effect on active sessions. The list shows the last successful call and the last error.
 
 The push endpoint (`/api/webhook/v1/verdicts`) is served on the Admin API port, so the network the external
 system pushes from must be allowed there: add it to `controlplane.networkPolicy.adminIngressFrom` (an `ipBlock`,

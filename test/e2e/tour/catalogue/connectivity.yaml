@@ -75,7 +75,7 @@ features:
     spec: scenarios/connectivity/ray-groups.spec.ts
 
   - id: connectivity.enrollment-tokens
-    title: An enrollment token is shown once and can be deleted
+    title: An enrollment token is shown once with its CA pin and can be deleted
     requirements: [FR-CON-02, NFR-SEC-03]
     status: active
     level: full
@@ -84,11 +84,12 @@ features:
       pages: [/enrollment-tokens]
       operations: [listEnrollmentTokens, createEnrollmentToken, getEnrollmentToken, deleteEnrollmentToken]
     steps:
-      - System Administrator creates a run-scoped ray group and an enrollment token for it; the token is shown once.
+      - System Administrator creates a run-scoped ray group and an enrollment token for it; the token is shown once, with a copyable line `ZERORAY_ENROLLMENT_CA_FINGERPRINTS=...` for the ray.
       - System Administrator deletes the token.
     expect:
       - The token is listed as unused after it was issued, its value is never returned by the Admin API, and after the deletion it is gone or revoked.
       - The token carries one or two CA fingerprints (lower-case hex SHA-256) for the ray to pin (ADR-0094).
+      - The dialog and the token's page show `ZERORAY_ENROLLMENT_CA_FINGERPRINTS=` followed by exactly those fingerprints separated by commas, and the copy button has an accessible name.
     spec: scenarios/connectivity/enrollment-tokens.spec.ts
 
   - id: connectivity.ray-enrollment

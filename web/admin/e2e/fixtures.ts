@@ -174,6 +174,12 @@ export async function failNext(page: Page, operation: string, problem: { status:
   expect(res.status()).toBe(204);
 }
 
+/** The CA fingerprints new enrollment tokens record in this test's world; [] for a control plane older than ADR-0094 (fake hook). */
+export async function setCaFingerprints(page: Page, fingerprints: string[]): Promise<void> {
+  const res = await page.request.post("/__e2e/ca-fingerprints", { data: { fingerprints } });
+  expect(res.status()).toBe(204);
+}
+
 /** Another administrator changes the resource, so its ETag changes. */
 export async function changeBehindTheScenes(page: Page, target: string, patch: Record<string, unknown>): Promise<void> {
   const res = await page.request.post(`/__e2e/change/${target}`, { data: patch });

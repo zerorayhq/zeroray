@@ -449,7 +449,7 @@ func (e *Edge) handoff(w http.ResponseWriter, r *http.Request, token string, app
 		return
 	}
 	if denial != nil {
-		http.Redirect(w, r, "https://"+host+"/.zeroray/denied?reason="+denyReason(denial.GetReason()), http.StatusFound) //nolint:gosec // G710: host is the configured application hostname.
+		http.Redirect(w, r, deniedLocation("https://"+host, denyReason(denial.GetReason()), path), http.StatusFound) //nolint:gosec // G710: host is the configured application hostname; return_to passed localPath.
 		return
 	}
 	t, _, err := e.issueTicket(token, app.GetApplicationId(), binding, time.Now())

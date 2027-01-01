@@ -67,7 +67,7 @@ func (r *refRay) run(ctx context.Context, t *testing.T, dial func(context.Contex
 			return
 		}
 		if err == nil {
-			r.serve(c)
+			r.serve(ctx, c)
 		}
 		select {
 		case <-ctx.Done():
@@ -82,8 +82,11 @@ func (r *refRay) markRevoked() {
 	r.mu.Unlock()
 }
 
-// serve handles the control messages of one tunnel until it ends.
-func (r *refRay) serve(c *fakes.TunnelRay) {
+// serve handles the control messages of one tunnel until it ends or ctx
+// is done. On ctx it closes the tunnel itself: the test's cleanup waits
+// for run to return before the fake data plane's cleanup closes its
+// tunnels, so waiting for the tunnel to end would never return.
+func (r *refRay) serve(ctx context.Context, c *fakes.TunnelRay) {
 	seen := 0
 	for {
 		select {
@@ -112,6 +115,9 @@ func (r *refRay) serve(c *fakes.TunnelRay) {
 			}
 		}
 		select {
+		case <-ctx.Done():
+			c.Close(tunnelv1.CloseCode_CLOSE_CODE_SHUTDOWN, "test ended")
+			return
 		case <-c.Done():
 			if len(c.Received()) == seen {
 				return

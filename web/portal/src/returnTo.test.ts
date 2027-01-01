@@ -1,7 +1,7 @@
 // Return address after login (FR-IDN-05, #146).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { appHostLoginURL, loginParams, returnTo } from "./returnTo.ts";
+import { appHostLoginURL, appHostReturnTo, loginParams, returnTo } from "./returnTo.ts";
 
 const at = (path: string, search = "") => ({ pathname: path, search, origin: "https://portal.example.com" });
 
@@ -67,4 +67,54 @@ test("FR-IDN-04: the application host denied page signs in again through /.zeror
   assert.equal(appHostLoginURL(), "/.zeroray/login?prompt=login");
   assert.equal(appHostLoginURL("/"), "/.zeroray/login?prompt=login");
   assert.equal(appHostLoginURL("/reports?id=7"), "/.zeroray/login?prompt=login&return_to=%2Freports%3Fid%3D7");
+});
+
+test("FR-POL-05: the denied page keeps a same-host return_to (ADR-0094 item 4)", () => {
+  assert.equal(appHostReturnTo("/reports/2026?view=month&n=1"), "/reports/2026?view=month&n=1");
+  assert.equal(appHostReturnTo("/a b"), "/a%20b");
+  assert.equal(appHostReturnTo("/ok#frag"), "/ok");
+  assert.equal(appHostReturnTo("/%2F%2Fevil.example"), "/%2F%2Fevil.example");
+  assert.equal(appHostReturnTo("/.zeroray-ish/page"), "/.zeroray-ish/page");
+  assert.equal(appHostReturnTo("/" + "a".repeat(2047)), "/" + "a".repeat(2047));
+});
+
+test("FR-POL-05, FR-IDN-05: the denied page refuses a return_to that leaves the host or is reserved", () => {
+  for (const raw of [
+    null,
+    undefined,
+    "",
+    "//evil.example/x",
+    "/\\evil.example",
+    "\\\\evil.example",
+    "https://evil.example/",
+    "javascript:alert(1)",
+    "JaVaScRiPt:alert(1)",
+    "data:text/html,x",
+    "evil.example",
+    "%2F%2Fevil.example",
+    "/\t/evil.example",
+    "/\n/evil.example",
+    "/\r/evil.example",
+    "/x\u0000y",
+    "/x\u007f",
+    "/.zeroray/logout",
+    "/.zeroray/denied?reason=pending",
+    "/%2Ezeroray/logout",
+    "/%2e%7aeroray/logout",
+    "/a/../.zeroray/logout",
+    "/a/%2E%2E/.zeroray/login",
+    "/./.zeroray/login",
+    "/.//evil.example",
+    "/a/..//evil.example",
+    "/%2e//evil.example",
+    "/" + "a".repeat(2048),
+    "/" + "é".repeat(1024),
+  ]) {
+    assert.equal(appHostReturnTo(raw), "/", `return_to ${JSON.stringify(raw)}`);
+  }
+});
+
+test("FR-IDN-04: the second-factor link carries the validated return_to", () => {
+  assert.equal(appHostLoginURL(appHostReturnTo("/reports?id=7")), "/.zeroray/login?prompt=login&return_to=%2Freports%3Fid%3D7");
+  assert.equal(appHostLoginURL(appHostReturnTo("//evil.example")), "/.zeroray/login?prompt=login");
 });

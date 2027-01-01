@@ -62,7 +62,8 @@ go test ./web/admin    # handler, headers, role table matches the contract
   identity provider rule like `contracts.EffectiveApproverIdp` (every e2e principal signs in through the seeded
   provider); `POST /__e2e/seed/managed-by` marks an application, policy or ray group as managed by a tool (the
   store replaces a `managed_by` in a merge patch as a whole, ADR-0085), `POST /__e2e/seed/identity-provider` adds a provider and `POST /__e2e/person-key-missing` takes the
-  principals' person identifier away. Every response the store produces is validated against the
+  principals' person identifier away. New enrollment tokens record two CA fingerprints (ADR-0094);
+  `POST /__e2e/ca-fingerprints {"fingerprints":[]}` sets others, or none for a control plane older than ADR-0094. Every response the store produces is validated against the
   contract, and every test fails on a contract violation, a CSP violation or a request to another origin.
 
 ## Dependencies
