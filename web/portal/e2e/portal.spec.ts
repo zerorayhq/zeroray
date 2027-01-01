@@ -1,4 +1,5 @@
 // Portal flows against the IF-6 fake (WS8 acceptance criteria, issue #35).
+import type { Page } from "@playwright/test";
 import { expect, signIn, test } from "./fixtures.ts";
 
 test.describe("one identity provider", () => {
@@ -245,6 +246,50 @@ test.describe("pages without a session", () => {
     // adds this host's handoff binding (IF-6 appHostLogin, ADR-0065).
     await expect(page.getByTestId("denied-sign-in")).toHaveAttribute("href", "/.zeroray/login?prompt=login");
     await expect(page.getByRole("link", { name: "Back to applications" })).toHaveAttribute("href", "/.zeroray/portal");
+  });
+
+  test("FR-IDN-04: the second-factor sign-in returns to the denied path (ADR-0094 item 4)", async ({ page }) => {
+    await page.goto(`/.zeroray/denied?reason=second_factor_required&return_to=${encodeURIComponent("/reports/2026?view=month")}`);
+    await expect(page.getByTestId("denied-sign-in")).toHaveAttribute(
+      "href",
+      "/.zeroray/login?prompt=login&return_to=%2Freports%2F2026%3Fview%3Dmonth",
+    );
+    // A return_to that would leave the host is replaced by "/".
+    await page.goto(`/.zeroray/denied?reason=second_factor_required&return_to=${encodeURIComponent("//evil.example/x")}`);
+    await expect(page.getByTestId("denied-sign-in")).toHaveAttribute("href", "/.zeroray/login?prompt=login");
+  });
+
+  // The page the waiting page retries may move on (the fake portal starts a
+  // sign-in without a session), so the tests record every navigation.
+  const navigations = (page: Page): URL[] => {
+    const seen: URL[] = [];
+    page.on("framenavigated", (frame) => {
+      if (frame === page.mainFrame()) seen.push(new URL(frame.url()));
+    });
+    return seen;
+  };
+
+  test("FR-POL-05: the waiting page on an application host retries the denied path (ADR-0094 item 4)", async ({ page }) => {
+    const seen = navigations(page);
+    await page.goto(`/.zeroray/denied?reason=pending&return_to=${encodeURIComponent("/reports/2026?view=month")}`);
+    await expect(page.getByTestId("pending")).toBeVisible();
+    const origin = new URL(page.url()).origin;
+    await expect
+      .poll(() => seen.some((u) => u.origin === origin && u.pathname === "/reports/2026" && u.search === "?view=month"), { timeout: 10_000 })
+      .toBe(true);
+  });
+
+  test("FR-POL-05, FR-IDN-05: the waiting page never retries another host or a reserved path", async ({ page }) => {
+    for (const bad of ["//evil.example/x", "https://evil.example/", "javascript:alert(1)", "/.zeroray/logout", "/%2Ezeroray/logout"]) {
+      const seen = navigations(page);
+      await page.goto(`/.zeroray/denied?reason=pending&return_to=${encodeURIComponent(bad)}`);
+      await expect(page.getByTestId("pending")).toBeVisible();
+      const origin = new URL(page.url()).origin;
+      const start = seen.length;
+      await expect.poll(() => seen.slice(start).some((u) => u.origin === origin && u.pathname === "/" && u.search === ""), { timeout: 10_000 }).toBe(true);
+      expect(seen.some((u) => u.hostname === "evil.example" || u.pathname.startsWith("/.zeroray/logout") || u.protocol === "javascript:")).toBe(false);
+      page.removeAllListeners("framenavigated");
+    }
   });
 
   test("FR-IDN-04: an invalid prompt at /.zeroray/login explains what happened", async ({ page }) => {

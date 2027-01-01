@@ -85,3 +85,58 @@ export function appHostLoginURL(returnTo?: string): string {
   if (returnTo && returnTo !== "/") query.set("return_to", returnTo);
   return `/.zeroray/login?${query.toString()}`;
 }
+
+const reservedPrefix = "/.zeroray/";
+const maxAppHostReturnTo = 2048;
+const localBase = "https://app-host.invalid";
+
+/**
+ * The return_to query parameter of the denied page on an application host (IF-6
+ * appHostDenied, ADR-0094 item 4): the path and query that was denied. The
+ * waiting page of reason pending retries it, the second-factor denial
+ * passes it to /.zeroray/login. It is validated like the data plane
+ * validates return_to of /.zeroray/auth and /.zeroray/login: a path that
+ * starts with a single "/", with no backslash, no control character, no
+ * scheme or host, at most 2048 bytes. A path under the reserved prefix
+ * /.zeroray/, also once percent-decoded and with dot segments removed, is
+ * refused as well. Anything refused, and a missing value, is "/", so the
+ * page never navigates to another host or loops through a reserved path.
+ *
+ * deniedReturnTo in internal/dataplane/edge/apphost.go applies the same
+ * rules to the same value. The differences that remain only make one of
+ * them refuse more (for example the data plane refuses an invalid escape
+ * such as "%zz", which this function keeps as a harmless same-host path);
+ * that is intentional, since a refused value only falls back to "/".
+ */
+export function appHostReturnTo(raw: string | null | undefined): string {
+  if (!raw || new TextEncoder().encode(raw).length > maxAppHostReturnTo) return "/";
+  if (!raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\") || /[\u0000-\u001f\u007f]/.test(raw)) return "/";
+  let url: URL;
+  try {
+    url = new URL(raw, localBase);
+  } catch {
+    return "/";
+  }
+  if (url.origin !== localBase || url.username || url.password || url.pathname.startsWith("//")) return "/";
+  if (reserved(url.pathname)) return "/";
+  const out = url.pathname + url.search;
+  return new TextEncoder().encode(out).length > maxAppHostReturnTo ? "/" : out;
+}
+
+/** Whether path is under /.zeroray/, as sent or as the data plane decodes and a browser normalizes it. */
+function reserved(path: string): boolean {
+  if (path.startsWith(reservedPrefix)) return true;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch {
+    return false;
+  }
+  if (decoded.startsWith(reservedPrefix)) return true;
+  try {
+    // Remove dot segments of the decoded path the way a browser does.
+    return new URL(decoded.replace(/[?#]/g, "_"), localBase).pathname.startsWith(reservedPrefix);
+  } catch {
+    return true;
+  }
+}

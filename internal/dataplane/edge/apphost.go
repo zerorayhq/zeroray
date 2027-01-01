@@ -54,7 +54,7 @@ func (e *Edge) serveApplication(w http.ResponseWriter, r *http.Request, cfg *Con
 		e.errorPage(w, r, http.StatusServiceUnavailable, "controlplane_unavailable")
 		return
 	case denial != nil:
-		http.Redirect(w, r, "/.zeroray/denied?reason="+denyReason(denial.GetReason()), http.StatusFound)
+		http.Redirect(w, r, deniedLocation("", denyReason(denial.GetReason()), r.URL.RequestURI()), http.StatusFound) //nolint:gosec // G710: a same-host path; return_to passed localPath.
 		return
 	}
 	t := httpproxy.Target{
@@ -206,7 +206,7 @@ func (e *Edge) builtinPage(w http.ResponseWriter, r *http.Request, app *edgev1.A
 		if _, ok := deniedText[reason]; !ok {
 			reason = "error"
 		}
-		e.renderPage(w, r, http.StatusForbidden, pageData{Reason: reason, Pending: reason == "pending", SignIn: reason == "second_factor_required", App: app.GetName()})
+		e.renderPage(w, r, http.StatusForbidden, pageData{Reason: reason, Pending: reason == "pending", SignIn: reason == "second_factor_required", App: app.GetName(), ReturnTo: deniedReturnTo(q.Get("return_to"))})
 	case reservedPrefix + "error":
 		code := q.Get("code")
 		if !validCode(code) {
@@ -241,6 +241,107 @@ func localPath(rt string) string {
 		out += "?" + u.RawQuery
 	}
 	return out
+}
+
+// maxDeniedLocation is the longest Location of a redirect to the denied
+// page that carries return_to (IF-6 appHostDenied, ADR-0094 item 4).
+const maxDeniedLocation = 2048
+
+// deniedLocation is the Location of a redirect to the denied page of an
+// application host for reason. base is "" for a same-host redirect or
+// "https://<host>" from the portal host. original is the denied request's
+// path and query, which becomes return_to so that the waiting page of a
+// pending decision, or the second-factor login, comes back to it (IF-6
+// appHostDenied, ADR-0094 item 4). It is left out when it is not a valid
+// local path, when it is "/" (the page's default), when it names a
+// reserved /.zeroray/ path, and when the Location would exceed 2048 bytes.
+func deniedLocation(base, reason, original string) string {
+	loc := base + reservedPrefix + "denied?reason=" + url.QueryEscape(reason)
+	ret := deniedReturnTo(original)
+	if ret == "/" {
+		return loc
+	}
+	withRet := loc + "&return_to=" + url.QueryEscape(ret)
+	if len(withRet) > maxDeniedLocation {
+		return loc
+	}
+	return withRet
+}
+
+// deniedReturnTo validates return_to of the denied page (IF-6
+// appHostDenied, ADR-0094 item 4) like localPath does for /.zeroray/auth
+// and /.zeroray/login, and in addition refuses a value longer than 2048
+// bytes, one whose path is under the reserved prefix /.zeroray/, and one
+// whose path starts with "//" once dot segments are removed as a browser
+// removes them ("/.//evil.example" would load "//evil.example"). The
+// reserved check looks at the path as sent and percent-decoded, and at the
+// path the edge routes: the escaped path with dot segments removed (what the
+// browser loads), then decoded. So "/x/../.zeroray/logout",
+// "/%2Ezeroray/logout" and "/./%2Ezeroray%2F%2e%2e" are refused, while an
+// encoded "/%2F%2Fevil.example" stays a path on this host.
+// Anything refused becomes "/".
+//
+// appHostReturnTo in web/portal/src/returnTo.ts applies the same rules to
+// the same value. The differences that remain only make one of them
+// refuse more, for example an invalid escape such as "%zz", which
+// url.Parse rejects here; that is intentional, since a refused value only
+// falls back to "/".
+func deniedReturnTo(rt string) string {
+	if len(rt) > maxDeniedLocation {
+		return "/"
+	}
+	out := localPath(rt)
+	if out == "/" {
+		return out
+	}
+	u, err := url.Parse(out)
+	if err != nil {
+		return "/"
+	}
+	// The browser loads the escaped path with its dot segments removed; the
+	// edge routes that path decoded, so "/./%2Ezeroray%2F%2e%2e" would
+	// reach the reserved handler as "/.zeroray/..".
+	loaded := removeDotSegments(u.EscapedPath())
+	if strings.HasPrefix(loaded, "//") {
+		return "/"
+	}
+	if routed, err := url.PathUnescape(loaded); err != nil || strings.HasPrefix(routed, reservedPrefix) {
+		return "/"
+	}
+	for _, p := range []string{u.EscapedPath(), u.Path} {
+		if strings.HasPrefix(p, reservedPrefix) || strings.HasPrefix(removeDotSegments(p), reservedPrefix) {
+			return "/"
+		}
+	}
+	if len(out) > maxDeniedLocation {
+		return "/"
+	}
+	return out
+}
+
+// removeDotSegments removes "." and ".." segments of an absolute path the
+// way a browser does (RFC 3986 section 5.2.4, with "%2e" as a dot), but
+// unlike path.Clean keeps empty segments, so "/a/..//b" stays "//b".
+func removeDotSegments(p string) string {
+	segs := strings.Split(p, "/")[1:]
+	out := make([]string, 0, len(segs))
+	for i, s := range segs {
+		last := i == len(segs)-1
+		switch strings.ToLower(s) {
+		case ".", "%2e":
+		case "..", ".%2e", "%2e.", "%2e%2e":
+			if len(out) > 0 {
+				out = out[:len(out)-1]
+			}
+		default:
+			out = append(out, s)
+			continue
+		}
+		if last {
+			out = append(out, "")
+		}
+	}
+	return "/" + strings.Join(out, "/")
 }
 
 func validCode(s string) bool {
@@ -280,6 +381,9 @@ type pageData struct {
 	RequestID string
 	Pending   bool
 	Refresh   int
+	// ReturnTo is the validated path of the denied request (ADR-0094
+	// item 4): the waiting page retries it, the sign-in link returns to it.
+	ReturnTo string
 	// SignIn adds the link to a forced login on this host (FR-IDN-04).
 	SignIn      bool
 	SignInHref  string
@@ -287,12 +391,19 @@ type pageData struct {
 }
 
 // appHostLoginHref is the same-origin forced login of the second-factor
-// denial (IF-6 appHostLogin, ADR-0065); it returns to the application's /.
-const appHostLoginHref = reservedPrefix + "login?prompt=login"
+// denial (IF-6 appHostLogin, ADR-0065). It returns to ret, the validated
+// return_to of the denied page (ADR-0094 item 4), or to the application's /.
+func appHostLoginHref(ret string) string {
+	href := reservedPrefix + "login?prompt=login"
+	if ret != "" && ret != "/" {
+		href += "&return_to=" + url.QueryEscape(ret)
+	}
+	return href
+}
 
 var pageTemplate = template.Must(template.New("page").Parse(`<!doctype html>
 <html lang="{{.Lang}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-{{if .Refresh}}<meta http-equiv="refresh" content="{{.Refresh}};url=/">{{end}}<title>{{.Title}}</title></head>
+{{if .Refresh}}<meta http-equiv="refresh" content="{{.Refresh}};url={{.ReturnTo}}">{{end}}<title>{{.Title}}</title></head>
 <body><main><h1>{{.Title}}</h1>{{if .App}}<p>{{.App}}</p>{{end}}<p>{{.Message}}</p>{{if .SignIn}}<p><a href="{{.SignInHref}}">{{.SignInLabel}}</a></p>{{end}}{{if .RequestID}}<p><small>{{.RequestID}}</small></p>{{end}}</main></body></html>
 `))
 
@@ -308,11 +419,14 @@ func (e *Edge) renderPage(w http.ResponseWriter, r *http.Request, status int, d 
 	if d.Reason != "" {
 		d.Title = deniedTitle[i]
 		d.Message = deniedText[d.Reason][i]
+		if d.ReturnTo == "" {
+			d.ReturnTo = "/"
+		}
 		if d.Pending {
 			d.Refresh = 2
 		}
 		if d.SignIn {
-			d.SignInHref, d.SignInLabel = appHostLoginHref, signInAgain[i]
+			d.SignInHref, d.SignInLabel = appHostLoginHref(d.ReturnTo), signInAgain[i]
 		}
 	} else {
 		d.Title = errorTitle[i]

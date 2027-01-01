@@ -32,6 +32,7 @@ import (
 
 	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
 	tunnelv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/tunnel/v1"
+	"github.com/zerorayhq/zeroray/internal/contracts/raytrust"
 	"github.com/zerorayhq/zeroray/internal/platform/mtls"
 	"github.com/zerorayhq/zeroray/internal/platform/mtls/mtlstest"
 	"github.com/zerorayhq/zeroray/internal/ray/agent"
@@ -87,6 +88,44 @@ func (p *PKI) Sign(t testing.TB, cfg *tunnelv1.RayConfig) *commonv1.SignedMessag
 	}
 	return agent.SignMessage(p.SignerKey, p.SignerChain, agent.RayConfigType, raw)
 }
+
+// RayRevocation returns the control-plane-signed RayRevocation of a ray
+// (IF-3 Revoke.ray_revocation and Close.ray_revocation, ADR-0094), signed by
+// this PKI's signer and issued at issuedAt.
+func (p *PKI) RayRevocation(t testing.TB, rayID string, issuedAt time.Time) *commonv1.SignedMessage {
+	t.Helper()
+	raw, err := proto.Marshal(&tunnelv1.RayRevocation{
+		RayId: rayID, RevokedAt: timestamppb.New(issuedAt.Add(-time.Second)), IssuedAt: timestamppb.New(issuedAt),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return agent.SignMessage(p.SignerKey, p.SignerChain, raytrust.RayRevocationType, raw)
+}
+
+// RootRotation returns a RootRotation from this PKI's root (the previous
+// root) to next's root in the given phase, issued at issuedAt, valid for 24
+// hours, signed by signer (PUBLISHED, SWITCHED and WITHDRAWN verify against
+// the previous root, RETIRED against the new one, ADR-0094 decision 3.2).
+// trusted is RETIRED's trusted_root_sha256.
+func (p *PKI) RootRotation(t testing.TB, next *PKI, phase tunnelv1.RootRotationPhase, issuedAt time.Time, signer *PKI, trusted ...[]byte) *commonv1.SignedMessage {
+	t.Helper()
+	prev := sha256.Sum256(p.CA.Cert.Raw)
+	raw, err := proto.Marshal(&tunnelv1.RootRotation{
+		RootCertificate: next.CA.Cert.Raw, PreviousRootSha256: prev[:], Phase: phase,
+		SignFrom: timestamppb.New(issuedAt), RetireAfter: timestamppb.New(issuedAt.Add(31 * 24 * time.Hour)),
+		IssuedAt: timestamppb.New(issuedAt), ExpiresAt: timestamppb.New(issuedAt.Add(24 * time.Hour)),
+		TrustedRootSha256: trusted,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return agent.SignMessage(signer.SignerKey, signer.SignerChain, raytrust.RootRotationType, raw)
+}
+
+// Fingerprint returns the fingerprint of this PKI's root (IF-1
+// ca_fingerprints).
+func (p *PKI) Fingerprint() string { return raytrust.Fingerprint(p.CA.Cert.Raw) }
 
 // GrantSpec describes a grant to sign. Zero fields get defaults.
 type GrantSpec struct {
@@ -207,6 +246,28 @@ type Enroll struct {
 	Renewals   int
 	RevokedIDs map[string]bool
 	rogue      *PKI // issues renewals instead of pki, see SetRogueIssuer
+	// enrollment response overrides, see SetEnrollResponse
+	enrollIssuer    *PKI
+	enrollBundle    []byte
+	enrollRotations []*commonv1.SignedMessage
+}
+
+// SetEnrollResponse changes what enrollments return: certificates issued by
+// issuer (nil keeps the fake's PKI), ca_bundle_pem set to bundlePEM (nil
+// keeps the issuer's CA) and root_rotations with the given signed messages,
+// encoded as IF-4 says (ADR-0094). It models a control plane after a root
+// switch and a relaying data plane that is honest or not.
+func (e *Enroll) SetEnrollResponse(issuer *PKI, bundlePEM []byte, rotations []*commonv1.SignedMessage) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.enrollIssuer, e.enrollBundle, e.enrollRotations = issuer, bundlePEM, rotations
+}
+
+// AddToken adds another valid one-time token.
+func (e *Enroll) AddToken(token string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.tokens[token] = true
 }
 
 // SetRogueIssuer makes the fake answer renewals with certificates and a CA
@@ -312,14 +373,21 @@ func (e *Enroll) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if e.rogue != nil && status != http.StatusCreated {
 		issuer = e.rogue
 	}
+	if e.enrollIssuer != nil && status == http.StatusCreated {
+		issuer = e.enrollIssuer
+	}
 	cert := issuer.IssueRay(e.t, csr.PublicKey, rayID, e.Lifetime)
 	if issuer == e.pki {
 		e.newest[rayID] = cert.SerialNumber
 		e.CredKeys[rayID] = credPub
 	}
+	bundle := issuer.CAPEM()
+	if e.enrollBundle != nil && status == http.StatusCreated {
+		bundle = e.enrollBundle
+	}
 	resp := map[string]any{
 		"certificate_pem": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})),
-		"ca_bundle_pem":   string(issuer.CAPEM()),
+		"ca_bundle_pem":   string(bundle),
 		"not_after":       cert.NotAfter.UTC().Format(time.RFC3339),
 		"renew_after":     cert.NotBefore.Add(cert.NotAfter.Sub(cert.NotBefore) * 2 / 3).UTC().Format(time.RFC3339),
 	}
@@ -327,6 +395,18 @@ func (e *Enroll) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		resp["ray_id"] = rayID
 		resp["ray_group_id"] = e.GroupID
 		resp["tunnel_endpoints"] = e.Endpoints
+		if len(e.enrollRotations) > 0 {
+			var rr []string
+			for _, m := range e.enrollRotations {
+				raw, err := proto.Marshal(m)
+				if err != nil {
+					e.t.Error(err)
+					continue
+				}
+				rr = append(rr, base64.RawURLEncoding.EncodeToString(raw))
+			}
+			resp["root_rotations"] = rr
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

@@ -39,22 +39,32 @@ export async function createGroup(api: AdminApi, name: string, cleanup: (label: 
   return group.id;
 }
 
-/** Issues a one-time ray enrollment token for group; returns its ID and value. */
-export async function issueToken(api: AdminApi, group: string, description: string): Promise<{ id: string; token: string }> {
-  const t = await api.create<{ id: string; token: string }>('/enrollment-tokens', { kind: 'ray', ray_group_id: group, description });
+/**
+ * Issues a one-time ray enrollment token for group; returns its ID, value
+ * and CA fingerprints (public, ADR-0094).
+ */
+export async function issueToken(api: AdminApi, group: string, description: string): Promise<{ id: string; token: string; caFingerprints: string[] }> {
+  const t = await api.create<{ id: string; token: string; ca_fingerprints?: string[] }>('/enrollment-tokens', { kind: 'ray', ray_group_id: group, description });
   addMask(t.token);
-  return { id: t.id, token: t.token };
+  return { id: t.id, token: t.token, caFingerprints: t.ca_fingerprints ?? [] };
 }
 
-/** Starts the kit ray container name with token; registers its removal. */
+/**
+ * Starts the kit ray container name with token; registers its removal.
+ * With pin the ray gets those CA fingerprints
+ * (ZERORAY_ENROLLMENT_CA_FINGERPRINTS) and pins them at enrollment.
+ */
 export async function startContainer(
   profile: Profile,
   name: string,
   token: string,
   cleanup: (label: string, fn: () => Promise<void>) => void,
+  pin: string[] = [],
 ): Promise<void> {
   cleanup(`remove ray container ${name}`, async () => void (await kitHook(profile, ['ray-stop', name])));
-  await kitHook(profile, ['ray-start', name], { env: { UXT_KIT_ENROLLMENT_TOKEN: token } });
+  const env: Record<string, string> = { UXT_KIT_ENROLLMENT_TOKEN: token };
+  if (pin.length > 0) env.UXT_KIT_CA_FINGERPRINTS = pin.join(',');
+  await kitHook(profile, ['ray-start', name], { env });
 }
 
 /** Rays of group. */
