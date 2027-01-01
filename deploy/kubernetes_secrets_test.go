@@ -199,6 +199,11 @@ func TestRayEnvExample_FR_CON_01(t *testing.T) {
 	if v := example["ZERORAY_ENROLLMENT_TOKEN"]; !strings.HasPrefix(v, "<") {
 		t.Errorf("ZERORAY_ENROLLMENT_TOKEN = %q, want a <placeholder>", v)
 	}
+	// Optional (ADR-0094, NFR-SEC-03): listed commented out, so a copied
+	// .env keeps trust on first use until the fingerprints are filled in.
+	if !regexp.MustCompile(`(?m)^#ZERORAY_ENROLLMENT_CA_FINGERPRINTS=<`).Match(raw) {
+		t.Error(".env.example does not list ZERORAY_ENROLLMENT_CA_FINGERPRINTS commented out with a placeholder")
+	}
 	if !strings.Contains(string(mustRead(t, filepath.Join(dir, "compose.yaml"))), "cp .env.example .env") {
 		t.Error("compose.yaml no longer explains how to create .env from .env.example")
 	}

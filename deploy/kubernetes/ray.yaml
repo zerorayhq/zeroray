@@ -8,8 +8,10 @@
 #     ghcr.io/zerorayhq/zeroray/ray:<VERSION>
 #     (or your own registry's copy);
 #   - create the Secret ray-enrollment with the enrollment token from
-#     the admin UI, and with images from the project's registry the pull
-#     Secret zeroray-registry, both in the namespace zeroray-ray.
+#     the admin UI (key token) and, recommended, the token's CA
+#     fingerprints (key ca-fingerprints, comma separated; ADR-0094), and
+#     with images from the project's registry the pull Secret
+#     zeroray-registry, both in the namespace zeroray-ray.
 # The enrollment token is single use: after the first start the ray
 # keeps its identity on the volume ray-state.
 apiVersion: v1
@@ -66,6 +68,16 @@ spec:
               value: https://tunnel.demo.example.com
             - name: ZERORAY_ENROLLMENT_TOKEN_FILE
               value: /etc/zeroray/enrollment/token
+            # The token's CA fingerprints: the ray trusts only these
+            # component CA roots at enrollment (ADR-0094). Without the key
+            # the variable is unset and the ray trusts the CA bundle it
+            # receives on first use.
+            - name: ZERORAY_ENROLLMENT_CA_FINGERPRINTS
+              valueFrom:
+                secretKeyRef:
+                  name: ray-enrollment
+                  key: ca-fingerprints
+                  optional: true
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

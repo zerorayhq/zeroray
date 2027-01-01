@@ -3,7 +3,10 @@ package operator
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -74,7 +77,9 @@ func (h *harness) reconciler(k kindHandler) *Reconciler {
 		r.Settings = h.set
 		return r
 	}
-	api, err := NewAdminAPI(h.api.URL, h.api.Client, h.tokens)
+	hc := *h.api.Client
+	hc.Transport = mutatingTransport{base: h.api.Client.Transport, f: h.api}
+	api, err := NewAdminAPI(h.api.URL, &hc, h.tokens)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -211,4 +216,37 @@ func application(ns, name, rg string) *v1alpha1.Application {
 
 func markerFor(kind, ns, name string) string {
 	return testInstance + "/" + ns + "/" + kind + "/" + name
+}
+
+// mutatingTransport applies fakeAdmin.mutate to JSON object responses.
+type mutatingTransport struct {
+	base http.RoundTripper
+	f    *fakeAdmin
+}
+
+func (m mutatingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	base := m.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	resp, err := base.RoundTrip(r)
+	if err != nil || m.f.mutate == nil {
+		return resp, err
+	}
+	raw, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	var body object
+	if json.Unmarshal(raw, &body) == nil && body != nil {
+		m.f.mutate(r, body)
+		if out, err := json.Marshal(body); err == nil {
+			raw = out
+		}
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(raw))
+	resp.ContentLength = int64(len(raw))
+	resp.Header.Del("Content-Length")
+	return resp, nil
 }

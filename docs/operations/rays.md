@@ -55,12 +55,18 @@ configuration is needed.
    umask 077
    cp .env.example .env
    # edit .env: ZERORAY_DATAPLANE_URL=https://tunnel.<base-domain>,
-   # ZERORAY_ENROLLMENT_TOKEN=<token from step 2>, ZERORAY_RAY_TAG=<release version without the leading v>
+   # ZERORAY_ENROLLMENT_TOKEN=<token from step 2>, ZERORAY_RAY_TAG=<release version without the leading v>,
+   # ZERORAY_ENROLLMENT_CA_FINGERPRINTS=<ca_fingerprints from step 2, comma separated>
    docker compose up -d
    ```
 
    Compose reads these variables from `.env` next to `compose.yaml`; [`.env.example`](../../deploy/ray/.env.example)
    lists every variable the shipped Compose files use, with placeholders.
+   `ZERORAY_ENROLLMENT_CA_FINGERPRINTS` is optional and recommended: the token's `ca_fingerprints` (public),
+   which the ray pins at enrollment (ADR-0094). Leave it empty for a token without them (a control plane from
+   before ADR-0094); the ray then trusts the CA bundle it receives on first use. In the cluster, put them in the
+   key `ca-fingerprints` of the Secret `ray-enrollment` ([`ray.yaml`](../../deploy/kubernetes/ray.yaml)); the
+   Kubernetes operator pins its rays by itself.
    `ZERORAY_DATAPLANE_URL` must be `https://` plus the tunnel host (an optional port, no path); the ray refuses
    anything else at start. `ZERORAY_RAY_TAG` defaults to `0.1.0` and `ZERORAY_RAY_IMAGE` to
    `ghcr.io/zerorayhq/zeroray/ray`; set them to the release you run (the images on `ghcr.io` are public; log in
@@ -71,10 +77,9 @@ configuration is needed.
    ZERORAY_SERVER_CA_FILE=./dataplane-ca.crt docker compose -f compose.yaml -f compose.server-ca.yaml up -d
    ```
 
-   The other settings of the ray binary (tunnel count, drain timeout, host name, CA fingerprints;
+   The other settings of the ray binary (tunnel count, drain timeout, host name;
    [`cmd/ray/README.md`](../../cmd/ray/README.md#configuration)) are not in the shipped `compose.yaml`; add them
-   under `environment:` in a Compose override file of your own, for example
-   `ZERORAY_ENROLLMENT_CA_FINGERPRINTS: "<fingerprints from step 2>"`.
+   under `environment:` in a Compose override file of your own, for example `ZERORAY_RAY_HOSTNAME: "ray-a"`.
    Without `ZERORAY_RAY_HOSTNAME` (or a Compose `hostname:`) the ray reports the container's host name, which is
    the short container ID, so set a recognisable name there.
 4. **Check.** `GET $ADMIN/rays?ray_group_id=<group id>` lists the ray as `online` with its host name,
