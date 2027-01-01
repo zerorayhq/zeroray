@@ -1673,8 +1673,10 @@ type TrustBundle struct {
 	// with a newly signed one with every signing key rotation and every phase
 	// change. A RETIRED message's `trusted_root_sha256` is computed at every
 	// signing as the live roots of that time, published and switched roots of
-	// other rotations included. The data plane does not interpret them: it
-	// relays the whole list unchanged in a tunnel `TrustUpdate` to every ray
+	// other rotations included. The data plane relays them unchanged. It may
+	// read them, unverified, only to decide when to renew its own edge link
+	// certificate (ADR-0047 amendment of 2027-01-01); rays verify each message
+	// (ADR-0094). It relays the whole list in a tunnel `TrustUpdate` to every ray
 	// that announced the capability `trust.root-rotation`, right after HelloAck
 	// (before ConfigUpdate and the initial Revoke) and whenever the list
 	// changes, and in the enrollment response. The order of the list carries no
