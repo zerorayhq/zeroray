@@ -311,7 +311,7 @@ export const enrollmentTokens: ResourceDef<Item> = {
     { label: "field.usedAt", render: (i, c) => c.dt(s(i.used_at)), when: (i) => !!i.used_at },
     { label: "field.createdBy", render: (i) => s(i.created_by) },
     { label: "caPin.ray.label", render: (i) => <CaPinValue token={i} />, when: (i) => caPin(i)?.kind === "ray" },
-    { label: "caPin.dataplane.label", render: (i) => <CaPinValue token={i} />, when: (i) => caPin(i)?.kind === "dataplane" },
+    { label: "caPin.dataplane.recorded", render: (i) => <CaPinValue token={i} />, when: (i) => caPin(i)?.kind === "dataplane" },
     created,
   ],
 };

@@ -17,6 +17,9 @@ const hexSha256 = /^[0-9a-f]{64}$/;
 
 export type CaPin = { kind: "ray"; line: string } | { kind: "dataplane"; pin: string };
 
+// The contract already guarantees the pattern and at most two items
+// (IF-1 maxItems 2); filtering malformed or excess values here is defensive only.
+
 /**
  * The token's valid fingerprints in their order, lower case and without
  * duplicates. Values that are not hex SHA-256 are dropped, because the ray

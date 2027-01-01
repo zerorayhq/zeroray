@@ -45,6 +45,7 @@ test("FR-CON-02: a new ray token shows a copyable ZERORAY_ENROLLMENT_CA_FINGERPR
   await expect(page.getByTestId("detail-enrollment-tokens")).toBeVisible();
   // The pin is public and stays on the token's page.
   await expect(page.getByTestId("ca-pin-detail")).toHaveText(line);
+  await expect(page.getByTestId("ca-pin-detail-rotation")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Copy the CA pin for the ray" })).toBeVisible();
   const [created] = (await store(page, "enrollment-tokens")).filter((t) => t.description === "E2E pinned ray");
   expect(created?.ca_fingerprints).toEqual([current, published]);
@@ -55,10 +56,15 @@ test("FR-CON-02: a new data plane token shows the first fingerprint as the join 
   await expect(page.getByTestId("ca-pin-dataplane")).toHaveValue(current);
   await expect(page.getByLabel("Join pin for the data plane", { exact: true })).toHaveValue(current);
   await expect(page.getByTestId("token-dialog")).toContainText("dataplane.edge.joinCAFingerprint");
+  // The root that signs now; a pin already set must not change during a rotation.
+  await expect(page.getByTestId("token-dialog")).toContainText("During a root rotation, do not change a pin that is already set");
   await expect(page.getByTestId("ca-pin-ray")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Copy the join pin" })).toBeVisible();
   await page.getByTestId("token-done").click();
   await expect(page.getByTestId("ca-pin-detail")).toHaveText(current);
+  // A data plane token lives up to a year: the row says when the pin was recorded and repeats the caveat.
+  await expect(page.getByTestId("details")).toContainText("Join pin (recorded when the token was created)");
+  await expect(page.getByTestId("ca-pin-detail-rotation")).toContainText("do not change a join pin that is already set");
 });
 
 test("FR-CON-02: a token without CA fingerprints (older control plane) shows nothing extra", async ({ page }) => {
@@ -81,6 +87,6 @@ test("FR-CON-02, FR-UI-01: the CA pin is shown in the UI language", async ({ pag
   await fill(page, "ray_group_id", "@first");
   await page.getByTestId("save").click();
   await expect(page.getByTestId("token-dialog")).toBeVisible();
-  await expect(page.getByLabel("Připnutí CA pro ray", { exact: true })).toHaveValue(`ZERORAY_ENROLLMENT_CA_FINGERPRINTS=${current},${published}`);
-  await expect(page.getByRole("button", { name: "Kopírovat připnutí CA pro ray" })).toBeVisible();
+  await expect(page.getByLabel("Připnutí CA pro Ray", { exact: true })).toHaveValue(`ZERORAY_ENROLLMENT_CA_FINGERPRINTS=${current},${published}`);
+  await expect(page.getByRole("button", { name: "Kopírovat připnutí CA pro Ray" })).toBeVisible();
 });

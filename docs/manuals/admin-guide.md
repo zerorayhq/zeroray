@@ -303,14 +303,16 @@ selected so that you can copy it yourself):
 
 - **Ray enrollment**: the field **CA pin for the ray** holds one line,
   `ZERORAY_ENROLLMENT_CA_FINGERPRINTS=<fingerprint>[,<fingerprint>]`, the fingerprints separated by commas.
-  Set it in the ray's environment next to the token. At enrollment the ray then trusts only these roots of the
-  CA bundle it receives, so a data plane cannot hand a new ray another CA; without it the ray trusts the bundle
-  it receives on first use. The setting is described in `cmd/ray/README.md`; rays read it from the release
+  Pass it to the ray as an environment variable, next to the token. A ray version that supports CA pinning then
+  trusts at enrollment only these roots of the CA bundle it receives, so a data plane cannot hand a new ray
+  another CA; without the variable the ray trusts the bundle it receives on first use. The setting is described in `cmd/ray/README.md`; rays read it from the release
   that implements the ray side of ADR-0094 (#428), and the Compose example in `deploy/ray/` and the chart pass
   it on from the follow-up of #430.
-- **Data plane join**: the field **Join pin for the data plane** holds the first fingerprint, the value for
-  `dataplane.edge.joinCAFingerprint` in the data plane's Helm values (see
-  [certificates.md](../operations/certificates.md#signed-trust-for-rays-adr-0094)).
+- **Data plane join**: the field **Join pin for the data plane** holds the first fingerprint, the root that signs
+  now, which is the value for `dataplane.edge.joinCAFingerprint` in the data plane's Helm values. During a root
+  rotation, do not change a join pin that is already set; follow the order in
+  [certificates.md](../operations/certificates.md#rotating-the-internal-ca-root-by-hand). A data plane token is valid for
+  up to a year, so its page labels the pin as recorded when the token was created and repeats this caveat.
 
 The fingerprints are public, not secret. Unlike the token they stay visible on the token's page, with the same
 copy button. A token does not change when a root rotation happens after it was created. Tokens created by a

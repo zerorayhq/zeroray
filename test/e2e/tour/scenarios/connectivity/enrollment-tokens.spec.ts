@@ -8,20 +8,21 @@ feature('connectivity.enrollment-tokens', async ({ admin, name, step, cleanup })
   const group = await a.api.create<{ id: string }>('/ray-groups', { name: name('enroll-group') });
   cleanup('delete ray group', () => a.api.remove(`/ray-groups/${group.id}`));
   const description = name('enroll-token');
-  const { token, pinLine, pinCopyName } = await step(1, async () => {
+  const { token, pinLine, pinCopyName, detailPin } = await step(1, async () => {
     await a.ui.create('enrollment-tokens', { ray_group_id: group.id, description }, { token: true });
     // The dialog shows the ray setting for the CA pin next to the token (ADR-0094, #430).
     const pin = a.ui.page.getByTestId('ca-pin-ray');
     await expect(pin).toBeVisible();
     const pinLine = await pin.inputValue();
     const pinCopyName = (await a.ui.page.getByTestId('ca-pin-ray-copy').getAttribute('aria-label')) ?? '';
-    return { token: await a.ui.takeIssuedToken(), pinLine, pinCopyName };
+    const token = await a.ui.takeIssuedToken();
+    // The pin is public and stays on the token's page.
+    const detailPin = await a.ui.page.getByTestId('ca-pin-detail').innerText();
+    return { token, pinLine, pinCopyName, detailPin };
   });
   const id = a.ui.idFromUrl('enrollment-tokens');
   cleanup('delete enrollment token', () => a.api.remove(`/enrollment-tokens/${id}`));
   const stored = await a.api.get<{ state: string; use_count: number; ca_fingerprints?: string[] }>(`/enrollment-tokens/${id}`);
-  // The pin is public and stays on the token's page.
-  const detailPin = await a.ui.page.getByTestId('ca-pin-detail').innerText();
   await step(2, () => a.ui.deleteCurrent('enrollment-tokens'));
   await step('expect', async () => {
     expect(token.length).toBeGreaterThan(20);
