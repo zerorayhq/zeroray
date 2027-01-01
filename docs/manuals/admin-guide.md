@@ -311,7 +311,7 @@ selected so that you can copy it yourself):
   `ray-enrollment`. The single-node installer and the Kubernetes operator pass them to the rays they enroll.
 - **Data plane join**: the field **Join pin for the data plane** holds the first fingerprint, the root that signs
   now, which is the value for `dataplane.edge.joinCAFingerprint` in the data plane's Helm values. During a root
-  rotation, do not change a join pin that is already set; follow the order in
+  rotation, change the pin to the new root before the old root retires; see
   [certificates.md](../operations/certificates.md#rotating-the-internal-ca-root-by-hand). A data plane token is valid for
   up to a year, so its page labels the pin as recorded when the token was created and repeats this caveat.
 

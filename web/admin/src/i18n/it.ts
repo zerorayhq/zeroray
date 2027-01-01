@@ -468,9 +468,9 @@ export const it: Record<MessageKey, string> = {
   "caPin.ray.hint": "Passa questa riga al Ray come variabile d'ambiente, insieme al token. Una versione del Ray che supporta il pinning della CA si fida quindi solo di queste autorità di certificazione durante la registrazione. I valori sono pubblici, non segreti.",
   "caPin.ray.copy": "Copia il pin della CA per il Ray",
   "caPin.dataplane.label": "Pin di adesione per il piano dati",
-  "caPin.dataplane.hint": "L'impronta della radice che firma ora: impostala come dataplane.edge.joinCAFingerprint nei valori Helm del piano dati. Durante una rotazione della radice non modificare un pin già impostato; vedi docs/operations/certificates.md. È pubblica, non segreta.",
+  "caPin.dataplane.hint": "L'impronta della radice che firma ora: impostala come dataplane.edge.joinCAFingerprint nei valori Helm del piano dati. Durante una rotazione della radice, cambia il pin con quello della nuova radice prima che la vecchia radice venga ritirata; vedi docs/operations/certificates.md. È pubblica, non segreta.",
   "caPin.dataplane.copy": "Copia il pin di adesione",
-  "caPin.dataplane.rotation": "Durante una rotazione della radice non modificare un pin di adesione già impostato; vedi docs/operations/certificates.md.",
+  "caPin.dataplane.rotation": "Durante una rotazione della radice, cambia il pin di adesione con quello della nuova radice prima che la vecchia radice venga ritirata; vedi docs/operations/certificates.md.",
   "caPin.dataplane.recorded": "Pin di adesione (registrato alla creazione del token)",
 
   "group.online": "{online} di {total} online",
