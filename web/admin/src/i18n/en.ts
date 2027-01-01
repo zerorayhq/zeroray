@@ -468,9 +468,9 @@ export const en = {
   "caPin.ray.hint": "Pass this line to the ray as an environment variable, together with the token. A ray version that supports CA pinning then trusts only these certificate authorities when it enrolls. The values are public, not secret.",
   "caPin.ray.copy": "Copy the CA pin for the ray",
   "caPin.dataplane.label": "Join pin for the data plane",
-  "caPin.dataplane.hint": "The fingerprint of the root that signs now: set it as dataplane.edge.joinCAFingerprint in the data plane's Helm values. During a root rotation, do not change a pin that is already set; see docs/operations/certificates.md. It is public, not secret.",
+  "caPin.dataplane.hint": "The fingerprint of the root that signs now: set it as dataplane.edge.joinCAFingerprint in the data plane's Helm values. During a root rotation, change the pin to the new root before the old root retires; see docs/operations/certificates.md. It is public, not secret.",
   "caPin.dataplane.copy": "Copy the join pin",
-  "caPin.dataplane.rotation": "During a root rotation, do not change a join pin that is already set; see docs/operations/certificates.md.",
+  "caPin.dataplane.rotation": "During a root rotation, change the join pin to the new root before the old root retires; see docs/operations/certificates.md.",
   "caPin.dataplane.recorded": "Join pin (recorded when the token was created)",
 
   "group.online": "{online} of {total} online",

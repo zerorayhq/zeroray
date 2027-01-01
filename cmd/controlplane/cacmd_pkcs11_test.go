@@ -23,7 +23,7 @@ import (
 // caRow is one row of `controlplane pki ca-status`.
 type caRow struct{ id, phase, fingerprint, keyLabel string }
 
-// TestComponentCARotationCLI_FR_CRT_04 covers the operator commands of
+// TestComponentCARotationCLI_FR_CRT_04_FR_CRT_05 covers the operator commands of
 // ADR-0047 decision 6 (#42 item 4) against SoftHSM2 while a control plane
 // runs: `controlplane pki ca-status` lists the roots with the join pin
 // fingerprint; `rotate-ca` and `retire-ca` refuse without the operator and
@@ -34,7 +34,7 @@ type caRow struct{ id, phase, fingerprint, keyLabel string }
 // or with a wrong fingerprint, then retires it with the right one and
 // destroys its key in the token. Every step is audited with the operator
 // as actor and the reason. Run with make test-pkcs11.
-func TestComponentCARotationCLI_FR_CRT_04(t *testing.T) {
+func TestComponentCARotationCLI_FR_CRT_04_FR_CRT_05(t *testing.T) {
 	cfg := envelope.PKCS11Config{
 		ModulePath: os.Getenv("ZERORAY_TEST_PKCS11_MODULE"),
 		TokenLabel: os.Getenv("ZERORAY_TEST_PKCS11_TOKEN_LABEL"),

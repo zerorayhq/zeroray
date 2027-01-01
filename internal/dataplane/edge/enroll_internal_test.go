@@ -31,12 +31,12 @@ func (s enrollStub) Enroll(context.Context, *edgev1.EnrollRequest, ...grpc.CallO
 	return s.resp, nil
 }
 
-// TestEnrollRelaysRootRotations_NFR_SEC_03 covers ADR-0094 decision 1.3
+// TestEnrollRelaysRootRotations_NFR_SEC_03_FR_CRT_05 covers ADR-0094 decision 1.3
 // (FR-CON-02, NFR-SEC-03): the data plane relays each signed root rotation
 // of the Edge API enrollment response unchanged into IF-4
 // `EnrollResponse.root_rotations`, as base64url without padding of the
 // serialized SignedMessage, and leaves the property out when there is none.
-func TestEnrollRelaysRootRotations_NFR_SEC_03(t *testing.T) {
+func TestEnrollRelaysRootRotations_NFR_SEC_03_FR_CRT_05(t *testing.T) {
 	cur := fakes.NewComponentCA(t, "current")
 	next := fakes.NewComponentCA(t, "next")
 	now := time.Now()

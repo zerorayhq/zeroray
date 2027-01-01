@@ -498,13 +498,13 @@ func TestDriveRootFollowsStateDir_FR_ACC_05(t *testing.T) {
 	}
 }
 
-// TestPinnedEnrollmentEndToEnd_NFR_SEC_03 runs the ray binary against the
+// TestPinnedEnrollmentEndToEnd_NFR_SEC_03_FR_CRT_05 runs the ray binary against the
 // real tunnel server (ADR-0094, NFR-SEC-03, FR-CON-02, FR-CON-05): with
 // ZERORAY_ENROLLMENT_CA_FINGERPRINTS naming another root the enrollment is
 // refused for good; with the right one the ray enrolls, trusts only the
 // pinned root, takes a new root from a TrustUpdate the tunnel server relays
 // from the trust bundle, and stops for good on a signed ray revocation.
-func TestPinnedEnrollmentEndToEnd_NFR_SEC_03(t *testing.T) {
+func TestPinnedEnrollmentEndToEnd_NFR_SEC_03_FR_CRT_05(t *testing.T) {
 	echoPort := startEcho(t)
 	dp := startDataPlane(t, echoPort)
 

@@ -33,11 +33,11 @@ func (r *rotatingTrust) set(ms ...*commonv1.SignedMessage) {
 	r.rotations = ms
 }
 
-// TestRayRootRotationsInTrustBundle_NFR_SEC_03 covers the distribution of
+// TestRayRootRotationsInTrustBundle_NFR_SEC_03_FR_CRT_05 covers the distribution of
 // ADR-0094 decision 3.6: the snapshot carries TrustBundle.ray_root_rotations,
 // and a revision published after the list changed sends replace_trust_bundle
 // with the new list.
-func TestRayRootRotationsInTrustBundle_NFR_SEC_03(t *testing.T) {
+func TestRayRootRotationsInTrustBundle_NFR_SEC_03_FR_CRT_05(t *testing.T) {
 	trust := &rotatingTrust{}
 	published := &commonv1.SignedMessage{PayloadType: "zeroray.tunnel.v1.RootRotation", KeyId: "k1", Payload: []byte{1}}
 	trust.set(published)

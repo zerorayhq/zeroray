@@ -41,11 +41,11 @@ func trustUpdates(c *fakes.TunnelRay) []*tunnelv1.TrustUpdate {
 	return out
 }
 
-// TestTunnelDataPlaneContractRootRotations_NFR_SEC_03 runs the IF-3 data
+// TestTunnelDataPlaneContractRootRotations_NFR_SEC_03_FR_CRT_05 runs the IF-3 data
 // plane suite with root rotations in the trust bundle: a capable ray gets
 // them unchanged in a TrustUpdate before any ConfigUpdate or Revoke, a ray
 // without the capability gets none (ADR-0094 decision 3.6 and 3.8).
-func TestTunnelDataPlaneContractRootRotations_NFR_SEC_03(t *testing.T) {
+func TestTunnelDataPlaneContractRootRotations_NFR_SEC_03_FR_CRT_05(t *testing.T) {
 	id := fakes.ExampleHello().GetRayId()
 	f := newFixture(t, id)
 	cur, next := fakes.NewComponentCA(t, "current"), fakes.NewComponentCA(t, "next")
@@ -56,12 +56,12 @@ func TestTunnelDataPlaneContractRootRotations_NFR_SEC_03(t *testing.T) {
 	contracttest.RunTunnelDataPlane(t, contracttest.TunnelDataPlaneTarget{Dial: f.dial(id), RootRotations: f.rotations})
 }
 
-// TestTrustUpdateResentOnChange_NFR_SEC_03 covers ADR-0094 decision 3.6: a
+// TestTrustUpdateResentOnChange_NFR_SEC_03_FR_CRT_05 covers ADR-0094 decision 3.6: a
 // changed list of root rotations is relayed again to every capable ray,
 // before the ConfigUpdate of the same snapshot, an unchanged list is not
 // resent, and a ray without the capability never gets TrustUpdate
 // (NFR-OPS-01).
-func TestTrustUpdateResentOnChange_NFR_SEC_03(t *testing.T) {
+func TestTrustUpdateResentOnChange_NFR_SEC_03_FR_CRT_05(t *testing.T) {
 	capable, old := newID(t), newID(t)
 	f := newFixture(t, capable, old)
 	cur, next := fakes.NewComponentCA(t, "current"), fakes.NewComponentCA(t, "next")
@@ -105,14 +105,14 @@ func TestTrustUpdateResentOnChange_NFR_SEC_03(t *testing.T) {
 	}
 }
 
-// TestSnapshotDuringHandshake_NFR_SEC_03 covers a snapshot applied while a
+// TestSnapshotDuringHandshake_NFR_SEC_03_FR_CRT_05 covers a snapshot applied while a
 // handshake has sent its TrustUpdate and ConfigUpdate but has not
 // registered the tunnel yet, so ApplyConfig does not reach it (ADR-0094
 // decision 3.6, FR-CON-04): a changed list of root rotations is sent after
 // the registration and the configuration is sent again after it, even at a
 // revision the tunnel already queued, and a configuration that changed
 // without new rotations is sent too.
-func TestSnapshotDuringHandshake_NFR_SEC_03(t *testing.T) {
+func TestSnapshotDuringHandshake_NFR_SEC_03_FR_CRT_05(t *testing.T) {
 	cur, next := fakes.NewComponentCA(t, "current"), fakes.NewComponentCA(t, "next")
 	published := cur.RootRotation(next, tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_PUBLISHED, time.Now().Add(-time.Minute))
 	switched := cur.RootRotation(next, tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_SWITCHED, time.Now())

@@ -177,7 +177,7 @@ func bundleOf(t *testing.T, svc *pki.Service) *x509.CertPool {
 	return pool
 }
 
-// TestComponentCARotationEndToEnd_FR_CRT_04 is the control plane's end to
+// TestComponentCARotationEndToEnd_FR_CRT_04_FR_CRT_05 is the control plane's end to
 // end evidence for a planned component CA root rotation (#42 item 3,
 // ADR-0047, FR-CRT-04, NFR-HA-02) with lifetimes of seconds: two WS4 data
 // plane replicas renew over their edge links, the dialer replaces their
@@ -209,7 +209,7 @@ func bundleOf(t *testing.T, svc *pki.Service) *x509.CertPool {
 // pin anchors on the new root only. Ray tokens carry the live fingerprints,
 // and a ray holding only the old root also gets the new root from the
 // SWITCHED message alone.
-func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
+func TestComponentCARotationEndToEnd_FR_CRT_04_FR_CRT_05(t *testing.T) {
 	if edgeLinkCheckInterval < time.Minute {
 		t.Fatalf("check interval %v; this test needs the default", edgeLinkCheckInterval)
 	}
@@ -560,7 +560,7 @@ func TestComponentCARotationEndToEnd_FR_CRT_04(t *testing.T) {
 	}
 	// RETIRED verifies against the new root, so it is signed by the first
 	// signer key whose certificate comes from it, at the next signer
-	// rotation (pki TestRayRootRotationPlanned_NFR_SEC_03). Until then the
+	// rotation (pki TestRayRootRotationPlanned_NFR_SEC_03_FR_CRT_05). Until then the
 	// replica keeps listing the SWITCHED message, which still applies.
 	if _, err := f.svc.RotateSignerIfDue(ctx); err != nil {
 		t.Fatal(err)
