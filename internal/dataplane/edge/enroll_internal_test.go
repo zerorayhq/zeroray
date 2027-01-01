@@ -100,4 +100,44 @@ func TestEnrollRelaysRootRotations_NFR_SEC_03(t *testing.T) {
 			t.Error("root_rotations present without any rotation")
 		}
 	})
+	t.Run("at most eight, the newest by issued_at", func(t *testing.T) {
+		// Twelve rotations in scrambled issued_at order, plus one whose
+		// payload does not parse (counts as the oldest): the schema's
+		// maxItems is 8, so the eight newest are relayed in the order the
+		// control plane sent them.
+		offsets := []int{5, 11, 0, 7, 3, 9, 1, 10, 4, 8, 2, 6}
+		var many []*commonv1.SignedMessage
+		for _, o := range offsets {
+			many = append(many, cur.RootRotation(next, tunnelv1.RootRotationPhase_ROOT_ROTATION_PHASE_PUBLISHED, now.Add(time.Duration(o)*time.Minute)))
+		}
+		garbled := proto.Clone(many[0]).(*commonv1.SignedMessage)
+		garbled.Payload = []byte{0xff, 0xff, 0xff}
+		many = append([]*commonv1.SignedMessage{garbled}, many...)
+		var want []*commonv1.SignedMessage
+		for i, o := range offsets {
+			if o >= len(offsets)-maxRelayedRootRotations {
+				want = append(want, many[i+1])
+			}
+		}
+		var got []string
+		if err := json.Unmarshal(enroll(t, many)["root_rotations"], &got); err != nil {
+			t.Fatalf("root_rotations: %v", err)
+		}
+		if len(got) != maxRelayedRootRotations || len(want) != maxRelayedRootRotations {
+			t.Fatalf("%d root rotations relayed, want %d", len(got), maxRelayedRootRotations)
+		}
+		for i, s := range got {
+			raw, err := base64.RawURLEncoding.DecodeString(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := &commonv1.SignedMessage{}
+			if err := proto.Unmarshal(raw, m); err != nil {
+				t.Fatal(err)
+			}
+			if !proto.Equal(m, want[i]) {
+				t.Errorf("entry %d is not the %d-th newest rotation in the original order", i, i)
+			}
+		}
+	})
 }

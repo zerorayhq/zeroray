@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	enrollapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/enroll"
 	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
+	tunnelv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/tunnel/v1"
 	"github.com/zerorayhq/zeroray/internal/platform/logging"
 )
 
@@ -115,22 +117,62 @@ func (e *Edge) enrollRay(rw http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, out)
 }
 
+// Limits of IF-4 `EnrollResponse.root_rotations` (api/openapi/enroll.yaml):
+// at most maxRelayedRootRotations entries of at most maxRootRotationLen
+// characters each.
+const (
+	maxRelayedRootRotations = 8
+	maxRootRotationLen      = 1 << 20
+)
+
 // relayRootRotations encodes the signed root rotations of an Edge API
 // enrollment response for IF-4 `EnrollResponse.root_rotations`: each entry
 // unchanged, as base64url without padding of the serialized SignedMessage
-// (ADR-0094 decision 1.3). The data plane does not interpret them; the ray
+// (ADR-0094 decision 1.3). The data plane does not verify them; the ray
 // verifies each entry against the roots it pinned and skips entries that
-// fail, so an entry that cannot be serialized is logged and left out rather
-// than failing an enrollment whose token is already consumed.
+// fail, so an entry that cannot be serialized, or whose encoding exceeds the
+// schema's maxLength, is logged and left out rather than failing an
+// enrollment whose token is already consumed. The schema allows at most
+// eight entries: beyond that the newest by the RootRotation's issued_at are
+// kept (an entry whose payload does not parse counts as the oldest), since
+// the ray applies them in ascending issued_at order and only the latest
+// rotations can still move its anchors. The kept entries stay in the order
+// the control plane sent them.
 func (e *Edge) relayRootRotations(ms []*commonv1.SignedMessage) []string {
-	out := make([]string, 0, len(ms))
+	type entry struct {
+		enc    string
+		issued time.Time
+		pos    int
+	}
+	entries := make([]entry, 0, len(ms))
 	for _, m := range ms {
 		raw, err := proto.Marshal(m)
 		if err != nil {
 			e.logger.Warn("enrollment response: root rotation not relayable", "error", err)
 			continue
 		}
-		out = append(out, base64.RawURLEncoding.EncodeToString(raw))
+		enc := base64.RawURLEncoding.EncodeToString(raw)
+		if len(enc) > maxRootRotationLen {
+			e.logger.Warn("enrollment response: root rotation too large to relay", "bytes", len(raw))
+			continue
+		}
+		var issued time.Time
+		rr := &tunnelv1.RootRotation{}
+		if proto.Unmarshal(m.GetPayload(), rr) == nil && rr.GetIssuedAt() != nil {
+			issued = rr.GetIssuedAt().AsTime()
+		}
+		entries = append(entries, entry{enc: enc, issued: issued, pos: len(entries)})
+	}
+	if len(entries) > maxRelayedRootRotations {
+		e.logger.Warn("enrollment response: more root rotations than IF-4 allows, relaying the newest",
+			"count", len(entries), "relayed", maxRelayedRootRotations)
+		sort.SliceStable(entries, func(i, j int) bool { return entries[i].issued.After(entries[j].issued) })
+		entries = entries[:maxRelayedRootRotations]
+		sort.Slice(entries, func(i, j int) bool { return entries[i].pos < entries[j].pos })
+	}
+	out := make([]string, len(entries))
+	for i, en := range entries {
+		out[i] = en.enc
 	}
 	return out
 }
