@@ -328,13 +328,15 @@ func TestEdgeLinkRenewalWakesAtSignFrom_FR_CRT_05(t *testing.T) {
 	f := newLoopFixture(t, r1, r2)
 	f.enroll.issuer.Store(r2)
 	now := time.Now()
-	signs := now.Add(400 * time.Millisecond)
+	// The new root signs 2 s from now; the negative check runs well before
+	// that, so a loaded runner does not reach the target first.
+	signs := now.Add(2 * time.Second)
 	f.s.TrustBundleChanged(bundleOf([]*mtlstest.CA{r2, r1}, rotationMsg(t, r2, r1, published, signs.Add(-rootSwitchSkew), now)))
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(500 * time.Millisecond)
 	if n := f.enroll.calls.Load(); n != 0 {
 		t.Fatalf("%d renewals before the new root signs, want 0", n)
 	}
-	f.waitOn(t, r2, 5*time.Second)
+	f.waitOn(t, r2, 10*time.Second)
 	if time.Now().Before(signs) {
 		t.Fatal("renewed before sign_from plus the clock skew")
 	}
