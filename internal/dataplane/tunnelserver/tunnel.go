@@ -195,17 +195,15 @@ func (s *Server) serve(ctx context.Context, conn net.Conn, rayID, certSerial str
 	// unchanged), then its configuration: always after a changed list,
 	// because the ray may have refused the configuration it got while it
 	// lacked the new root and configRev would suppress the resend.
-	sent, ok := t.sendTrustList(s.rayRootRotations())
+	// Both run concurrently with ApplyConfig's jobs from here on: the list
+	// is read under trustMu, and sendConfigAgain never sends a revision
+	// older than one already queued.
+	sent, ok := t.sendTrustCurrent()
 	if !ok {
 		return errors.New("tunnelserver: TrustUpdate not written")
 	}
 	if cur := s.groupConfig(t.groupID); sent || !proto.Equal(cur, cfg) {
-		if sent {
-			t.mu.Lock()
-			t.configRev = 0
-			t.mu.Unlock()
-		}
-		t.sendConfig(cur)
+		t.sendConfigAgain(cur, sent)
 	}
 	initial, err := s.initialRevoke(hctx)
 	if err != nil {
@@ -343,6 +341,15 @@ func (t *tunnel) initialRevokeSent() bool {
 // differs from what the ray runs. The data plane reads the revision
 // only to avoid resending; the ray verifies the envelope.
 func (t *tunnel) sendConfig(sm *commonv1.SignedMessage) {
+	t.sendConfigAgain(sm, false)
+}
+
+// sendConfigAgain is sendConfig; with force it also sends a revision equal
+// to the one last queued, for a ray that may have refused it while it
+// lacked the root it is signed under. It never sends a revision older than
+// the one last queued: the ray applies only the newest revision, and a
+// concurrent sender may already have queued a newer one.
+func (t *tunnel) sendConfigAgain(sm *commonv1.SignedMessage, force bool) {
 	if sm == nil {
 		return
 	}
@@ -352,7 +359,7 @@ func (t *tunnel) sendConfig(sm *commonv1.SignedMessage) {
 		return
 	}
 	t.mu.Lock()
-	if cfg.GetRevision() == t.configRev && t.configRev != 0 {
+	if t.configRev != 0 && (cfg.GetRevision() < t.configRev || (cfg.GetRevision() == t.configRev && !force)) {
 		t.mu.Unlock()
 		return
 	}
@@ -382,14 +389,20 @@ func (t *tunnel) sendConfig(sm *commonv1.SignedMessage) {
 // An empty list is never sent. It returns false when the write failed and
 // the tunnel was closed.
 func (t *tunnel) sendTrust() bool {
+	_, ok := t.sendTrustCurrent()
+	return ok
+}
+
+// sendTrustCurrent is sendTrust that also reports whether a TrustUpdate
+// went out.
+func (t *tunnel) sendTrustCurrent() (sent, ok bool) {
 	if !t.trustCapable {
-		return true
+		return false, true
 	}
 	t.trustMu.Lock()
 	defer t.trustMu.Unlock()
 	// Read under trustMu, so the newest list is always the last one sent.
-	_, ok := t.sendTrustLocked(t.s.rayRootRotations())
-	return ok
+	return t.sendTrustLocked(t.s.rayRootRotations())
 }
 
 // sendTrustList is sendTrust with a given list, for the handshake, which

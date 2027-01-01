@@ -181,6 +181,50 @@ func TestSnapshotDuringHandshake_NFR_SEC_03(t *testing.T) {
 	})
 }
 
+// TestConfigResendNeverOlder_FR_CON_04 covers the configuration sends that
+// run concurrently after a tunnel registers (ADR-0094 decision 3.6): a
+// forced resend repeats the revision last queued, but no send, forced or
+// not, queues a revision older than one already sent.
+func TestConfigResendNeverOlder_FR_CON_04(t *testing.T) {
+	id := newID(t)
+	f := newFixture(t, id)
+	c := f.connect(t, id)
+	c.WaitFor(wait, func(m *tunnelv1.ControlMessage) bool { return m.GetConfigUpdate() != nil && configRevision(t, m) == 7 })
+	older := f.config
+	f.config = f.pki.Sign(t, f.pki.Config(9, f.group))
+	f.apply(nil)
+	c.WaitFor(wait, func(m *tunnelv1.ControlMessage) bool { return m.GetConfigUpdate() != nil && configRevision(t, m) == 9 })
+	ts := f.s.tunnelsSnapshot()
+	if len(ts) != 1 {
+		t.Fatalf("%d tunnels, want 1", len(ts))
+	}
+	tun := ts[0]
+	tun.sendConfigAgain(older, true)
+	tun.sendConfig(older)
+	tun.sendConfig(f.config) // equal, not forced: not resent
+	tun.sendConfigAgain(f.config, true)
+	var revs []uint64
+	waitUntil(t, func() bool {
+		revs = revs[:0]
+		for _, m := range c.Received() {
+			if m.GetConfigUpdate() != nil {
+				revs = append(revs, configRevision(t, m))
+			}
+		}
+		return len(revs) >= 3
+	})
+	time.Sleep(100 * time.Millisecond)
+	revs = revs[:0]
+	for _, m := range c.Received() {
+		if m.GetConfigUpdate() != nil {
+			revs = append(revs, configRevision(t, m))
+		}
+	}
+	if !slices.Equal(revs, []uint64{7, 9, 9}) {
+		t.Fatalf("configuration revisions sent %v, want [7 9 9] (no older revision, one forced resend)", revs)
+	}
+}
+
 // waitUntil polls cond for up to wait.
 func waitUntil(t *testing.T, cond func() bool) {
 	t.Helper()
