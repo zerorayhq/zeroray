@@ -40,8 +40,12 @@ type TunnelDataPlane struct {
 	mu      sync.Mutex
 	tunnels []*DataPlaneTunnel
 	pending []*DataPlaneTunnel // completed handshakes not yet returned by WaitTunnel
-	arrived chan struct{}
-	tunnelN int
+	// sessions holds every session, also those still in the handshake,
+	// so that the cleanup closes them all; stopped is set by the cleanup.
+	sessions []*yamux.Session
+	stopped  bool
+	arrived  chan struct{}
+	tunnelN  int
 	// rotations are sent in a TrustUpdate after HelloAck (ADR-0094).
 	rotations []*commonv1.SignedMessage
 }
@@ -71,8 +75,9 @@ func StartTunnelDataPlane(t testing.TB) *TunnelDataPlane {
 	t.Cleanup(func() {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		for _, tun := range f.tunnels {
-			_ = tun.session.Close()
+		f.stopped = true
+		for _, session := range f.sessions {
+			_ = session.Close()
 		}
 	})
 	return f
@@ -98,7 +103,9 @@ func (f *TunnelDataPlane) SetRootRotations(rotations []*commonv1.SignedMessage) 
 }
 
 // Tunnels returns every tunnel that completed the handshake, open or
-// closed, in arrival order.
+// closed, in arrival order. A tunnel is listed only after the fake has
+// written HelloAck and, when it sends one, the TrustUpdate, so a new entry
+// means the ray has been sent everything the handshake carries.
 func (f *TunnelDataPlane) Tunnels() []*DataPlaneTunnel {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -141,6 +148,14 @@ func (f *TunnelDataPlane) serve(conn net.Conn) {
 		_ = conn.Close()
 		return
 	}
+	f.mu.Lock()
+	if f.stopped {
+		f.mu.Unlock()
+		_ = session.Close()
+		return
+	}
+	f.sessions = append(f.sessions, session)
+	f.mu.Unlock()
 	control, err := session.Accept()
 	if err != nil {
 		_ = session.Close()
@@ -172,7 +187,6 @@ func (f *TunnelDataPlane) serve(conn net.Conn) {
 		session: session, control: control,
 		notify: make(chan struct{}, 1), done: make(chan struct{}),
 	}
-	f.tunnels = append(f.tunnels, tun)
 	f.mu.Unlock()
 	ack := &tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_HelloAck{HelloAck: &tunnelv1.HelloAck{
 		SelectedVersion:   tunnelframe.ProtocolVersion,
@@ -197,6 +211,7 @@ func (f *TunnelDataPlane) serve(conn net.Conn) {
 		}
 	}
 	f.mu.Lock()
+	f.tunnels = append(f.tunnels, tun)
 	f.pending = append(f.pending, tun)
 	f.mu.Unlock()
 	select {
