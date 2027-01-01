@@ -274,8 +274,10 @@ func deniedLocation(base, reason, original string) string {
 // bytes, one whose path is under the reserved prefix /.zeroray/, and one
 // whose path starts with "//" once dot segments are removed as a browser
 // removes them ("/.//evil.example" would load "//evil.example"). The
-// reserved check looks at the path as sent and percent-decoded, so
-// "/x/../.zeroray/logout" and "/%2Ezeroray/logout" are refused, while an
+// reserved check looks at the path as sent and percent-decoded, and at the
+// path the edge routes: the escaped path with dot segments removed (what the
+// browser loads), then decoded. So "/x/../.zeroray/logout",
+// "/%2Ezeroray/logout" and "/./%2Ezeroray%2F%2e%2e" are refused, while an
 // encoded "/%2F%2Fevil.example" stays a path on this host.
 // Anything refused becomes "/".
 //
@@ -297,8 +299,13 @@ func deniedReturnTo(rt string) string {
 		return "/"
 	}
 	// The browser loads the escaped path with its dot segments removed; the
-	// edge routes the decoded path.
-	if strings.HasPrefix(removeDotSegments(u.EscapedPath()), "//") {
+	// edge routes that path decoded, so "/./%2Ezeroray%2F%2e%2e" would
+	// reach the reserved handler as "/.zeroray/..".
+	loaded := removeDotSegments(u.EscapedPath())
+	if strings.HasPrefix(loaded, "//") {
+		return "/"
+	}
+	if routed, err := url.PathUnescape(loaded); err != nil || strings.HasPrefix(routed, reservedPrefix) {
 		return "/"
 	}
 	for _, p := range []string{u.EscapedPath(), u.Path} {

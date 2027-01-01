@@ -75,6 +75,7 @@ test("FR-POL-05: the denied page keeps a same-host return_to (ADR-0094 item 4)",
   assert.equal(appHostReturnTo("/ok#frag"), "/ok");
   assert.equal(appHostReturnTo("/%2F%2Fevil.example"), "/%2F%2Fevil.example");
   assert.equal(appHostReturnTo("/.zeroray-ish/page"), "/.zeroray-ish/page");
+  assert.equal(appHostReturnTo("/./%2Ezeroray-not%2Fx"), "/%2Ezeroray-not%2Fx");
   assert.equal(appHostReturnTo("/" + "a".repeat(2047)), "/" + "a".repeat(2047));
 });
 
@@ -105,6 +106,11 @@ test("FR-POL-05, FR-IDN-05: the denied page refuses a return_to that leaves the 
     "/a/%2E%2E/.zeroray/login",
     "/./.zeroray/login",
     "/.//evil.example",
+    "/./%2Ezeroray%2F%2e%2e",
+    "/./%2ezeroray%2flogout",
+    "/a/../%2Ezeroray%2Fdenied",
+    "/%2e/%2Ezeroray%2F",
+    "/a/%2e%2e/%2Ezeroray%2Fauth?ticket=x",
     "/a/..//evil.example",
     "/%2e//evil.example",
     "/" + "a".repeat(2048),
