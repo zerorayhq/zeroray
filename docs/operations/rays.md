@@ -77,10 +77,9 @@ configuration is needed.
    ZERORAY_SERVER_CA_FILE=./dataplane-ca.crt docker compose -f compose.yaml -f compose.server-ca.yaml up -d
    ```
 
-   The other settings of the ray binary (tunnel count, drain timeout, host name, CA fingerprints;
+   The other settings of the ray binary (tunnel count, drain timeout, host name;
    [`cmd/ray/README.md`](../../cmd/ray/README.md#configuration)) are not in the shipped `compose.yaml`; add them
-   under `environment:` in a Compose override file of your own, for example
-   `ZERORAY_ENROLLMENT_CA_FINGERPRINTS: "<fingerprints from step 2>"`.
+   under `environment:` in a Compose override file of your own, for example `ZERORAY_RAY_HOSTNAME: "ray-a"`.
    Without `ZERORAY_RAY_HOSTNAME` (or a Compose `hostname:`) the ray reports the container's host name, which is
    the short container ID, so set a recognisable name there.
 4. **Check.** `GET $ADMIN/rays?ray_group_id=<group id>` lists the ray as `online` with its host name,
