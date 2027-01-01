@@ -10,8 +10,10 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	enrollapi "github.com/zerorayhq/zeroray/api/gen/go/openapi/enroll"
+	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
 	"github.com/zerorayhq/zeroray/internal/platform/logging"
 )
@@ -98,7 +100,7 @@ func (e *Edge) enrollRay(rw http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, enrollProblem(err, false))
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{
+	out := map[string]any{
 		"ray_id":           resp.GetRayId(),
 		"ray_group_id":     resp.GetRayGroupId(),
 		"certificate_pem":  resp.GetCertificatePem(),
@@ -106,7 +108,31 @@ func (e *Edge) enrollRay(rw http.ResponseWriter, r *http.Request) {
 		"tunnel_endpoints": resp.GetTunnelEndpoints(),
 		"not_after":        rfc3339(resp.GetNotAfter()),
 		"renew_after":      rfc3339(resp.GetRenewAfter()),
-	})
+	}
+	if rotations := e.relayRootRotations(resp.GetRootRotations()); len(rotations) > 0 {
+		out["root_rotations"] = rotations
+	}
+	writeJSON(w, http.StatusCreated, out)
+}
+
+// relayRootRotations encodes the signed root rotations of an Edge API
+// enrollment response for IF-4 `EnrollResponse.root_rotations`: each entry
+// unchanged, as base64url without padding of the serialized SignedMessage
+// (ADR-0094 decision 1.3). The data plane does not interpret them; the ray
+// verifies each entry against the roots it pinned and skips entries that
+// fail, so an entry that cannot be serialized is logged and left out rather
+// than failing an enrollment whose token is already consumed.
+func (e *Edge) relayRootRotations(ms []*commonv1.SignedMessage) []string {
+	out := make([]string, 0, len(ms))
+	for _, m := range ms {
+		raw, err := proto.Marshal(m)
+		if err != nil {
+			e.logger.Warn("enrollment response: root rotation not relayable", "error", err)
+			continue
+		}
+		out = append(out, base64.RawURLEncoding.EncodeToString(raw))
+	}
+	return out
 }
 
 func (e *Edge) renewRay(rw http.ResponseWriter, r *http.Request) {
