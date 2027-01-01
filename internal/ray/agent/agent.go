@@ -30,14 +30,16 @@ import (
 
 	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
 	tunnelv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/tunnel/v1"
+	"github.com/zerorayhq/zeroray/internal/contracts/raytrust"
 	"github.com/zerorayhq/zeroray/internal/contracts/tunnelframe"
 	"github.com/zerorayhq/zeroray/internal/platform/metrics"
 	"github.com/zerorayhq/zeroray/internal/platform/mtls"
 	"github.com/zerorayhq/zeroray/internal/ray/tunnelclient"
 )
 
-// Capabilities this ray always announces in Hello.
-var Capabilities = []string{"stream.tcp"}
+// Capabilities this ray always announces in Hello: TCP streams and
+// TrustUpdate with signed root rotations (raytrust.Capability, ADR-0094).
+var Capabilities = []string{"stream.tcp", raytrust.Capability}
 
 // CapabilityRemote is announced in Hello when Options.Remote is set
 // (IF-7 section 3, ADR-0029).
@@ -158,7 +160,8 @@ func (a *Agent) SetEventSink(fn func([]*commonv1.AuditRecord)) {
 // StartDrain stops accepting new streams (section 5.5).
 func (a *Agent) StartDrain() { a.draining.Store(true) }
 
-// Revoked reports whether the data plane revoked this ray.
+// Revoked reports whether this ray was revoked by a verified, signed ray
+// revocation.
 func (a *Agent) Revoked() bool { return a.revoked.Load() }
 
 // OpenStreams returns the number of open data streams (load).
@@ -206,20 +209,88 @@ func (a *Agent) HandleConfig(t *tunnelclient.Tunnel, u *tunnelv1.ConfigUpdate) {
 }
 
 // HandleRevoke implements tunnelclient.Handler: it adds the entries to the
-// revocation list and closes running streams whose grant they cover.
+// revocation list and closes running streams whose grant they cover. The
+// ray revocation itself (ray_revoked) is decided by ConfirmRayRevocation.
 func (a *Agent) HandleRevoke(t *tunnelclient.Tunnel, r *tunnelv1.Revoke) {
 	if err := a.o.Revocations.Apply(r, a.o.Now()); err != nil {
 		a.log.Warn("malformed revocation entry", "tunnel_id", t.ID, "error", err)
 	}
-	if r.GetRayRevoked() {
-		a.revoked.Store(true)
-		if err := a.o.State.MarkRevoked(); err != nil {
-			a.log.Error("cannot record ray revocation", "error", err)
-		}
-		a.closeStreams(tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_REVOKED, func(*stream) bool { return true })
-		return
-	}
 	a.closeStreams(tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_REVOKED, func(s *stream) bool { return a.o.Revocations.Covers(s.claims) })
+}
+
+// ConfirmRayRevocation implements tunnelclient.Handler (FR-CON-05,
+// ADR-0094 decision 2.4): it verifies a signed RayRevocation against the
+// trust anchors with raytrust.VerifyRayRevocation, the signer chain
+// validated at the message's issued_at. Only a verified one writes the
+// persistent revoked marker, closes every stream and stops the ray; a data
+// plane alone cannot revoke the ray for good (NFR-SEC-03).
+func (a *Agent) ConfirmRayRevocation(m *commonv1.SignedMessage) bool {
+	if a.revoked.Load() {
+		return true
+	}
+	if m == nil {
+		return false // the tunnel client logs the unsigned revocation
+	}
+	anchors := a.o.State.Anchors()
+	if anchors == nil {
+		return false
+	}
+	roots, err := anchors.Certificates()
+	if err != nil {
+		a.log.Error("trust anchors unreadable", "error", err)
+		return false
+	}
+	rev, err := raytrust.VerifyRayRevocation(m, a.o.State.Identity().RayID, roots, a.o.Now())
+	if err != nil {
+		a.log.Warn("signed ray revocation refused; only its tunnel ends", "error", err)
+		return false
+	}
+	// The marker first: a crash after it still keeps the ray stopped.
+	if err := a.o.State.MarkRevoked(); err != nil {
+		a.log.Error("cannot record ray revocation", "error", err)
+	}
+	a.revoked.Store(true)
+	a.log.Warn("ray revoked by the control plane", "revoked_at", rev.GetRevokedAt().AsTime(), "issued_at", rev.GetIssuedAt().AsTime())
+	a.closeStreams(tunnelv1.StreamRejectCode_STREAM_REJECT_CODE_REVOKED, func(*stream) bool { return true })
+	return true
+}
+
+// MaxTrustUpdateRotations bounds the root rotations of one TrustUpdate the
+// ray applies; entries beyond it, in the order received, are ignored. The
+// control plane lists only the rotations of the current and the previous
+// root, so a longer list comes from a faulty or hostile data plane and
+// would only cost signature checks.
+const MaxTrustUpdateRotations = 64
+
+// HandleTrustUpdate implements tunnelclient.Handler (ADR-0094 decision 3):
+// it applies the signed root rotations to the trust anchors, which are
+// persisted before they are used. Entries that fail are logged and skipped;
+// none of them closes the tunnel. An entry endorsed by a root the ray does
+// not hold is expected (a rotation of another installation's history, or
+// one the ray already moved past) and logged at Debug only; invalid entries
+// and failed signatures are logged as warnings.
+func (a *Agent) HandleTrustUpdate(t *tunnelclient.Tunnel, u *tunnelv1.TrustUpdate) {
+	ms := u.GetRootRotations()
+	if len(ms) > MaxTrustUpdateRotations {
+		a.log.Warn("TrustUpdate holds more root rotations than the ray applies; the rest are ignored",
+			"tunnel_id", t.ID, "count", len(ms), "applied", MaxTrustUpdateRotations)
+		ms = ms[:MaxTrustUpdateRotations]
+	}
+	changed, errs := a.o.State.ApplyRootRotations(ms, a.o.Now())
+	for _, err := range errs {
+		switch {
+		case errors.Is(err, raytrust.ErrStale):
+			// A TrustUpdate repeats the whole list on every tunnel.
+			continue
+		case errors.Is(err, raytrust.ErrUnknownRoot):
+			a.log.Debug("root rotation skipped", "tunnel_id", t.ID, "error", err)
+		default:
+			a.log.Warn("root rotation skipped", "tunnel_id", t.ID, "error", err)
+		}
+	}
+	if changed {
+		a.log.Info("trust anchors updated by a signed root rotation", "tunnel_id", t.ID, "anchors", a.o.State.Anchors().Fingerprints())
+	}
 }
 
 func (a *Agent) closeStreams(why tunnelv1.StreamRejectCode, match func(*stream) bool) {
@@ -807,7 +878,7 @@ func (s *State) Reset() error {
 		}
 	}
 	s.mu.Lock()
-	s.id, s.cert, s.ca, s.caPEM, s.cred = nil, nil, nil, nil, map[string]*ecdh.PrivateKey{}
+	s.id, s.cert, s.anchors, s.ca, s.cred = nil, nil, nil, nil, map[string]*ecdh.PrivateKey{}
 	s.mu.Unlock()
 	return errors.Join(errs...)
 }

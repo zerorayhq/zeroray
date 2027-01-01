@@ -16,7 +16,10 @@
 #     environment, never the command line) in the Compose project
 #     zeroray-ray-<name>, next to its own sample web target target-web:8080
 #     (deploy/ci/e2e-ray.sh, no remote-access targets). <name> must be
-#     run-scoped (uxt-...).
+#     run-scoped (uxt-...). With UXT_KIT_CA_FINGERPRINTS (the token's
+#     ca_fingerprints, comma separated; public) the ray gets them as
+#     ZERORAY_ENROLLMENT_CA_FINGERPRINTS and pins them at enrollment
+#     (kit/compose.pin.yaml, ADR-0094).
 #   k3d-hook.sh ray-target-host <name>
 #     Prints the host name of that ray's sample web target, the name that
 #     target (traefik/whoami) puts in its answers as "Hostname:", so that an
@@ -146,8 +149,14 @@ ray() {
   case "$verb" in
     start)
       [[ -n "${UXT_KIT_ENROLLMENT_TOKEN:-}" ]] || hook_die "ray-start needs UXT_KIT_ENROLLMENT_TOKEN"
+      local pin=${UXT_KIT_CA_FINGERPRINTS:-} files=''
+      if [[ -n "$pin" ]]; then
+        [[ "$pin" =~ ^[0-9a-f]{64}(,[0-9a-f]{64})?$ ]] || hook_die "UXT_KIT_CA_FINGERPRINTS must be one or two lower-case hex SHA-256 values, comma separated"
+        files="$here/compose.pin.yaml"
+      fi
       ZERORAY_E2E_ENROLLMENT_TOKEN=$UXT_KIT_ENROLLMENT_TOKEN ZERORAY_E2E_RAY_NAME=$name REMOTE_TARGETS=0 \
-        ZERORAY_E2E_RAY_COMPOSE_FILES='' with_tail "$root/deploy/ci/e2e-ray.sh" start \
+        ZERORAY_ENROLLMENT_CA_FINGERPRINTS=$pin ZERORAY_E2E_RAY_COMPOSE_FILES=$files \
+        with_tail "$root/deploy/ci/e2e-ray.sh" start \
         || hook_die "could not start ray $name"
       echo "ray $name started"
       ;;

@@ -14,7 +14,8 @@ match the Compose file in `deploy/ray/` (agreed with WS12 on #38):
 | --- | --- | --- |
 | `ZERORAY_ENROLLMENT_DATAPLANE_URL` | required | Tunnel host, `https://tunnel.<base-domain>`. |
 | `ZERORAY_ENROLLMENT_TOKEN` | | One-time token; needed only for the first start. Environment or `_FILE` only. |
-| `ZERORAY_STATE_DIR` | `/var/lib/zeroray/ray` | Key, certificate, CA bundle and configuration, and the per-grant RDP drives in `drive/` (removed at session end and at start, ADR-0064). Mount a volume; the image creates it owned by UID 65532. |
+| `ZERORAY_ENROLLMENT_CA_FINGERPRINTS` | | The token's CA fingerprints (`ca_fingerprints` of the enrollment token in the Admin API): one or two lower-case hex SHA-256 values of component CA roots, separated by commas or spaces. When set, the ray pins them at enrollment (see Lifecycle, step 1). Public, not secret; read only at enrollment. |
+| `ZERORAY_STATE_DIR` | `/var/lib/zeroray/ray` | Key, certificate, trust anchors and configuration, and the per-grant RDP drives in `drive/` (removed at session end and at start, ADR-0064). Mount a volume; the image creates it owned by UID 65532. |
 | `ZERORAY_RAY_SERVER_CA_FILE` | | Extra CA certificates for the tunnel host certificate (development installations without a public certificate). |
 | `ZERORAY_RAY_TUNNELS` | `2` | Tunnels kept open. The ray spreads them over the data plane replicas: a tunnel that reaches a replica another tunnel of the ray already holds is redialed (ADR-0080). |
 | `ZERORAY_RAY_DRAIN_TIMEOUT` | `30s` | Drain period on SIGTERM when the configuration sets none. |
@@ -25,14 +26,34 @@ match the Compose file in `deploy/ray/` (agreed with WS12 on #38):
 ## Lifecycle
 
 1. First start: the ray generates an ECDSA P-256 key and a credential key, posts the CSR with the
-   token to `/enroll/v1/enroll`, and stores the certificate (30 days) in the state directory.
+   token to `/enroll/v1/enroll`, and stores the certificate (30 days) in the state directory. It also stores its
+   **trust anchors**, the component CA roots it verifies signed configurations, remote parameters, ray
+   revocations and root rotations against (`anchors.json`, with a PEM copy in `ca.pem`; ADR-0094). The data plane
+   relays the enrollment response, so:
+   - With `ZERORAY_ENROLLMENT_CA_FINGERPRINTS` the ray keeps only the roots of the returned CA bundle whose
+     fingerprint is pinned, applies the signed root rotations of the response (`root_rotations`) against them,
+     and accepts the issued certificate only if it chains to the result. A response without a pinned root, or
+     with a certificate from another root, is refused for good (`enrollment refused`): the control plane
+     consumed the token when it issued the certificate, so the ray cannot retry with it; create a new token.
+     After an emergency CA rotation an older data plane does not relay `root_rotations`, so a pinned ray whose
+     token predates the switch refuses the response and its token is used up. Upgrade the data plane, then
+     create a new token (it lists the current roots) and enroll again with its fingerprints.
+   - Without it the ray trusts every root of the bundle on first use, as rays built before ADR-0094 do.
+   A state written by an older ray has only `ca.pem`; its certificates become the trust anchors.
 2. It opens its tunnels to the endpoints returned at enrollment, receives its signed configuration and the
-   revocation list, and reports health and target probes every 10 seconds. A tunnel whose HelloAck names
+   revocation list, and reports health and target probes every 10 seconds. It announces the capability
+   `trust.root-rotation`, so the data plane first sends a `TrustUpdate` with the control-plane-signed root
+   rotations of the component CA, if any. The ray applies each one that verifies against a root it already
+   holds (a new root is added on publish or switch, dropped on withdrawal, and old roots are pruned at
+   retirement), writes the anchors to the state directory before it uses them, and logs and skips the others.
+   A ray that was offline during a CA rotation's publish window catches up this way at its next connect,
+   without a new enrollment (ADR-0094 decision 3). A tunnel whose HelloAck names
    a replica that another tunnel of the ray already holds is closed and redialed, up to 4 times in a
    row; after that it is kept and moved later, make-before-break, once another replica answers
    (checked every 30 seconds, doubling up to 10 minutes; ADR-0080).
 3. From two thirds of the certificate lifetime it renews through `/enroll/v1/renew`; established streams
-   continue on the old certificate. The renewed certificate must chain to the CA from enrollment. After a
+   continue on the old certificate. The renewed certificate must chain to the current trust anchors; a relayed
+   renewal never changes them. After a
    renewal the tunnels are rotated make-before-break: each slot opens a tunnel with the new certificate, then
    the old tunnel gets `Drain` and closes once its last stream ended (at the latest at the old certificate's
    expiry). A stream counts as ended when its handler returns, not at a half-close. A tunnel whose handshake
@@ -69,7 +90,12 @@ match the Compose file in `deploy/ray/` (agreed with WS12 on #38):
    this way is logged with its grant `jti`. Remote sessions get the same grace (the gateway accepts the
    signed parameters for the same extra time).
 6. On SIGTERM it drains: no new streams, running ones until the drain timeout.
-7. A revoked ray stops and does not reconnect; start it with a new token to enroll it again.
+7. A revoked ray stops and does not reconnect; start it with a new token to enroll it again. The ray stops for
+   good only on a control-plane-signed ray revocation that verifies against its trust anchors (in `Revoke` or in
+   the `CLOSE_CODE_REVOKED` close of a refused handshake); then it writes the `revoked` marker in the state
+   directory. A `ray_revoked` or `CLOSE_CODE_REVOKED` without a verified signature is a claim of that data plane
+   only: the ray ends that tunnel, keeps its other tunnels and its identity, and reconnects with backoff. A data
+   plane that really refuses the ray keeps refusing it, so it serves no traffic either way (ADR-0094 decision 2).
 
 ## Run
 
@@ -81,4 +107,4 @@ docker run -d --name zeroray-ray \
   <ray image>
 ```
 
-Design notes: ADR-0003, ADR-0010 and ADR-0015.
+Design notes: ADR-0003, ADR-0010, ADR-0015 and ADR-0094.

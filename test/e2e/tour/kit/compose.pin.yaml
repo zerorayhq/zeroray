@@ -1,0 +1,9 @@
+# Addition to the ray's Compose project for the feature tour kit (ADR-0061,
+# ADR-0094): passes the enrollment token's CA fingerprints to the ray, which
+# pins them at enrollment (connectivity.ray-pinned-enrollment). k3d-hook.sh
+# ray-start adds it when UXT_KIT_CA_FINGERPRINTS is set. The fingerprints are
+# public, not secret. A test fixture only.
+services:
+  ray:
+    environment:
+      ZERORAY_ENROLLMENT_CA_FINGERPRINTS: ${ZERORAY_ENROLLMENT_CA_FINGERPRINTS:?set ZERORAY_ENROLLMENT_CA_FINGERPRINTS}

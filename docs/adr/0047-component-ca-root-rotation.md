@@ -177,8 +177,10 @@ or automatic rotation:
 
 Enrolling a ray again inside the publish window avoids all of this, because the enrollment response carries both
 roots, and such a ray renews onto the new root after the switch. A ray that was not enrolled again has to enroll
-before its old certificate expires. The end-to-end test pins this behaviour: the agent refuses the post-switch
-renewal of a ray enrolled before the rotation and accepts it for a ray enrolled again inside the publish window.
+before its old certificate expires. The end-to-end test pins this behaviour for a ray that applies no signed root
+rotation: the agent refuses its post-switch renewal and accepts it for a ray enrolled again inside the publish
+window. (Since issue #428 the same test also shows a ray enrolled before the rotation renewing onto the new root
+after applying the signed rotations; see the amendment on signed root rotation below.)
 The fix is #26 item 3 (#52 item 3 in the former tracker), a signed root rotation message on IF-3. It needs a
 contract change, so the gap is recorded here and no WS1 workaround was added. The automatic start is 1 year before
 a 10-year root expires, so this is not urgent for new installations. Until #26 item 3 lands, operators plan a
@@ -236,4 +238,13 @@ rotation's `retire_after`, outside the leaves that decision 4 counts), and signs
 `TestComponentCARotationEndToEnd_FR_CRT_04`). One consequence of decision 3.2 that the list above leaves implicit:
 `RETIRED` verifies against the new root, so after a forced retirement right after an emergency rotation it is
 listed only once a signing key has a certificate from the new root (the next signing key rotation); the `SWITCHED`
-message stays listed until then. The ray side is #428; until it lands, gap 1 stands for every ray.
+message stays listed until then.
+
+**Status (issue #428).** Implemented on the ray and tunnel server side (WS5): the ray pins
+`ZERORAY_ENROLLMENT_CA_FINGERPRINTS` at enrollment, announces `trust.root-rotation`, applies `TrustUpdate` to its
+persisted anchors, and checks renewals against them; the tunnel server relays the list and the signed revocations.
+`TestComponentCARotationEndToEnd_FR_CRT_04` now shows a ray enrolled before the rotation applying the `PUBLISHED` and
+`SWITCHED` messages and renewing onto the new root after the switch without a new enrollment, while a ray that applies
+no rotation (as rays built before ADR-0094) still refuses its post-switch renewal. Gap 1 is therefore closed for rays
+of this release that connect at least once between publish and the end of their certificate's life; rays built
+before ADR-0094 still need re-enrollment inside the publish window.

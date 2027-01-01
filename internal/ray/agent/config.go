@@ -274,5 +274,22 @@ func writeFileAtomic(path string, data []byte) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	// The rename is durable only once the directory entry is on disk.
+	return syncDir(dir)
+}
+
+// syncDir fsyncs a directory, so that a rename into it survives a crash.
+func syncDir(dir string) error {
+	d, err := os.Open(dir) // #nosec G304 -- the ray's own state directory
+	if err != nil {
+		return fmt.Errorf("agent: sync %s: %w", dir, err)
+	}
+	if err := d.Sync(); err != nil {
+		_ = d.Close()
+		return fmt.Errorf("agent: sync %s: %w", dir, err)
+	}
+	return d.Close()
 }
