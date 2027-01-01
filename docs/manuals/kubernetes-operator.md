@@ -300,8 +300,9 @@ What the operator creates, all owned by the RayGroup:
   (`spec.rays.storage`, 64Mi by default), deleted on scale-down and with the RayGroup;
 - a Secret `web-ray-enrollment` with one single-use enrollment token per pod that has not enrolled yet (one hour
   by default, `rays.enrollmentTokenLifetime`); a used token's key is emptied. With a control plane that reports
-  the token's CA fingerprints (ADR-0094), the key `<pod>.ca-fingerprints` holds them and the pods pin them at
-  enrollment (`ZERORAY_ENROLLMENT_CA_FINGERPRINTS_FILE`), so a data plane cannot give a new ray another CA;
+  the token's CA fingerprints (ADR-0094), the key `<pod>.ca-fingerprints` holds them next to the token (then in
+  `<pod>.token`), and rays that support CA pinning (ADR-0094) pin them at enrollment
+  (`ZERORAY_ENROLLMENT_CA_FINGERPRINTS_FILE`), so a data plane cannot give a new ray another CA;
 - a headless Service `web-ray`, and a NetworkPolicy `web-ray` that admits no ingress and allows egress only to the
   cluster DNS, the data plane (`rays.networkPolicy.dataPlane`) and pods of the RayGroup's own namespace.
 

@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -695,12 +696,25 @@ func rayEnv(sts *appsv1.StatefulSet) map[string]string {
 	return env
 }
 
+// wantPinnedTemplate fails unless the pods read their token from the
+// pinned key and the CA fingerprints file.
+func wantPinnedTemplate(t *testing.T, sts *appsv1.StatefulSet) {
+	t.Helper()
+	env := rayEnv(sts)
+	if env["ZERORAY_ENROLLMENT_CA_FINGERPRINTS_FILE"] != "/etc/zeroray/enrollment/$(POD_NAME).ca-fingerprints" ||
+		env["ZERORAY_ENROLLMENT_TOKEN_FILE"] != "/etc/zeroray/enrollment/$(POD_NAME).token" || !templatePinned(&sts.Spec.Template) {
+		t.Fatalf("ray env %v, want the pinned token key and the CA fingerprints file", env)
+	}
+}
+
 // TestInClusterRays_CAFingerprintsPinned_FR_ADM_08_NFR_SEC_03: the operator
 // writes each token's ca_fingerprints next to it in the enrollment Secret
 // and the pods read them as ZERORAY_ENROLLMENT_CA_FINGERPRINTS (in its
 // _FILE form), so an in-cluster ray pins the component CA at enrollment
-// (ADR-0094 decision 1.2, issue 430). Once pinned, every ordinal has a key,
-// empty for a token without fingerprints, and a removed ordinal loses it.
+// (ADR-0094 decision 1.2, issue 430). A pinned group keeps its tokens under
+// <pod>.token and leaves <pod> empty. Once pinned, every ordinal has its
+// keys, empty for a token without fingerprints, and a removed ordinal loses
+// them.
 func TestInClusterRays_CAFingerprintsPinned_FR_ADM_08_NFR_SEC_03(t *testing.T) {
 	h := rayHarness(t)
 	h.api.caFingerprints = []any{testFingerprintA, testFingerprintB}
@@ -712,28 +726,26 @@ func TestInClusterRays_CAFingerprintsPinned_FR_ADM_08_NFR_SEC_03(t *testing.T) {
 		if got := string(keys[pod+".ca-fingerprints"]); got != testFingerprintA+","+testFingerprintB {
 			t.Fatalf("%s fingerprints %q", pod, got)
 		}
-		if len(keys[pod]) == 0 {
-			t.Fatalf("%s has no token", pod)
+		if v, ok := keys[pod]; len(keys[pod+".token"]) == 0 || !ok || len(v) != 0 {
+			t.Fatalf("%s: token under the pinned key %v, unpinned key present %v and empty %v", pod, len(keys[pod+".token"]) > 0, ok, len(v) == 0)
 		}
 	}
 	sts := h.statefulSet(rg)
-	if got := rayEnv(sts)["ZERORAY_ENROLLMENT_CA_FINGERPRINTS_FILE"]; got != "/etc/zeroray/enrollment/$(POD_NAME).ca-fingerprints" {
-		t.Fatalf("ZERORAY_ENROLLMENT_CA_FINGERPRINTS_FILE %q", got)
-	}
-	if sts.Annotations[annotationSpecHash] != hashOf(sts.Spec.Template) {
+	wantPinnedTemplate(t, sts)
+	hash := sts.Annotations[annotationSpecHash]
+	if hash != hashOf(sts.Spec.Template) {
 		t.Fatal("the spec hash does not cover the pinned template")
 	}
-	hash := sts.Annotations[annotationSpecHash]
 
 	// Enrolled rays keep their (public) fingerprints; nothing changes.
 	h.pvc(rg, 0, "pvc-0")
 	h.pvc(rg, 1, "pvc-1")
-	h.api.enroll(string(keys["web-ray-0"]), "web-ray-0")
-	h.api.enroll(string(keys["web-ray-1"]), "web-ray-1")
+	h.api.enroll(string(keys["web-ray-0.token"]), "web-ray-0")
+	h.api.enroll(string(keys["web-ray-1.token"]), "web-ray-1")
 	h.mustReconcile(rg)
 	wantCond(t, rg, v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
 	keys = h.secretKeys(rg)
-	if len(keys["web-ray-0"]) != 0 || string(keys["web-ray-0.ca-fingerprints"]) != testFingerprintA+","+testFingerprintB {
+	if len(keys["web-ray-0.token"]) != 0 || string(keys["web-ray-0.ca-fingerprints"]) != testFingerprintA+","+testFingerprintB {
 		t.Fatal("enrolled ordinal: token not removed or fingerprints lost")
 	}
 
@@ -745,7 +757,7 @@ func TestInClusterRays_CAFingerprintsPinned_FR_ADM_08_NFR_SEC_03(t *testing.T) {
 	h.update(rg)
 	h.mustReconcile(rg)
 	keys = h.secretKeys(rg)
-	if v, ok := keys["web-ray-2.ca-fingerprints"]; !ok || len(v) != 0 || len(keys["web-ray-2"]) == 0 {
+	if v, ok := keys["web-ray-2.ca-fingerprints"]; !ok || len(v) != 0 || len(keys["web-ray-2.token"]) == 0 {
 		t.Fatalf("ordinal 2: fingerprints key present %v, length %d", ok, len(v))
 	}
 	if got := h.statefulSet(rg).Annotations[annotationSpecHash]; got != hash {
@@ -757,13 +769,8 @@ func TestInClusterRays_CAFingerprintsPinned_FR_ADM_08_NFR_SEC_03(t *testing.T) {
 	h.update(rg)
 	h.mustReconcile(rg)
 	keys = h.secretKeys(rg)
-	for _, k := range []string{"web-ray-1", "web-ray-1.ca-fingerprints", "web-ray-2", "web-ray-2.ca-fingerprints"} {
-		if _, ok := keys[k]; ok {
-			t.Fatalf("removed ordinal keeps Secret key %s", k)
-		}
-	}
-	if len(keys) != 2 {
-		t.Fatalf("Secret has %d keys, want web-ray-0 and its fingerprints", len(keys))
+	if len(keys) != 3 || keys["web-ray-0"] == nil || keys["web-ray-0.token"] == nil || keys["web-ray-0.ca-fingerprints"] == nil {
+		t.Fatalf("Secret has %d keys, want the three of web-ray-0", len(keys))
 	}
 	h.noTokenLeak(rg, h.events())
 }
@@ -782,8 +789,7 @@ func TestInClusterRays_NoCAFingerprintsNoChurn_FR_ADM_08_NFR_SEC_03(t *testing.T
 	if len(keys) != 1 {
 		t.Fatalf("Secret has %d keys, want only the token", len(keys))
 	}
-	sts := h.statefulSet(rg)
-	if _, ok := rayEnv(sts)["ZERORAY_ENROLLMENT_CA_FINGERPRINTS_FILE"]; ok {
+	if templatePinned(&h.statefulSet(rg).Spec.Template) {
 		t.Fatal("pods read CA fingerprints that no token has")
 	}
 	h.pvc(rg, 0, "pvc-0")
@@ -800,21 +806,105 @@ func TestInClusterRays_NoCAFingerprintsNoChurn_FR_ADM_08_NFR_SEC_03(t *testing.T
 	if len(h.secretKeys(rg)) != 1 {
 		t.Fatal("fingerprints were written without a new token")
 	}
+}
 
-	// The next token pins: the template gains the variable once.
-	rg.Spec.Rays.Replicas = 2
+// TestInClusterRays_PinnedTokenOnlyForPinnedPods_FR_ADM_08_NFR_SEC_03: the
+// first token with fingerprints for a running StatefulSet never reaches a
+// pod of the old, unpinned template, even one that restarts before the
+// pinned template rolls out: old pods read only <pod>, which the operator
+// empties, and the token goes to <pod>.token, which only the pinned
+// template reads. An unpinned token still outstanding for another ordinal
+// is revoked and replaced by a pinned one.
+func TestInClusterRays_PinnedTokenOnlyForPinnedPods_FR_ADM_08_NFR_SEC_03(t *testing.T) {
+	h := rayHarness(t)
+	rg := inClusterGroup("web", 2)
+	h.create(rg)
+	h.mustReconcile(rg)
+	keys := h.secretKeys(rg)
+	h.pvc(rg, 0, "pvc-0")
+	h.api.enroll(string(keys["web-ray-0"]), "web-ray-0")
+	h.mustReconcile(rg)
+	oldTemplate := rayEnv(h.statefulSet(rg))["ZERORAY_ENROLLMENT_TOKEN_FILE"]
+	unpinned := record(t, rg, 1).TokenID
+	if oldTemplate != "/etc/zeroray/enrollment/$(POD_NAME)" || unpinned == "" || len(h.secretKeys(rg)["web-ray-1"]) == 0 {
+		t.Fatal("test setup: ordinal 1 should wait with an unpinned token")
+	}
+
+	// The control plane gains ca_fingerprints; a scale-up issues the first
+	// token with them.
+	h.api.caFingerprints = []any{testFingerprintA}
+	rg.Spec.Rays.Replicas = 3
 	h.update(rg)
 	h.mustReconcile(rg)
 	keys = h.secretKeys(rg)
-	if string(keys["web-ray-1.ca-fingerprints"]) != testFingerprintA {
-		t.Fatalf("ordinal 1 fingerprints %q", keys["web-ray-1.ca-fingerprints"])
+	// What a pod of the old template reads: every <pod> key is empty.
+	for _, pod := range []string{"web-ray-0", "web-ray-1", "web-ray-2"} {
+		if v, ok := keys[pod]; !ok || len(v) != 0 {
+			t.Fatalf("%s: the key the unpinned template reads holds a token or is missing", pod)
+		}
 	}
-	if v, ok := keys["web-ray-0.ca-fingerprints"]; !ok || len(v) != 0 {
-		t.Fatal("ordinal 0 has no empty fingerprints key, its pod could not start")
+	if string(keys["web-ray-2.ca-fingerprints"]) != testFingerprintA || len(keys["web-ray-2.token"]) == 0 {
+		t.Fatal("ordinal 2: no pinned token with its fingerprints")
 	}
-	if _, ok := rayEnv(h.statefulSet(rg))["ZERORAY_ENROLLMENT_CA_FINGERPRINTS_FILE"]; !ok {
-		t.Fatal("pods do not read the CA fingerprints")
+	if v, ok := keys["web-ray-0.ca-fingerprints"]; !ok || len(v) != 0 || keys["web-ray-0.token"] == nil {
+		t.Fatal("ordinal 0 lacks its empty pinned keys, its pod could not start from the pinned template")
 	}
+	wantPinnedTemplate(t, h.statefulSet(rg))
+	// The emptied unpinned token is replaced at the next poll.
+	h.mustReconcile(rg)
+	keys = h.secretKeys(rg)
+	if st := h.api.obj(collTokens, unpinned)["state"]; st != "revoked" {
+		t.Fatalf("the unpinned token of ordinal 1 is %v, want revoked", st)
+	}
+	rec := record(t, rg, 1)
+	if rec.TokenID == unpinned || rec.TokenID == "" || string(keys["web-ray-1.ca-fingerprints"]) != testFingerprintA ||
+		len(keys["web-ray-1.token"]) == 0 {
+		t.Fatalf("ordinal 1 %+v: no pinned replacement token", rec)
+	}
+	if h.api.obj(collTokens, rec.TokenID)["ca_fingerprints"] == nil {
+		t.Fatal("the replacement token has no fingerprints")
+	}
+	h.noTokenLeak(rg, h.events())
+}
+
+// TestInClusterRays_MalformedCAFingerprintsRevoked_FR_ADM_08_NFR_SEC_03: a
+// token response whose ca_fingerprints break the Admin API schema is
+// revoked, leaves no key in the Secret and is reported as APIError. The
+// fake validates its own responses, so the response is changed on the
+// way to the operator.
+func TestInClusterRays_MalformedCAFingerprintsRevoked_FR_ADM_08_NFR_SEC_03(t *testing.T) {
+	h := rayHarness(t)
+	h.api.mutate = func(r *http.Request, body object) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/enrollment-tokens") {
+			body["ca_fingerprints"] = []any{"NOT-A-FINGERPRINT"}
+		}
+	}
+	rg := inClusterGroup("web", 1)
+	h.create(rg)
+	if _, err := h.reconcile(rg); err != nil {
+		t.Fatal(err)
+	}
+	wantCond(t, rg, v1alpha1.ConditionSynced, metav1.ConditionFalse, v1alpha1.ReasonAPIError)
+	if rec := record(t, rg, 0); rec.TokenID != "" || rec.State != rayStatePending {
+		t.Fatalf("status.rays %+v", rec)
+	}
+	h.api.mu.Lock()
+	n := len(h.api.tokenValues)
+	for id := range h.api.tokenValues {
+		if st := h.api.store[collTokens][id]["state"]; st != "revoked" {
+			t.Errorf("token state %v, want revoked", st)
+		}
+	}
+	h.api.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("%d tokens created, want 1", n)
+	}
+	var sec corev1.Secret
+	err := h.k8s.Get(context.Background(), types.NamespacedName{Namespace: "team-a", Name: "web-ray-enrollment"}, &sec)
+	if err == nil && (len(sec.Data["web-ray-0"]) != 0 || sec.Data["web-ray-0.ca-fingerprints"] != nil) {
+		t.Fatal("the Secret holds the token or fingerprints of the malformed response")
+	}
+	h.noTokenLeak(rg, h.events())
 }
 
 // TestTokenCAFingerprints_FR_ADM_08_NFR_SEC_03: ca_fingerprints outside

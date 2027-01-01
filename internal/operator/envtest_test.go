@@ -334,7 +334,7 @@ func TestInClusterRaysEnvtest_FR_ADM_08_FR_CON_01_NFR_SEC_03(t *testing.T) {
 	var sec corev1.Secret
 	eventually(t, "enrollment token in the Secret", func() bool {
 		err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "edge-ray-enrollment"}, &sec)
-		return err == nil && len(sec.Data["edge-ray-0"]) > 0
+		return err == nil && len(sec.Data["edge-ray-0.token"]) > 0
 	})
 	if got := string(sec.Data["edge-ray-0.ca-fingerprints"]); got != testFingerprintA {
 		t.Fatalf("CA fingerprints in the Secret %q (NFR-SEC-03)", got)
@@ -353,9 +353,7 @@ func TestInClusterRaysEnvtest_FR_ADM_08_FR_CON_01_NFR_SEC_03(t *testing.T) {
 	eventually(t, "headless Service", func() bool {
 		return c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "edge-ray"}, &svc) == nil
 	})
-	if rayEnv(&sts)["ZERORAY_ENROLLMENT_CA_FINGERPRINTS_FILE"] != "/etc/zeroray/enrollment/$(POD_NAME).ca-fingerprints" {
-		t.Fatalf("ray env %v: no CA fingerprints file (NFR-SEC-03)", rayEnv(&sts))
-	}
+	wantPinnedTemplate(t, &sts)
 	if svc.Spec.ClusterIP != corev1.ClusterIPNone || sts.Spec.ServiceName != "edge-ray" {
 		t.Fatalf("Service clusterIP %q, StatefulSet serviceName %q", svc.Spec.ClusterIP, sts.Spec.ServiceName)
 	}
@@ -363,7 +361,7 @@ func TestInClusterRaysEnvtest_FR_ADM_08_FR_CON_01_NFR_SEC_03(t *testing.T) {
 		metav1.GetControllerOf(&svc) == nil {
 		t.Fatal("objects without the RayGroup as controller")
 	}
-	fa.enroll(string(sec.Data["edge-ray-0"]), "edge-ray-0")
+	fa.enroll(string(sec.Data["edge-ray-0.token"]), "edge-ray-0")
 	get := func() *v1alpha1.RayGroup {
 		var o v1alpha1.RayGroup
 		_ = c.Get(ctx, client.ObjectKeyFromObject(rg), &o)
@@ -376,7 +374,7 @@ func TestInClusterRaysEnvtest_FR_ADM_08_FR_CON_01_NFR_SEC_03(t *testing.T) {
 	})
 	eventually(t, "used token removed from the Secret", func() bool {
 		err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "edge-ray-enrollment"}, &sec)
-		v, ok := sec.Data["edge-ray-0"]
+		v, ok := sec.Data["edge-ray-0.token"]
 		return err == nil && ok && len(v) == 0
 	})
 	// A StatefulSet deleted elsewhere is put back.

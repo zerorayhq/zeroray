@@ -104,7 +104,7 @@ the RayGroup and carry the label `zeroray.io/ray-group: <name>`:
 | Object | Name | Content |
 | --- | --- | --- |
 | StatefulSet | `<name>-ray` | Pods `<name>-ray-<ordinal>` (`serviceName: <name>-ray`), started in parallel, with the pod security settings of `ray.yaml` (non-root, read-only root file system, no capabilities, no ServiceAccount token). One identity volume per pod (`state-<pod>`, `spec.rays.storage`, 64Mi by default), deleted on scale-down and with the StatefulSet. |
-| Secret | `<name>-ray-enrollment` | Key `<pod name>`: the pod's enrollment token while one is outstanding, otherwise the empty string. The pod reads it through `ZERORAY_ENROLLMENT_TOKEN_FILE=/etc/zeroray/enrollment/$(POD_NAME)`; the ray image is unchanged. Key `<pod name>.ca-fingerprints`: the CA fingerprints of the pod's last token (`ca_fingerprints`, comma-separated, public; see below). |
+| Secret | `<name>-ray-enrollment` | Key `<pod name>`: the pod's enrollment token while one is outstanding, otherwise the empty string. The pod reads it through `ZERORAY_ENROLLMENT_TOKEN_FILE=/etc/zeroray/enrollment/$(POD_NAME)`; the operator needs no special ray image. Once the RayGroup is pinned (see below), the token is in `<pod name>.token` instead, `<pod name>` stays empty, and `<pod name>.ca-fingerprints` holds the CA fingerprints of the pod's last token (`ca_fingerprints`, comma-separated, public). |
 | Service | `<name>-ray` | Headless (`clusterIP: None`) and without ports: the Service that governs the StatefulSet. A ray accepts no connection. |
 | NetworkPolicy | `<name>-ray` | No ingress. Egress only to the cluster DNS, to the data plane's tunnel endpoint (`operator.rays.network_policy`) and to pods of the RayGroup's own namespace, where the Applications that publish through the group are. NetworkPolicies are additive: a target in another namespace needs a NetworkPolicy of your own that selects the ray pods. |
 
@@ -121,17 +121,23 @@ token is revoked and replaced once it expires, or when its key is missing from t
 in that Secret, never in logs, Events or the status.
 
 **CA pinning (ADR-0094, NFR-SEC-03).** When the token response carries `ca_fingerprints`, the operator writes
-them to the key `<pod name>.ca-fingerprints` next to the token, and the pods read them through
-`ZERORAY_ENROLLMENT_CA_FINGERPRINTS_FILE=/etc/zeroray/enrollment/$(POD_NAME).ca-fingerprints`: the ray keeps
-only the pinned component CA roots of the enrollment response, so a data plane cannot hand it another CA. A
-control plane from before ADR-0094 returns no fingerprints: then the Secret has no such key, the StatefulSet
-gets no variable and the rays enroll as before (trust on first use). The variable is added to the pod template
-only when the first token with fingerprints is issued (a scale-up or a replaced ray), which rolls the pods of
-that RayGroup once; an operator upgrade alone, or a control plane upgrade while every ray is enrolled, changes
-no StatefulSet. From then on every ordinal has the key, empty for a token without fingerprints (no pin), and
-the key stays after enrollment, because the ray reads it only at enrollment. A token response whose
-`ca_fingerprints` do not match the Admin API schema is revoked and reported as `APIError`. Rays built before
-ADR-0094 ignore the variable.
+them to the key `<pod name>.ca-fingerprints` and the token to `<pod name>.token`. The pods read them through
+`ZERORAY_ENROLLMENT_CA_FINGERPRINTS_FILE=/etc/zeroray/enrollment/$(POD_NAME).ca-fingerprints` and
+`ZERORAY_ENROLLMENT_TOKEN_FILE=/etc/zeroray/enrollment/$(POD_NAME).token`. A ray that supports CA pinning (the
+ray side of ADR-0094) then keeps only the pinned component CA roots of the enrollment response, so a data plane
+cannot hand it another CA; older ray images ignore the fingerprints variable and enroll as before.
+
+A control plane from before ADR-0094 returns no fingerprints: then the Secret has no such keys, the
+StatefulSet is unchanged and the rays enroll as before (trust on first use). The pod template changes only
+when the first token with fingerprints is issued (a scale-up or a replaced ray), which rolls the pods of that
+RayGroup once; an operator upgrade alone, or a control plane upgrade while every ray is enrolled, changes no
+StatefulSet. The separate token key closes the gap of that rollout: pods of the old template read only
+`<pod name>`, which the operator empties from then on, so a pod that restarts before the rollout reaches it
+cannot enroll unpinned with a token meant to be pinned. A token still waiting in `<pod name>` at that moment
+is revoked and replaced by a pinned one. From then on every ordinal has both keys, the fingerprints empty for
+a token without them (no pin); they stay after enrollment, because the ray reads them only at enrollment. A
+token response whose `ca_fingerprints` do not match the Admin API schema is revoked and reported as
+`APIError`; the controller's backoff spaces out the retries.
 
 - **Scale-down** shrinks the StatefulSet first, then revokes (`POST /rays/{id}:revoke`) and deletes the ray of
   each removed ordinal and revokes its unused token. `replicas: 0` or no `spec.rays` removes the StatefulSet
