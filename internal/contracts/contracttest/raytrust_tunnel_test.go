@@ -129,7 +129,7 @@ func (r *refRay) serve(ctx context.Context, c *fakes.TunnelRay) {
 
 // TestRayTrustChecksAgainstReferenceRay runs RunTunnelRay with the ADR-0094
 // checks against refRay (NFR-SEC-03, FR-CON-05).
-func TestRayTrustChecksAgainstReferenceRay_NFR_SEC_03(t *testing.T) {
+func TestRayTrustChecksAgainstReferenceRay_NFR_SEC_03_FR_CRT_05(t *testing.T) {
 	ca := fakes.NewComponentCA(t, "root A")
 	var mu sync.Mutex
 	var last *refRay

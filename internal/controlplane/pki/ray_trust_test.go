@@ -231,12 +231,12 @@ func certsFromPEM(t *testing.T, s string) []*x509.Certificate {
 	}
 }
 
-// TestEnrollmentAfterEmergencyRotation_NFR_SEC_03 covers ADR-0094 decision
+// TestEnrollmentAfterEmergencyRotation_NFR_SEC_03_FR_CRT_05 covers ADR-0094 decision
 // 1.3: a ray token created before an emergency rotation pins only the old
 // root; the enrollment response carries the emergency SWITCHED message,
 // signed under the old root, so the pinned ray accepts a certificate from
 // the emergency root.
-func TestEnrollmentAfterEmergencyRotation_NFR_SEC_03(t *testing.T) {
+func TestEnrollmentAfterEmergencyRotation_NFR_SEC_03_FR_CRT_05(t *testing.T) {
 	e := newEnv(t, shortLifetimes)
 	cas, _ := e.s.ComponentCAs(e.ctx)
 	tok, secret := mustToken(t, e, TokenKindRay, newGroup(t), time.Hour)
@@ -353,7 +353,7 @@ func TestSignedRayRevocation_FR_CON_05(t *testing.T) {
 	}
 }
 
-// TestRayRootRotationPlanned_NFR_SEC_03 covers ADR-0094 decision 3 through
+// TestRayRootRotationPlanned_NFR_SEC_03_FR_CRT_05 covers ADR-0094 decision 3 through
 // a planned rotation: PUBLISHED under the old root, SWITCHED under an
 // endorsement certificate from the old root once the signer key's own
 // certificate comes from the new root, RETIRED under the new root with the
@@ -361,7 +361,7 @@ func TestSignedRayRevocation_FR_CON_05(t *testing.T) {
 // after the retirement. A ray that holds only the old root and missed the
 // publish window catches up after the switch; the endorsement certificates
 // expire by retire_after and do not hold the old root back.
-func TestRayRootRotationPlanned_NFR_SEC_03(t *testing.T) {
+func TestRayRootRotationPlanned_NFR_SEC_03_FR_CRT_05(t *testing.T) {
 	e := newEnv(t, shortLifetimes)
 	cas, _ := e.s.ComponentCAs(e.ctx)
 	oldRoot := cas[0]
@@ -542,14 +542,14 @@ func TestRayRootRotationPlanned_NFR_SEC_03(t *testing.T) {
 	}
 }
 
-// TestRayRootRotationEmergency_NFR_SEC_03 covers ADR-0094 decisions 3.2 and
+// TestRayRootRotationEmergency_NFR_SEC_03_FR_CRT_05 covers ADR-0094 decisions 3.2 and
 // 3.3 with ADR-0047 decision 7: an emergency rotation that supersedes a
 // published root lists the emergency root as SWITCHED (emergency) and the
 // published root as WITHDRAWN, both under the old root; the forced
 // retirement lists RETIRED under the emergency root once a signer key has a
 // certificate from it, and WITHDRAWN stops when no key can sign it. The
 // forced retirement is not blocked by endorsement certificates.
-func TestRayRootRotationEmergency_NFR_SEC_03(t *testing.T) {
+func TestRayRootRotationEmergency_NFR_SEC_03_FR_CRT_05(t *testing.T) {
 	e := newEnv(t, shortLifetimes)
 	cas, _ := e.s.ComponentCAs(e.ctx)
 	oldRoot := cas[0]
@@ -631,12 +631,12 @@ func TestRayRootRotationEmergency_NFR_SEC_03(t *testing.T) {
 	}
 }
 
-// TestRayRootRotationForcedRetireBeforeSignerRotation_NFR_SEC_03: a forced
+// TestRayRootRotationForcedRetireBeforeSignerRotation_NFR_SEC_03_FR_CRT_05: a forced
 // retirement right after an emergency rotation lists RETIRED only once a
 // signer key has a certificate from the emergency root (the next signer
 // rotation); endorsement certificates come only from a previous root
 // (ADR-0094 decision 3.2).
-func TestRayRootRotationForcedRetireBeforeSignerRotation_NFR_SEC_03(t *testing.T) {
+func TestRayRootRotationForcedRetireBeforeSignerRotation_NFR_SEC_03_FR_CRT_05(t *testing.T) {
 	e := newEnv(t, shortLifetimes)
 	cas, _ := e.s.ComponentCAs(e.ctx)
 	em, err := e.s.RotateComponentCA(e.ctx, emergencyOpts)
@@ -668,10 +668,10 @@ func TestRayRootRotationForcedRetireBeforeSignerRotation_NFR_SEC_03(t *testing.T
 	}
 }
 
-// TestRayRootRotationFailureIsolated_NFR_SEC_03: a rotation whose message
+// TestRayRootRotationFailureIsolated_NFR_SEC_03_FR_CRT_05: a rotation whose message
 // cannot be signed (its endorsing root's token key is gone) keeps its stored
 // message listed, and the other rotations are still signed.
-func TestRayRootRotationFailureIsolated_NFR_SEC_03(t *testing.T) {
+func TestRayRootRotationFailureIsolated_NFR_SEC_03_FR_CRT_05(t *testing.T) {
 	e := newEnv(t, shortLifetimes)
 	cas, _ := e.s.ComponentCAs(e.ctx)
 	a := cas[0]
@@ -715,12 +715,12 @@ func TestRayRootRotationFailureIsolated_NFR_SEC_03(t *testing.T) {
 	}
 }
 
-// TestRayRootRotationReadsDoNotSign_NFR_SEC_03 covers the distribution rule
+// TestRayRootRotationReadsDoNotSign_NFR_SEC_03_FR_CRT_05 covers the distribution rule
 // behind ADR-0094 decision 3.6: the trust bundle, the enrollment response
 // and every other reader only read the stored messages; a time-based change
 // (here the switch at sign_from) is signed by the signer job, which then
 // publishes a revision, even when the trust bundle was read first.
-func TestRayRootRotationReadsDoNotSign_NFR_SEC_03(t *testing.T) {
+func TestRayRootRotationReadsDoNotSign_NFR_SEC_03_FR_CRT_05(t *testing.T) {
 	e := newEnv(t, shortLifetimes)
 	newRoot, err := e.s.RotateComponentCA(e.ctx, RotateCAOptions{})
 	if err != nil {
@@ -786,10 +786,10 @@ func TestRayRootRotationReadsDoNotSign_NFR_SEC_03(t *testing.T) {
 	}
 }
 
-// TestRayRootRotationIssuedAtMonotonic_NFR_SEC_03: a message signed again
+// TestRayRootRotationIssuedAtMonotonic_NFR_SEC_03_FR_CRT_05: a message signed again
 // never has an issued_at at or before the stored one, even when the stored
 // one came from a replica whose clock ran ahead (ADR-0094 decision 3.4).
-func TestRayRootRotationIssuedAtMonotonic_NFR_SEC_03(t *testing.T) {
+func TestRayRootRotationIssuedAtMonotonic_NFR_SEC_03_FR_CRT_05(t *testing.T) {
 	e := newEnv(t, shortLifetimes)
 	newRoot, err := e.s.RotateComponentCA(e.ctx, RotateCAOptions{})
 	if err != nil {
@@ -809,10 +809,10 @@ func TestRayRootRotationIssuedAtMonotonic_NFR_SEC_03(t *testing.T) {
 	}
 }
 
-// TestRayRootRotationConcurrentReplicas_NFR_SEC_03: two control plane
+// TestRayRootRotationConcurrentReplicas_NFR_SEC_03_FR_CRT_05: two control plane
 // replicas refresh at once on one database; the lock lets one sign, both
 // end with the same message, and the signer key gets one endorsement.
-func TestRayRootRotationConcurrentReplicas_NFR_SEC_03(t *testing.T) {
+func TestRayRootRotationConcurrentReplicas_NFR_SEC_03_FR_CRT_05(t *testing.T) {
 	e := newEnv(t, shortLifetimes)
 	other, err := New(e.s.cfg, Deps{DB: e.db, Keys: e.keys, Audit: e.audit, Notifier: e.notify, Now: e.clock.Now})
 	if err != nil {
@@ -860,10 +860,10 @@ func TestRayRootRotationConcurrentReplicas_NFR_SEC_03(t *testing.T) {
 	}
 }
 
-// TestRootEndorsementWindow_NFR_SEC_03 covers the limits of ADR-0094
+// TestRootEndorsementWindow_NFR_SEC_03_FR_CRT_05 covers the limits of ADR-0094
 // decision 3.2: no endorsement certificate before the switch, only for the
 // active signer key, and none from the rotation's retire_after on.
-func TestRootEndorsementWindow_NFR_SEC_03(t *testing.T) {
+func TestRootEndorsementWindow_NFR_SEC_03_FR_CRT_05(t *testing.T) {
 	e := newEnv(t, shortLifetimes)
 	if _, err := e.s.RotateComponentCA(e.ctx, RotateCAOptions{}); err != nil {
 		t.Fatal(err)
@@ -938,11 +938,11 @@ func TestRootEndorsementWindow_NFR_SEC_03(t *testing.T) {
 	}
 }
 
-// TestRayRootRotationInfersMissingLink_NFR_SEC_03: a root written without
+// TestRayRootRotationInfersMissingLink_NFR_SEC_03_FR_CRT_05: a root written without
 // a rotation link (by a replica of the previous release during a rolling
 // upgrade) gets its previous root by the rule of migration 0038, and its
 // rotation is listed.
-func TestRayRootRotationInfersMissingLink_NFR_SEC_03(t *testing.T) {
+func TestRayRootRotationInfersMissingLink_NFR_SEC_03_FR_CRT_05(t *testing.T) {
 	e := newEnv(t, shortLifetimes)
 	cas, _ := e.s.ComponentCAs(e.ctx)
 	e.clock.Add(time.Minute)

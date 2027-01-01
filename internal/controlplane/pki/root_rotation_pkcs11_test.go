@@ -11,11 +11,11 @@ import (
 	"github.com/zerorayhq/zeroray/internal/platform/mtls"
 )
 
-// TestComponentCARootRotationSoftHSM2 rotates the component CA root in a
+// TestComponentCARootRotationSoftHSM2_FR_CRT_04_FR_CRT_05 rotates the component CA root in a
 // SoftHSM2 token (FR-CRT-04, ADR-0047): the new root key is a sensitive,
 // non-extractable token key, and retiring the old root destroys its key in
 // the token.
-func TestComponentCARootRotationSoftHSM2(t *testing.T) {
+func TestComponentCARootRotationSoftHSM2_FR_CRT_04_FR_CRT_05(t *testing.T) {
 	ks := openTokenStore(t)
 	e := newEnv(t, shortLifetimes, func(c *Config, d *Deps) {
 		c.AllowSoftwareKeys = false
@@ -55,12 +55,12 @@ func TestComponentCARootRotationSoftHSM2(t *testing.T) {
 	enrollRay(t, e)
 }
 
-// TestRayRootRotationSoftHSM2_FR_CRT_04 signs the RootRotation messages of
+// TestRayRootRotationSoftHSM2_FR_CRT_04_FR_CRT_05 signs the RootRotation messages of
 // ADR-0094 with keys in a SoftHSM2 token (FR-CRT-04, NFR-SEC-03): the
 // previous root's token key issues the endorsement certificate for the
 // signer key after the switch, the signer's token key signs the message,
 // and a ray holding only the old root applies it.
-func TestRayRootRotationSoftHSM2_FR_CRT_04(t *testing.T) {
+func TestRayRootRotationSoftHSM2_FR_CRT_04_FR_CRT_05(t *testing.T) {
 	ks := openTokenStore(t)
 	e := newEnv(t, shortLifetimes, func(c *Config, d *Deps) {
 		c.AllowSoftwareKeys = false

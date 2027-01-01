@@ -100,7 +100,7 @@ func verifies(e *env, cert *x509.Certificate, pool *x509.CertPool, usage x509.Ex
 // chain only to the new root; retirement waits for the old root's leaves,
 // then removes it from the trust bundle and destroys its token key
 // (FR-CRT-04).
-func TestComponentCARootRotation_FR_CRT_04(t *testing.T) {
+func TestComponentCARootRotation_FR_CRT_04_FR_CRT_05(t *testing.T) {
 	e := newEnv(t, shortLifetimes)
 	srv := e.s.EnrollmentServer()
 	ks := e.keys.(*MemoryKeyStore)
@@ -292,7 +292,7 @@ func TestComponentCARootRotation_FR_CRT_04(t *testing.T) {
 // the new root signs at once, and once the operator retires the
 // compromised root, certificates it issued are no longer accepted, so a
 // ray that did not renew must enroll again.
-func TestComponentCAEmergencyRotation_FR_CRT_04(t *testing.T) {
+func TestComponentCAEmergencyRotation_FR_CRT_05(t *testing.T) {
 	e := newEnv(t, shortLifetimes)
 	srv := e.s.EnrollmentServer()
 	enrolled, k1 := enrollRay(t, e)
@@ -356,7 +356,7 @@ func TestComponentCAEmergencyRotation_FR_CRT_04(t *testing.T) {
 // TestComponentCAAutomaticRotation: the signer job starts a rotation when
 // the current root expires within CARotateBefore (section 5.11, "rotation is
 // automatic").
-func TestComponentCAAutomaticRotation_FR_CRT_04(t *testing.T) {
+func TestComponentCAAutomaticRotation_FR_CRT_05(t *testing.T) {
 	e := newEnv(t, shortLifetimes, func(c *Config, _ *Deps) {
 		c.CALifetime = 30 * 24 * time.Hour
 		c.CARotateBefore = 10 * 24 * time.Hour
@@ -383,9 +383,9 @@ func TestComponentCAAutomaticRotation_FR_CRT_04(t *testing.T) {
 	}
 }
 
-// TestComponentCARotationConfig_FR_CRT_04: automatic rotation can be turned
+// TestComponentCARotationConfig_FR_CRT_05: automatic rotation can be turned
 // off, and configurations whose rotations would overlap are refused.
-func TestComponentCARotationConfig_FR_CRT_04(t *testing.T) {
+func TestComponentCARotationConfig_FR_CRT_05(t *testing.T) {
 	base := Config{CALifetime: 30 * 24 * time.Hour, CAPublishWindow: 3 * time.Hour, RayCertLifetime: 3 * time.Hour,
 		ComponentCertLifetime: 2 * time.Hour, SignerRotation: time.Hour}
 	for name, c := range map[string]Config{
@@ -423,10 +423,10 @@ func TestComponentCARotationConfig_FR_CRT_04(t *testing.T) {
 	}
 }
 
-// TestComponentCAEmergencySupersedesPublished_FR_CRT_04: an emergency
+// TestComponentCAEmergencySupersedesPublished_FR_CRT_04_FR_CRT_05: an emergency
 // rotation during a planned one retires the published root, which would
 // otherwise take over from the emergency root at its sign_from.
-func TestComponentCAEmergencySupersedesPublished_FR_CRT_04(t *testing.T) {
+func TestComponentCAEmergencySupersedesPublished_FR_CRT_04_FR_CRT_05(t *testing.T) {
 	e := newEnv(t, shortLifetimes)
 	ks := e.keys.(*MemoryKeyStore)
 	planned, err := e.s.RotateComponentCA(e.ctx, RotateCAOptions{})
@@ -501,13 +501,13 @@ func joinAccepts(t *testing.T, pin string, certs []*tls.Certificate) int {
 	return -1
 }
 
-// TestComponentCAJoinPinAcrossRotation_FR_CRT_04 checks the data plane join
+// TestComponentCAJoinPinAcrossRotation_FR_CRT_05 checks the data plane join
 // pin through every phase with the real data plane verification
 // (review of !180): the old pin works until the old root retires, a new pin
 // works from the publish phase on, and after retirement only the new pin
 // works. The test clock runs two hours behind real time so the data plane's
 // wall-clock verification accepts the certificates.
-func TestComponentCAJoinPinAcrossRotation_FR_CRT_04(t *testing.T) {
+func TestComponentCAJoinPinAcrossRotation_FR_CRT_05(t *testing.T) {
 	// The clock is moved back before Bootstrap creates the first root.
 	clk := &clock{t: time.Now().UTC().Truncate(time.Second).Add(-2 * time.Hour)}
 	e := newEnv(t, func(c *Config, d *Deps) { c.CAPublishWindow = time.Hour; d.Now = clk.Now })

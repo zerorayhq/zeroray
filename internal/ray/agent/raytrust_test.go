@@ -75,13 +75,13 @@ func bundle(pkis ...*agenttest.PKI) []byte {
 	return out
 }
 
-// TestEnrollmentPinning_NFR_SEC_03 covers ADR-0094 decision 1 (NFR-SEC-03,
+// TestEnrollmentPinning_NFR_SEC_03_FR_CRT_05 covers ADR-0094 decision 1 (NFR-SEC-03,
 // FR-CON-02): with ZERORAY_ENROLLMENT_CA_FINGERPRINTS the ray keeps only the
 // pinned roots of the relayed CA bundle, refuses a response without one for
 // good, accepts a certificate from a root switched to after the token was
 // created only through a signed root rotation from a pinned root, and
 // without a pin keeps the whole bundle as before.
-func TestEnrollmentPinning_NFR_SEC_03(t *testing.T) {
+func TestEnrollmentPinning_NFR_SEC_03_FR_CRT_05(t *testing.T) {
 	cur := agenttest.NewPKI(t)
 	rogue := agenttest.NewPKI(t)
 
@@ -184,13 +184,13 @@ func TestEnrollmentPinning_NFR_SEC_03(t *testing.T) {
 	})
 }
 
-// TestTrustUpdateCatchUp_NFR_SEC_03 covers ADR-0094 decisions 3.3 and 3.7
+// TestTrustUpdateCatchUp_NFR_SEC_03_FR_CRT_05 covers ADR-0094 decisions 3.3 and 3.7
 // (NFR-SEC-03, FR-CON-02): a TrustUpdate with a SWITCHED rotation signed
 // under the held root adds the new root and persists it before use; the ray
 // then accepts a configuration signed under the new root and a renewal
 // issued from it, with no new enrollment. A renewal from a root that no
 // rotation added is still refused.
-func TestTrustUpdateCatchUp_NFR_SEC_03(t *testing.T) {
+func TestTrustUpdateCatchUp_NFR_SEC_03_FR_CRT_05(t *testing.T) {
 	h := enrolledHarness(t)
 	next := agenttest.NewPKI(t)
 	dp := fakes.StartTunnelDataPlane(t)
