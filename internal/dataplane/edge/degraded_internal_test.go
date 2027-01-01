@@ -59,6 +59,9 @@ type degradedFixture struct {
 	renewDeny atomic.Bool
 	// contextChanged makes GetSession report context_changed.
 	contextChanged atomic.Bool
+	// iatOffset (nanoseconds) moves the iat of issued grants away from the
+	// fixture clock, as a control plane clock that differs does.
+	iatOffset atomic.Int64
 }
 
 func newDegradedFixture(t *testing.T) *degradedFixture {
@@ -158,10 +161,11 @@ func (f *degradedFixture) wait(ctx context.Context) error {
 // grantSeq makes every issued grant distinct.
 var grantSeq atomic.Int32
 
-// decision is a five-minute signed grant issued at the fixture clock, or a
-// capped one when f.capped is set.
+// decision is a five-minute signed grant issued at the fixture clock
+// (truncated to the second), or a capped one when f.capped is set.
 func (f *degradedFixture) decision(app string, rc *edgev1.RequestContext) *edgev1.Decision {
-	iat := f.clock()
+	// The issuer truncates iat to the second (access-grant.md section 2).
+	iat := f.clock().Add(time.Duration(f.iatOffset.Load())).Truncate(time.Second)
 	jti := fmt.Sprintf("0193a3e5-6c1e-7a40-9b6e-%012x", grantSeq.Add(1))
 	f.mu.Lock()
 	dgr := f.dgr
