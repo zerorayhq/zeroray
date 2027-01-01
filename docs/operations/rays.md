@@ -44,7 +44,7 @@ configuration is needed.
 
    The response holds the token value once. Hand it to whoever starts the ray over a channel you trust.
    The token also lists `ca_fingerprints`, the fingerprints of the component CA roots that may issue the ray's
-   certificate while the token is valid (returned by control planes that implement ADR-0094; public, not secret).
+   certificate while the token is valid (public, not secret; tokens created before the upgrade to ADR-0094 have none).
    Pass them to the ray as `ZERORAY_ENROLLMENT_CA_FINGERPRINTS` (comma or space separated) to **pin** the
    component CA: the data plane relays the enrollment response, and without a pin the ray trusts whatever CA
    bundle arrives there on first use. A pinned ray refuses a response whose certificate does not chain to a
@@ -88,9 +88,8 @@ renewed over the tunnel.
 **Component CA rotation.** A ray learns a new component CA root from control-plane-signed root rotations that
 the data plane relays on its tunnels (`TrustUpdate`), verified against a root it already holds. A ray built with
 ADR-0094 that connects at least once between the publish phase of a rotation and the end of its certificate's
-life therefore needs no new enrollment after the switch, once the control plane signs these rotations (the
-control plane side of ADR-0094). Until then, and for rays built before ADR-0094, rays still need a new
-enrollment inside the publish window ([certificates](certificates.md)). After an emergency rotation because a root was compromised, enroll again every
+life therefore needs no new enrollment after the switch. Rays built before ADR-0094 still need a new enrollment
+inside the publish window ([certificates](certificates.md)). After an emergency rotation because a root was compromised, enroll again every
 ray that was reachable through a possibly compromised data plane in that time, with the new token's fingerprints
 (ADR-0094 decision 3.10).
 
