@@ -67,11 +67,9 @@ func TestUnverifiedRayRevocationBacksOff_FR_CON_05(t *testing.T) {
 			if time.Now().After(deadline) {
 				t.Fatalf("%d tunnels, want 6", len(at))
 			}
-			// The fake lists a tunnel before it has written HelloAck; a
-			// Revoke sent then can reach the ray first and fail its
-			// handshake, which is a connect error with its own backoff, not
-			// an unverified revocation. WaitTunnel returns the tunnel once
-			// HelloAck is written, so the Revoke follows it.
+			// A new entry in Tunnels() means the handshake was sent (#437);
+			// WaitTunnel hands out that tunnel, so the Revoke always follows
+			// HelloAck and never fails the ray's handshake.
 			if len(dp.Tunnels()) > len(at) {
 				tun := dp.WaitTunnel(wait)
 				at = append(at, time.Now())
