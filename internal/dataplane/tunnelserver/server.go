@@ -101,18 +101,25 @@ type Server struct {
 	configCh   chan struct{} // closed and replaced on every ApplyConfig
 	groups     map[string]*edgev1.RayGroup
 	rays       map[string]rayInfo
-	revSerials map[string]bool    // revoked certificate serials from the trust bundle
-	tunnels    map[string]*tunnel // by tunnel ID
-	closed     []*edgev1.TunnelStatus
-	lastTunnel map[string]time.Time // per ray group: when its last tunnel here ended
-	stopping   atomic.Bool          // a tunnel drain for shutdown has started
+	revSerials map[string]bool // revoked certificate serials from the trust bundle
+	// rootRotations are the signed root rotations of the trust bundle
+	// (TrustBundle.ray_root_rotations, ADR-0094), relayed unchanged in
+	// TrustUpdate to rays with the capability trust.root-rotation.
+	rootRotations []*commonv1.SignedMessage
+	tunnels       map[string]*tunnel // by tunnel ID
+	closed        []*edgev1.TunnelStatus
+	lastTunnel    map[string]time.Time // per ray group: when its last tunnel here ended
+	stopping      atomic.Bool          // a tunnel drain for shutdown has started
 
 	revMu          sync.Mutex
 	replayComplete bool
 	replayCh       chan struct{}
 	grants         map[string]*tunnelv1.RevokedGrant
 	scopes         map[string]*tunnelv1.RevokedScope
-	revokedConns   map[string]bool
+	// revokedConns holds every revoked ray ID with its control-plane-signed
+	// RayRevocation (Revocation.signed_ray_revocation, ADR-0094), or nil
+	// while only the unsigned form is known.
+	revokedConns map[string]*commonv1.SignedMessage
 
 	changed       chan struct{}
 	events        chan *edgev1.TelemetryEvent
@@ -162,7 +169,7 @@ func New(o Options) *Server {
 		replayCh:     make(chan struct{}),
 		grants:       map[string]*tunnelv1.RevokedGrant{},
 		scopes:       map[string]*tunnelv1.RevokedScope{},
-		revokedConns: map[string]bool{},
+		revokedConns: map[string]*commonv1.SignedMessage{},
 		changed:      make(chan struct{}, 1),
 		events:       make(chan *edgev1.TelemetryEvent, 4096),
 	}
@@ -184,8 +191,9 @@ func (s *Server) ApplyConfig(snap *edgev1.ConfigSnapshot) {
 	for _, sn := range snap.GetTrustBundle().GetRevokedCertificateSerials() {
 		serials[normSerial(sn)] = true
 	}
+	rotations := snap.GetTrustBundle().GetRayRootRotations()
 	s.mu.Lock()
-	s.groups, s.rays, s.revSerials = groups, conns, serials
+	s.groups, s.rays, s.revSerials, s.rootRotations = groups, conns, serials, rotations
 	close(s.configCh)
 	s.configCh = make(chan struct{})
 	ts := s.tunnelsLocked()
@@ -208,9 +216,16 @@ func (s *Server) ApplyConfig(snap *edgev1.ConfigSnapshot) {
 			// A configuration update that is slow to leave (a saturated
 			// link) does not close the tunnel: the ray keeps
 			// enforcing the configuration it has, and pick prefers
-			// rays that are up to date (ADR-0015 decision 3).
+			// rays that are up to date (ADR-0015 decision 3). A changed
+			// list of root rotations goes first, so the ray holds a new
+			// root before it verifies a configuration signed under it
+			// (ADR-0094 decision 3.6).
 			sm := groups[t.groupID].GetRayConfig()
-			jobs = append(jobs, fanJob{t: t, fn: func() { t.sendConfig(sm) }})
+			jobs = append(jobs, fanJob{t: t, fn: func() {
+				if t.sendTrust() {
+					t.sendConfig(sm)
+				}
+			}})
 		}
 	}
 	s.fanOut(jobs)
@@ -321,7 +336,12 @@ func (s *Server) ApplyRevocations(revs []*edgev1.Revocation, replayComplete bool
 		case *edgev1.Revocation_ApplicationId:
 			s.addScope(msg, &tunnelv1.RevokedScope{Target: &tunnelv1.RevokedScope_ApplicationId{ApplicationId: t.ApplicationId}, RevokedAt: r.GetRevokedAt(), KeepUntil: r.GetKeepUntil()}, r)
 		case *edgev1.Revocation_RayId:
-			s.revokedConns[t.RayId] = true
+			// Keep a signed form once one arrived: a later unsigned
+			// record (a control plane without signing during an
+			// upgrade) does not take it away (ADR-0094 decision 2.3).
+			if signed := r.GetSignedRayRevocation(); signed != nil || s.revokedConns[t.RayId] == nil {
+				s.revokedConns[t.RayId] = signed
+			}
 			revokedConns = append(revokedConns, t.RayId)
 		}
 	}
@@ -418,7 +438,25 @@ func (s *Server) initialRevoke(ctx context.Context) (*tunnelv1.Revoke, error) {
 func (s *Server) rayRevoked(id string) bool {
 	s.revMu.Lock()
 	defer s.revMu.Unlock()
+	_, ok := s.revokedConns[id]
+	return ok
+}
+
+// rayRevocation returns the control-plane-signed RayRevocation of a revoked
+// ray, or nil when none is held. The data plane relays it unchanged and
+// cannot read anything from it (ADR-0094 decision 2.3).
+func (s *Server) rayRevocation(id string) *commonv1.SignedMessage {
+	s.revMu.Lock()
+	defer s.revMu.Unlock()
 	return s.revokedConns[id]
+}
+
+// rayRootRotations returns the signed root rotations of the trust bundle
+// (ADR-0094 decision 3.6).
+func (s *Server) rayRootRotations() []*commonv1.SignedMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rootRotations
 }
 
 // rayAdmission waits until the configuration knows the ray and

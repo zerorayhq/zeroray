@@ -41,6 +41,8 @@ type fixture struct {
 	conns  []string
 	ctx    context.Context
 	config *commonv1.SignedMessage
+	// rotations are published as TrustBundle.ray_root_rotations.
+	rotations []*commonv1.SignedMessage
 }
 
 // newFixture starts a server with one group of the given rays, all
@@ -69,7 +71,7 @@ func (f *fixture) apply(states map[string]edgev1.RayState) {
 		}
 		g.Rays = append(g.Rays, &edgev1.Ray{RayId: id, Name: id, State: st})
 	}
-	f.s.ApplyConfig(&edgev1.ConfigSnapshot{RayGroups: []*edgev1.RayGroup{g}})
+	f.s.ApplyConfig(&edgev1.ConfigSnapshot{RayGroups: []*edgev1.RayGroup{g}, TrustBundle: &edgev1.TrustBundle{RayRootRotations: f.rotations}})
 }
 
 // dial returns a dial function that authenticates as rayID (the edge

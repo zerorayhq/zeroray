@@ -21,6 +21,7 @@ import (
 	commonv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/common/v1"
 	edgev1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/edge/v1"
 	tunnelv1 "github.com/zerorayhq/zeroray/api/gen/go/zeroray/tunnel/v1"
+	"github.com/zerorayhq/zeroray/internal/contracts/raytrust"
 	"github.com/zerorayhq/zeroray/internal/contracts/tunnelframe"
 	"github.com/zerorayhq/zeroray/internal/platform/mtls"
 )
@@ -46,6 +47,13 @@ type tunnel struct {
 	draining   bool
 	configRev  uint64 // revision announced in Hello or last queued by sendConfig
 	revokeSent bool
+	// trustCapable is set when the ray announced trust.root-rotation: only
+	// such a ray gets TrustUpdate (ADR-0094 decision 3.8).
+	trustCapable bool
+	// trustMu serializes sendTrust; trustSent is the list of root
+	// rotations last relayed in a TrustUpdate, guarded by trustMu.
+	trustMu   sync.Mutex
+	trustSent []*commonv1.SignedMessage
 	// firstUse tracks first-use SSH streams for SshHostKeyReport (ADR-0050).
 	firstUse firstUseStreams
 
@@ -130,10 +138,14 @@ func (s *Server) serve(ctx context.Context, conn net.Conn, rayID, certSerial str
 		return fmt.Errorf("tunnelserver: ray %s offers versions %v", rayID, hello.GetSupportedVersions())
 	}
 	if s.rayRevoked(rayID) {
-		refuse(control, tunnelv1.CloseCode_CLOSE_CODE_REVOKED, "ray revoked")
+		refuseRevoked(control, s.rayRevocation(rayID))
 		return fmt.Errorf("tunnelserver: ray %s is revoked", rayID)
 	}
 	info, code, msg := s.rayAdmission(hctx, rayID)
+	if code == tunnelv1.CloseCode_CLOSE_CODE_REVOKED {
+		refuseRevoked(control, s.rayRevocation(rayID))
+		return fmt.Errorf("tunnelserver: ray %s refused: %s", rayID, msg)
+	}
 	if code != tunnelv1.CloseCode_CLOSE_CODE_UNSPECIFIED {
 		refuse(control, code, msg)
 		return fmt.Errorf("tunnelserver: ray %s refused: %s", rayID, msg)
@@ -145,7 +157,8 @@ func (s *Server) serve(ctx context.Context, conn net.Conn, rayID, certSerial str
 	t := &tunnel{
 		s: s, id: tid.String(), rayID: rayID, certSerial: certSerial, groupID: info.groupID, version: version, hello: hello,
 		connectedAt: s.o.Now(), session: session, control: control, configRev: hello.GetConfigRevision(),
-		done: make(chan struct{}),
+		trustCapable: slices.Contains(hello.GetCapabilities(), raytrust.Capability),
+		done:         make(chan struct{}),
 	}
 	t.lastPong.Store(time.Now().UnixNano())
 	ack := &tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_HelloAck{HelloAck: &tunnelv1.HelloAck{
@@ -158,14 +171,23 @@ func (s *Server) serve(ctx context.Context, conn net.Conn, rayID, certSerial str
 	if err := t.write(ack); err != nil {
 		return err
 	}
-	// Configuration first, so a fresh ray has keys and allow-list
-	// before it can be asked to accept a stream.
+	// Root rotations before anything signed, so a ray that missed a
+	// rotation while offline holds the new root before it verifies a
+	// configuration or a ray revocation signed under it (ADR-0094
+	// decision 3.6). Then the configuration, so a fresh ray has keys and
+	// allow-list before it can be asked to accept a stream.
+	if !t.sendTrust() {
+		return errors.New("tunnelserver: TrustUpdate not written")
+	}
 	t.sendConfig(s.groupConfig(t.groupID))
 	go t.readLoop()
 	// Registered before the initial Revoke so that ApplyRevocations sees the
 	// tunnel; it takes no streams until revokeSent (usable).
 	s.addTunnel(t)
 	defer s.removeTunnel(t)
+	// A list of root rotations that changed before the registration was not
+	// relayed by ApplyConfig; this sends it (nothing when unchanged).
+	t.sendTrust()
 	initial, err := s.initialRevoke(hctx)
 	if err != nil {
 		t.close(tunnelv1.CloseCode_CLOSE_CODE_SHUTDOWN, "revocation list not available")
@@ -233,17 +255,37 @@ func negotiate(offered []uint32) (uint32, bool) {
 // refuse sends Close during the handshake and gives the frame time to reach
 // the ray before the session goes away.
 func refuse(control net.Conn, code tunnelv1.CloseCode, msg string) {
-	writeClose(control, code, msg)
+	refuseWith(control, &tunnelv1.Close{Code: code, Message: msg})
+}
+
+// refuseRevoked refuses a revoked ray during the handshake with
+// CLOSE_CODE_REVOKED and, when the data plane holds one, the signed
+// RayRevocation, so a ray that reconnects after its revocation stops for
+// good without trusting the data plane (ADR-0094 decision 2.3).
+func refuseRevoked(control net.Conn, signed *commonv1.SignedMessage) {
+	refuseWith(control, revokedClose(signed))
+}
+
+func refuseWith(control net.Conn, cl *tunnelv1.Close) {
+	writeCloseFrame(control, cl)
 	_ = control.Close() // half-close: flushes the frame, then FIN
 	_ = control.SetReadDeadline(time.Now().Add(time.Second))
 	_, _ = io.Copy(io.Discard, control)
 }
 
+// revokedClose is the Close for a revoked ray: CLOSE_CODE_REVOKED with the
+// signed RayRevocation, if any, relayed unchanged.
+func revokedClose(signed *commonv1.SignedMessage) *tunnelv1.Close {
+	return &tunnelv1.Close{Code: tunnelv1.CloseCode_CLOSE_CODE_REVOKED, Message: "ray revoked", RayRevocation: signed}
+}
+
 func writeClose(w net.Conn, code tunnelv1.CloseCode, msg string) {
+	writeCloseFrame(w, &tunnelv1.Close{Code: code, Message: msg})
+}
+
+func writeCloseFrame(w net.Conn, cl *tunnelv1.Close) {
 	_ = w.SetWriteDeadline(time.Now().Add(time.Second))
-	_ = tunnelframe.Write(w, &tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_Close{
-		Close: &tunnelv1.Close{Code: code, Message: msg},
-	}}, tunnelframe.MaxControlFrame)
+	_ = tunnelframe.Write(w, &tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_Close{Close: cl}}, tunnelframe.MaxControlFrame)
 }
 
 func (t *tunnel) write(m *tunnelv1.ControlMessage) error {
@@ -315,11 +357,48 @@ func (t *tunnel) sendConfig(sm *commonv1.SignedMessage) {
 	}
 }
 
+// sendTrust relays the trust bundle's signed root rotations in a
+// TrustUpdate when the ray announced trust.root-rotation and the list
+// differs from the one last relayed on this tunnel (ADR-0094 decision 3.6).
+// An empty list is never sent. It returns false when the write failed and
+// the tunnel was closed.
+func (t *tunnel) sendTrust() bool {
+	if !t.trustCapable {
+		return true
+	}
+	t.trustMu.Lock()
+	defer t.trustMu.Unlock()
+	// Read under trustMu, so the newest list is always the last one sent.
+	list := t.s.rayRootRotations()
+	if slices.EqualFunc(list, t.trustSent, func(a, b *commonv1.SignedMessage) bool { return proto.Equal(a, b) }) {
+		return true
+	}
+	if len(list) > 0 {
+		m := &tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_TrustUpdate{TrustUpdate: &tunnelv1.TrustUpdate{RootRotations: list}}}
+		// Like a configuration, the frame may need several send windows
+		// on a busy link.
+		if err := t.writeWithin(m, t.s.o.KeepaliveTimeout, nil); err != nil {
+			t.close(tunnelv1.CloseCode_CLOSE_CODE_UNSPECIFIED, "")
+			return false
+		}
+	}
+	t.trustSent = list
+	return true
+}
+
 // revokeRay tells the ray it is revoked and closes the tunnel
-// (FR-CON-05).
+// (FR-CON-05). Both forms go out: ray_revoked for rays built before
+// ADR-0094 and, when held, the signed RayRevocation in Revoke and Close,
+// which the ray verifies before it stops for good (ADR-0094 decision 2.3).
+// A changed list of root rotations goes first, so the ray can verify a
+// revocation signed under a new root.
 func (t *tunnel) revokeRay() {
-	_ = t.write(&tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_Revoke{Revoke: &tunnelv1.Revoke{RayRevoked: true}}})
-	t.close(tunnelv1.CloseCode_CLOSE_CODE_REVOKED, "ray revoked")
+	signed := t.s.rayRevocation(t.rayID)
+	if signed != nil {
+		t.sendTrust()
+	}
+	_ = t.write(&tunnelv1.ControlMessage{Message: &tunnelv1.ControlMessage_Revoke{Revoke: &tunnelv1.Revoke{RayRevoked: true, RayRevocation: signed}}})
+	t.closeWith(revokedClose(signed))
 }
 
 // drainAndClose ends the tunnel when the data plane stops (IF-3 Drain,
@@ -371,11 +450,15 @@ func (t *tunnel) drainAndClose() {
 }
 
 func (t *tunnel) close(code tunnelv1.CloseCode, msg string) {
+	t.closeWith(&tunnelv1.Close{Code: code, Message: msg})
+}
+
+func (t *tunnel) closeWith(cl *tunnelv1.Close) {
 	t.closeOnce.Do(func() {
 		// Send Close unless another write keeps the stream busy for long: a
 		// writer blocked on a stalled ray must not delay the close.
-		if code != tunnelv1.CloseCode_CLOSE_CODE_UNSPECIFIED && t.lockWriteWithin(100*time.Millisecond) {
-			writeClose(t.control, code, msg)
+		if cl.GetCode() != tunnelv1.CloseCode_CLOSE_CODE_UNSPECIFIED && t.lockWriteWithin(100*time.Millisecond) {
+			writeCloseFrame(t.control, cl)
 			t.writeMu.Unlock()
 		}
 		_ = t.session.Close()
