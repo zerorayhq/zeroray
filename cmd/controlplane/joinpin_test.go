@@ -168,7 +168,7 @@ func TestComponentCARotationJoinPin_FR_CRT_04(t *testing.T) {
 			}
 		}()
 		d := &edgelink.Dialer{Targets: targets, TLS: tlsCfg, Listener: lis, Join: svc,
-			JoinCertificates: joinCertificates(svc, replica), Logger: slog.New(log)}
+			JoinCertificates: joinCertificates(svc, replica, slog.New(slog.DiscardHandler)), Logger: slog.New(log)}
 		dctx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
 		go func() { defer close(done); _ = d.Run(dctx) }()
@@ -232,5 +232,34 @@ func TestComponentCARotationJoinPin_FR_CRT_04(t *testing.T) {
 	eventually(t, "retired: repeated dials of the old-pinned data plane", func() bool { return accepted.Load() >= 3 })
 	if oldLL.Identity.Joined() {
 		t.Fatal("retired: a data plane pinned to the retired root joined")
+	}
+}
+
+// warnRecords counts warning records.
+type warnRecords struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (w *warnRecords) Enabled(_ context.Context, l slog.Level) bool { return l >= slog.LevelWarn }
+func (w *warnRecords) WithAttrs([]slog.Attr) slog.Handler           { return w }
+func (w *warnRecords) WithGroup(string) slog.Handler                { return w }
+func (w *warnRecords) Handle(context.Context, slog.Record) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.n++
+	return nil
+}
+
+// TestJoinCertificatesWiring_FR_CRT_04: WS11's service provides the join
+// certificates without a warning; a PKI without them leaves the dialer on
+// the regular certificate and says so once (ADR-0047, FR-CRT-04).
+func TestJoinCertificatesWiring_FR_CRT_04(t *testing.T) {
+	var w warnRecords
+	if joinCertificates(&pki.Service{}, "cp-0", slog.New(&w)) == nil || w.n != 0 {
+		t.Fatalf("pki.Service: no join certificates or %d warnings", w.n)
+	}
+	if joinCertificates(struct{ PKI }{}, "cp-0", slog.New(&w)) != nil || w.n != 1 {
+		t.Fatalf("PKI without join certificates: %d warnings, want 1", w.n)
 	}
 }

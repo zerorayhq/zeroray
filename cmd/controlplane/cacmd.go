@@ -207,16 +207,17 @@ func runRotateCA(ctx context.Context, args []string, lookupEnv func(string) (str
      This command ran out of process and could not do that for them.
   2. Set dataplane.edge.joinCAFingerprint to the fingerprint above and run helm upgrade.
   3. Retire the compromised root: %[1]s pki %[2]s <id> -force -confirm-fingerprint <fingerprint> -operator <name> -reason <text>.
-  4. Enroll every ray again.
+  4. Enroll again every ray that was reachable through a possibly compromised data plane during the compromise,
+     and every ray built before ADR-0094; other rays follow the signed emergency rotation (ADR-0094 decision 3.10).
 `, component, retireCACommand)
 			return err
 		}
 		_, err = fmt.Fprintf(stdout, `The new root is in the trust bundle now and signs from the time above. Control plane replicas read it within a
 minute, data planes get it with the configuration revision published now and at their next renewal, and
-enrollment responses carry it. Rays do not learn it from a renewal: enroll every ray again before the switch.
-Change dataplane.edge.joinCAFingerprint to the fingerprint above and run helm upgrade at any time before the old
-root's retire_after; control plane replicas accept a join pinned to either root until then. Follow the rotation
-with %s pki %s.
+enrollment responses carry it. Rays of this release follow the signed root rotation messages (ADR-0094) and need
+no new enrollment; enroll rays built before ADR-0094 again before the switch. Change
+dataplane.edge.joinCAFingerprint to the fingerprint above and run helm upgrade at any time before the old root's
+retire_after; a data plane pinned to either root can join until then. Follow the rotation with %s pki %s.
 `, component, caStatusCommand)
 		return err
 	})

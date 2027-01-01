@@ -206,8 +206,9 @@ code, for example `(component_ca_retire_too_early)`.
 
 What to do around a rotation:
 
-1. After a rotation starts, by hand or automatically, read the new fingerprint from `ca-status`, or from the
-   `ca_fingerprints` of a data plane token created after the switch (the first value is the current root). Set
+1. After a rotation starts, by hand or automatically, read the new fingerprint from `controlplane pki ca-status`
+   (the root in phase `published`, later `current`), or from the `ca_fingerprints` of a new data plane token: during
+   the publish window the new root is the second value, after the switch the first. Set
    `dataplane.edge.joinCAFingerprint` to the new fingerprint and run `helm upgrade` at any time between the publish
    and the old root's `retire after`; no control plane restart is needed. On a join connection each control plane
    replica offers a join certificate of every live root in turn, so a data plane pinned to either the old or the new

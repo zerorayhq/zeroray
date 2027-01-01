@@ -110,9 +110,23 @@ func (d *Dialer) join(ctx context.Context, addr string, cfg *tls.Config, tc *tls
 	return err
 }
 
+// redialError is a handshake failure of a join redial. It has no Unwrap
+// on purpose: a remote alert in the handshake is not a pin refusal.
+type redialError struct {
+	addr string
+	err  error
+}
+
+func (e *redialError) Error() string {
+	return "edgelink: join redial handshake failed: " + e.addr + ": " + e.err.Error()
+}
+
 // joinWith dials addr offering only ALPNJoin and presenting cert, and
-// serves the join connection. A replica that has joined meanwhile
-// negotiates no protocol, and the next regular dial links it.
+// serves the join connection. A replica that has joined meanwhile no
+// longer offers ALPNJoin: a Go replica refuses the handshake with a
+// no_application_protocol alert. That handshake failure is returned
+// as a redialError, which pinRefused does not match, so join tries
+// no further certificate and the next regular dial links the replica.
 func (d *Dialer) joinWith(ctx context.Context, addr string, cfg *tls.Config, cert *tls.Certificate) error {
 	dctx, cancel := context.WithTimeout(ctx, HandshakeTimeout)
 	defer cancel()
@@ -122,10 +136,12 @@ func (d *Dialer) joinWith(ctx context.Context, addr string, cfg *tls.Config, cer
 	td := &tls.Dialer{NetDialer: &net.Dialer{KeepAlive: 15 * time.Second}, Config: jc}
 	nc, err := td.DialContext(dctx, "tcp", addr)
 	if err != nil {
-		return err
+		return &redialError{addr: addr, err: err}
 	}
 	tc := nc.(*tls.Conn)
 	if p := tc.ConnectionState().NegotiatedProtocol; p != ALPNJoin {
+		// Only a peer that ignores ALPN gets here; a Go replica refuses
+		// the handshake instead (see above).
 		_ = tc.Close()
 		return fmt.Errorf("edgelink: %s negotiated ALPN %q on a join redial, want %q", addr, p, ALPNJoin)
 	}
@@ -144,10 +160,16 @@ func (d *Dialer) logJoinRoot(ctx context.Context, addr string, c *tls.Certificat
 		"address", addr, "root_fingerprint", hex.EncodeToString(sum[:]))
 }
 
-// pinRefused reports whether a join connection ended with a TLS alert
-// from the replica before its request: the replica refused the control
-// plane chain, which a pin of another root does (crypto/tls reports a
-// received alert as a net.OpError with Op "remote error").
+// pinRefused reports whether a join connection, after a completed
+// handshake, ended with a TLS alert from the replica before its request:
+// the replica refused the control plane chain, which a pin of another root
+// does (crypto/tls reports a received alert as a net.OpError with Op
+// "remote error"). It relies on the TLS 1.3 minimum of the join connection
+// (the replica's and mtls' MinVersion): in TLS 1.3 the client's handshake
+// completes before the server has checked the client certificate, so the
+// refusal arrives on the first read. Under TLS 1.2 it would fail the
+// handshake instead, and the dial would never reach join. EOF, a reset or
+// a timeout is not a refusal and is not redialed.
 func pinRefused(err error) bool {
 	var oe *net.OpError
 	return errors.As(err, &oe) && oe.Op == "remote error"

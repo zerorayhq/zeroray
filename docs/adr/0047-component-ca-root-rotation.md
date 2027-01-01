@@ -197,11 +197,14 @@ client cannot choose the certificate by the server's CA list. The dialer therefo
 control plane certificate, as before. When the data plane refuses it with a TLS alert before sending its join
 request, the dialer redials once with the join certificate of each other live root from
 `ControlPlaneJoinCertificates` (current, published, previous), offering only the join protocol, and stops at the first
-one accepted. Join certificates of the root of the certificate already refused are skipped, so the attempts are
+one accepted. Only a TLS alert after the handshake counts as a refusal, which relies on the TLS 1.3 minimum of the
+join connection; an EOF, a reset, a timeout, or a failed redial handshake (a replica that joined meanwhile refuses the
+join protocol) ends the attempt. Join certificates of the root of the certificate already refused are skipped, so the attempts are
 bounded by the number of live roots, and outside a rotation (one root) nothing is redialed. The root that was accepted
 is logged at debug level. Each refused attempt shows as a failed handshake in the data plane log. Either pin now
 works from publish until the old root retires, and the operator procedure of the section "Data plane join pin"
-applies (`TestComponentCARotationJoinPin_FR_CRT_04`, `TestJoinOffersEachRootInTurn_FR_CRT_04`). In an emergency, the
+applies (`TestComponentCARotationJoinPin_FR_CRT_04`, `TestJoinOffersEachRootInTurn_FR_CRT_04`,
+`TestJoinFailuresThatAreNotPinRefusals_FR_CRT_04`). In an emergency, the
 control plane replicas are still restarted before the forced retirement, so that their edge link certificates leave
 the compromised root (decision 7).
 
