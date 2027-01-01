@@ -73,6 +73,17 @@ enabled applications and their ray groups, and the revocations are the ones from
 Without keys every grant is refused. The IF-7 remote channel gets the same check: its Access client verifies every grant in an
 `Authorize` or `RenewGrant` answer and turns a grant that fails into a `DENY_REASON_ERROR` denial (4403).
 
+Revocation window (issue #439): after an administrator change the control plane revokes a user or
+application scope with `revoked_at` = commit time rounded up to the second plus 2 seconds (`access-grant.md`
+section 3, ADR-0010), so a fresh grant issued in those seconds is covered too and refused. Such a grant "is
+simply authorized again": when only user or application scopes cover a grant from `Authorize`, the PEP (and
+the remote channel's Access client) waits until the control plane issues grants with an `iat` after
+`revoked_at` (the next whole second, plus 500 ms) and asks again, within 6 seconds of the first refusal;
+the request waits instead of ending on `/.zeroray/denied?reason=error`. A session scope, a `jti` entry, or
+a window that would end past that budget still becomes `DENY_REASON_ERROR` at once
+(`scopewindow_internal_test.go`). Renewals are not retried: a refused renewal drops the entry, and the
+next request authorizes again with this rule.
+
 Degraded mode (NFR-HA-02, #54, ADR-0042): only when the control plane cannot be reached (transport failure, or
 the decision or renewal call's own timeout), a session that already holds a grant for the application keeps
 being served from the cached grant after it expires, with the same client context, asking the control plane
