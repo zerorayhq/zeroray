@@ -451,7 +451,13 @@ func (s *State) trustAfterIssue(enroll bool, iss *Issued, cert *tls.Certificate,
 		return nil, nil, errors.New("agent: no trust anchors held to verify the renewed certificate")
 	}
 	if _, err := leaf.Verify(x509.VerifyOptions{Roots: pool, Intermediates: inter, CurrentTime: at, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
-		return nil, nil, fmt.Errorf("%w: %w: %w", errNotChained, ErrUntrustedCertificate, err)
+		// Only a certificate from a root the ray does not hold yet can
+		// become trusted later; every other failure is refused.
+		var unknown x509.UnknownAuthorityError
+		if errors.As(err, &unknown) {
+			return nil, nil, fmt.Errorf("%w: %w: %w", errNotChained, ErrUntrustedCertificate, err)
+		}
+		return nil, nil, fmt.Errorf("%w: %w", ErrUntrustedCertificate, err)
 	}
 	// Nothing from a relayed response becomes an anchor; intermediates
 	// arrive with each certificate chain.

@@ -144,16 +144,9 @@ func chainRoot(chain [][]byte, anchors *raytrust.Anchors) string {
 	if err != nil {
 		return ""
 	}
-	inter := x509.NewCertPool()
-	for _, der := range chain[1:] {
-		if c, err := x509.ParseCertificate(der); err == nil {
-			inter.AddCert(c)
-		}
-	}
 	// Inside the leaf's validity, so that a certificate that expired
 	// meanwhile still names its root.
-	chains, err := leaf.Verify(x509.VerifyOptions{Roots: pool, Intermediates: inter, CurrentTime: leaf.NotBefore.Add(time.Second),
-		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
+	chains, err := verifyChain(chain, pool, leaf.NotBefore.Add(time.Second))
 	if err != nil || len(chains) == 0 || len(chains[0]) == 0 {
 		return ""
 	}
@@ -241,7 +234,7 @@ func (s *State) loadRootSwitch(now time.Time) (*RootSwitch, string) {
 		err = errors.New("no root")
 	}
 	if err != nil {
-		_ = os.RemoveAll(path)
+		removeRegular(path)
 		return &RootSwitch{Roots: []string{unknownSwitchRoot}, SeenAt: now.UTC(), DueAt: now.UTC(), Gen: 1},
 			fmt.Sprintf("root-switch.json unreadable (%v); renewing early once", err)
 	}
@@ -332,38 +325,93 @@ func (s *State) loadPending() (*Issued, string) {
 			NotAfter: p.NotAfter, RenewAfter: p.RenewAfter}, nil
 	}()
 	if perr != nil {
-		_ = os.RemoveAll(path)
+		removeRegular(path)
 		return nil, fmt.Sprintf("renewal-pending.json unreadable (%v); dropped", perr)
 	}
 	return iss, ""
 }
 
+// ErrPendingDropped marks an AdoptPendingRenewal error for which the
+// pending renewal was dropped.
+var ErrPendingDropped = errors.New("agent: pending renewal dropped")
+
+// PendingRenewalNotAfter returns the expiry of the pending renewal, if one
+// is kept.
+func (s *State) PendingRenewalNotAfter() (time.Time, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.pending == nil {
+		return time.Time{}, false
+	}
+	return s.pending.NotAfter, true
+}
+
 // AdoptPendingRenewal stores the pending renewal once its certificate
-// chains to the trust anchors and reports whether it did. A pending
-// certificate that has expired is dropped.
+// chains to the trust anchors at now and reports whether it did. It keeps
+// the renewal while only its root is unknown. It drops it, with an error
+// wrapping ErrPendingDropped, when it has expired or fails verification
+// for any other reason; any other error leaves it pending.
 func (s *State) AdoptPendingRenewal(now time.Time) (bool, error) {
 	s.mu.RLock()
 	iss, anchors := s.pending, s.anchors
 	s.mu.RUnlock()
-	if iss == nil || anchors == nil {
+	if iss == nil {
 		return false, nil
+	}
+	drop := func(err error) (bool, error) {
+		s.dropPending()
+		return false, fmt.Errorf("%w: %w", ErrPendingDropped, err)
 	}
 	chain, leaf, err := pemChain(iss.CertPEM)
 	if err != nil {
-		s.dropPending()
-		return false, fmt.Errorf("agent: pending renewal: %w", err)
+		return drop(err)
 	}
-	if now.After(leaf.NotAfter) {
-		s.dropPending()
-		return false, errors.New("agent: pending renewal expired before its root was added")
+	if !now.Before(leaf.NotAfter) || !now.Before(iss.NotAfter) {
+		return drop(errors.New("it expired before a signed root rotation added its root"))
 	}
-	if chainRoot(chain, anchors) == "" {
+	if anchors == nil {
 		return false, nil
+	}
+	pool, err := anchors.Pool()
+	if err != nil {
+		return false, err
+	}
+	if _, err := verifyChain(chain, pool, now); err != nil {
+		var unknown x509.UnknownAuthorityError
+		if errors.As(err, &unknown) {
+			return false, nil
+		}
+		return drop(err)
 	}
 	if err := s.Store(nil, iss, now); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// verifyChain verifies a client certificate chain (leaf first) against
+// pool at the time at.
+func verifyChain(chain [][]byte, pool *x509.CertPool, at time.Time) ([][]*x509.Certificate, error) {
+	leaf, err := x509.ParseCertificate(chain[0])
+	if err != nil {
+		return nil, err
+	}
+	inter := x509.NewCertPool()
+	for _, der := range chain[1:] {
+		if c, err := x509.ParseCertificate(der); err == nil {
+			inter.AddCert(c)
+		}
+	}
+	return leaf.Verify(x509.VerifyOptions{Roots: pool, Intermediates: inter, CurrentTime: at,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
+}
+
+// removeRegular removes path if it is a regular file; anything else is
+// left in place.
+func removeRegular(path string) {
+	if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() {
+		_ = os.Remove(path)
+	}
 }
 
 func pemChain(certPEM []byte) ([][]byte, *x509.Certificate, error) {

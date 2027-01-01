@@ -55,13 +55,18 @@ only matters if the old root is retired early.
    a regular `renew_after` that falls between `rotate-ca -emergency` and the trust update, or a data plane that has
    not relayed the switch yet. A renewal supersedes the previous certificate on the control plane, so a retry with
    it would be refused (`certificate_superseded`). The ray therefore does not discard a renewed certificate that
-   does not chain to its anchors. It keeps certificate and key in `renewal-pending.json` (mode 0600) and keeps
-   using its current certificate. When a signed root rotation later adds the root (the trust update wakes the
-   renewal loop), the ray adopts the pending certificate without another renewal and rotates its tunnels to it.
-   A pending certificate is never trusted before a signed rotation adds its root, so a dishonest data plane cannot
-   make the ray adopt one. While a renewal is pending the ray also tries a new renewal every 15 minutes, doubling
-   up to 6 hours, so a certificate that never becomes trusted does not strand the ray if the control plane still
-   accepts its current certificate. A pending certificate that expires is dropped.
+   fails verification only because its root is unknown (any other verification failure is refused, as before).
+   It keeps certificate and key in `renewal-pending.json` (mode 0600) and keeps using its current certificate.
+   When a signed root rotation later adds the root (the trust update wakes the renewal loop), the ray adopts the
+   pending certificate without another renewal and rotates its tunnels to it.
+   The pending certificate is adopted only when it verifies against the anchors at the current time; a signed
+   rotation from a held root must add its root first, so a dishonest data plane cannot make the ray adopt one.
+   While a renewal is pending the ray also tries a new renewal every 15 minutes, doubling up to 6 hours, so a
+   certificate that never becomes trusted does not strand the ray if the control plane still accepts its current
+   certificate. These retries never come later than the regular `renew_after` or the due time of a root switch;
+   once `renew_after` has passed they come at least every quarter of the time left to the current certificate's
+   expiry (at least 30 seconds apart). A pending certificate that expires is dropped with its key; when the
+   control plane has refused renewals for good, the ray wakes at that expiry for this.
 6. **Forged switches (ADR-0094 decision 3.10).** Someone who holds the compromised root's key and can reach a ray
    through a data plane, or a compromised data plane relaying messages signed with a stolen signing key, can send
    signed rotations that the ray applies as switches. Each such switch could cost a renewal. Two bounds limit

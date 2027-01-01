@@ -324,3 +324,63 @@ func TestPendingRenewalDamaged_FR_CRT_05(t *testing.T) {
 		t.Fatalf("notes %v", n)
 	}
 }
+
+// TestPendingRenewalNotAdoptedByForgedRotation_FR_CRT_05: a kept renewal
+// is adopted only after a signed rotation from a held root adds its root.
+// An unsigned rotation, one signed by an unknown key and one from an
+// unknown root never lead to adoption (FR-CRT-05, NFR-SEC-03).
+func TestPendingRenewalNotAdoptedByForgedRotation_FR_CRT_05(t *testing.T) {
+	h := enrolledHarness(t)
+	next := agenttest.NewPKI(t)
+	h.enroll.SetRogueIssuer(next)
+	defer h.enroll.SetRogueIssuer(nil)
+	if err := h.enroller().Renew(t.Context(), h.state, time.Now()); !errors.Is(err, agent.ErrRenewalPending) {
+		t.Fatalf("renewal from an unknown root: %v, want ErrRenewalPending", err)
+	}
+	other := agenttest.NewPKI(t)
+	unsigned := h.pki.RootRotation(t, next, switched, time.Now().Add(-time.Minute), h.pki)
+	unsigned.Signature = nil
+	for name, msg := range map[string]*commonv1.SignedMessage{
+		"unsigned":          unsigned,
+		"unknown signer":    h.pki.RootRotation(t, next, switched, time.Now().Add(-time.Minute), next),
+		"from unknown root": other.RootRotation(t, next, switched, time.Now().Add(-time.Minute), other),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, errs := h.state.ApplyRootRotations([]*commonv1.SignedMessage{msg}, time.Now()); len(errs) == 0 {
+				t.Fatal("rotation applied")
+			}
+			if ok, err := h.state.AdoptPendingRenewal(time.Now()); ok || err != nil {
+				t.Fatalf("adopted: %v %v", ok, err)
+			}
+			if !h.state.HasPendingRenewal() || h.state.CertificateRoot() != h.pki.Fingerprint() {
+				t.Fatal("pending renewal lost or certificate replaced")
+			}
+		})
+	}
+}
+
+// TestPendingRenewalExpiredDropped_FR_CRT_05: a kept renewal whose
+// certificate expired before its root was added is dropped, with its key.
+func TestPendingRenewalExpiredDropped_FR_CRT_05(t *testing.T) {
+	h := enrolledHarness(t)
+	next := agenttest.NewPKI(t)
+	h.enroll.SetRogueIssuer(next)
+	defer h.enroll.SetRogueIssuer(nil)
+	if err := h.enroller().Renew(t.Context(), h.state, time.Now()); !errors.Is(err, agent.ErrRenewalPending) {
+		t.Fatalf("renewal from an unknown root: %v, want ErrRenewalPending", err)
+	}
+	notAfter, ok := h.state.PendingRenewalNotAfter()
+	if !ok {
+		t.Fatal("no pending renewal")
+	}
+	adopted, err := h.state.AdoptPendingRenewal(notAfter.Add(time.Second))
+	if adopted || !errors.Is(err, agent.ErrPendingDropped) {
+		t.Fatalf("expired pending renewal: %v %v, want dropped", adopted, err)
+	}
+	if h.state.HasPendingRenewal() {
+		t.Fatal("still pending")
+	}
+	if _, err := os.Stat(filepath.Join(h.state.Dir, "renewal-pending.json")); !os.IsNotExist(err) {
+		t.Fatalf("renewal-pending.json after the drop: %v", err)
+	}
+}

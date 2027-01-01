@@ -452,8 +452,11 @@ func (c *ray) renewLoop(ctx context.Context) {
 		}
 		if c.state.HasPendingRenewal() {
 			adopted, err := c.state.AdoptPendingRenewal(now)
-			if err != nil {
+			switch {
+			case errors.Is(err, agent.ErrPendingDropped):
 				c.log.Warn("pending renewed certificate dropped", "error", err)
+			case err != nil:
+				c.log.Warn("cannot adopt the pending renewed certificate yet; keeping it", "error", err)
 			}
 			if adopted {
 				c.log.Info("pending renewed certificate adopted after a root rotation added its root",
@@ -463,36 +466,29 @@ func (c *ray) renewLoop(ctx context.Context) {
 				continue
 			}
 		}
-		var wait time.Duration
-		var early, retrying, forever bool
-		switch {
-		case c.state.HasPendingRenewal() && blocked:
-			// Only a signed root rotation can help now.
-			forever = true
-		case c.state.HasPendingRenewal():
-			// Also retry a renewal from time to time: the pending
-			// certificate may come from a data plane that is not honest.
-			wait, retrying = pendingRetry, true
-		case blocked:
+		in := planInput{now: now, blocked: blocked, pendingRetry: pendingRetry, lastEarly: lastEarly}
+		if id := c.state.Identity(); id != nil {
+			in.renewAfter, in.notAfter = id.RenewAfter, id.NotAfter
+		}
+		in.pendingNotAfter, in.pending = c.state.PendingRenewalNotAfter()
+		if sw, ok := c.state.RootSwitchPending(); ok {
+			in.switchDue = &sw.DueAt
+		}
+		plan := planRenewal(in)
+		if plan.stop {
 			c.log.Error("certificate renewal refused; the ray keeps its certificate until it expires")
 			return
-		default:
-			wait = time.Until(c.state.Identity().RenewAfter)
-			if sw, ok := c.state.RootSwitchPending(); ok {
-				due := sw.DueAt
-				if !lastEarly.IsZero() {
-					due = later(due, lastEarly.Add(minEarlyRenewalInterval))
-				}
-				if d := time.Until(due); d < wait {
-					wait, early = d, true
-				}
-			}
 		}
-		if forever {
+		early, retrying := plan.early, plan.retrying
+		if plan.forever {
 			c.sleepOrTrust(ctx, -1)
 			continue
 		}
-		if wait > 0 && !c.sleepOrTrust(ctx, wait) {
+		if plan.wait > 0 && !c.sleepOrTrust(ctx, plan.wait) {
+			continue
+		}
+		if plan.expiry {
+			// Back to the top, which drops the expired pending renewal.
 			continue
 		}
 		if ctx.Err() != nil {
@@ -596,6 +592,74 @@ func (c *ray) waitTrustSynced(ctx context.Context, max time.Duration) {
 	c.log.Warn("renewing without a tunnel that delivered the data plane's trust state", "waited", max.String())
 }
 
+// planInput is what planRenewal decides from.
+type planInput struct {
+	now                  time.Time
+	renewAfter, notAfter time.Time  // of the current certificate
+	switchDue            *time.Time // due time of a pending root switch
+	lastEarly            time.Time  // last early renewal of this process
+	pending              bool       // a renewed certificate waits for its root
+	pendingNotAfter      time.Time
+	blocked              bool // the control plane refused a renewal for good
+	pendingRetry         time.Duration
+}
+
+// renewalPlan says how long renewLoop waits and what it does then.
+type renewalPlan struct {
+	wait     time.Duration
+	forever  bool // wait for a trust change only
+	stop     bool // nothing left to do
+	early    bool // the renewal is the early one of a root switch
+	retrying bool // the renewal retries while a renewal is pending
+	expiry   bool // the wait ends when the pending renewal expires
+}
+
+// planRenewal decides the next renewal. The regular time is renew_after,
+// or the due time of a pending root switch when that is sooner, at least
+// minEarlyRenewalInterval after the last early renewal. A pending renewal
+// adds retries (pendingRetry) but never moves the renewal past the regular
+// time; once renew_after has passed, retries come at least every quarter
+// of the time left to the certificate's expiry. Blocked with a pending
+// renewal, the loop waits for a trust change or the pending certificate's
+// expiry.
+func planRenewal(in planInput) renewalPlan {
+	regular := renewalPlan{wait: in.renewAfter.Sub(in.now)}
+	if in.switchDue != nil {
+		due := *in.switchDue
+		if !in.lastEarly.IsZero() {
+			due = later(due, in.lastEarly.Add(minEarlyRenewalInterval))
+		}
+		if d := due.Sub(in.now); d < regular.wait {
+			regular = renewalPlan{wait: d, early: true}
+		}
+	}
+	switch {
+	case in.pending && in.blocked:
+		// Only a signed root rotation can help now, until the pending
+		// certificate expires.
+		if in.pendingNotAfter.IsZero() {
+			return renewalPlan{forever: true}
+		}
+		return renewalPlan{wait: in.pendingNotAfter.Sub(in.now), expiry: true}
+	case in.blocked:
+		return renewalPlan{stop: true}
+	case in.pending:
+		bound := regular.wait
+		if bound <= 0 {
+			bound = max(in.notAfter.Sub(in.now)/4, pendingRetryFloor)
+		}
+		if in.pendingRetry < bound {
+			return renewalPlan{wait: in.pendingRetry, retrying: true}
+		}
+		if regular.wait <= 0 {
+			return renewalPlan{wait: bound, retrying: true}
+		}
+		return regular
+	default:
+		return regular
+	}
+}
+
 func later(a, b time.Time) time.Time {
 	if b.After(a) {
 		return b
@@ -611,6 +675,9 @@ const (
 	// a renewed certificate waits for its root.
 	pendingRetryMin = 15 * time.Minute
 	pendingRetryMax = 6 * time.Hour
+	// pendingRetryFloor is the least wait between those attempts near
+	// the certificate's expiry.
+	pendingRetryFloor = 30 * time.Second
 	// minEarlyRenewalInterval is the least time between two early
 	// renewals of one process, against a stream of forged switches from
 	// a compromised root (ADR-0094 decision 3.10, ADR-0095).
