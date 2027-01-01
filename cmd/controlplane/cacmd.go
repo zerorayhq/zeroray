@@ -206,7 +206,7 @@ func runRotateCA(ctx context.Context, args []string, lookupEnv func(string) (str
   1. Restart ALL control plane replicas (kubectl rollout restart), so they drop their certificates of the compromised root.
      This command ran out of process and could not do that for them.
   2. Set dataplane.edge.joinCAFingerprint to the fingerprint above and run helm upgrade.
-     The data planes join again with the new pin; their edge link certificates follow a switch only at their next renewal.
+     The data planes join again with the new pin; their edge link certificates move to the new root within 5 minutes.
   3. Wait until the rays have moved to the new root: rays that apply signed root rotations renew from it within
      5 minutes. A ray has moved when certificate.not_after in GET /api/admin/v1/rays is later than the "signs from"
      time above plus the ray certificate lifetime (docs/operations/certificates.md, emergency steps).
