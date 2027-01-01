@@ -163,7 +163,10 @@ refuses to start. Per application you can also set a CA bundle and a TLS server 
 
 The control plane creates the internal CA at the first start, inside the PKCS#11 token (section 5.14). It
 issues the identities of data plane replicas (at join, valid 7 days) and rays (at enrollment, valid 30 days), and
-they renew them over their links at two thirds of their lifetime. Nothing needs to be done, apart from backing up
+they renew them over their links at two thirds of their lifetime. A data plane replica also renews its identity
+early, after a random delay of up to 5 minutes, once the configuration shows that its root no longer signs new
+certificates, for example right after an emergency rotation (FR-CRT-05, ADR-0047 amendment of 2027-01-01). Nothing
+needs to be done, apart from backing up
 the token ([backup-and-restore.md](backup-and-restore.md)). The dashboard issue list and the monitoring metrics
 report component certificates that come close to expiry ([monitoring.md](monitoring.md)); since renewal is
 automatic, such a warning means renewal fails.
@@ -176,7 +179,7 @@ automatic, such a warning means renewal fails.
 | `upload` | `PATCH` a new certificate and key before the old one expires. |
 | `kubernetes_secret` (`dataplane.tls.existingSecret`) | Replace the Secret's content; no restart. |
 | Admin API listener (`controlplane.tls.existingSecret`) | Replace the Secret's content; the listener rereads its files, no restart. |
-| Data plane and ray identities | Automatically at two thirds of 7 and 30 days. |
+| Data plane and ray identities | Automatically at two thirds of 7 and 30 days. A data plane replica renews earlier, within about 5 minutes, when its certificate's root no longer signs after a root switch; it renews early at most once per new root and at most every 15 minutes, and logs `data plane certificate root no longer signs; renewing early`. |
 | Internal CA root | Valid 10 years; the control plane publishes a new root one year before expiry and switches to it after a publish window of 21 days (ADR-0047). Control plane and data planes follow without a restart. Rays of this release follow through signed root rotation messages without enrolling again (ADR-0094, see below); rays built before ADR-0094 have to enroll again inside the publish window. `controlplane pki rotate-ca` starts a rotation by hand. |
 | Grant and configuration signing keys | Automatically (ADR-0009). |
 

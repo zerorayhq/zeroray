@@ -257,3 +257,49 @@ persisted anchors, and checks renewals against them; the tunnel server relays th
 no rotation (as rays built before ADR-0094) still refuses its post-switch renewal. Gap 1 is therefore closed for rays
 of this release that connect at least once between publish and the end of their certificate's life; rays built
 before ADR-0094 still need re-enrollment inside the publish window.
+
+## Amendment of 2027-01-01: the data plane edge link certificate follows a root switch (issue #445)
+
+Decision 3 relied on the data plane's regular renewal at two thirds of 7 days. After an emergency rotation that left a
+data plane on a certificate from the compromised root for up to about 4.7 days, unless the replica joined again. The
+ray got an early renewal on a switch in ADR-0095; WS4 now does the same for the data plane's edge link certificate
+(`internal/dataplane/edge` `LinkListener.RenewLoop`, `rootswitch.go`). The only contract change is the comment on
+`TrustBundle.ray_root_rotations` in `api/proto/zeroray/edge/v1/config.proto`, which now allows the data plane to read
+the messages for this purpose (contract-change issue #446); the wire format is unchanged.
+
+1. **Which root signs.** The data plane derives the current signing root from each configuration revision's
+   `TrustBundle`, the way WS11 publishes it. `component_ca_certificates` holds every live root without marking the
+   current one (WS11 orders it by `sign_from`, latest first, so a published root comes first). The data plane
+   therefore also reads the `RootRotation` payloads of `ray_root_rotations`, which name each rotation's new root, the
+   root it replaces, its phase and `sign_from`. It reads them for this local decision only, still relays them
+   unchanged and does not verify their signatures: the whole bundle, roots included, arrives over the mutually
+   authenticated edge link from the control plane. Of the bundle roots:
+   - a root whose rotation is `PUBLISHED` with `sign_from` plus one minute of clock skew (the skew WS11's CA allows)
+     still in the future is pending: it does not sign yet. The margin keeps a data plane clock that runs ahead from
+     spending the one early renewal per root (decision 3 below) before the control plane issues from that root;
+   - a root that a signing rotation (`SWITCHED`, `RETIRED`, or `PUBLISHED` past that margin) names as
+     `previous_root_sha256` is superseded; `SWITCHED` and `RETIRED` count as signing whatever the data plane's
+     clock says about `sign_from`;
+   - the first root in bundle order that is neither pending nor superseded is current. WS11 orders the bundle by
+     `sign_from`, latest first, so this is the root its `currentCA` signs with, also when a rotation message is
+     missing. Outside a rotation the bundle holds one root, which is current.
+   A pending root whose margin passes without a new revision becomes current then: the renewal loop wakes at that
+   time.
+2. **Trigger.** When the leaf of the edge link certificate was not issued by the current signing root, the renewal
+   is due after a delay drawn evenly from `[0, 5 min)` when the switch is first seen (as ADR-0095 decision 3), unless
+   the regular renewal comes first. The `emergency` flag is not read; after a planned switch the early renewal costs
+   one renewal per replica per rotation.
+3. **No churn.** Applying the same bundle again keeps the due time. A further switch while a renewal is scheduled
+   moves its target but not its due time. After a successful early renewal the replica does not renew early again
+   for the same current root, even if the control plane still issued from another root (logged as a warning), and
+   the next early renewal comes at least 15 minutes after the last one. A failed renewal is retried every minute, as
+   before. The state is in memory: a restarted replica evaluates the next snapshot again, which costs at most one
+   renewal.
+4. **Rays and join pin unchanged.** Rays follow ADR-0095. An emergency rotation still needs the new join pin
+   (`helm upgrade`) and the control plane restarts of decision 7; a replica that is not restarted, or restarts with
+   its identity kept, now also moves to the emergency root within about five minutes of the revision, before the
+   compromised root is retired.
+
+Tests: `TestCurrentSigningRoot_FR_CRT_05`, `TestRootSwitchPlanPacing_FR_CRT_05`,
+`TestEdgeLinkCertificateFollowsRootSwitch_FR_CRT_05`, `TestEdgeLinkRenewalWakesAtSignFrom_FR_CRT_05`
+(`internal/dataplane/edge`).
