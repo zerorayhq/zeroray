@@ -54,6 +54,47 @@ migrations), ADR-0021, specification sections 5.4 and 6.5 (degraded mode).
   that carry both `Transfer-Encoding` and `Content-Length` (ADR-0088,
   [client address](client-address.md)).
 
+### Upgrading from 1.0.0-rc.3
+
+- **Migration 0038 (signed ray trust, [ADR-0094](../adr/0094-signed-ray-trust-pinning-revocation-root-rotation.md))**
+  runs at the first start. It adds CA fingerprints to enrollment tokens, links each component CA root to the
+  root it replaced, and adds tables for the endorsement signer certificates and the signed `RootRotation` and
+  `RayRevocation` messages (`db/migrations/ws11/0038_ray_trust.sql`). It builds no large index. Because the
+  schema changes, `helm rollback` alone does not take you back to 1.0.0-rc.3: a rollback needs the backup taken
+  before the upgrade (see [Rollback](#rollback)).
+- **Upgrade every data plane before the rays.** The data plane relays the signed root rotations (`TrustUpdate`)
+  and the signed ray revocations to rays of this release, and relays the rotations in the enrollment response.
+  Upgrade the control plane and every data plane first: with the single-cluster chart that is one
+  `helm upgrade`; in the split topology upgrade the `zeroray-controlplane` release and then the
+  `zeroray-dataplane` release of every DMZ cluster. Then upgrade the rays ([rays.md](rays.md#upgrade)). A ray of
+  this release behind a data plane of 1.0.0-rc.3 gets no root rotations and no signed revocations, and a pinned
+  ray that enrolls through such a data plane after an emergency CA rotation refuses the response for good and
+  uses up its token. Rays of 1.0.0-rc.3 keep working behind the new data plane; they announce no
+  `trust.root-rotation` capability and still need a new enrollment inside the publish window of a CA rotation
+  ([certificates.md](certificates.md)).
+- **CA pinning applies only to new enrollments with new tokens.** Only tokens created after the upgrade list
+  `ca_fingerprints`; tokens created before it have none. A ray pins the component CA only when it enrolls with
+  `ZERORAY_ENROLLMENT_CA_FINGERPRINTS` set to its token's fingerprints; the setting is read only at
+  enrollment. Rays enrolled before the upgrade keep the trust anchors they got then, and after their image
+  upgrade they follow signed root rotations from those anchors without a new enrollment. To pin an existing
+  ray, enroll it again with a new token and its fingerprints ([rays.md](rays.md)). The single-node installer and
+  the Kubernetes operator pass the fingerprints to the rays they enroll; `deploy/kubernetes/ray.yaml` reads them
+  from the key `ca-fingerprints` of the Secret `ray-enrollment`, which you fill with the token.
+- **Log key `jti` renamed to `grant_jti`** in the data plane and ray logs (#392), for example in `grant
+  refused`, `ssh host key mismatch; stream refused`, `stream rejected` and `stream accepted in the degraded grace period`. Update
+  saved searches, parsers and alerts of a log platform or SIEM that reads the component logs and filters or
+  joins on `jti` (the log records are listed in the
+  [administrator guide](../manuals/admin-guide.md)). The audit events exported to SIEM are unchanged.
+- **The alert `ZeroRayPolicyDecisionSlow` fires at 50 ms instead of 10 ms** (NFR-PERF-04,
+  [ADR-0093](../adr/0093-policy-evaluation-and-decision-latency-limits.md)): it fires when the 95th percentile of
+  the whole decision stays above 50 ms for 10 minutes. The chart's `PrometheusRule`
+  (`monitoring.prometheusRule.enabled`) follows the upgrade. A copy of `deploy/grafana/zeroray-alerts.yaml`
+  loaded as a rule file, or wrapped in your own `PrometheusRule`, still has `> 0.01`: replace it with the file of
+  the new release ([monitoring.md](monitoring.md)).
+- **With `values-ha.yaml` set every ray to at least 3 tunnels.** The high-availability values, new in this
+  release, run three data plane replicas. Set `ZERORAY_RAY_TUNNELS=3` (Compose, `.env`) or `ray.tunnels: 3` for
+  every ray, so that each replica balances over every ray of a group ([rays.md](rays.md)).
+
 ## Upgrade
 
 ```sh
@@ -158,8 +199,8 @@ same `helm upgrade` while full logins through the identity provider, login start
 session keep going (`deploy/ci/hacheck`). None of them may fail, also while each new replica runs its
 `migrate` init container and the old replicas serve on the new schema. Afterwards both replicas must run the
 new image and report the same internal CA, and every migration of the new version must be applied. The
-migrations it runs are the ones added since the previous release: when there are none (as from 1.0.0-rc.3 when this was
-written), the job covers the rollout but no schema change; its log names the count.
+migrations it runs are the ones added since the previous release: from 1.0.0-rc.3 that is migration 0038 (signed
+ray trust); when there are none, the job covers the rollout but no schema change; its log names the count.
 
 ## Interrupted migrations
 
