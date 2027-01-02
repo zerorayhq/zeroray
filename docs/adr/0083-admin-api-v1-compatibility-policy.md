@@ -1,6 +1,6 @@
 # ADR-0083: Admin API v1 compatibility policy
 
-- **Status:** proposed (review on the pull request)
+- **Status:** accepted (owner decision of 2 Jan 2027)
 - **Date:** 2026-12-11
 - **Workstream:** WS0 (contracts IF-1, IF-4, IF-6, IF-9 and the CI check), with WS1 (Admin API and the OpenTofu
   provider) and WS13 (documentation)
